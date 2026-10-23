@@ -452,11 +452,28 @@ impl PartitionWriter {
     /// Like [`Self::build`], followed by unexported instances of other classes
     /// (one instance each, in order).
     pub fn build_many(
+        self,
+        partition: [u8; 16],
+        class: &str,
+        instance: [u8; 16],
+        fields: Vec<(&'static str, Field)>,
+        extras: Vec<(&str, Vec<(&'static str, Field)>)>,
+    ) -> Vec<u8> {
+        self.build_exported(partition, class, instance, fields, Vec::new(), extras)
+    }
+
+    /// Like [`Self::build_many`], with further exported instances (each with
+    /// its own GUID, so other partitions can import them) placed between the
+    /// primary instance and the unexported extras. Raw pointers count the
+    /// primary instance as 1, then the exported, then the unexported ones.
+    #[allow(clippy::type_complexity)]
+    pub fn build_exported(
         mut self,
         partition: [u8; 16],
         class: &str,
         instance: [u8; 16],
         fields: Vec<(&'static str, Field)>,
+        exported: Vec<(&str, [u8; 16], Vec<(&'static str, Field)>)>,
         extras: Vec<(&str, Vec<(&'static str, Field)>)>,
     ) -> Vec<u8> {
         let (rows, payload) = self.object(&fields);
@@ -464,6 +481,13 @@ impl PartitionWriter {
         let mut instances = vec![primary];
         let mut data = instance.to_vec();
         data.extend_from_slice(&payload);
+        let exported_count = 1 + exported.len() as u16;
+        for (extra_class, guid, extra_fields) in &exported {
+            let (rows, payload) = self.object(extra_fields);
+            instances.push(self.class(extra_class, (8 + payload.len()) as u16, rows));
+            data.extend_from_slice(guid);
+            data.extend_from_slice(&payload);
+        }
         for (extra_class, extra_fields) in &extras {
             let (rows, payload) = self.object(extra_fields);
             instances.push(self.class(extra_class, (8 + payload.len()) as u16, rows));
@@ -524,7 +548,7 @@ impl PartitionWriter {
         }
         let counts = [
             instances.len() as u16,
-            1,
+            exported_count,
             instances.len() as u16,
             self.classes.len() as u16,
             self.fields.len() as u16,

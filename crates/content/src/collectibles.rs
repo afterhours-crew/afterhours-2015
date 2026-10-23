@@ -249,6 +249,7 @@ fn roster(index: &mut AssetIndex) -> Result<Vec<Entry>, Error> {
 }
 
 struct Layer {
+    asset: String,
     name: String,
     objects: Vec<Object>,
 }
@@ -273,7 +274,11 @@ fn layers(index: &mut AssetIndex, scene: &str) -> Result<Vec<Layer>, Error> {
             .map(|o| text(o, "Name"))
             .transpose()?
             .unwrap_or_default();
-        out.push(Layer { name, objects });
+        out.push(Layer {
+            asset,
+            name,
+            objects,
+        });
     }
     Ok(out)
 }
@@ -299,65 +304,113 @@ fn family_of(index: &mut AssetIndex, layer: &Layer) -> Result<Option<Family>, Er
     Ok(found)
 }
 
+/// Interface field of a prefab or trigger instance that receives the spot's
+/// server key string, and the prefab's `Collected` output: the sub-world's
+/// property connections wire them for every family (E1129). Donor cars wire
+/// the key straight into the trigger-area instance; the other families wire
+/// it into the prefab instance, whose `Collected` output reaches the trigger.
+const KEY_INPUT: u32 = 525_378_295;
+const COLLECTED_OUTPUT: u32 = 244_477_018;
+const MAX_CONNECTIONS: usize = 100_000;
+
 /// Translation and half extents of a trigger area.
 type Area = ([f32; 3], [f32; 3]);
 
-/// Trigger-area translation and half extents of a spatial part: the first
-/// reference whose blueprint carries an `OBBData`.
-fn trigger(index: &mut AssetIndex, layer: &Layer) -> Result<Option<Area>, Error> {
-    for o in &layer.objects {
-        if !matches!(
-            o.class.as_str(),
-            "SpatialPrefabReferenceObjectData" | "ReferenceObjectData"
-        ) {
-            continue;
-        }
-        let Some(reference) = pointer(o, "Blueprint")? else {
-            continue;
-        };
-        let (asset, _) = index.assets.resolve(Some(reference))?;
-        let extents = index
-            .assets
-            .objects(&asset)?
-            .iter()
-            .find(|t| t.class == "OBBData")
-            .map(|t| field(t, "HalfExtents").and_then(vector))
-            .transpose()?;
-        if let Some(extents) = extents {
-            let transform = field(o, "BlueprintTransform")?
-                .as_fields()
-                .ok_or_else(|| bad("transform"))?;
-            let position = vector(transform.get("trans").ok_or_else(|| bad("translation"))?)?;
-            if extents.iter().any(|e| *e <= 0.) {
-                return Err(bad("trigger extents"));
-            }
-            return Ok(Some((position, extents)));
-        }
-    }
-    Ok(None)
+struct Connection {
+    source: Pointer,
+    target: Pointer,
+    source_field: u32,
+    target_field: u32,
+}
+fn connections(root: &Object) -> Result<Vec<Connection>, Error> {
+    let Some(rows) = root.fields.get("PropertyConnections") else {
+        return Ok(Vec::new());
+    };
+    rows.as_array()
+        .filter(|a| a.len() <= MAX_CONNECTIONS)
+        .ok_or_else(|| bad("connection count"))?
+        .iter()
+        .map(|row| {
+            let f = row.as_fields().ok_or_else(|| bad("connection row"))?;
+            let pointer = |name: &str| {
+                f.get(name)
+                    .and_then(Value::as_pointer)
+                    .ok_or_else(|| bad("connection pointer"))
+            };
+            let port = |name: &str| bits32(f.get(name).ok_or_else(|| bad("connection port"))?);
+            Ok(Connection {
+                source: pointer("Source")?,
+                target: pointer("Target")?,
+                source_field: port("SourceFieldId")?,
+                target_field: port("TargetFieldId")?,
+            })
+        })
+        .collect()
 }
 
-fn spot(
+/// The object a sub-world connection endpoint names, with its asset.
+fn endpoint(
     index: &mut AssetIndex,
     scene: &str,
-    layer: &Layer,
-    siblings: &[Layer],
-    family: Family,
-    entries: &BTreeMap<String, Entry>,
-) -> Result<Spot, Error> {
-    let mut id = None;
+    pointer: Pointer,
+) -> Result<(String, Object), Error> {
+    let (asset, i) = index
+        .assets
+        .target(scene, pointer)?
+        .ok_or_else(|| bad("null connection endpoint"))?;
+    let object = index
+        .assets
+        .objects(&asset)?
+        .get(i)
+        .cloned()
+        .ok_or_else(|| bad("connection endpoint"))?;
+    Ok((asset, object))
+}
+
+/// Translation and half extents of a reference object whose blueprint carries
+/// an `OBBData`; `None` for any other object.
+fn area(index: &mut AssetIndex, o: &Object) -> Result<Option<Area>, Error> {
+    if !o.class.ends_with("ReferenceObjectData") {
+        return Ok(None);
+    }
+    let Some(reference) = pointer(o, "Blueprint")? else {
+        return Ok(None);
+    };
+    let (asset, _) = index.assets.resolve(Some(reference))?;
+    let extents = index
+        .assets
+        .objects(&asset)?
+        .iter()
+        .find(|t| t.class == "OBBData")
+        .map(|t| field(t, "HalfExtents").and_then(vector))
+        .transpose()?;
+    let Some(extents) = extents else {
+        return Ok(None);
+    };
+    let transform = field(o, "BlueprintTransform")?
+        .as_fields()
+        .ok_or_else(|| bad("transform"))?;
+    let position = vector(transform.get("trans").ok_or_else(|| bad("translation"))?)?;
+    if extents.iter().any(|e| *e <= 0.) {
+        return Err(bad("trigger extents"));
+    }
+    Ok(Some((position, extents)))
+}
+
+/// The schematic part's authored values.
+struct Schematic {
+    required: u32,
+    game_mode: Option<u32>,
+    awarded_item: Option<[u8; 16]>,
+    message: Option<Message>,
+}
+fn schematic(index: &mut AssetIndex, layer: &Layer) -> Result<Schematic, Error> {
     let mut required = None;
     let mut game_mode = None;
     let mut awarded_item = None;
     let mut message = None;
     for o in &layer.objects {
         match o.class.as_str() {
-            "StringEntityData" if realm(o) == Some("Realm_Server") => {
-                let s = text(o, "DefaultString")?;
-                if s.is_empty() || id.replace(s).is_some() {
-                    return Err(bad(&format!("key string of {}", layer.name)));
-                }
-            }
             "IntEntityData" if realm(o) == Some("Realm_ClientAndServer") => {
                 let n = bits32(field(o, "DefaultValue")?)?;
                 if n == 0 || n > 1000 || required.replace(n).is_some() {
@@ -395,39 +448,7 @@ fn spot(
             _ => {}
         }
     }
-    let id = id.ok_or_else(|| bad(&format!("{} has no key string", layer.name)))?;
-    let entry = entries
-        .get(&id.to_ascii_lowercase())
-        .ok_or_else(|| bad(&format!("{id} is not in the roster")))?;
-    if entry.family != family || entry.awarded_item != awarded_item {
-        return Err(bad(&format!("{id} differs from its roster entry")));
-    }
-    // The spatial sibling drops the `_Schematic` suffix (donor cars: `_Content`).
-    let base = layer
-        .name
-        .to_ascii_lowercase()
-        .strip_suffix("_schematic")
-        .map(str::to_owned)
-        .ok_or_else(|| bad(&format!("{} is not a schematic part", layer.name)))?;
-    let mut area = None;
-    for sibling in siblings {
-        let name = sibling.name.to_ascii_lowercase();
-        if (name == base || name == format!("{base}_content"))
-            && let Some(found) = trigger(index, sibling)?
-            && area.replace(found).is_some()
-        {
-            return Err(bad(&format!("two trigger areas for {id}")));
-        }
-    }
-    let (position, half_extents) = area.ok_or_else(|| bad(&format!("{id} has no trigger area")))?;
-    Ok(Spot {
-        key: entry.key,
-        id,
-        family,
-        scene: scene.to_owned(),
-        scene_key: scene_key(scene),
-        position,
-        half_extents,
+    Ok(Schematic {
         required: required.unwrap_or(1),
         game_mode,
         awarded_item,
@@ -435,7 +456,9 @@ fn spot(
     })
 }
 
-/// Read the roster and every authored spot of the installation's level.
+/// Read the roster and every authored spot of the installation's level: each
+/// sub-world connection that feeds a server key string into a prefab or
+/// trigger instance is one spot.
 pub fn extract(index: &mut AssetIndex) -> Result<Content, Error> {
     let entries = roster(index)?;
     let by_id: BTreeMap<String, Entry> = entries
@@ -444,21 +467,88 @@ pub fn extract(index: &mut AssetIndex) -> Result<Content, Error> {
         .collect();
     let level = index.identity.scenes.level.clone();
     let startup = index.startup_entries(&level)?;
-    let mut spots = Vec::new();
+    let mut spots: BTreeMap<u32, Spot> = BTreeMap::new();
     for entry in startup.iter().filter(|e| e.kind == StartupKind::SubLevel) {
         let scene = entry.name.to_lowercase();
-        let layers = layers(index, &scene)?;
-        for layer in &layers {
-            let Some(family) = family_of(index, layer)? else {
+        let root = index
+            .assets
+            .objects(&scene)?
+            .first()
+            .cloned()
+            .ok_or_else(|| bad(&format!("{} is empty", entry.name)))?;
+        let wires = connections(&root)?;
+        let mut layers = None;
+        for wire in wires.iter().filter(|w| w.target_field == KEY_INPUT) {
+            let (source_asset, source) = endpoint(index, &scene, wire.source)?;
+            if source.class != "StringEntityData" || realm(&source) != Some("Realm_Server") {
+                continue;
+            }
+            let id = text(&source, "DefaultString")?;
+            // Activities (`SpeedRun_007`, ...) wire their keys through the same
+            // persistence prefab and are not collectibles; beatable cars are
+            // keyed by vehicle tag from the car-model persistence part and
+            // have no spot. Validation still requires a spot for every placed
+            // roster entry.
+            let Some(roster_entry) = by_id.get(&id.to_ascii_lowercase()) else {
                 continue;
             };
-            spots.push(spot(index, &entry.name, layer, &layers, family, &by_id)?);
-            if spots.len() > MAX_SPOTS {
+            if roster_entry.family == Family::BeatableCar {
+                continue;
+            }
+            let (_, target) = endpoint(index, &scene, wire.target)?;
+            let (position, half_extents) = match area(index, &target)? {
+                Some(found) => found,
+                None => {
+                    let collected = wires
+                        .iter()
+                        .find(|w| w.source == wire.target && w.source_field == COLLECTED_OUTPUT)
+                        .ok_or_else(|| bad(&format!("{id} has no collected output")))?;
+                    let (_, trigger) = endpoint(index, &scene, collected.target)?;
+                    area(index, &trigger)?
+                        .ok_or_else(|| bad(&format!("{id} has no trigger area")))?
+                }
+            };
+            if layers.is_none() {
+                layers = Some(self::layers(index, &scene)?);
+            }
+            let layer = layers
+                .as_ref()
+                .and_then(|l| l.iter().find(|l| l.asset == source_asset))
+                .ok_or_else(|| bad(&format!("{id} is keyed outside the sub-level's parts")))?;
+            if let Some(prefab) = family_of(index, layer)?
+                && prefab != roster_entry.family
+            {
+                return Err(bad(&format!("{id} instantiates another family's prefab")));
+            }
+            let values = schematic(index, layer)?;
+            if values.awarded_item != roster_entry.awarded_item {
+                return Err(bad(&format!("{id} differs from its roster entry")));
+            }
+            let spot = Spot {
+                key: roster_entry.key,
+                id,
+                family: roster_entry.family,
+                scene: entry.name.clone(),
+                scene_key: scene_key(&entry.name),
+                position,
+                half_extents,
+                required: values.required,
+                game_mode: values.game_mode,
+                awarded_item: values.awarded_item,
+                message: values.message,
+            };
+            if spots.len() >= MAX_SPOTS {
                 return Err(bad("spot count"));
+            }
+            if let Some(previous) = spots.insert(spot.key, spot) {
+                return Err(bad(&format!("two spots for {}", previous.id)));
             }
         }
     }
-    let content = Content { entries, spots };
+    let content = Content {
+        entries,
+        spots: spots.into_values().collect(),
+    };
     content.validate()?;
     Ok(content)
 }
@@ -565,6 +655,15 @@ impl Content {
             {
                 return Err(bad(&format!("spot {}", s.id)));
             }
+        }
+        // Every placed family has one spot per roster entry; only beatable
+        // cars are collected without an authored spot.
+        if let Some(e) = self
+            .entries
+            .iter()
+            .find(|e| e.family != Family::BeatableCar && !spot_keys.contains(&e.key))
+        {
+            return Err(bad(&format!("{} has no spot", e.id)));
         }
         Ok(())
     }

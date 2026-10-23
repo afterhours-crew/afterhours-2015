@@ -9,17 +9,28 @@ ownership research: [#188](https://github.com/afterhours-crew/afterhours-2015/is
 
 The roster `gameplay/gamemetadata/collectibles` lists 145 collectibles in five
 families: 30 donut spots, 30 vistas, 24 donor cars (each awards a part), 10
-urbex spots and 51 beatable roaming cars. Every spot is a world part in an
-auto-loaded sub-level that instantiates the family prefab next to its
-server-side key string (`Donut_001`), the required count, its game mode and,
-for donor cars, the awarded part and a persisted phone message. The trigger
-area comes from the sibling spatial part.
+urbex spots and 51 beatable roaming cars. Every placed spot (94) is a
+schematic world part in an auto-loaded sub-level holding its server-side key
+string (`Donut_001`), the required count, its game mode and, for donor cars,
+the awarded part and a persisted phone message. The sub-world's own property
+connections wire that key string into the prefab instance (donuts, vistas,
+urbex spots) or the trigger-area instance (donor cars), and the prefab's
+`Collected` output into the trigger; the extractor follows those connections,
+because part names and roster IDs do not always agree (a donor car's trigger
+can sit in a neighbouring content part).
 
 The prefab's server-side flow is: participant enters the volume → the launcher
 starts the family game mode → the participant logic scores (donuts via the
 donut query, vistas and urbex spots via a cinematic sequence) → a result filter
 sets a Boolean predicate → the persistence entity writes the account's
 `CollectiblesTable` row and the client is notified (map icon, screenshot, HUD).
+
+In the client's server code the persistence entity links the persistent
+table and the Boolean predicate; a loaded row sets the predicate for that
+player, a changed predicate sets the table's per-player Boolean store, and
+the client notification entity sends the per-player "collected" state both
+on load and on completion. The award transaction and message sender entities
+exist as server classes; their item and row writes were not traced yet.
 
 ## Keys
 

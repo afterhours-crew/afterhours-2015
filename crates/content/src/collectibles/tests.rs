@@ -172,6 +172,13 @@ fn validation_rejects_inconsistent_content() {
         })
         .is_err()
     );
+    // A placed family entry without its spot.
+    assert!(
+        edit(&|v| {
+            v["spots"].as_array_mut().unwrap().remove(0);
+        })
+        .is_err()
+    );
     // Identity and size bounds.
     assert!(edit(&|v| v["version"] = serde_json::json!(2)).is_err());
     assert!(edit(&|v| v["build_sha256"] = serde_json::json!("0")).is_err());
@@ -189,9 +196,12 @@ fn validation_rejects_inconsistent_content() {
     );
 }
 
+/// A key string the roster does not know is skipped (activities share the
+/// persistence wiring), so an empty roster extracts nothing; a placed roster
+/// entry whose part or trigger area is missing is an error.
 #[test]
-fn a_spot_without_a_roster_entry_or_trigger_area_is_an_error() {
-    for broken in ["roster", "trigger"] {
+fn unknown_keys_are_skipped_and_missing_parts_or_triggers_are_errors() {
+    for broken in ["roster", "schematic", "trigger"] {
         let dir = TempDir::new(broken);
         let game = dir.0.join("game");
         let mut assets = synthetic::assets();
@@ -200,10 +210,17 @@ fn a_spot_without_a_roster_entry_or_trigger_area_is_an_error() {
                 assets.retain(|a| a.name != ROSTER_ASSET);
                 assets.push(synthetic::collectibles::roster(vec![]));
             }
+            "schematic" => assets.retain(|a| a.name != "levels/runtime/collectibles_001_schematic"),
             _ => assets.retain(|a| a.name != synthetic::collectibles::DONUT_SPATIAL_PART),
         }
         let (options, _) = synthetic::write(&game, &assets).unwrap();
         let mut index = AssetIndex::open(&game, &options).unwrap();
-        assert!(extract(&mut index).is_err(), "{broken}");
+        let result = extract(&mut index);
+        if broken == "roster" {
+            let content = result.unwrap();
+            assert!(content.entries.is_empty() && content.spots.is_empty());
+        } else {
+            assert!(result.is_err(), "{broken}");
+        }
     }
 }
