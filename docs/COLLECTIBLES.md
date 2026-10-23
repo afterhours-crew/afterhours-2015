@@ -29,8 +29,14 @@ In the client's server code the persistence entity links the persistent
 table and the Boolean predicate; a loaded row sets the predicate for that
 player, a changed predicate sets the table's per-player Boolean store, and
 the client notification entity sends the per-player "collected" state both
-on load and on completion. The award transaction and message sender entities
-exist as server classes; their item and row writes were not traced yet.
+on load and on completion. The message persistence entity writes a message
+whose asset has no attachments (every donor-car message) as a row of the
+two-column `StaticMessage` table, `Asset` = the message asset's hash id and
+`Read` = 0, keyed by the message manager's running message number; only
+messages with attachment data go to the `DynamicMessage` ring (`Data` =
+base64 of the payload, at most `DynamicMessageLimit` = 40 rows, a marker row
+with `Asset` 0 at the next slot). The award transaction's item call was not
+traced.
 
 ## Keys
 
@@ -47,7 +53,7 @@ reference account match; `nfs_content::collectibles::key` implements it.
 - `nfs_services::collectibles::collect` completes one collectible for one
   account in a single retry-safe transaction: the table row (`Collected = 1`),
   the record behind My NFS → Collectibles, a donor car's part as a claimable
-  item in the parts inbox (item state 8) and the `DynamicMessage` row. A
+  item in the parts inbox (item state 8) and the `StaticMessage` row. A
   collected row is never written twice; unknown keys are refused.
 - The operator tool inspects and completes collectibles without the game:
 
@@ -68,7 +74,10 @@ not earned progression.
 - The world does not run the collectible game modes, so driving into a spot
   does nothing yet. The launcher, game-mode state and result nodes exist on
   the events branch; collectibles should reuse that engine once it is merged.
-- The vista and donor-car screenshots (`ScreenshotId`), the Pictures record
-  upload and the exact `DynamicMessage.Data` value are not established.
+- The vista and donor-car screenshots (`ScreenshotId`) and the Pictures
+  record upload are not established. The native code links its no-attachment
+  message table by a name hash that is not resolved; `StaticMessage` is the
+  table with that shape (`UgStaticMessages` has the same two columns), and the
+  phone inbox in a live check decides it.
 - Beatable cars are collected by beating a roaming rival, which belongs to the
   spontaneous-challenge work.

@@ -20,7 +20,13 @@ use std::collections::BTreeMap;
 
 pub const TABLE: &str = "CollectiblesTable";
 pub const COLUMN: &str = "Collected";
-pub const MESSAGES: &str = "DynamicMessage";
+/// Table of the phone messages without attachment data. The client's
+/// message persistence writes a message whose asset has no attachments as a
+/// row of this two-column table (`Asset`, `Read`), keyed by the message
+/// manager's running message number; only messages carrying attachment data
+/// go to the `DynamicMessage` ring (`Data`, bounded by `DynamicMessageLimit`).
+/// Donor-car messages have no attachments.
+pub const MESSAGES: &str = "StaticMessage";
 pub const MAX_ROSTER: usize = 512;
 const NAMESPACE: u64 = 1 << 56;
 
@@ -221,7 +227,6 @@ pub fn operations(
             Row::from([
                 (key("Asset"), Value::Int(hash as i32)),
                 (key("Read"), Value::Int(0)),
-                (key("Data"), Value::String(String::new())),
             ]),
         );
         bound(&table)?;
@@ -413,7 +418,11 @@ mod tests {
         let message = &after.tables[&key(MESSAGES)].rows[&0];
         assert_eq!(message[&key("Asset")], Value::Int(MESSAGE as i32));
         assert_eq!(message[&key("Read")], Value::Int(0));
-        assert_eq!(message[&key("Data")], Value::String(String::new()));
+        assert_eq!(
+            message.len(),
+            2,
+            "no Data column outside the DynamicMessage ring"
+        );
         assert_eq!(
             awards::State::load(&after).unwrap().collectibles[&DONOR].screenshot,
             174_926_430
