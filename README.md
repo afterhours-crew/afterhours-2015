@@ -16,7 +16,8 @@ remaining systems are tracked in the [gameplay roadmap issue][roadmap] and its
 per-system tracking issues. The tested garage customization scope and local
 test-cash/REP commands are covered in [garage upgrades and customization](docs/GARAGE-UPGRADES.md).
 [Car ownership and garage management](docs/CAR-OWNERSHIP.md) describes the current
-implementation and its acceptance status.
+implementation and its acceptance status, and [collectibles and the parts
+inbox](docs/COLLECTIBLES.md) what is authored, keyed and persisted so far.
 The workspace owns these implemented components:
 
 | Component | Responsibility |

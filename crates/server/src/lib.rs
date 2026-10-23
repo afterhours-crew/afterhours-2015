@@ -12,6 +12,7 @@ pub mod auxiliary;
 pub mod bank_account;
 pub mod cli;
 pub mod client_state;
+pub mod collectible_account;
 pub mod content;
 pub mod control;
 pub mod customization_timer;

@@ -308,7 +308,7 @@ fn builds_outputs_the_service_loaders_accept() {
     );
     assert_eq!(parts["parts"]["appearance"][0]["version"], 2);
     let scenes = scenes::Catalog::load(&prepared.path(Kind::SceneCatalog)).unwrap();
-    assert_eq!(scenes.profiles.profiles().count(), 21);
+    assert_eq!(scenes.profiles.profiles().count(), 22);
     assert!(scenes.profiles.profile(1).unwrap().is_root());
     assert_eq!(
         scenes
@@ -645,9 +645,11 @@ fn startup_resolves_roles_by_name_and_traffic_by_construction_order() {
             String::from_utf8(bytes).unwrap()
         })
         .collect();
-    assert_eq!(names.len(), 16);
-    assert_eq!(names[6], "vehicles/runtime/0_bundle");
-    assert_eq!(names[15], "vehicles/runtime/9_bundle");
+    assert_eq!(names.len(), 17);
+    assert_eq!(names[5], synthetic::collectibles::SCENE);
+    assert_eq!(names[6], "vehicles/shared/parts_bundle");
+    assert_eq!(names[7], "vehicles/runtime/0_bundle");
+    assert_eq!(names[16], "vehicles/runtime/9_bundle");
 }
 
 #[test]

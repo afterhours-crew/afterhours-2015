@@ -27,6 +27,7 @@ struct Args {
     sequence_content: Option<PathBuf>,
     traffic_content: Option<PathBuf>,
     rival_content: Option<PathBuf>,
+    collectible_content: Option<PathBuf>,
     garage_logic: Option<PathBuf>,
     reputation_thresholds: Option<PathBuf>,
     scene_catalog: Option<PathBuf>,
@@ -83,6 +84,7 @@ fn parse_from(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args
     let mut sequence_content = None;
     let mut traffic_content = None;
     let mut rival_content = None;
+    let mut collectible_content = None;
     let mut garage_logic = None;
     let mut reputation_thresholds = None;
     let mut scene_catalog = None;
@@ -132,6 +134,7 @@ fn parse_from(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args
             Some("--sequence-content") => sequence_content = Some(PathBuf::from(value()?)),
             Some("--traffic-content") => traffic_content = Some(PathBuf::from(value()?)),
             Some("--rival-content") => rival_content = Some(PathBuf::from(value()?)),
+            Some("--collectible-content") => collectible_content = Some(PathBuf::from(value()?)),
             Some("--garage-logic") => garage_logic = Some(PathBuf::from(value()?)),
             Some("--reputation-thresholds") => {
                 reputation_thresholds = Some(PathBuf::from(value()?))
@@ -341,6 +344,7 @@ fn parse_from(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args
         sequence_content,
         traffic_content,
         rival_content,
+        collectible_content,
         garage_logic,
         reputation_thresholds,
         scene_catalog,
@@ -411,6 +415,8 @@ fn resolve_install_content(args: &mut Args, options: &nfs_content::Options) -> R
     args.traffic_content
         .get_or_insert(generated.traffic_content);
     args.rival_content.get_or_insert(generated.rival_content);
+    args.collectible_content
+        .get_or_insert(generated.collectible_content);
     args.world_mac_template = Some(generated.world_mac_template);
     Ok(())
 }
@@ -508,6 +514,10 @@ pub fn main_from(args: impl Iterator<Item = std::ffi::OsString>) -> std::process
         Some("reputation") => {
             args.next();
             return nfs_server::reputation_account::main(args);
+        }
+        Some("collectibles") => {
+            args.next();
+            return nfs_server::collectible_account::main(args);
         }
         Some("prepare-local") => {
             args.next();
@@ -684,6 +694,22 @@ async fn run(args: Args) -> Result<(), Failure> {
         })
         .transpose()?
         .map(Arc::new);
+    if let Some(path) = &args.collectible_content {
+        // Validated at start so a stale deployment fails early; completion is
+        // served by the `collectibles` operator tool until the world runs the
+        // collectible game modes.
+        let path = args.root.join(path);
+        let content = tokio::task::spawn_blocking(move || {
+            nfs_content::collectibles::Content::load(&path).map_err(|_| Failure::ProfileConfig)
+        })
+        .await
+        .map_err(|_| Failure::Output)??;
+        tracing::info!(
+            entries = content.entries.len(),
+            spots = content.spots.len(),
+            "collectible content loaded"
+        );
+    }
     let rivals = if let Some(path) = &args.rival_content {
         let path = args.root.join(path);
         let item_path = args

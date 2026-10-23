@@ -10,6 +10,7 @@ use crate::{BuildIdentity, Limits, Options, sha256_hex};
 pub use nfs_frostbite::synthetic::{Asset, Field, PartitionWriter};
 use nfs_services::persistent::required_tables;
 use std::path::Path;
+pub mod collectibles;
 pub mod progression;
 pub mod rivals;
 pub mod sequences;
@@ -468,6 +469,7 @@ pub fn runtime_world() -> Vec<Asset> {
     result.extend(garage_layout());
     result.extend(progression::assets());
     sequences::install(&mut result);
+    collectibles::install(&mut result);
     result
 }
 

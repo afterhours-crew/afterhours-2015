@@ -38,6 +38,7 @@ impl Kind {
             Self::SequenceContent => "garage entry and exit sequences",
             Self::TrafficContent => "traffic vehicles and road splines",
             Self::RivalContent => "roaming rivals, vehicle presets and regions",
+            Self::CollectibleContent => "collectible spots, keys and rewards",
         }
     }
 }

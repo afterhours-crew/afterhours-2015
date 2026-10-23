@@ -27,6 +27,9 @@ pub use update::{ChangeNotification, UpdateNotification};
 /// Owned and Purchasable construction paths, respectively.
 pub const OWNED: u8 = 2;
 pub const PURCHASABLE: u8 = 4;
+/// Rewards waiting in the parts inbox: the native claimable-list predicate
+/// admits state 8 records (E882); donor-car awards use it (E1129).
+pub const CLAIMABLE: u8 = 8;
 pub const LOAD_INVENTORY: u8 = 0x10;
 pub const PURCHASE_ITEMS: u8 = 0x02;
 pub const SELL_ITEMS: u8 = 0x04;

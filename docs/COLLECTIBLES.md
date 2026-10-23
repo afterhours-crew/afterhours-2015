@@ -1,0 +1,63 @@
+# Collectibles and the parts inbox
+
+Status: content, persistence and an operator tool are implemented and
+fixture-tested; the in-world activation is not. Nothing here has passed a live
+check yet. Tracking issue: [#53](https://github.com/afterhours-crew/afterhours-2015/issues/53);
+ownership research: [#188](https://github.com/afterhours-crew/afterhours-2015/issues/188).
+
+## What the installed game authors
+
+The roster `gameplay/gamemetadata/collectibles` lists 145 collectibles in five
+families: 30 donut spots, 30 vistas, 24 donor cars (each awards a part), 10
+urbex spots and 51 beatable roaming cars. Every spot is a world part in an
+auto-loaded sub-level that instantiates the family prefab next to its
+server-side key string (`Donut_001`), the required count, its game mode and,
+for donor cars, the awarded part and a persisted phone message. The trigger
+area comes from the sibling spatial part.
+
+The prefab's server-side flow is: participant enters the volume → the launcher
+starts the family game mode → the participant logic scores (donuts via the
+donut query, vistas and urbex spots via a cinematic sequence) → a result filter
+sets a Boolean predicate → the persistence entity writes the account's
+`CollectiblesTable` row and the client is notified (map icon, screenshot, HUD).
+
+## Keys
+
+`CollectiblesTable.CollectibleID` and the menu record key are the djb2-xor
+hash (seed 5381, `h = h * 33 ^ byte`) of the lower-cased collectible ID, as
+the client's persistence entity computes it. All 24 official records of the
+reference account match; `nfs_content::collectibles::key` implements it.
+
+## What this server does today
+
+- `prepare-content` writes `collectible-content.json` (roster and spots with
+  keys, positions, half extents, required counts, game modes, awarded parts
+  and messages). `serve` validates it at start (`--collectible-content`).
+- `nfs_services::collectibles::collect` completes one collectible for one
+  account in a single retry-safe transaction: the table row (`Collected = 1`),
+  the record behind My NFS → Collectibles, a donor car's part as a claimable
+  item in the parts inbox (item state 8) and the `DynamicMessage` row. A
+  collected row is never written twice; unknown keys are refused.
+- The operator tool inspects and completes collectibles without the game:
+
+```bash
+nfs-server collectibles --state-directory <account-directory> --local-account <32 hex digits> --persistent-content <tables.json> --item-content <items.json> --collectible-content <collectible-content.json>
+```
+
+```bash
+nfs-server collectibles --state-directory <account-directory> --local-account <32 hex digits> --persistent-content <tables.json> --item-content <items.json> --collectible-content <collectible-content.json> --collect Donut_002 --expected-generation <generation>
+```
+
+Stop the game and server and back up the account first. A completion through
+the tool is an operator action for validating persistence and presentation,
+not earned progression.
+
+## Not done
+
+- The world does not run the collectible game modes, so driving into a spot
+  does nothing yet. The launcher, game-mode state and result nodes exist on
+  the events branch; collectibles should reuse that engine once it is merged.
+- The vista and donor-car screenshots (`ScreenshotId`), the Pictures record
+  upload and the exact `DynamicMessage.Data` value are not established.
+- Beatable cars are collected by beating a roaming rival, which belongs to the
+  spontaneous-challenge work.

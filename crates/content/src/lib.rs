@@ -19,6 +19,7 @@ pub mod ai;
 pub mod assets;
 pub mod builds;
 mod cache;
+pub mod collectibles;
 mod control;
 mod executable;
 mod fingerprint;
@@ -132,10 +133,12 @@ pub enum Kind {
     SequenceContent,
     TrafficContent,
     RivalContent,
+    /// Collectible roster and authored spots with their keys and rewards.
+    CollectibleContent,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 16] = [
+    pub const ALL: [Kind; 17] = [
         Kind::ItemContent,
         Kind::PersistentContent,
         Kind::StatDefinitions,
@@ -152,6 +155,7 @@ impl Kind {
         Kind::SequenceContent,
         Kind::TrafficContent,
         Kind::RivalContent,
+        Kind::CollectibleContent,
     ];
     /// Manifest key.
     pub fn key(self) -> &'static str {
@@ -172,6 +176,7 @@ impl Kind {
             Self::SequenceContent => "sequence_content",
             Self::TrafficContent => "traffic_content",
             Self::RivalContent => "rival_content",
+            Self::CollectibleContent => "collectible_content",
         }
     }
     /// File name inside a cache entry.
@@ -193,6 +198,7 @@ impl Kind {
             Self::SequenceContent => "sequence-content.json",
             Self::TrafficContent => "traffic-content.json",
             Self::RivalContent => "rival-content.json",
+            Self::CollectibleContent => "collectible-content.json",
         }
     }
 }
@@ -427,6 +433,10 @@ fn build_with_progress(
     outputs.insert(
         Kind::RivalContent,
         extract!(Kind::RivalContent, rivals::build(&mut index)),
+    );
+    outputs.insert(
+        Kind::CollectibleContent,
+        extract!(Kind::CollectibleContent, collectibles::build(&mut index)),
     );
     Ok(outputs)
 }
