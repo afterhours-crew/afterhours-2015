@@ -77,7 +77,10 @@ not earned progression.
 - The vista and donor-car screenshots (`ScreenshotId`) and the Pictures
   record upload are not established. The native code links its no-attachment
   message table by a name hash that is not resolved; `StaticMessage` is the
-  table with that shape (`UgStaticMessages` has the same two columns), and the
-  phone inbox in a live check decides it.
+  table with that shape (`UgStaticMessages` has `MessageHash` and `Read`).
+  The client restores a persisted message only when its asset is in the
+  `GenesisMessages` collection, which holds none of the donor-part messages,
+  so the row written here is not visible after a restart; the donor message
+  appears only when the in-world flow sends it.
 - Beatable cars are collected by beating a roaming rival, which belongs to the
   spontaneous-challenge work.
