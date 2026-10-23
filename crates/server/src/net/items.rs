@@ -5,6 +5,7 @@
 use super::players::{
     AwardRequest, Credited, EquipmentRequest, GarageOperation, GarageRequest, PlayerListener,
 };
+mod claim;
 mod garage;
 use crate::inventory;
 use nfs_storage::{AccountId, InventoryRepository, Timestamp};
@@ -135,11 +136,15 @@ enum Error {
     Equipment(nfs_services::equipment::Error),
     Garage(nfs_services::garage::Error),
 }
+/// A finished Items job: handler index, operation byte, the request's
+/// four-byte sequence (for a rejection) and the outcome.
+type Job = (usize, u8, Vec<u8>, Result<Option<LoadedReply>, Error>);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReplyKind {
     Load,
     Purchase,
     Garage,
+    Claim,
     Rejected,
 }
 #[derive(Debug)]
@@ -157,13 +162,27 @@ struct Equipped {
     presentation: crate::vehicle_content::EquipmentPresentation,
 }
 
+/// `Ok(true)` for a well-formed request of a modeled operation, `Ok(false)`
+/// for any other operation the client can send (its payload is not decoded:
+/// Award, Update and unknown bytes), `Err` only for a malformed modeled one.
 fn supported_request(bytes: &[u8]) -> Result<bool, nfs_world::items::Error> {
     use nfs_world::items;
     match bytes.get(4) {
         Some(&items::PURCHASE_ITEMS) => items::PurchaseRequest::decode(bytes).map(|_| true),
         Some(&items::SELL_ITEMS) => items::SellRequest::decode(bytes).map(|_| true),
-        _ => items::Request::decode(bytes).map(|r| r.operation == items::LOAD_INVENTORY),
+        Some(&items::CLAIM_ITEMS) => items::ClaimRequest::decode(bytes).map(|_| true),
+        Some(&items::LOAD_INVENTORY) => items::Request::decode(bytes).map(|_| true),
+        Some(_) => Ok(false),
+        None => Err(items::Error::Truncated),
     }
+}
+/// The reply the client already handles for a loading garage: the request's
+/// sequence and state 3. E1130: a request left without any reply keeps the
+/// client's File transfer pending and the game in its loading screen.
+fn rejected_reply(request: &[u8]) -> Vec<u8> {
+    let mut bytes = request.get(..4).unwrap_or(&[0; 4]).to_vec();
+    bytes.push(3);
+    bytes
 }
 impl Profile {
     pub(super) fn bind_records(
@@ -526,6 +545,9 @@ impl Profile {
         if !supported_request(&request).map_err(|e| Error::Inventory(e.into()))? {
             return Ok(None);
         }
+        if request[4] == nfs_world::items::CLAIM_ITEMS {
+            return self.answer_claim(request, now).await;
+        }
         let purchase = (request[4] == nfs_world::items::PURCHASE_ITEMS)
             .then(|| nfs_world::items::PurchaseRequest::decode(&request))
             .transpose()
@@ -650,7 +672,7 @@ enum UnsupportedRoute {
 
 pub(super) struct Exchanges {
     profile: Option<Profile>,
-    jobs: JoinSet<(usize, u8, Result<Option<LoadedReply>, Error>)>,
+    jobs: JoinSet<Job>,
     equipment: JoinSet<(EquipmentRequest, Result<Equipped, Error>)>,
     garage: JoinSet<(GarageRequest, Result<garage::Updated, Error>)>,
     awards: JoinSet<(AwardRequest, Result<Credited, Error>)>,
@@ -782,20 +804,42 @@ impl Exchanges {
             };
             match supported_request(&request.bytes) {
                 Ok(false) => {
+                    // E1130: an operation this server does not model (Award 1,
+                    // Update 8, …) is answered as a rejected transaction so the
+                    // client's File completes instead of loading forever.
                     self.unsupported.record(UnsupportedRoute::Items {
                         handler,
                         operation: request.bytes[4],
                     });
-                    continue;
+                    warn!(
+                        connection = self.connection,
+                        handler,
+                        operation = request.bytes[4],
+                        bytes = request.bytes.len(),
+                        "unsupported Items operation rejected"
+                    );
+                    self.started[index] = Some(now);
+                    self.pending[index] = Some(Completed {
+                        name: b"Items".to_vec(),
+                        bytes: rejected_reply(&request.bytes),
+                    });
+                    return;
                 }
                 Err(error) => {
                     warn!(
                         connection = self.connection,
                         handler,
+                        operation = request.bytes.get(4).copied(),
+                        bytes = request.bytes.len(),
                         ?error,
-                        "invalid Items request"
+                        "invalid Items request rejected"
                     );
-                    continue;
+                    self.started[index] = Some(now);
+                    self.pending[index] = Some(Completed {
+                        name: b"Items".to_vec(),
+                        bytes: rejected_reply(&request.bytes),
+                    });
+                    return;
                 }
                 _ => {}
             }
@@ -824,8 +868,15 @@ impl Exchanges {
             }
             self.started[index] = Some(now);
             let operation = request.bytes[4];
-            self.jobs
-                .spawn(async move { (index, operation, profile.answer(request.bytes, utc).await) });
+            let header = request.bytes[..4].to_vec();
+            self.jobs.spawn(async move {
+                (
+                    index,
+                    operation,
+                    header,
+                    profile.answer(request.bytes, utc).await,
+                )
+            });
             break;
         }
     }
@@ -971,7 +1022,7 @@ impl Exchanges {
                 }
             };
         }
-        let Some(Ok((index, operation, result))) = self.jobs.join_next().await else {
+        let Some(Ok((index, operation, header, result))) = self.jobs.join_next().await else {
             return false;
         };
         match result {
@@ -1020,6 +1071,9 @@ impl Exchanges {
                     ReplyKind::Purchase => {
                         listener.purchased_inventory(reply.garage, reply.persistent.clone(), items)
                     }
+                    ReplyKind::Claim => {
+                        listener.claimed_inventory(reply.garage, reply.persistent.clone(), items)
+                    }
                     ReplyKind::Rejected => Ok(()),
                     ReplyKind::Garage => match (previous, reply.persistent.clone()) {
                         (Some(previous), Some(loaded)) if self.garage_delivery.is_none() => {
@@ -1063,11 +1117,23 @@ impl Exchanges {
                 true
             }
             Ok(None) => {
+                // A modeled operation this profile cannot serve (no offers,
+                // no garage service) still gets the rejected transaction, so
+                // the client never waits on an unanswered File (E1130).
                 self.unsupported.record(UnsupportedRoute::Items {
                     handler: index + 4,
                     operation,
                 });
-                self.started[index] = None;
+                warn!(
+                    connection = self.connection,
+                    handler = index + 4,
+                    operation,
+                    "Items operation not served, rejected"
+                );
+                self.pending[index] = Some(Completed {
+                    name: b"Items".to_vec(),
+                    bytes: rejected_reply(&header),
+                });
                 true
             }
             Err(error) => {

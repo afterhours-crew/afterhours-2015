@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use nfs_world::items::{Collection, OWNED, PURCHASABLE};
+use nfs_world::items::{CLAIMABLE, Collection, OWNED, PURCHASABLE};
 
 /// Accept one committed purchase tree, including an unchanged retry. Existing
 /// records stay unchanged except a single purchasable leaf promotion. New kit
@@ -97,6 +97,47 @@ pub(super) fn valid_refresh(before: &Collection, after: &Collection) -> bool {
         }
     }
     added.is_empty()
+}
+
+/// A claim promotes claimable leaves in place (state 8 → 2) under an owned
+/// vehicle or at the root, and changes nothing else (E1130).
+pub(super) fn valid_claim_refresh(before: &Collection, after: &Collection) -> bool {
+    if before.items.len() != after.items.len()
+        || before.items.keys().any(|id| !after.items.contains_key(id))
+    {
+        return false;
+    }
+    let mut claimed = 0usize;
+    for (id, item) in &after.items {
+        let Some(previous) = before.items.get(id) else {
+            return false;
+        };
+        if previous == item {
+            continue;
+        }
+        if item.id != *id
+            || previous.state != CLAIMABLE
+            || previous.owner != 0
+            || item.state != OWNED
+            || !item.children.is_empty()
+            || !item.defaults.is_empty()
+            || (item.owner != 0
+                && !before
+                    .items
+                    .get(&item.owner)
+                    .is_some_and(|owner| owner.state == OWNED && owner.owner == 0))
+        {
+            return false;
+        }
+        let mut promoted = previous.clone();
+        promoted.state = OWNED;
+        promoted.owner = item.owner;
+        if &promoted != item {
+            return false;
+        }
+        claimed += 1;
+    }
+    claimed > 0
 }
 
 impl super::PlayerListener {

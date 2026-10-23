@@ -11,6 +11,7 @@ pub mod bank;
 pub mod bootstrap;
 pub mod category_unlocks;
 pub mod challenges;
+pub mod claim;
 pub mod client_state;
 pub mod collectibles;
 pub mod control_catalogs;

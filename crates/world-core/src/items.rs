@@ -9,12 +9,14 @@
 //! be skipped because individual records have no length prefix.
 use std::collections::{BTreeMap, BTreeSet};
 
+mod claim;
 mod derived;
 mod dyno;
 mod inventory;
 mod purchase;
 mod sell;
 mod update;
+pub use claim::{ClaimReply, ClaimRequest};
 pub use derived::{DefinitionClass, Derived, Layout};
 pub use dyno::DynoStats;
 pub use inventory::{
@@ -33,6 +35,14 @@ pub const CLAIMABLE: u8 = 8;
 pub const LOAD_INVENTORY: u8 = 0x10;
 pub const PURCHASE_ITEMS: u8 = 0x02;
 pub const SELL_ITEMS: u8 = 0x04;
+/// The client's request serializer (RVA 0x40728c0) writes one operation byte
+/// per `*ItemsOperation` class: Award 1, Purchase 2, Sell 4, Update 8, Load
+/// 0x10, Claim 0x20 (E1130). Award carries definition GUIDs, an owner and a
+/// state byte; Update carries a reflected object. Neither is modeled yet;
+/// both must still be answered, or the client's File waits forever.
+pub const AWARD_ITEMS: u8 = 0x01;
+pub const UPDATE_ITEMS: u8 = 0x08;
+pub const CLAIM_ITEMS: u8 = 0x20;
 
 mod handling;
 pub use handling::HandlingChanges;

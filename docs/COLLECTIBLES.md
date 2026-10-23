@@ -55,6 +55,13 @@ reference account match; `nfs_content::collectibles::key` implements it.
   the record behind My NFS → Collectibles, a donor car's part as a claimable
   item in the parts inbox (item state 8) and the `StaticMessage` row. A
   collected row is never written twice; unknown keys are refused.
+- Claiming the part in the parts inbox sends Items operation 0x20 with the
+  part's item id and the vehicle's item id (traced in the client's request
+  serializer); `nfs_services::claim` makes the record owned under that
+  vehicle exactly once and the reply carries the changed record. Every other
+  Items operation the client can send (Award 1, Update 8, unknown bytes) is
+  answered with the rejected transaction instead of silence, because an
+  unanswered request leaves the game in its loading screen (E1130).
 - The operator tool inspects and completes collectibles without the game:
 
 ```bash

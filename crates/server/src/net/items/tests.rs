@@ -78,14 +78,21 @@ fn unsupported_file_and_items_warn_without_payloads_or_storage_access() {
         transfer(&mut listener, 1, b"Items", vec![0; 5]);
         exchanges.start(&mut listener, 0, Timestamp(0));
         assert!(!exchanges.working());
+        // E1130: the unknown operation is answered with the rejected
+        // transaction (its sequence and state 3), never left pending.
+        assert_eq!(
+            exchanges.pending[1].as_ref().map(|c| c.bytes.as_slice()),
+            Some(&[0, 0, 0, 0, 3][..])
+        );
         assert_eq!(repo.snapshot(account(3)), Err(nfs_storage::Error::Absent));
     });
-    assert_eq!(output.matches("WARN").count(), 2, "{output}");
+    assert_eq!(output.matches("WARN").count(), 3, "{output}");
     for value in [
         "connection=19",
         "handler: 4",
         "handler: 5",
         "operation: 0",
+        "operation=0 bytes=5",
         "unsupported_total=3",
         "suppressed_total=1",
     ] {
@@ -391,7 +398,14 @@ async fn profiles_reconnect_preserve_changes_and_unknown_requests_do_not_open_st
     );
     let c = service.bind(account(3));
     assert!(c.answer(vec![0; 5], Timestamp(0)).await.unwrap().is_none());
-    assert!(c.answer(vec![0; 6], Timestamp(0)).await.is_err());
+    // An unknown operation with a payload is unsupported, not malformed
+    // (E1130); a malformed modeled operation still errors.
+    assert!(c.answer(vec![0; 6], Timestamp(0)).await.unwrap().is_none());
+    assert!(
+        c.answer(vec![0, 0, 0, 0, items::CLAIM_ITEMS, 1], Timestamp(0))
+            .await
+            .is_err()
+    );
     assert_eq!(repo.snapshot(account(3)), Err(nfs_storage::Error::Absent));
     let mut exchanges = Exchanges::new(Some(c), 1);
     let mut listener = PlayerListener::new(999);
@@ -602,4 +616,36 @@ async fn queued_notifications_go_out_one_at_a_time_ahead_of_requests() {
     assert_eq!(exchanges.pending[0].take().unwrap().bytes, [2]);
     exchanges.start(&mut listener, 0, Timestamp(0));
     assert!(exchanges.working());
+}
+
+/// E1130: every operation byte the client's serializer can write gets a
+/// decision; only modeled ones are decoded, and malformed modeled ones err.
+#[test]
+fn every_client_items_operation_is_decided_and_rejections_keep_the_sequence() {
+    use nfs_world::items::{
+        AWARD_ITEMS, CLAIM_ITEMS, ClaimRequest, LOAD_INVENTORY, SELL_ITEMS, UPDATE_ITEMS,
+    };
+    let claim = ClaimRequest {
+        sequence: 0x0403_0201,
+        items: vec![95],
+        owner: 12,
+    }
+    .encode()
+    .unwrap();
+    assert_eq!(supported_request(&claim), Ok(true));
+    assert_eq!(supported_request(&[1, 2, 3, 4, LOAD_INVENTORY]), Ok(true));
+    for operation in [AWARD_ITEMS, UPDATE_ITEMS, 0x40, 0xff] {
+        let mut bytes = vec![1, 2, 3, 4, operation];
+        bytes.extend([9; 24]);
+        assert_eq!(
+            supported_request(&bytes),
+            Ok(false),
+            "operation {operation:#x}"
+        );
+    }
+    assert!(supported_request(&[1, 2, 3, 4, SELL_ITEMS, 7]).is_err());
+    assert!(supported_request(&[1, 2, 3, 4, CLAIM_ITEMS, 1, 0, 0, 0]).is_err());
+    assert!(supported_request(&[1, 2, 3]).is_err());
+    assert_eq!(rejected_reply(&claim), vec![1, 2, 3, 4, 3]);
+    assert_eq!(rejected_reply(&[9, 9]), vec![0, 0, 0, 0, 3]);
 }

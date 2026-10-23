@@ -263,6 +263,44 @@ impl PlayerListener {
         Ok(())
     }
 
+    /// A claim promotes claimable leaves in place under a vehicle (E1130).
+    /// Balance, garage slots and the persistent tables stay as they were, so
+    /// no bank notification follows; the population sees the new owner.
+    pub(super) fn claimed_inventory(
+        &mut self,
+        garage: [Option<u64>; 5],
+        persistent: Option<std::sync::Arc<crate::persistent::Loaded>>,
+        items: std::sync::Arc<nfs_world::items::Collection>,
+    ) -> Result<(), replication::Error> {
+        let old = self.inventory.as_ref().ok_or(replication::Error::Shape)?;
+        let before = self.persistent.as_ref().ok_or(replication::Error::Shape)?;
+        let after = persistent.as_ref().ok_or(replication::Error::Shape)?;
+        let slots = nfs_world::garage::Slots::new(garage)?;
+        if slots != old.slots
+            || after.garage() != garage
+            || after.generation() < before.generation()
+            || after.tables() != before.tables()
+            || after.stores() != before.stores()
+            || after.balance() != before.balance()
+            || !purchases::valid_claim_refresh(&old.items, &items)
+        {
+            return Err(replication::Error::Shape);
+        }
+        let inventory = Inventory { slots, items };
+        if let Some(population) = &mut self.population {
+            population.refresh_inventory(
+                &self.players,
+                HOST_SELECTOR as u8,
+                self.persona,
+                old,
+                &inventory,
+            )?;
+        }
+        self.inventory = Some(inventory);
+        self.persistent = persistent;
+        Ok(())
+    }
+
     pub(super) fn inventory_with_items(
         &mut self,
         garage: [Option<u64>; 5],
