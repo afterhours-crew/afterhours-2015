@@ -281,6 +281,9 @@ fn bindings(
 }
 pub(crate) fn build(index: &mut AssetIndex, fingerprint: &str) -> Result<Vec<u8>, Error> {
     let rules = Rules::from_json(&index.identity.progression.to_json())?;
+    // Installations without the authored intro garage and selection have no
+    // first-car choices; story edits then refuse to skip past the choice.
+    let starters = crate::prologue::starters(index).ok();
     let scene_rules = index.identity.scenes.clone();
     let startup = index.startup_entries(&scene_rules.level)?;
     let bundle = startup
@@ -375,7 +378,7 @@ pub(crate) fn build(index: &mut AssetIndex, fingerprint: &str) -> Result<Vec<u8>
     let value = json!({"format":super::FORMAT,"version":super::VERSION,"build_sha256":super::BUILD,
         "sources":[source],"restoration":{"version":1,"build_sha256":super::BUILD,"source":source,"branches":restored},
         "entities":{"content":{"catalogs":[{"bundle":bundle,"entries":catalog}],"profiles":profiles},"branches":entities},
-        "settings":{"consumer_beta":false,"enable_speed_lists":false}});
+        "settings":{"consumer_beta":false,"enable_speed_lists":false},"starters":starters.map(|s| s.to_json())});
     Content::from_json(&value).map_err(|_| bad("generated content failed validation"))?;
     let bytes = serde_json::to_vec(&value).map_err(|_| bad("encoding"))?;
     if bytes.len() as u64 > super::MAX_BYTES {

@@ -71,8 +71,8 @@ field and a JSON Schema (draft 7) generated from the Rust type that prints it:
 | `game-endpoints` | the session API's `/v1/game`: where a game reaches the server |
 | `profile`, `profile-list` | `profile --json` (also the session API's `/v1/profile`), `profile --list --json` |
 | `story` | `story --json` and `GET /v1/story`: saved intro position, authored checkpoint order and played, edited or inherited completion |
-| `story-preview` | `story --preview <checkpoint> --json`: exact account, save generation, target, plan hash, objective changes and availability |
-| `story-apply` | `story --apply <checkpoint> --expected-generation <generation> --plan-id <hash> --json`: committed generation and verified backup receipt |
+| `story-preview` | `story --preview <checkpoint> [--starter <id>] --json`: exact account, save generation, target, plan hash, objective changes, availability and, when the change skips the car choice on a save without a first car, the `starters` to choose from |
+| `story-apply` | `story --apply <checkpoint> --expected-generation <generation> --plan-id <hash> [--starter <id>] --json`: committed generation, verified backup receipt and the first car granted into garage slot 0 |
 | `car-images` | `car-images --json`: the image set, counts per size, formats and unresolved images |
 | `map-images` | `map-images --json`: the tile set, its detail levels, file naming, the world box it covers and any missing tiles |
 | `sessions` | `sessions --json` |
@@ -93,8 +93,9 @@ strict checker that rejects any property a schema does not describe.
 local builds), whether this platform can launch the game, the current version
 of every record, and `capabilities`: `profile`, `sessions`, `events`, `play`,
 `car-images`, `map-images`, `world-settings` (the `settings` command),
-`map-feed` (live positions in the event stream) and `api` (the session API)
-today. A screen whose capability is missing should say the feature is not
+`map-feed` (live positions in the event stream), `api` (the session API),
+`story`, `story-preview` and `story-starter` (first-car choices when a story
+edit skips the car choice) today. A screen whose capability is missing should say the feature is not
 available yet.
 
 Versioning: until the desktop launcher's first release, every record stays at

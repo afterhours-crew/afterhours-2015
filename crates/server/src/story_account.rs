@@ -5,11 +5,13 @@
 //! Offline story edits. One preview proof, held process ownership, a complete
 //! backup, then one atomic story/receipt commit. No client database writes.
 use nfs_services::{
+    item_content::ItemContent,
     persistent::key,
     progression::{Catalog, Settings},
     story::{
         Checkpoint, Policy, Prepared,
-        editing::{Applied, Backup, Milestone, Preview},
+        editing::{Applied, Backup, Milestone, Preview, Starter},
+        starters::{self, Choice, Starters},
     },
 };
 use nfs_storage::{
@@ -26,23 +28,33 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+/// A committed edit's operation, verified backup and granted first car.
+type Committed = (u64, Backup, Option<[u8; 16]>);
 const MAX_RULE_BYTES: u64 = 512 * 1024;
-const HELP: &str = "Usage: nfs-server story --root <data-directory> --local-account <id> --progression-content <file> --preview <checkpoint>\nApply: replace --preview with --apply <checkpoint> --expected-generation <generation> --plan-id <preview hash>\nJSON only. Existing local accounts; no listeners or game are started. Unsupported restart points refuse edits. Stop the game/server before applying. Backups are under artifacts/story-backups.";
+const HELP: &str = "Usage: nfs-server story --root <data-directory> --local-account <id> --progression-content <file> --preview <checkpoint> [--starter <definition> --item-content <file>]\nApply: replace --preview with --apply <checkpoint> --expected-generation <generation> --plan-id <preview hash>, with the previewed --starter\nA change that completes the first-car choice on a save without a starter lists its choices; preview and apply it again with one --starter, granted once into garage slot 0.\nJSON only. Existing local accounts; no listeners or game are started. Unsupported restart points refuse edits. Stop the game/server before applying. Backups are under artifacts/story-backups.";
 
 struct Rules {
     catalog: Catalog,
     settings: Settings,
+    digest: String,
+    starters: Option<Starters>,
+}
+/// Prepared item content: only a granted first car needs it.
+struct Items {
+    catalog: nfs_world::items::InventoryCatalog,
     digest: String,
 }
 struct Proof {
     target: Checkpoint,
     expected: u64,
     plan_id: String,
+    starter: Option<[u8; 16]>,
 }
 struct Editor<'a> {
     root: &'a Path,
     account: AccountId,
     rules: &'a Rules,
+    items: Option<&'a Items>,
     supported: bool,
 }
 
@@ -160,13 +172,16 @@ fn file_digest(path: &Path) -> Result<String> {
 impl Rules {
     fn load(path: &Path) -> Result<Self> {
         let bytes = read_bounded(path, MAX_RULE_BYTES)?;
-        let (catalog, settings) =
-            nfs_services::progression::checkpoint_rules(&serde_json::from_slice(&bytes)?)
-                .map_err(|_| "Invalid prepared checkpoint rules.")?;
+        let value = serde_json::from_slice(&bytes)?;
+        let (catalog, settings) = nfs_services::progression::checkpoint_rules(&value)
+            .map_err(|_| "Invalid prepared checkpoint rules.")?;
+        let starters = Starters::from_json(&value["starters"], &catalog)
+            .map_err(|_| "Invalid prepared first-car choices.")?;
         Ok(Self {
             catalog,
             settings,
             digest: digest(&bytes),
+            starters,
         })
     }
     fn policy(&self) -> Policy<'_> {
@@ -176,20 +191,55 @@ impl Rules {
         }
     }
 }
+impl Items {
+    fn load(path: &Path) -> Result<Self> {
+        let bytes = read_bounded(path, nfs_services::item_content::MAX_STORE_BYTES)?;
+        let content = ItemContent::from_json(&serde_json::from_slice(&bytes)?)
+            .map_err(|_| "Invalid prepared item content.")?;
+        Ok(Self {
+            catalog: content
+                .inventory()
+                .ok_or("Prepared item content has no inventory rules.")?
+                .clone(),
+            digest: digest(&bytes),
+        })
+    }
+}
 impl Editor<'_> {
     fn repository(&self) -> Result<SqliteRepository> {
         Ok(SqliteRepository::open_existing_directory(
             &self.root.join("artifacts/account"),
         )?)
     }
-    fn plan_id(&self, generation: u64, operation: u64, target: Checkpoint) -> Result<String> {
-        Ok(digest(&serde_json::to_vec(
-            &json!({"domain":"afterhours-story-plan-v1","account":self.account.hex(),
+    fn plan_id(
+        &self,
+        generation: u64,
+        operation: u64,
+        target: Checkpoint,
+        starter: Option<[u8; 16]>,
+    ) -> Result<String> {
+        let mut plan = json!({"domain":"afterhours-story-plan-v1","account":self.account.hex(),
             "generation":generation.to_string(),"operation":operation.to_string(),"target":name(target),
-                "rules":self.rules.digest,"supported":self.supported,"save":self.repository()?.path(self.account)}),
-        )?))
+            "rules":self.rules.digest,"supported":self.supported,"save":self.repository()?.path(self.account)});
+        // Plans without a granted car keep their earlier identity.
+        if let Some(starter) = starter {
+            plan["starter"] = json!(starters::text(&starter));
+            plan["items"] = json!(self.items()?.digest);
+        }
+        Ok(digest(&serde_json::to_vec(&plan)?))
     }
-    fn project(&self, snapshot: &Snapshot, target: Checkpoint, busy: bool) -> Result<Preview> {
+    fn items(&self) -> Result<&Items> {
+        Ok(self
+            .items
+            .ok_or("Choosing a first car requires --item-content.")?)
+    }
+    fn project(
+        &self,
+        snapshot: &Snapshot,
+        target: Checkpoint,
+        busy: bool,
+        starter: Option<[u8; 16]>,
+    ) -> Result<Preview> {
         let policy = self.rules.policy();
         let state = policy.inspect(snapshot)?;
         if state.milestones.len() > 64 {
@@ -220,6 +270,35 @@ impl Editor<'_> {
         if busy {
             reasons.push("Stop the game/server before changing story progress.".into());
         }
+        let due = match &self.rules.starters {
+            Some(starters) => policy.starter_due(snapshot, starters, target)?,
+            // Unknown choices: never complete objectives without the car.
+            None => {
+                if state.milestones[..position].iter().any(|m| !m.completed) {
+                    reasons.push(
+                        "The prepared content lists no first-car choices; prepare it again.".into(),
+                    );
+                }
+                false
+            }
+        };
+        let choices = match (&self.rules.starters, due) {
+            (Some(starters), true) => starters.choices.as_slice(),
+            _ => &[],
+        };
+        match starter {
+            Some(_) if !due => {
+                return Err("This change does not grant a first car; omit --starter.".into());
+            }
+            Some(starter) if !choices.contains(&starter) => {
+                return Err("Unknown first-car choice.".into());
+            }
+            Some(_) => (),
+            None if due => {
+                reasons.push("Choose a first car to skip past the car choice.".into());
+            }
+            None => (),
+        }
         Ok(Preview {
             version: 1,
             account_id: self.account.hex(),
@@ -230,7 +309,7 @@ impl Editor<'_> {
                 .map_or_else(|| "after-intro".into(), |m| m.id.to_string()),
             target_checkpoint: name(target),
             operation_id: operation.to_string(),
-            plan_id: self.plan_id(snapshot.generation, operation, target)?,
+            plan_id: self.plan_id(snapshot.generation, operation, target, starter)?,
             completes: state
                 .milestones
                 .iter()
@@ -247,9 +326,17 @@ impl Editor<'_> {
                 .collect(),
             can_apply: reasons.is_empty(),
             reasons,
+            starters: choices
+                .iter()
+                .map(|choice| Starter {
+                    id: starters::text(choice),
+                    name: None,
+                })
+                .collect(),
+            starter: starter.as_ref().map(starters::text),
         })
     }
-    fn preview(&self, target: Checkpoint) -> Result<Preview> {
+    fn preview(&self, target: Checkpoint, starter: Option<[u8; 16]>) -> Result<Preview> {
         let repo = self.repository()?;
         let snapshot = repo.inspect(self.account)?.snapshot;
         let busy = match session_lock(self.root, false) {
@@ -257,7 +344,7 @@ impl Editor<'_> {
             Err(e) if e.downcast_ref::<Error>() == Some(&Error::Busy) => true,
             Err(e) => return Err(e),
         } || repo.writer_is_leased(self.account)?;
-        self.project(&snapshot, target, busy)
+        self.project(&snapshot, target, busy, starter)
     }
     fn backup_root(&self, create: bool) -> Result<PathBuf> {
         let path = self.root.join("artifacts/story-backups");
@@ -285,13 +372,16 @@ impl Editor<'_> {
         }
         Ok(())
     }
-    fn receipt(&self, snapshot: &Snapshot, proof: &Proof) -> Result<Option<(u64, Backup)>> {
+    fn receipt(&self, snapshot: &Snapshot, proof: &Proof) -> Result<Option<Committed>> {
         let Some(table) = snapshot.tables.get(&key("AfterhoursStoryEdits")) else {
             return Ok(None);
         };
         table.validate()?;
         let row = table.rows.get(&0).ok_or("Invalid story edit receipt.")?;
-        if table.rows.len() != 1 || row.len() != 7 || row.get(&0) != Some(&Value::Int(1)) {
+        if table.rows.len() != 1
+            || !matches!(row.len(), 7 | 8)
+            || row.get(&0) != Some(&Value::Int(1))
+        {
             return Err("Invalid story edit receipt.".into());
         }
         let text = |column| match row.get(&column) {
@@ -304,6 +394,10 @@ impl Editor<'_> {
         let generation = decimal(text(4)?)?;
         let operation = decimal(text(5)?)?;
         let target = checkpoint(text(6)?)?;
+        let starter = match row.get(&7) {
+            None => None,
+            Some(_) => Some(starters::parse(text(7)?).ok_or("Invalid story edit receipt.")?),
+        };
         if !hex(plan, 64)
             || !hex(backup_id, 64)
             || !hex(hash, 64)
@@ -318,7 +412,8 @@ impl Editor<'_> {
         }
         if generation != proof.expected
             || target != proof.target
-            || self.plan_id(generation, operation, target)? != plan
+            || starter != proof.starter
+            || self.plan_id(generation, operation, target, starter)? != plan
         {
             return Err("Story preview no longer matches these rules.".into());
         }
@@ -329,6 +424,7 @@ impl Editor<'_> {
                 generation: generation.to_string(),
                 database_sha256: hash.into(),
             },
+            starter,
         )))
     }
     fn apply(&self, proof: &Proof, nonce: &str, now: Timestamp) -> Result<Applied> {
@@ -341,7 +437,7 @@ impl Editor<'_> {
         let before = repo.inspect(self.account)?.snapshot;
         let policy = self.rules.policy();
         policy.inspect(&before)?;
-        if let Some((operation, backup)) = self.receipt(&before, proof)? {
+        if let Some((operation, backup, starter)) = self.receipt(&before, proof)? {
             if policy.jump(&before, proof.expected, operation, proof.target)? != Prepared::Replayed
             {
                 return Err("Story receipt does not match the committed checkpoint.".into());
@@ -355,18 +451,35 @@ impl Editor<'_> {
                 target_checkpoint: name(proof.target),
                 replayed: true,
                 backup,
+                starter: starter.as_ref().map(starters::text),
             });
         }
         if before.generation != proof.expected {
             return Err("The save changed; refresh the story preview.".into());
         }
-        let preview = self.project(&before, proof.target, false)?;
+        let preview = self.project(&before, proof.target, false, proof.starter)?;
         if preview.plan_id != proof.plan_id {
             return Err("The rules or checkpoint changed; refresh the story preview.".into());
         }
+        if !preview.can_apply {
+            return Err(preview.reasons.join(" ").into());
+        }
         let operation = decimal(&preview.operation_id)?;
-        let Prepared::Mutation(mut batch) =
-            policy.jump(&before, proof.expected, operation, proof.target)?
+        let choice = match proof.starter {
+            Some(definition) => Some(Choice {
+                definition,
+                catalog: &self.items()?.catalog,
+            }),
+            None => None,
+        };
+        let Prepared::Mutation(mut batch) = policy.jump_with_starter(
+            &before,
+            proof.expected,
+            operation,
+            proof.target,
+            self.rules.starters.as_ref(),
+            choice,
+        )?
         else {
             return Err("Missing story edit receipt.".into());
         };
@@ -390,7 +503,7 @@ impl Editor<'_> {
         file.sync_all()?;
         drop(file);
         self.verify_backup(&backup, &proof.plan_id)?;
-        let receipt = Row::from([
+        let mut receipt = Row::from([
             (0, Value::Int(1)),
             (1, Value::String(proof.plan_id.clone())),
             (2, Value::String(backup.id.clone())),
@@ -399,6 +512,9 @@ impl Editor<'_> {
             (5, Value::String(operation.to_string())),
             (6, Value::String(name(proof.target))),
         ]);
+        if let Some(starter) = &proof.starter {
+            receipt.insert(7, Value::String(starters::text(starter)));
+        }
         batch.ops.push(nfs_storage::Op::SetTable(
             key("AfterhoursStoryEdits"),
             Table {
@@ -415,6 +531,7 @@ impl Editor<'_> {
             target_checkpoint: name(proof.target),
             replayed: applied.replayed,
             backup,
+            starter: proof.starter.as_ref().map(starters::text),
         })
     }
 }
@@ -423,7 +540,9 @@ struct Args {
     root: PathBuf,
     account: AccountId,
     rules: PathBuf,
+    items: Option<PathBuf>,
     target: Checkpoint,
+    starter: Option<[u8; 16]>,
     proof: Option<Proof>,
 }
 fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args> {
@@ -460,6 +579,18 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args> {
         _ => return Err("Choose exactly one of --preview or --apply.".into()),
     };
     let target = checkpoint(action.0.to_str().ok_or("Invalid checkpoint.")?)?;
+    let items = fields
+        .remove(std::ffi::OsStr::new("--item-content"))
+        .map(PathBuf::from);
+    let starter = fields
+        .remove(std::ffi::OsStr::new("--starter"))
+        .map(|value| {
+            value
+                .to_str()
+                .and_then(starters::parse)
+                .ok_or("Invalid first-car choice.")
+        })
+        .transpose()?;
     let proof = if action.1 {
         let expected = fields
             .remove(std::ffi::OsStr::new("--expected-generation"))
@@ -475,6 +606,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args> {
             target,
             expected: decimal(expected.to_str().ok_or("Invalid generation.")?)?,
             plan_id: plan.into(),
+            starter,
         })
     } else {
         None
@@ -486,23 +618,34 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args> {
         root,
         account,
         rules,
+        items,
         target,
+        starter,
         proof,
     })
 }
 fn run(args: Args) -> Result<serde_json::Value> {
     let root = root(&args.root)?;
     let rules = Rules::load(&args.rules)?;
+    // Only a chosen first car needs the item definitions.
+    let items = match (args.starter, &args.items) {
+        (Some(_), Some(path)) => Some(Items::load(path)?),
+        (Some(_), None) => return Err("Choosing a first car requires --item-content.".into()),
+        (None, _) => None,
+    };
     // No restart boundary is enabled before its prologue/runtime acceptance.
     // Tests inject supported constructed boundaries into Editor directly.
     let editor = Editor {
         root: &root,
         account: args.account,
         rules: &rules,
+        items: items.as_ref(),
         supported: false,
     };
     match args.proof {
-        None => Ok(serde_json::to_value(editor.preview(args.target)?)?),
+        None => Ok(serde_json::to_value(
+            editor.preview(args.target, args.starter)?,
+        )?),
         Some(proof) => {
             let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
             let nonce = format!("{}:{}", std::process::id(), clock.as_nanos());

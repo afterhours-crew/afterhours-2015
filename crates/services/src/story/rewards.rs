@@ -7,7 +7,7 @@
 use super::{Branch, Catalog, Policy, key};
 use crate::inventory;
 use nfs_storage::{
-    AccountId, Batch, Error, InventoryRepository, ItemId, Op, Snapshot, Timestamp,
+    AccountId, Batch, Error, GarageSlots, InventoryRepository, ItemId, Op, Snapshot, Timestamp,
     tables::{Row, Table, Value},
 };
 use nfs_world_core::items::{Guid, InventoryCatalog};
@@ -115,14 +115,7 @@ impl Policy<'_> {
             return Err(Error::Invalid);
         }
         let mut slots = snapshot.garage.ok_or(Error::Config)?;
-        if let Some(index) = slots.0.iter().position(|id| *id == Some(receipt.item)) {
-            slots.0.swap(0, index);
-        } else {
-            let previous = slots.0[0].replace(receipt.item);
-            if let Some(empty) = slots.0[1..].iter_mut().find(|id| id.is_none()) {
-                *empty = previous;
-            }
-        }
+        make_primary(&mut slots, receipt.item);
         let super::Prepared::Mutation(mut batch) = self.complete(
             snapshot,
             snapshot.generation,
@@ -237,6 +230,28 @@ impl Policy<'_> {
         if snapshot.generation >= BATCH_NAMESPACE {
             return Err(Error::Bounds.into());
         }
+        let (receipt, ops) = self.grant_ops(snapshot, objective, definition, catalog)?;
+        let batch = Batch {
+            id: BATCH_NAMESPACE | snapshot.generation,
+            expected_generation: snapshot.generation,
+            ops,
+        };
+        batch.validate()?;
+        Ok(Grant {
+            receipt,
+            batch: Some(batch),
+        })
+    }
+
+    /// The vehicle tree, allocator and semantic receipt of one award, for the
+    /// caller's batch. The caller has checked the objective may be awarded.
+    pub(super) fn grant_ops(
+        &self,
+        snapshot: &Snapshot,
+        objective: u64,
+        definition: Guid,
+        catalog: &InventoryCatalog,
+    ) -> Result<(Receipt, Vec<Op>), inventory::Error> {
         let (first, _) = crate::purchase::reserve_ids(snapshot, 0)?;
         let built = inventory::vehicle_grant(snapshot, catalog, definition, first)?;
         let receipt = Receipt {
@@ -269,15 +284,19 @@ impl Policy<'_> {
             allocator,
             Op::SetTable(key("AfterhoursStoryRewards"), table),
         ]);
-        let batch = Batch {
-            id: BATCH_NAMESPACE | snapshot.generation,
-            expected_generation: snapshot.generation,
-            ops,
-        };
-        batch.validate()?;
-        Ok(Grant {
-            receipt,
-            batch: Some(batch),
-        })
+        Ok((receipt, ops))
+    }
+}
+
+/// The awarded car takes garage slot 0. A former primary car moves to the
+/// first empty slot, or stays owned without one when the garage is full.
+pub(super) fn make_primary(slots: &mut GarageSlots, item: ItemId) {
+    if let Some(index) = slots.0.iter().position(|id| *id == Some(item)) {
+        slots.0.swap(0, index);
+    } else {
+        let previous = slots.0[0].replace(item);
+        if let Some(empty) = slots.0[1..].iter_mut().find(|id| id.is_none()) {
+            *empty = previous;
+        }
     }
 }

@@ -245,7 +245,7 @@ impl Content {
         }
         let opening = Authored::new(sequence, parent, stops)
             .map_err(|e| nfs_content::Error::Content(format!("opening construction: {e:?}")))?;
-        let name = "gameplay/progression/intro/introcarselectsequence";
+        let name = nfs_content::prologue::STARTER_SELECTION;
         let selection = Authored::new(
             sequences::extract(index, name)?,
             parent,

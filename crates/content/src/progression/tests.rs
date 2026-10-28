@@ -74,6 +74,33 @@ fn defaults_roles_registry_order_and_explicit_channel_targets_come_from_installa
     assert_eq!(v["restoration"]["source"]["sha256"], "a".repeat(64));
     assert!(!parsed.settings.consumer_beta);
     assert!(!parsed.speed_list_bypass);
+    // The synthetic installation has no three-slot intro garage.
+    assert!(v["starters"].is_null() && parsed.starters.is_none());
+    let intro_id = *parsed.catalog.objective_ids(Branch::Intro).first().unwrap();
+    let mut with = v.clone();
+    with["starters"] =
+        serde_json::json!({"objective":intro_id,"choices":["01".repeat(16),"02".repeat(16)]});
+    let parsed = Content::from_json(&with).unwrap().starters.unwrap();
+    assert_eq!((parsed.objective, parsed.choices.len()), (intro_id, 2));
+    for starters in [
+        serde_json::json!({"objective":id,"choices":["01".repeat(16)]}),
+        serde_json::json!({"objective":intro_id,"choices":[]}),
+        serde_json::json!({"objective":intro_id,"choices":["01".repeat(16),"01".repeat(16)]}),
+        serde_json::json!({"objective":intro_id,"choices":["00".repeat(16)]}),
+        serde_json::json!({"objective":intro_id,"choices":["0A".repeat(16)]}),
+        serde_json::json!({"objective":intro_id,"choices":["01".repeat(16)],"extra":1}),
+    ] {
+        with["starters"] = starters;
+        assert!(Content::from_json(&with).is_err(), "{}", with["starters"]);
+    }
+    let mut without = v.as_object().unwrap().clone();
+    without.remove("starters");
+    assert!(
+        Content::from_json(&Json::Object(without))
+            .unwrap()
+            .starters
+            .is_none()
+    );
 }
 #[test]
 fn invalid_graphs_fail_without_guessing_missing_ids_inputs_or_channels() {

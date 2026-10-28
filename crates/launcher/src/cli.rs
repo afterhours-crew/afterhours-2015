@@ -287,9 +287,14 @@ pub struct StoryArgs {
     /// Save generation returned by the preview, as an exact decimal string.
     #[arg(long, value_name = "GENERATION", requires = "apply")]
     pub expected_generation: Option<String>,
-    /// Preview hash; rejects changes to the save, checkpoint or prepared rules.
+    /// Preview hash; rejects changes to the save, checkpoint, first car or prepared rules.
     #[arg(long, value_name = "HASH", requires = "apply")]
     pub plan_id: Option<String>,
+    /// First car to grant into garage slot 0, one of the preview's `starters`;
+    /// required exactly when the preview lists them. Preview with it, then
+    /// apply with the same choice.
+    #[arg(long, value_name = "ID")]
+    pub starter: Option<String>,
     /// Standalone server executable; defaults to the bundled server.
     #[arg(long, value_name = "PATH")]
     pub server: Option<PathBuf>,

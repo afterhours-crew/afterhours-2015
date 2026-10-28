@@ -33,6 +33,7 @@ const OPERATION_MASK: u64 = (1 << 60) - 1;
 
 pub mod editing;
 pub mod rewards;
+pub mod starters;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Checkpoint {
@@ -67,6 +68,19 @@ pub struct View {
     /// Older post-intro profiles may not have stored the summary cell. The
     /// objective rows remain authoritative; the next mutation reconciles it.
     pub stats_consistent: bool,
+}
+impl View {
+    /// Milestones before this index are complete once `target` is reached.
+    pub fn position_of(&self, target: Checkpoint) -> Result<usize, Error> {
+        match target {
+            Checkpoint::AfterIntro => Ok(self.milestones.len()),
+            Checkpoint::Objective(id) => self
+                .milestones
+                .iter()
+                .position(|m| m.id == id)
+                .ok_or(Error::Invalid),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -293,15 +307,7 @@ impl Policy<'_> {
         if snapshot.generation != expected {
             return Err(Error::Conflict);
         }
-        let view = self.inspect(snapshot)?;
-        let position = match target {
-            Checkpoint::AfterIntro => view.milestones.len(),
-            Checkpoint::Objective(id) => view
-                .milestones
-                .iter()
-                .position(|m| m.id == id)
-                .ok_or(Error::Invalid)?,
-        };
+        let position = self.inspect(snapshot)?.position_of(target)?;
         self.prepare(
             snapshot,
             Receipt {
@@ -310,6 +316,7 @@ impl Policy<'_> {
                 action: 0,
             },
             position,
+            None,
             None,
             Vec::new(),
         )
@@ -351,6 +358,7 @@ impl Policy<'_> {
             },
             view.position + 1,
             Some(objective),
+            (!effects.is_empty()).then_some(objective),
             effects,
         )
     }
@@ -361,6 +369,7 @@ impl Policy<'_> {
         receipt: Receipt,
         position: usize,
         played: Option<u64>,
+        claimed: Option<u64>,
         effects: Vec<Op>,
     ) -> Result<Prepared, Error> {
         let Receipt {
@@ -394,11 +403,11 @@ impl Policy<'_> {
             let row = ledger.rows.get_mut(&milestone.id).ok_or(Error::Config)?;
             if played == Some(milestone.id) {
                 row.insert(PLAYED, Value::Int(1));
-                if !effects.is_empty() {
-                    row.insert(CLAIMED, Value::Int(1));
-                }
             } else if index < position && !milestone.completed {
                 row.insert(EDITED, Value::Int(1));
+            }
+            if claimed == Some(milestone.id) {
+                row.insert(CLAIMED, Value::Int(1));
             }
         }
         ledger.rows.insert(

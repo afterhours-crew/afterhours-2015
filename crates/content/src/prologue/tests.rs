@@ -338,3 +338,23 @@ fn links_require_exact_bounded_paths_and_nonzero_distinct_ports() {
         assert!(Links::from_json(&changed).is_err());
     }
 }
+
+#[test]
+fn starters_keep_garage_slot_order_and_need_matching_awards_and_one_relay() {
+    let set = |ids: &[u8]| ids.iter().map(|b| [*b; 16]).collect();
+    let slots = vec![[3; 16], [1; 16], [2; 16]];
+    let starters = combine_starters(set(&[1, 2, 3]), vec![9], slots.clone()).unwrap();
+    assert_eq!(starters.objective, 9);
+    assert_eq!(starters.choices, slots);
+    for (awards, relays) in [
+        (set(&[1, 2]), vec![9]),
+        (set(&[1, 2, 4]), vec![9]),
+        (set(&[1, 2, 3, 4]), vec![9]),
+        (set(&[1, 2, 3]), vec![]),
+        (set(&[1, 2, 3]), vec![9, 9]),
+    ] {
+        assert!(combine_starters(awards, relays, slots.clone()).is_err());
+    }
+    assert!(combine_starters(set(&[1, 2]), vec![9], vec![[1; 16], [1; 16], [2; 16]]).is_err());
+    assert!(combine_starters(set(&[]), vec![9], vec![]).is_err());
+}

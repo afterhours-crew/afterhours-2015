@@ -7,6 +7,7 @@ pub(crate) use nfs_services::progression::MAX_EXPRESSIONS;
 pub use nfs_services::progression::{
     Branch, Catalog, Definition, Expr, ObjectiveRow, ParseError, Settings,
 };
+pub use nfs_services::story::starters::Starters;
 use serde_json::Value as Json;
 use std::{fs::File, io::Read, path::Path};
 pub mod entities;
@@ -35,6 +36,8 @@ pub struct Content {
     pub construction: entities::Construction,
     pub settings: Settings,
     pub speed_list_bypass: bool,
+    /// The intro's first-car choices, for story edits that skip them.
+    pub starters: Option<Starters>,
 }
 impl Content {
     pub fn load(path: &Path) -> Result<Self, ParseError> {
@@ -50,18 +53,20 @@ impl Content {
         Self::from_json(&serde_json::from_slice(&bytes).map_err(|_| ParseError::Invalid)?)
     }
     pub fn from_json(v: &Json) -> Result<Self, ParseError> {
-        fields(
-            v,
-            &[
-                "format",
-                "version",
-                "build_sha256",
-                "sources",
-                "restoration",
-                "entities",
-                "settings",
-            ],
-        )?;
+        let mut names = vec![
+            "format",
+            "version",
+            "build_sha256",
+            "sources",
+            "restoration",
+            "entities",
+            "settings",
+        ];
+        // Content prepared before first-car choices were exported has none.
+        if v.get("starters").is_some() {
+            names.push("starters");
+        }
+        fields(v, &names)?;
         if v["format"] != FORMAT || v["version"] != VERSION || v["build_sha256"] != BUILD {
             return Err(ParseError::Invalid);
         }
@@ -88,6 +93,7 @@ impl Content {
         for branch in [Branch::Main, Branch::Intro] {
             construction.check_objectives(branch, &catalog.objective_ids(branch))?;
         }
+        let starters = Starters::from_json(&v["starters"], &catalog)?;
         Ok(Self {
             catalog,
             construction,
@@ -95,6 +101,7 @@ impl Content {
                 consumer_beta: setting("consumer_beta")?,
             },
             speed_list_bypass: setting("enable_speed_lists")?,
+            starters,
         })
     }
 }

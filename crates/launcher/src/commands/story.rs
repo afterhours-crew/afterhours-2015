@@ -19,6 +19,11 @@ pub fn story(context: &Context, args: &StoryArgs) -> Result<()> {
     if args.preview.is_some() || args.apply.is_some() {
         return edit(context, args);
     }
+    if args.starter.is_some() {
+        return Err(Failure::refused(
+            "--starter belongs to story --preview or --apply.",
+        ));
+    }
     let report = story::report(
         &context.data_dir,
         args.account_id.as_deref(),
@@ -107,7 +112,12 @@ fn edit(context: &Context, args: &StoryArgs) -> Result<()> {
         id.into(),
         "--progression-content".into(),
         path_text(&content.directory.join("progression-content.json"))?,
+        "--item-content".into(),
+        path_text(&content.directory.join("item-content.json"))?,
     ]);
+    if let Some(starter) = &args.starter {
+        arguments.extend(["--starter".into(), starter.clone()]);
+    }
     if let Some(target) = &args.preview {
         arguments.extend(["--preview".into(), target.clone()]);
     } else {
@@ -154,17 +164,27 @@ fn edit(context: &Context, args: &StoryArgs) -> Result<()> {
         Duration::from_secs(30),
     )?;
     if args.preview.is_some() {
-        let report: Preview = serde_json::from_value(value)?;
+        let mut report: Preview = serde_json::from_value(value)?;
         if report.version != 1 || report.account_id != id {
             return Err(Failure::refused("Unsupported story preview result."));
         }
+        if !report.starters.is_empty() {
+            name_starters(&mut report, saves.data());
+        }
         context.emit(&report, || {
-            format!(
-                "{} → {}\n{}",
-                report.source_checkpoint,
-                report.target_checkpoint,
-                report.reasons.join("\n")
-            )
+            let mut lines = vec![format!(
+                "{} → {}",
+                report.source_checkpoint, report.target_checkpoint
+            )];
+            if !report.starters.is_empty() {
+                lines.push("First car (pass one with --starter):".into());
+                for starter in &report.starters {
+                    let name = starter.name.as_deref().unwrap_or("unnamed car");
+                    lines.push(format!("  {}: {name}", starter.id));
+                }
+            }
+            lines.extend(report.reasons.clone());
+            lines.join("\n")
         })
     } else {
         let report: Applied = serde_json::from_value(value)?;
@@ -172,11 +192,39 @@ fn edit(context: &Context, args: &StoryArgs) -> Result<()> {
             return Err(Failure::refused("Unsupported story apply result."));
         }
         context.emit(&report, || {
+            let granted = report
+                .starter
+                .as_ref()
+                .map(|id| format!(" First car {id} is in garage slot 0."))
+                .unwrap_or_default();
             format!(
-                "Story set to {}. Backup: {}.",
+                "Story set to {}. Backup: {}.{granted}",
                 report.target_checkpoint, report.backup.id
             )
         })
+    }
+}
+
+/// The game's long car names from the installation, when it can be read.
+/// The server's content has none; a missing name stays `null`.
+fn name_starters(report: &mut Preview, data: &Path) {
+    let mut content = profile::content::Content::default();
+    let (install_dir, locale) = platform::game_registration();
+    let registration = profile::Registration {
+        install_dir,
+        locale,
+    };
+    if profile::localize(&mut content, data, None, None, registration).is_err() {
+        return;
+    }
+    let Some(names) = content.car_names else {
+        return;
+    };
+    for starter in &mut report.starters {
+        let definition = nfs_services::story::starters::parse(&starter.id);
+        starter.name = definition
+            .and_then(|definition| names.get(&definition))
+            .and_then(|entry| entry.names.long.clone());
     }
 }
 

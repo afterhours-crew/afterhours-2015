@@ -312,5 +312,52 @@ fn destination_path(
     Ok(read_destination(&mut graph, &links, &progression, root, conditional)?.0)
 }
 
+/// The intro sequence in which the player picks a first car.
+pub const STARTER_SELECTION: &str = "gameplay/progression/intro/introcarselectsequence";
+
+/// The first-car choice as authored: the selection sequence's award
+/// definitions, in the intro garage's slot order, and the objective its one
+/// participant-event relay completes. The two sources must name the same cars.
+pub fn starters(index: &mut AssetIndex) -> Result<nfs_services::story::starters::Starters, Error> {
+    let program = sequences::program::extract(index, STARTER_SELECTION)?;
+    let garage = crate::garage::starter::extract(index)?;
+    let awards = program
+        .services
+        .values()
+        .filter_map(|service| match service {
+            sequences::program::Service::AwardItem { definition } => Some(*definition),
+            _ => None,
+        })
+        .collect();
+    let relays = program
+        .links
+        .values()
+        .flat_map(|links| links.values())
+        .filter_map(|link| link.relay.as_ref().map(|relay| relay.objective))
+        .collect();
+    let slots = garage.slots.iter().map(|slot| slot.definition).collect();
+    combine_starters(awards, relays, slots)
+}
+fn combine_starters(
+    awards: std::collections::BTreeSet<[u8; 16]>,
+    relays: Vec<u64>,
+    slots: Vec<[u8; 16]>,
+) -> Result<nfs_services::story::starters::Starters, Error> {
+    let [objective] = relays.as_slice() else {
+        return Err(bad("starter selection needs exactly one objective relay"));
+    };
+    if slots.is_empty()
+        || slots.len() > nfs_services::story::starters::MAX_CHOICES
+        || awards != slots.iter().copied().collect()
+        || awards.len() != slots.len()
+    {
+        return Err(bad("starter awards differ from the intro garage slots"));
+    }
+    Ok(nfs_services::story::starters::Starters {
+        objective: *objective,
+        choices: slots,
+    })
+}
+
 #[cfg(test)]
 mod tests;

@@ -369,3 +369,95 @@ fn sqlite_restart_between_award_and_completion_retains_choice() {
     drop(repo);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn skipping_the_choice_grants_one_listed_starter_with_the_jump_or_refuses() {
+    use super::starters::{Choice, Starters};
+    let repo = MemoryRepository::default();
+    let who = account(13);
+    let c = catalog();
+    let p = policy(&c);
+    let inv = inventory();
+    let before = init(&repo, who);
+    repo.apply(
+        who,
+        &Batch {
+            id: 2,
+            expected_generation: before.generation,
+            ops: vec![Op::SetGarage(nfs_storage::GarageSlots::default())],
+        },
+        Timestamp(2),
+    )
+    .unwrap();
+    let before = repo.snapshot(who).unwrap();
+    let starters = Starters {
+        objective: OBJECTIVE,
+        choices: vec![[1; 16]],
+    };
+    let choice = |definition| {
+        Some(Choice {
+            definition,
+            catalog: &inv,
+        })
+    };
+    let jump = |target, choice| {
+        p.jump_with_starter(
+            &before,
+            before.generation,
+            50,
+            target,
+            Some(&starters),
+            choice,
+        )
+    };
+    assert!(
+        !p.starter_due(&before, &starters, Checkpoint::Objective(OBJECTIVE))
+            .unwrap()
+    );
+    assert!(
+        p.starter_due(&before, &starters, Checkpoint::Objective(7))
+            .unwrap()
+    );
+    assert!(jump(Checkpoint::Objective(7), None).is_err());
+    assert!(jump(Checkpoint::Objective(7), choice([4; 16])).is_err());
+    assert!(jump(Checkpoint::Objective(OBJECTIVE), choice([1; 16])).is_err());
+    assert!(matches!(
+        jump(Checkpoint::Objective(OBJECTIVE), None).unwrap(),
+        Prepared::Mutation(_)
+    ));
+    let Prepared::Mutation(batch) = jump(Checkpoint::AfterIntro, choice([1; 16])).unwrap() else {
+        panic!()
+    };
+    let saved = apply(&repo, who, Prepared::Mutation(batch));
+    let receipt = p.reward(&saved, OBJECTIVE).unwrap().unwrap();
+    assert_eq!(saved.garage.unwrap().0[0], Some(receipt.item));
+    assert_eq!(p.starter(&saved, &starters).unwrap(), Some([1; 16]));
+    assert!(
+        p.inspect(&saved)
+            .unwrap()
+            .milestones
+            .iter()
+            .all(|m| m.completed)
+    );
+    assert!(
+        !p.starter_due(&saved, &starters, Checkpoint::AfterIntro)
+            .unwrap()
+    );
+    assert_eq!(
+        p.jump_with_starter(
+            &saved,
+            before.generation,
+            50,
+            Checkpoint::AfterIntro,
+            Some(&starters),
+            choice([1; 16])
+        )
+        .unwrap(),
+        Prepared::Replayed
+    );
+    // The award receipt also refuses a later in-game grant of another car.
+    assert!(
+        p.grant_vehicle(&saved, saved.generation, OBJECTIVE, [4; 16], &inv)
+            .is_err()
+    );
+}

@@ -385,6 +385,10 @@ pub enum Capability {
     /// `story --preview` and exact preview proofs for server-owned edits.
     /// Each checkpoint's `can_apply` still gates unsupported restart paths.
     StoryPreview,
+    /// First-car choices in `story-preview` (`starters`), and `--starter` on
+    /// `story --preview` and `--apply` to grant one when a skip passes the
+    /// car choice.
+    StoryStarter,
     /// `map-feed` events with `--events` on `serve` and `start`: live
     /// positions of the players' cars, traffic and roaming rivals.
     MapFeed,
@@ -395,7 +399,7 @@ pub enum Capability {
 }
 
 /// Capabilities of this build, in a fixed order.
-pub const CAPABILITIES: [Capability; 11] = [
+pub const CAPABILITIES: [Capability; 12] = [
     Capability::Profile,
     Capability::Sessions,
     Capability::Events,
@@ -407,6 +411,7 @@ pub const CAPABILITIES: [Capability; 11] = [
     Capability::Api,
     Capability::Story,
     Capability::StoryPreview,
+    Capability::StoryStarter,
 ];
 
 /// Identity of the program the launcher library is running in.

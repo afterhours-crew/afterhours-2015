@@ -29,6 +29,23 @@ pub struct Preview {
     pub reopens: Vec<Milestone>,
     pub can_apply: bool,
     pub reasons: Vec<String>,
+    /// First-car choices, listed only when this change completes the car
+    /// choice on a save without a starter. Apply then requires one of them.
+    #[serde(default)]
+    pub starters: Vec<Starter>,
+    /// The choice this preview's `plan_id` binds, from `--starter`.
+    #[serde(default)]
+    pub starter: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "story-schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Starter {
+    /// Item definition GUID, 32 lowercase hexadecimal digits.
+    pub id: String,
+    /// The game's car name when the installation provides one.
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -52,4 +69,7 @@ pub struct Applied {
     pub target_checkpoint: String,
     pub replayed: bool,
     pub backup: Backup,
+    /// The first car granted into garage slot 0 by this edit, once.
+    #[serde(default)]
+    pub starter: Option<String>,
 }

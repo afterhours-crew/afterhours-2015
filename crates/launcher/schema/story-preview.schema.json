@@ -17,6 +17,27 @@
         "label"
       ],
       "type": "object"
+    },
+    "Starter": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Item definition GUID, 32 lowercase hexadecimal digits.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The game's car name when the installation provides one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
     }
   },
   "properties": {
@@ -57,6 +78,22 @@
     "source_checkpoint": {
       "type": "string"
     },
+    "starter": {
+      "default": null,
+      "description": "The choice this preview's `plan_id` binds, from `--starter`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "starters": {
+      "default": [],
+      "description": "First-car choices, listed only when this change completes the car\nchoice on a save without a starter. Apply then requires one of them.",
+      "items": {
+        "$ref": "#/definitions/Starter"
+      },
+      "type": "array"
+    },
     "target_checkpoint": {
       "type": "string"
     },
@@ -78,7 +115,9 @@
     "completes",
     "reopens",
     "can_apply",
-    "reasons"
+    "reasons",
+    "starters",
+    "starter"
   ],
   "title": "Preview",
   "type": "object"
