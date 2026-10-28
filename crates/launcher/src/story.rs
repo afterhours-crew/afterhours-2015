@@ -5,15 +5,23 @@
 //! The saved story view, using the same objective rules as the game server.
 use crate::{
     exit::{Failure, Result},
-    paths, profile, session,
+    paths,
+    profile::{self, images::CarImages},
+    session,
 };
 use nfs_services::{
     progression::{Catalog, Settings},
-    story::{Policy, View},
+    story::{
+        Policy, View,
+        editing::{Milestone, Preview},
+    },
 };
 use schemars::JsonSchema;
 use serde::Serialize;
-use std::{io::Read, path::Path};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct StoryCheckpoint {
@@ -141,6 +149,97 @@ pub(crate) fn build(id: &str, catalog: &Catalog, state: View, running: bool) -> 
         session_running: running,
         can_edit: false,
         warnings,
+    }
+}
+
+/// One first-car choice of a story preview, with what this computer knows of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[schemars(rename = "Starter")]
+#[serde(deny_unknown_fields)]
+pub struct StarterChoice {
+    /// Item definition GUID, 32 lowercase hexadecimal digits; pass it as
+    /// `--starter`.
+    pub id: String,
+    /// The game's long car name from the installation; `null` when it
+    /// cannot be read.
+    pub name: Option<String>,
+    /// The car's decoded pictures, as on profile cars; `null` until
+    /// `car-images` has run for the current content, or when the set has
+    /// none for this car.
+    pub image: Option<CarImages>,
+}
+
+/// `story --preview --json`: the server's preview of a story edit, with
+/// names and pictures for its first-car choices.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[schemars(rename = "Preview")]
+#[serde(deny_unknown_fields)]
+pub struct PreviewReport {
+    pub version: u32,
+    pub account_id: String,
+    pub generation: String,
+    pub source_checkpoint: String,
+    pub target_checkpoint: String,
+    pub operation_id: String,
+    /// Binds the exact save file, account, generation, target, first car and
+    /// prepared rules.
+    pub plan_id: String,
+    pub completes: Vec<Milestone>,
+    pub reopens: Vec<Milestone>,
+    pub can_apply: bool,
+    pub reasons: Vec<String>,
+    /// First-car choices, listed only when this change completes the car
+    /// choice on a save without a starter. Apply then requires one of them.
+    pub starters: Vec<StarterChoice>,
+    /// The choice this preview's `plan_id` binds, from `--starter`.
+    pub starter: Option<String>,
+    /// The directory of the decoded car images; `null` until `car-images`
+    /// has run for the current content.
+    pub car_images: Option<PathBuf>,
+}
+
+impl PreviewReport {
+    /// Attach names and pictures from `content` to the server's preview.
+    pub fn new(preview: Preview, content: &profile::content::Content) -> Self {
+        let starters = preview
+            .starters
+            .into_iter()
+            .map(|starter| {
+                let definition = nfs_services::story::starters::parse(&starter.id);
+                let name = definition
+                    .and_then(|d| content.car_names.as_ref()?.get(&d))
+                    .and_then(|entry| entry.names.long.clone())
+                    .or(starter.name);
+                let image = content
+                    .car_images
+                    .as_ref()
+                    .and_then(|cached| cached.get(&starter.id));
+                StarterChoice {
+                    id: starter.id,
+                    name,
+                    image,
+                }
+            })
+            .collect();
+        Self {
+            version: preview.version,
+            account_id: preview.account_id,
+            generation: preview.generation,
+            source_checkpoint: preview.source_checkpoint,
+            target_checkpoint: preview.target_checkpoint,
+            operation_id: preview.operation_id,
+            plan_id: preview.plan_id,
+            completes: preview.completes,
+            reopens: preview.reopens,
+            can_apply: preview.can_apply,
+            reasons: preview.reasons,
+            starters,
+            starter: preview.starter,
+            car_images: content
+                .car_images
+                .as_ref()
+                .map(|cached| cached.directory.clone()),
+        }
     }
 }
 

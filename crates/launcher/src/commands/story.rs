@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::Context;
+use crate::story::PreviewReport;
 use crate::{
     cli::StoryArgs,
     exit::{Failure, Result},
@@ -164,13 +165,15 @@ fn edit(context: &Context, args: &StoryArgs) -> Result<()> {
         Duration::from_secs(30),
     )?;
     if args.preview.is_some() {
-        let mut report: Preview = serde_json::from_value(value)?;
-        if report.version != 1 || report.account_id != id {
+        let preview: Preview = serde_json::from_value(value)?;
+        if preview.version != 1 || preview.account_id != id {
             return Err(Failure::refused("Unsupported story preview result."));
         }
-        if !report.starters.is_empty() {
-            name_starters(&mut report, saves.data());
+        let mut known = profile::content::Content::default();
+        if !preview.starters.is_empty() {
+            describe_starters(&mut known, saves.data(), &content.directory);
         }
+        let report = PreviewReport::new(preview, &known);
         context.emit(&report, || {
             let mut lines = vec![format!(
                 "{} → {}",
@@ -205,27 +208,19 @@ fn edit(context: &Context, args: &StoryArgs) -> Result<()> {
     }
 }
 
-/// The game's long car names from the installation, when it can be read.
-/// The server's content has none; a missing name stays `null`.
-fn name_starters(report: &mut Preview, data: &Path) {
-    let mut content = profile::content::Content::default();
+/// The game's long car names from the installation and the decoded car
+/// pictures of this content, when either can be read; the server's content
+/// has neither. Anything unavailable stays `null`.
+fn describe_starters(known: &mut profile::content::Content, data: &Path, content: &Path) {
+    if let Some(fingerprint) = content.file_name().and_then(|name| name.to_str()) {
+        known.car_images = profile::images::load(data, fingerprint).ok().flatten();
+    }
     let (install_dir, locale) = platform::game_registration();
     let registration = profile::Registration {
         install_dir,
         locale,
     };
-    if profile::localize(&mut content, data, None, None, registration).is_err() {
-        return;
-    }
-    let Some(names) = content.car_names else {
-        return;
-    };
-    for starter in &mut report.starters {
-        let definition = nfs_services::story::starters::parse(&starter.id);
-        starter.name = definition
-            .and_then(|definition| names.get(&definition))
-            .and_then(|entry| entry.names.long.clone());
-    }
+    let _ = profile::localize(known, data, None, None, registration);
 }
 
 #[cfg(test)]

@@ -88,3 +88,66 @@ fn missing_bad_or_oversized_catalog_never_changes_the_account() {
     drop(repo);
     std::fs::remove_dir_all(data).unwrap();
 }
+
+#[test]
+fn preview_starters_carry_the_decoded_car_pictures_and_their_set() {
+    use crate::profile::images::{self, tests as fixtures};
+    use nfs_services::story::editing::Starter;
+    const CAR: &str = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
+    const UNPICTURED: &str = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b";
+    let preview = Preview {
+        version: 1,
+        account_id: "01".repeat(16),
+        generation: "4".into(),
+        source_checkpoint: "7".into(),
+        target_checkpoint: "after-intro".into(),
+        operation_id: "5".into(),
+        plan_id: "a".repeat(64),
+        completes: vec![],
+        reopens: vec![],
+        can_apply: false,
+        reasons: vec!["Choose a first car to skip past the car choice.".into()],
+        starters: [CAR, UNPICTURED]
+            .map(|id| Starter {
+                id: id.into(),
+                name: None,
+            })
+            .into(),
+        starter: None,
+    };
+    // Before `car-images` has run there is no set and no picture.
+    let none = PreviewReport::new(preview.clone(), &profile::content::Content::default());
+    assert_eq!(none.car_images, None);
+    assert!(none.starters.iter().all(|s| s.image.is_none()));
+    crate::contract::testing::validate("story-preview", &none);
+
+    let (data, game) = fixtures::data_with_content("story-preview-images");
+    fixtures::write_installation(&game, &[(CAR, "A_MED", "A_LARGE"), (UNPICTURED, "", "")]);
+    let prepared = images::prepare(
+        &data,
+        fixtures::FINGERPRINT,
+        &game,
+        nfs_frostbite::Limits::default(),
+    )
+    .unwrap();
+    let content = profile::content::Content {
+        car_images: images::load(&data, fixtures::FINGERPRINT).unwrap(),
+        ..Default::default()
+    };
+    let report = PreviewReport::new(preview, &content);
+    assert_eq!(report.car_images.as_ref(), Some(&prepared.cached.directory));
+    let image = report.starters[0].image.clone().unwrap();
+    let medium = image.medium.unwrap();
+    assert!(medium.path.starts_with(&prepared.cached.directory) && medium.path.is_file());
+    assert!(medium.file.starts_with("car-images/") && medium.file.ends_with(".png"));
+    assert!(image.large.is_some());
+    assert_eq!(
+        report.starters[1].image, None,
+        "the set has no picture for it"
+    );
+    assert_eq!(report.starters[0].id, CAR);
+    assert_eq!(report.plan_id, "a".repeat(64));
+    crate::contract::testing::validate("story-preview", &report);
+    std::fs::remove_dir_all(data).unwrap();
+    std::fs::remove_dir_all(game).unwrap();
+}
