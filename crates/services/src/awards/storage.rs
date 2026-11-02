@@ -205,6 +205,14 @@ impl State {
     }
 }
 
+/// Whether the account holds the awards document (initialized or partial).
+/// Readers that only correct existing records skip uninitialized accounts.
+pub fn present(snapshot: &Snapshot) -> bool {
+    NAMES
+        .iter()
+        .any(|name| snapshot.tables.contains_key(&key(name)))
+}
+
 /// Explicit local initialization: no records/social history/entitlement grants.
 /// Existing state is never replaced, and partial state is never repaired with
 /// zeros. Run only when this account's owned awards service is selected.

@@ -64,7 +64,9 @@ const CASH_EARNED: &str = "CashEarned";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Completion {
-    /// The race-event ID: the djb2-xor hash of the game-mode ID asset name.
+    /// The standard race-event ID: the djb2-xor hash of the game-mode ID asset
+    /// name, after the installed NarrativeToStandardEventMap for a story variant.
+    /// Story and normal variants share this row (E1283).
     pub event_id: u32,
     /// The SpeedWall category of the event, the record's type string.
     pub kind: String,
@@ -173,6 +175,103 @@ pub fn prepare(
     };
     batch.validate()?;
     Ok(batch)
+}
+
+/// Retry keys of the narrative-record correction: this namespace with the
+/// snapshot generation it was prepared against. A retry at that generation is
+/// answered from history; once applied, no narrative row remains to fold.
+pub const NARRATIVE_FOLD_NAMESPACE: u64 = 1 << 53;
+
+/// Correct records kept under a narrative event ID by earlier local builds
+/// (E1282: rows 3196290035 and 3239042131). The official server records the
+/// story and normal variants of an event in one row under the standard event
+/// of the installed NarrativeToStandardEventMap and lists no narrative ID
+/// (E1283), so each mapped narrative race-event row folds into its standard
+/// row (attempts add, the best position is kept, the standard row keeps its
+/// screenshot unless it has none) and each narrative sprint row folds the same
+/// way. `standard` maps narrative record IDs to standard event IDs. `None`
+/// when the account holds no such row; no account is initialized here.
+pub fn fold_narrative(
+    snapshot: &Snapshot,
+    standard: &std::collections::BTreeMap<u32, u32>,
+) -> Result<Option<Batch>, inventory::Error> {
+    let mut ops = Vec::new();
+    if awards::present(snapshot) {
+        let mut state = awards::State::load(snapshot).map_err(|_| nfs_storage::Error::Config)?;
+        let mut changed = false;
+        for (&narrative, &event) in standard {
+            if narrative == event {
+                continue;
+            }
+            let Some(at) = state.events.iter().position(|(id, _)| *id == narrative) else {
+                continue;
+            };
+            changed = true;
+            let (_, old) = state.events.remove(at);
+            match state.events.iter_mut().find(|(id, _)| *id == event) {
+                Some((_, kept)) => {
+                    if kept.kind != old.kind {
+                        return Err(nfs_storage::Error::Config.into());
+                    }
+                    kept.attempts = kept
+                        .attempts
+                        .checked_add(old.attempts)
+                        .ok_or(nfs_storage::Error::Bounds)?;
+                    kept.position = kept.position.min(old.position);
+                    if kept.record.screenshot == 0 {
+                        kept.record.screenshot = old.record.screenshot;
+                    }
+                }
+                None => state.events.insert(
+                    at,
+                    (
+                        event,
+                        awards::Event {
+                            record: awards::Record {
+                                name: event.to_string(),
+                                ..old.record
+                            },
+                            ..old
+                        },
+                    ),
+                ),
+            }
+        }
+        if changed {
+            ops.extend(state.operations().map_err(|_| nfs_storage::Error::Bounds)?);
+        }
+    }
+    if let Some(op) = crate::speedwall::records::fold_narrative(snapshot, standard)? {
+        ops.push(op);
+    }
+    if ops.is_empty() {
+        return Ok(None);
+    }
+    let batch = Batch {
+        id: NARRATIVE_FOLD_NAMESPACE | snapshot.generation,
+        expected_generation: snapshot.generation,
+        ops,
+    };
+    batch.validate()?;
+    Ok(Some(batch))
+}
+
+/// Apply [`fold_narrative`] to the current account and return the snapshot to
+/// read from. A concurrent writer's conflict leaves the rows for the next read.
+pub fn normalize_narrative(
+    repository: &dyn nfs_storage::InventoryRepository,
+    account: nfs_storage::AccountId,
+    standard: &std::collections::BTreeMap<u32, u32>,
+    snapshot: Snapshot,
+    now: nfs_storage::Timestamp,
+) -> Result<Snapshot, inventory::Error> {
+    let Some(batch) = fold_narrative(&snapshot, standard)? else {
+        return Ok(snapshot);
+    };
+    match repository.apply(account, &batch, now) {
+        Ok(_) | Err(nfs_storage::Error::Conflict) => Ok(repository.snapshot(account)?),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[cfg(test)]

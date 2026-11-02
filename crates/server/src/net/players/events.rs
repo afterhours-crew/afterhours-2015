@@ -2453,7 +2453,7 @@ impl PlayerListener {
                 .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
                 .map(u32::from),
             event: Some(nfs_services::event_rewards::Completion {
-                event_id: content.record_id(),
+                event_id: content.standard_event(),
                 kind: content.category().to_owned(),
                 position: u32::try_from(finish.position - 1)
                     .map_err(|_| replication::Error::Bound)?,

@@ -103,6 +103,8 @@ pub struct Service {
     category_unlocks: Option<Arc<nfs_services::category_unlocks::Policy>>,
     unlock_notifications: Option<Arc<nfs_services::messages::unlocks::Policy>>,
     records: Option<Arc<dyn nfs_storage::records::Repository>>,
+    /// Narrative record ID to standard event ID of the prepared events.
+    narrative_events: Option<Arc<std::collections::BTreeMap<u32, u32>>>,
     workers: Arc<Semaphore>,
 }
 impl Service {
@@ -116,6 +118,7 @@ impl Service {
             category_unlocks: None,
             unlock_notifications: None,
             records: None,
+            narrative_events: None,
             workers: Arc::new(Semaphore::new(WORKERS)),
         }
     }
@@ -212,6 +215,13 @@ impl Profile {
             .map_err(|_| crate::Failure::ProfileConfig)?;
         self.service.unlock_notifications = Some(Arc::new(policy));
         Ok(self)
+    }
+
+    /// Correct race-event and sprint records an earlier build kept under a
+    /// narrative event ID whenever this account is read for them.
+    pub fn with_narrative_events(mut self, events: std::collections::BTreeMap<u32, u32>) -> Self {
+        self.service.narrative_events = (!events.is_empty()).then(|| Arc::new(events));
+        self
     }
 
     pub(super) fn bind_records(
@@ -490,6 +500,17 @@ impl Profile {
                 } else {
                     snapshot
                 };
+                let snapshot = match &service.narrative_events {
+                    Some(events) => nfs_services::event_rewards::normalize_narrative(
+                        service.repository.as_ref(),
+                        account,
+                        events,
+                        snapshot,
+                        now,
+                    )
+                    .map_err(|_| crate::Failure::ProfileConfig)?,
+                    None => snapshot,
+                };
                 tables
                     .ensure_loaded(service.repository.as_ref(), account, snapshot, now)
                     .map_err(|_| crate::Failure::ProfileConfig)
@@ -552,13 +573,25 @@ impl Profile {
                 let applied = match &event {
                     // An event completion's rewards commit as one transaction.
                     Some(event) => {
-                        nfs_services::awards::ensure_empty(
+                        let snapshot = nfs_services::awards::ensure_empty(
                             service.repository.as_ref(),
                             account,
                             snapshot,
                             now,
                         )
                         .map_err(|_| Error::Inventory(nfs_storage::Error::Config.into()))?;
+                        // Fold legacy narrative rows first, so this completion
+                        // adds to the one standard row.
+                        if let Some(events) = &service.narrative_events {
+                            nfs_services::event_rewards::normalize_narrative(
+                                service.repository.as_ref(),
+                                account,
+                                events,
+                                snapshot,
+                                now,
+                            )
+                            .map_err(Error::Inventory)?;
+                        }
                         nfs_services::event_rewards::commit(
                             service.repository.as_ref(),
                             account,

@@ -7,6 +7,7 @@ use nfs_storage::{AccountId, InventoryRepository, MemoryRepository, SqliteReposi
 use nfs_world_core::items::{
     Definition, DefinitionClass, DefinitionFlags, Derived, InventoryCatalog, OwnershipLevel,
 };
+mod narrative;
 mod story;
 
 fn account(n: u8) -> AccountId {

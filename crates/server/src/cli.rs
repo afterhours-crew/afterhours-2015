@@ -1305,6 +1305,12 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
     {
         inventory = Some(profile.with_unlock_notifications(policy)?);
     }
+    // Earlier builds recorded story finishes under the narrative event ID.
+    if let Some(catalog) = &events
+        && let Some(profile) = inventory.take()
+    {
+        inventory = Some(profile.with_narrative_events(catalog.narrative_events()));
+    }
     let resume = match (&inventory, &progression) {
         (Some(profile), Some(progression)) => {
             let now = std::time::SystemTime::now()
