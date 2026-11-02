@@ -168,20 +168,31 @@ fn mutations_require_owner_supported_address_complete_frame_and_storage() {
 
 struct Failing;
 impl Repository for Failing {
-    fn get(&self, _: AccountId, _: &str) -> Result<Option<Record>, nfs_storage::Error> {
-        Err(nfs_storage::Error::Storage)
-    }
-    fn put(
+    fn get_in(
         &self,
         _: AccountId,
+        _: nfs_storage::records::Category,
+        _: &str,
+    ) -> Result<Option<Record>, nfs_storage::Error> {
+        Err(nfs_storage::Error::Storage)
+    }
+    fn put_in(
+        &self,
+        _: AccountId,
+        _: nfs_storage::records::Category,
         _: &str,
         _: &str,
         _: &[u8],
         _: UnixMicros,
-    ) -> Result<Record, nfs_storage::Error> {
+    ) -> Result<nfs_storage::records::Stored, nfs_storage::Error> {
         Err(nfs_storage::Error::Storage)
     }
-    fn delete(&self, _: AccountId, _: &str) -> Result<(), nfs_storage::Error> {
+    fn delete_in(
+        &self,
+        _: AccountId,
+        _: nfs_storage::records::Category,
+        _: &str,
+    ) -> Result<(), nfs_storage::Error> {
         Err(nfs_storage::Error::Storage)
     }
 }

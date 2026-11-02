@@ -5,7 +5,7 @@
 use crate::record::{Direction, Recorder};
 use nfs_storage::{
     AccountId,
-    records::{Record, Repository, UnixMicros},
+    records::{Category, Record, Repository, UnixMicros},
 };
 use std::{
     sync::{
@@ -95,6 +95,7 @@ struct RecordRequest<'a> {
     user: i64,
     owner: i64,
     owner_type: u8,
+    category: Category,
     name: &'a str,
     operation: Operation<'a>,
 }
@@ -239,13 +240,16 @@ fn inspect(bytes: &[u8]) -> Result<Option<Request<'_>>, Stop> {
             let (prefix, name) = tail
                 .split_once("/records/")
                 .ok_or(Stop::UnsupportedRequest)?;
-            let owner_type = match prefix {
-                "nfs-rivals-common/categories/Pictures" => 1,
-                "nfs-2016-pc/categories/Liveries" => 2,
+            // Pictures are addressed through the account; liveries and the
+            // post-race screenshots (E1283) belong to the persona.
+            let (owner_type, category) = match prefix {
+                "nfs-rivals-common/categories/Pictures" => (1, Category::Liveries),
+                "nfs-2016-pc/categories/Liveries" => (2, Category::Liveries),
+                "nfs-2016-pc/categories/Screenshots" => (2, Category::Screenshots),
                 _ => return Err(Stop::UnsupportedRequest),
             };
             if name.is_empty()
-                || name.len() > 128
+                || name.len() > category.max_name_bytes()
                 || !name
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
@@ -287,7 +291,11 @@ fn inspect(bytes: &[u8]) -> Result<Option<Request<'_>>, Stop> {
                     let content_type =
                         std::str::from_utf8(get("content-type").ok_or(Stop::InvalidHttp)?)
                             .map_err(|_| Stop::InvalidHttp)?;
-                    if content_type != "image/jpeg" && content_type != "application/octet-stream" {
+                    // Snapshots are uploaded as JPEG only (E1282, E1283).
+                    if content_type != "image/jpeg"
+                        && (content_type != "application/octet-stream"
+                            || category == Category::Screenshots)
+                    {
                         return Err(Stop::UnsupportedRequest);
                     }
                     Operation::Put {
@@ -295,7 +303,13 @@ fn inspect(bytes: &[u8]) -> Result<Option<Request<'_>>, Stop> {
                         bytes: &bytes[end..],
                     }
                 }
-                "DELETE" if owner_type == 2 && update.is_none() && subrecord.is_none() => {
+                // No screenshot deletion was observed; it stays unsupported.
+                "DELETE"
+                    if owner_type == 2
+                        && category == Category::Liveries
+                        && update.is_none()
+                        && subrecord.is_none() =>
+                {
                     Operation::Delete
                 }
                 _ => return Err(Stop::UnsupportedRequest),
@@ -304,6 +318,7 @@ fn inspect(bytes: &[u8]) -> Result<Option<Request<'_>>, Stop> {
                 user: integer(get("x-user-id").ok_or(Stop::InvalidHttp)?)?,
                 owner: owner.ok_or(Stop::InvalidHttp)?,
                 owner_type,
+                category,
                 name,
                 operation,
             })
@@ -392,6 +407,44 @@ fn record_wire(record: &Record, head: bool) -> Vec<u8> {
     }
     out
 }
+/// The ByteVault upsertRecord reply for a committed screenshot record (E1283,
+/// Amy Hard/Medium): `201 Created` for a new record and `200 OK` for an
+/// overwrite, the upsertRecord headers, `x-lastupdate` and an `etag` that is
+/// the MD5 of the stored payload (all 79 official upserts), and the record
+/// description with this record's own times and the persona owner.
+fn upsert_wire(name: &str, stored: &nfs_storage::records::Stored, persona: i64) -> Vec<u8> {
+    let status = if stored.created {
+        "201 Created"
+    } else {
+        "200 OK"
+    };
+    let record = &stored.record;
+    let etag = openssl::hash::hash(openssl::hash::MessageDigest::md5(), &record.bytes)
+        .map(|digest| {
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    // Field order as observed; the name is a validated ASCII record name.
+    let body = format!(
+        "{{\"recordName\":\"{name}\",\"lastUpdateTime\":{},\"creationTime\":{},\"owner\":{{\"type\":\"NUCLEUS_PERSONA\",\"id\":{persona}}}}}",
+        record.updated.0, record.created.0
+    );
+    let mut wire = format!(
+        "HTTP/1.1 {status}\r\nx-blaze-errorcode: 0\r\nx-blaze-component: bytevault\r\nx-blaze-command: upsertRecord\r\nx-lastupdate: {}\r\n",
+        record.updated.0
+    );
+    if !etag.is_empty() {
+        wire.push_str(&format!("etag: {etag}\r\n"));
+    }
+    wire.push_str(&format!(
+        "content-type: application/json;charset=utf-8\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ));
+    wire.into_bytes()
+}
 fn record_answer(
     record: RecordRequest<'_>,
     records: &LocalRecords,
@@ -404,7 +457,7 @@ fn record_answer(
                 return Ok(missing_record());
             };
             match store
-                .get(*account, record.name)
+                .get_in(*account, record.category, record.name)
                 .map_err(|_| Stop::Storage)?
             {
                 Some(value) => Ok((
@@ -419,18 +472,26 @@ fn record_answer(
             bytes,
         } => {
             let (store, account) = storage.ok_or(Stop::UnsupportedRequest)?;
-            let value = store
-                .put(
+            let stored = store
+                .put_in(
                     *account,
+                    record.category,
                     record.name,
                     content_type,
                     bytes,
                     now.ok_or(Stop::InvalidHttp)?,
                 )
                 .map_err(|_| Stop::Storage)?;
-            // The generic client PUT callback consumes status only. A success is
-            // emitted only after the owned repository has committed the payload.
-            Ok((Stop::Stored,format!("HTTP/1.1 200 OK\r\nX-LASTUPDATE: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",value.updated.0).into_bytes()))
+            // A success is emitted only after the owned repository has
+            // committed the payload.
+            Ok((
+                Stop::Stored,
+                match record.category {
+                    // The generic client PUT callback consumes status only.
+                    Category::Liveries => format!("HTTP/1.1 200 OK\r\nX-LASTUPDATE: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",stored.record.updated.0).into_bytes(),
+                    Category::Screenshots => upsert_wire(record.name, &stored, record.owner),
+                },
+            ))
         }
         Operation::Delete => {
             let (store, account) = storage.ok_or(Stop::UnsupportedRequest)?;

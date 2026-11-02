@@ -218,7 +218,14 @@ answers `KICKBACK_ERR_NOT_FOUND` (codes from the client's error-name tables).
 The post-race automatic screenshot (`2053/8 addPendingScreenshot`) receives a
 session-local record id from the injected clock and the request `NAME` as its
 record name; `2053/9 commitScreenshot` of that id answers the account counters,
-and an unknown id answers `KICKBACK_ERR_NOT_FOUND`. Image bytes are not stored.
+and an unknown id answers `KICKBACK_ERR_NOT_FOUND`. Between the two, the client
+uploads the picture and its thumbnail to the auxiliary record service as
+`PUT .../nfs-2016-pc/categories/Screenshots/records/<RECN>` and `<RECN>p`
+(JPEG). They are stored as the persona's own records, apart from liveries and
+with their own bounds (256 records, 48 MiB, 512 KiB each), and answered like
+the official upsertRecord: `201 Created` for a new record, `200 OK` for an
+overwrite, an MD5 `etag` and the record description. The owner can read them
+back; other owners are refused and deletion is not offered.
 A missing speedwall row remains unsupported.
 
 Leaving the current world (`4/22 leaveGameByGroup`) answers an empty
