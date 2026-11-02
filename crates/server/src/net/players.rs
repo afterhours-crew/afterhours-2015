@@ -147,6 +147,8 @@ pub(super) struct PlayerListener {
     rival_content: Option<std::sync::Arc<crate::rival_content::Content>>,
     rival_population: Option<crate::rival_content::population::Population>,
     rivals_failed: bool,
+    /// Rival and traffic randomness, keyed by the session's injected words.
+    ai_random: crate::seeds::AiRandom,
     /// Human sync, rival-source collection, rival sync; fixed-size counters.
     optional_map_failures: [usize; 3],
     /// Waiting, arrive, crash: counted only when the fallback is committed.
@@ -1043,6 +1045,7 @@ impl PlayerListener {
             rival_content: None,
             rival_population: None,
             rivals_failed: false,
+            ai_random: crate::seeds::AiRandom::default(),
             optional_map_failures: [0; 3],
             sequence_fallbacks: [0; 3],
             scoring_failed: false,
@@ -1154,6 +1157,10 @@ impl PlayerListener {
     }
     pub(super) fn with_arrivals(mut self, arrivals: Option<nfs_world::arrival::Arrivals>) -> Self {
         self.arrivals = arrivals;
+        self
+    }
+    pub(super) fn with_ai_random(mut self, random: crate::seeds::AiRandom) -> Self {
+        self.ai_random = random;
         self
     }
     pub(super) fn with_rivals(

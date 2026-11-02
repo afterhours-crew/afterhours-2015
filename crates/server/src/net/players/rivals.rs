@@ -3,7 +3,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 use super::*;
 use crate::rival_content::population::{Focus, Input};
-use nfs_world::application::Random;
 
 type MapError = (&'static str, Option<u16>, replication::Error);
 
@@ -163,7 +162,11 @@ impl PlayerListener {
             Input {
                 now,
                 focus: &focus,
-                random: crate::seeds::OsRandom.next_u32(),
+                random: self.ai_random.word(
+                    now,
+                    crate::seeds::AiStream::Rival,
+                    rivals.count() as u64,
+                ),
                 preserved: &preserved,
             },
         )?;

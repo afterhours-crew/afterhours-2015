@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 use super::*;
 use crate::traffic_content::population::{Focus, Input};
-use nfs_world::{application::Random, participants::Stage};
+use nfs_world::participants::Stage;
 
 pub(super) fn ai_departures(
     calls: &[nfs_world::participants::HostRpc],
@@ -91,8 +91,16 @@ impl PlayerListener {
                 now: now_ms,
                 focus: &focus,
                 random: [
-                    crate::seeds::OsRandom.next_u32(),
-                    crate::seeds::OsRandom.next_u32(),
+                    self.ai_random.word(
+                        now_ms,
+                        crate::seeds::AiStream::TrafficStart,
+                        population.count() as u64,
+                    ),
+                    self.ai_random.word(
+                        now_ms,
+                        crate::seeds::AiStream::TrafficCar,
+                        population.count() as u64,
+                    ),
                 ],
             },
         )?;

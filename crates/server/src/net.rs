@@ -1281,7 +1281,14 @@ pub async fn run_world<I: WorldIo>(
         host: binding.host(),
         host_index: 0,
     };
-    let Some(mut host) = Host::new(codec, ids, io.policy(), io.random()) else {
+    // The host draws the session's first words from the injected source; the
+    // AI is keyed by them, so a replay injecting the same words draws alike.
+    let session_words = crate::seeds::SessionWords::default();
+    let random = Box::new(crate::seeds::Tapped::new(
+        io.random(),
+        session_words.clone(),
+    ));
+    let Some(mut host) = Host::new(codec, ids, io.policy(), random) else {
         warn!(connection, "world host: unusable connection ids");
         return WorldEnd::Stopped;
     };
@@ -1391,6 +1398,7 @@ pub async fn run_world<I: WorldIo>(
         }
     };
     let mut listener = players::PlayerListener::new(persona)
+        .with_ai_random(crate::seeds::AiRandom::new(session_words))
         .with_connection(connection)
         .with_challenges(challenges)
         .with_progression(progression)
