@@ -79,8 +79,10 @@ fn upload_commits_exact_payload_before_ack_and_get_survives_reopen() {
     );
     let first = at(&request, &records, 5).unwrap();
     assert_eq!(first.0, Stop::Stored);
-    assert!(first.1.starts_with(b"HTTP/1.1 200 OK\r\n"));
-    assert!(body(&first.1).is_empty());
+    assert!(first.1.starts_with(b"HTTP/1.1 201 Created\r\n"));
+    assert!(body(&first.1).starts_with(
+        br#"{"recordName":"LiveryHeader2_0X1234","lastUpdateTime":5,"creationTime":5,"#
+    ));
     assert_eq!(
         store
             .get(account, "LiveryHeader2_0X1234")
@@ -89,7 +91,10 @@ fn upload_commits_exact_payload_before_ack_and_get_survives_reopen() {
             .bytes,
         payload
     );
-    assert_eq!(at(&request, &records, 20).unwrap(), first);
+    // An identical retry is an overwrite that keeps the record times.
+    let retry = at(&request, &records, 20).unwrap();
+    assert!(retry.1.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    assert_eq!(body(&retry.1), body(&first.1));
     let reopened = SqliteRecords(SqliteRepository::open_owned_directory(&temp.0).unwrap());
     let records = LocalRecords::new(7, 9)
         .unwrap()
@@ -168,20 +173,31 @@ fn mutations_require_owner_supported_address_complete_frame_and_storage() {
 
 struct Failing;
 impl Repository for Failing {
-    fn get(&self, _: AccountId, _: &str) -> Result<Option<Record>, nfs_storage::Error> {
-        Err(nfs_storage::Error::Storage)
-    }
-    fn put(
+    fn get_in(
         &self,
         _: AccountId,
+        _: nfs_storage::records::Category,
+        _: &str,
+    ) -> Result<Option<Record>, nfs_storage::Error> {
+        Err(nfs_storage::Error::Storage)
+    }
+    fn put_in(
+        &self,
+        _: AccountId,
+        _: nfs_storage::records::Category,
         _: &str,
         _: &str,
         _: &[u8],
         _: UnixMicros,
-    ) -> Result<Record, nfs_storage::Error> {
+    ) -> Result<nfs_storage::records::Stored, nfs_storage::Error> {
         Err(nfs_storage::Error::Storage)
     }
-    fn delete(&self, _: AccountId, _: &str) -> Result<(), nfs_storage::Error> {
+    fn delete_in(
+        &self,
+        _: AccountId,
+        _: nfs_storage::records::Category,
+        _: &str,
+    ) -> Result<(), nfs_storage::Error> {
         Err(nfs_storage::Error::Storage)
     }
 }
@@ -246,7 +262,7 @@ async fn fragmented_upload_and_disconnect_preserve_transaction_boundary() {
             }
         );
         if complete {
-            assert!(reply.starts_with(b"HTTP/1.1 200 OK\r\n"));
+            assert!(reply.starts_with(b"HTTP/1.1 201 Created\r\n"));
             assert_eq!(
                 store
                     .get(account, "LiveryHeader2_0X1234")
@@ -265,4 +281,38 @@ async fn fragmented_upload_and_disconnect_preserve_transaction_boundary() {
             );
         }
     }
+}
+
+/// Official livery upserts (E1283, Amy Medium: LiveryHeader2_, LiveryRecipe_
+/// and BakedLivery_ records) answer `201 Created` for a new record and `200 OK`
+/// for an overwrite, with the upsertRecord headers, an MD5 etag and the record
+/// description, as for screenshots.
+#[test]
+fn livery_upserts_answer_like_the_official_record_service() {
+    let (_temp, records, _store, _account) = setup();
+    let first = at(&put("127.0.0.1:1234", 7, 7, b"header-v1"), &records, 5).unwrap();
+    assert_eq!(first.0, Stop::Stored);
+    let text = String::from_utf8(first.1.clone()).unwrap();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 201 Created\r\n"), "{head}");
+    for header in [
+        "x-blaze-errorcode: 0",
+        "x-blaze-component: bytevault",
+        "x-blaze-command: upsertRecord",
+        "x-lastupdate: 5",
+        "etag: d806bca6e44a54078fcfdec6efbe40e5",
+        "content-type: application/json;charset=utf-8",
+    ] {
+        assert!(head.contains(header), "{header}");
+    }
+    assert_eq!(
+        body,
+        r#"{"recordName":"LiveryHeader2_0X1234","lastUpdateTime":5,"creationTime":5,"owner":{"type":"NUCLEUS_PERSONA","id":7}}"#
+    );
+    let overwrite = at(&put("127.0.0.1:1234", 7, 7, b"header-v2"), &records, 9).unwrap();
+    let text = String::from_utf8(overwrite.1).unwrap();
+    assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(text.ends_with(
+        r#"{"recordName":"LiveryHeader2_0X1234","lastUpdateTime":9,"creationTime":5,"owner":{"type":"NUCLEUS_PERSONA","id":7}}"#
+    ));
 }
