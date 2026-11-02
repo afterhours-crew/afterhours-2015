@@ -748,9 +748,11 @@ fn take_reply(exchanges: &mut Exchanges, index: usize) -> Option<Vec<u8>> {
 }
 
 /// E1130 regression: the parts-inbox claim (operation 0x20, one part: 25
-/// bytes) and every other operation the server does not model got no reply,
-/// which left the client's File and the game's loading screen waiting. Each
-/// now gets the rejected transaction, and nothing touches the account.
+/// bytes) and every other operation the server did not model got no reply,
+/// which left the client's File and the game's loading screen waiting. The
+/// claim is now answered by the account worker (see the claim tests); every
+/// other unmodeled or malformed request gets the rejected transaction at once
+/// and nothing touches the account.
 #[test]
 fn every_unmodeled_items_operation_gets_the_rejected_transaction() {
     let repo = Arc::new(MemoryRepository::default());
@@ -777,7 +779,6 @@ fn every_unmodeled_items_operation_gets_the_rejected_transaction() {
     truncated_claim[0] = 10;
     truncated_claim.truncate(20);
     for (bytes, sequence) in [
-        (claim.clone(), [4, 3, 2, 1]),
         (award, [7, 0, 0, 0]),
         (update, [8, 0, 0, 0]),
         (unknown, [9, 0, 0, 0]),
@@ -845,4 +846,118 @@ fn an_unconfigured_items_service_rejects_instead_of_hanging() {
     transfer(&mut listener, 0, b"Items", request(44));
     exchanges.start(&mut listener, 0, Timestamp(0));
     assert_eq!(take_reply(&mut exchanges, 0).unwrap(), [44, 0, 0, 0, 3]);
+}
+
+fn claim_catalog() -> Arc<InventoryCatalog> {
+    let car = Definition {
+        class: DefinitionClass::RaceVehicleItemData,
+        buy_price: 100,
+        sell_price: 50,
+        quantity: 1,
+        ownership_level: OwnershipLevel::Owned,
+        flags: DefinitionFlags::default(),
+        sub_items: vec![],
+        additional_items: vec![],
+        default_derived: Some(Derived::decode(items::Layout::RaceVehicle, &[0; 68]).unwrap()),
+    };
+    let part = Definition {
+        class: DefinitionClass::CurrencyItemData,
+        buy_price: 5,
+        sell_price: 2,
+        quantity: 1,
+        ownership_level: OwnershipLevel::Claimable,
+        flags: DefinitionFlags::default(),
+        sub_items: vec![],
+        additional_items: vec![],
+        default_derived: Some(Derived::Empty),
+    };
+    Arc::new(InventoryCatalog::new([([1; 16], car), ([7; 16], part)], vec![[1; 16]]).unwrap())
+}
+
+/// A claim of a claimable part into the account's car commits, then replies
+/// `seq | 2 | len | collection` with the part alone (owned, owner = the car);
+/// a repeat, a foreign owner or an unknown id gets `seq | 3` and changes
+/// nothing (E1130's claim no longer hangs or shows "claim failed").
+#[tokio::test]
+async fn a_parts_inbox_claim_commits_then_replies_with_the_owned_part() {
+    let repo = Arc::new(MemoryRepository::default());
+    let catalog = claim_catalog();
+    let service = Service::new(repo.clone(), catalog.clone());
+    let profile = service.bind(account(8));
+    profile
+        .answer(request(1), Timestamp(0))
+        .await
+        .unwrap()
+        .unwrap();
+    let loaded = repo.snapshot(account(8)).unwrap();
+    let car = loaded.items.keys().next().unwrap().get();
+    let d = catalog.definition(&[7; 16]).unwrap();
+    repo.apply(
+        account(8),
+        &Batch {
+            id: 9,
+            expected_generation: loaded.generation,
+            ops: vec![Op::Insert(nfs_storage::ItemRecord {
+                id: nfs_storage::ItemId::new(95).unwrap(),
+                definition: nfs_storage::DefinitionGuid([7; 16]),
+                owner: None,
+                state: items::CLAIMABLE,
+                buy_price: d.buy_price,
+                sell_price: d.sell_price,
+                default_items: vec![],
+                sub_items: vec![],
+                derived: vec![],
+            })],
+        },
+        Timestamp(1),
+    )
+    .unwrap();
+    let claim = |sequence, owner| {
+        items::ClaimRequest {
+            sequence,
+            items: vec![95],
+            owner,
+        }
+        .encode()
+        .unwrap()
+    };
+    for (sequence, owner) in [(20, 95), (21, 0), (22, 777)] {
+        let refused = profile
+            .answer(claim(sequence, owner), Timestamp(2))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(refused.kind, ReplyKind::Rejected);
+        assert_eq!(refused.reply.bytes, [sequence as u8, 0, 0, 0, 3]);
+    }
+    let before = repo.snapshot(account(8)).unwrap();
+    let done = profile
+        .answer(claim(23, car), Timestamp(3))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.kind, ReplyKind::Claim);
+    assert_eq!(&done.reply.bytes[..5], &[23, 0, 0, 0, 2]);
+    let reply = items::PurchaseReply::decode(&done.reply.bytes, catalog.bindings()).unwrap();
+    let claimed = reply.purchased.unwrap();
+    assert_eq!(claimed.roots, [95]);
+    assert_eq!(claimed.items.len(), 1, "the vehicle record is not included");
+    assert_eq!(
+        (claimed.items[&95].state, claimed.items[&95].owner),
+        (items::OWNED, car)
+    );
+    let after = repo.snapshot(account(8)).unwrap();
+    assert_eq!(
+        after.generation,
+        before.generation + 1,
+        "committed before the reply"
+    );
+    assert_eq!(done.items.items[&95].state, items::OWNED);
+    let repeat = profile
+        .answer(claim(24, car), Timestamp(4))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(repeat.reply.bytes, [24, 0, 0, 0, 3]);
+    assert_eq!(repo.snapshot(account(8)).unwrap(), after);
 }

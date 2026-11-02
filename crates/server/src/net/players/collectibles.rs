@@ -243,5 +243,53 @@ impl PlayerListener {
     }
 }
 
+impl PlayerListener {
+    /// The account after a committed parts-inbox claim: the claimed records
+    /// (state 8) are owned now; nothing else may differ.
+    pub(in crate::net) fn claimed_inventory(
+        &mut self,
+        garage: [Option<u64>; 5],
+        persistent: Option<std::sync::Arc<crate::persistent::Loaded>>,
+        items: std::sync::Arc<nfs_world::items::Collection>,
+    ) -> Result<(), replication::Error> {
+        use nfs_world::items::{CLAIMABLE, OWNED};
+        let old = self.inventory.as_ref().ok_or(replication::Error::Shape)?;
+        let before = self.persistent.as_ref().ok_or(replication::Error::Shape)?;
+        let after = persistent.as_ref().ok_or(replication::Error::Shape)?;
+        let slots = nfs_world::garage::Slots::new(garage)?;
+        let claimed_only = old.items.items.len() == items.items.len()
+            && items
+                .items
+                .iter()
+                .all(|(id, item)| match old.items.items.get(id) {
+                    Some(previous) if previous == item => true,
+                    Some(previous) => previous.state == CLAIMABLE && item.state == OWNED,
+                    None => false,
+                });
+        if slots != old.slots
+            || after.garage() != garage
+            || after.generation() < before.generation()
+            || after.tables() != before.tables()
+            || after.stores() != before.stores()
+            || !claimed_only
+        {
+            return Err(replication::Error::Shape);
+        }
+        let inventory = Inventory { slots, items };
+        if let Some(population) = &mut self.population {
+            population.refresh_inventory(
+                &self.players,
+                HOST_SELECTOR as u8,
+                self.persona,
+                old,
+                &inventory,
+            )?;
+        }
+        self.inventory = Some(inventory);
+        self.persistent = persistent;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests;

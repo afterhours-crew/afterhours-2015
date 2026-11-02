@@ -5,6 +5,7 @@
 use super::players::{
     AwardRequest, Credited, EquipmentRequest, GarageOperation, GarageRequest, PlayerListener,
 };
+mod claim;
 pub(super) mod distance;
 mod garage;
 pub(super) mod story;
@@ -182,6 +183,7 @@ enum ReplyKind {
     Load,
     Purchase,
     Garage,
+    Claim,
     Rejected,
 }
 #[derive(Debug)]
@@ -204,6 +206,7 @@ fn supported_request(bytes: &[u8]) -> Result<bool, nfs_world::items::Error> {
     match bytes.get(4) {
         Some(&items::PURCHASE_ITEMS) => items::PurchaseRequest::decode(bytes).map(|_| true),
         Some(&items::SELL_ITEMS) => items::SellRequest::decode(bytes).map(|_| true),
+        Some(&items::CLAIM_ITEMS) => items::ClaimRequest::decode(bytes).map(|_| true),
         _ => items::Request::decode(bytes).map(|r| r.operation == items::LOAD_INVENTORY),
     }
 }
@@ -635,6 +638,9 @@ impl Profile {
         if !supported_request(&request).map_err(|e| Error::Inventory(e.into()))? {
             return Ok(None);
         }
+        if request[4] == nfs_world::items::CLAIM_ITEMS {
+            return self.answer_claim(request, now).await;
+        }
         let purchase = (request[4] == nfs_world::items::PURCHASE_ITEMS)
             .then(|| nfs_world::items::PurchaseRequest::decode(&request))
             .transpose()
@@ -948,31 +954,6 @@ impl Exchanges {
                 }
                 continue;
             };
-            if request.bytes.get(4) == Some(&nfs_world::items::CLAIM_ITEMS) {
-                // The client's claim request is traced; a successful claim
-                // reply is not, so the claim is refused without mutation and
-                // the part stays in the inbox.
-                match nfs_world::items::ClaimRequest::decode(&request.bytes) {
-                    Ok(claim) => info!(
-                        connection = self.connection,
-                        handler,
-                        items = claim.items.len(),
-                        bytes = request.bytes.len(),
-                        "parts-inbox claim rejected: no traced success reply"
-                    ),
-                    Err(error) => warn!(
-                        connection = self.connection,
-                        handler,
-                        ?error,
-                        bytes = request.bytes.len(),
-                        "invalid parts-inbox claim rejected"
-                    ),
-                }
-                if self.reject(index, &request.bytes, now) {
-                    return;
-                }
-                continue;
-            }
             match supported_request(&request.bytes) {
                 Ok(false) => {
                     self.unsupported.record(UnsupportedRoute::Items {
@@ -1299,6 +1280,9 @@ impl Exchanges {
                     ),
                     ReplyKind::Purchase => {
                         listener.purchased_inventory(reply.garage, reply.persistent.clone(), items)
+                    }
+                    ReplyKind::Claim => {
+                        listener.claimed_inventory(reply.garage, reply.persistent.clone(), items)
                     }
                     ReplyKind::Rejected => Ok(()),
                     ReplyKind::Garage => match (previous, reply.persistent.clone()) {
