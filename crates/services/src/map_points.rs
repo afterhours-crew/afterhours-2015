@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 pub const TABLE: &str = "PoiIdTable";
 const COLUMN: &str = "PoiId";
-const NAMESPACE: u64 = 1 << 52;
+const NAMESPACE: u64 = crate::batch_ids::MAP_POINTS;
 pub const MAX_IDS: usize = MAX_ROWS;
 
 /// The single int cell preserves all 32 ID bits, including the sign bit.

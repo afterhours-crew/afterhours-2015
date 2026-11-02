@@ -202,6 +202,11 @@ impl<'p> Startup<'p> {
             .refresh(current)
             .map_err(user_settings::failure)
     }
+    /// The screenshot the last answered `2053/9` committed, for the edge to
+    /// record on the account's event row.
+    pub fn take_committed_screenshot(&mut self) -> Option<nfs_services::kickback::Committed> {
+        self.pending_screenshots.take_committed()
+    }
     pub fn pending_settings_change(&self) -> Option<user_settings::Change> {
         self.settings.as_ref().and_then(|s| s.pending())
     }

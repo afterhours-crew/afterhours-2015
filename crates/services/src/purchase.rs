@@ -21,7 +21,7 @@ pub use kits::MAX_KIT_PARTS;
 mod policy;
 pub use policy::{PartPolicy, part_class, spatial_class, visual_class};
 const MAX_OFFERS: usize = items::MAX_COLLECTION;
-const BATCH_NAMESPACE: u64 = 1 << 62;
+const BATCH_NAMESPACE: u64 = crate::batch_ids::PURCHASE;
 
 /// Performance classes whose leaf replacement is keyed by exact class. Visual
 /// parts may additionally use location and compatibility rules and are separate.

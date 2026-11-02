@@ -5,6 +5,7 @@
 use super::*;
 use std::net::Ipv4Addr;
 mod records;
+mod screenshots;
 
 fn get(authority: &str, user: i64, owner: i64, pictures: bool) -> Vec<u8> {
     let (context, category, kind, name) = if pictures {
