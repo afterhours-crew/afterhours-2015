@@ -1626,6 +1626,7 @@ impl Listener for PlayerListener {
         let mut unsupported_logic = 0;
         let mut event_inputs = Vec::new();
         let mut activity_checkpoints = Vec::new();
+        let mut cinematic_prompts = Vec::new();
         let mut glass = self.glass.clone();
         let mut customization = self.customization.clone();
         customization.retain_ghosts(|id| players.objects().get(id).is_some());
@@ -2739,6 +2740,15 @@ impl Listener for PlayerListener {
                 Ok(false) => {}
                 Err(error) => return self.refuse_rpc(error, body),
             }
+            // A cinematic collectible's accepted prompt (`activity_runs`).
+            match self.cinematic_prompt(&players, body) {
+                Ok(Some(accept)) => {
+                    cinematic_prompts.push(accept);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => return self.refuse_rpc(error, body),
+            }
             match self.collectible_prompt(&players, body) {
                 Ok(true) => continue,
                 Ok(false) => {}
@@ -3583,6 +3593,9 @@ impl Listener for PlayerListener {
         for (car, checkpoint, seconds) in activity_checkpoints {
             self.activity_runs
                 .queue_checkpoint(car, checkpoint, seconds);
+        }
+        for (participant, key) in cinematic_prompts {
+            self.activity_runs.queue_prompt(participant, key);
         }
         for input in event_inputs {
             if self.event_state.inputs.len() >= events::MAX_INPUTS {

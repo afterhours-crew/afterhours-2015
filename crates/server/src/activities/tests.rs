@@ -1016,6 +1016,11 @@ fn installed_drift_corner_core_chains_and_banks_a_slide() {
             )
             .unwrap();
         peak = peak.max(last.chain);
+        // Another participant driving straight beside it scores nothing.
+        let other = scorer
+            .step(score, 8, Some(car([0., 0., 20.], 0.)), now)
+            .unwrap();
+        assert_eq!(other, Drift::default());
     }
     eprintln!(
         "drift corner core: peak chain {peak}, banked {}",
@@ -1025,8 +1030,9 @@ fn installed_drift_corner_core_chains_and_banks_a_slide() {
     // One slide, one bank: the banked amount is the chain it ended with.
     assert_eq!(last.banked, peak);
     assert_eq!(last.chain, 0);
-    assert_eq!(scorer.len(), 1);
+    assert_eq!(scorer.len(), 2);
     scorer.stop(7);
+    scorer.retain(|p| p != 8);
     assert!(scorer.is_empty());
 }
 

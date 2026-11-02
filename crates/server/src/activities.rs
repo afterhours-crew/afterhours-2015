@@ -73,10 +73,14 @@ pub struct Content {
     /// The drift corners' score source (`driftcornermainstateplb` on the
     /// scoring interpreter); None leaves every drift chain at zero.
     drift: Option<std::sync::Arc<nfs_content::events::activities::DriftScore>>,
+    /// The cinematic collectibles' result rules; None leaves their prompts
+    /// without a result.
+    cinematic: Option<nfs_content::events::activities::CinematicRules>,
 }
 impl PartialEq for Content {
     fn eq(&self, other: &Self) -> bool {
         self.content == other.content
+            && self.cinematic == other.cinematic
             && match (&self.drift, &other.drift) {
                 (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -100,6 +104,13 @@ impl Content {
                 "drift-corner score logic unavailable; drift corners bank nothing"
             ),
         }
+        match index.cinematic_rules() {
+            Ok(rules) => prepared.cinematic = Some(rules),
+            Err(error) => tracing::warn!(
+                %error,
+                "cinematic collectible rules unavailable; prompts complete nothing"
+            ),
+        }
         Ok(prepared)
     }
     pub fn new(content: nfs_content::events::activities::Content) -> Result<Self, crate::Failure> {
@@ -109,7 +120,18 @@ impl Content {
         Ok(Self {
             content,
             drift: None,
+            cinematic: None,
         })
+    }
+    pub fn with_cinematic(
+        mut self,
+        rules: nfs_content::events::activities::CinematicRules,
+    ) -> Self {
+        self.cinematic = Some(rules);
+        self
+    }
+    pub fn cinematic(&self) -> Option<nfs_content::events::activities::CinematicRules> {
+        self.cinematic
     }
     pub fn drift_score(&self) -> Option<&nfs_content::events::activities::DriftScore> {
         self.drift.as_deref()

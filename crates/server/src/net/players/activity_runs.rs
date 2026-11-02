@@ -63,12 +63,27 @@ pub(super) struct State {
     /// prologue notification index.
     modes: BTreeMap<(u16, usize), bool>,
     ordinal: u64,
+    /// Accepted cinematic collectible prompts awaiting their due time.
+    prompts: VecDeque<(u16, u32)>,
+    /// Cinematic collectible results by (participant, spot), due at a time.
+    cinematics: BTreeMap<(u16, u32), f64>,
     #[cfg(test)]
     pub(super) overrides: Option<Overrides>,
 }
 impl State {
     pub(super) fn failed(&mut self, key: u32) {
         self.requested.remove(&key);
+    }
+    pub(super) fn queue_prompt(&mut self, participant: u16, key: u32) {
+        if self.prompts.len() >= MAX_QUEUED {
+            tracing::warn!(
+                participant,
+                key,
+                "collectible prompt queue full; accept dropped"
+            );
+            return;
+        }
+        self.prompts.push_back((participant, key));
     }
     pub(super) fn queue_checkpoint(&mut self, car: u16, checkpoint: Site, seconds: f64) {
         if self.checkpoints.len() >= MAX_QUEUED {
@@ -100,6 +115,113 @@ pub(super) fn stored(
 }
 
 impl PlayerListener {
+    /// A client prompt accept on a vista, donor-car or urbex spot: method 0
+    /// on `[scene, participant]` from its owner (the class's wire form, the
+    /// garage request's; no capture holds a spot prompt). Its server event
+    /// launches the spot's cinematic game mode, whose result
+    /// (`CinematicRules`) completes the spot. `Ok(None)` for any other call;
+    /// `collectible_prompt` logs the unexpected forms.
+    pub(super) fn cinematic_prompt(
+        &self,
+        players: &Players,
+        body: nfs_protocol::world::BitSpan<'_>,
+    ) -> Result<Option<(u16, u32)>, replication::Error> {
+        let Some(progression) = self.progression.as_ref() else {
+            return Ok(None);
+        };
+        let (Some(collectibles), Some(activities)) =
+            (&progression.collectibles, &progression.activities)
+        else {
+            return Ok(None);
+        };
+        if activities.cinematic().is_none() {
+            return Ok(None);
+        }
+        let Some((site, references, method)) = Self::client_site(players, body) else {
+            return Ok(None);
+        };
+        let Some(spot) = collectibles.spot_at_prompt(site) else {
+            return Ok(None);
+        };
+        let &[_, participant] = references.as_slice() else {
+            return Ok(None);
+        };
+        if method != 0 || !players.owns_participant(HOST_SELECTOR as u8, self.persona, participant)
+        {
+            return Ok(None);
+        }
+        Ok(Some((participant, spot.key)))
+    }
+
+    /// Accepted prompts become due results; due results complete their spot
+    /// through `collect` (idempotent; the worker refuses unknown keys).
+    fn advance_cinematics(
+        &mut self,
+        content: &crate::activities::Content,
+        loaded: &crate::persistent::Loaded,
+        now: f64,
+    ) -> Result<(), replication::Error> {
+        use nfs_content::collectibles::Family as Spot;
+        let (Some(rules), Some(collectibles)) = (
+            content.cinematic(),
+            self.progression
+                .as_ref()
+                .and_then(|p| p.collectibles.clone()),
+        ) else {
+            return Ok(());
+        };
+        while let Some((participant, key)) = self.activity_runs.prompts.pop_front() {
+            let Some(spot) = collectibles.spot(key) else {
+                continue;
+            };
+            let due = match spot.family {
+                Spot::Vista | Spot::Urbex => now + f64::from(rules.result_seconds),
+                Spot::DonorCar => now,
+                Spot::Donut => continue,
+            };
+            if self.activity_runs.cinematics.len() >= MAX_QUEUED {
+                tracing::warn!(
+                    participant,
+                    spot = spot.id,
+                    "cinematic results full; accept dropped"
+                );
+                continue;
+            }
+            tracing::info!(
+                participant,
+                spot = spot.id,
+                due,
+                "collectible cinematic launched"
+            );
+            self.activity_runs
+                .cinematics
+                .entry((participant, key))
+                .or_insert(due);
+        }
+        let collected = super::collectibles::stored(loaded)?;
+        let due: Vec<(u16, u32)> = self
+            .activity_runs
+            .cinematics
+            .iter()
+            .filter(|&(_, &at)| at <= now)
+            .map(|(&k, _)| k)
+            .collect();
+        for (participant, key) in due {
+            if !collected.contains(&key) && self.story_pending.len() >= MAX_PENDING {
+                continue;
+            }
+            self.activity_runs.cinematics.remove(&(participant, key));
+            if self.collect(participant, key, &collected)? {
+                tracing::info!(
+                    participant,
+                    key,
+                    "collectible cinematic reported its result; collecting"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// A client crossing on a speed run's checkpoint: `[scene, car]`, method
     /// 2 inside, with its replication-clock time (the race checkpoint form,
     /// E994). `Ok(None)` when the call is not one.
@@ -269,6 +391,7 @@ impl PlayerListener {
         state.runs.retain(|p| inputs.contains_key(&p));
         state.drift.retain(|p| inputs.contains_key(&p));
         state.seen.retain(|(p, _), _| inputs.contains_key(p));
+        state.cinematics.retain(|(p, _), _| inputs.contains_key(p));
         let result = self.advance_activity_runs(
             &mut state,
             &content,
@@ -282,6 +405,7 @@ impl PlayerListener {
         );
         self.activity_runs = state;
         result?;
+        self.advance_cinematics(&content, &loaded, now)?;
         self.advance_activity_modes(&content)?;
         self.advance_activity_notifications(&content, &completed)
     }

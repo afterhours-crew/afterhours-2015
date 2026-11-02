@@ -277,6 +277,7 @@ fn installed_activities_match_the_census() {
             .filter(|a| a.family == Family::SpeedRun)
             .all(|a| a.facing_degrees == Some(45.))
     );
+    assert_eq!(index.cinematic_rules().unwrap().result_seconds, 2.);
 }
 
 /// Installed content: the drift corner's main state compiles with its

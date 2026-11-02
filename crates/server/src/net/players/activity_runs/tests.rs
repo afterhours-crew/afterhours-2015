@@ -602,3 +602,121 @@ async fn a_drift_corner_records_a_banked_score_at_or_above_its_target() {
         None
     );
 }
+
+const VISTA_PROMPT: usize = 70;
+const DONOR_PROMPT: usize = 72;
+
+fn spots() -> crate::collectibles::Content {
+    use nfs_content::collectibles::{Family as Spot, Reward, Spot as Definition, key};
+    let spot = |family, id: &str, base: usize, prompt: usize| Definition {
+        family,
+        id: id.into(),
+        key: key(id),
+        required: 1,
+        volume: site(base),
+        collected: site(base + 1),
+        prompt: Some(site(prompt)),
+        reward: (family == Spot::DonorCar).then_some(Reward {
+            item: [7; 16],
+            message: 0x22f6_5a11,
+        }),
+    };
+    crate::collectibles::Content::new(nfs_content::collectibles::Content {
+        spots: vec![
+            spot(Spot::Vista, "Vista_901", 80, VISTA_PROMPT),
+            spot(Spot::DonorCar, "DonorCar_901", 84, DONOR_PROMPT),
+        ],
+        counters: vec![],
+        donut: None,
+    })
+    .unwrap()
+}
+
+/// The prompt call the client sends on a spot's `LocalParticipantEvent`
+/// (method on `[scene, participant]`, the garage request's form).
+fn prompt_call(
+    h: &Harness,
+    serializer: usize,
+    participant: u16,
+    method: u32,
+) -> nfs_world::bits::BitWriter {
+    let world = h.listener.players.objects();
+    let scene = world.scene(SCENE).unwrap();
+    let selector = world.scene_endpoint(SCENE, serializer).unwrap().1;
+    let mut payload = nfs_world::bits::BitWriter::new();
+    payload
+        .put(selector.into(), 9)
+        .put(method.into(), 32)
+        .put(0, 7);
+    let mut body = nfs_world::bits::BitWriter::new();
+    body.put(0, 32)
+        .put(0, 32)
+        .put(2, 8)
+        .put(scene.into(), 13)
+        .put(participant.into(), 13)
+        .put(payload.bytes().len() as u64, 9)
+        .put_span(payload.span());
+    body
+}
+
+/// A vista's accepted prompt completes the spot through `collect` when its
+/// cinematic game mode reports, 2 s after its participant logic starts; a
+/// donor car's at the first update of its updateable state. Other methods,
+/// other participants and other serializers are not accepts.
+#[tokio::test]
+async fn cinematic_prompts_complete_their_spots_on_the_authored_schedule() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::new(&empty);
+    let progression = (**h.listener.progression.as_ref().unwrap())
+        .clone()
+        .with_collectibles(spots())
+        .with_activities(content().with_cinematic(
+            nfs_content::events::activities::CinematicRules { result_seconds: 2. },
+        ));
+    h.listener.progression = Some(Arc::new(progression));
+    h.advance(100);
+    let participant = h.participant;
+    for (serializer, who, method) in [
+        (VISTA_PROMPT, participant, 1),
+        (VISTA_PROMPT, participant + 1, 0),
+        (VISTA_PROMPT + 1, participant, 0),
+    ] {
+        let call = prompt_call(&h, serializer, who, method);
+        assert_eq!(
+            h.listener
+                .cinematic_prompt(&h.listener.players, call.span())
+                .unwrap(),
+            None
+        );
+    }
+    let vista = nfs_content::collectibles::key("Vista_901");
+    let call = prompt_call(&h, VISTA_PROMPT, participant, 0);
+    let accept = h
+        .listener
+        .cinematic_prompt(&h.listener.players, call.span())
+        .unwrap();
+    assert_eq!(accept, Some((participant, vista)));
+    h.listener.activity_runs.queue_prompt(participant, vista);
+    h.advance(1_900);
+    assert!(h.listener.story_pending.is_empty());
+    h.advance(200);
+    let request = h.listener.take_story().unwrap();
+    assert_eq!(request.action, Action::Collect { key: vista });
+    // A repeated accept while the first is in flight queues nothing more.
+    h.listener.activity_runs.queue_prompt(participant, vista);
+    h.advance(2_100);
+    assert!(h.listener.story_pending.is_empty());
+    // The donor car's result follows at its state's first update.
+    let donor = nfs_content::collectibles::key("DonorCar_901");
+    let call = prompt_call(&h, DONOR_PROMPT, participant, 0);
+    assert_eq!(
+        h.listener
+            .cinematic_prompt(&h.listener.players, call.span())
+            .unwrap(),
+        Some((participant, donor))
+    );
+    h.listener.activity_runs.queue_prompt(participant, donor);
+    h.advance(100);
+    let request = h.listener.take_story().unwrap();
+    assert_eq!(request.action, Action::Collect { key: donor });
+}

@@ -1001,6 +1001,77 @@ impl AssetIndex {
     }
 }
 
+/// The cinematic collectibles' result rules (`vistagamemode`,
+/// `urbexgamemode`, `donorcargamemode`):
+/// - vistas and urbex spots: the prompt launches the mode, whose first
+///   `GameModeState` completes on entry (the lifecycle executor completes
+///   participant, game-mode and simple states at once) into the outro
+///   sequence state; that state spawns `vistaparticipantlogic`, which reports
+///   its result (drift tag 1) `result_seconds` after its init (its `Delay`),
+///   or at once if it is removed earlier;
+/// - donor cars: the mode's `UpdateableParticipantState` completes at its
+///   manager's first update (the base class completes unconditionally); the
+///   participant leaving it reports the result (drift tag 1, written by
+///   `donorcarparticipantlogic` at its init on entry).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CinematicRules {
+    pub result_seconds: f32,
+}
+const VISTA_MODE: &str = "gameplay/collectibles/vistagamemode";
+const URBEX_MODE: &str = "gameplay/collectibles/urbexgamemode";
+const DONOR_MODE: &str = "gameplay/collectibles/donorcargamemode";
+const VISTA_LOGIC: &str = "gameplay/collectibles/vistaparticipantlogic";
+const DONOR_LOGIC: &str = "gameplay/collectibles/donorcarparticipantlogic";
+
+impl AssetIndex {
+    pub fn cinematic_rules(&mut self) -> Result<CinematicRules, Error> {
+        // Both cinematic modes spawn the vista logic; the donor mode spawns
+        // its own logic beside one updateable state.
+        for (mode, logic) in [
+            (VISTA_MODE, VISTA_LOGIC),
+            (URBEX_MODE, VISTA_LOGIC),
+            (DONOR_MODE, DONOR_LOGIC),
+        ] {
+            let nodes = self.activity_nodes(mode)?;
+            let mut graph = Graph::new(&mut self.assets);
+            let mut spawned = vec![];
+            for node in nodes
+                .iter()
+                .filter(|n| n.object.class == "ParticipantLogicSpawnerEntityData")
+            {
+                spawned.push(
+                    graph
+                        .target_field(&node.site, "ParticipantLogicBlueprint")?
+                        .0,
+                );
+            }
+            if spawned != [logic.to_owned()] {
+                return Err(bad(&format!("{mode} participant logic")));
+            }
+            if mode == DONOR_MODE
+                && nodes
+                    .iter()
+                    .filter(|n| n.object.class == "UpdateableParticipantStateEntityData")
+                    .count()
+                    != 1
+            {
+                return Err(bad("donor-car updateable state"));
+            }
+        }
+        let vista = self.activity_nodes(VISTA_LOGIC)?;
+        let rules = CinematicRules {
+            result_seconds: only_float(&vista, "DelayEntityData", "Delay")?,
+        };
+        if !(rules.result_seconds.is_finite()
+            && rules.result_seconds >= 0.
+            && rules.result_seconds <= 600.)
+        {
+            return Err(bad("cinematic result delay"));
+        }
+        Ok(rules)
+    }
+}
+
 /// The outro's ending stopwatch: the one whose time is not a sub-step (the
 /// outros author one stopwatch).
 fn outro_stopwatch(nodes: &[Node]) -> Result<f32, Error> {
