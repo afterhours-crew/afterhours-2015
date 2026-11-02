@@ -435,3 +435,83 @@ fn committed_snapshot_becomes_the_event_row_screenshot() {
     );
     assert_eq!(a.snapshot(), before);
 }
+
+/// The menu bundle's last-week winner (`2053/17`) and speed-wall brief
+/// (`2050/79`) for a local account. The official captures (E742, E1026, Amy
+/// Hard/Medium) are established accounts answered with data: a server-wide
+/// winner tile of another player and the brief of wall 505123777 with a
+/// global rank. No official reply for an account without a winner or an own
+/// row was recorded, so those keep the client's own not-found codes rather
+/// than an invented tile or rank. A raced wall's brief answers the own row.
+#[test]
+fn menu_winner_and_wall_brief_answer_from_local_state() {
+    let p = profiles(14);
+    let a = Account::new(14);
+    a.finish(STANDARD, 0x10_0001, 0);
+    let current = speedwall::Current::from_snapshot(a.account, &a.snapshot()).unwrap();
+    let baseline = speedwall::State::new(a.account, vec![]).unwrap();
+    let kickback = nfs_services::kickback::State::new(a.account, 0, 100, None).unwrap();
+    let mut session = ControlSession::new(&p)
+        .with_kickback(&kickback, a.account)
+        .with_speedwall(&baseline, a.account);
+    bootstrap(&mut session);
+    reply(&mut session, &login());
+    session.committed().unwrap();
+    reply(&mut session, &postauth());
+    session.committed().unwrap();
+    super::speedwall::open_services(&mut session);
+    let error = |wire: &[u8]| {
+        let f = nfs_fire2::decode(wire, nfs_server::frame_limits())
+            .unwrap()
+            .unwrap()
+            .frame;
+        assert_eq!(f.fields.category, 3);
+        assert!(f.body.is_empty());
+        nfs_protocol::metadata::Fire2Metadata::decode(f.metadata, Default::default())
+            .unwrap()
+            .error_code
+    };
+    let winner = reply(&mut session, &frame(2053, 17, &[]));
+    assert_eq!(
+        error(&winner[0]),
+        Some(nfs_protocol::metadata::KICKBACK_ERR_NOT_FOUND)
+    );
+    session.committed().unwrap();
+    let brief = |wall: u32| {
+        frame(
+            2050,
+            79,
+            &SpeedWallBriefInfoRequest {
+                blaze_id: Some(p.persona),
+                speed_wall_id: Some(wall),
+                speed_wall_stat_type: Some(0),
+                ..Default::default()
+            }
+            .encode(speedwall::body_limits())
+            .unwrap(),
+        )
+    };
+    // The menu's featured wall in E1282 (never raced on this account).
+    session.speedwall_view(current.clone());
+    let unraced = reply(&mut session, &brief(505_123_777));
+    assert_eq!(
+        error(&unraced[0]),
+        Some(nfs_protocol::metadata::AUTOLOG_ERR_NOT_FOUND)
+    );
+    session.committed().unwrap();
+    session.speedwall_view(current);
+    let raced = reply(&mut session, &brief(STANDARD));
+    let f = nfs_fire2::decode(&raced[0], nfs_server::frame_limits())
+        .unwrap()
+        .unwrap()
+        .frame;
+    assert_eq!(f.fields.category, 1);
+    let r = SpeedWallBriefInfoResponse::decode(f.body, speedwall::body_limits()).unwrap();
+    assert_eq!(r.speed_wall_id, Some(STANDARD));
+    assert_eq!(
+        r.speed_wall.unwrap().stats_int.unwrap().0,
+        vec![(b"Attempts".as_slice(), 1)]
+    );
+    session.committed().unwrap();
+    assert_eq!(session.phase(), PhaseName::Startup);
+}
