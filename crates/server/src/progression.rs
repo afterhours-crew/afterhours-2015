@@ -214,6 +214,9 @@ pub struct Content {
     /// Installed tutorial spawners and gate rules, read at start (None
     /// without the installation).
     pub tutorials: Option<Tutorials>,
+    /// Installed Rich Presence participant logic, read at start (None
+    /// without the installation).
+    pub presence: Option<Presence>,
     /// Installed mission-chapter values on scene notifications (markers,
     /// entrance prompt gate, car-selection camera).
     pub chapter_notifications: Option<std::sync::Arc<crate::chapter_notifications::Content>>,
@@ -234,6 +237,15 @@ impl PartialEq for Tutorials {
     }
 }
 impl Eq for Tutorials {}
+/// The shared presence content, compared by identity.
+#[derive(Clone, Debug)]
+pub struct Presence(pub std::sync::Arc<crate::presence::Content>);
+impl PartialEq for Presence {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Presence {}
 impl Content {
     pub fn with_objective_delays(
         mut self,
@@ -256,6 +268,10 @@ impl Content {
     }
     pub fn with_tutorials(mut self, tutorials: crate::tutorials::Content) -> Self {
         self.tutorials = Some(Tutorials(std::sync::Arc::new(tutorials)));
+        self
+    }
+    pub fn with_presence(mut self, presence: crate::presence::Content) -> Self {
+        self.presence = Some(Presence(std::sync::Arc::new(presence)));
         self
     }
     pub fn with_messages(mut self, messages: crate::messages::Content) -> Self {
@@ -291,6 +307,7 @@ impl Content {
             debug_hides: Vec::new(),
             messages: None,
             tutorials: None,
+            presence: None,
             chapter_notifications: None,
             collectibles: None,
             objective_delays: Vec::new(),
