@@ -278,3 +278,27 @@ fn installed_activities_match_the_census() {
             .all(|a| a.facing_degrees == Some(45.))
     );
 }
+
+/// Installed content: the drift corner's main state compiles with its
+/// speed-wall reader and target Math host-owned, and names its chain
+/// output and banked property.
+#[test]
+fn installed_drift_corner_score_compiles() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    let mut index =
+        AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+    let score = index.drift_corner_score().unwrap();
+    eprintln!(
+        "drift corner score: {} nodes, chain node {}, banked {:?}",
+        score.program.nodes.len(),
+        score.chain,
+        score.banked
+    );
+    assert_eq!(
+        score.program.nodes[usize::from(score.chain)].class,
+        "SyncedIntEntityData"
+    );
+}

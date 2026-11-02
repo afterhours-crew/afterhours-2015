@@ -959,3 +959,227 @@ fn installed_every_speed_run_runs_start_to_finish() {
         }
     }
 }
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`): the drift corner's
+/// compiled main-state logic builds a chain while the car slides and banks
+/// it after the slide ends. The values are not asserted: the native delay
+/// cadence the chain accumulates on is not settled (families lane, round 2).
+#[test]
+fn installed_drift_corner_core_chains_and_banks_a_slide() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let content = Content::prepare(&mut index).unwrap();
+    let score = content.drift_score().unwrap();
+    let mut scorer = DriftScorer::default();
+    let car = |velocity: [f32; 3], yaw: f32| {
+        let mut vehicle = nfs_world::scoring::interpreter::Vehicle::from_motion(
+            1,
+            &nfs_world::replication::vehicle::chassis::Motion {
+                identity: 0,
+                revision: 0,
+                position: [0., 0., 0.],
+                quaternion: [0., 0., 0., 1.],
+                velocity,
+                angular_velocity: [0., yaw, 0.],
+            },
+        )
+        .unwrap();
+        vehicle.airborne = Some(false);
+        vehicle.state_3c230e35 = Some(false);
+        vehicle
+    };
+    let mut now = 100.;
+    let mut peak = 0;
+    let mut last = Drift::default();
+    // Four seconds of a 35 degree slide at 20 m/s, then two seconds straight.
+    for step in 0..180 {
+        now += 1. / 30.;
+        let sliding = step < 120;
+        let velocity = if sliding {
+            [11.5, 0., 16.4]
+        } else {
+            [0., 0., 20.]
+        };
+        last = scorer
+            .step(
+                score,
+                7,
+                Some(car(velocity, if sliding { 1.2 } else { 0. })),
+                now,
+            )
+            .unwrap();
+        peak = peak.max(last.chain);
+    }
+    eprintln!(
+        "drift corner core: peak chain {peak}, banked {}",
+        last.banked
+    );
+    assert!(peak > 0, "no chain while sliding");
+    // One slide, one bank: the banked amount is the chain it ended with.
+    assert_eq!(last.banked, peak);
+    assert_eq!(last.chain, 0);
+    assert_eq!(scorer.len(), 1);
+    scorer.stop(7);
+    assert!(scorer.is_empty());
+}
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`): every installed
+/// drift corner arms through a gate entered facing its direction, launches
+/// on entering the corner, scores a slide on the compiled drift core, banks
+/// it when the slide ends and reports the result exactly when the banked
+/// score reaches the corner's target. Entering the gate facing away arms
+/// nothing. Scores are parameterised: the core's cadence is not settled.
+#[test]
+fn installed_every_drift_corner_runs_start_to_finish() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let content = Content::prepare(&mut index).unwrap();
+    let score = content.drift_score().unwrap();
+    let corners: Vec<Activity> = content
+        .activities()
+        .iter()
+        .filter(|a| a.family == Family::DriftCorner)
+        .cloned()
+        .collect();
+    assert_eq!(corners.len(), 10);
+    let vehicle = |forward: [f32; 3], velocity: [f32; 3], yaw: f32| {
+        // A car whose forward is `forward` (rotation about up).
+        let angle = forward[0].atan2(forward[2]);
+        let mut v = nfs_world::scoring::interpreter::Vehicle::from_motion(
+            1,
+            &nfs_world::replication::vehicle::chassis::Motion {
+                identity: 0,
+                revision: 0,
+                position: [0., 0., 0.],
+                quaternion: [0., (angle / 2.).sin(), 0., (angle / 2.).cos()],
+                velocity,
+                angular_velocity: [0., yaw, 0.],
+            },
+        )
+        .unwrap();
+        v.airborne = Some(false);
+        v.state_3c230e35 = Some(false);
+        v
+    };
+    for corner in &corners {
+        let key = corner.key;
+        let gate = &corner.gates[0];
+        let forward = gate.direction[2];
+        let drive = |facing: [f32; 3], slide_seconds: f64| -> (Vec<Event>, i32) {
+            let mut runs = Runs::default();
+            let mut scorer = DriftScorer::default();
+            let mut events = vec![];
+            let mut now = 50.;
+            let mut inside_corner = false;
+            let standing = |_| Standing::default();
+            let car = vehicle(facing, facing.map(|c| c * 20.), 0.);
+            let sample = Sample::from_vehicle(&car);
+            events.extend(
+                runs.crossing(&content, 1, gate.volume, true, now, Some(sample))
+                    .unwrap(),
+            );
+            now += 0.5;
+            events.extend(
+                runs.crossing(&content, 1, gate.volume, false, now, Some(sample))
+                    .unwrap(),
+            );
+            now += 1.;
+            let tick = 1. / 30.;
+            let mut banked = 0;
+            let end = now + slide_seconds + 8.;
+            let slide_end = now + 0.2 + slide_seconds;
+            while now < end {
+                now += tick;
+                if !inside_corner {
+                    inside_corner = true;
+                }
+                let sliding = now < slide_end;
+                // A 35 degree slide at 20 m/s while sliding, else straight.
+                let (s, c) = (35f32.to_radians().sin(), 35f32.to_radians().cos());
+                let velocity = if sliding {
+                    [
+                        (facing[0] * c + facing[2] * s) * 20.,
+                        0.,
+                        (facing[2] * c - facing[0] * s) * 20.,
+                    ]
+                } else {
+                    facing.map(|v| v * 20.)
+                };
+                let car = vehicle(facing, velocity, if sliding { 1.2 } else { 0. });
+                let drift = if runs.drifting(1) {
+                    let drift = scorer.step(score, 1, Some(car), now).unwrap();
+                    banked = drift.banked;
+                    Some(drift)
+                } else {
+                    scorer.stop(1);
+                    None
+                };
+                let volume = corner.volume;
+                let inside = move |e: Endpoint| inside_corner && e == volume;
+                events.extend(
+                    runs.tick(
+                        &content,
+                        1,
+                        Tick {
+                            now,
+                            sample: Some(Sample::from_vehicle(&car)),
+                            blocked: false,
+                            inside: &inside,
+                            standing: &standing,
+                            drift,
+                        },
+                    )
+                    .unwrap(),
+                );
+            }
+            (events, banked)
+        };
+        let (events, banked) = drive(forward, 6.);
+        let target = corner.target_score.unwrap();
+        eprintln!("{} target {target} banked {banked}", corner.id);
+        assert!(events.contains(&Event::Launched { key }), "{}", corner.id);
+        let finished = events.iter().find_map(|e| match e {
+            Event::Finished {
+                record: Record::DriftCorner { score },
+                ..
+            } => Some(*score),
+            _ => None,
+        });
+        let score = finished.unwrap_or_else(|| panic!("{}: {events:?}", corner.id));
+        assert!(score > 0, "{}", corner.id);
+        if score >= target {
+            assert!(
+                events.contains(&Event::Completed {
+                    key,
+                    record: Record::DriftCorner { score }
+                }),
+                "{}",
+                corner.id
+            );
+        } else {
+            assert!(events.contains(&Event::Missed { key }), "{}", corner.id);
+        }
+        assert_eq!(events.last(), Some(&Event::Ended { key }), "{}", corner.id);
+        // A short slide banks below the target: no result.
+        let (short, short_banked) = drive(forward, 1.5);
+        assert!(short_banked > 0 && short_banked < target, "{}", corner.id);
+        assert!(short.contains(&Event::Missed { key }), "{}", corner.id);
+        // Entering the gate facing away arms nothing.
+        let (away, _) = drive(forward.map(|c| -c), 1.);
+        assert!(!away.contains(&Event::Launched { key }), "{}", corner.id);
+    }
+}

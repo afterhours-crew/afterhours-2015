@@ -67,9 +67,22 @@ pub const MAX_STEP_SECONDS: f64 = 0.25;
 /// (`Clamp` 0..214748368 before the division by 1000).
 const WALL_CLAMP: f32 = 214_748_368.;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Content {
     content: nfs_content::events::activities::Content,
+    /// The drift corners' score source (`driftcornermainstateplb` on the
+    /// scoring interpreter); None leaves every drift chain at zero.
+    drift: Option<std::sync::Arc<nfs_content::events::activities::DriftScore>>,
+}
+impl PartialEq for Content {
+    fn eq(&self, other: &Self) -> bool {
+        self.content == other.content
+            && match (&self.drift, &other.drift) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 // Every float is validated finite, so equality is an equivalence.
 impl Eq for Content {}
@@ -79,13 +92,27 @@ impl Content {
         let content = index
             .activities()
             .map_err(|_| crate::Failure::ProfileConfig)?;
-        Self::new(content)
+        let mut prepared = Self::new(content)?;
+        match index.drift_corner_score() {
+            Ok(score) => prepared.drift = Some(std::sync::Arc::new(score)),
+            Err(error) => tracing::warn!(
+                %error,
+                "drift-corner score logic unavailable; drift corners bank nothing"
+            ),
+        }
+        Ok(prepared)
     }
     pub fn new(content: nfs_content::events::activities::Content) -> Result<Self, crate::Failure> {
         content
             .validate()
             .map_err(|_| crate::Failure::ProfileConfig)?;
-        Ok(Self { content })
+        Ok(Self {
+            content,
+            drift: None,
+        })
+    }
+    pub fn drift_score(&self) -> Option<&nfs_content::events::activities::DriftScore> {
+        self.drift.as_deref()
     }
     /// Refuse an activity whose launch or gate volume is not one the host
     /// assigns: its crossings would never arrive.
@@ -491,6 +518,14 @@ impl Runs {
             return Err(Error::Bound);
         }
         Ok(self.participants.entry(participant).or_default())
+    }
+    /// Whether `participant` is in a drift corner's main state (its drift
+    /// core runs).
+    pub fn drifting(&self, participant: u16) -> bool {
+        self.participants
+            .get(&participant)
+            .and_then(|p| p.run)
+            .is_some_and(|r| matches!(r.phase, Phase::DriftCorner { .. }))
     }
     /// The activity `participant` runs, if any.
     pub fn running(&self, participant: u16) -> Option<u32> {
@@ -918,6 +953,127 @@ fn advance(
         out.extend(disqualify(content, run, reason));
     }
     Ok(())
+}
+
+/// Bound on concurrent drift-core sessions.
+pub const MAX_DRIFT_SESSIONS: usize = 16;
+/// The interpreter step: the server scoring loop's 1/30 s substeps, at most
+/// half a second per advance (the families lane's drift replay cadence; the
+/// native delay cadence is not settled, so scores are not wire-exact).
+const DRIFT_STEP: f64 = 1. / 30.;
+const DRIFT_MAX_ELAPSED: f64 = 0.5;
+
+/// The drift core sessions of participants in a drift corner's main state:
+/// each runs the compiled `driftcornermainstateplb` on the participant's
+/// own car and reports its running chain (the core's chain output) and its
+/// banked total (the banked-score participant property).
+#[derive(Default)]
+pub struct DriftScorer {
+    sessions: BTreeMap<u16, (nfs_world::scoring::interpreter::Session, Drift, f64)>,
+}
+impl std::fmt::Debug for DriftScorer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DriftScorer")
+            .field("sessions", &self.sessions.len())
+            .finish()
+    }
+}
+impl Clone for DriftScorer {
+    fn clone(&self) -> Self {
+        Self {
+            sessions: self.sessions.clone(),
+        }
+    }
+}
+impl DriftScorer {
+    /// The core's chain output; a bank is the chain dropping to zero. The
+    /// core's bank splitter (`driftscorecorelogicprefab` objects 26, 12, 27,
+    /// 28) passes the chain through its gate into the bank accumulator and
+    /// resets the chain accumulator in one event, so the dropped chain is
+    /// the banked amount. The interpreter's banked property is not read: it
+    /// shows a first value before any bank (the accumulator semantics are
+    /// open in the families lane). A collision cancel also drops the chain;
+    /// its reports come from the replicated main-state logic, which this
+    /// host does not run.
+    fn apply(
+        score: &nfs_content::events::activities::DriftScore,
+        drift: &mut Drift,
+        output: &nfs_world::scoring::interpreter::Output,
+    ) {
+        use nfs_world::scoring::value::Value;
+        for (node, value) in &output.synced {
+            if *node == score.chain
+                && let Value::Integer(chain) = value
+            {
+                if *chain == 0 && drift.chain > 0 {
+                    drift.banked = drift.banked.saturating_add(drift.chain);
+                }
+                drift.chain = *chain;
+            }
+        }
+    }
+    /// Advance the participant's session to `now` on its car; started on
+    /// the first call.
+    pub fn step(
+        &mut self,
+        score: &nfs_content::events::activities::DriftScore,
+        participant: u16,
+        vehicle: Option<nfs_world::scoring::interpreter::Vehicle>,
+        now: f64,
+    ) -> Result<Drift, Error> {
+        use nfs_world::scoring::interpreter::{Inputs, Session};
+        let inputs = |now: f64| Inputs {
+            participant: u64::from(participant),
+            vehicle,
+            others: vec![],
+            participants: vec![],
+            road: None,
+            stats: None,
+            now,
+            time_scale: 1.,
+        };
+        if !self.sessions.contains_key(&participant) {
+            if self.sessions.len() >= MAX_DRIFT_SESSIONS {
+                return Err(Error::Bound);
+            }
+            let mut session =
+                Session::new(std::sync::Arc::clone(&score.program)).map_err(|_| Error::Shape)?;
+            let mut drift = Drift::default();
+            let output = session.start(&inputs(now)).map_err(|_| Error::Shape)?;
+            Self::apply(score, &mut drift, &output);
+            self.sessions.insert(participant, (session, drift, now));
+            return Ok(drift);
+        }
+        let (session, drift, last) = self
+            .sessions
+            .get_mut(&participant)
+            .ok_or(Error::UnknownObject)?;
+        let covered = (now - *last).clamp(0., DRIFT_MAX_ELAPSED);
+        let mut done = 0.;
+        while covered - done > 1e-9 {
+            let step = DRIFT_STEP.min(covered - done);
+            done += step;
+            let output = session
+                .tick(step as f32, &inputs(*last + done))
+                .map_err(|_| Error::Shape)?;
+            Self::apply(score, drift, &output);
+        }
+        *last = now;
+        Ok(*drift)
+    }
+    /// End the participant's session (its main state ended).
+    pub fn stop(&mut self, participant: u16) {
+        self.sessions.remove(&participant);
+    }
+    pub fn retain(&mut self, mut keep: impl FnMut(u16) -> bool) {
+        self.sessions.retain(|&p, _| keep(p));
+    }
+    pub fn len(&self) -> usize {
+        self.sessions.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
 }
 
 #[cfg(test)]

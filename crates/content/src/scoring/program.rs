@@ -36,6 +36,10 @@ pub const UNSUPPORTED: &[&str] = &[
     "LinkedSchematicChannelReferenceEntityData",
     "LinkedSchematicChannelRelayEntityData",
     "AchievementEntityData",
+    // Activities lane: the activity main states' speed-wall reader. Its
+    // best-value output stays unready; the host applies the target rule
+    // that reads it (`activities`).
+    "ServerSpeedWallOutputEntityData",
 ];
 /// Created on the server but with no behavior of their own in this graph.
 pub const INERT: &[&str] = &[

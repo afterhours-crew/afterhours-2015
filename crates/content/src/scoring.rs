@@ -137,6 +137,7 @@ fn compile_math(fields: &Fields) -> Result<Calculation, Error> {
             (0, "MathOpCode_ConstB") if p2 == 0 => Operation::Boolean(p1 != 0),
             (1, "MathOpCode_ConstI") if p2 == 0 => Operation::Integer(p1 as i32),
             (2, "MathOpCode_ConstF") if p2 == 0 => Operation::Float(f32::from_bits(p1)),
+            (3, "MathOpCode_InputB") if p2 == 0 => Operation::InputBoolean(p1),
             (4, "MathOpCode_InputI") if p2 == 0 => Operation::InputInteger(p1),
             (5, "MathOpCode_InputF") if p2 == 0 => Operation::InputFloat(p1),
             (7, "MathOpCode_InputV3") if p2 == 0 => Operation::InputVec3(p1),
@@ -159,6 +160,10 @@ fn compile_math(fields: &Fields) -> Result<Calculation, Error> {
             (32, "MathOpCode_SubF") => {
                 Operation::BinaryFloat(FloatOp::Subtract, register(p1)?, register(p2)?)
             }
+            (37, "MathOpCode_MulI") => {
+                Operation::BinaryInteger(IntegerOp::Multiply, register(p1)?, register(p2)?)
+            }
+            (59, "MathOpCode_NotB") => Operation::NotBoolean(register(p1)?),
             (31, "MathOpCode_SubI") => {
                 Operation::BinaryInteger(IntegerOp::Subtract, register(p1)?, register(p2)?)
             }
@@ -189,6 +194,9 @@ fn compile_math(fields: &Fields) -> Result<Calculation, Error> {
                         Operation::SelectBoolean { condition, yes, no }
                     }
                     (1_358_875_324, &[a]) => Operation::FloatFromInteger(a),
+                    (1_358_875_319, &[a]) => Operation::FloatFromBoolean(a),
+                    (2_087_826_868, &[a]) => Operation::IntegerFromBoolean(a),
+                    (193_416_314, &[a]) => Operation::Cosine(a),
                     (193_418_252, &[condition, yes, no]) => {
                         Operation::SelectFloat { condition, yes, no }
                     }

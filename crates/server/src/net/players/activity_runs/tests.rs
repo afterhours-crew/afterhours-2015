@@ -205,6 +205,7 @@ impl Harness {
         listener.persistent = Some(loaded);
         listener.activity_runs.overrides = Some(Overrides {
             samples: BTreeMap::from([(participant, still())]),
+            drift: BTreeMap::new(),
             free_roam: BTreeSet::from([participant]),
             members: BTreeSet::from([
                 (participant, site(START)),
@@ -508,4 +509,96 @@ async fn blocked_participants_and_disqualified_runs_record_nothing() {
     let ended = h.advance(2_100);
     assert_eq!(h.calls(&ended), [(GATE_FLAG, 0)]);
     assert!(h.listener.story_pending.is_empty());
+}
+
+fn corner_key() -> u32 {
+    nfs_content::collectibles::key("DriftCorner_901")
+}
+
+impl Harness {
+    fn drift(&mut self, chain: i32, banked: i32) {
+        let participant = self.participant;
+        self.listener
+            .activity_runs
+            .overrides
+            .as_mut()
+            .unwrap()
+            .drift
+            .insert(participant, crate::activities::Drift { chain, banked });
+    }
+    /// Enter the gate facing it, leave it, enter the corner: the launch.
+    fn arm_and_enter(&mut self) -> Vec<(usize, u32)> {
+        self.sample(Sample {
+            forward: [1., 0., 0.],
+            velocity: [20., 0., 0.],
+            crashed: false,
+        });
+        self.inside(GATE, true);
+        self.advance(300);
+        self.inside(GATE, false);
+        self.advance(1_000);
+        self.inside(CORNER, true);
+        let calls = self.advance(200);
+        self.calls(&calls)
+    }
+}
+
+/// A drift corner armed through its gate launches on corner entry, banks
+/// its chain from the drift core, and records its result only at or above
+/// the target; a score below it records nothing. The score values are
+/// injected here: the core's cadence is not settled (families lane).
+#[tokio::test]
+async fn a_drift_corner_records_a_banked_score_at_or_above_its_target() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let repository = Arc::new(repository);
+    let profile = service(repository.clone(), account);
+    let mut h = Harness::new(&empty);
+    h.advance(100);
+    assert_eq!(h.arm_and_enter(), [(GATE_FLAG, 1)]);
+    assert_eq!(
+        h.listener.activity_runs.running(h.participant),
+        Some(corner_key())
+    );
+    // Drifting builds a chain; the first bank ends the main state.
+    h.drift(1_800, 0);
+    assert!(h.advance(1_000).is_empty());
+    h.drift(0, 3_400);
+    h.advance(100);
+    let outro = h.advance(5_100);
+    assert_eq!(h.calls(&outro), [(GATE_FLAG, 0)]);
+    let request = h.listener.take_story().unwrap();
+    assert!(matches!(
+        request.action,
+        Action::Activity {
+            key,
+            record: Record::DriftCorner { score: 3_400 },
+            ..
+        } if key == corner_key()
+    ));
+    let committed = profile
+        .story_for_test(&request, Timestamp(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        stored(&committed.loaded).unwrap(),
+        BTreeSet::from([corner_key()])
+    );
+    h.listener.story_committed(&request, committed).unwrap();
+    // The corner's collected notification (no drift-corner counter here).
+    let announced = h.advance(100);
+    assert_eq!(h.calls(&announced), [(61, 1)]);
+    // Below the target, leaving the corner while drifting: no result.
+    let mut short = Harness::new(&empty);
+    short.advance(100);
+    short.arm_and_enter();
+    short.drift(900, 0);
+    short.advance(500);
+    short.inside(CORNER, false);
+    short.advance(100);
+    short.advance(5_100);
+    assert!(short.listener.story_pending.is_empty());
+    assert_eq!(
+        short.listener.activity_runs.running(short.participant),
+        None
+    );
 }

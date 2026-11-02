@@ -25,12 +25,14 @@ use nfs_content::events::{activities::Family, discovery::Endpoint as Site};
 const MAX_QUEUED: usize = 64;
 
 /// One participant's tick inputs: the activity volumes it is inside, its
-/// car's motion, whether it is blocked, and its speed-wall vehicle token.
+/// car's motion, whether it is blocked, its speed-wall vehicle token and its
+/// car for the drift core.
 type Inputs = (
     BTreeSet<Site>,
     Option<crate::activities::Sample>,
     bool,
     Option<String>,
+    Option<nfs_world::scoring::interpreter::Vehicle>,
 );
 
 /// Test replacements for the inputs the fixtures cannot produce (a ready
@@ -39,6 +41,7 @@ type Inputs = (
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Overrides {
     pub samples: BTreeMap<u16, crate::activities::Sample>,
+    pub drift: BTreeMap<u16, crate::activities::Drift>,
     pub free_roam: BTreeSet<u16>,
     pub members: BTreeSet<(u16, Site)>,
 }
@@ -46,6 +49,7 @@ pub(super) struct Overrides {
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
     runs: crate::activities::Runs,
+    drift: crate::activities::DriftScorer,
     /// The last inside value seen per (participant, activity volume).
     seen: BTreeMap<(u16, Site), bool>,
     /// Checkpoint crossings from the receive loop: (car, checkpoint, seconds).
@@ -148,6 +152,12 @@ impl PlayerListener {
         if let Some(overrides) = &self.activity_runs.overrides {
             return overrides.samples.get(&participant).copied();
         }
+        self.activity_car(participant)
+            .map(|vehicle| crate::activities::Sample::from_vehicle(&vehicle))
+    }
+
+    /// The participant's ready car as the scoring interpreter reads it.
+    fn activity_car(&self, participant: u16) -> Option<nfs_world::scoring::interpreter::Vehicle> {
         let (&car, _) = self
             .world_cars
             .iter()
@@ -156,10 +166,7 @@ impl PlayerListener {
             .players
             .vehicle_physics(HOST_SELECTOR as u8, self.persona, car)
             .ok()?;
-        let vehicle =
-            nfs_world::scoring::interpreter::Vehicle::from_physics(u32::from(car), &physics)
-                .ok()?;
-        Some(crate::activities::Sample::from_vehicle(&vehicle))
+        nfs_world::scoring::interpreter::Vehicle::from_physics(u32::from(car), &physics).ok()
     }
 
     /// The speed-wall vehicle token of the participant's ready car (the
@@ -249,6 +256,7 @@ impl PlayerListener {
                     self.activity_sample(participant),
                     self.activity_blocked(participant),
                     self.activity_vehicle(participant),
+                    self.activity_car(participant),
                 ),
             );
         }
@@ -259,6 +267,7 @@ impl PlayerListener {
             .collect();
         let mut state = std::mem::take(&mut self.activity_runs);
         state.runs.retain(|p| inputs.contains_key(&p));
+        state.drift.retain(|p| inputs.contains_key(&p));
         state.seen.retain(|(p, _), _| inputs.contains_key(p));
         let result = self.advance_activity_runs(
             &mut state,
@@ -293,7 +302,7 @@ impl PlayerListener {
         let mut events = vec![];
         // Volume transitions from the crossing reports on published
         // memberships (a revoked membership counts as leaving).
-        for (&participant, (inside_now, sample, _, _)) in inputs {
+        for (&participant, (inside_now, sample, _, _, _)) in inputs {
             for &volume in volumes {
                 let inside = inside_now.contains(&volume);
                 let previous = state
@@ -347,15 +356,22 @@ impl PlayerListener {
                 best: best.ok().flatten(),
             }
         };
-        for (&participant, (inside_now, sample, blocked, _)) in inputs {
+        for (&participant, (inside_now, sample, blocked, _, car)) in inputs {
             let inside = |volume: Site| inside_now.contains(&volume);
+            // The drift core runs only in a drift corner's main state.
+            let drift = if state.runs.drifting(participant) {
+                self.activity_drift(state, content, participant, *car, now)
+            } else {
+                state.drift.stop(participant);
+                None
+            };
             let tick = crate::activities::Tick {
                 now,
                 sample: *sample,
                 blocked: *blocked,
                 inside: &inside,
                 standing: &standing,
-                drift: None,
+                drift,
             };
             let output = state.runs.tick(content, participant, tick)?;
             events.extend(output.into_iter().map(|e| (participant, e)));
@@ -504,6 +520,39 @@ impl PlayerListener {
             }
         }
         Ok(())
+    }
+
+    /// The drift core's values for a participant in a drift corner's main
+    /// state: its session on the participant's car, or none without the
+    /// compiled score logic or a car.
+    fn activity_drift(
+        &self,
+        state: &mut State,
+        content: &crate::activities::Content,
+        participant: u16,
+        car: Option<nfs_world::scoring::interpreter::Vehicle>,
+        now: f64,
+    ) -> Option<crate::activities::Drift> {
+        // The listener's state is taken during the pass: its test
+        // replacements travel with it.
+        #[cfg(test)]
+        if let Some(overrides) = &state.overrides {
+            return overrides.drift.get(&participant).copied();
+        }
+        let score = content.drift_score()?;
+        car?;
+        match state.drift.step(score, participant, car, now) {
+            Ok(drift) => Some(drift),
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    participant,
+                    "drift core step failed; session restarted"
+                );
+                state.drift.stop(participant);
+                None
+            }
+        }
     }
 
     fn queue_activity_calls(&mut self, calls: Vec<nfs_world::participants::HostRpc>) {

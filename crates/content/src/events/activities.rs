@@ -909,6 +909,98 @@ fn compare_constant<S: Source>(graph: &mut Graph<S>, nodes: &[Node]) -> Result<f
     }
 }
 
+/// A drift corner's score source: `driftcornermainstateplb` compiled for the
+/// server realm with its participant-owned properties. Its speed-wall reader
+/// is unmodeled (its best-value output stays unready), so its target Math
+/// stays unready too: the host decides the target itself (the Math 41 rule). `chain` is the program node of the
+/// `SyncedInt` fed by the drift core's running output (-1360580279);
+/// `banked` the participant property the core's banked output (1532618978)
+/// writes through the main state's accessor.
+#[derive(Clone, Debug)]
+pub struct DriftScore {
+    pub program: std::sync::Arc<nfs_world::scoring::program::Program>,
+    pub chain: u16,
+    pub banked: crate::scoring::participant_properties::Property,
+}
+const DRIFT_CORE: &str = "gameplay/scoring/driftscorecorelogicprefab";
+const CORE_CHAIN: u32 = -1_360_580_279i32 as u32;
+const CORE_BANKED: u32 = 1_532_618_978;
+/// `SyncedInt` input and the accessor's value input.
+const SYNCED_IN: u32 = 5_862_146;
+const VALUE_IN: u32 = 225_375_086;
+
+impl AssetIndex {
+    pub fn drift_corner_score(&mut self) -> Result<DriftScore, Error> {
+        use crate::scoring::events::Identity;
+        let name = DRIFT_CORNER_MAIN;
+        let nodes = self.activity_nodes(name)?;
+        let top: Vec<&Node> = nodes.iter().filter(|n| n.site.parents.is_empty()).collect();
+        let (chain, banked) = {
+            let mut graph = Graph::new(&mut self.assets);
+            let mut cores = vec![];
+            for node in &top {
+                if node.object.class == "LogicPrefabReferenceObjectData"
+                    && graph.target_field(&node.site, "Blueprint")?.0 == DRIFT_CORE
+                {
+                    cores.push(node.site.key.clone());
+                }
+            }
+            let [core] = cores.as_slice() else {
+                return Err(bad("drift-corner score core"));
+            };
+            let mut fed = |class: &str, port: u32, output: u32| -> Result<Site, Error> {
+                let mut found = vec![];
+                for node in top.iter().filter(|n| n.object.class == class) {
+                    if graph
+                        .property_sources(&node.site, port)?
+                        .iter()
+                        .any(|s| s.site.key == *core && s.port == output)
+                    {
+                        found.push(node.site.clone());
+                    }
+                }
+                match found.as_slice() {
+                    [one] => Ok(one.clone()),
+                    _ => Err(bad(&format!("drift-corner score {class}"))),
+                }
+            };
+            (
+                fed("SyncedIntEntityData", SYNCED_IN, CORE_CHAIN)?,
+                fed(
+                    "IntParticipantPropertyAccessorEntityData",
+                    VALUE_IN,
+                    CORE_BANKED,
+                )?,
+            )
+        };
+        let sources = self.scoring_sources(name)?;
+        let owned = self.owned_participant_properties(name)?;
+        let banked_identity = Identity::from(&banked);
+        let banked = owned
+            .iter()
+            .find(|(identity, _)| *identity == banked_identity)
+            .map(|(_, property)| property.clone())
+            .ok_or_else(|| bad("drift-corner banked property"))?;
+        let properties: BTreeMap<_, _> = owned.into_iter().collect();
+        let program = crate::scoring::program::compile_with_properties(&sources, &properties)?;
+        let chain = program
+            .nodes
+            .iter()
+            .position(|n| {
+                n.identity.asset == chain.key.0
+                    && n.identity.index as usize == chain.key.1
+                    && n.identity.instances.is_empty()
+            })
+            .and_then(|i| u16::try_from(i).ok())
+            .ok_or_else(|| bad("drift-corner chain node"))?;
+        Ok(DriftScore {
+            program: std::sync::Arc::new(program),
+            chain,
+            banked,
+        })
+    }
+}
+
 /// The outro's ending stopwatch: the one whose time is not a sub-step (the
 /// outros author one stopwatch).
 fn outro_stopwatch(nodes: &[Node]) -> Result<f32, Error> {
