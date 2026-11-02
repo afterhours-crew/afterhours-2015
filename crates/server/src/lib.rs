@@ -38,6 +38,7 @@ pub mod messages;
 pub mod net;
 pub mod persistent;
 pub mod prepare_content;
+pub mod presence;
 pub mod progression;
 pub mod prologue;
 pub mod recommendations;
