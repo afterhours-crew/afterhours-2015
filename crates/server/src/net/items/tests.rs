@@ -170,7 +170,10 @@ fn unsupported_file_and_items_warn_without_payloads_or_storage_access() {
         exchanges.start(&mut listener, 0, Timestamp(0));
         assert!(!exchanges.working());
         // An unknown operation completes as a rejected transaction (E1130).
-        assert_eq!(exchanges.pending[1].as_ref().unwrap().bytes, [0, 0, 0, 0, 3]);
+        assert_eq!(
+            exchanges.pending[1].as_ref().unwrap().bytes,
+            [0, 0, 0, 0, 3]
+        );
         assert_eq!(repo.snapshot(account(3)), Err(nfs_storage::Error::Absent));
     });
     assert_eq!(output.matches("WARN").count(), 2, "{output}");
@@ -818,7 +821,13 @@ async fn an_unservable_purchase_is_rejected_not_left_waiting() {
     assert_eq!(take_reply(&mut exchanges, 1).unwrap(), [31, 0, 0, 0, 3]);
     // Without offers the worker answers nothing; the File still completes.
     let profile = service.bind(account(6));
-    assert!(profile.answer(purchase, Timestamp(0)).await.unwrap().is_none());
+    assert!(
+        profile
+            .answer(purchase, Timestamp(0))
+            .await
+            .unwrap()
+            .is_none()
+    );
     exchanges
         .jobs
         .spawn(async { (1, items::PURCHASE_ITEMS, Some([32, 0, 0, 0, 3]), Ok(None)) });

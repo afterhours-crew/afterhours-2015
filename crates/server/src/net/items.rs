@@ -169,6 +169,14 @@ enum Error {
     Equipment(nfs_services::equipment::Error),
     Garage(nfs_services::garage::Error),
 }
+/// A finished Items job: handler index, operation, the request's rejected
+/// reply (when it carries a sequence) and the outcome.
+type Job = (
+    usize,
+    u8,
+    Option<[u8; 5]>,
+    Result<Option<LoadedReply>, Error>,
+);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReplyKind {
     Load,
@@ -752,8 +760,7 @@ enum UnsupportedRoute {
 pub(super) struct Exchanges {
     profile: Option<Profile>,
     challenges: JoinSet<Result<nfs_services::challenges::Current, crate::Failure>>,
-    /// Handler index, operation, the request's rejected reply and the outcome.
-    jobs: JoinSet<(usize, u8, Option<[u8; 5]>, Result<Option<LoadedReply>, Error>)>,
+    jobs: JoinSet<Job>,
     equipment: JoinSet<(EquipmentRequest, Result<Equipped, Error>)>,
     garage: JoinSet<(GarageRequest, Result<garage::Updated, Error>)>,
     awards: JoinSet<(AwardRequest, Result<Credited, Error>)>,
