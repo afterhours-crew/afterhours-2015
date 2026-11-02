@@ -60,6 +60,9 @@ const FACING_ANGLE: u32 = -251_017_050i32 as u32;
 /// Math (`speedrunmainstateplb` object 32) turns it into the run's target:
 /// the authored time while the run is uncollected, else the speed-wall best.
 const TARGET_TIME: u32 = 328_097_537;
+/// Activity prefab interface: the event REP the outro selects and awards
+/// when the result passes (`IntHub` input 1 → eventrep property, `Score`).
+const EVENT_REP: u32 = -21_022_429i32 as u32;
 /// Drift-corner prefab interface: the target score.
 const TARGET_SCORE: u32 = -2_056_697_156i32 as u32;
 /// Set-controlled spawner link to the set whose members get the logic.
@@ -121,6 +124,8 @@ pub struct Activity {
     pub target_seconds: Option<f32>,
     pub checkpoints: Vec<discovery::Endpoint>,
     pub checkpoint_points: Vec<[f32; 3]>,
+    /// The event REP the outro presents and awards when the result passes.
+    pub event_rep: i32,
     /// Drift corners: the arming gates and the target score.
     pub gates: Vec<Gate>,
     pub target_score: Option<i32>,
@@ -380,6 +385,7 @@ struct Found {
     checkpoint_points: Vec<[f32; 3]>,
     gates: Vec<(Site, Transform, f32)>,
     target_score: Option<i32>,
+    event_rep: i32,
 }
 
 fn key_string<S: Source>(graph: &mut Graph<S>, persistence: &Site) -> Result<String, Error> {
@@ -450,6 +456,27 @@ fn resolve<S: Source>(
     let event = graph.target_field(details, "Id")?.0;
     let categories = intro::results::categories(graph, details)?;
     let reference = reference_of(&volume.site)?;
+    // The prefab forwards the field to its activity channel; the value is
+    // the instance's or the prefab interface's default.
+    let mut reps = BTreeSet::new();
+    for node in instance
+        .iter()
+        .filter(|n| n.object.class == "LinkedSchematicChannelEntityData")
+    {
+        if graph.property_sources(&node.site, EVENT_REP)?.is_empty() {
+            continue;
+        }
+        match values::Evaluator::new(graph).input(&node.site, EVENT_REP)? {
+            Some(values::Number::Integer(v)) if (0..=1_000_000).contains(&v) => {
+                reps.insert(v);
+            }
+            _ => return Err(bad("activity event REP")),
+        }
+    }
+    let event_rep = match reps.iter().copied().collect::<Vec<_>>()[..] {
+        [one] => one,
+        _ => return Err(bad("activity event REP source")),
+    };
     let mut found = Found {
         id,
         collected: collected.clone(),
@@ -463,6 +490,7 @@ fn resolve<S: Source>(
         checkpoint_points: vec![],
         gates: vec![],
         target_score: None,
+        event_rep,
     };
     match family {
         Family::SpeedRun => {
@@ -812,6 +840,7 @@ impl AssetIndex {
                         checkpoint_points: found.checkpoint_points,
                         gates,
                         target_score: found.target_score,
+                        event_rep: found.event_rep,
                     });
                 }
             }

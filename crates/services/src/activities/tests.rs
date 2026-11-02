@@ -30,6 +30,7 @@ fn speed_run(run: u64, time_ms: u32) -> Completion {
         run,
         record: Record::SpeedRun {
             time_ms,
+            rep: 500,
             vehicle: "car_a".into(),
         },
     }

@@ -28,6 +28,7 @@ fn speed_run(id: &str, base: usize) -> Activity {
         checkpoint_points: (0..3).map(|i| [0., 0., 100. * (i + 1) as f32]).collect(),
         gates: vec![],
         target_score: None,
+        event_rep: 500,
     }
 }
 
@@ -54,6 +55,7 @@ fn drift_corner(id: &str, base: usize) -> Activity {
             })
             .collect(),
         target_score: Some(3000),
+        event_rep: 500,
     }
 }
 
@@ -270,6 +272,7 @@ fn installed_activities_match_the_census() {
         .find(|a| a.id == "DriftCorner_004")
         .unwrap();
     assert_eq!(corner_4.target_score, Some(2500));
+    assert!(content.activities.iter().all(|a| a.event_rep > 0));
     assert!(
         content
             .activities

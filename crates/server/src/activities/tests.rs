@@ -44,6 +44,7 @@ pub(crate) fn activities() -> nfs_content::events::activities::Content {
                 checkpoint_points: vec![[0., 0., 100.], [0., 0., 200.], [0., 0., 300.]],
                 gates: vec![],
                 target_score: None,
+                event_rep: 500,
             },
             Activity {
                 family: Family::DriftCorner,
@@ -72,6 +73,7 @@ pub(crate) fn activities() -> nfs_content::events::activities::Content {
                     },
                 ],
                 target_score: Some(3000),
+                event_rep: 500,
             },
         ],
         counters: vec![
@@ -943,6 +945,7 @@ fn installed_every_speed_run_runs_start_to_finish() {
             run: 1,
             record: nfs_services::activities::Record::SpeedRun {
                 time_ms,
+                rep: activity.event_rep,
                 vehicle: "car".into(),
             },
         };

@@ -11,9 +11,9 @@
 //!   column = 1. A row is never removed; the awards projection reads it.
 //! - Speed walls: a speed run's result is a sprint-shaped wall row (best
 //!   time, attempts, the time's vehicle) under the run's speed-wall event,
-//!   in the table the speed-wall replies read (`speedwall::Sprint`). Its
-//!   REP is 0: this host credits no activity REP (the authored per-run REP
-//!   is not resolved). A drift corner's result is a row of
+//!   in the table the speed-wall replies read (`speedwall::Sprint`), with
+//!   the activity's authored event REP (the outro's selected REP). A drift
+//!   corner's result is a row of
 //!   `AfterhoursDriftCornerSpeedwalls` (best score, attempts, the score's
 //!   vehicle); no reply reads it yet.
 //! - `AfterhoursActivityRuns`: the last run recorded per activity, so a
@@ -68,8 +68,13 @@ pub fn collected(table: Option<&Table>) -> Result<BTreeSet<u32>, Error> {
 /// One finished run's speed-wall result.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Record {
-    /// The main state's duration in milliseconds (the authored timer).
-    SpeedRun { time_ms: u32, vehicle: String },
+    /// The main state's duration in milliseconds (the authored timer) and
+    /// the event REP the passing outro presents.
+    SpeedRun {
+        time_ms: u32,
+        rep: i32,
+        vehicle: String,
+    },
     /// The banked drift score.
     DriftCorner { score: i32, vehicle: String },
 }
@@ -222,11 +227,15 @@ pub fn complete(snapshot: &Snapshot, completion: &Completion) -> Result<Option<B
         ops.push(Op::SetTable(key(TABLE), next));
     }
     match &completion.record {
-        Record::SpeedRun { time_ms, vehicle } => {
+        Record::SpeedRun {
+            time_ms,
+            rep,
+            vehicle,
+        } => {
             ops.push(
                 crate::speedwall::Sprint {
                     time_ms: *time_ms,
-                    rep: 0,
+                    rep: *rep,
                     vehicle: vehicle.clone(),
                 }
                 .prepare(snapshot, completion.speedwall)?,

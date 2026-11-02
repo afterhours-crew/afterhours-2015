@@ -64,6 +64,7 @@ fn content() -> crate::activities::Content {
                 checkpoint_points: vec![[0., 0., 100.], [0., 0., 200.]],
                 gates: vec![],
                 target_score: None,
+                event_rep: 500,
             },
             Activity {
                 family: Family::DriftCorner,
@@ -85,6 +86,7 @@ fn content() -> crate::activities::Content {
                     facing_degrees: 45.,
                 }],
                 target_score: Some(3000),
+                event_rep: 500,
             },
         ],
         counters: vec![Counter {

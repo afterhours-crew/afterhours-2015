@@ -366,6 +366,7 @@ impl Profile {
                                 crate::activities::Record::SpeedRun { time_ms },
                             ) => nfs_services::activities::Record::SpeedRun {
                                 time_ms,
+                                rep: activity.event_rep,
                                 vehicle: vehicle.clone(),
                             },
                             (
