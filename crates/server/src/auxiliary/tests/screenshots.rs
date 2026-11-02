@@ -288,7 +288,10 @@ fn screenshots_and_liveries_are_separate_categories() {
     );
     let (stop, wire) = at(&livery_put, &records, 12).unwrap();
     assert_eq!(stop, Stop::Stored);
-    assert!(wire.starts_with(b"HTTP/1.1 200 OK\r\nX-LASTUPDATE: 12\r\nContent-Length: 0\r\n"));
+    assert!(wire.starts_with(b"HTTP/1.1 201 Created\r\n"));
+    assert!(wire.ends_with(
+        br#"{"recordName":"LiveryHeader2_0X1234","lastUpdateTime":12,"creationTime":12,"owner":{"type":"NUCLEUS_PERSONA","id":7}}"#
+    ));
     assert!(at(&livery, &records, 13).unwrap().1.ends_with(b"livery"));
     let screenshot = download(PERSONA, PERSONA, "LiveryHeader2_0X1234");
     assert!(at(&screenshot, &records, 14).unwrap().1.ends_with(&picture));

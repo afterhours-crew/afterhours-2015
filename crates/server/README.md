@@ -224,7 +224,8 @@ uploads the picture and its thumbnail to the auxiliary record service as
 (JPEG). They are stored as the persona's own records, apart from liveries and
 with their own bounds (256 records, 48 MiB, 512 KiB each), and answered like
 the official upsertRecord: `201 Created` for a new record, `200 OK` for an
-overwrite, an MD5 `etag` and the record description. The owner can read them
+overwrite, an MD5 `etag` and the record description (livery uploads receive
+the same reply). The owner can read them
 back; other owners are refused and deletion is not offered. After a commit
 reply the control edge records the screenshot id as the `SCID` of the event row
 the allocation's `NAME` names, as its own retry-safe change (the latest commit

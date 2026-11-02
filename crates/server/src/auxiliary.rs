@@ -407,8 +407,8 @@ fn record_wire(record: &Record, head: bool) -> Vec<u8> {
     }
     out
 }
-/// The ByteVault upsertRecord reply for a committed screenshot record (E1283,
-/// Amy Hard/Medium): `201 Created` for a new record and `200 OK` for an
+/// The ByteVault upsertRecord reply for a committed livery or screenshot record
+/// (E1283, Amy Hard/Medium): `201 Created` for a new record and `200 OK` for an
 /// overwrite, the upsertRecord headers, `x-lastupdate` and an `etag` that is
 /// the MD5 of the stored payload (all 79 official upserts), and the record
 /// description with this record's own times and the persona owner.
@@ -427,7 +427,9 @@ fn upsert_wire(name: &str, stored: &nfs_storage::records::Stored, persona: i64) 
                 .collect::<String>()
         })
         .unwrap_or_default();
-    // Field order as observed; the name is a validated ASCII record name.
+    // The official server sent this key order and lastUpdateTime first for the
+    // same records; JSON key order carries no meaning. The name is a
+    // validated ASCII record name.
     let body = format!(
         "{{\"recordName\":\"{name}\",\"lastUpdateTime\":{},\"creationTime\":{},\"owner\":{{\"type\":\"NUCLEUS_PERSONA\",\"id\":{persona}}}}}",
         record.updated.0, record.created.0
@@ -486,11 +488,7 @@ fn record_answer(
             // committed the payload.
             Ok((
                 Stop::Stored,
-                match record.category {
-                    // The generic client PUT callback consumes status only.
-                    Category::Liveries => format!("HTTP/1.1 200 OK\r\nX-LASTUPDATE: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",stored.record.updated.0).into_bytes(),
-                    Category::Screenshots => upsert_wire(record.name, &stored, record.owner),
-                },
+                upsert_wire(record.name, &stored, record.owner),
             ))
         }
         Operation::Delete => {
