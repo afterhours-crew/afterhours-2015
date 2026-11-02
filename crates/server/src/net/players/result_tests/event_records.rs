@@ -333,3 +333,128 @@ async fn startup_attaches_the_catalog_narrative_map_to_the_account_profile() {
     assert_eq!(c.events(), [(STANDARD, 2, 0)]);
     assert!(crate::cli::attach_event_records(None, Some(&catalog)).is_none());
 }
+
+/// A constructed event of another family under its own record ID. The
+/// category strings are constructed; only the sprint category is the
+/// installed `SpeedWall_SprintRace`.
+fn family_content(family: crate::event_logic::Family) -> crate::event_logic::Content {
+    use crate::event_logic::Family;
+    let mut event = crate::event_logic::tests::event();
+    let (mode, id) = match family {
+        Family::Circuit => (
+            crate::event_logic::request::CIRCUIT_MODE,
+            "gameplay/gamemodes/circuitrace_005",
+        ),
+        Family::TimeTrial => (
+            "gameplay/gamemodes/timetrialgamemode",
+            "gameplay/gamemodes/time_trial_027",
+        ),
+        other => panic!("no constructed {other:?} event"),
+    };
+    event.game_mode.layout.blueprint = mode.into();
+    event.game_mode_id = id.into();
+    event.rewards = nfs_content::events::Rewards {
+        cash: 2000,
+        rep: 9000,
+    };
+    if family == Family::TimeTrial {
+        // As the families lane's trial fixture: no standings, no placing
+        // rewards, an authored target of 100 s.
+        for field in &mut event.game_mode.layout.fields {
+            if field.asset == "gameplay/gamemodes/ongoingscoringprefab" {
+                field.asset = "synthetic/no-standings".into();
+            }
+        }
+        event.game_mode.standings_interval = None;
+        event.placement_rewards = None;
+        event.game_mode.target_time = Some(100.);
+    } else {
+        event.placement_rewards = Some([event.rewards; 4]);
+    }
+    let content =
+        crate::event_logic::Content::new(event, format!("constructed {family:?} wall")).unwrap();
+    assert_eq!(content.family(), family);
+    content
+}
+
+/// The live Speedwall progress the finish produced, as `event_speedwall`
+/// builds it from the same accessors.
+fn progress(
+    content: &crate::event_logic::Content,
+    finish: crate::event_logic::Finish,
+) -> nfs_world::speedwall::Progress {
+    nfs_world::speedwall::Progress {
+        score_bits: 0,
+        time_ms_bits: (finish.race_ms as f32).to_bits(),
+        rep_bits: 9000f32.to_bits(),
+        position: content.speedwall_position(finish).unwrap(),
+        event_id: content.speedwall_event(),
+        vehicle: b"constructed_car".to_vec(),
+    }
+}
+
+/// The 2050/71 `COMP` rule per family (E1284 census of all official EVEN
+/// rows, families lane `RecordCompletion`) on the records lane's standard
+/// event ID: a circuit records 1 and a time trial 0 whatever the placing or
+/// target result; a sprint its 0-based best position. Each finish carries
+/// its live Speedwall progress, as a configured runtime does; the durable
+/// speed-wall row is the sprint table's, so other families commit their
+/// completion without one instead of failing the whole credit.
+#[tokio::test]
+async fn each_family_records_its_own_completion_value() {
+    use crate::event_logic::Family;
+    let c = case();
+    let mut ordinal = 0;
+    let mut commit = |content: &crate::event_logic::Content, position: i32, race_ms: i32| {
+        ordinal += 1;
+        let finish = crate::event_logic::Finish {
+            race_ms,
+            position,
+            participants: 4,
+        };
+        let progress = progress(content, finish);
+        let award = c
+            .listener
+            .event_completion(content, c.participant, ordinal, finish, 0, Some(&progress))
+            .unwrap()
+            .unwrap();
+        (award, ordinal)
+    };
+    let circuit = family_content(Family::Circuit);
+    let trial = family_content(Family::TimeTrial);
+    let sprint = content(false);
+    let cases = [
+        (commit(&circuit, 3, 140_000), circuit.standard_event(), 1),
+        (commit(&circuit, 1, 130_000), circuit.standard_event(), 1),
+        // Beaten (70.9 s against 100 s), then missed (zero reward).
+        (commit(&trial, 1, 70_926), trial.standard_event(), 0),
+        (commit(&trial, 1, 120_000), trial.standard_event(), 0),
+        (commit(&sprint, 2, 147_062), sprint.standard_event(), 1),
+    ];
+    for ((award, ordinal), event_id, comp) in &cases {
+        let completion = award.event.as_ref().unwrap();
+        assert_eq!(completion.event_id, *event_id);
+        assert_eq!(completion.position, *comp, "COMP of {event_id}");
+        c.profile
+            .credit_for_test(award, Timestamp(100 + ordinal))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        c.events(),
+        [
+            (circuit.standard_event(), 2, 1),
+            (trial.standard_event(), 2, 0),
+            (STANDARD, 1, 1),
+        ]
+    );
+    // Only the sprint keeps a durable speed-wall row.
+    let walls = c.profile.current_speedwall(Timestamp(200)).await.unwrap();
+    let state = nfs_services::speedwall::State::new(c.account, vec![])
+        .unwrap()
+        .with_current(&walls)
+        .unwrap();
+    let ids: std::collections::BTreeSet<u32> =
+        state.rows().iter().map(|r| r.speed_wall_id).collect();
+    assert_eq!(ids, [STANDARD].into());
+}
