@@ -43,6 +43,8 @@ pub struct Players {
     views: BTreeMap<u16, u16>,
     view_serial: u16,
     location_maps: BTreeMap<(u8, u64), u16>,
+    /// When each human map last published (see [`Players::sync_location_service_paced`]).
+    location_published: BTreeMap<(u8, u64), u64>,
     /// Roaming-rival location map per owning session (location service slot 0)
     /// and the host time its positions were last published.
     rival_maps: BTreeMap<(u8, u64), (u16, u64)>,

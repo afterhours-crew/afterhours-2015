@@ -21,6 +21,13 @@ fn snapshot(record: &Record) -> bool {
         && present.next().is_none()
 }
 
+/// Only snapshot records, nothing created or deleted.
+pub(super) fn snapshots_only(section: &Section) -> bool {
+    section.deleted.is_empty()
+        && !section.records.is_empty()
+        && section.records.iter().all(snapshot)
+}
+
 /// Coalesce unsent absolute snapshots, retaining the newest sample per car.
 /// Location snapshots can share the frame while their participant set is stable.
 /// Lifecycle/appearance changes, relative origins and RPCs remain barriers.

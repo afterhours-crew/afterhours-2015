@@ -67,8 +67,9 @@ impl PlayerListener {
     /// Membership follows the current owned lifecycle. Keep it behind all
     /// completion creations/binding refreshes and retain it under backpressure.
     pub(super) fn advance_world_activation(&mut self) -> Result<(), replication::Error> {
+        // Plain motion and map snapshots are no barrier (see `flush_owned`).
         if !self.pending_entries.is_empty()
-            || !self.pending.is_empty()
+            || !self.pending.iter().all(nfs_world::session::snapshots_only)
             || !self.pending_binding_refreshes.is_empty()
         {
             return Ok(());

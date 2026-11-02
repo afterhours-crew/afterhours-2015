@@ -300,6 +300,45 @@ impl std::fmt::Debug for PlayerListener {
             .finish()
     }
 }
+/// `next` merged into a snapshot `tail` the way the host coalesces its queue
+/// tail, when both are snapshot sections and the result still fits a frame.
+fn coalesced(tail: Option<&Section>, next: &Section) -> Option<Section> {
+    let combined = nfs_world::session::combine_snapshots(tail?, next)?;
+    entry_admitted(&combined, &[]).then_some(combined)
+}
+/// Append a frame's sections to the listener's section queue. A snapshot
+/// section joins a snapshot tail instead of taking its own slot: while the
+/// session's queue is full, plain motion must not fill this queue and refuse
+/// whole client frames (E1282: 16 refusals at the section bound).
+pub(super) fn append_pending(
+    pending: &mut VecDeque<Section>,
+    sections: impl IntoIterator<Item = Section>,
+) {
+    for section in sections {
+        match coalesced(pending.back(), &section) {
+            Some(combined) => *pending.back_mut().expect("coalesced into the tail") = combined,
+            None => pending.push_back(section),
+        }
+    }
+}
+/// The slots [`append_pending`] takes for these sections.
+pub(super) fn pending_slots<'a>(
+    pending: &VecDeque<Section>,
+    sections: impl IntoIterator<Item = &'a Section>,
+) -> usize {
+    let mut tail = pending.back().cloned();
+    let mut slots = 0;
+    for section in sections {
+        tail = Some(match coalesced(tail.as_ref(), section) {
+            Some(combined) => combined,
+            None => {
+                slots += 1;
+                section.clone()
+            }
+        });
+    }
+    slots
+}
 /// Whether the session admits this entry once queued, measured as the
 /// session measures it (timestamp included).
 pub(super) fn entry_admitted(
@@ -3496,18 +3535,65 @@ impl Listener for PlayerListener {
             ordered.extend(entries);
             entries = ordered;
         }
-        if spawned.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
-            || deferred_presentation.len()
-                > nfs_world::session::MAX_RPC_QUEUE
-                    .saturating_sub(self.pending_intro_presentation.len())
-            || scheduled_returns.len() > MAX_PENDING.saturating_sub(self.pending_returns.len())
-            || scheduled_teleports.len() > MAX_PENDING.saturating_sub(self.pending_teleports.len())
-            || responses.len() > nfs_world::session::MAX_RPC_QUEUE - self.pending_rpcs.len()
-            || sections.len() + deferred_sections.len() > MAX_PENDING - self.pending.len()
-            || entries.len() > MAX_PENDING - self.pending_entries.len()
-            || scheduled_binding_refreshes.len()
-                > MAX_PENDING.saturating_sub(self.pending_binding_refreshes.len())
+        let section_slots = pending_slots(&self.pending, sections.iter().chain(&deferred_sections));
+        // Each queue this frame adds to, as (name, wanted, room).
+        let bounds = [
+            (
+                "content",
+                spawned.messages.len(),
+                MAX_PENDING.saturating_sub(self.pending_content.len()),
+            ),
+            (
+                "intro_presentation",
+                deferred_presentation.len(),
+                nfs_world::session::MAX_RPC_QUEUE
+                    .saturating_sub(self.pending_intro_presentation.len()),
+            ),
+            (
+                "returns",
+                scheduled_returns.len(),
+                MAX_PENDING.saturating_sub(self.pending_returns.len()),
+            ),
+            (
+                "teleports",
+                scheduled_teleports.len(),
+                MAX_PENDING.saturating_sub(self.pending_teleports.len()),
+            ),
+            (
+                "rpcs",
+                responses.len(),
+                nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len()),
+            ),
+            (
+                "sections",
+                section_slots,
+                MAX_PENDING.saturating_sub(self.pending.len()),
+            ),
+            (
+                "entries",
+                entries.len(),
+                MAX_PENDING.saturating_sub(self.pending_entries.len()),
+            ),
+            (
+                "binding_refreshes",
+                scheduled_binding_refreshes.len(),
+                MAX_PENDING.saturating_sub(self.pending_binding_refreshes.len()),
+            ),
+        ];
+        if let Some(&(queue, wanted, room)) = bounds.iter().find(|(_, wanted, room)| wanted > room)
         {
+            // Rate-limited with the refusal counter; names the queue that was full.
+            if refusal::logged(self.refused.saturating_add(1)) {
+                tracing::warn!(
+                    queue,
+                    wanted,
+                    room,
+                    pending = self.pending.len(),
+                    pending_rpcs = self.pending_rpcs.len(),
+                    pending_entries = self.pending_entries.len(),
+                    "client frame refused at a listener queue bound"
+                );
+            }
             return self.refuse(replication::Error::Bound);
         }
         // The world host closes the session on a section or call it cannot
@@ -3682,8 +3768,10 @@ impl Listener for PlayerListener {
         self.scoring_state.reports.extend(scoring_reports);
         self.scoring_state.nitrous = nitrous;
         self.scoring_state.reported.extend(nitrous_reported);
-        self.pending.extend(sections);
-        self.pending.extend(deferred_sections);
+        append_pending(
+            &mut self.pending,
+            sections.into_iter().chain(deferred_sections),
+        );
         self.queue_entries(entries);
         self.messages = messages;
         self.client_info = client_info;

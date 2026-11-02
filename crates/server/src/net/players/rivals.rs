@@ -31,12 +31,13 @@ impl PlayerListener {
         cars: &BTreeMap<u16, u16>,
         site: nfs_world::world_activation::Site,
     ) -> Vec<replication::Record> {
-        let mut records = match players.sync_location_service(
+        let mut records = match players.sync_location_service_paced(
             HOST_SELECTOR as u8,
             self.persona,
             cars,
             [0.; 3],
             site,
+            self.world_ms,
         ) {
             Ok(records) => records,
             Err(error) => {
