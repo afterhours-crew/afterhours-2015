@@ -979,11 +979,16 @@ fn advance(
 
 /// Bound on concurrent drift-core sessions.
 pub const MAX_DRIFT_SESSIONS: usize = 16;
-/// The interpreter step: the server scoring loop's 1/30 s substeps, at most
-/// half a second per advance (the families lane's drift replay cadence; the
-/// native delay cadence is not settled, so scores are not wire-exact).
-const DRIFT_STEP: f64 = 1. / 30.;
-const DRIFT_MAX_ELAPSED: f64 = 0.5;
+/// The native fixed tick: tick k at k/30 s on an absolute grid of world
+/// time, so ticks do not depend on how often the world loop advances; at
+/// most `DRIFT_CATCHUP_TICKS` behind are caught up (the families lane's
+/// scoring clock, e7b5502). Each tick runs the session's queries and its
+/// own delay walk. Joining the world's merged walk with the participant's
+/// other scoring sessions (`net::players::scoring`) is not done here: there
+/// a 0.1 s loop fires every second tick when another entry follows it, here
+/// every third, so chains run lower than the native host's.
+const DRIFT_TICKS_PER_SECOND: f64 = 30.;
+const DRIFT_CATCHUP_TICKS: u64 = 15;
 
 /// The drift core sessions of participants in a drift corner's main state:
 /// each runs the compiled `driftcornermainstateplb` on the participant's
@@ -991,7 +996,8 @@ const DRIFT_MAX_ELAPSED: f64 = 0.5;
 /// banked total (the banked-score participant property).
 #[derive(Default)]
 pub struct DriftScorer {
-    sessions: BTreeMap<u16, (nfs_world::scoring::interpreter::Session, Drift, f64)>,
+    /// Session, values and the last grid tick run.
+    sessions: BTreeMap<u16, (nfs_world::scoring::interpreter::Session, Drift, u64)>,
 }
 impl std::fmt::Debug for DriftScorer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1063,25 +1069,33 @@ impl DriftScorer {
             let mut drift = Drift::default();
             let output = session.start(&inputs(now)).map_err(|_| Error::Shape)?;
             Self::apply(score, &mut drift, &output);
-            self.sessions.insert(participant, (session, drift, now));
+            self.sessions
+                .insert(participant, (session, drift, Self::grid(now)));
             return Ok(drift);
         }
         let (session, drift, last) = self
             .sessions
             .get_mut(&participant)
             .ok_or(Error::UnknownObject)?;
-        let covered = (now - *last).clamp(0., DRIFT_MAX_ELAPSED);
-        let mut done = 0.;
-        while covered - done > 1e-9 {
-            let step = DRIFT_STEP.min(covered - done);
-            done += step;
+        let target = Self::grid(now);
+        let first = (*last + 1).max(target.saturating_sub(DRIFT_CATCHUP_TICKS - 1));
+        for tick in first..=target {
+            let at = tick as f64 / DRIFT_TICKS_PER_SECOND;
             let output = session
-                .tick(step as f32, &inputs(*last + done))
+                .tick((1. / DRIFT_TICKS_PER_SECOND) as f32, &inputs(at))
                 .map_err(|_| Error::Shape)?;
             Self::apply(score, drift, &output);
         }
-        *last = now;
+        *last = (*last).max(target);
         Ok(*drift)
+    }
+    /// The grid tick at or before `now` (seconds of world time).
+    fn grid(now: f64) -> u64 {
+        if now.is_finite() && now > 0. {
+            (now * DRIFT_TICKS_PER_SECOND).floor() as u64
+        } else {
+            0
+        }
     }
     /// End the participant's session (its main state ended).
     pub fn stop(&mut self, participant: u16) {
