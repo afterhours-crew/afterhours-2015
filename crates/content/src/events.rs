@@ -180,6 +180,32 @@ pub struct Sequence {
     pub goto: Option<Goto>,
     /// Authored post-race AI commands and the sequence's server timeout.
     pub wander: Option<Wander>,
+    /// The scripted inputs of a cinematic intro and when they switch.
+    #[serde(default)]
+    pub scripted: Option<Scripted>,
+}
+
+/// One ScriptedInputCommand's controls.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Controls {
+    pub throttle: f32,
+    pub steering: f32,
+    pub brake: f32,
+    pub handbrake: f32,
+    pub use_nos: bool,
+}
+
+/// A cinematic intro's scripted inputs: the controls of the state its
+/// participants enter at the start, those of the state one timeline event
+/// moves them to, that event's time after the start, and the two states'
+/// objects (installed `driftintrosequence`: objects 95 and 96, handbrake 1
+/// then 0 at 6000 ms).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Scripted {
+    pub first: Controls,
+    pub second: Controls,
+    pub switch_ms: u32,
+    pub states: [(String, usize); 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1326,6 +1352,7 @@ impl AssetIndex {
                 spawner,
                 goto,
                 wander: sequence::wander(&mut graph, &nodes)?,
+                scripted: sequence::scripted(&mut graph, &nodes)?,
             });
         }
         phase("sequences");

@@ -338,6 +338,29 @@ fn installed_story_results_complete_by_their_authored_result_paths() {
         .unwrap();
     assert_eq!(top2.tag, crate::progression::results::POSITION_TAG);
     assert_eq!(top2.any, [(Compare::Equal, 1), (Compare::Equal, 2)]);
+    // Obj04 sends its good result message for 1st or 2nd and its bad one
+    // for 3rd or worse; the other objectives send none here.
+    let feedback = &rule(2_838_912_880_632_049_317).feedback;
+    assert_eq!(
+        feedback
+            .iter()
+            .map(|f| f.requirement.any.clone())
+            .collect::<Vec<_>>(),
+        [
+            vec![(Compare::Equal, 1), (Compare::Equal, 2)],
+            vec![(Compare::GreaterOrEqual, 3)],
+        ]
+    );
+    assert!(
+        feedback
+            .iter()
+            .all(|f| f.requirement.tag == crate::progression::results::POSITION_TAG)
+    );
+    assert_ne!(feedback[0].hash, feedback[1].hash);
+    assert_eq!(feedback[0].manager, feedback[1].manager);
+    for id in [2_320_741_721_389_474_841, 2_879_990_053_341_782_397] {
+        assert!(rule(id).feedback.is_empty());
+    }
     let won = rule(2_727_428_630_761_356_406)
         .requirement
         .as_ref()
@@ -509,5 +532,87 @@ fn drift_contest_score_links_resolve_the_scene_curves_and_player_set() {
             )),
             "{id}"
         );
+    }
+}
+
+/// The drift intro holds the car with handbrake, throttle and brake, then
+/// releases the handbrake when its timeline reaches 6.0 s (official drift
+/// trial 023 and contest 029: the switch 5.99-6.0 s after the intro's
+/// creation). The race intro drives to its waypoint instead.
+#[test]
+fn the_drift_intro_switches_its_scripted_inputs_on_its_timeline() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    for (id, intro) in [
+        (
+            "gameplay/gamemodes/drifttrial_023",
+            "gameplay/sequences/driftintrosequence",
+        ),
+        (
+            "gameplay/gamemodes/driftcontest_029_nar",
+            "gameplay/sequences/driftintrosequence",
+        ),
+        (
+            "gameplay/gamemodes/sprint_race_007",
+            super::request::INTRO_SEQUENCE,
+        ),
+    ] {
+        let entry = installed
+            .roster
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .clone();
+        let mut context = super::request::sprint_race_007();
+        context.scene.clone_from(&entry.scene);
+        context.game_mode_id.clone_from(&entry.id);
+        context.game_mode.clone_from(&entry.game_mode);
+        context.scene_notifications.clear();
+        let resolved = installed.index.event_request(&context).unwrap();
+        let event = installed.index.event(&resolved).unwrap();
+        let sequence = event
+            .sequences
+            .iter()
+            .find(|s| s.layout.blueprint == intro)
+            .unwrap();
+        let Some(scripted) = &sequence.scripted else {
+            assert!(!intro.contains("drift"), "{id}");
+            assert!(sequence.goto.is_some(), "{id}");
+            continue;
+        };
+        let held = nfs_content::events::Controls {
+            throttle: 1.,
+            steering: 0.,
+            brake: 1.,
+            handbrake: 1.,
+            use_nos: false,
+        };
+        assert_eq!(scripted.first, held, "{id}");
+        assert_eq!(
+            scripted.second,
+            nfs_content::events::Controls {
+                handbrake: 0.,
+                ..held
+            },
+            "{id}"
+        );
+        assert_eq!(scripted.switch_ms, 6_000, "{id}");
+        assert_eq!(
+            scripted.states,
+            [(intro.to_owned(), 95), (intro.to_owned(), 96)],
+            "{id}"
+        );
+        // Both states are serializers of the sequence the host calls.
+        for (asset, object) in &scripted.states {
+            assert!(
+                sequence
+                    .layout
+                    .fields
+                    .iter()
+                    .any(|f| f.asset.eq_ignore_ascii_case(asset) && f.object == *object),
+                "{id}"
+            );
+        }
     }
 }

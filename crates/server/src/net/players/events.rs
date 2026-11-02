@@ -158,6 +158,9 @@ enum Step {
     Exiting,
     /// The intro's Stop when the client never reported it played.
     IntroFallback,
+    /// The intro's timeline moves its participants to the second scripted
+    /// input state.
+    IntroSwitch,
     /// A delayed in-event flag call (method 0 sets, 1 clears).
     Flag { method: u32, index: usize },
 }
@@ -1614,6 +1617,13 @@ impl PlayerListener {
         state
             .steps
             .push_back((now_ms + INTRO_FALLBACK_MS, participant, Step::IntroFallback));
+        if let Some(scripted) = content.intro_scripted()? {
+            state.steps.push_back((
+                now_ms + u64::from(scripted.switch_ms),
+                participant,
+                Step::IntroSwitch,
+            ));
+        }
         tracing::info!(participant, game_mode, car, deleted = ?gone, "owned event started; intro sequence created");
         out.records.extend(records);
         out.deleted.extend(gone);
@@ -1756,6 +1766,32 @@ impl PlayerListener {
                                 "owned event intro goals not assigned"
                             )
                         }
+                    }
+                }
+                // A cinematic intro holds the car with scripted inputs instead
+                // (official drift trial 023 and contest 029).
+                if race.phase == Phase::Intro
+                    && race.goals.is_empty()
+                    && let Some(scripted) = content.intro_scripted()?
+                {
+                    let goal = event_logic::Content::scripted_goal(&scripted.first)?;
+                    match players.start_controlled_goals(
+                        HOST_SELECTOR as u8,
+                        self.persona,
+                        participant,
+                        vec![goal],
+                    ) {
+                        Ok(records) => {
+                            race.goals =
+                                records[..records.len() - 1].iter().map(|r| r.id).collect();
+                            tracing::info!(participant, goals = ?race.goals, "owned event intro scripted inputs assigned");
+                            out.records.extend(records);
+                        }
+                        Err(error) => tracing::warn!(
+                            participant,
+                            ?error,
+                            "owned event intro scripted inputs not assigned"
+                        ),
                     }
                 }
                 self.event_ai_intro(content, players, race, out)?;
@@ -1978,6 +2014,42 @@ impl PlayerListener {
                             },
                         });
                     }
+                    // The objective's result messages, sent for a win or a
+                    // loss alike (installed Obj04: good for 1st or 2nd, bad
+                    // otherwise).
+                    if let (Some(progression), Some(loaded), Some(finish)) = (
+                        &self.progression,
+                        self.persistent.as_deref(),
+                        race.finish.as_ref(),
+                    ) && let Some(messages) = &progression.messages
+                        && let Ok(feedback) = progression.result_feedback(
+                            &content.event().categories,
+                            finish.position,
+                            loaded,
+                        )
+                    {
+                        let player_index = players
+                            .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
+                            .map(u32::from)
+                            .ok_or(replication::Error::UnknownObject)?;
+                        for (hash, serializer) in feedback {
+                            let manager = messages
+                                .manager(serializer)
+                                .ok_or(replication::Error::Shape)?;
+                            tracing::info!(
+                                participant,
+                                hash,
+                                ?manager,
+                                "owned event result message"
+                            );
+                            out.story.push(crate::net::items::story::Request {
+                                participant,
+                                player_index,
+                                progression: progression.clone(),
+                                action: crate::net::items::story::Action::Message { hash, manager },
+                            });
+                        }
+                    }
                 }
                 if race.story.is_some() {
                     state
@@ -2017,6 +2089,53 @@ impl PlayerListener {
                 race.awaiting_leave = true;
             }
             Step::Flag { .. } => {}
+            Step::IntroSwitch => {
+                let Some((Sequence::Intro, ghost, _)) = race.sequence else {
+                    return Ok(());
+                };
+                let Some(scripted) = content.intro_scripted()? else {
+                    return Ok(());
+                };
+                if race.phase != Phase::Intro || race.goals.is_empty() {
+                    return Ok(());
+                }
+                let goal = event_logic::Content::scripted_goal(&scripted.second)?;
+                let old = std::mem::take(&mut race.goals);
+                match players.replace_controlled_goals(
+                    HOST_SELECTOR as u8,
+                    self.persona,
+                    participant,
+                    &old,
+                    vec![goal],
+                ) {
+                    Ok(records) => {
+                        race.goals = records[..records.len() - 1].iter().map(|r| r.id).collect();
+                        out.records.extend(records);
+                        out.deleted.extend(old);
+                        let name = content.intro_sequence();
+                        for (state, method) in [(&scripted.states[0], 1), (&scripted.states[1], 0)]
+                        {
+                            out.rpcs.push(HostRpc::GameMode(content.sequence_state_call(
+                                players.objects(),
+                                name,
+                                ghost,
+                                state,
+                                method,
+                                Some(participant),
+                            )?));
+                        }
+                        tracing::info!(participant, goals = ?race.goals, "owned event intro scripted inputs switched");
+                    }
+                    Err(error) => {
+                        race.goals = old;
+                        tracing::warn!(
+                            participant,
+                            ?error,
+                            "owned event intro scripted inputs not switched"
+                        );
+                    }
+                }
+            }
             Step::IntroFallback => {
                 if let Some((Sequence::Intro, ghost, stopping)) = race.sequence.as_mut()
                     && !*stopping

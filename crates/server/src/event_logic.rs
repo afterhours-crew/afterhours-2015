@@ -1505,6 +1505,58 @@ impl Content {
         };
         Ok(Some(goto_goals(goto)?))
     }
+    /// The intro's authored scripted inputs, when it has them (the drift
+    /// intro: handbrake on, then off at the timeline's switch).
+    pub fn intro_scripted(&self) -> Result<Option<&nfs_content::events::Scripted>, Error> {
+        Ok(self.sequence(self.intro_sequence())?.scripted.as_ref())
+    }
+    /// One ScriptedInputGoal for authored controls (official drift trial 023:
+    /// selector 0, serial 1, the controls' f32 bits).
+    pub fn scripted_goal(controls: &nfs_content::events::Controls) -> Result<RecordInitial, Error> {
+        let serial = Serial::new(0)
+            .ok_or(Error::Shape)?
+            .next_initialization()
+            .value();
+        Ok(RecordInitial::ScriptedInputGoal(
+            nfs_world::replication::scripted_input::Initial {
+                selector: 0,
+                serial,
+                allocation_serial: 0,
+                throttle: controls.throttle.to_bits(),
+                steering: controls.steering.to_bits(),
+                brake: controls.brake.to_bits(),
+                handbrake: controls.handbrake.to_bits(),
+                use_nos: controls.use_nos,
+            },
+        ))
+    }
+    /// A participant-state call on a live sequence: `state` is the authored
+    /// object of one of its ParticipantState serializers.
+    pub fn sequence_state_call(
+        &self,
+        world: &World,
+        name: &str,
+        sequence: u16,
+        state: &(String, usize),
+        method: u32,
+        reference: Option<u16>,
+    ) -> Result<Call, Error> {
+        let layout = &self.sequence(name)?.layout;
+        let index = layout
+            .fields
+            .iter()
+            .position(|f| f.asset.eq_ignore_ascii_case(&state.0) && f.object == state.1)
+            .ok_or(Error::Unsupported)?;
+        let selector = selector(layout, index)?;
+        call(
+            world,
+            sequence,
+            selector,
+            method,
+            reference,
+            Arguments::None,
+        )
+    }
     /// A call on an event-scene serializer.
     pub fn scene_call(
         &self,

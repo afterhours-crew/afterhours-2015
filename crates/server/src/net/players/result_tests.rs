@@ -41,6 +41,7 @@ fn rule() -> Completion {
         ])
         .unwrap(),
         requirement: None,
+        feedback: Vec::new(),
     }
 }
 fn content() -> crate::progression::Content {

@@ -2,7 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use super::{GOTO_COMMAND, GOTO_PRECISION, Goto, LOCATOR, SPEED_LIMIT, Wander, finite, location};
+use super::{
+    Controls, GOTO_COMMAND, GOTO_PRECISION, Goto, LOCATOR, SPEED_LIMIT, Scripted, Wander, finite,
+    location,
+};
 use crate::{
     Error,
     graph::{Graph, Node, Site, Source, bad},
@@ -183,6 +186,198 @@ pub(super) fn wander<S: Source>(
         prefer_straight: *prefer_straight,
         speed_limit: *speed_limit,
         timeout: *timeout,
+    }))
+}
+
+const STATE: u32 = (-254_308_362i32) as u32;
+const ENABLE_STATE: u32 = (-440_206_291i32) as u32;
+const FROM_STATE: u32 = (-265_303_844i32) as u32;
+const TO_STATE: u32 = (-2_056_376_829i32) as u32;
+const TRIGGER: u32 = (-260_410_735i32) as u32;
+const ENABLE: u32 = (-1_813_007_790i32) as u32;
+const PLAY: u32 = 230_748_069;
+
+fn controls(object: &nfs_frostbite::ebx::Object) -> Result<Controls, Error> {
+    let value = |field: &str| finite(object.fields.get(field), "scripted input control");
+    Ok(Controls {
+        throttle: value("Throttle")?,
+        steering: value("Steering")?,
+        brake: value("Brake")?,
+        handbrake: value("HandBrake")?,
+        use_nos: object
+            .fields
+            .get("UseNos")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| bad("scripted input nitrous flag"))?,
+    })
+}
+
+/// The scripted inputs a cinematic intro applies to its participants: each of
+/// two participant states carries one ScriptedInputCommand through its
+/// ControlAiInGameModeState; EnableAiOnParticipant adds the participants to
+/// the first state at the sequence's start, and one Sequence timeline event
+/// moves them to the second through a TriggeredParticipantTransition
+/// (installed `driftintrosequence`: handbrake 1 then 0, switched at 6.0 s;
+/// official drift trial 023 and contest 029 switch 5.99-6.0 s after the
+/// intro's creation).
+pub(super) fn scripted<S: Source>(
+    graph: &mut Graph<S>,
+    nodes: &[Node],
+) -> Result<Option<Scripted>, Error> {
+    let commands: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.object.class == "ScriptedInputCommandEntityData")
+        .collect();
+    if commands.is_empty() {
+        return Ok(None);
+    }
+    // State -> the controls its controller applies.
+    let mut by_state: BTreeMap<Site, Controls> = BTreeMap::new();
+    for control in nodes
+        .iter()
+        .filter(|n| n.object.class == "ControlAiInGameModeStateEntityData")
+    {
+        let links = graph.links(&control.site, COMMANDS)?;
+        let [command] = links.as_slice() else {
+            return Err(bad("scripted intro controller command count"));
+        };
+        let object = graph.object(&command.site)?;
+        if command.port != 0 || object.class != "ScriptedInputCommandEntityData" {
+            return Err(bad("scripted intro controller command"));
+        }
+        let fields = &control.object.fields;
+        if fields.get("ApplyCommandsOneByOne").and_then(Value::as_bool) != Some(false)
+            || fields
+                .get("ApplyCommandsToParticipantsAlreadyInState")
+                .and_then(Value::as_bool)
+                != Some(false)
+        {
+            return Err(bad("unsupported scripted intro controller"));
+        }
+        let states = graph.links(&control.site, STATE)?;
+        let [state] = states.as_slice() else {
+            return Err(bad("scripted intro controller state"));
+        };
+        if by_state
+            .insert(state.site.clone(), controls(&object)?)
+            .is_some()
+        {
+            return Err(bad("several scripted intro controllers on one state"));
+        }
+    }
+    let roots: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.object.class == "ParticipantStateSequenceEntityData")
+        .collect();
+    let [root] = roots.as_slice() else {
+        return Err(bad("scripted intro sequence root"));
+    };
+    // The first state: EnableAiOnParticipant adds every participant to it,
+    // enabled from the sequence's start.
+    let mut first = None;
+    for enable in nodes
+        .iter()
+        .filter(|n| n.object.class == "EnableAiOnParticipantEntityData")
+    {
+        if enable
+            .object
+            .fields
+            .get("AddParticipantToStateOnEnableAi")
+            .and_then(Value::as_bool)
+            != Some(true)
+        {
+            continue;
+        }
+        let mut started = false;
+        for (source, event) in graph.event_sources(&enable.site, ENABLE)? {
+            if graph.object(&source)?.class == "ParticipantProviderToParticipantEventEntityData"
+                && event == OUT
+                && graph.event_sources(&source, IN)? == vec![(root.site.clone(), STARTED)]
+            {
+                started = true;
+            }
+        }
+        let states = graph.links(&enable.site, ENABLE_STATE)?;
+        if let ([state], true) = (states.as_slice(), started)
+            && first.replace(state.site.clone()).is_some()
+        {
+            return Err(bad("several scripted intro entry states"));
+        }
+    }
+    let first = first.ok_or_else(|| bad("scripted intro entry state"))?;
+    // The switch: one timeline event triggers the transition to the second.
+    let mut switches = Vec::new();
+    for transition in nodes
+        .iter()
+        .filter(|n| n.object.class == "TriggeredParticipantTransitionEntityData")
+    {
+        let from = graph.links(&transition.site, FROM_STATE)?;
+        let to = graph.links(&transition.site, TO_STATE)?;
+        let ([from], [to]) = (from.as_slice(), to.as_slice()) else {
+            return Err(bad("scripted intro transition states"));
+        };
+        if from.site != first {
+            continue;
+        }
+        for (source, event) in graph.event_sources(&transition.site, TRIGGER)? {
+            if graph.object(&source)?.class != "ParticipantProviderToParticipantEventEntityData"
+                || event != OUT
+            {
+                continue;
+            }
+            for (sequence, key) in graph.event_sources(&source, IN)? {
+                let object = graph.object(&sequence)?;
+                if object.class != "SequenceEntityData" {
+                    continue;
+                }
+                if object.fields.get("Realm").and_then(Value::as_enum_name)
+                    != Some("Realm_ClientAndServer")
+                    || finite(object.fields.get("PlaybackSpeed"), "scripted intro speed")? != 1.0
+                    || object.fields.get("Looping").and_then(Value::as_bool) != Some(false)
+                    || !graph
+                        .event_sources(&sequence, PLAY)?
+                        .contains(&(root.site.clone(), STARTED))
+                {
+                    return Err(bad("scripted intro timeline"));
+                }
+                let times: Vec<u32> = object
+                    .fields
+                    .get("Events")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| bad("scripted intro timeline events"))?
+                    .iter()
+                    .filter_map(Value::as_fields)
+                    .filter(|row| {
+                        row.get("Event")
+                            .and_then(Value::as_fields)
+                            .and_then(|e| e.get("Id"))
+                            .and_then(Value::bits32)
+                            == Some(key)
+                    })
+                    .filter_map(|row| row.get("Time").and_then(Value::bits32))
+                    .collect();
+                let [time] = times.as_slice() else {
+                    return Err(bad("scripted intro timeline key"));
+                };
+                switches.push((to.site.clone(), *time));
+            }
+        }
+    }
+    let [(second, switch_ms)] = switches.as_slice() else {
+        return Err(bad("scripted intro switch"));
+    };
+    let states = [first.key.clone(), second.key.clone()];
+    let (Some(first), Some(second)) = (by_state.get(&first), by_state.get(second)) else {
+        return Err(bad("scripted intro states without commands"));
+    };
+    if *switch_ms == 0 || *switch_ms > 60_000 {
+        return Err(bad("scripted intro switch time"));
+    }
+    Ok(Some(Scripted {
+        first: *first,
+        second: *second,
+        switch_ms: *switch_ms,
+        states,
     }))
 }
 

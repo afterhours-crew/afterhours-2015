@@ -522,6 +522,7 @@ pub(crate) fn event() -> Event {
             spawner,
             goto: (name == request::INTRO_SEQUENCE).then_some(GOTO),
             wander: None,
+            scripted: None,
         }
     };
     let root = || {
