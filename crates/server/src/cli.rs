@@ -965,6 +965,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 let chapters = nfs_server::chapter_notifications::Content::prepare(&mut index);
                 let collectibles = nfs_server::collectibles::Content::prepare(&mut index);
                 let activities = nfs_server::activities::Content::prepare(&mut index);
+                let presence = nfs_server::presence::Content::prepare(&mut index);
                 let objective_delays = index.objective_delays(
                     "gameplay/progression/missionchapters/build01",
                     &std::collections::BTreeSet::from([
@@ -1075,6 +1076,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     keepers,
                     objective_delays,
                     objective_results,
+                    presence,
                 ))
             })
             .await
@@ -1095,6 +1097,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     keepers,
                     objective_delays,
                     objective_results,
+                    presence,
                 )) => {
                     let objective_delays = objective_delays.map_err(|error| {
                         tracing::error!(%error,"authored story timers unavailable");
@@ -1144,6 +1147,22 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         Err(error) => tracing::warn!(
                             %error,
                             "tutorials unavailable; no tutorial logics are created"
+                        ),
+                    }
+                    match presence {
+                        Ok(presence) => {
+                            if let Some(current) = progression.take() {
+                                tracing::info!(
+                                    bools = presence.fields().len(),
+                                    "rich presence logic read from the installation"
+                                );
+                                progression =
+                                    Some(Arc::new((*current).clone().with_presence(presence)));
+                            }
+                        }
+                        Err(error) => tracing::warn!(
+                            %error,
+                            "rich presence logic unavailable; presence stays free driving"
                         ),
                     }
                     match messages {

@@ -38,6 +38,7 @@ mod progress;
 pub mod progression;
 pub mod prologue;
 mod reputation;
+pub mod rich_presence;
 pub mod rivals;
 pub mod road_network;
 mod scan;
