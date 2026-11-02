@@ -13,6 +13,7 @@ mod availability;
 mod catalog;
 mod flow;
 mod installed;
+mod presence;
 mod recovery;
 mod reporting;
 mod restart;
