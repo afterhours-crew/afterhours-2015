@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 const SCENE: u32 = 909;
 const PROMPT: usize = 17;
+const PART: [u8; 16] = [7; 16];
+const DONOR_MESSAGE: u32 = 0x22f6_5a11;
 
 fn spot(id: &str, volume: usize, collected: usize) -> Spot {
     Spot {
@@ -25,6 +27,7 @@ fn spot(id: &str, volume: usize, collected: usize) -> Spot {
             serializer: collected,
         },
         prompt: None,
+        reward: None,
     }
 }
 
@@ -41,6 +44,18 @@ fn content() -> crate::collectibles::Content {
                     serializer: PROMPT,
                 }),
                 ..spot("Vista_101", 15, 16)
+            },
+            Spot {
+                family: Family::DonorCar,
+                prompt: Some(Endpoint {
+                    scene_key: SCENE,
+                    serializer: 21,
+                }),
+                reward: Some(nfs_content::collectibles::Reward {
+                    item: PART,
+                    message: DONOR_MESSAGE,
+                }),
+                ..spot("DonorCar_101", 19, 20)
             },
         ],
         counters: vec![Counter {
@@ -67,6 +82,9 @@ fn tables() -> crate::persistent::Catalog {
     for table in definition["tables"].as_array_mut().unwrap() {
         if table["name"] == nfs_services::collectibles::TABLE {
             table["columns"] = serde_json::json!([{"name":"Collected","key":crate::persistent::key("Collected"),"value_type":"int","default":"0"}]);
+        }
+        if table["name"] == nfs_services::messages::UNDERGROUND {
+            table["columns"] = serde_json::json!(["MessageHash", "Read"].map(|name| serde_json::json!({"name":name,"key":crate::persistent::key(name),"value_type":"int","default":"0"})));
         }
     }
     crate::persistent::Catalog::from_json(&definition).unwrap()
@@ -363,4 +381,152 @@ fn a_prompt_accept_is_consumed_without_completing_the_spot() {
             .unwrap()
     );
     assert!(listener.story_pending.is_empty());
+}
+
+fn donor_messages() -> crate::messages::Content {
+    use nfs_content::messages::{Catalog, Managers, Message};
+    crate::messages::Content {
+        catalog: Catalog::new(
+            3,
+            vec![(
+                ("constructed/donor".to_owned(), 0),
+                Message {
+                    name: "constructed/donor".into(),
+                    hash: DONOR_MESSAGE,
+                    flat: 10,
+                    persisted: true,
+                },
+            )],
+        )
+        .unwrap(),
+        managers: Managers {
+            scene_key: SCENE,
+            normal: 3,
+            underground: 4,
+        },
+        licensed: vec![],
+        active: vec![],
+        power: vec![],
+        result: vec![],
+        unlocks: None,
+        unrestored: Default::default(),
+    }
+}
+
+/// A donor car's completion (here called directly; its trigger is the
+/// cinematic game mode's result) commits its row, a claimable part (state 8,
+/// no owner, the award's definition) and its underground message in one
+/// transaction; the commit sends the part as an added-record change
+/// notification and announces the message on the underground manager. A
+/// replay adds nothing, and a restart does not restore the donor message.
+#[tokio::test]
+async fn a_donor_completion_awards_a_claimable_part_and_its_message_once() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let repository = Arc::new(repository);
+    let (mut listener, participant) = setup(&empty);
+    let messages = donor_messages();
+    let mut progression = (**listener.progression.as_ref().unwrap()).clone();
+    progression.messages = Some(Arc::new(messages.clone()));
+    let progression = Arc::new(progression);
+    listener.progression = Some(progression);
+    let part = nfs_world::items::Definition {
+        class: nfs_world::items::DefinitionClass::CurrencyItemData,
+        buy_price: 5,
+        sell_price: 2,
+        quantity: 1,
+        ownership_level: nfs_world::items::OwnershipLevel::Claimable,
+        flags: Default::default(),
+        sub_items: vec![],
+        additional_items: vec![],
+        default_derived: Some(nfs_world::items::Derived::Empty),
+    };
+    let catalog =
+        Arc::new(nfs_world::items::InventoryCatalog::new([(PART, part)], vec![]).unwrap());
+    let profile = crate::net::items::Service::new(repository.clone(), catalog.clone())
+        .with_persistent(Arc::new(tables()))
+        .bind(account);
+    let donor = key("DonorCar_101");
+    assert!(
+        listener
+            .collect(participant, donor, &BTreeSet::new())
+            .unwrap()
+    );
+    let request = listener.take_story().unwrap();
+    let committed = profile
+        .story_for_test(&request, Timestamp(10))
+        .await
+        .unwrap();
+    let awarded: Vec<_> = committed
+        .items
+        .items
+        .values()
+        .filter(|i| i.definition == PART)
+        .collect();
+    let [record] = awarded.as_slice() else {
+        panic!("one awarded part")
+    };
+    assert_eq!(
+        (record.state, record.owner),
+        (nfs_world::items::CLAIMABLE, 0)
+    );
+    let [notification] = committed.notifications.as_slice() else {
+        panic!("one change notification")
+    };
+    let change =
+        nfs_world::items::ChangeNotification::decode(notification, catalog.bindings()).unwrap();
+    assert_eq!(change.player_index, request.player_index);
+    assert_eq!(change.added.roots, [record.id]);
+    assert!(change.removed.items.is_empty());
+    let rows = nfs_services::messages::rows(
+        committed.loaded.tables(),
+        nfs_services::messages::UNDERGROUND,
+    )
+    .unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.index, r.hash, r.read))
+            .collect::<Vec<_>>(),
+        [(0, DONOR_MESSAGE, false)]
+    );
+    assert_eq!(stored(&committed.loaded).unwrap(), BTreeSet::from([donor]));
+    let saved = repository.snapshot(account).unwrap();
+    listener.story_committed(&request, committed).unwrap();
+    let announced: Vec<_> = listener
+        .pending_rpcs
+        .drain(..)
+        .filter(|call| matches!(call, HostRpc::GameMode(c) if c.method == 2))
+        .collect();
+    let [HostRpc::GameMode(call)] = announced.as_slice() else {
+        panic!("one message announcement")
+    };
+    assert!(matches!(
+        call.arguments,
+        Arguments::Message {
+            bundle: 3,
+            flat: 10,
+            flag: false
+        }
+    ));
+    // A replay commits nothing new and notifies nothing.
+    let replay = profile
+        .story_for_test(&request, Timestamp(11))
+        .await
+        .unwrap();
+    assert!(replay.notifications.is_empty());
+    assert_eq!(repository.snapshot(account).unwrap(), saved);
+    // A restart restores no donor message; without the exclusion it would.
+    let world = listener.players.objects();
+    let restores = |content: &crate::messages::Content| {
+        content
+            .session_start(world, &[], &rows, &[])
+            .unwrap()
+            .into_iter()
+            .filter(|c| matches!(c, HostRpc::GameMode(c) if c.method == 0))
+            .count()
+    };
+    assert_eq!(restores(&messages), 1);
+    assert_eq!(
+        restores(&messages.with_unrestored(BTreeSet::from([DONOR_MESSAGE]))),
+        0
+    );
 }

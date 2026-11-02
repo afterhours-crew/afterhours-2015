@@ -302,22 +302,30 @@ impl Profile {
                     Action::Collect { key } => {
                         // Only an installed spot's key: a request names
                         // nothing the content does not author.
-                        if !request
+                        let spot = request
                             .progression
                             .collectibles
                             .as_ref()
-                            .is_some_and(|c| c.knows(key))
-                        {
-                            return Err(Error::Worker);
-                        }
+                            .and_then(|c| c.spot(key))
+                            .ok_or(Error::Worker)?;
+                        // A donor car's part and message commit with its row.
+                        let reward = nfs_services::collectibles::Reward {
+                            item: spot.reward.map(|r| r.item),
+                            message: spot.reward.map(|r| r.message),
+                        };
                         let mut result = None;
                         for _ in 0..8 {
                             let snapshot = service
                                 .repository
                                 .snapshot(account)
                                 .map_err(|e| Error::Inventory(e.into()))?;
-                            let Some(batch) = nfs_services::collectibles::mark(&snapshot, key)
-                                .map_err(|e| Error::Inventory(e.into()))?
+                            let Some(batch) = nfs_services::collectibles::collect(
+                                &snapshot,
+                                &service.catalog,
+                                key,
+                                reward,
+                            )
+                            .map_err(Error::Inventory)?
                             else {
                                 result = Some(snapshot);
                                 break;

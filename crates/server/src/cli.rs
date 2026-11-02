@@ -1176,9 +1176,15 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                                         spots = collectibles.spots().len(),
                                         "collectible spots read from the installation"
                                     );
-                                    progression = Some(Arc::new(
-                                        (*current).clone().with_collectibles(collectibles),
-                                    ));
+                                    let mut next = (*current).clone();
+                                    next.messages = next.messages.map(|m| {
+                                        Arc::new(
+                                            (*m).clone()
+                                                .with_unrestored(collectibles.donor_messages()),
+                                        )
+                                    });
+                                    progression =
+                                        Some(Arc::new(next.with_collectibles(collectibles)));
                                 }
                                 current => {
                                     progression = current;

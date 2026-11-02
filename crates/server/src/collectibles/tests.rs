@@ -43,6 +43,7 @@ fn spot(family: Family, id: &str, scene_key: u32, volume: usize, collected: usiz
             scene_key,
             serializer: collected + 1,
         }),
+        reward: None,
     }
 }
 

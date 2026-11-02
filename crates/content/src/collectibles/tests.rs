@@ -232,6 +232,109 @@ fn the_family_counter_is_the_notification_on_the_grouped_property() {
     assert_eq!(counter(&mut graph, &ungrouped).unwrap(), None);
 }
 
+/// A donor sub-world: the trigger instance `w1` (holding the volume filter),
+/// the award `w2` fired by its collected event and the sender `w3` fired by
+/// the award; `wrong` wires the award to another instance.
+fn donor_scene(wrong: bool) -> Memory {
+    let mut m = Memory::default();
+    let source = if wrong { ptr("w", 4) } else { ptr("w", 1) };
+    m.put(
+        "s",
+        0,
+        "SubWorldData",
+        &[
+            ("Objects", Value::Array(vec![local(1)])),
+            ("PropertyConnections", Value::Array(vec![])),
+            ("LinkConnections", Value::Array(vec![])),
+            (
+                "EventConnections",
+                Value::Array(vec![
+                    event(source, COLLECTED_EVENT, ptr("w", 2), AWARD_INPUT),
+                    event(ptr("w", 2), AWARD_OUTPUT, ptr("w", 3), SEND),
+                ]),
+            ),
+        ],
+    );
+    m.put(
+        "s",
+        1,
+        "WorldPartReferenceObjectData",
+        &[("Blueprint", ptr("w", 0))],
+    );
+    m.put(
+        "w",
+        0,
+        "WorldPartData",
+        &[(
+            "Objects",
+            Value::Array(vec![ptr("w", 1), ptr("w", 2), ptr("w", 3), ptr("w", 4)]),
+        )],
+    );
+    for i in [1, 4] {
+        m.put(
+            "w",
+            i,
+            "LogicPrefabReferenceObjectData",
+            &[("Blueprint", ptr("d", 0))],
+        );
+    }
+    m.put("w", 2, AWARD, &[("AwardedItem", ptr("i", 0))]);
+    m.put("w", 3, SENDER, &[("MessageAsset", ptr("m", 0))]);
+    m.put(
+        "d",
+        0,
+        "LogicPrefabBlueprint",
+        &[("Objects", Value::Array(vec![local(1)]))],
+    );
+    m.put("d", 1, VOLUME_FILTER, &[]);
+    m.put("i", 0, "FendersItemData", &[]);
+    m.0.get_mut(&("i".to_owned(), 0)).unwrap().guid = Some([5; 16]);
+    m.put(
+        "m",
+        0,
+        "MessageAsset",
+        &[
+            ("HashId", Value::UInt32(586_581_457)),
+            ("Persisted", Value::Bool(true)),
+        ],
+    );
+    m
+}
+
+#[test]
+fn a_donor_reward_is_the_award_fired_by_its_own_instance_and_its_message() {
+    let mut memory = donor_scene(false);
+    let mut graph = Graph::new(&mut memory);
+    let nodes = graph.read(Site::root("s")).unwrap();
+    let volumes: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.object.class == VOLUME_FILTER)
+        .cloned()
+        .collect();
+    let rewards: Vec<_> = volumes
+        .iter()
+        .map(|v| reward(&mut graph, &nodes, &v.site))
+        .collect();
+    // The instance the award listens to gets it; the other gets nothing.
+    assert_eq!(
+        rewards[0].as_ref().unwrap(),
+        &Reward {
+            item: [5; 16],
+            message: 586_581_457
+        }
+    );
+    assert!(rewards[1].is_err());
+    let mut memory = donor_scene(true);
+    let mut graph = Graph::new(&mut memory);
+    let nodes = graph.read(Site::root("s")).unwrap();
+    let first = nodes
+        .iter()
+        .find(|n| n.object.class == VOLUME_FILTER)
+        .unwrap()
+        .clone();
+    assert!(reward(&mut graph, &nodes, &first.site).is_err());
+}
+
 /// The client lower-cases ASCII letters before hashing; the vectors are the
 /// key rule applied to two roster ids (the official records carry them).
 #[test]
@@ -256,6 +359,7 @@ fn spot(id: &str, volume: usize, collected: usize) -> Spot {
             serializer: collected,
         },
         prompt: None,
+        reward: None,
     }
 }
 
@@ -353,6 +457,33 @@ fn installed_spots_and_counters_match_the_census() {
         (5., 35.)
     );
     assert!(!donut.allow_donuts_in_reverse);
+    // Every donor reward matches the roster entry of the same id (the client
+    // menu's AwardedItem) and names a persisted message.
+    let roster = index
+        .assets
+        .objects("gameplay/gamemetadata/collectibles")
+        .unwrap()
+        .to_vec();
+    let catalog = index.message_catalog().unwrap();
+    let mut catalogued = 0;
+    for spot in content
+        .spots
+        .iter()
+        .filter(|s| s.family == Family::DonorCar)
+    {
+        let reward = spot.reward.unwrap();
+        let entry = roster
+            .iter()
+            .find(|o| o.fields.get("Id").and_then(Value::as_str) == Some(spot.id.as_str()))
+            .unwrap_or_else(|| panic!("{} not in the roster", spot.id));
+        let (_, item) = index
+            .assets
+            .resolve(entry.fields.get("AwardedItem").and_then(Value::as_pointer))
+            .unwrap();
+        assert_eq!(item.guid, Some(reward.item), "{}", spot.id);
+        catalogued += usize::from(catalog.by_hash(reward.message).is_some());
+    }
+    eprintln!("donor messages in the gameplay message catalog: {catalogued} of 24");
     // Every vista, donor car and urbex spot has its prompt; no donut has one.
     for spot in &content.spots {
         assert_eq!(

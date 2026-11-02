@@ -71,6 +71,61 @@ pub fn mark(snapshot: &Snapshot, spot: u32) -> Result<Option<Batch>, Error> {
     Ok(Some(batch))
 }
 
+/// What a completed spot gives besides its row: a donor car's part and
+/// phone message.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Reward {
+    /// Definition of the part the donor's award creates.
+    pub item: Option<[u8; 16]>,
+    /// HashId of the message appended to the underground manager's table.
+    pub message: Option<u32>,
+}
+
+/// Prepare the one transaction that completes `spot`: its row, and for a
+/// donor car the awarded part and the message. `None` when the spot is
+/// already collected (its reward came with that commit).
+///
+/// The part is created as the award transaction creates it: state 8
+/// (claimable, the parts inbox), no owner, the definition's prices and
+/// default derived data. The award's item state is `RequiresOwner ? 8 : 2`
+/// (award region `0x1446be360`) and every donor part requires an owner. The
+/// message joins `UgStaticMessages` at the next underground number: the
+/// donor senders use the underground manager.
+pub fn collect(
+    snapshot: &Snapshot,
+    catalog: &nfs_world_core::items::InventoryCatalog,
+    spot: u32,
+    reward: Reward,
+) -> Result<Option<Batch>, crate::inventory::Error> {
+    let Some(mut batch) = mark(snapshot, spot)? else {
+        return Ok(None);
+    };
+    if let Some(definition) = reward.item {
+        let d = catalog.definition(&definition)?;
+        let (first, allocation) = crate::purchase::reserve_ids(snapshot, 1)?;
+        batch.ops.push(allocation);
+        batch.ops.push(Op::Insert(nfs_storage::ItemRecord {
+            id: nfs_storage::ItemId::new(first).ok_or(Error::Bounds)?,
+            definition: nfs_storage::DefinitionGuid(definition),
+            owner: None,
+            state: nfs_world_core::items::CLAIMABLE,
+            buy_price: d.buy_price,
+            sell_price: d.sell_price,
+            default_items: vec![],
+            sub_items: vec![],
+            derived: d.default_derived.as_ref().ok_or(Error::Config)?.encode()?,
+        }));
+    }
+    if let Some(hash) = reward.message
+        && let Some(message) =
+            crate::messages::append(snapshot, crate::messages::UNDERGROUND, hash)?
+    {
+        batch.ops.extend(message.ops);
+    }
+    batch.validate()?;
+    Ok(Some(batch))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +184,94 @@ mod tests {
             ..snapshot(&[])
         };
         assert!(mark(&late, 1).is_err());
+    }
+
+    fn part_catalog() -> nfs_world_core::items::InventoryCatalog {
+        use nfs_world_core::items::{
+            Definition, DefinitionClass, DefinitionFlags, Derived, OwnershipLevel,
+        };
+        nfs_world_core::items::InventoryCatalog::new(
+            [(
+                [7; 16],
+                Definition {
+                    class: DefinitionClass::CategoryUnlockControllerItemData,
+                    buy_price: 5,
+                    sell_price: 2,
+                    quantity: 1,
+                    ownership_level: OwnershipLevel::Claimable,
+                    flags: DefinitionFlags::default(),
+                    sub_items: vec![],
+                    additional_items: vec![],
+                    default_derived: Some(Derived::CategoryUnlockController { unlock_mask: 1 }),
+                },
+            )],
+            vec![],
+        )
+        .unwrap()
+    }
+
+    /// A donor car's row, claimable part and underground message commit in
+    /// one batch; a collected spot gives nothing again.
+    #[test]
+    fn a_donor_completion_writes_row_part_and_message_together_once() {
+        let catalog = part_catalog();
+        let reward = Reward {
+            item: Some([7; 16]),
+            message: Some(586_581_457),
+        };
+        let empty = snapshot(&[]);
+        let batch = collect(&empty, &catalog, 99, reward).unwrap().unwrap();
+        assert_eq!(batch.id, NAMESPACE | empty.generation);
+        let inserted: Vec<_> = batch
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Insert(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        let [part] = inserted.as_slice() else {
+            panic!("one part")
+        };
+        assert_eq!(part.definition.0, [7; 16]);
+        assert_eq!(part.state, nfs_world_core::items::CLAIMABLE);
+        assert_eq!(part.owner, None);
+        assert_eq!((part.buy_price, part.sell_price), (5, 2));
+        let messages = batch
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                Op::SetTable(t, table) if *t == key(crate::messages::UNDERGROUND) => Some(table),
+                _ => None,
+            })
+            .unwrap();
+        let mut tables = empty.tables.clone();
+        tables.insert(key(crate::messages::UNDERGROUND), messages.clone());
+        let rows = crate::messages::rows(&tables, crate::messages::UNDERGROUND).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].index, rows[0].hash, rows[0].read),
+            (0, 586_581_457, false)
+        );
+        assert!(batch.ops.iter().any(
+            |op| matches!(op, Op::SetTable(t, next) if *t == key(TABLE) && collected(Some(next)).unwrap().contains(&99))
+        ));
+        assert!(
+            collect(&snapshot(&[(99, 1)]), &catalog, 99, reward)
+                .unwrap()
+                .is_none()
+        );
+        // An unknown definition fails the whole completion.
+        let unknown = Reward {
+            item: Some([9; 16]),
+            message: None,
+        };
+        assert!(collect(&empty, &catalog, 99, unknown).is_err());
+        // Without a reward only the row is written.
+        let plain = collect(&empty, &catalog, 99, Reward::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(plain.ops.len(), 1);
     }
 
     /// Two accounts are separate. A write prepared from a stale snapshot never

@@ -51,6 +51,13 @@ const PROMPT: &str = "LocalParticipantEventEntityData";
 /// Launcher input event (Launch) and the prompt event's server output.
 const LAUNCH: u32 = 230_748_069;
 const PROMPT_EVENT: u32 = 1_975_570_652;
+const AWARD: &str = "AwardItemTransactionEntityData";
+const SENDER: &str = "DynamicMessageSenderEntityData";
+/// Award input, the spot's collected output, award output and sender input.
+const AWARD_INPUT: u32 = 0xa939_2790;
+const COLLECTED_EVENT: u32 = 905_469_908;
+const AWARD_OUTPUT: u32 = -1_157_191_321i32 as u32;
+const SEND: u32 = 1_037_321_618;
 /// Persistence prefab interface: the key string input.
 const PERSISTENCE_KEY: u32 = -1_774_655_780i32 as u32;
 /// Persistence prefab interface: the predicate link.
@@ -109,6 +116,9 @@ pub struct Spot {
     /// client prompt sends, whose server event launches the spot's game mode
     /// and sets its prompt predicate. Donut spots launch from the volume.
     pub prompt: Option<Endpoint>,
+    /// Donor cars: the part their `AwardItemTransaction` creates and the phone
+    /// message their `DynamicMessageSender` sends after it.
+    pub reward: Option<Reward>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -145,6 +155,7 @@ impl Content {
                 || !endpoints.insert(spot.collected)
                 || spot.prompt.is_some_and(|p| !endpoints.insert(p))
                 || spot.prompt.is_some() == (spot.family == Family::Donut)
+                || spot.reward.is_some() != (spot.family == Family::DonorCar)
             {
                 return Err(bad("collectible spot"));
             }
@@ -189,6 +200,7 @@ pub(crate) struct Found {
     pub volume: Site,
     pub collected: Site,
     pub prompt: Option<Site>,
+    pub reward: Option<Reward>,
 }
 
 /// The prompt event of one prefab instance: the `LocalParticipantEvent` whose
@@ -288,6 +300,11 @@ pub(crate) fn resolve<S: crate::graph::Source>(
         1
     };
     let prompt = prompt(graph, &instance)?;
+    let reward = if family == Family::DonorCar {
+        Some(reward(graph, nodes, &volume.site)?)
+    } else {
+        None
+    };
     if prompt.is_some() == (family == Family::Donut) {
         return Err(bad("collectible prompt"));
     }
@@ -298,6 +315,91 @@ pub(crate) fn resolve<S: crate::graph::Source>(
         volume: volume.site.clone(),
         collected: collected.clone(),
         prompt,
+        reward,
+    })
+}
+
+/// What a donor car gives: the `AwardedItem` definition GUID of its
+/// server-realm `AwardItemTransactionEntityData` (fired by the spot's
+/// collected event 905469908 on its input 0xa9392790) and the `HashId` of the
+/// persisted `MessageAsset` its `DynamicMessageSenderEntityData` sends when
+/// the award reports (output −1157191321 → send 1037321618).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Reward {
+    pub item: [u8; 16],
+    pub message: u32,
+}
+
+/// The award and message of the donor spot whose volume filter is `volume`:
+/// the award whose input event comes from one of the instances that hold the
+/// volume filter (the trigger-area or prefab reference).
+fn reward<S: crate::graph::Source>(
+    graph: &mut Graph<S>,
+    nodes: &[Node],
+    volume: &Site,
+) -> Result<Reward, Error> {
+    let mut awards = vec![];
+    for node in nodes.iter().filter(|n| n.object.class == AWARD) {
+        for (source, event) in graph.event_sources(&node.site, AWARD_INPUT)? {
+            if event == COLLECTED_EVENT
+                && volume
+                    .parents
+                    .iter()
+                    .any(|f| f.reference == source.key && f.bus == source.bus)
+            {
+                awards.push(node);
+            }
+        }
+    }
+    let [award] = awards.as_slice() else {
+        return Err(bad("donor award"));
+    };
+    let target = graph.target_field(&award.site, "AwardedItem")?;
+    let item = graph.object(&Site {
+        key: target.clone(),
+        bus: target,
+        parents: vec![],
+    })?;
+    if !item.class.ends_with("ItemData") {
+        return Err(bad("donor award item class"));
+    }
+    let item = item
+        .guid
+        .ok_or_else(|| bad("donor award item is not exported"))?;
+    let mut messages = vec![];
+    for node in nodes
+        .iter()
+        .filter(|n| n.object.class == SENDER && same_instance(&n.site, &award.site))
+    {
+        if graph
+            .event_sources(&node.site, SEND)?
+            .iter()
+            .any(|(source, event)| *event == AWARD_OUTPUT && source.key == award.site.key)
+        {
+            messages.push(node);
+        }
+    }
+    let [sender] = messages.as_slice() else {
+        return Err(bad("donor message sender"));
+    };
+    let target = graph.target_field(&sender.site, "MessageAsset")?;
+    let asset = graph.object(&Site {
+        key: target.clone(),
+        bus: target,
+        parents: vec![],
+    })?;
+    let persisted = matches!(asset.fields.get("Persisted"), Some(Value::Bool(true)));
+    let hash = match asset.fields.get("HashId") {
+        Some(Value::Int32(n)) => *n as u32,
+        Some(Value::UInt32(n)) => *n,
+        _ => return Err(bad("donor message hash")),
+    };
+    if asset.class != "MessageAsset" || !persisted {
+        return Err(bad("donor message asset"));
+    }
+    Ok(Reward {
+        item,
+        message: hash,
     })
 }
 
@@ -395,6 +497,7 @@ impl AssetIndex {
                     volume,
                     collected,
                     prompt,
+                    reward: found.reward,
                 });
             }
         }

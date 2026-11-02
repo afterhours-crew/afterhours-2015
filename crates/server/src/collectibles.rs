@@ -90,6 +90,19 @@ impl Content {
     pub fn knows(&self, key: u32) -> bool {
         self.content.spots.iter().any(|s| s.key == key)
     }
+    pub fn spot(&self, key: u32) -> Option<&Spot> {
+        self.content.spots.iter().find(|s| s.key == key)
+    }
+    /// The donor cars' message hashes. The client's message persistence
+    /// restores only messages of its `MessageCollection`, which holds none of
+    /// them (E1129), so a stored donor message is not restored after a restart.
+    pub fn donor_messages(&self) -> std::collections::BTreeSet<u32> {
+        self.content
+            .spots
+            .iter()
+            .filter_map(|s| s.reward.map(|r| r.message))
+            .collect()
+    }
 
     fn endpoint(
         world: &World,
