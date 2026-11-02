@@ -992,11 +992,11 @@ fn queue_owned(
 ///
 /// A tick advances the session's time-driven state (sequences, level poll,
 /// settlement, traffic, roaming rivals, scoring, events) at the tick's own
-/// time on the state all earlier inputs left, then queues the output as a
-/// loop pass does. The steps therefore depend only on the inputs and their
-/// times, not on how many loop passes ran or when: a recorded session holds
-/// the inputs (client datagrams and host sends) but not the idle ticks, and
-/// its replay runs the same steps on the same state (E1282 replayed its AI
+/// time on the state all earlier inputs left; its output is queued as the
+/// loop pass after it would queue it. The steps therefore depend only on the
+/// inputs and their times, not on how many loop passes ran or when: a recorded
+/// session holds the inputs (client datagrams and host sends) but not the
+/// idle ticks, and its replay runs the same steps on the same state (E1282 replayed its AI
 /// differently because the rival cohort and the AI gate followed passes).
 fn world_ticks(
     listener: &mut players::PlayerListener,
@@ -1005,7 +1005,17 @@ fn world_ticks(
     now: u64,
     connection: u32,
 ) -> Result<(), WorldEnd> {
+    let mut previous = None;
     while let Some(tick) = listener.next_world_tick(now) {
+        // A live loop queues a tick's output after that tick's own poll; a
+        // tick that the next one follows without an input in between (a
+        // replay without the idle tick) queues it here, before the next step,
+        // as that idle pass would have. The last tick's output goes with the
+        // input's own pass.
+        if let Some(previous) = previous.replace(tick) {
+            queue_owned(listener, host, previous, connection)?;
+            timing.record(loop_timing::Stage::Queue, Instant::now());
+        }
         listener.release_intro_presentation(host);
         if let Err(error) = listener.advance_sequences(tick) {
             warn!(connection, ?error, "sequence world clock rejected");
@@ -1073,8 +1083,6 @@ fn world_ticks(
             );
         }
         timing.record(loop_timing::Stage::Events, Instant::now());
-        queue_owned(listener, host, tick, connection)?;
-        timing.record(loop_timing::Stage::Queue, Instant::now());
     }
     Ok(())
 }
