@@ -345,3 +345,66 @@ fn installed_story_results_complete_by_their_authored_result_paths() {
     assert_eq!(won.tag, crate::progression::results::POSITION_TAG);
     assert_eq!(won.any, [(Compare::Equal, 1)]);
 }
+
+/// The drift families' score and result-analysis logics compile from the
+/// installation when their participant property accessors are bound to the
+/// participant-owned store (`AssetIndex::event_participant`); the refusal
+/// "integer participant property reads are not modeled" applies only to the
+/// store-less driving-style path. The drift score logics measure the car with
+/// the authored drift query (velocity and drift angle) and bank through a
+/// participant property, so their scores are host-computed from content.
+#[test]
+fn drift_score_logics_compile_against_the_owned_participant_store() {
+    use nfs_world::scoring::program::Behavior;
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    for (id, logics) in [
+        (
+            "gameplay/gamemodes/driftcontest_029_nar",
+            [
+                "gameplay/scoring/driftcontestscorelogic",
+                "gameplay/scoring/driftcontesteventresultanalysislogic",
+            ],
+        ),
+        (
+            "gameplay/gamemodes/drifttrial_023",
+            [
+                "gameplay/scoring/drifttrialscorelogic",
+                "gameplay/scoring/drifttrialeventresultanalysislogic",
+            ],
+        ),
+    ] {
+        let entry = installed
+            .roster
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .clone();
+        let mut context = super::request::sprint_race_007();
+        context.scene.clone_from(&entry.scene);
+        context.game_mode_id.clone_from(&entry.id);
+        context.game_mode.clone_from(&entry.game_mode);
+        context.scene_notifications.clear();
+        let resolved = installed.index.event_request(&context).unwrap();
+        let event = installed.index.event(&resolved).unwrap();
+        for name in logics {
+            let layout = event
+                .game_mode_logics
+                .iter()
+                .find(|l| l.blueprint == name)
+                .unwrap();
+            // The store-less compiler still refuses the participant reads.
+            assert!(installed.index.event_scoring(layout).is_err(), "{name}");
+            let compiled = installed.index.event_participant(layout).unwrap();
+            if name.ends_with("scorelogic") {
+                assert!(
+                    compiled.program.nodes.iter().any(|n| n.created
+                        && n.class == "RaceVehicleDriftQueryEntityData"
+                        && matches!(n.behavior, Behavior::VehicleQuery(_))),
+                    "{name} measures the drift"
+                );
+            }
+        }
+    }
+}
