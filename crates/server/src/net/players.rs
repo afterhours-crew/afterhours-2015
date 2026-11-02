@@ -21,6 +21,7 @@ mod activation;
 mod activities;
 mod challenges;
 mod client_info;
+mod collectibles;
 mod crashing;
 mod customization;
 mod destinations;
@@ -133,6 +134,7 @@ pub(super) struct PlayerListener {
     story_pending: VecDeque<super::items::story::Request>,
     distance: driving_distance::State,
     seen_points: map_points::State,
+    collectibles: collectibles::State,
     objective_timers: BTreeMap<u16, crate::progression::timers::State>,
     active_invitations: active_invitations::State,
     unlock_notifications: unlock_notifications::State,
@@ -1029,6 +1031,7 @@ impl PlayerListener {
             story_pending: VecDeque::new(),
             distance: driving_distance::State::default(),
             seen_points: map_points::State::default(),
+            collectibles: collectibles::State::default(),
             objective_timers: BTreeMap::new(),
             active_invitations: active_invitations::State::default(),
             unlock_notifications: unlock_notifications::State::default(),
@@ -2727,6 +2730,11 @@ impl Listener for PlayerListener {
                 Err(error) => return self.refuse_rpc(error, body),
             }
             match self.cop_patrol_request(&players, body) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => return self.refuse_rpc(error, body),
+            }
+            match self.collectible_prompt(&players, body) {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(error) => return self.refuse_rpc(error, body),

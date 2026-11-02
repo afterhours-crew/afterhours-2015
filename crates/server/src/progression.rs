@@ -217,6 +217,9 @@ pub struct Content {
     /// Installed mission-chapter values on scene notifications (markers,
     /// entrance prompt gate, car-selection camera).
     pub chapter_notifications: Option<std::sync::Arc<crate::chapter_notifications::Content>>,
+    /// Installed collectible spots and family counters, read at start (None
+    /// without the installation): completion and the collected notifications.
+    pub collectibles: Option<std::sync::Arc<crate::collectibles::Content>>,
     /// Explicitly selected authored main-objective delays. Completion still
     /// goes through the account worker before any new objective is published.
     pub objective_delays: Vec<nfs_content::progression::delays::Delay>,
@@ -245,6 +248,10 @@ impl Content {
         notifications: crate::chapter_notifications::Content,
     ) -> Self {
         self.chapter_notifications = Some(std::sync::Arc::new(notifications));
+        self
+    }
+    pub fn with_collectibles(mut self, collectibles: crate::collectibles::Content) -> Self {
+        self.collectibles = Some(std::sync::Arc::new(collectibles));
         self
     }
     pub fn with_tutorials(mut self, tutorials: crate::tutorials::Content) -> Self {
@@ -285,6 +292,7 @@ impl Content {
             messages: None,
             tutorials: None,
             chapter_notifications: None,
+            collectibles: None,
             objective_delays: Vec::new(),
             objective_results: Vec::new(),
         }

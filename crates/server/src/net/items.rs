@@ -5,6 +5,7 @@
 use super::players::{
     AwardRequest, Credited, EquipmentRequest, GarageOperation, GarageRequest, PlayerListener,
 };
+mod claim;
 pub(super) mod distance;
 mod garage;
 pub(super) mod story;
@@ -169,11 +170,20 @@ enum Error {
     Equipment(nfs_services::equipment::Error),
     Garage(nfs_services::garage::Error),
 }
+/// A finished Items job: handler index, operation, the request's rejected
+/// reply (when it carries a sequence) and the outcome.
+type Job = (
+    usize,
+    u8,
+    Option<[u8; 5]>,
+    Result<Option<LoadedReply>, Error>,
+);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReplyKind {
     Load,
     Purchase,
     Garage,
+    Claim,
     Rejected,
 }
 #[derive(Debug)]
@@ -196,6 +206,7 @@ fn supported_request(bytes: &[u8]) -> Result<bool, nfs_world::items::Error> {
     match bytes.get(4) {
         Some(&items::PURCHASE_ITEMS) => items::PurchaseRequest::decode(bytes).map(|_| true),
         Some(&items::SELL_ITEMS) => items::SellRequest::decode(bytes).map(|_| true),
+        Some(&items::CLAIM_ITEMS) => items::ClaimRequest::decode(bytes).map(|_| true),
         _ => items::Request::decode(bytes).map(|r| r.operation == items::LOAD_INVENTORY),
     }
 }
@@ -627,6 +638,9 @@ impl Profile {
         if !supported_request(&request).map_err(|e| Error::Inventory(e.into()))? {
             return Ok(None);
         }
+        if request[4] == nfs_world::items::CLAIM_ITEMS {
+            return self.answer_claim(request, now).await;
+        }
         let purchase = (request[4] == nfs_world::items::PURCHASE_ITEMS)
             .then(|| nfs_world::items::PurchaseRequest::decode(&request))
             .transpose()
@@ -752,7 +766,7 @@ enum UnsupportedRoute {
 pub(super) struct Exchanges {
     profile: Option<Profile>,
     challenges: JoinSet<Result<nfs_services::challenges::Current, crate::Failure>>,
-    jobs: JoinSet<(usize, u8, Result<Option<LoadedReply>, Error>)>,
+    jobs: JoinSet<Job>,
     equipment: JoinSet<(EquipmentRequest, Result<Equipped, Error>)>,
     garage: JoinSet<(GarageRequest, Result<garage::Updated, Error>)>,
     awards: JoinSet<(AwardRequest, Result<Credited, Error>)>,
@@ -935,6 +949,9 @@ impl Exchanges {
                     connection = self.connection,
                     handler, "Items service not configured"
                 );
+                if self.reject(index, &request.bytes, now) {
+                    return;
+                }
                 continue;
             };
             match supported_request(&request.bytes) {
@@ -943,15 +960,23 @@ impl Exchanges {
                         handler,
                         operation: request.bytes[4],
                     });
+                    if self.reject(index, &request.bytes, now) {
+                        return;
+                    }
                     continue;
                 }
                 Err(error) => {
                     warn!(
                         connection = self.connection,
                         handler,
+                        operation = request.bytes.get(4).copied(),
+                        bytes = request.bytes.len(),
                         ?error,
-                        "invalid Items request"
+                        "invalid Items request rejected"
                     );
+                    if self.reject(index, &request.bytes, now) {
+                        return;
+                    }
                     continue;
                 }
                 _ => {}
@@ -963,28 +988,54 @@ impl Exchanges {
             if car_request && !listener.garage_ready() {
                 // A loading garage is a normal rejected transaction, not an
                 // unsupported request that leaves the client's File waiting.
-                let mut bytes = request.bytes[..4].to_vec();
-                bytes.push(3);
-                self.started[index] = Some(now);
-                self.pending[index] = Some(Completed {
-                    name: b"Items".to_vec(),
-                    bytes,
-                });
-                return;
+                if self.reject(index, &request.bytes, now) {
+                    return;
+                }
+                continue;
             }
             if request.bytes[4] == nfs_world::items::PURCHASE_ITEMS && !listener.purchase_ready() {
                 warn!(
                     connection = self.connection,
-                    handler, "purchase before owned inventory is ready"
+                    handler, "purchase before owned inventory is ready; rejected"
                 );
+                if self.reject(index, &request.bytes, now) {
+                    return;
+                }
                 continue;
             }
             self.started[index] = Some(now);
             let operation = request.bytes[4];
-            self.jobs
-                .spawn(async move { (index, operation, profile.answer(request.bytes, utc).await) });
+            let rejection = nfs_world::items::rejected_reply(&request.bytes);
+            self.jobs.spawn(async move {
+                (
+                    index,
+                    operation,
+                    rejection,
+                    profile.answer(request.bytes, utc).await,
+                )
+            });
             break;
         }
+    }
+    /// Answer a request this server does not serve with the rejected
+    /// transaction. E1130: an Items File left without a reply keeps the client
+    /// in its loading screen. `false` when the request carries no sequence.
+    fn reject(&mut self, index: usize, request: &[u8], now: u64) -> bool {
+        let Some(bytes) = nfs_world::items::rejected_reply(request) else {
+            warn!(
+                connection = self.connection,
+                handler = index + 4,
+                bytes = request.len(),
+                "Items request without a sequence; no reply possible"
+            );
+            return false;
+        };
+        self.started[index] = Some(now);
+        self.pending[index] = Some(Completed {
+            name: b"Items".to_vec(),
+            bytes: bytes.to_vec(),
+        });
+        true
     }
     pub(super) async fn completed(&mut self, listener: &mut PlayerListener) -> bool {
         if !self.challenges.is_empty() {
@@ -1181,7 +1232,7 @@ impl Exchanges {
                 }
             };
         }
-        let Some(Ok((index, operation, result))) = self.jobs.join_next().await else {
+        let Some(Ok((index, operation, rejection, result))) = self.jobs.join_next().await else {
             return false;
         };
         match result {
@@ -1230,6 +1281,9 @@ impl Exchanges {
                     ReplyKind::Purchase => {
                         listener.purchased_inventory(reply.garage, reply.persistent.clone(), items)
                     }
+                    ReplyKind::Claim => {
+                        listener.claimed_inventory(reply.garage, reply.persistent.clone(), items)
+                    }
                     ReplyKind::Rejected => Ok(()),
                     ReplyKind::Garage => match (previous, reply.persistent.clone()) {
                         (Some(previous), Some(loaded)) if self.garage_delivery.is_none() => {
@@ -1273,11 +1327,21 @@ impl Exchanges {
                 true
             }
             Ok(None) => {
+                // A modeled operation this profile cannot serve (no offers)
+                // still completes the client's File as a rejected transaction.
                 self.unsupported.record(UnsupportedRoute::Items {
                     handler: index + 4,
                     operation,
                 });
-                self.started[index] = None;
+                match rejection {
+                    Some(bytes) => {
+                        self.pending[index] = Some(Completed {
+                            name: b"Items".to_vec(),
+                            bytes: bytes.to_vec(),
+                        });
+                    }
+                    None => self.started[index] = None,
+                }
                 true
             }
             Err(error) => {
