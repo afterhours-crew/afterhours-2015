@@ -1124,6 +1124,15 @@ fn world_ticks(
             );
         }
         timing.record(loop_timing::Stage::Events, Instant::now());
+        // After the event step: a mode it created is observed in this tick.
+        if let Err(error) = listener.advance_presence(tick) {
+            warn!(
+                connection,
+                ?error,
+                "rich presence rejected; presence disabled for this session"
+            );
+            listener.disable_presence();
+        }
     }
     Ok(())
 }
