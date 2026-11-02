@@ -234,7 +234,7 @@ fn compile_math(fields: &Fields) -> Result<Calculation, Error> {
     })
 }
 
-fn compile_curve(fields: &Fields) -> Result<Calculation, Error> {
+pub(crate) fn compile_curve(fields: &Fields) -> Result<Calculation, Error> {
     match field(fields, "CurveEntityTrait")? {
         Value::Enum {
             value: 0,

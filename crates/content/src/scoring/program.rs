@@ -200,6 +200,17 @@ pub fn compile_with_properties(
     compile_inputs(sources, &BTreeMap::new(), properties, &BTreeSet::new())
 }
 
+/// Compile accessors against a participant-owned store while the listed bound
+/// channel references take host-owned values (a timed event channel). The
+/// same snapshot restrictions apply as in `compile_with_snapshots`.
+pub fn compile_with_properties_and_snapshots(
+    sources: &Sources,
+    properties: &BTreeMap<Identity, super::participant_properties::Property>,
+    snapshots: &BTreeMap<Identity, Vec<(u32, Value)>>,
+) -> Result<Program, Error> {
+    compile_inputs(sources, snapshots, properties, &BTreeSet::new())
+}
+
 /// Compile a composition whose explicitly identified entities execute through
 /// a native host. The caller must bind every identity; execution without that
 /// host fails. Ordinary reader configurations cannot be replaced implicitly.

@@ -41,7 +41,7 @@ mod route;
 mod sequence;
 pub(crate) mod spatial;
 mod standings;
-mod values;
+pub(crate) mod values;
 use values::{Evaluator, Number, name};
 
 pub const MAX_CHECKPOINTS: usize = 255;
@@ -165,6 +165,9 @@ pub struct GameMode {
     /// state prefab, from the event scene through `gameplay/timetrialtargets`.
     #[serde(default)]
     pub target_time: Option<f32>,
+    /// Scene curves and sets the mode's score channels link to.
+    #[serde(default)]
+    pub score_links: ScoreLinks,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -469,6 +472,89 @@ fn scene_input<S: Source>(
         });
     }
     Ok(found)
+}
+
+/// A curve the event scene lends to one of the mode's score channels.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LinkedCurve {
+    /// The score channel link a participant logic's CurveWrapper reads.
+    pub property: Property,
+    pub curve: nfs_world::scoring::curve::Curve,
+    pub apply: bool,
+}
+
+/// Scene-owned values a mode root's score channels link to through the start
+/// area: content curves and participant sets. Installed drift contests link
+/// the time-scaling curves of `driftcontestscorechannel` to the event
+/// schematic's server curves and its set to the gameplay player-set adapter.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ScoreLinks {
+    pub curves: Vec<LinkedCurve>,
+    /// Score channel links that resolve to the set of human players.
+    pub player_sets: Vec<Property>,
+}
+
+/// Follow each root score channel link that a channel reference forwards (the
+/// reference binds to the start area's channel like the mode's other
+/// channels) to the scene entity at its end. Curves and the player set are
+/// collected; other forwarded entities belong to their own readers.
+fn score_links<S: Source>(
+    graph: &mut Graph<S>,
+    nodes: &[Node],
+    root: &Site,
+    launcher: &Site,
+    rules: &Rules,
+) -> Result<ScoreLinks, Error> {
+    let mut links = ScoreLinks::default();
+    for node in nodes.iter().filter(|n| {
+        n.site.parents.is_empty() && n.object.class == "LinkedSchematicChannelEntityData"
+    }) {
+        let channel = graph.target_field(&node.site, "ChannelAsset")?.0;
+        for port in graph.link_ports(&node.site)? {
+            let mut forwarded = Vec::new();
+            for target in graph.link_targets(&node.site, port)? {
+                let class = graph.object(&target.site)?.class;
+                if class == "LinkedSchematicChannelReferenceEntityData" && target.port == port {
+                    forwarded.push((target.site, class));
+                }
+            }
+            if forwarded.is_empty() {
+                continue;
+            }
+            if forwarded.len() != 1 {
+                return Err(bad("score channel link forwarded twice"));
+            }
+            let bound = bind(graph, &forwarded, root, launcher, rules)?;
+            let ends = graph.links(&bound[0], port)?;
+            let [end] = ends.as_slice() else {
+                return Err(bad("score channel link end"));
+            };
+            let object = graph.object(&end.site)?;
+            let property = Property {
+                channel: channel.clone(),
+                port,
+            };
+            match (object.class.as_str(), end.port) {
+                ("CurveEntityData", 0) => {
+                    let crate::scoring::Calculation::Curve { curve, apply, .. } =
+                        crate::scoring::compile_curve(&object.fields)?
+                    else {
+                        return Err(bad("score channel curve"));
+                    };
+                    links.curves.push(LinkedCurve {
+                        property,
+                        curve,
+                        apply,
+                    });
+                }
+                ("ParticipantSetPlayerAdapterEntityData", 0) => links.player_sets.push(property),
+                // Other forwarded entities (event details, waypoints) are bound
+                // by their own readers.
+                _ => {}
+            }
+        }
+    }
+    Ok(links)
 }
 
 fn bind<S: Source>(
@@ -959,6 +1045,7 @@ impl AssetIndex {
                 &rules,
                 "TargetTime",
             )?,
+            score_links: score_links(&mut graph, &gm_nodes, &gm_root, &launcher, &rules)?,
         };
         game_mode.layout.profile()?;
         phase("game_mode");

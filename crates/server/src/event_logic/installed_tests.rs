@@ -408,3 +408,106 @@ fn drift_score_logics_compile_against_the_owned_participant_store() {
         }
     }
 }
+
+/// The drift contest's score channel takes its two time-scaling curves from
+/// the event schematic and its participant set from the gameplay player-set
+/// adapter, through the start area; the score logic's timed channel is the
+/// one reference reading TotalTime and TimeLeft. Other families link none.
+#[test]
+fn drift_contest_score_links_resolve_the_scene_curves_and_player_set() {
+    use nfs_world::scoring::program::Behavior;
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    const CHANNEL: &str = "gameplay/scoring/driftcontestscorechannel";
+    for id in [
+        "gameplay/gamemodes/driftcontest_027",
+        "gameplay/gamemodes/driftcontest_029",
+        "gameplay/gamemodes/driftcontest_029_nar",
+        "gameplay/gamemodes/sprint_race_007",
+        "gameplay/gamemodes/drifttrial_023",
+    ] {
+        let entry = installed
+            .roster
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .clone();
+        let mut context = super::request::sprint_race_007();
+        context.scene.clone_from(&entry.scene);
+        context.game_mode_id.clone_from(&entry.id);
+        context.game_mode.clone_from(&entry.game_mode);
+        context.scene_notifications.clear();
+        let resolved = installed.index.event_request(&context).unwrap();
+        let event = installed.index.event(&resolved).unwrap();
+        let links = &event.game_mode.score_links;
+        if !id.contains("driftcontest") {
+            assert_eq!(links, &Default::default(), "{id}");
+            continue;
+        }
+        let ports: Vec<_> = links
+            .curves
+            .iter()
+            .map(|c| (c.property.channel.as_str(), c.property.port))
+            .collect();
+        assert_eq!(
+            ports,
+            [(CHANNEL, 668_429_175), (CHANNEL, 3_300_020_495)],
+            "{id}"
+        );
+        assert!(links.curves.iter().all(|c| c.apply), "{id}");
+        // Target: 9.2% of the event's full-time score at the start (12000 for
+        // 027, 13000 for 029). Scalar: 1.5 when far behind, 0.05 far ahead.
+        let (target, scalar) = (&links.curves[0].curve, &links.curves[1].curve);
+        let full = target.evaluate(1e9).unwrap();
+        assert!(full == 12_000. || full == 13_000., "{id} {full}");
+        assert!((target.evaluate(-1e9).unwrap() / full - 0.091_666_67).abs() < 1e-6);
+        assert_eq!(scalar.evaluate(-1e9).unwrap(), 1.5, "{id}");
+        assert!((scalar.evaluate(1e9).unwrap() - 0.05).abs() < 1e-6, "{id}");
+        assert_eq!(
+            links
+                .player_sets
+                .iter()
+                .map(|p| (p.channel.as_str(), p.port))
+                .collect::<Vec<_>>(),
+            [(CHANNEL, 1_425_239_207)],
+            "{id}"
+        );
+        let layout = event
+            .game_mode_logics
+            .iter()
+            .find(|l| l.blueprint == "gameplay/scoring/driftcontestscorelogic")
+            .unwrap();
+        let (compiled, timed) = installed
+            .index
+            .event_participant_timed(layout, event.game_mode.event_time.unwrap())
+            .unwrap();
+        let timed = timed.expect("timed channel");
+        let node = &compiled.program.nodes[usize::from(timed.node)];
+        assert_eq!(node.class, "LinkedSchematicChannelReferenceEntityData");
+        assert!(matches!(node.behavior, Behavior::Snapshot(_)));
+        let wrapped: Vec<_> = compiled
+            .program
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.behavior {
+                Behavior::LinkedCurve { source } => Some(source.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(wrapped.len(), 2, "{id}");
+        assert!(
+            wrapped
+                .iter()
+                .all(|s| links.curves.iter().any(|c| &c.property == s)),
+            "{id}"
+        );
+        assert!(
+            compiled.program.nodes.iter().any(|n| matches!(
+                &n.behavior,
+                Behavior::ParticipantSetAccessor { set: Some(set), .. } if links.player_sets.contains(set)
+            )),
+            "{id}"
+        );
+    }
+}
