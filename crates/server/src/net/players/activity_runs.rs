@@ -1,0 +1,622 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Free-roam activities for this connection (`crate::activities`). The
+//! launch and gate volumes' crossings arrive through `activities` (the
+//! reports on published memberships); a speed run's checkpoint crossings
+//! through `activity_checkpoint` once its route is enabled; the motion is
+//! the participant's ready car. A reported result becomes durable through
+//! the account worker (`story::Action::Activity`), and only the committed
+//! tables drive the "collected" notifications and the family counters.
+//! While a participant runs an activity, the participant-in-game-mode
+//! notifications whose categories the activity's details satisfy are set
+//! (the Activities gate among them), and cleared at its final state.
+//!
+//! Not sent (no owned source yet): the activity game mode's and state
+//! logics' creations and state calls, the launch logic's wrong-direction
+//! SyncedBool, HUD and screenshot events.
+use super::*;
+use crate::net::items::story::{Action, Request};
+use nfs_content::events::{activities::Family, discovery::Endpoint as Site};
+
+/// Bound on queued checkpoint crossings and on completions awaiting the
+/// worker queue.
+const MAX_QUEUED: usize = 64;
+
+/// One participant's tick inputs: the activity volumes it is inside, its
+/// car's motion, whether it is blocked, and its speed-wall vehicle token.
+type Inputs = (
+    BTreeSet<Site>,
+    Option<crate::activities::Sample>,
+    bool,
+    Option<String>,
+);
+
+/// Test replacements for the inputs the fixtures cannot produce (a ready
+/// car's physics reports, free-roam stages, published memberships).
+#[cfg(test)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Overrides {
+    pub samples: BTreeMap<u16, crate::activities::Sample>,
+    pub free_roam: BTreeSet<u16>,
+    pub members: BTreeSet<(u16, Site)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct State {
+    runs: crate::activities::Runs,
+    /// The last inside value seen per (participant, activity volume).
+    seen: BTreeMap<(u16, Site), bool>,
+    /// Checkpoint crossings from the receive loop: (car, checkpoint, seconds).
+    checkpoints: VecDeque<(u16, Site, f64)>,
+    /// Completions waiting for room in the worker queue.
+    completions: VecDeque<Request>,
+    /// Completions sent to the worker and not yet committed: key -> run.
+    requested: BTreeMap<u32, u64>,
+    sent: crate::activities::Sent,
+    /// Mode-notification values sent for activity runs, by participant and
+    /// prologue notification index.
+    modes: BTreeMap<(u16, usize), bool>,
+    ordinal: u64,
+    #[cfg(test)]
+    pub(super) overrides: Option<Overrides>,
+}
+impl State {
+    pub(super) fn failed(&mut self, key: u32) {
+        self.requested.remove(&key);
+    }
+    pub(super) fn queue_checkpoint(&mut self, car: u16, checkpoint: Site, seconds: f64) {
+        if self.checkpoints.len() >= MAX_QUEUED {
+            tracing::warn!(car, "activity checkpoint queue full; crossing dropped");
+            return;
+        }
+        self.checkpoints.push_back((car, checkpoint, seconds));
+    }
+    #[cfg(test)]
+    pub(super) fn requested(&self) -> &BTreeMap<u32, u64> {
+        &self.requested
+    }
+    #[cfg(test)]
+    pub(super) fn running(&self, participant: u16) -> Option<u32> {
+        self.runs.running(participant)
+    }
+}
+
+/// The committed completed keys of the loaded account.
+pub(super) fn stored(
+    loaded: &crate::persistent::Loaded,
+) -> Result<BTreeSet<u32>, replication::Error> {
+    nfs_services::activities::collected(
+        loaded
+            .tables()
+            .get(&crate::persistent::key(nfs_services::activities::TABLE)),
+    )
+    .map_err(|_| replication::Error::Shape)
+}
+
+impl PlayerListener {
+    /// A client crossing on a speed run's checkpoint: `[scene, car]`, method
+    /// 2 inside, with its replication-clock time (the race checkpoint form,
+    /// E994). `Ok(None)` when the call is not one.
+    pub(super) fn activity_checkpoint(
+        &self,
+        players: &Players,
+        body: nfs_protocol::world::BitSpan<'_>,
+    ) -> Result<Option<(u16, Site, f64)>, replication::Error> {
+        let Some(content) = self.progression.as_ref().and_then(|p| p.activities.clone()) else {
+            return Ok(None);
+        };
+        let Some((site, references, _)) = Self::client_site(players, body) else {
+            return Ok(None);
+        };
+        if content.checkpoint_at(site).is_none() || references.len() != 2 {
+            return Ok(None);
+        }
+        let Ok(Some(crossing)) = nfs_world::game_mode::Crossing::decode(body) else {
+            tracing::warn!(
+                scene_key = site.scene_key,
+                serializer = site.serializer,
+                "unexpected activity checkpoint call; dropped"
+            );
+            return Ok(Some((0, site, -1.)));
+        };
+        Ok(Some((
+            crossing.vehicle,
+            site,
+            if crossing.inside {
+                crossing.seconds
+            } else {
+                -1.
+            },
+        )))
+    }
+
+    /// Whether the participant's membership of an activity volume is
+    /// published (crossings on others are late and ignored).
+    fn activity_member(&self, participant: u16, volume: Site) -> bool {
+        #[cfg(test)]
+        if let Some(overrides) = &self.activity_runs.overrides {
+            return overrides.members.contains(&(participant, volume));
+        }
+        self.world_volumes.member(participant, volume)
+    }
+
+    /// The motion sample of the participant's ready car, if any.
+    fn activity_sample(&self, participant: u16) -> Option<crate::activities::Sample> {
+        #[cfg(test)]
+        if let Some(overrides) = &self.activity_runs.overrides {
+            return overrides.samples.get(&participant).copied();
+        }
+        let (&car, _) = self
+            .world_cars
+            .iter()
+            .find(|(_, (owner, ready))| *owner == participant && *ready)?;
+        let physics = self
+            .players
+            .vehicle_physics(HOST_SELECTOR as u8, self.persona, car)
+            .ok()?;
+        let vehicle =
+            nfs_world::scoring::interpreter::Vehicle::from_physics(u32::from(car), &physics)
+                .ok()?;
+        Some(crate::activities::Sample::from_vehicle(&vehicle))
+    }
+
+    /// The speed-wall vehicle token of the participant's ready car (the
+    /// installed short name, as an owned race records it).
+    fn activity_vehicle(&self, participant: u16) -> Option<String> {
+        let (&car, _) = self
+            .world_cars
+            .iter()
+            .find(|(_, (owner, _))| *owner == participant)?;
+        let inventory = self.inventory.as_ref()?;
+        let item = self
+            .players
+            .vehicle_item_of(HOST_SELECTOR as u8, self.persona, car)
+            .and_then(|id| inventory.items.items.get(&id))?;
+        let info = self
+            .vehicles
+            .as_ref()
+            .and_then(|c| c.vehicles.definition(&item.definition))
+            .and_then(|d| d.info.as_ref())?;
+        Some(info.short_name.as_str().to_owned())
+    }
+
+    /// Whether the participant is in the Activities gate's blocked set: in
+    /// an owned event (isblockingauthoredevents), in the intro (isinintro),
+    /// or outside free roam (no published activity memberships).
+    fn activity_blocked(&self, participant: u16) -> bool {
+        #[cfg(test)]
+        if let Some(overrides) = &self.activity_runs.overrides {
+            return self.event_suspended.contains(&participant)
+                || !overrides.free_roam.contains(&participant);
+        }
+        self.event_suspended.contains(&participant)
+            || self.participants.intro_chapter(participant).is_some()
+            || !matches!(
+                self.participants.stage(participant),
+                Some(
+                    nfs_world::participants::Stage::FreeRoam
+                        | nfs_world::participants::Stage::ReturnPrompted
+                )
+            )
+    }
+
+    pub(super) fn advance_activities(&mut self, world_ms: u64) -> Result<(), replication::Error> {
+        let (Some(progression), Some(loaded)) = (self.progression.clone(), self.persistent.clone())
+        else {
+            return Ok(());
+        };
+        let Some(content) = progression.activities.clone() else {
+            return Ok(());
+        };
+        let Some(now) = self.event_seconds(world_ms) else {
+            return Ok(());
+        };
+        let completed = stored(&loaded)?;
+        let runs_table = loaded.owned(nfs_services::activities::RUNS);
+        self.activity_runs.requested.retain(|&key, &mut run| {
+            nfs_services::activities::last_run_in(runs_table, key).ok() != Some(Some(run))
+        });
+        // Inputs first, from the listener's own state.
+        let participants: Vec<u16> = self
+            .players
+            .player_participants()
+            .filter(|&p| {
+                self.players
+                    .owns_participant(HOST_SELECTOR as u8, self.persona, p)
+            })
+            .collect();
+        let volumes: Vec<Site> = content
+            .activities()
+            .iter()
+            .flat_map(|a| std::iter::once(a.volume).chain(a.gates.iter().map(|g| g.volume)))
+            .collect();
+        let mut inputs = BTreeMap::new();
+        for &participant in &participants {
+            let inside: BTreeSet<Site> = volumes
+                .iter()
+                .copied()
+                .filter(|&v| {
+                    self.activity_inside.get(&(participant, v)) == Some(&true)
+                        && self.activity_member(participant, v)
+                })
+                .collect();
+            inputs.insert(
+                participant,
+                (
+                    inside,
+                    self.activity_sample(participant),
+                    self.activity_blocked(participant),
+                    self.activity_vehicle(participant),
+                ),
+            );
+        }
+        let cars: BTreeMap<u16, u16> = self
+            .world_cars
+            .iter()
+            .map(|(&car, &(participant, _))| (car, participant))
+            .collect();
+        let mut state = std::mem::take(&mut self.activity_runs);
+        state.runs.retain(|p| inputs.contains_key(&p));
+        state.seen.retain(|(p, _), _| inputs.contains_key(p));
+        let result = self.advance_activity_runs(
+            &mut state,
+            &content,
+            &progression,
+            &loaded,
+            &completed,
+            &inputs,
+            &cars,
+            &volumes,
+            now,
+        );
+        self.activity_runs = state;
+        result?;
+        self.advance_activity_modes(&content)?;
+        self.advance_activity_notifications(&content, &completed)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn advance_activity_runs(
+        &mut self,
+        state: &mut State,
+        content: &crate::activities::Content,
+        progression: &std::sync::Arc<crate::progression::Content>,
+        loaded: &crate::persistent::Loaded,
+        completed: &BTreeSet<u32>,
+        inputs: &BTreeMap<u16, Inputs>,
+        cars: &BTreeMap<u16, u16>,
+        volumes: &[Site],
+        now: f64,
+    ) -> Result<(), replication::Error> {
+        let mut events = vec![];
+        // Volume transitions from the crossing reports on published
+        // memberships (a revoked membership counts as leaving).
+        for (&participant, (inside_now, sample, _, _)) in inputs {
+            for &volume in volumes {
+                let inside = inside_now.contains(&volume);
+                let previous = state
+                    .seen
+                    .get(&(participant, volume))
+                    .copied()
+                    .unwrap_or(false);
+                if inside == previous {
+                    continue;
+                }
+                state.seen.insert((participant, volume), inside);
+                for event in
+                    state
+                        .runs
+                        .crossing(content, participant, volume, inside, now, *sample)?
+                {
+                    events.push((participant, event));
+                }
+            }
+        }
+        // Checkpoint crossings, by the car's participant.
+        while let Some((car, checkpoint, seconds)) = state.checkpoints.pop_front() {
+            if seconds < 0. {
+                continue;
+            }
+            let Some(&participant) = cars.get(&car) else {
+                continue;
+            };
+            for event in state
+                .runs
+                .checkpoint(content, participant, checkpoint, seconds)?
+            {
+                events.push((participant, event));
+            }
+        }
+        let sprint_walls = loaded.owned(nfs_services::activities::SPRINT_WALLS);
+        let corner_walls = loaded.owned(nfs_services::activities::CORNER_WALLS);
+        let standing = |key: u32| -> crate::activities::Standing {
+            let Some(activity) = content.activity(key) else {
+                return crate::activities::Standing::default();
+            };
+            let wall = nfs_content::events::record_id(&activity.event);
+            let best = match activity.family {
+                Family::SpeedRun => nfs_services::activities::speed_run_best(sprint_walls, wall),
+                Family::DriftCorner => {
+                    nfs_services::activities::drift_corner_best(corner_walls, wall)
+                }
+            };
+            crate::activities::Standing {
+                collected: completed.contains(&key),
+                best: best.ok().flatten(),
+            }
+        };
+        for (&participant, (inside_now, sample, blocked, _)) in inputs {
+            let inside = |volume: Site| inside_now.contains(&volume);
+            let tick = crate::activities::Tick {
+                now,
+                sample: *sample,
+                blocked: *blocked,
+                inside: &inside,
+                standing: &standing,
+                drift: None,
+            };
+            let output = state.runs.tick(content, participant, tick)?;
+            events.extend(output.into_iter().map(|e| (participant, e)));
+        }
+        for (participant, event) in events {
+            let vehicle = inputs.get(&participant).and_then(|i| i.3.clone());
+            self.activity_event(state, content, progression, participant, vehicle, event)?;
+        }
+        // Completions wait for room in the worker queue.
+        while self.story_pending.len() < MAX_PENDING {
+            let Some(request) = state.completions.pop_front() else {
+                break;
+            };
+            if let Action::Activity { key, run, .. } = request.action {
+                state.requested.insert(key, run);
+            }
+            self.story_pending.push_back(request);
+        }
+        Ok(())
+    }
+
+    fn activity_event(
+        &mut self,
+        state: &mut State,
+        content: &crate::activities::Content,
+        progression: &std::sync::Arc<crate::progression::Content>,
+        participant: u16,
+        vehicle: Option<String>,
+        event: crate::activities::Event,
+    ) -> Result<(), replication::Error> {
+        use crate::activities::Event;
+        let id = |key: u32| content.activity(key).map_or("", |a| a.id.as_str());
+        match event {
+            Event::WrongDirection { key, on } => {
+                tracing::debug!(
+                    participant,
+                    activity = id(key),
+                    on,
+                    "speed-run wrong direction"
+                );
+            }
+            Event::Launched { key } => {
+                tracing::info!(participant, activity = id(key), "activity launched");
+            }
+            Event::Started { key } => {
+                let calls = content.checkpoint_calls(self.players.objects(), key, 0)?;
+                tracing::info!(
+                    participant,
+                    activity = id(key),
+                    checkpoints = calls.len(),
+                    "speed run started; route enabled"
+                );
+                self.queue_activity_calls(calls);
+            }
+            Event::Checkpoint { key, passed } => {
+                tracing::info!(
+                    participant,
+                    activity = id(key),
+                    passed,
+                    "activity checkpoint passed"
+                );
+            }
+            Event::Finished { key, record } => {
+                tracing::info!(
+                    participant,
+                    activity = id(key),
+                    ?record,
+                    "activity finished; outro"
+                );
+                if content
+                    .activity(key)
+                    .is_some_and(|a| a.family == Family::SpeedRun)
+                {
+                    let calls = content.checkpoint_calls(self.players.objects(), key, 1)?;
+                    self.queue_activity_calls(calls);
+                }
+            }
+            Event::Disqualified { key, reason } => {
+                tracing::info!(
+                    participant,
+                    activity = id(key),
+                    ?reason,
+                    "activity disqualified"
+                );
+                if content
+                    .activity(key)
+                    .is_some_and(|a| a.family == Family::SpeedRun)
+                {
+                    let calls = content.checkpoint_calls(self.players.objects(), key, 1)?;
+                    self.queue_activity_calls(calls);
+                }
+            }
+            Event::Missed { key } => {
+                tracing::info!(
+                    participant,
+                    activity = id(key),
+                    "activity outro below its target; no result"
+                );
+            }
+            Event::Completed { key, record } => {
+                // A car without installed vehicle info leaves the wall's
+                // vehicle token empty; the result still counts.
+                let vehicle = vehicle.unwrap_or_else(|| {
+                    tracing::warn!(
+                        participant,
+                        activity = id(key),
+                        "activity result without a vehicle token"
+                    );
+                    String::new()
+                });
+                if state.completions.len() >= MAX_QUEUED || state.requested.contains_key(&key) {
+                    tracing::warn!(
+                        participant,
+                        activity = id(key),
+                        "activity result not queued"
+                    );
+                    return Ok(());
+                }
+                let player_index = self
+                    .players
+                    .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
+                    .ok_or(replication::Error::UnknownObject)?;
+                state.ordinal += 1;
+                let run = self.scoring_state.batch_base | state.ordinal;
+                tracing::info!(
+                    participant,
+                    activity = id(key),
+                    ?record,
+                    run,
+                    "activity result reported; recording"
+                );
+                state.completions.push_back(Request {
+                    participant,
+                    player_index: u32::from(player_index),
+                    progression: progression.clone(),
+                    action: Action::Activity {
+                        key,
+                        run,
+                        record,
+                        vehicle,
+                    },
+                });
+            }
+            Event::Ended { key } => {
+                tracing::info!(participant, activity = id(key), "activity ended");
+            }
+        }
+        Ok(())
+    }
+
+    fn queue_activity_calls(&mut self, calls: Vec<nfs_world::participants::HostRpc>) {
+        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len()) {
+            tracing::warn!(calls = calls.len(), "activity calls dropped; queue full");
+            return;
+        }
+        self.pending_rpcs.extend(calls);
+    }
+
+    /// The participant-in-game-mode notifications of a running activity:
+    /// each prologue scene notification whose categories the activity's
+    /// details satisfy is set while it runs, and cleared at its final state.
+    fn advance_activity_modes(
+        &mut self,
+        content: &crate::activities::Content,
+    ) -> Result<(), replication::Error> {
+        let Some(prologue) = self.prologue.clone() else {
+            return Ok(());
+        };
+        let world = self.players.objects();
+        let mut next = self.activity_runs.modes.clone();
+        let participants: BTreeSet<u16> = self
+            .players
+            .player_participants()
+            .filter(|&p| {
+                self.players
+                    .owns_participant(HOST_SELECTOR as u8, self.persona, p)
+            })
+            .chain(next.iter().filter(|(_, on)| **on).map(|(&(p, _), _)| p))
+            .collect();
+        let mut calls = vec![];
+        for participant in participants {
+            let categories = self
+                .activity_runs
+                .runs
+                .running(participant)
+                .and_then(|key| content.activity(key))
+                .map(|a| &a.categories);
+            for (index, (key, notification)) in prologue.mode_notifications.iter().enumerate() {
+                let wanted = categories.is_some_and(|c| notification.matches(c));
+                let sent = next.get(&(participant, index)).copied().unwrap_or(false);
+                if wanted == sent {
+                    continue;
+                }
+                let Some(scene) = world.scene(*key) else {
+                    continue;
+                };
+                let Some(replication::Initial::SubLevel { fields, .. }) =
+                    world.get(scene).map(|o| &o.initial)
+                else {
+                    return Err(replication::Error::TypeMismatch);
+                };
+                let rpc = fields
+                    .get(notification.serializer)
+                    .and_then(replication::sublevel::Initial::rpc)
+                    .ok_or(replication::Error::TypeMismatch)?;
+                let call = nfs_world::participants::HostRpc::ModeNotification(
+                    nfs_world::garage::presence::Notification {
+                        endpoint: nfs_world::participants::Endpoint {
+                            scene,
+                            selector: rpc.selector,
+                            serial: rpc.serial,
+                        },
+                        enabled: wanted,
+                    },
+                );
+                call.encode().map_err(|_| replication::Error::Shape)?;
+                calls.push(call);
+                next.insert((participant, index), wanted);
+            }
+        }
+        next.retain(|_, on| *on);
+        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len()) {
+            return Ok(());
+        }
+        self.pending_rpcs.extend(calls);
+        self.activity_runs.modes = next;
+        Ok(())
+    }
+
+    /// The committed "collected" notifications and family counters, once a
+    /// participant entered and every ordered creation went out.
+    fn advance_activity_notifications(
+        &mut self,
+        content: &crate::activities::Content,
+        completed: &BTreeSet<u32>,
+    ) -> Result<(), replication::Error> {
+        let entered = self.players.player_participants().any(|p| {
+            self.players
+                .owns_participant(HOST_SELECTOR as u8, self.persona, p)
+                && self.entered(p)
+        });
+        if !entered
+            || !self.pending_entries.is_empty()
+            || !self.pending.is_empty()
+            || self.session_backlog >= MAX_PENDING
+        {
+            return Ok(());
+        }
+        let mut sent = self.activity_runs.sent.clone();
+        let calls = content.update(self.players.objects(), completed, &mut sent)?;
+        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len()) {
+            return Ok(());
+        }
+        for call in &calls {
+            call.encode()?;
+        }
+        self.pending_rpcs.extend(calls);
+        self.activity_runs.sent = sent;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

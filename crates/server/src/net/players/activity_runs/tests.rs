@@ -1,0 +1,511 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+use super::*;
+use crate::activities::{Record, Sample};
+use nfs_content::events::{
+    activities::{Activity, Counter, DriftCornerRules, Ending, Gate, SpeedRunRules},
+    intro::ModeNotification,
+};
+use nfs_storage::{InventoryRepository, Timestamp};
+use nfs_world::{game_mode::Arguments, participants::HostRpc};
+use std::sync::Arc;
+
+const SCENE: u32 = 909;
+/// Serializers on the test scene.
+const START: usize = 30;
+const COLLECTED: usize = 31;
+const CHECKPOINTS: [usize; 2] = [33, 34];
+const COUNTER: usize = 40;
+const GATE_FLAG: usize = 50;
+const OTHER_FLAG: usize = 51;
+const CORNER: usize = 60;
+const GATE: usize = 63;
+const CAR: u16 = 4000;
+/// The activity details' categories; the gate notification is authored on
+/// category 11, the other notification on a category the activity lacks.
+const BLOCKING: u32 = 11;
+
+fn site(serializer: usize) -> Site {
+    Site {
+        scene_key: SCENE,
+        serializer,
+    }
+}
+fn run_key() -> u32 {
+    nfs_content::collectibles::key("SpeedRun_901")
+}
+fn wall() -> u32 {
+    nfs_content::events::record_id("gameplay/gamemodes/speedrun_901")
+}
+
+/// One speed run (two checkpoints, 40 s target) and one drift corner on the
+/// test scene, with their family counters (constructed).
+fn content() -> crate::activities::Content {
+    let ending = Ending {
+        disqualified_seconds: 2.,
+        crash_pause_seconds: 4.,
+    };
+    crate::activities::Content::new(nfs_content::events::activities::Content {
+        activities: vec![
+            Activity {
+                family: Family::SpeedRun,
+                id: "SpeedRun_901".into(),
+                key: run_key(),
+                volume: site(START),
+                collected: site(COLLECTED),
+                launcher: site(32),
+                event: "gameplay/gamemodes/speedrun_901".into(),
+                categories: BTreeSet::from([BLOCKING, 12]),
+                start: Some([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0., 0., 0.]]),
+                facing_degrees: Some(45.),
+                target_seconds: Some(40.),
+                checkpoints: CHECKPOINTS.map(site).to_vec(),
+                checkpoint_points: vec![[0., 0., 100.], [0., 0., 200.]],
+                gates: vec![],
+                target_score: None,
+            },
+            Activity {
+                family: Family::DriftCorner,
+                id: "DriftCorner_901".into(),
+                key: nfs_content::collectibles::key("DriftCorner_901"),
+                volume: site(CORNER),
+                collected: site(61),
+                launcher: site(62),
+                event: "gameplay/gamemodes/driftcorner_901".into(),
+                categories: BTreeSet::from([BLOCKING]),
+                start: None,
+                facing_degrees: None,
+                target_seconds: None,
+                checkpoints: vec![],
+                checkpoint_points: vec![],
+                gates: vec![Gate {
+                    volume: site(GATE),
+                    direction: [[0., 0., -1.], [0., 1., 0.], [1., 0., 0.], [0., 0., 0.]],
+                    facing_degrees: 45.,
+                }],
+                target_score: Some(3000),
+            },
+        ],
+        counters: vec![Counter {
+            family: Family::SpeedRun,
+            endpoint: site(COUNTER),
+        }],
+        speed_run: Some(SpeedRunRules {
+            stopped_speed_squared: 0.001,
+            check_seconds: 0.01,
+            countdown_seconds: 4.,
+            minimum_speed: 27.,
+            reach_seconds: 10.,
+            below_seconds: 6.,
+            outro_seconds: 5.,
+            ending,
+        }),
+        drift_corner: Some(DriftCornerRules {
+            armed_seconds: 10.,
+            launch_seconds: 0.01,
+            stopped_speed_squared: 0.0001,
+            outro_seconds: 5.,
+            ending,
+        }),
+    })
+    .unwrap()
+}
+
+/// The schema's `ActivitiesTable` column (`Collected`, int, default 0).
+fn tables() -> crate::persistent::Catalog {
+    let mut definition = crate::progression::tests::table_definition();
+    for table in definition["tables"].as_array_mut().unwrap() {
+        if table["name"] == nfs_services::activities::TABLE {
+            table["columns"] = serde_json::json!([{"name":"Collected","key":crate::persistent::key("Collected"),"value_type":"int","default":"0"}]);
+        }
+    }
+    crate::persistent::Catalog::from_json(&definition).unwrap()
+}
+
+fn service<R: InventoryRepository + 'static>(
+    repository: Arc<R>,
+    account: nfs_storage::AccountId,
+) -> crate::net::items::Profile {
+    crate::net::items::Service::new(
+        repository,
+        Arc::new(nfs_world::items::InventoryCatalog::new([], vec![]).unwrap()),
+    )
+    .with_persistent(Arc::new(tables()))
+    .bind(account)
+}
+
+struct Harness {
+    listener: PlayerListener,
+    participant: u16,
+}
+impl Harness {
+    fn new(snapshot: &nfs_storage::Snapshot) -> Self {
+        let (mut listener, participant, _) = super::super::prologue::tests::setup();
+        let mut prologue = (*listener.prologue.clone().unwrap()).clone();
+        prologue.mode_notifications = vec![
+            (
+                SCENE,
+                ModeNotification {
+                    serializer: GATE_FLAG,
+                    categories: BTreeSet::from([BLOCKING, 77]),
+                    all: false,
+                },
+            ),
+            (
+                SCENE,
+                ModeNotification {
+                    serializer: OTHER_FLAG,
+                    categories: BTreeSet::from([99]),
+                    all: false,
+                },
+            ),
+        ];
+        listener.prologue = Some(Arc::new(prologue));
+        listener.population = None;
+        listener.inventory = None;
+        listener.world_cars.insert(CAR, (participant, true));
+        let progression = Arc::new(
+            crate::progression::Content::from_json(&crate::progression::tests::combined())
+                .unwrap()
+                .with_activities(content()),
+        );
+        let loaded = Arc::new(tables().view(snapshot).unwrap());
+        // The progression roots the committed-progression diff looks up.
+        let restored = progression
+            .catalog
+            .restore(&loaded, progression.settings)
+            .unwrap();
+        let scene = listener.players.objects().scene(SCENE).unwrap();
+        for branch in [
+            crate::progression::Branch::Intro,
+            crate::progression::Branch::Main,
+        ] {
+            let creation = progression
+                .construction
+                .build(
+                    branch,
+                    restored.branch(branch),
+                    participant,
+                    scene,
+                    |_, _| {
+                        Some(crate::progression::entities::SceneEndpoint {
+                            ghost: scene,
+                            selector: 1,
+                        })
+                    },
+                )
+                .unwrap();
+            listener
+                .players
+                .spawn_entities(vec![creation], progression.construction.content())
+                .unwrap();
+        }
+        listener.progression = Some(progression);
+        listener.persistent = Some(loaded);
+        listener.activity_runs.overrides = Some(Overrides {
+            samples: BTreeMap::from([(participant, still())]),
+            free_roam: BTreeSet::from([participant]),
+            members: BTreeSet::from([
+                (participant, site(START)),
+                (participant, site(CORNER)),
+                (participant, site(GATE)),
+            ]),
+        });
+        Self {
+            listener,
+            participant,
+        }
+    }
+    fn sample(&mut self, sample: Sample) {
+        let participant = self.participant;
+        self.listener
+            .activity_runs
+            .overrides
+            .as_mut()
+            .unwrap()
+            .samples
+            .insert(participant, sample);
+    }
+    fn inside(&mut self, serializer: usize, inside: bool) {
+        self.listener
+            .activity_inside
+            .insert((self.participant, site(serializer)), inside);
+    }
+    fn seconds(&self) -> f64 {
+        self.listener.event_seconds(self.listener.world_ms).unwrap()
+    }
+    /// Advance the world clock by `ms` in 100 ms steps; the calls queued.
+    fn advance(&mut self, ms: u64) -> Vec<HostRpc> {
+        let until = self.listener.world_ms + ms;
+        while self.listener.world_ms < until {
+            self.listener.world_ms += 100;
+            let now = self.listener.world_ms;
+            self.listener.advance_activities(now).unwrap();
+        }
+        self.listener.pending_rpcs.drain(..).collect()
+    }
+    fn checkpoint(&mut self, index: usize) {
+        let seconds = self.seconds();
+        self.listener
+            .activity_runs
+            .queue_checkpoint(CAR, site(CHECKPOINTS[index]), seconds);
+    }
+    /// (serializer, method or value) of each call on the test scene.
+    fn calls(&self, calls: &[HostRpc]) -> Vec<(usize, u32)> {
+        let world = self.listener.players.objects();
+        let scene = world.scene(SCENE).unwrap();
+        let Some(replication::Initial::SubLevel { fields, .. }) =
+            world.get(scene).map(|o| &o.initial)
+        else {
+            panic!("scene")
+        };
+        let serializer = |selector: u16| {
+            fields
+                .iter()
+                .position(|f| f.rpc().is_some_and(|r| r.selector == selector))
+                .unwrap()
+        };
+        calls
+            .iter()
+            .map(|call| match call {
+                HostRpc::ModeNotification(n) => {
+                    (serializer(n.endpoint.selector), u32::from(n.enabled))
+                }
+                HostRpc::GameMode(c) => match c.arguments {
+                    Arguments::Word(v) => (serializer(c.selector), v),
+                    Arguments::None => (serializer(c.selector), c.method),
+                    _ => panic!("call shape"),
+                },
+                _ => panic!("call kind"),
+            })
+            .collect()
+    }
+    /// Stop in the start box facing the course, launch, drive both
+    /// checkpoints `leg` ms apart at 30 m/s; the calls of each phase.
+    fn speed_run(&mut self, leg: u64) -> [Vec<(usize, u32)>; 3] {
+        self.sample(still());
+        self.inside(START, true);
+        let launch = self.advance(100);
+        let launch = self.calls(&launch);
+        self.sample(Sample {
+            forward: [0., 0., 1.],
+            velocity: [0., 0., 30.],
+            crashed: false,
+        });
+        let start = self.advance(4_100);
+        let start = self.calls(&start);
+        self.inside(START, false);
+        let mut finish = vec![];
+        for index in 0..2 {
+            finish.extend(self.advance(leg));
+            self.checkpoint(index);
+        }
+        finish.extend(self.advance(100));
+        let finish = self.calls(&finish);
+        [launch, start, finish]
+    }
+}
+
+fn still() -> Sample {
+    Sample {
+        forward: [0., 0., 1.],
+        velocity: [0.; 3],
+        crashed: false,
+    }
+}
+
+/// A speed run's result is written once, survives a restart of a SQLite
+/// save, is announced on commit and restored on load; the run sets the
+/// gate notification its categories satisfy while it runs and the route's
+/// checkpoints while its main state runs; a slower repeat records nothing
+/// and a faster one only improves the wall.
+#[tokio::test]
+async fn a_speed_run_result_is_durable_once_and_restored_after_a_restart() {
+    let root = std::env::temp_dir().join(format!(
+        "afterhours-activities-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let (repository, account, empty) = crate::progression::tests::local_sqlite(&root);
+    let repository = Arc::new(repository);
+    let profile = service(repository.clone(), account);
+    let mut h = Harness::new(&empty);
+    // Fresh account: the family counter, value 0, and nothing collected.
+    let load = h.advance(100);
+    assert_eq!(h.calls(&load), [(COUNTER, 0)]);
+    let [launch, start, finish] = h.speed_run(8_000);
+    // Launch sets the gate notification of its categories only.
+    assert_eq!(launch, [(GATE_FLAG, 1)]);
+    // The countdown's end enables the route; the finish disables it.
+    assert_eq!(start, [(CHECKPOINTS[0], 0), (CHECKPOINTS[1], 0)]);
+    assert_eq!(finish, [(CHECKPOINTS[0], 1), (CHECKPOINTS[1], 1)]);
+    assert_eq!(
+        h.listener.activity_runs.running(h.participant),
+        Some(run_key())
+    );
+    // The outro ends after 5 s: the result goes to the worker once and the
+    // gate notification clears.
+    let outro = h.advance(5_100);
+    assert_eq!(h.calls(&outro), [(GATE_FLAG, 0)]);
+    assert_eq!(h.listener.story_pending.len(), 1);
+    let request = h.listener.take_story().unwrap();
+    let Action::Activity { key, record, .. } = &request.action else {
+        panic!("activity request")
+    };
+    assert_eq!(*key, run_key());
+    let Record::SpeedRun { time_ms } = *record else {
+        panic!("speed-run record")
+    };
+    assert!((15_900..=16_400).contains(&time_ms), "{time_ms}");
+    let committed = profile
+        .story_for_test(&request, Timestamp(10))
+        .await
+        .unwrap();
+    let saved = repository.snapshot(account).unwrap();
+    assert_eq!(
+        stored(&committed.loaded).unwrap(),
+        BTreeSet::from([run_key()])
+    );
+    assert_eq!(saved.items, empty.items);
+    h.listener.story_committed(&request, committed).unwrap();
+    let announced = h.advance(100);
+    assert_eq!(h.calls(&announced), [(COLLECTED, 1), (COUNTER, 1)]);
+    assert!(h.listener.activity_runs.requested().is_empty());
+    // A replayed request (a lost reply's retry) changes nothing.
+    let repeated = profile
+        .story_for_test(&request, Timestamp(11))
+        .await
+        .unwrap();
+    assert_eq!(repository.snapshot(account).unwrap(), saved);
+    h.listener.story_committed(&request, repeated).unwrap();
+    assert!(h.advance(100).is_empty());
+    // A slower repeat must beat the stored best: no result.
+    h.speed_run(10_000);
+    h.advance(5_100);
+    assert!(h.listener.story_pending.is_empty());
+    // A faster one improves the wall, the activity row stays.
+    h.speed_run(6_000);
+    h.advance(5_100);
+    let request = h.listener.take_story().unwrap();
+    let faster = profile
+        .story_for_test(&request, Timestamp(12))
+        .await
+        .unwrap();
+    h.listener.story_committed(&request, faster).unwrap();
+    let improved = repository.snapshot(account).unwrap();
+    let activities = crate::persistent::key(nfs_services::activities::TABLE);
+    assert_eq!(improved.tables[&activities], saved.tables[&activities]);
+    let best = |snapshot: &nfs_storage::Snapshot| {
+        nfs_services::activities::speed_run_best(
+            snapshot.tables.get(&crate::persistent::key(
+                nfs_services::activities::SPRINT_WALLS,
+            )),
+            wall(),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    assert!(best(&improved) < best(&saved));
+    // Restart: a new repository on the same directory and a new session.
+    drop(profile);
+    drop(repository);
+    let reopened = Arc::new(nfs_storage::SqliteRepository::open_owned_directory(&root).unwrap());
+    let restored = reopened.snapshot(account).unwrap();
+    assert_eq!(restored.tables, improved.tables);
+    let mut restarted = Harness::new(&restored);
+    let load = restarted.advance(100);
+    assert_eq!(restarted.calls(&load), [(COLLECTED, 1), (COUNTER, 1)]);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A failed commit releases the activity; a forged key or a record of the
+/// other family is refused by the worker; another account is unaffected.
+#[tokio::test]
+async fn a_failed_commit_is_released_and_forged_requests_are_refused() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let repository = Arc::new(repository);
+    let mut h = Harness::new(&empty);
+    h.advance(100);
+    h.speed_run(8_000);
+    h.advance(5_100);
+    let request = h.listener.take_story().unwrap();
+    assert_eq!(h.listener.activity_runs.requested().len(), 1);
+    h.listener.story_failed(&request);
+    assert!(h.listener.activity_runs.requested().is_empty());
+    let mut forged = request.clone();
+    forged.action = Action::Activity {
+        key: 12345,
+        run: 1,
+        record: Record::SpeedRun { time_ms: 1 },
+        vehicle: String::new(),
+    };
+    assert!(
+        service(repository.clone(), account)
+            .story_for_test(&forged, Timestamp(3))
+            .await
+            .is_err()
+    );
+    let mut crossed = request.clone();
+    crossed.action = Action::Activity {
+        key: run_key(),
+        run: 1,
+        record: Record::DriftCorner { score: 5000 },
+        vehicle: String::new(),
+    };
+    assert!(
+        service(repository.clone(), account)
+            .story_for_test(&crossed, Timestamp(3))
+            .await
+            .is_err()
+    );
+    assert_eq!(repository.snapshot(account).unwrap().tables, empty.tables);
+}
+
+/// A blocked participant (in an event, the intro or outside free roam)
+/// launches nothing, and a crossing on an unpublished membership is
+/// ignored; a disqualified run ends without a request.
+#[tokio::test]
+async fn blocked_participants_and_disqualified_runs_record_nothing() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::new(&empty);
+    h.advance(100);
+    h.listener.event_suspended.insert(h.participant);
+    h.inside(START, true);
+    assert!(h.advance(1_000).is_empty());
+    assert_eq!(h.listener.activity_runs.running(h.participant), None);
+    h.listener.event_suspended.clear();
+    // Not published: the report is late.
+    h.listener
+        .activity_runs
+        .overrides
+        .as_mut()
+        .unwrap()
+        .members
+        .clear();
+    assert!(h.advance(1_000).is_empty());
+    h.listener
+        .activity_runs
+        .overrides
+        .as_mut()
+        .unwrap()
+        .members
+        .insert((h.participant, site(START)));
+    // Launch, then never reach the minimum speed: disqualified.
+    let launch = h.advance(100);
+    assert_eq!(h.calls(&launch), [(GATE_FLAG, 1)]);
+    let started = h.advance(4_100);
+    assert_eq!(h.calls(&started).len(), 2);
+    let disqualified = h.advance(10_100);
+    assert_eq!(
+        h.calls(&disqualified),
+        [(CHECKPOINTS[0], 1), (CHECKPOINTS[1], 1)]
+    );
+    let ended = h.advance(2_100);
+    assert_eq!(h.calls(&ended), [(GATE_FLAG, 0)]);
+    assert!(h.listener.story_pending.is_empty());
+}

@@ -1,0 +1,961 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use super::*;
+use nfs_content::events::activities::{Counter, Gate};
+use nfs_protocol::world::rpc::Serial;
+use nfs_world::replication::{
+    players::Players,
+    sublevel::{self, Kind as SceneKind, Profile},
+};
+
+pub(crate) const RUNS: u32 = 919_587_157;
+pub(crate) const CORNERS: u32 = 1_945_314_833;
+pub(crate) const RUN_FAMILY: u32 = 2_407_931_356;
+pub(crate) const CORNER_FAMILY: u32 = 2_458_839_352;
+
+fn at(scene_key: u32, serializer: usize) -> Endpoint {
+    Endpoint {
+        scene_key,
+        serializer,
+    }
+}
+const IDENTITY: [[f32; 3]; 4] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0., 0., 0.]];
+
+/// A speed run facing +z with three checkpoints and a 40 s target, and a
+/// drift corner with two gates facing +x and a 3000 target (constructed).
+pub(crate) fn activities() -> nfs_content::events::activities::Content {
+    nfs_content::events::activities::Content {
+        activities: vec![
+            Activity {
+                family: Family::SpeedRun,
+                id: "SpeedRun_901".into(),
+                key: nfs_content::collectibles::key("SpeedRun_901"),
+                volume: at(RUNS, 1),
+                collected: at(RUNS, 2),
+                launcher: at(RUNS, 3),
+                event: "gameplay/gamemodes/speedrun_901".into(),
+                categories: BTreeSet::from([11, 12]),
+                start: Some(IDENTITY),
+                facing_degrees: Some(45.),
+                target_seconds: Some(40.),
+                checkpoints: vec![at(RUNS, 4), at(RUNS, 5), at(RUNS, 6)],
+                checkpoint_points: vec![[0., 0., 100.], [0., 0., 200.], [0., 0., 300.]],
+                gates: vec![],
+                target_score: None,
+            },
+            Activity {
+                family: Family::DriftCorner,
+                id: "DriftCorner_901".into(),
+                key: nfs_content::collectibles::key("DriftCorner_901"),
+                volume: at(CORNERS, 1),
+                collected: at(CORNERS, 2),
+                launcher: at(CORNERS, 3),
+                event: "gameplay/gamemodes/driftcorner_901".into(),
+                categories: BTreeSet::from([11, 13]),
+                start: None,
+                facing_degrees: None,
+                target_seconds: None,
+                checkpoints: vec![],
+                checkpoint_points: vec![],
+                gates: vec![
+                    Gate {
+                        volume: at(CORNERS, 4),
+                        direction: [[0., 0., -1.], [0., 1., 0.], [1., 0., 0.], [0., 0., 0.]],
+                        facing_degrees: 45.,
+                    },
+                    Gate {
+                        volume: at(CORNERS, 5),
+                        direction: [[0., 0., -1.], [0., 1., 0.], [1., 0., 0.], [0., 0., 0.]],
+                        facing_degrees: 45.,
+                    },
+                ],
+                target_score: Some(3000),
+            },
+        ],
+        counters: vec![
+            Counter {
+                family: Family::SpeedRun,
+                endpoint: at(RUN_FAMILY, 2),
+            },
+            Counter {
+                family: Family::DriftCorner,
+                endpoint: at(CORNER_FAMILY, 2),
+            },
+        ],
+        speed_run: Some(SpeedRunRules {
+            stopped_speed_squared: 0.001,
+            check_seconds: 0.01,
+            countdown_seconds: 4.,
+            minimum_speed: 27.,
+            reach_seconds: 10.,
+            below_seconds: 6.,
+            outro_seconds: 5.,
+            ending: Ending {
+                disqualified_seconds: 2.,
+                crash_pause_seconds: 4.,
+            },
+        }),
+        drift_corner: Some(DriftCornerRules {
+            armed_seconds: 10.,
+            launch_seconds: 0.01,
+            stopped_speed_squared: 0.0001,
+            outro_seconds: 5.,
+            ending: Ending {
+                disqualified_seconds: 2.,
+                crash_pause_seconds: 4.,
+            },
+        }),
+    }
+}
+pub(crate) fn content() -> Content {
+    Content::new(activities()).unwrap()
+}
+fn run_key() -> u32 {
+    nfs_content::collectibles::key("SpeedRun_901")
+}
+fn corner_key() -> u32 {
+    nfs_content::collectibles::key("DriftCorner_901")
+}
+
+fn still(forward: [f32; 3]) -> Sample {
+    Sample {
+        forward,
+        velocity: [0.; 3],
+        crashed: false,
+    }
+}
+fn moving(speed: f32) -> Sample {
+    Sample {
+        forward: [0., 0., 1.],
+        velocity: [0., 0., speed],
+        crashed: false,
+    }
+}
+
+/// A driver for one participant: the launch volumes it is in, its sample,
+/// its account standing and drift values, on a 1/30 s clock.
+struct Driver {
+    content: Content,
+    runs: Runs,
+    participant: u16,
+    now: f64,
+    inside: BTreeSet<Endpoint>,
+    sample: Option<Sample>,
+    blocked: bool,
+    standing: Standing,
+    drift: Option<Drift>,
+    events: Vec<Event>,
+}
+impl Driver {
+    fn new(participant: u16) -> Self {
+        Self {
+            content: content(),
+            runs: Runs::default(),
+            participant,
+            now: 100.,
+            inside: BTreeSet::new(),
+            sample: Some(still([0., 0., 1.])),
+            blocked: false,
+            standing: Standing::default(),
+            drift: None,
+            events: vec![],
+        }
+    }
+    fn tick(&mut self) -> Vec<Event> {
+        self.now += 1. / 30.;
+        let inside = self.inside.clone();
+        let standing = self.standing;
+        let events = self
+            .runs
+            .tick(
+                &self.content,
+                self.participant,
+                Tick {
+                    now: self.now,
+                    sample: self.sample,
+                    blocked: self.blocked,
+                    inside: &|e| inside.contains(&e),
+                    standing: &|_| standing,
+                    drift: self.drift,
+                },
+            )
+            .unwrap();
+        self.events.extend(events.iter().copied());
+        events
+    }
+    fn run_for(&mut self, seconds: f64) -> Vec<Event> {
+        let until = self.now + seconds;
+        let mut out = vec![];
+        while self.now < until {
+            out.extend(self.tick());
+        }
+        out
+    }
+    fn cross(&mut self, volume: Endpoint, inside: bool) -> Vec<Event> {
+        if inside {
+            self.inside.insert(volume);
+        } else {
+            self.inside.remove(&volume);
+        }
+        let events = self
+            .runs
+            .crossing(
+                &self.content,
+                self.participant,
+                volume,
+                inside,
+                self.now,
+                self.sample,
+            )
+            .unwrap();
+        self.events.extend(events.iter().copied());
+        events
+    }
+    fn checkpoint(&mut self, serializer: usize) -> Vec<Event> {
+        let events = self
+            .runs
+            .checkpoint(
+                &self.content,
+                self.participant,
+                at(RUNS, serializer),
+                self.now,
+            )
+            .unwrap();
+        self.events.extend(events.iter().copied());
+        events
+    }
+    /// Launch the speed run and drive it to its finish at `speed`, one
+    /// checkpoint every `leg` seconds.
+    fn speed_run(&mut self, speed: f32, leg: f64) {
+        self.cross(at(RUNS, 1), true);
+        assert_eq!(self.tick(), [Event::Launched { key: run_key() }]);
+        self.sample = Some(moving(0.));
+        let started = self.run_for(4.1);
+        assert_eq!(started, [Event::Started { key: run_key() }]);
+        self.sample = Some(moving(speed));
+        self.cross(at(RUNS, 1), false);
+        for serializer in 4..=6 {
+            self.run_for(leg);
+            self.checkpoint(serializer);
+        }
+    }
+}
+
+#[test]
+fn a_standing_start_facing_the_course_launches_and_a_wrong_way_start_warns() {
+    let mut driver = Driver::new(5);
+    // Rolling through the start box launches nothing.
+    driver.sample = Some(moving(5.));
+    driver.cross(at(RUNS, 1), true);
+    assert!(driver.run_for(1.).is_empty());
+    // Stopped facing sideways (90 degrees): the wrong-direction flag only.
+    driver.sample = Some(still([1., 0., 0.]));
+    assert_eq!(
+        driver.tick(),
+        [Event::WrongDirection {
+            key: run_key(),
+            on: true
+        }]
+    );
+    assert!(driver.run_for(1.).is_empty());
+    // Turned within 45 degrees: the flag clears and the run launches.
+    driver.sample = Some(still([0.5, 0., 0.9]));
+    assert_eq!(
+        driver.tick(),
+        [
+            Event::WrongDirection {
+                key: run_key(),
+                on: false
+            },
+            Event::Launched { key: run_key() }
+        ]
+    );
+    assert_eq!(driver.runs.running(5), Some(run_key()));
+    assert!(facing([0., 0., 1.], [1., 0., 1.0001], 45.));
+    assert!(!facing([0., 0., 1.], [1., 0., 0.999], 45.));
+    assert!(!facing([0., 0., 1.], [0., 0., 0.], 45.));
+}
+
+#[test]
+fn a_blocked_or_done_participant_does_not_launch_until_it_leaves_the_box() {
+    let mut driver = Driver::new(5);
+    driver.blocked = true;
+    driver.cross(at(RUNS, 1), true);
+    assert!(driver.run_for(1.).is_empty());
+    driver.blocked = false;
+    assert_eq!(driver.tick(), [Event::Launched { key: run_key() }]);
+    // Disqualified for never reaching the minimum speed, still in the box.
+    driver.run_for(4.1 + 10.1);
+    driver.run_for(2.1);
+    assert!(driver.events.contains(&Event::Ended { key: run_key() }));
+    assert_eq!(driver.runs.running(5), None);
+    // Done until the box is left: no relaunch while still stopped inside.
+    driver.sample = Some(still([0., 0., 1.]));
+    assert!(driver.run_for(1.).is_empty());
+    driver.cross(at(RUNS, 1), false);
+    driver.cross(at(RUNS, 1), true);
+    assert_eq!(driver.tick(), [Event::Launched { key: run_key() }]);
+}
+
+#[test]
+fn a_speed_run_inside_its_target_runs_countdown_route_outro_and_reports() {
+    let mut driver = Driver::new(5);
+    driver.speed_run(40., 8.);
+    let finish = driver
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Event::Finished { record, .. } => Some(*record),
+            _ => None,
+        })
+        .unwrap();
+    let Record::SpeedRun { time_ms } = finish else {
+        panic!("speed-run record")
+    };
+    // Three 8 s legs after the countdown's end, plus the tick overshoots.
+    assert!((24_000..=24_300).contains(&time_ms), "{time_ms}");
+    assert!(driver.run_for(4.9).is_empty());
+    assert_eq!(
+        driver.run_for(0.2),
+        [
+            Event::Completed {
+                key: run_key(),
+                record: finish
+            },
+            Event::Ended { key: run_key() }
+        ]
+    );
+    let passed: Vec<_> = driver
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Checkpoint { passed, .. } => Some(*passed),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(passed, [1, 2, 3]);
+}
+
+#[test]
+fn checkpoints_out_of_order_or_outside_the_main_state_are_ignored() {
+    let mut driver = Driver::new(5);
+    driver.cross(at(RUNS, 1), true);
+    driver.tick();
+    // During the countdown the route is not enabled.
+    assert!(driver.checkpoint(4).is_empty());
+    driver.sample = Some(moving(30.));
+    driver.run_for(4.1);
+    assert!(driver.checkpoint(5).is_empty());
+    assert_eq!(
+        driver.checkpoint(4),
+        [Event::Checkpoint {
+            key: run_key(),
+            passed: 1
+        }]
+    );
+    assert!(driver.checkpoint(4).is_empty());
+    // Another participant's crossing does not advance this run.
+    assert!(
+        driver
+            .runs
+            .checkpoint(&driver.content, 6, at(RUNS, 5), driver.now)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_slow_run_misses_its_target_and_a_collected_run_must_beat_its_best() {
+    // 3 x 14 s legs: about 42 s, over the 40 s target.
+    let mut slow = Driver::new(5);
+    slow.speed_run(40., 14.);
+    assert_eq!(
+        slow.run_for(5.2),
+        [
+            Event::Missed { key: run_key() },
+            Event::Ended { key: run_key() }
+        ]
+    );
+    // Collected with a 20 s best: a 24 s run does not report...
+    let mut repeat = Driver::new(5);
+    repeat.standing = Standing {
+        collected: true,
+        best: Some(20_000),
+    };
+    repeat.speed_run(40., 8.);
+    assert!(
+        repeat
+            .run_for(5.2)
+            .contains(&Event::Missed { key: run_key() })
+    );
+    // ...a faster one does.
+    let mut faster = Driver::new(5);
+    faster.standing = Standing {
+        collected: true,
+        best: Some(30_000),
+    };
+    faster.speed_run(40., 8.);
+    assert!(
+        faster
+            .run_for(5.2)
+            .iter()
+            .any(|e| matches!(e, Event::Completed { .. }))
+    );
+    // Collected without a best: never (Math 32 gives -1 s).
+    let mut none = Driver::new(5);
+    none.standing = Standing {
+        collected: true,
+        best: None,
+    };
+    none.speed_run(40., 1.);
+    assert!(
+        none.run_for(5.2)
+            .contains(&Event::Missed { key: run_key() })
+    );
+}
+
+#[test]
+fn speed_rules_and_collisions_disqualify_and_end_after_the_disqualified_state() {
+    // Never reaching 27 m/s within 10 s.
+    let mut slow = Driver::new(5);
+    slow.cross(at(RUNS, 1), true);
+    slow.tick();
+    slow.sample = Some(moving(26.9));
+    slow.run_for(4.1 + 9.8);
+    assert!(
+        !slow
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Disqualified { .. }))
+    );
+    assert_eq!(
+        slow.run_for(0.3),
+        [Event::Disqualified {
+            key: run_key(),
+            reason: Reason::TooSlowToStart
+        }]
+    );
+    assert!(slow.run_for(1.6).is_empty());
+    assert_eq!(slow.run_for(0.6), [Event::Ended { key: run_key() }]);
+    // Below 27 m/s for 6 s after reaching it; a short dip resets.
+    let mut dip = Driver::new(5);
+    dip.cross(at(RUNS, 1), true);
+    dip.tick();
+    dip.sample = Some(moving(30.));
+    dip.run_for(4.1 + 1.);
+    dip.sample = Some(moving(20.));
+    dip.run_for(5.);
+    dip.sample = Some(moving(30.));
+    dip.run_for(0.5);
+    dip.sample = Some(moving(20.));
+    assert!(dip.run_for(5.8).is_empty());
+    assert_eq!(
+        dip.run_for(0.4),
+        [Event::Disqualified {
+            key: run_key(),
+            reason: Reason::BelowMinimumSpeed
+        }]
+    );
+    // A collision report disqualifies at once; checkpoints then do nothing.
+    let mut hit = Driver::new(5);
+    hit.cross(at(RUNS, 1), true);
+    hit.tick();
+    hit.sample = Some(moving(30.));
+    hit.run_for(4.1);
+    assert_eq!(
+        hit.runs.collision(&hit.content, 5),
+        [Event::Disqualified {
+            key: run_key(),
+            reason: Reason::Collision
+        }]
+    );
+    assert!(hit.checkpoint(4).is_empty());
+    assert!(hit.runs.collision(&hit.content, 5).is_empty());
+}
+
+#[test]
+fn a_crash_in_the_outro_pauses_its_stopwatch_for_the_restart_delay() {
+    let mut driver = Driver::new(5);
+    driver.speed_run(40., 8.);
+    driver.run_for(2.);
+    driver.sample = Some(Sample {
+        crashed: true,
+        ..moving(0.)
+    });
+    driver.tick();
+    driver.sample = Some(moving(0.));
+    // 3 s of the outro remain after the crash, which adds the 4 s delay.
+    assert!(driver.run_for(6.8).is_empty());
+    assert!(
+        driver
+            .run_for(0.4)
+            .iter()
+            .any(|e| matches!(e, Event::Completed { .. }))
+    );
+}
+
+/// Drive into a gate while facing `forward`, out of it, then into the corner
+/// `wait` seconds later.
+fn approach(driver: &mut Driver, forward: [f32; 3], wait: f64) -> Vec<Event> {
+    driver.sample = Some(Sample {
+        forward,
+        velocity: forward.map(|c| c * 20.),
+        crashed: false,
+    });
+    driver.cross(at(CORNERS, 4), true);
+    driver.run_for(0.5);
+    driver.cross(at(CORNERS, 4), false);
+    driver.run_for(wait);
+    driver.cross(at(CORNERS, 1), true);
+    driver.run_for(0.1)
+}
+
+#[test]
+fn a_drift_corner_launches_only_when_armed_by_a_gate_entered_facing_it() {
+    let mut facing = Driver::new(5);
+    assert_eq!(
+        approach(&mut facing, [1., 0., 0.], 3.),
+        [Event::Launched { key: corner_key() }]
+    );
+    // Entering the gate facing away arms nothing.
+    let mut away = Driver::new(5);
+    assert!(approach(&mut away, [-1., 0., 0.], 3.).is_empty());
+    // The arming lapses 10 s after leaving the gate.
+    let mut late = Driver::new(5);
+    assert!(approach(&mut late, [1., 0., 0.], 10.5).is_empty());
+    // A blocked participant does not launch.
+    let mut blocked = Driver::new(5);
+    blocked.blocked = true;
+    assert!(approach(&mut blocked, [1., 0., 0.], 1.).is_empty());
+}
+
+#[test]
+fn a_drift_corner_banks_its_chain_and_reports_only_at_or_above_its_target() {
+    let mut driver = Driver::new(5);
+    approach(&mut driver, [1., 0., 0.], 1.);
+    driver.drift = Some(Drift {
+        chain: 1500,
+        banked: 0,
+    });
+    assert!(driver.run_for(1.).is_empty());
+    driver.drift = Some(Drift {
+        chain: 0,
+        banked: 3200,
+    });
+    let record = Record::DriftCorner { score: 3200 };
+    assert_eq!(
+        driver.tick(),
+        [Event::Finished {
+            key: corner_key(),
+            record
+        }]
+    );
+    driver.run_for(4.9);
+    assert_eq!(
+        driver.run_for(0.2),
+        [
+            Event::Completed {
+                key: corner_key(),
+                record
+            },
+            Event::Ended { key: corner_key() }
+        ]
+    );
+    // Leaving while drifting banks the running chain; below target misses.
+    let mut short = Driver::new(5);
+    approach(&mut short, [1., 0., 0.], 1.);
+    short.drift = Some(Drift {
+        chain: 900,
+        banked: 0,
+    });
+    short.tick();
+    short.cross(at(CORNERS, 1), false);
+    assert_eq!(
+        short.tick(),
+        [Event::Finished {
+            key: corner_key(),
+            record: Record::DriftCorner { score: 900 }
+        }]
+    );
+    assert!(
+        short
+            .run_for(5.2)
+            .contains(&Event::Missed { key: corner_key() })
+    );
+    // Leaving without drifting ends it without a result.
+    let mut idle = Driver::new(5);
+    approach(&mut idle, [1., 0., 0.], 1.);
+    idle.cross(at(CORNERS, 1), false);
+    assert_eq!(idle.tick(), [Event::Ended { key: corner_key() }]);
+    // Stopping disqualifies.
+    let mut stopped = Driver::new(5);
+    approach(&mut stopped, [1., 0., 0.], 1.);
+    stopped.sample = Some(still([1., 0., 0.]));
+    assert_eq!(
+        stopped.tick(),
+        [Event::Disqualified {
+            key: corner_key(),
+            reason: Reason::Stopped
+        }]
+    );
+}
+
+#[test]
+fn two_participants_run_independently() {
+    let content = content();
+    let mut runs = Runs::default();
+    let inside = |e: Endpoint| e == at(RUNS, 1);
+    let standing = |_| Standing::default();
+    let tick = |now, sample| Tick {
+        now,
+        sample: Some(sample),
+        blocked: false,
+        inside: &inside,
+        standing: &standing,
+        drift: None,
+    };
+    let a = runs
+        .tick(&content, 5, tick(1., still([0., 0., 1.])))
+        .unwrap();
+    let b = runs.tick(&content, 6, tick(1., moving(10.))).unwrap();
+    assert_eq!(a, [Event::Launched { key: run_key() }]);
+    assert!(b.is_empty());
+    assert_eq!(runs.running(5), Some(run_key()));
+    assert_eq!(runs.running(6), None);
+    // 5's collision leaves 6 untouched; 6 launches on its own stop.
+    runs.tick(&content, 5, tick(6., moving(30.))).unwrap();
+    assert_eq!(runs.collision(&content, 5).len(), 1);
+    assert!(runs.collision(&content, 6).is_empty());
+    assert_eq!(
+        runs.tick(&content, 6, tick(6., still([0., 0., 1.])))
+            .unwrap(),
+        [Event::Launched { key: run_key() }]
+    );
+    runs.retain(|p| p == 6);
+    assert_eq!(runs.running(5), None);
+    assert_eq!(runs.running(6), Some(run_key()));
+}
+
+#[test]
+fn the_participant_bound_is_enforced() {
+    let content = content();
+    let mut runs = Runs::default();
+    let inside = |_| false;
+    let standing = |_| Standing::default();
+    for participant in 0..MAX_PARTICIPANTS as u16 {
+        runs.tick(
+            &content,
+            participant,
+            Tick {
+                now: 1.,
+                sample: None,
+                blocked: false,
+                inside: &inside,
+                standing: &standing,
+                drift: None,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        runs.tick(
+            &content,
+            999,
+            Tick {
+                now: 1.,
+                sample: None,
+                blocked: false,
+                inside: &inside,
+                standing: &standing,
+                drift: None,
+            },
+        ),
+        Err(Error::Bound)
+    );
+}
+
+fn world(scenes: &[u32]) -> Players {
+    let mut players = Players::default();
+    let mut startup = vec![SceneKind::RpcReferences; 10];
+    startup[0] = SceneKind::Noop;
+    let profiles = scenes
+        .iter()
+        .map(|&k| (k, Profile::new(false, &startup).unwrap()))
+        .collect();
+    let content = sublevel::Content::new(profiles).unwrap();
+    let ids: Vec<u16> = (0..scenes.len() as u16).map(|i| 70 + i).collect();
+    let creations = scenes
+        .iter()
+        .zip(&ids)
+        .map(|(&key, &id)| {
+            sublevel::ordinary::creation(
+                id,
+                key,
+                None,
+                Serial::new(0).unwrap(),
+                &sublevel::ordinary::unpopulated(content.profile(key).unwrap()).unwrap(),
+                &content,
+            )
+            .unwrap()
+        })
+        .collect();
+    players.create_scenes(&ids, creations, &content).unwrap();
+    players
+}
+
+#[test]
+fn notifications_send_counters_once_and_each_completed_activity_as_its_scene_exists() {
+    let content = content();
+    let mut sent = Sent::default();
+    // Only the speed-run scenes exist: the drift-corner counter waits.
+    let players = world(&[RUNS, RUN_FAMILY]);
+    let calls = content
+        .update(players.objects(), &BTreeSet::from([run_key()]), &mut sent)
+        .unwrap();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(
+        matches!(
+            calls[0],
+            HostRpc::ModeNotification(n)
+                if n.enabled && Some(n.endpoint.scene) == players.objects().scene(RUNS)
+        ),
+        "{calls:?}"
+    );
+    assert!(matches!(
+        calls[1],
+        HostRpc::GameMode(c)
+            if Some(c.target) == players.objects().scene(RUN_FAMILY)
+                && c.arguments == Arguments::Word(1)
+    ));
+    assert!(
+        content
+            .update(players.objects(), &BTreeSet::from([run_key()]), &mut sent)
+            .unwrap()
+            .is_empty()
+    );
+    let all = world(&[RUNS, RUN_FAMILY, CORNERS, CORNER_FAMILY]);
+    let calls = content
+        .update(all.objects(), &BTreeSet::from([run_key()]), &mut sent)
+        .unwrap();
+    assert!(matches!(
+        calls.as_slice(),
+        [HostRpc::GameMode(c)] if c.arguments == Arguments::Word(0)
+    ));
+    for call in &calls {
+        call.encode().unwrap();
+    }
+    // Checkpoint enables address the run's three checkpoints.
+    let enables = content
+        .checkpoint_calls(all.objects(), run_key(), 0)
+        .unwrap();
+    assert_eq!(enables.len(), 3);
+    assert!(
+        content
+            .check_volumes(&BTreeSet::from([at(RUNS, 1)]))
+            .is_err()
+    );
+    assert!(
+        content
+            .check_volumes(&BTreeSet::from([
+                at(RUNS, 1),
+                at(CORNERS, 1),
+                at(CORNERS, 4),
+                at(CORNERS, 5)
+            ]))
+            .is_ok()
+    );
+}
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`): every installed
+/// speed run launches from a standing start facing its start direction (and
+/// warns facing sideways), runs its route at a speed that beats its target
+/// and reports its result, which persistence records once; a run slower
+/// than its target reports nothing.
+#[test]
+fn installed_every_speed_run_runs_start_to_finish() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let content = Content::prepare(&mut index).unwrap();
+    let rules = content.speed_run_rules().unwrap();
+    let runs: Vec<Activity> = content
+        .activities()
+        .iter()
+        .filter(|a| a.family == Family::SpeedRun)
+        .cloned()
+        .collect();
+    assert_eq!(runs.len(), 10);
+    for activity in &runs {
+        let start = activity.start.unwrap();
+        let forward = start[2];
+        let target = f64::from(activity.target_seconds.unwrap());
+        // Route length from the start through every checkpoint locator.
+        let mut length = 0f64;
+        let mut from = start[3];
+        for point in &activity.checkpoint_points {
+            length += f64::from(
+                ((point[0] - from[0]).powi(2)
+                    + (point[1] - from[1]).powi(2)
+                    + (point[2] - from[2]).powi(2))
+                .sqrt(),
+            );
+            from = *point;
+        }
+        let drive = |speed: f64| -> (Vec<Event>, Option<u32>) {
+            let mut runs = Runs::default();
+            let mut now = 10.;
+            let mut events = vec![];
+            let standing = |_| Standing::default();
+            let step = |runs: &mut Runs, now: f64, sample: Sample, inside: bool| {
+                let volume = activity.volume;
+                let inside_fn = move |e: Endpoint| inside && e == volume;
+                runs.tick(
+                    &content,
+                    1,
+                    Tick {
+                        now,
+                        sample: Some(sample),
+                        blocked: false,
+                        inside: &inside_fn,
+                        standing: &standing,
+                        drift: None,
+                    },
+                )
+                .unwrap()
+            };
+            // Stopped facing sideways first: the warning only.
+            let side = [forward[2], 0., -forward[0]];
+            events.extend(step(
+                &mut runs,
+                now,
+                Sample {
+                    forward: side,
+                    velocity: [0.; 3],
+                    crashed: false,
+                },
+                true,
+            ));
+            now += 0.05;
+            events.extend(step(
+                &mut runs,
+                now,
+                Sample {
+                    forward,
+                    velocity: [0.; 3],
+                    crashed: false,
+                },
+                true,
+            ));
+            let moving = Sample {
+                forward,
+                velocity: forward.map(|c| c * speed as f32),
+                crashed: false,
+            };
+            let tick = 1. / 30.;
+            let countdown_end = now + f64::from(rules.countdown_seconds);
+            while now < countdown_end + tick {
+                now += tick;
+                events.extend(step(&mut runs, now, moving, false));
+            }
+            let mut from = start[3];
+            for (checkpoint, point) in activity.checkpoints.iter().zip(&activity.checkpoint_points)
+            {
+                let leg = f64::from(
+                    ((point[0] - from[0]).powi(2)
+                        + (point[1] - from[1]).powi(2)
+                        + (point[2] - from[2]).powi(2))
+                    .sqrt(),
+                ) / speed;
+                let arrive = now + leg;
+                while now < arrive {
+                    now += tick;
+                    events.extend(step(&mut runs, now, moving, false));
+                }
+                events.extend(runs.checkpoint(&content, 1, *checkpoint, now).unwrap());
+                from = *point;
+            }
+            let outro_end = now + f64::from(rules.outro_seconds) + 0.2;
+            while now < outro_end {
+                now += tick;
+                events.extend(step(&mut runs, now, moving, false));
+            }
+            let time = events.iter().find_map(|e| match e {
+                Event::Finished {
+                    record: Record::SpeedRun { time_ms },
+                    ..
+                } => Some(*time_ms),
+                _ => None,
+            });
+            (events, time)
+        };
+        let key = activity.key;
+        let speed = (length / (0.8 * target)).max(f64::from(rules.minimum_speed) + 1.);
+        let (events, time) = drive(speed);
+        eprintln!(
+            "{} route {:.0} m target {} s speed {:.1} m/s time {:?} ms",
+            activity.id, length, target, speed, time
+        );
+        assert_eq!(
+            events[..2],
+            [
+                Event::WrongDirection { key, on: true },
+                Event::WrongDirection { key, on: false }
+            ],
+            "{}",
+            activity.id
+        );
+        assert!(events.contains(&Event::Launched { key }), "{}", activity.id);
+        assert!(events.contains(&Event::Started { key }), "{}", activity.id);
+        let passed = events
+            .iter()
+            .filter(|e| matches!(e, Event::Checkpoint { .. }))
+            .count();
+        assert_eq!(passed, activity.checkpoints.len(), "{}", activity.id);
+        let time_ms = time.unwrap();
+        assert!(
+            events.contains(&Event::Completed {
+                key,
+                record: Record::SpeedRun { time_ms }
+            }),
+            "{}: {events:?}",
+            activity.id
+        );
+        assert_eq!(events.last(), Some(&Event::Ended { key }));
+        // Persistence records the result once under the run's wall.
+        let snapshot = nfs_storage::Snapshot {
+            generation: 3,
+            updated_at: Default::default(),
+            items: Default::default(),
+            garage: None,
+            tables: Default::default(),
+        };
+        let completion = nfs_services::activities::Completion {
+            activity: key,
+            speedwall: nfs_content::events::record_id(&activity.event),
+            run: 1,
+            record: nfs_services::activities::Record::SpeedRun {
+                time_ms,
+                vehicle: "car".into(),
+            },
+        };
+        assert!(
+            nfs_services::activities::complete(&snapshot, &completion)
+                .unwrap()
+                .is_some()
+        );
+        // Slower than the target: no result.
+        let slow = (length / (1.2 * target)).max(f64::from(rules.minimum_speed) + 0.5);
+        if length / slow > target {
+            let (events, _) = drive(slow);
+            assert!(events.contains(&Event::Missed { key }), "{}", activity.id);
+        }
+    }
+}

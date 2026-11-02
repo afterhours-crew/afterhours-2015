@@ -220,6 +220,9 @@ pub struct Content {
     /// Installed collectible spots and family counters, read at start (None
     /// without the installation): completion and the collected notifications.
     pub collectibles: Option<std::sync::Arc<crate::collectibles::Content>>,
+    /// Installed free-roam activities (speed runs, drift corners), read at
+    /// start (None without the installation).
+    pub activities: Option<std::sync::Arc<crate::activities::Content>>,
     /// Explicitly selected authored main-objective delays. Completion still
     /// goes through the account worker before any new objective is published.
     pub objective_delays: Vec<nfs_content::progression::delays::Delay>,
@@ -252,6 +255,10 @@ impl Content {
     }
     pub fn with_collectibles(mut self, collectibles: crate::collectibles::Content) -> Self {
         self.collectibles = Some(std::sync::Arc::new(collectibles));
+        self
+    }
+    pub fn with_activities(mut self, activities: crate::activities::Content) -> Self {
+        self.activities = Some(std::sync::Arc::new(activities));
         self
     }
     pub fn with_tutorials(mut self, tutorials: crate::tutorials::Content) -> Self {
@@ -293,6 +300,7 @@ impl Content {
             tutorials: None,
             chapter_notifications: None,
             collectibles: None,
+            activities: None,
             objective_delays: Vec::new(),
             objective_results: Vec::new(),
         }
