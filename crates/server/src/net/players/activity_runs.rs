@@ -572,6 +572,7 @@ impl PlayerListener {
                     let calls = content.checkpoint_calls(self.players.objects(), key, 1)?;
                     self.queue_activity_calls(calls);
                 }
+                self.activity_event_rep(state, content, participant, key)?;
             }
             Event::Disqualified { key, reason } => {
                 tracing::info!(
@@ -643,6 +644,85 @@ impl PlayerListener {
                 tracing::info!(participant, activity = id(key), "activity ended");
             }
         }
+        Ok(())
+    }
+
+    /// The outro's event REP: when the result passes at the outro's init,
+    /// its `IntHub` selects the instance's event REP and its `Score` awards
+    /// it through the `ScoreContext` keeper link, `drivingscoringlinkchannel`
+    /// port 2081069347, which the Gameplay keepers credit to Total
+    /// (`nfs_content::events::activities::EVENT_REP_KEEPER`). The credit
+    /// goes the way an owned event's does: one transaction keyed by the
+    /// session's credit base, bit 19 and the shared completion ordinal.
+    fn activity_event_rep(
+        &mut self,
+        state: &State,
+        content: &crate::activities::Content,
+        participant: u16,
+        key: u32,
+    ) -> Result<(), replication::Error> {
+        let Some(crate::activities::View::Outro { passed: true, .. }) =
+            state.runs.view(content, participant)
+        else {
+            return Ok(());
+        };
+        let Some(activity) = content.activity(key) else {
+            return Ok(());
+        };
+        if activity.event_rep <= 0 {
+            return Ok(());
+        }
+        let Some(thresholds) = self
+            .logic
+            .as_deref()
+            .and_then(|l| l.reputation_thresholds())
+            .cloned()
+        else {
+            tracing::warn!(
+                participant,
+                activity = activity.id,
+                "activity event REP without reputation thresholds; not credited"
+            );
+            return Ok(());
+        };
+        if self.scoring_state.pending_awards.len() >= MAX_QUEUED {
+            tracing::warn!(
+                participant,
+                activity = activity.id,
+                "activity event REP not queued; awards full"
+            );
+            return Ok(());
+        }
+        let batch_id =
+            self.scoring_state.batch_base | (1 << 19) | self.event_state.next_completion()?;
+        tracing::info!(
+            participant,
+            activity = activity.id,
+            rep = activity.event_rep,
+            batch_id,
+            "activity event REP credited to Total"
+        );
+        self.scoring_state
+            .pending_awards
+            .push_back(super::AwardRequest {
+                participant,
+                credit: nfs_services::reputation::Scores {
+                    total: activity.event_rep,
+                    build: 0,
+                    crew: 0,
+                    outlaw: 0,
+                    speed: 0,
+                    style: 0,
+                },
+                batch_id,
+                thresholds,
+                player_index: self
+                    .players
+                    .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
+                    .map(u32::from),
+                event: None,
+                story: None,
+            });
         Ok(())
     }
 

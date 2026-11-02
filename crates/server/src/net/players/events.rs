@@ -231,6 +231,17 @@ pub(in crate::net) struct State {
 }
 
 impl State {
+    /// The next completion ordinal of this session. Free-roam activity
+    /// credits take theirs from the same count, so an activity's credit
+    /// batch never repeats an event's (`batch_base | 1 << 19 | ordinal`).
+    pub(super) fn next_completion(&mut self) -> Result<u64, replication::Error> {
+        self.completed = self
+            .completed
+            .checked_add(1)
+            .filter(|n| *n < 1 << 19)
+            .ok_or(replication::Error::Bound)?;
+        Ok(self.completed)
+    }
     /// Mode-category properties end with the host release, not deletion after
     /// the client's leave acknowledgement. Unknown content is not an empty set.
     pub(super) fn matches_held_mode(

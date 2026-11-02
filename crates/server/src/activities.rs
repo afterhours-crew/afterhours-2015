@@ -549,6 +549,38 @@ impl Runs {
             .and_then(|p| p.run)
             .is_some_and(|r| matches!(r.phase, Phase::DriftCorner { .. }))
     }
+    /// The participant's run as its replicated state logics present it.
+    pub fn view(&self, content: &Content, participant: u16) -> Option<View> {
+        let run = self.participants.get(&participant)?.run?;
+        let key = run.key;
+        Some(match run.phase {
+            Phase::Launching { .. } => View::Launching { key },
+            Phase::Countdown { .. } => View::Countdown { key },
+            Phase::SpeedRun {
+                since, standing, ..
+            }
+            | Phase::DriftCorner { since, standing } => View::Main {
+                key,
+                since,
+                standing,
+            },
+            Phase::Outro {
+                record, standing, ..
+            } => View::Outro {
+                key,
+                record,
+                standing,
+                passed: passes(content.activity(key)?, record, standing),
+            },
+            Phase::Disqualified { .. } => View::Disqualified { key },
+        })
+    }
+    /// Whether the speed run's wrong-direction flag is on for `key`.
+    pub fn wrong_direction(&self, participant: u16, key: u32) -> bool {
+        self.participants
+            .get(&participant)
+            .is_some_and(|p| p.wrong.contains(&key))
+    }
     /// The activity `participant` runs, if any.
     pub fn running(&self, participant: u16) -> Option<u32> {
         self.participants
@@ -818,30 +850,73 @@ fn ending(content: &Content, key: u32) -> Option<Ending> {
     }
 }
 
-/// The outro's target: Math 32 (speed runs, in ms: the authored time while
-/// uncollected, else the wall best, else -1000) and Math 41 (drift
-/// corners: the authored score, else the wall best, else -1).
-fn passes(activity: &Activity, record: Record, standing: Standing) -> bool {
-    match record {
-        Record::SpeedRun { time_ms } => {
-            let target = match (standing.collected, standing.best) {
+/// A run's target as the main state computes it at its init.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Target {
+    /// Math 32 (seconds: the authored time while uncollected, else the wall
+    /// best, else -1) and Math 31 (`intf` of the seconds times 1000, the
+    /// main state's target property in ms).
+    SpeedRun { seconds: f32, ms: i32 },
+    /// Math 41: the authored score while uncollected, else the wall best,
+    /// else -1.
+    DriftCorner { score: i32 },
+}
+pub fn target(activity: &Activity, standing: Standing) -> Target {
+    match activity.family {
+        Family::SpeedRun => {
+            let seconds = match (standing.collected, standing.best) {
                 (false, _) => activity.target_seconds.unwrap_or(0.),
                 (true, Some(best)) => (best as f32).clamp(0., WALL_CLAMP) / 1000.,
                 (true, None) => -1.,
             };
-            // Math 31: `intf` (truncating) of the seconds times 1000.
-            i64::from(time_ms) <= (target * 1000.) as i64
+            Target::SpeedRun {
+                seconds,
+                ms: (seconds * 1000.) as i32,
+            }
         }
-        Record::DriftCorner { score } => {
-            let target = match (standing.collected, standing.best) {
-                (false, _) => i64::from(activity.target_score.unwrap_or(i32::MAX)),
+        Family::DriftCorner => Target::DriftCorner {
+            score: match (standing.collected, standing.best) {
+                (false, _) => activity.target_score.unwrap_or(i32::MAX),
                 // `intf` of the wall's float value.
-                (true, Some(best)) => best,
+                (true, Some(best)) => i32::try_from(best).unwrap_or(i32::MAX),
                 (true, None) => -1,
-            };
-            i64::from(score) >= target
-        }
+            },
+        },
     }
+}
+
+/// The outro's rule: CompareInt 28 (speed runs, LESS_EQUAL: time against
+/// the target in ms) and CompareInt 27 (drift corners, GREATER_EQUAL: the
+/// banked score against the target).
+pub fn passes(activity: &Activity, record: Record, standing: Standing) -> bool {
+    match (record, target(activity, standing)) {
+        (Record::SpeedRun { time_ms }, Target::SpeedRun { ms, .. }) => {
+            i64::from(time_ms) <= i64::from(ms)
+        }
+        (Record::DriftCorner { score }, Target::DriftCorner { score: target }) => score >= target,
+        _ => false,
+    }
+}
+
+/// What the replicated state logics present of a participant's run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum View {
+    /// A drift corner's launch delay: no game mode yet.
+    Launching { key: u32 },
+    Countdown { key: u32 },
+    /// The main state, since its init on the replication clock.
+    Main {
+        key: u32,
+        since: f64,
+        standing: Standing,
+    },
+    Outro {
+        key: u32,
+        record: Record,
+        standing: Standing,
+        passed: bool,
+    },
+    Disqualified { key: u32 },
 }
 
 fn advance(

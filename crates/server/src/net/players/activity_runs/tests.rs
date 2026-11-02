@@ -167,6 +167,14 @@ impl Harness {
         listener.population = None;
         listener.inventory = None;
         listener.world_cars.insert(CAR, (participant, true));
+        // Reputation thresholds for the outro's event-REP credit.
+        listener.logic = Some(Arc::new(
+            crate::garage_logic::GarageLogic::from_json_with_reputation(
+                &crate::garage_logic::tests::presentation_json(),
+                Some(nfs_services::reputation::Thresholds::new(vec![0, 5000]).unwrap()),
+            )
+            .unwrap(),
+        ));
         let progression = Arc::new(
             crate::progression::Content::from_json(&crate::progression::tests::combined())
                 .unwrap()
@@ -341,6 +349,27 @@ async fn a_speed_run_result_is_durable_once_and_restored_after_a_restart() {
     let load = h.advance(100);
     assert_eq!(h.calls(&load), [(COUNTER, 0)]);
     let [launch, start, finish] = h.speed_run(8_000);
+    // The passing result's outro credits its event REP to Total at once,
+    // as an owned event's completion credit is keyed.
+    let award = h.listener.take_award().unwrap();
+    assert_eq!(award.participant, h.participant);
+    assert_eq!(
+        award.credit,
+        nfs_services::reputation::Scores {
+            total: 500,
+            build: 0,
+            crew: 0,
+            outlaw: 0,
+            speed: 0,
+            style: 0,
+        }
+    );
+    assert_eq!(
+        award.batch_id,
+        h.listener.scoring_state.batch_base | (1 << 19) | 1
+    );
+    assert!(award.event.is_none() && award.story.is_none());
+    assert!(h.listener.take_award().is_none());
     // Launch sets the gate notification of its categories only.
     assert_eq!(launch, [(GATE_FLAG, 1)]);
     // The countdown's end enables the route; the finish disables it.
@@ -386,12 +415,18 @@ async fn a_speed_run_result_is_durable_once_and_restored_after_a_restart() {
     assert_eq!(repository.snapshot(account).unwrap(), saved);
     h.listener.story_committed(&request, repeated).unwrap();
     assert!(h.advance(100).is_empty());
-    // A slower repeat must beat the stored best: no result.
+    // A slower repeat must beat the stored best: no result and no REP.
     h.speed_run(10_000);
     h.advance(5_100);
     assert!(h.listener.story_pending.is_empty());
-    // A faster one improves the wall, the activity row stays.
+    assert!(h.listener.take_award().is_none());
+    // A faster one improves the wall, the activity row stays; its REP
+    // takes the next completion ordinal.
     h.speed_run(6_000);
+    assert_eq!(
+        h.listener.take_award().unwrap().batch_id,
+        h.listener.scoring_state.batch_base | (1 << 19) | 2
+    );
     h.advance(5_100);
     let request = h.listener.take_story().unwrap();
     let faster = profile
@@ -566,6 +601,7 @@ async fn a_drift_corner_records_a_banked_score_at_or_above_its_target() {
     assert!(h.advance(1_000).is_empty());
     h.drift(0, 3_400);
     h.advance(100);
+    assert_eq!(h.listener.take_award().unwrap().credit.total, 500);
     let outro = h.advance(5_100);
     assert_eq!(h.calls(&outro), [(GATE_FLAG, 0)]);
     let request = h.listener.take_story().unwrap();
@@ -599,6 +635,7 @@ async fn a_drift_corner_records_a_banked_score_at_or_above_its_target() {
     short.advance(100);
     short.advance(5_100);
     assert!(short.listener.story_pending.is_empty());
+    assert!(short.listener.take_award().is_none());
     assert_eq!(
         short.listener.activity_runs.running(short.participant),
         None
