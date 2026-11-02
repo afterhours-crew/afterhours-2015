@@ -245,3 +245,91 @@ async fn lost_story_finish_counts_as_an_attempt() {
     c.complete(&story, 2, 1).await;
     assert_eq!(c.events(), [(STANDARD, 2, 0)]);
 }
+
+/// The startup wiring: `cli::attach_event_records` gives the account profile
+/// the narrative map of the prepared event catalog, so reads and finishes of
+/// a save written by an earlier build land in the standard row. Without the
+/// catalog the legacy row stays where it was.
+#[tokio::test]
+async fn startup_attaches_the_catalog_narrative_map_to_the_account_profile() {
+    let c = case();
+    let mut narrative = crate::event_logic::tests::event();
+    narrative.game_mode_id = NARRATIVE_MODE.into();
+    narrative.start_volume = 12;
+    narrative.rewards = nfs_content::events::Rewards {
+        cash: 2000,
+        rep: 9000,
+    };
+    narrative.placement_rewards = Some([narrative.rewards; 4]);
+    let map = NarrativeEventMap::from_pairs([(NARRATIVE, STANDARD)]).unwrap();
+    let story = crate::event_logic::Content::new(narrative, "SpeedWall_SprintRace".into())
+        .unwrap()
+        .with_speedwall_event(&map);
+    let normal = content(false);
+    let roster: Vec<_> = [&story, &normal]
+        .into_iter()
+        .map(|c| nfs_content::events::discovery::Entry {
+            id: c.event().game_mode_id.clone(),
+            scene: c.event().scene.clone(),
+            game_mode: c.event().game_mode.layout.blueprint.clone(),
+            volume: nfs_content::events::discovery::Endpoint {
+                scene_key: c.event().scene_content_key,
+                serializer: c.event().start_volume,
+            },
+            notifications: vec![],
+        })
+        .collect();
+    let catalog =
+        crate::event_logic::catalog::Catalog::new(vec![story.clone(), normal.clone()], &roster)
+            .unwrap();
+    assert_eq!(
+        catalog.narrative_events(),
+        std::collections::BTreeMap::from([(NARRATIVE, STANDARD)]),
+        "only the story variant maps; the standard event maps to itself"
+    );
+    // An earlier build's story finish under the narrative record ID.
+    let mut award = c
+        .listener
+        .event_completion(&story, c.participant, 1, finish(1), 0, None)
+        .unwrap()
+        .unwrap();
+    award.event.as_mut().unwrap().event_id = NARRATIVE;
+    c.profile
+        .credit_for_test(&award, Timestamp(11))
+        .await
+        .unwrap();
+    let thresholds = Thresholds::new(vec![0, 5000, 25000]).unwrap();
+    // No catalog: nothing is attached and the legacy row stays.
+    let bare = crate::cli::attach_event_records(Some(c.profile.clone()), None).unwrap();
+    bare.current_awards(Timestamp(12), &thresholds)
+        .await
+        .unwrap();
+    assert_eq!(c.events(), [(NARRATIVE, 1, 0)]);
+    // The startup path with the prepared catalog folds it on the next read.
+    let profile =
+        crate::cli::attach_event_records(Some(c.profile.clone()), Some(&catalog)).unwrap();
+    profile
+        .current_awards(Timestamp(13), &thresholds)
+        .await
+        .unwrap();
+    assert_eq!(c.events(), [(STANDARD, 1, 0)]);
+    // A narrative finish from the catalog's own content lands in that row.
+    let replay = c
+        .listener
+        .event_completion(
+            catalog.get(NARRATIVE).unwrap(),
+            c.participant,
+            2,
+            finish(2),
+            0,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    profile
+        .credit_for_test(&replay, Timestamp(14))
+        .await
+        .unwrap();
+    assert_eq!(c.events(), [(STANDARD, 2, 0)]);
+    assert!(crate::cli::attach_event_records(None, Some(&catalog)).is_none());
+}
