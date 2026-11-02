@@ -239,6 +239,8 @@ pub(crate) fn content(parent: Asset, manager: Component) -> (Mode, Mode) {
             pacing: None,
             standings_interval: None,
             recovery: None,
+            event_time: None,
+            target_time: None,
         },
         launcher: 1,
         sequences: vec![sequence],

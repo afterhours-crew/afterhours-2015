@@ -973,9 +973,12 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     ]),
                 );
                 let objective_results =
+                    // Build01 Obj01/Obj02 (direct reporters) and Obj04, the
+                    // drift contest completed through its top-two filter.
                     index.objective_results(&std::collections::BTreeSet::from([
                         2_320_741_721_389_474_841,
                         2_879_990_053_341_782_397,
+                        2_838_912_880_632_049_317,
                     ]));
                 tracing::info!(
                     phase = "shared_content",

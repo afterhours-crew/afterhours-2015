@@ -638,3 +638,62 @@ fn human_only_pacing_preserves_manual_control_and_releases_once() {
         record.encode().unwrap();
     }
 }
+
+/// An owned human car with the schema of the first opponent `content`
+/// creates; the opponents themselves are removed again. For installed
+/// lifecycle checks that need a real chassis without garage content.
+pub(crate) fn human_car(
+    content: &Content,
+    world: &mut Players,
+    registry: &mut registrations::Registry,
+    connection: u8,
+    persona: u64,
+    participant: u16,
+) -> u16 {
+    use nfs_world::replication::entity::creation::{Catalog, Content as EntityContent};
+    let selections = Cursor::default().select(content).unwrap();
+    let created = content
+        .create(world, registry, connection, persona, &selections)
+        .unwrap();
+    let first = created.racers.members[0];
+    let object = world.objects().get(first.ids.vehicle).unwrap();
+    let Initial::Vehicle { prefix, creation } = &object.initial else {
+        panic!()
+    };
+    let Update::Vehicle { fields, .. } = &object.current else {
+        panic!()
+    };
+    let asset = prefix.asset;
+    let definition = content
+        .vehicles
+        .definition(
+            &content.roster.personas[first.selection.persona]
+                .preset
+                .vehicle,
+        )
+        .unwrap();
+    let schema = EntityContent::new(
+        vec![Catalog::new(asset.bundle, &definition.catalog).unwrap()],
+        vec![],
+    )
+    .unwrap()
+    .with_vehicles(vec![(asset, definition.profile.clone())])
+    .unwrap();
+    let creation = vehicle::EntityCreation {
+        prefix: prefix.clone(),
+        body: vehicle::Body {
+            creation: Some(creation.clone()),
+            updates: fields.clone(),
+        },
+    };
+    let car = world
+        .create_vehicle(connection, persona, participant, 1, creation, &schema)
+        .unwrap()
+        .id;
+    for member in created.racers.members {
+        world
+            .remove_ai_slot(connection, persona, member.selection.slot_key)
+            .unwrap();
+    }
+    car
+}
