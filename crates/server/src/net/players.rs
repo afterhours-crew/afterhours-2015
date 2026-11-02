@@ -45,6 +45,7 @@ mod map_feed;
 mod map_points;
 mod objective_timers;
 mod output;
+mod presence;
 mod prologue;
 mod purchases;
 mod refusal;
@@ -231,6 +232,8 @@ pub(super) struct PlayerListener {
     /// Last participant-in-game-mode notification values sent per intro
     /// participant and notification (prologue content order).
     mode_notified: BTreeMap<(u16, usize), bool>,
+    /// Rich Presence logics per participant (`crate::presence`).
+    presence: presence::Lane,
     /// Tutorial logics per participant (`crate::tutorials`).
     tutorials: BTreeMap<u16, crate::tutorials::Session>,
     /// Last driven-distance sample per participant (position, seconds).
@@ -1147,6 +1150,7 @@ impl PlayerListener {
             event_discovery: events::discovery::State::default(),
             world_volumes: prologue::volumes::State::default(),
             mode_notified: BTreeMap::new(),
+            presence: presence::Lane::default(),
             tutorials: BTreeMap::new(),
             tutorial_samples: BTreeMap::new(),
             activity_inside: BTreeMap::new(),
