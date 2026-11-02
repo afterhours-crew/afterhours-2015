@@ -2408,7 +2408,9 @@ impl PlayerListener {
                 Ok(None)
             };
         };
-        let batch_id = self.scoring_state.batch_base | (1 << 19) | ordinal;
+        let batch_id =
+            nfs_services::batch_ids::event_completion(self.scoring_state.batch_base, ordinal)
+                .ok_or(replication::Error::Bound)?;
         let story = if let Some(progression) = &self.progression {
             if progression.objective_results.is_empty() {
                 None
@@ -2453,7 +2455,7 @@ impl PlayerListener {
                 .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
                 .map(u32::from),
             event: Some(nfs_services::event_rewards::Completion {
-                event_id: content.record_id(),
+                event_id: content.standard_event(),
                 kind: content.category().to_owned(),
                 position: u32::try_from(finish.position - 1)
                     .map_err(|_| replication::Error::Bound)?,
