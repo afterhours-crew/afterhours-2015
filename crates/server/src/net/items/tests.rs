@@ -169,6 +169,11 @@ fn unsupported_file_and_items_warn_without_payloads_or_storage_access() {
         transfer(&mut listener, 1, b"Items", vec![0; 5]);
         exchanges.start(&mut listener, 0, Timestamp(0));
         assert!(!exchanges.working());
+        // An unknown operation completes as a rejected transaction (E1130).
+        assert_eq!(
+            exchanges.pending[1].as_ref().unwrap().bytes,
+            [0, 0, 0, 0, 3]
+        );
         assert_eq!(repo.snapshot(account(3)), Err(nfs_storage::Error::Absent));
     });
     assert_eq!(output.matches("WARN").count(), 2, "{output}");
@@ -733,4 +738,111 @@ async fn queued_notifications_go_out_one_at_a_time_ahead_of_requests() {
     assert_eq!(exchanges.pending[0].take().unwrap().bytes, [2]);
     exchanges.start(&mut listener, 0, Timestamp(0));
     assert!(exchanges.working());
+}
+
+/// Take the reply a request left for the client and free its handler.
+fn take_reply(exchanges: &mut Exchanges, index: usize) -> Option<Vec<u8>> {
+    let reply = exchanges.pending[index].take().map(|c| c.bytes);
+    exchanges.started[index] = None;
+    reply
+}
+
+/// E1130 regression: the parts-inbox claim (operation 0x20, one part: 25
+/// bytes) and every other operation the server does not model got no reply,
+/// which left the client's File and the game's loading screen waiting. Each
+/// now gets the rejected transaction, and nothing touches the account.
+#[test]
+fn every_unmodeled_items_operation_gets_the_rejected_transaction() {
+    let repo = Arc::new(MemoryRepository::default());
+    let service = Service::new(repo.clone(), catalog());
+    let mut exchanges = Exchanges::new(Some(service.bind(account(5))), 3);
+    let mut listener = PlayerListener::new(999);
+    let claim = items::ClaimRequest {
+        sequence: 0x0102_0304,
+        items: vec![95],
+        owner: 12,
+    }
+    .encode()
+    .unwrap();
+    assert_eq!(claim.len(), 25);
+    // Award: sequence, 1, a counted GUID list, the owner and the item state.
+    let mut award = vec![7, 0, 0, 0, items::AWARD_ITEMS, 1, 0, 0, 0];
+    award.extend([0xab; 16]);
+    award.extend(12u64.to_le_bytes());
+    award.push(items::OWNED);
+    // Update carries a reflected object that is not decoded.
+    let update = vec![8, 0, 0, 0, items::UPDATE_ITEMS, 1, 2, 3, 4, 5, 6];
+    let unknown = vec![9, 0, 0, 0, 0x40, 0xff];
+    let mut truncated_claim = claim.clone();
+    truncated_claim[0] = 10;
+    truncated_claim.truncate(20);
+    for (bytes, sequence) in [
+        (claim.clone(), [4, 3, 2, 1]),
+        (award, [7, 0, 0, 0]),
+        (update, [8, 0, 0, 0]),
+        (unknown, [9, 0, 0, 0]),
+        (truncated_claim, [10, 3, 2, 1]),
+        // A load with a trailing byte is malformed, not silent.
+        (vec![11, 0, 0, 0, items::LOAD_INVENTORY, 0], [11, 0, 0, 0]),
+    ] {
+        transfer(&mut listener, 0, b"Items", bytes);
+        exchanges.start(&mut listener, 0, Timestamp(0));
+        assert!(!exchanges.working());
+        let reply = take_reply(&mut exchanges, 0).expect("a reply");
+        assert_eq!(reply, [sequence.as_slice(), &[items::REJECTED]].concat());
+    }
+    // A request without a sequence cannot be answered; it is consumed.
+    transfer(&mut listener, 0, b"Items", vec![1, 2, 3]);
+    exchanges.start(&mut listener, 0, Timestamp(0));
+    assert!(take_reply(&mut exchanges, 0).is_none());
+    assert!(listener.take_file(0).is_none());
+    assert_eq!(repo.snapshot(account(5)), Err(nfs_storage::Error::Absent));
+}
+
+/// A purchase the session cannot serve yet (owned inventory not loaded, or no
+/// offers configured) is refused with a reply instead of left waiting.
+#[tokio::test]
+async fn an_unservable_purchase_is_rejected_not_left_waiting() {
+    let repo = Arc::new(MemoryRepository::default());
+    let service = Service::new(repo.clone(), catalog());
+    let purchase = items::PurchaseRequest {
+        sequence: 31,
+        owner: 5,
+        selection: items::PurchaseSelection::Items(vec![1]),
+    }
+    .encode()
+    .unwrap();
+    let mut exchanges = Exchanges::new(Some(service.bind(account(6))), 3);
+    let mut listener = PlayerListener::new(999);
+    assert!(!listener.purchase_ready());
+    transfer(&mut listener, 1, b"Items", purchase.clone());
+    exchanges.start(&mut listener, 0, Timestamp(0));
+    assert!(!exchanges.working());
+    assert_eq!(take_reply(&mut exchanges, 1).unwrap(), [31, 0, 0, 0, 3]);
+    // Without offers the worker answers nothing; the File still completes.
+    let profile = service.bind(account(6));
+    assert!(
+        profile
+            .answer(purchase, Timestamp(0))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    exchanges
+        .jobs
+        .spawn(async { (1, items::PURCHASE_ITEMS, Some([32, 0, 0, 0, 3]), Ok(None)) });
+    exchanges.started[1] = Some(0);
+    assert!(exchanges.completed(&mut listener).await);
+    assert_eq!(take_reply(&mut exchanges, 1).unwrap(), [32, 0, 0, 0, 3]);
+    assert_eq!(repo.snapshot(account(6)), Err(nfs_storage::Error::Absent));
+}
+
+/// Without an Items service the request still completes.
+#[test]
+fn an_unconfigured_items_service_rejects_instead_of_hanging() {
+    let mut exchanges = Exchanges::new(None, 3);
+    let mut listener = PlayerListener::new(999);
+    transfer(&mut listener, 0, b"Items", request(44));
+    exchanges.start(&mut listener, 0, Timestamp(0));
+    assert_eq!(take_reply(&mut exchanges, 0).unwrap(), [44, 0, 0, 0, 3]);
 }
