@@ -109,20 +109,30 @@ enum Logic {
     Outro,
 }
 impl Logic {
-    fn name(self) -> (&'static str, usize) {
-        match self {
-            Self::Sound => (names::SOUND, 0),
+    /// The blueprint this family creates for the logic, or None when the
+    /// family authors no such logic (E1284 per-family creations).
+    fn name(self, family: event_logic::Family) -> Option<(&'static str, usize)> {
+        Some(match self {
+            Self::Sound => (family.sound()?, 0),
             Self::Intro => (names::INTRO, 0),
             Self::Telemetry => (names::TELEMETRY, 0),
             Self::Restart => (names::RESTART, 0),
             Self::Leave => (names::LEAVE, 0),
-            Self::ResultTracking => (names::RESULT_TRACKING, 0),
-            Self::OngoingScore => (names::ONGOING_SCORE, 0),
+            Self::ResultTracking => (family.result_tracking()?, 0),
+            Self::OngoingScore => (family.ongoing_score().then_some(names::ONGOING_SCORE)?, 0),
             Self::AddSet(n) => (names::ADD_SET, n),
             Self::DrivingStyle => (names::DRIVING_STYLE, 0),
             Self::Awards => (names::AWARDS, 0),
-            Self::Outro => (names::OUTRO, 0),
-        }
+            Self::Outro => (family.results_logic(), 0),
+        })
+    }
+    /// The listed logics this family creates, in order.
+    fn present(family: event_logic::Family, logics: &[Logic]) -> Vec<Logic> {
+        logics
+            .iter()
+            .copied()
+            .filter(|l| l.name(family).is_some())
+            .collect()
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1528,8 +1538,11 @@ impl PlayerListener {
             .remove(0);
         let game_mode = gm_record.id;
         let mut creations = Vec::new();
-        for logic in [Logic::Sound, Logic::Intro] {
-            let (name, occurrence) = logic.name();
+        let first = Logic::present(content.family(), &[Logic::Sound, Logic::Intro]);
+        for &logic in &first {
+            let (name, occurrence) = logic
+                .name(content.family())
+                .ok_or(replication::Error::Shape)?;
             let layout = content.logic(Owner::GameMode, name, occurrence)?;
             creations.push(content.game_mode_logic(
                 layout,
@@ -1542,7 +1555,7 @@ impl PlayerListener {
         let mut records = vec![gm_record];
         records.extend(players.spawn_entities(creations, content.creation_content())?);
         let intro = content.sequence_creation(
-            names::INTRO_SEQUENCE,
+            content.intro_sequence(),
             players.objects(),
             participant,
             game_mode,
@@ -1560,9 +1573,11 @@ impl PlayerListener {
             .flat_map(|a| a.area.drain(..))
             .collect();
         players.remove_entities(&gone)?;
-        let mut logics = BTreeMap::new();
-        logics.insert(Logic::Sound, records[1].id);
-        logics.insert(Logic::Intro, records[2].id);
+        let logics: BTreeMap<_, _> = first
+            .iter()
+            .copied()
+            .zip(records[1..].iter().map(|r| r.id))
+            .collect();
         entry.selected = Some(content.record_id());
         state.steps.retain(|(_, p, _)| *p != participant);
         entry.race = Some(Race {
@@ -1667,7 +1682,9 @@ impl PlayerListener {
                 let scene = players.spawn_entities(creations, content.creation_content())?;
                 let mut gm_creations = Vec::new();
                 for logic in [Logic::Telemetry, Logic::Restart, Logic::Leave] {
-                    let (name, occurrence) = logic.name();
+                    let (name, occurrence) = logic
+                        .name(content.family())
+                        .ok_or(replication::Error::Shape)?;
                     let layout = content.logic(Owner::GameMode, name, occurrence)?;
                     gm_creations.push(content.game_mode_logic(
                         layout,
@@ -1746,8 +1763,14 @@ impl PlayerListener {
             }
             Step::Counting => {
                 let mut creations = Vec::new();
-                for logic in [Logic::AddSet(0), Logic::OngoingScore, Logic::ResultTracking] {
-                    let (name, occurrence) = logic.name();
+                let counting = Logic::present(
+                    content.family(),
+                    &[Logic::AddSet(0), Logic::OngoingScore, Logic::ResultTracking],
+                );
+                for &logic in &counting {
+                    let (name, occurrence) = logic
+                        .name(content.family())
+                        .ok_or(replication::Error::Shape)?;
                     let layout = content.logic(Owner::GameMode, name, occurrence)?;
                     creations.push(content.game_mode_logic(
                         layout,
@@ -1758,11 +1781,7 @@ impl PlayerListener {
                     )?);
                 }
                 let records = players.spawn_entities(creations, content.creation_content())?;
-                for (logic, record) in
-                    [Logic::AddSet(0), Logic::OngoingScore, Logic::ResultTracking]
-                        .into_iter()
-                        .zip(&records)
-                {
+                for (logic, record) in counting.into_iter().zip(&records) {
                     race.logics.insert(logic, record.id);
                 }
                 out.records.extend(records);
@@ -1854,6 +1873,10 @@ impl PlayerListener {
                     ]);
                 }
                 for (state, method, reference, arguments) in calls {
+                    // Score- and time-based modes author no standings.
+                    if !content.has_state(state) {
+                        continue;
+                    }
                     out.rpcs.push(HostRpc::GameMode(world_call(
                         players, state, method, reference, arguments,
                     )?));
@@ -1865,6 +1888,10 @@ impl PlayerListener {
                 let outro = content.spawner(names::OUTRO_SEQUENCE)?;
                 let p = Some(participant);
                 for (state, method) in [(Gm::Waypoints, 1), (Gm::Finish, 0), (Gm::Finish, 1)] {
+                    // Only races author a finish state between the line and the outro.
+                    if !content.has_state(state) {
+                        continue;
+                    }
                     out.rpcs.push(HostRpc::GameMode(world_call(
                         players,
                         state,
@@ -1881,16 +1908,21 @@ impl PlayerListener {
                     p,
                 )?));
                 let position = race.finish.map_or(1, |f| f.position) as u32;
-                out.rpcs.push(HostRpc::GameMode(world_call(
-                    players,
-                    Gm::Positions,
-                    0,
-                    p,
-                    Arguments::EventPosition {
-                        position,
-                        active: false,
-                    },
-                )?));
+                out.rpcs.extend(
+                    content
+                        .optional_state_call(
+                            players.objects(),
+                            game_mode,
+                            Gm::Positions,
+                            0,
+                            p,
+                            Arguments::EventPosition {
+                                position,
+                                active: false,
+                            },
+                        )?
+                        .map(HostRpc::GameMode),
+                );
             }
             Step::Ending => {
                 if race.awaiting_leave {
@@ -1921,13 +1953,18 @@ impl PlayerListener {
                         1,
                         p,
                     )?));
-                    out.rpcs.push(HostRpc::GameMode(world_call(
-                        players,
-                        Gm::ResultReporting,
-                        0,
-                        p,
-                        Arguments::None,
-                    )?));
+                    out.rpcs.extend(
+                        content
+                            .optional_state_call(
+                                players.objects(),
+                                game_mode,
+                                Gm::ResultReporting,
+                                0,
+                                p,
+                                Arguments::None,
+                            )?
+                            .map(HostRpc::GameMode),
+                    );
                     race.reporting_started = true;
                     if let Some(story) = &race.story {
                         out.story.push(crate::net::items::story::Request {
@@ -1952,13 +1989,18 @@ impl PlayerListener {
                 if let Some(progress) = race.speedwall.take() {
                     out.speedwalls.push(progress);
                 }
-                out.rpcs.push(HostRpc::GameMode(world_call(
-                    players,
-                    Gm::ResultReporting,
-                    1,
-                    p,
-                    Arguments::None,
-                )?));
+                out.rpcs.extend(
+                    content
+                        .optional_state_call(
+                            players.objects(),
+                            game_mode,
+                            Gm::ResultReporting,
+                            1,
+                            p,
+                            Arguments::None,
+                        )?
+                        .map(HostRpc::GameMode),
+                );
                 out.rpcs.push(HostRpc::GameMode(world_call(
                     players,
                     Gm::Final,
@@ -2023,7 +2065,7 @@ impl PlayerListener {
                         Arguments::None,
                     )?)),
                     Phase::Intro => {
-                        let intro = content.spawner(names::INTRO_SEQUENCE)?;
+                        let intro = content.spawner(content.intro_sequence())?;
                         out.rpcs.push(HostRpc::GameMode(content.field_call(
                             players.objects(),
                             game_mode,
@@ -2034,17 +2076,25 @@ impl PlayerListener {
                     }
                     Phase::Outro => {}
                 }
-                out.rpcs.push(HostRpc::GameMode(world_call(
-                    players,
-                    Gm::Positions,
-                    0,
-                    p,
-                    Arguments::EventPosition {
-                        position: 1,
-                        active: false,
-                    },
-                )?));
+                out.rpcs.extend(
+                    content
+                        .optional_state_call(
+                            players.objects(),
+                            game_mode,
+                            Gm::Positions,
+                            0,
+                            p,
+                            Arguments::EventPosition {
+                                position: 1,
+                                active: false,
+                            },
+                        )?
+                        .map(HostRpc::GameMode),
+                );
                 for (state, method) in [(Gm::DnfState, 0), (Gm::DnfState, 1), (Gm::Final, 0)] {
+                    if !content.has_state(state) {
+                        continue;
+                    }
                     out.rpcs.push(HostRpc::GameMode(world_call(
                         players,
                         state,
@@ -2113,21 +2163,29 @@ impl PlayerListener {
         players.remove_entities(&gone)?;
         let goals = std::mem::take(&mut race.goals);
         release_goals(players, self.persona, participant, goals, out);
-        let countdown = content.sequence_creation(
-            names::COUNTDOWN_SEQUENCE,
-            players.objects(),
-            participant,
-            game_mode,
-        )?;
-        let record = players
-            .spawn_entities(vec![countdown], content.creation_content())?
-            .remove(0);
-        race.sequence = Some((Sequence::Countdown, record.id, false));
+        // The time trial's countdown completes in this frame without a
+        // sequence (E1284); every other family plays the countdown sequence.
+        let record = if content.family().countdown_sequence() {
+            let countdown = content.sequence_creation(
+                names::COUNTDOWN_SEQUENCE,
+                players.objects(),
+                participant,
+                game_mode,
+            )?;
+            let record = players
+                .spawn_entities(vec![countdown], content.creation_content())?
+                .remove(0);
+            race.sequence = Some((Sequence::Countdown, record.id, false));
+            Some(record)
+        } else {
+            race.sequence = None;
+            None
+        };
         race.phase = Phase::Countdown;
         let start = now + COUNTDOWN_LEAD_S;
         race.start = Some(start);
         self.event_ai_countdown(content, players, race, out)?;
-        let intro_state = content.spawner(names::INTRO_SEQUENCE)?;
+        let intro_state = content.spawner(content.intro_sequence())?;
         let world = players.objects();
         let p = Some(participant);
         out.rpcs.push(HostRpc::GameMode(content.field_call(
@@ -2156,13 +2214,18 @@ impl PlayerListener {
         state
             .steps
             .push_back((now_ms + FOLLOW_MS, participant, Step::Counting));
+        if record.is_none() {
+            state
+                .steps
+                .push_back((now_ms + FOLLOW_MS, participant, Step::Racing));
+        }
         tracing::info!(
             participant,
             start,
-            countdown = record.id,
-            "owned event intro completed; countdown created"
+            countdown = ?record.as_ref().map(|r| r.id),
+            "owned event intro completed; countdown started"
         );
-        out.records.push(record);
+        out.records.extend(record);
         // The calls name only the game mode and participant; the deletions ride
         // a later section than the calls on the deleted objects (none here).
         out.deleted.extend(gone);
@@ -2304,7 +2367,12 @@ impl PlayerListener {
         // Finish: the results logics and the outro sequence replace the race logics.
         let finish = Finish {
             race_ms: progress.milliseconds()?,
-            position: i32::from(position),
+            // A time trial is judged against its target, not crossing order.
+            position: if content.family().ranked() {
+                i32::from(position)
+            } else {
+                1
+            },
             // The progress roster retains finished and withdrawn members.
             participants: race
                 .progress
@@ -2421,7 +2489,7 @@ impl PlayerListener {
                     .as_deref()
                     .ok_or(replication::Error::Shape)?;
                 progression
-                    .result_objective(&content.event().categories, loaded)
+                    .result_objective(&content.event().categories, finish.position, loaded)
                     .map_err(|_| replication::Error::Shape)?
                     .map(|objective| super::scoring::StoryResult {
                         progression: progression.clone(),
@@ -2674,7 +2742,10 @@ impl PlayerListener {
             content.state_call(world, game_mode, state, method, reference, Arguments::None)
         };
         let mut calls = Vec::new();
+        // A mode without the root's secondary state (time trial) sends no
+        // departure calls: the official host only deletes its game mode.
         match race.exit {
+            _ if !content.has_state(Gm::Main) => {}
             Some(Exit::Completed) | None => {
                 calls.push(call(Gm::Root, 4, p)?);
                 calls.push(call(Gm::Main, 0, p)?);
