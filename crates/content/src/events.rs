@@ -24,6 +24,7 @@ use nfs_frostbite::ebx::{Object, Value};
 use nfs_world::replication::entity::{Kind, Profile, creation::Asset};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod activities;
 pub mod ai;
 pub mod awards;
 pub mod discovery;

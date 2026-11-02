@@ -87,10 +87,14 @@ pub struct Loaded {
     owned: BTreeMap<u32, Table>,
 }
 /// Afterhours-owned tables a loaded view carries beside the schema tables.
-const OWNED: [&str; 3] = [
+const OWNED: [&str; 6] = [
     crate::tutorials::TABLE,
     crate::messages::unlocks::TABLE,
     crate::messages::dynamic::RECEIPTS,
+    // Activity runs and walls: the host reads a run's marker and best.
+    crate::activities::RUNS,
+    crate::activities::SPRINT_WALLS,
+    crate::activities::CORNER_WALLS,
 ];
 impl std::fmt::Debug for Loaded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
