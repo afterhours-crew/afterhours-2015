@@ -202,6 +202,63 @@ fn installed_sprint_007_and_prologue_routes_locate_every_sample_and_measure_mono
     }
 }
 
+/// Every authored sprint course (normal, narrative and prestige variants that
+/// share a route are covered once). Long and wide courses (sprint_race_039's
+/// 104 checkpoints, 024's 77) must locate and measure like the captured ones.
+/// A course that fails is reported by name; the known divergences are listed
+/// so that any new one fails the test.
+#[test]
+fn installed_every_sprint_route_locates_every_sample_and_measures_monotonically() {
+    let Some(mut index) = index() else { return };
+    let network = Arc::new(index.road_distance().unwrap());
+    let ids: Vec<_> = index
+        .event_availability()
+        .unwrap()
+        .entries
+        .into_iter()
+        .filter(|e| e.game_mode == crate::event_logic::request::SPRINT_MODE)
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(ids.len(), 65);
+    let mut routes = Vec::new();
+    let mut failures = Vec::new();
+    for id in ids {
+        let course = sprint(&mut index, &id);
+        let route: Vec<_> = course
+            .mode
+            .checkpoint_points
+            .iter()
+            .map(|p| p.map(f32::to_bits))
+            .collect();
+        if routes.contains(&route) {
+            continue;
+        }
+        routes.push(route);
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cover(&network, &course)))
+            .is_err()
+        {
+            failures.push(id);
+        }
+    }
+    eprintln!(
+        "{} distinct sprint routes; failing: {failures:?}",
+        routes.len()
+    );
+    assert_eq!(failures, KNOWN_ROUTE_DIVERGENCES);
+}
+
+/// Courses whose road-path distance to the next checkpoint rises by more than
+/// the 1 m tolerance between samples (the panic message names the leg); the
+/// race navigation still measures them, but its monotonic premise does not
+/// hold there. Found by the installed check, 2026-11-02: 029 rises 3.6 m
+/// before checkpoint 8, 035 7.2 m before checkpoint 5, 043 2.2 m before
+/// checkpoint 48. 26 distinct routes were covered in about 25 minutes.
+const KNOWN_ROUTE_DIVERGENCES: [&str; 3] = [
+    "gameplay/gamemodes/sprint_race_029",
+    "gameplay/gamemodes/sprint_race_035",
+    "gameplay/gamemodes/sprint_race_043",
+];
+
 /// E1278 capture, first career race (mode 649 at 99996 ms): participant 636
 /// (26-byte name, Actor words [2, 8]) plus four 27-byte generic racers with
 /// words [9, 3], [14, 3], [12, 3], [6, 3]; second race (mode 3349 at 663296

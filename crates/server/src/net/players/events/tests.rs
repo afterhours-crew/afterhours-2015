@@ -11,6 +11,7 @@ use std::sync::Arc;
 mod ai;
 mod availability;
 mod catalog;
+mod installed;
 mod recovery;
 mod reporting;
 mod restart;
@@ -25,13 +26,16 @@ struct Harness {
 }
 impl Harness {
     fn new() -> Self {
+        Self::with(fixture::content())
+    }
+    fn with(content: event_logic::Content) -> Self {
         let (mut players, _, participant) = fixture::world();
         players
             .create_actor(HOST_SELECTOR as u8, fixture::PERSONA, participant)
             .unwrap();
         let mut listener = PlayerListener::new(fixture::PERSONA);
         listener.players = players;
-        let content = Arc::new(fixture::content());
+        let content = Arc::new(content);
         let humans = listener.players.player_participants().count();
         content
             .invitation_update(&mut listener.players, humans)
@@ -991,4 +995,136 @@ fn a_participant_without_an_actor_still_races_without_goals() {
     assert_eq!(followed.created().len(), 6);
     assert!(h.race().goals.is_empty());
     assert!(h.listener.events.is_some());
+}
+
+/// The time trial's lifecycle (E1284 time_trial_027): the countdown completes
+/// with the intro's completion without a countdown sequence, no standings or
+/// finish state, result reporting before the final state, and no departure
+/// calls once the client leaves (the mode has no secondary root state).
+#[test]
+fn a_time_trial_runs_without_countdown_sequence_standings_or_departure_calls() {
+    let mut trial = fixture::event();
+    trial.game_mode.layout.blueprint = "gameplay/gamemodes/timetrialgamemode".into();
+    for field in &mut trial.game_mode.layout.fields {
+        if field.asset == "gameplay/gamemodes/ongoingscoringprefab" {
+            field.asset = "synthetic/no-standings".into();
+        }
+    }
+    trial.game_mode.standings_interval = None;
+    trial.game_mode.target_time = Some(100.);
+    trial.game_mode.lifecycle.root_state = None;
+    // The time trial's finish line leads to the outro.
+    let finish = fixture::content().state(Gm::Finish);
+    let outro = fixture::content().spawner(names::OUTRO_SEQUENCE).unwrap();
+    trial
+        .game_mode
+        .lifecycle
+        .states
+        .retain(|s| s.serializer != finish);
+    trial
+        .game_mode
+        .lifecycle
+        .transitions
+        .retain(|t| !t.sources.iter().any(|e| e.serializer == finish));
+    for t in &mut trial.game_mode.lifecycle.transitions {
+        if t.target.is_some_and(|e| e.serializer == finish) {
+            t.target = Some(nfs_content::events::lifecycle::Endpoint {
+                serializer: outro,
+                port: 0,
+            });
+        }
+    }
+    // The fixture's results logic stands in for the time trial's.
+    for logic in &mut trial.game_mode_logics {
+        if logic.blueprint == names::OUTRO {
+            logic.blueprint = "gameplay/scoring/timetrialeventresultanalysislogic".into();
+        }
+        if logic.blueprint == names::RESULT_TRACKING {
+            logic.blueprint = "gameplay/scoring/timetrialeventresulttrackinglogic".into();
+        }
+    }
+    let content = event_logic::Content::new(trial, "SpeedWall_TimeTrial".into()).unwrap();
+    let mut h = Harness::with(content);
+    h.listener.pending_rpcs.clear();
+    h.run(1_000, vec![h.start_crossing(2)]);
+    let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
+        .area
+        .clone();
+    let started = h.run(2_000, vec![logic(START, area[1])]);
+    assert_eq!(
+        started.created().len(),
+        3,
+        "game mode, intro logic, intro sequence: no sound logic"
+    );
+    h.run(2_100, vec![]);
+    let intro = h.race().sequence.unwrap().1;
+    h.run(3_000, vec![logic(INTRO_READY, intro)]);
+    let input = h.completed(intro);
+    let counting = h.run(3_100, vec![input]);
+    assert!(h.race().sequence.is_none(), "no countdown sequence");
+    assert_eq!(
+        counting.created(),
+        vec![h.actor()],
+        "only the Actor's release"
+    );
+    let gm = h.race().game_mode;
+    let racing = h.run(3_200, vec![]);
+    assert_eq!(h.race().phase, Phase::Racing);
+    let calls = racing.calls();
+    let countdown = h.content.state(Gm::Countdown) as u16;
+    let waypoints = h.content.state(Gm::Waypoints) as u16;
+    assert!(calls.contains(&(gm, countdown, 1, Some(h.participant))));
+    assert!(calls.contains(&(gm, waypoints, 0, Some(h.participant))));
+    assert!(
+        !calls.iter().any(|c| c.3.is_none() && c.1 != 0),
+        "no local-position notification: {calls:?}"
+    );
+    // Two logics: add-set and the time-trial result tracking; no ongoing score.
+    assert_eq!(
+        racing.created().len(),
+        3,
+        "add-set, tracking, driving style"
+    );
+    h.run(6_000, vec![h.checkpoint(6, 30.)]);
+    h.run(7_000, vec![h.checkpoint(7, 60.)]);
+    let finish = h.race().finish.unwrap();
+    assert_eq!(finish.position, 1);
+    assert!(h.content.target_beaten(finish).unwrap());
+    let finished = h.run(7_200, vec![]).calls();
+    let outro_state = h.content.spawner(names::OUTRO_SEQUENCE).unwrap() as u16;
+    assert_eq!(
+        finished,
+        [
+            (gm, waypoints, 1, Some(h.participant)),
+            (gm, outro_state, 0, Some(h.participant))
+        ],
+        "no finish state and no standings removal"
+    );
+    let outro = h.race().sequence.unwrap().1;
+    h.run(8_000, vec![logic(OUTRO_READY, outro)]);
+    h.run(8_100, vec![h.completed(outro)]);
+    let ending = h.run(8_300, vec![]).calls();
+    let reporting = h.content.state(Gm::ResultReporting) as u16;
+    assert_eq!(
+        &ending[..5],
+        &[
+            (gm, outro_state, 1, Some(h.participant)),
+            (gm, reporting, 0, Some(h.participant)),
+            (gm, reporting, 1, Some(h.participant)),
+            (
+                gm,
+                h.content.state(Gm::Final) as u16,
+                0,
+                Some(h.participant)
+            ),
+            (gm, 0, 1, None),
+        ]
+    );
+    let left = h.run(8_400, vec![h.leave()]);
+    assert!(left.deleted().contains(&gm));
+    assert!(
+        left.calls().iter().all(|c| c.0 != gm),
+        "no departure calls: {:?}",
+        left.calls()
+    );
 }
