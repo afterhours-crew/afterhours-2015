@@ -325,15 +325,19 @@ impl Content {
     }
 
     /// Start a fresh session for one participant blueprint.
+    /// Start one participant kind. Its delays join the host realm's shared
+    /// delay order (`delays`), walked once per world tick.
     pub fn start(
         &self,
         which: Which,
         inputs: &Inputs,
+        delays: &nfs_world::scoring::delay::Sequence,
     ) -> Result<(Session, Output), nfs_world::scoring::Error> {
         let program = self
             .program(which)
             .map_err(|_| nfs_world::scoring::Error::InvalidGraph)?;
         let mut session = Session::new(program.clone())?;
+        session.share_delay_sequence(delays)?;
         let output = session.start(inputs)?;
         Ok((session, output))
     }

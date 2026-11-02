@@ -666,6 +666,7 @@ pub(crate) fn event() -> Event {
             laps: 1,
             event_time: None,
             target_time: None,
+            score_links: Default::default(),
         },
         start_logics,
         game_mode_logics,

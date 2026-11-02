@@ -842,6 +842,7 @@ fn extract_inner(
                 laps,
                 event_time: None,
                 target_time: None,
+                score_links: Default::default(),
             },
         },
         roster,
