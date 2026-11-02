@@ -246,7 +246,7 @@ session's last status, and answers:
 | `GET /v1/profiles/<id>` | the `profile` record of that save, as `profile --account-id <id> --json` |
 | `GET /v1/sessions` | the `sessions` record of the newest 20 sessions, as `sessions --json` |
 | `GET /v1/sessions/<id>` | the `sessions` record of that session, as `sessions --id <id> --json` |
-| `GET /v1/sessions/<id>/files/<name>` | the `session-file` record: the start of one record or log the session wrote (4 MiB at most) |
+| `GET /v1/sessions/<id>/files/<name>` | the `session-file` record: the start of one record or log the session wrote (4 MiB at most), or of a log's saved head or warnings log (`server.stderr.head.log`, `server.stderr.warn.log`) |
 | `POST /v1/car-images` | the `car-images` record: decode the car pictures, or reuse a complete set, as `car-images --json` |
 | `POST /v1/map-images` | the `map-images` record: decode the world map, or reuse it, as `map-images --json` |
 | `GET /v1/content/<file>` | one decoded picture (`car-images/<fingerprint>/<name>.png`, each car image's `file`) or map tile (`map-images/<fingerprint>/<level>-<column>-<row>.png`), as `image/png` |
@@ -402,6 +402,33 @@ It writes and locks nothing. Every read is bounded: 4096 session folders,
 of scanning per call, 16 KiB per parsed log line, 256 warning groups, 4096
 crash dump folder entries and 32 dumps per session. A damaged or oversized
 record becomes a warning on its session; the listing continues.
+
+### Session logs
+
+Each child's standard output and standard error go to their own log in the
+session folder. A log of a JSON result (`prepare.stdout.json`) is kept from its
+start: past 4 MiB the rest is drained and discarded and the step fails. Every
+other log keeps its newest output and rotates: `server.stderr.log` holds at most
+the newest 4 MiB; when it is full, its content is copied to the next numbered
+segment, `server.stderr.segments/server.stderr.000001.log` and so on, and the
+log starts again. A rotation cuts after the last whole line (only a line longer
+than 64 KiB is split), and the log then starts with one line,
+`[nfs-afterhours: earlier output is in server.stderr.segments, ...]`, naming the
+segments before it. Segments and log together keep at most 256 MiB per log,
+about nine hours of a busy server session. Past that the oldest segment is
+removed; before the first one goes, its first 1 MiB (preparation and startup) is
+saved as `server.stderr.head.log`, so the start of the output is always kept,
+and the log's first line also says how many bytes were removed. Every line of
+standard error logged at `WARN` or `ERROR`, and every panic header, is also
+copied to `server.stderr.warn.log` (created on the first one), which rotates the
+same way within 32 MiB, so warnings survive a removed segment. Reading
+`server.stderr.head.log` (when present), the segments in number order and
+`server.stderr.log`, each without a first line that starts with
+`[nfs-afterhours: `, gives the output in order, complete when nothing was
+removed. The pump never holds more than a 64 KiB line in memory and always
+drains the pipe, also after a log could not be written (the session reports
+the fault). `sessions` and the session API read `server.stderr.log`, its head
+and its warnings log; segments are files to copy, not served.
 
 ## What it does
 
@@ -650,7 +677,7 @@ existing data directories keep working.
 | `commands/` | one function per subcommand; `launch` holds the front-end and `supervise` |
 | `preflight` | the read-only checks before anything is written or started |
 | `supervisor` | the state machine; `supervisor/live` implements it over processes |
-| `platform/` | the `Platform` trait, the shared child with bounded log pumps, and the Windows and Unix implementations; `platform/windows/lease` is the routing lease |
+| `platform/` | the `Platform` trait, the shared child with bounded log pumps (`platform/child/rotating` rotates logs and keeps warnings), and the Windows and Unix implementations; `platform/windows/lease` is the routing lease |
 | `endpoint` | the 13-byte transaction over abstract memory, tested with injected faults |
 | `profile` | read-only profiles from account saves; `profile/content` picks and loads the prepared content; `profile/names` and `profile/images` read car names and pictures from the installation |
 | `map` | the world map's tiles and world box, decoded from the installation by `map-images` |
