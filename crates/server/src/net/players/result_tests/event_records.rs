@@ -185,3 +185,63 @@ async fn reading_a_legacy_save_folds_narrative_rows_into_the_standard_row() {
         .unwrap();
     assert_eq!(c.events(), [(STANDARD, 2, 0)]);
 }
+
+/// A lost story race is an attempt (E1026: Sprint_Race_034 story finished
+/// second of two and the official ACTI counted it; Amy Hard: Javelin story
+/// lost, then won, then the normal variant gave ACTI 3). The finish commits
+/// the completion and the sprint row whatever the position.
+#[tokio::test]
+async fn lost_story_finish_counts_as_an_attempt() {
+    let c = case();
+    let story = content(true);
+    let progress = |position| nfs_world::speedwall::Progress {
+        score_bits: 0,
+        time_ms_bits: 152_000f32.to_bits(),
+        rep_bits: 4000f32.to_bits(),
+        position,
+        event_id: STANDARD,
+        vehicle: b"ID_CAR_CONSTRUCTED".to_vec(),
+    };
+    let lost = crate::event_logic::Finish {
+        race_ms: 152_000,
+        position: 2,
+        participants: 2,
+    };
+    let award = c
+        .listener
+        .event_completion(&story, c.participant, 1, lost, 0, Some(&progress(2)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(award.event.as_ref().unwrap().position, 1);
+    c.profile
+        .credit_for_test(&award, Timestamp(11))
+        .await
+        .unwrap();
+    assert_eq!(
+        c.events(),
+        [(STANDARD, 1, 1)],
+        "ACTI 1, COMP 1 after the loss"
+    );
+    let walls = c.profile.current_speedwall(Timestamp(12)).await.unwrap();
+    let state = nfs_services::speedwall::State::new(c.account, vec![])
+        .unwrap()
+        .with_current(&walls)
+        .unwrap();
+    assert!(
+        state
+            .rows()
+            .iter()
+            .all(|r| r.speed_wall_id == STANDARD && r.integers == [("Attempts".to_owned(), 1)])
+    );
+    // The retry of the lost attempt pays and counts once; the later win
+    // counts again and keeps the better position.
+    assert!(
+        c.profile
+            .credit_for_test(&award, Timestamp(13))
+            .await
+            .unwrap()
+            .replayed
+    );
+    c.complete(&story, 2, 1).await;
+    assert_eq!(c.events(), [(STANDARD, 2, 0)]);
+}
