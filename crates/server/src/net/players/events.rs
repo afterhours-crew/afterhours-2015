@@ -2408,7 +2408,9 @@ impl PlayerListener {
                 Ok(None)
             };
         };
-        let batch_id = self.scoring_state.batch_base | (1 << 19) | ordinal;
+        let batch_id =
+            nfs_services::batch_ids::event_completion(self.scoring_state.batch_base, ordinal)
+                .ok_or(replication::Error::Bound)?;
         let story = if let Some(progression) = &self.progression {
             if progression.objective_results.is_empty() {
                 None

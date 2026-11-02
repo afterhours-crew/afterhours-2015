@@ -16,7 +16,7 @@ const NAMES: [&str; 6] = [
     "AfterhoursObjectiveTimes",
     "AfterhoursAwardEntitlements",
 ];
-const INITIAL_BATCH: u64 = u64::MAX - 2;
+const INITIAL_BATCH: u64 = crate::batch_ids::AWARDS_INITIAL;
 fn fields<'a>(value: &'a Json, names: &[&str]) -> Result<&'a Json, Error> {
     let object = value.as_object().ok_or(Error::State)?;
     if object.len() != names.len() || !names.iter().all(|k| object.contains_key(*k)) {

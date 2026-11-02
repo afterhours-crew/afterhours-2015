@@ -180,7 +180,7 @@ pub fn prepare(
 /// Retry keys of the narrative-record correction: this namespace with the
 /// snapshot generation it was prepared against. A retry at that generation is
 /// answered from history; once applied, no narrative row remains to fold.
-pub const NARRATIVE_FOLD_NAMESPACE: u64 = 1 << 53;
+pub const NARRATIVE_FOLD_NAMESPACE: u64 = crate::batch_ids::NARRATIVE_FOLD;
 
 /// Correct records kept under a narrative event ID by earlier local builds
 /// (E1282: rows 3196290035 and 3239042131). The official server records the
@@ -248,7 +248,8 @@ pub fn fold_narrative(
         return Ok(None);
     }
     let batch = Batch {
-        id: NARRATIVE_FOLD_NAMESPACE | snapshot.generation,
+        id: crate::batch_ids::keyed(NARRATIVE_FOLD_NAMESPACE, snapshot.generation)
+            .ok_or(nfs_storage::Error::Bounds)?,
         expected_generation: snapshot.generation,
         ops,
     };
@@ -276,7 +277,7 @@ pub fn normalize_narrative(
 
 /// Retry keys of screenshot updates: this namespace with the snapshot
 /// generation they were prepared against.
-pub const SCREENSHOT_NAMESPACE: u64 = 1 << 52;
+pub const SCREENSHOT_NAMESPACE: u64 = crate::batch_ids::EVENT_SCREENSHOT;
 
 /// Set the race-event row's screenshot (`SCID`) to a committed Kickback
 /// screenshot: E1283, the official row carries the ID of the latest
@@ -305,7 +306,8 @@ pub fn record_screenshot(
     }
     row.record.screenshot = screenshot_id;
     let batch = Batch {
-        id: SCREENSHOT_NAMESPACE | snapshot.generation,
+        id: crate::batch_ids::keyed(SCREENSHOT_NAMESPACE, snapshot.generation)
+            .ok_or(nfs_storage::Error::Bounds)?,
         expected_generation: snapshot.generation,
         ops: state.operations().map_err(|_| nfs_storage::Error::Bounds)?,
     };
@@ -315,7 +317,7 @@ pub fn record_screenshot(
 
 /// Apply [`record_screenshot`] to the current account. Returns whether a row
 /// now carries the screenshot. A concurrent writer's conflict is retried once
-/// against the newer snapshot; a lost acknowledgement replays from history.
+/// against the newer snapshot; a replayed ID is verified against the rows.
 pub fn commit_screenshot(
     repository: &dyn nfs_storage::InventoryRepository,
     account: nfs_storage::AccountId,
@@ -336,6 +338,8 @@ pub fn commit_screenshot(
             }));
         };
         match repository.apply(account, &batch, now) {
+            // A replayed ID is checked against the rows on the next pass.
+            Ok(applied) if applied.replayed => continue,
             Ok(_) => return Ok(true),
             Err(nfs_storage::Error::Conflict) => continue,
             Err(error) => return Err(error.into()),

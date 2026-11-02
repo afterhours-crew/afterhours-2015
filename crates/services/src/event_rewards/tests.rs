@@ -8,6 +8,7 @@ use nfs_world_core::items::{
     Definition, DefinitionClass, DefinitionFlags, Derived, InventoryCatalog, OwnershipLevel,
 };
 mod narrative;
+mod retry_keys;
 mod screenshot;
 mod story;
 
