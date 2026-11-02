@@ -948,6 +948,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 })();
                 let tutorials = nfs_server::tutorials::Content::prepare(&mut index);
                 let chapters = nfs_server::chapter_notifications::Content::prepare(&mut index);
+                let collectibles = nfs_server::collectibles::Content::prepare(&mut index);
                 let objective_delays = index.objective_delays(
                     "gameplay/progression/missionchapters/build01",
                     &std::collections::BTreeSet::from([
@@ -1050,6 +1051,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     messages,
                     tutorials,
                     chapters,
+                    collectibles,
                     keepers,
                     objective_delays,
                     objective_results,
@@ -1068,6 +1070,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     messages,
                     tutorials,
                     chapters,
+                    collectibles,
                     keepers,
                     objective_delays,
                     objective_results,
@@ -1161,6 +1164,34 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                             tracing::info!("installed prologue opening prepared");
                         }
                         Err(error) => tracing::warn!(%error,"prologue opening unavailable"),
+                    }
+                    match collectibles {
+                        Ok(collectibles) => {
+                            let assigned = prologue.as_ref().is_some_and(|p| {
+                                collectibles.check_volumes(&p.volumes.spots).is_ok()
+                            });
+                            match progression.take() {
+                                Some(current) if assigned => {
+                                    tracing::info!(
+                                        spots = collectibles.spots().len(),
+                                        "collectible spots read from the installation"
+                                    );
+                                    progression = Some(Arc::new(
+                                        (*current).clone().with_collectibles(collectibles),
+                                    ));
+                                }
+                                current => {
+                                    progression = current;
+                                    tracing::warn!(
+                                        "collectible spot volumes are not assigned; spots stay inert"
+                                    );
+                                }
+                            }
+                        }
+                        Err(error) => tracing::warn!(
+                            ?error,
+                            "collectible spots unavailable; spots stay inert"
+                        ),
                     }
                     let mut content = nfs_server::scoring::Content::new(Arc::new(content))
                         .map_err(|_| Failure::ProfileConfig)?

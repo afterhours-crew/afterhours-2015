@@ -49,6 +49,11 @@ pub(in crate::net) enum Action {
     Tutorial {
         key: u32,
     },
+    /// The host completed an installed collectible spot: its
+    /// `CollectiblesTable` row becomes durable, once.
+    Collect {
+        key: u32,
+    },
     /// A map marker reported by the owned participant at this scene lifetime.
     PoiSeen {
         endpoint: nfs_world::participants::Endpoint,
@@ -284,6 +289,36 @@ impl Profile {
                             }
                             .map_err(|e| Error::Inventory(e.into()))?;
                             let Some(batch) = prepared else {
+                                result = Some(snapshot);
+                                break;
+                            };
+                            match service.repository.apply(account, &batch, now) {
+                                Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
+                                Err(e) => return Err(Error::Inventory(e.into())),
+                            }
+                        }
+                        result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
+                    }
+                    Action::Collect { key } => {
+                        // Only an installed spot's key: a request names
+                        // nothing the content does not author.
+                        if !request
+                            .progression
+                            .collectibles
+                            .as_ref()
+                            .is_some_and(|c| c.knows(key))
+                        {
+                            return Err(Error::Worker);
+                        }
+                        let mut result = None;
+                        for _ in 0..8 {
+                            let snapshot = service
+                                .repository
+                                .snapshot(account)
+                                .map_err(|e| Error::Inventory(e.into()))?;
+                            let Some(batch) = nfs_services::collectibles::mark(&snapshot, key)
+                                .map_err(|e| Error::Inventory(e.into()))?
+                            else {
                                 result = Some(snapshot);
                                 break;
                             };
