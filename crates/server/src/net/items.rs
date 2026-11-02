@@ -422,6 +422,40 @@ impl Profile {
         nfs_services::speedwall::Current::from_snapshot(self.account, &snapshot)
             .map_err(|_| crate::Failure::ProfileConfig)
     }
+    /// Record a committed Kickback screenshot on the event row its `NAME`
+    /// names (see `nfs_services::event_rewards::commit_screenshot`).
+    pub async fn commit_screenshot(
+        &self,
+        name: u64,
+        screenshot_id: u64,
+        now: Timestamp,
+    ) -> Result<bool, crate::Failure> {
+        let service = self.service.clone();
+        let account = self.account;
+        timeout(JOB_TIMEOUT, async move {
+            let permit = service
+                .workers
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| crate::Failure::Io)?;
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                nfs_services::event_rewards::commit_screenshot(
+                    service.repository.as_ref(),
+                    account,
+                    name,
+                    screenshot_id,
+                    now,
+                )
+                .map_err(|_| crate::Failure::ProfileConfig)
+            })
+            .await
+            .map_err(|_| crate::Failure::Io)?
+        })
+        .await
+        .map_err(|_| crate::Failure::Io)?
+    }
     pub async fn current_challenges(
         &self,
         now: Timestamp,

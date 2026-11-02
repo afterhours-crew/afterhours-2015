@@ -178,8 +178,11 @@ impl Account {
     }
 }
 
+/// EVID, ACTI, COMP and SCID of each race-event row.
+type Rows = Vec<(u32, u32, u32, u64)>;
+
 /// The menu's race-event rows and the in-game wall's own row after login.
-fn read_back(p: &SessionProfiles, a: &Account) -> (Vec<(u32, u32, u32)>, Vec<i32>) {
+fn read_back(p: &SessionProfiles, a: &Account) -> (Rows, Vec<i32>) {
     let baseline = speedwall::State::new(a.account, vec![]).unwrap();
     let mut session = ControlSession::new(p)
         .with_owned_menu_awards()
@@ -222,6 +225,7 @@ fn read_back(p: &SessionProfiles, a: &Account) -> (Vec<(u32, u32, u32)>, Vec<i32
                 e.event_id.unwrap(),
                 e.attempts.unwrap(),
                 e.position.unwrap(),
+                e.screenshot_id.unwrap(),
             )
         })
         .collect();
@@ -279,7 +283,7 @@ fn story_finish_reads_back_under_the_standard_event_on_both_routes() {
     let (events, attempts) = read_back(&p, &a);
     assert_eq!(
         events,
-        [(STANDARD, 1, 0)],
+        [(STANDARD, 1, 0, 0)],
         "EVID 1761118161, ACTI 1, COMP 0"
     );
     assert_eq!(
@@ -297,7 +301,7 @@ fn legacy_narrative_rows_read_back_under_the_standard_event_after_the_fold() {
     // client asks for the standard wall and finds no own row.
     a.finish(NARRATIVE, 0x10_0001, 0);
     let (events, attempts) = read_back(&p, &a);
-    assert_eq!(events, [(NARRATIVE, 1, 0)]);
+    assert_eq!(events, [(NARRATIVE, 1, 0, 0)]);
     assert!(attempts.is_empty());
     let folded = event_rewards::normalize_narrative(
         &a.repo,
@@ -310,6 +314,124 @@ fn legacy_narrative_rows_read_back_under_the_standard_event_after_the_fold() {
     assert_eq!(folded, a.snapshot());
     a.finish(STANDARD, 0x10_0002, 1);
     let (events, attempts) = read_back(&p, &a);
-    assert_eq!(events, [(STANDARD, 2, 0)], "one row: ACTI 2, best COMP");
+    assert_eq!(events, [(STANDARD, 2, 0, 0)], "one row: ACTI 2, best COMP");
     assert_eq!(attempts, [2, 2]);
+}
+
+/// One `2053/8` and `2053/9` pair on a session with Kickback state; returns the
+/// allocated screenshot ID and what the session handed over for recording.
+fn snapshot(
+    p: &SessionProfiles,
+    a: &Account,
+    name: u64,
+    unix_micros: i64,
+) -> (u64, Option<nfs_services::kickback::Committed>) {
+    let state = nfs_services::kickback::State::new(a.account, 1, 70, None).unwrap();
+    let mut session = ControlSession::new(p).with_kickback(&state, a.account);
+    bootstrap(&mut session);
+    reply(&mut session, &login());
+    session.committed().unwrap();
+    reply(&mut session, &postauth());
+    session.committed().unwrap();
+    super::speedwall::open_services(&mut session);
+    let limits = nfs_services::kickback::body_limits();
+    let add = nfs_protocol::kickback::AddPendingScreenshotRequest {
+        automatic: Some(1),
+        description: Some(b"2:4:6:0:ID_CAR_CONSTRUCTED_SHORT_NAME"),
+        name: Some(name),
+        st: Some(1),
+        x: Some(159),
+        y: Some(102),
+        ..Default::default()
+    }
+    .encode(limits)
+    .unwrap();
+    let request = frame(2053, 8, &add);
+    let outcome = session.on_frame(&request, 100, unix_micros).unwrap();
+    let Outcome::Reply(replies) = outcome else {
+        panic!("2053/8 reply")
+    };
+    let f = nfs_fire2::decode(&replies[0], nfs_server::frame_limits())
+        .unwrap()
+        .unwrap()
+        .frame;
+    let id = nfs_protocol::kickback::AddPendingScreenshotResponse::decode(f.body, limits)
+        .unwrap()
+        .screenshot_id
+        .unwrap();
+    session.committed().unwrap();
+    assert_eq!(
+        session.take_committed_screenshot(),
+        None,
+        "not before 2053/9"
+    );
+    let commit = nfs_protocol::kickback::CommitScreenshotRequest {
+        screenshot_id: Some(id),
+        ..Default::default()
+    }
+    .encode(limits)
+    .unwrap();
+    reply(&mut session, &frame(2053, 9, &commit));
+    let committed = session.take_committed_screenshot();
+    assert_eq!(
+        session.take_committed_screenshot(),
+        None,
+        "handed over once"
+    );
+    session.committed().unwrap();
+    // A repeated commit of the same ID is refused and records nothing.
+    reply(&mut session, &frame(2053, 9, &commit));
+    assert_eq!(session.take_committed_screenshot(), None);
+    session.committed().unwrap();
+    (id, committed)
+}
+
+/// E1283: after each commit the official event row's SCID is the committed
+/// screenshot ID, replaced by the latest commit of that event.
+#[test]
+fn committed_snapshot_becomes_the_event_row_screenshot() {
+    let p = profiles(13);
+    let a = Account::new(13);
+    a.finish(STANDARD, 0x10_0001, 0);
+    let (first, committed) = snapshot(&p, &a, u64::from(STANDARD), 1_700_000_000_000_000);
+    let committed = committed.unwrap();
+    assert_eq!(
+        (committed.screenshot_id, committed.name),
+        (first, u64::from(STANDARD))
+    );
+    assert!(
+        event_rewards::commit_screenshot(
+            &a.repo,
+            a.account,
+            committed.name,
+            committed.screenshot_id,
+            Timestamp(60)
+        )
+        .unwrap()
+    );
+    let (events, _) = read_back(&p, &a);
+    assert_eq!(events, [(STANDARD, 1, 0, first)]);
+    // A repeat of the event: the later screenshot replaces the earlier one.
+    a.finish(STANDARD, 0x10_0002, 1);
+    let (second, committed) = snapshot(&p, &a, u64::from(STANDARD), 1_700_000_100_000_000);
+    assert!(second > first);
+    let committed = committed.unwrap();
+    event_rewards::commit_screenshot(&a.repo, a.account, committed.name, second, Timestamp(61))
+        .unwrap();
+    let (events, _) = read_back(&p, &a);
+    assert_eq!(events, [(STANDARD, 2, 0, second)]);
+    // A snapshot naming no recorded event leaves the rows alone.
+    let before = a.snapshot();
+    let (other, committed) = snapshot(&p, &a, 1_761_118_193, 1_700_000_200_000_000);
+    assert!(
+        !event_rewards::commit_screenshot(
+            &a.repo,
+            a.account,
+            committed.unwrap().name,
+            other,
+            Timestamp(62)
+        )
+        .unwrap()
+    );
+    assert_eq!(a.snapshot(), before);
 }

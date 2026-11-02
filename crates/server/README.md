@@ -225,7 +225,10 @@ uploads the picture and its thumbnail to the auxiliary record service as
 with their own bounds (256 records, 48 MiB, 512 KiB each), and answered like
 the official upsertRecord: `201 Created` for a new record, `200 OK` for an
 overwrite, an MD5 `etag` and the record description. The owner can read them
-back; other owners are refused and deletion is not offered.
+back; other owners are refused and deletion is not offered. After a commit
+reply the control edge records the screenshot id as the `SCID` of the event row
+the allocation's `NAME` names, as its own retry-safe change (the latest commit
+replaces an earlier one; a name without a row changes nothing).
 A missing speedwall row remains unsupported.
 
 Leaving the current world (`4/22 leaveGameByGroup`) answers an empty
@@ -431,8 +434,11 @@ this records readiness without bypassing subscription ordering.
 
 Owned race rewards and story reporting use separate transition boundaries.
 Crossing the finish commits cash, REP, unlocks and the event record together with
-one retry receipt. Completing the outro then enters result reporting and commits
-any attributed story objective. Its next-objective activation and map changes
+one retry receipt. The event record and the sprint speed-wall row are keyed by
+the standard event of the installed NarrativeToStandardEventMap, so the story
+and normal variants of an event share one row; rows an earlier build kept under
+a narrative ID fold into it when the account is read. Completing the outro then
+enters result reporting and commits any attributed story objective. Its next-objective activation and map changes
 follow that commit; final departure waits for it. Queue pressure retains the
 report and its state entry together, and retries do not pay the finish twice.
 Interrupting before result reporting retains earned rewards without inventing a

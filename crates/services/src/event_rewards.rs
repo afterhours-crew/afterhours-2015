@@ -274,5 +274,75 @@ pub fn normalize_narrative(
     }
 }
 
+/// Retry keys of screenshot updates: this namespace with the snapshot
+/// generation they were prepared against.
+pub const SCREENSHOT_NAMESPACE: u64 = 1 << 52;
+
+/// Set the race-event row's screenshot (`SCID`) to a committed Kickback
+/// screenshot: E1283, the official row carries the ID of the latest
+/// committed screenshot of that event, replaced on each repeat (E1026:
+/// 249017895, 249017955 and 249018089 were the last commits of their events).
+/// `name` is the `2053/8` NAME, the standard event ID. A separate change from
+/// the completion: `None` when the account has no row for that event (an
+/// unknown record name leaves every row alone) or already holds this ID.
+pub fn record_screenshot(
+    snapshot: &Snapshot,
+    name: u64,
+    screenshot_id: u64,
+) -> Result<Option<Batch>, inventory::Error> {
+    if screenshot_id == 0 || !awards::present(snapshot) {
+        return Ok(None);
+    }
+    let Ok(event) = u32::try_from(name) else {
+        return Ok(None);
+    };
+    let mut state = awards::State::load(snapshot).map_err(|_| nfs_storage::Error::Config)?;
+    let Some((_, row)) = state.events.iter_mut().find(|(id, _)| *id == event) else {
+        return Ok(None);
+    };
+    if row.record.screenshot == screenshot_id {
+        return Ok(None);
+    }
+    row.record.screenshot = screenshot_id;
+    let batch = Batch {
+        id: SCREENSHOT_NAMESPACE | snapshot.generation,
+        expected_generation: snapshot.generation,
+        ops: state.operations().map_err(|_| nfs_storage::Error::Bounds)?,
+    };
+    batch.validate()?;
+    Ok(Some(batch))
+}
+
+/// Apply [`record_screenshot`] to the current account. Returns whether a row
+/// now carries the screenshot. A concurrent writer's conflict is retried once
+/// against the newer snapshot; a lost acknowledgement replays from history.
+pub fn commit_screenshot(
+    repository: &dyn nfs_storage::InventoryRepository,
+    account: nfs_storage::AccountId,
+    name: u64,
+    screenshot_id: u64,
+    now: nfs_storage::Timestamp,
+) -> Result<bool, inventory::Error> {
+    for _ in 0..2 {
+        let snapshot = repository.snapshot(account)?;
+        let Some(batch) = record_screenshot(&snapshot, name, screenshot_id)? else {
+            return Ok(u32::try_from(name).is_ok_and(|event| {
+                awards::present(&snapshot)
+                    && awards::State::load(&snapshot).is_ok_and(|s| {
+                        s.events
+                            .iter()
+                            .any(|(id, e)| *id == event && e.record.screenshot == screenshot_id)
+                    })
+            }));
+        };
+        match repository.apply(account, &batch, now) {
+            Ok(_) => return Ok(true),
+            Err(nfs_storage::Error::Conflict) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(nfs_storage::Error::Conflict.into())
+}
+
 #[cfg(test)]
 mod tests;
