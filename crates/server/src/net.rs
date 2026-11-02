@@ -1564,6 +1564,15 @@ pub async fn run_world<I: WorldIo>(
             );
         }
         timing.record(loop_timing::Stage::Events, Instant::now());
+        // After the event step: a mode it created is observed in this tick.
+        if let Err(error) = listener.advance_presence(io.now_ms()) {
+            warn!(
+                connection,
+                ?error,
+                "rich presence rejected; presence disabled for this session"
+            );
+            listener.disable_presence();
+        }
         if !listener.files_alive(io.now_ms()) {
             warn!(
                 connection,
