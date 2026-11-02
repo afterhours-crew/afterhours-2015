@@ -2813,6 +2813,35 @@ impl PlayerListener {
         {
             return Err(replication::Error::Shape);
         }
+        // The record's COMP follows the family (E1284 census of the official
+        // EVEN rows): a sprint its 0-based placing, circuits and drift
+        // contests 1, time and drift trials 0. The placing is the finish's
+        // Speedwall position, the value the live progress carries.
+        let speedwall_position = content.speedwall_position(finish)?;
+        let position = match content.record_completion() {
+            event_logic::RecordCompletion::Position => speedwall_position
+                .checked_sub(1)
+                .ok_or(replication::Error::Bound)?,
+            event_logic::RecordCompletion::Constant(value) => value,
+        };
+        // The durable speed-wall row is the sprint table
+        // (`nfs_services::speedwall::Sprint`, SpeedWall_SprintRace only).
+        // Other families keep their live Speedwall progress and commit the
+        // completion without a durable row instead of failing the credit.
+        let speedwall = match progress {
+            Some(p) if content.family() == event_logic::Family::Sprint => {
+                if p.position != speedwall_position {
+                    return Err(replication::Error::Shape);
+                }
+                Some(nfs_services::speedwall::Sprint {
+                    time_ms: finish.race_ms as u32,
+                    rep: f32::from_bits(p.rep_bits) as i32,
+                    vehicle: String::from_utf8(p.vehicle.clone())
+                        .expect("installed vehicle token is UTF-8"),
+                })
+            }
+            _ => None,
+        };
         Ok(Some(AwardRequest {
             participant,
             credit: nfs_services::reputation::Scores {
@@ -2833,8 +2862,7 @@ impl PlayerListener {
             event: Some(nfs_services::event_rewards::Completion {
                 event_id: content.standard_event(),
                 kind: content.category().to_owned(),
-                position: u32::try_from(finish.position - 1)
-                    .map_err(|_| replication::Error::Bound)?,
+                position,
                 cash: u32::try_from(rewards.cash).map_err(|_| replication::Error::Bound)?,
                 rep: nfs_services::reputation::Scores {
                     total: rep,
@@ -2845,12 +2873,7 @@ impl PlayerListener {
                     style: 0,
                 },
                 batch_id,
-                speedwall: progress.map(|p| nfs_services::speedwall::Sprint {
-                    time_ms: finish.race_ms as u32,
-                    rep: f32::from_bits(p.rep_bits) as i32,
-                    vehicle: String::from_utf8(p.vehicle.clone())
-                        .expect("installed vehicle token is UTF-8"),
-                }),
+                speedwall,
             }),
         }))
     }
