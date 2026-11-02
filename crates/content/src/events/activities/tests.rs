@@ -306,3 +306,147 @@ fn installed_drift_corner_score_compiles() {
         "SyncedIntEntityData"
     );
 }
+
+/// Installed content: each activity outro's one `Score` awards through its
+/// `ScoreContext` link 1073677875 to its state channel's port 2081069347; the
+/// game mode forwards that port from the outro state prefab to its
+/// `drivingscoringlinkchannel` reference, and the Gameplay scene's scoring
+/// keepers credit link 2081069347 to Total.
+#[test]
+fn installed_activity_event_rep_credits_total() {
+    /// `ScoreContext` link to its keeper channel reference.
+    const SCORE_CONTEXT_KEEPER: u32 = 1_073_677_875;
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    let mut index =
+        AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+    let scoring = index.scoring_content("levels/genesis01/gameplay").unwrap();
+    assert_eq!(
+        scoring.categories.get(&EVENT_REP_KEEPER),
+        Some(&nfs_world::scoring::interpreter::Category::Total)
+    );
+    let mut graph = Graph::new(&mut index.assets);
+    for name in [SPEED_RUN_OUTRO, DRIFT_CORNER_OUTRO] {
+        let nodes = graph.read(Site::root(name)).unwrap();
+        let scores: Vec<_> = nodes
+            .iter()
+            .filter(|n| n.object.class == "ScoreEntityData")
+            .collect();
+        assert_eq!(scores.len(), 1, "{name}");
+        let contexts: Vec<_> = nodes
+            .iter()
+            .filter(|n| n.object.class == "ScoreContextEntityData")
+            .collect();
+        let [context] = contexts.as_slice() else {
+            panic!("{name}: one score context");
+        };
+        let keepers = graph
+            .link_targets(&context.site, SCORE_CONTEXT_KEEPER)
+            .unwrap();
+        let [keeper] = keepers.as_slice() else {
+            panic!("{name}: one keeper link");
+        };
+        assert_eq!(keeper.port, EVENT_REP_KEEPER, "{name}");
+        assert_eq!(
+            graph.object(&keeper.site).unwrap().class,
+            "LinkedSchematicChannelReferenceEntityData"
+        );
+        let channel = graph.target_field(&keeper.site, "ChannelAsset").unwrap().0;
+        assert!(channel.ends_with("outrostatechannel"), "{name}: {channel}");
+    }
+    for mode in [SPEED_RUN_MODE, DRIFT_CORNER_MODE] {
+        let nodes = graph.read(Site::root(mode)).unwrap();
+        let mut forwarded = vec![];
+        for node in nodes.iter().filter(|n| {
+            n.site.parents.is_empty() && n.object.class == "LogicPrefabReferenceObjectData"
+        }) {
+            for target in graph.link_targets(&node.site, EVENT_REP_KEEPER).unwrap() {
+                forwarded.push(graph.target_field(&target.site, "ChannelAsset").unwrap().0);
+            }
+        }
+        assert_eq!(forwarded, ["gameplay/drivingscoringlinkchannel"], "{mode}");
+    }
+}
+
+/// Installed content: every activity resolves to its game mode, lifecycle
+/// and spawned logics, registered by its own sub-level.
+#[test]
+fn installed_activity_modes_resolve() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    let mut index =
+        AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+    let content = index.activities().unwrap();
+    for activity in &content.activities {
+        let mode = index
+            .activity_mode(activity)
+            .unwrap_or_else(|e| panic!("{}: {e}", activity.id));
+        let layout = &mode.game_mode.layout;
+        let kinds: Vec<_> = layout
+            .fields
+            .iter()
+            .map(|f| format!("{}:{:?}", f.class.trim_end_matches("EntityData"), f.kind))
+            .collect();
+        eprintln!(
+            "MODE {} {} asset {:?} sub {} buses {} checkpoints {} fields {kinds:?}",
+            activity.id,
+            layout.blueprint,
+            layout.asset,
+            layout.sub_id,
+            layout.bus_count,
+            mode.game_mode.checkpoints.len()
+        );
+        eprintln!("  roles {:?} started {:?}", mode.roles, mode.started);
+        let lc = &mode.game_mode.lifecycle;
+        eprintln!(
+            "  initial {} final {} root {:?} states {:?}",
+            lc.initial,
+            lc.final_state,
+            lc.root_state,
+            lc.states
+                .iter()
+                .map(|s| (s.serializer, s.kind, s.send_rpc_to_client))
+                .collect::<Vec<_>>()
+        );
+        for t in &lc.transitions {
+            eprintln!(
+                "  transition {} {:?} {:?} -> {:?}",
+                t.serializer, t.kind, t.sources, t.target
+            );
+        }
+        for logic in &mode.logics {
+            eprintln!(
+                "  LOGIC {:?} {} asset {:?} sub {} sets {:?} screenshot {:?} fields {:?}",
+                logic.owner,
+                logic.layout.blueprint,
+                logic.layout.asset,
+                logic.layout.sub_id,
+                logic.sets,
+                logic.screenshot,
+                logic
+                    .layout
+                    .fields
+                    .iter()
+                    .map(|f| format!(
+                        "{}#{}:{:?}{}",
+                        f.class.trim_end_matches("EntityData"),
+                        f.object,
+                        f.kind,
+                        f.binding.map(|b| format!("->{b:?}")).unwrap_or_default()
+                    ))
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(mode.key, activity.key);
+        assert_eq!(
+            mode.game_mode.checkpoints.len(),
+            activity.checkpoints.len(),
+            "{}",
+            activity.id
+        );
+    }
+}

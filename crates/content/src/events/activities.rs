@@ -31,6 +31,8 @@ use super::*;
 pub const SPEED_RUN_PREFAB: &str = "gameplay/activities/speedrunprefab";
 pub const DRIFT_CORNER_PREFAB: &str = "gameplay/activities/driftcornerprefab";
 const PERSISTENCE: &str = "gameplay/activities/activitypersistence";
+pub const SPEED_RUN_MODE: &str = "gameplay/activities/speedrungamemode";
+pub const DRIFT_CORNER_MODE: &str = "gameplay/activities/driftcornergamemode";
 pub const SPEED_RUN_LAUNCH: &str = "gameplay/activities/speedrunlaunchlogic";
 pub const SPEED_RUN_COUNTDOWN: &str = "gameplay/activities/speedruncountdownstateplb";
 pub const SPEED_RUN_MAIN: &str = "gameplay/activities/speedrunmainstateplb";
@@ -63,6 +65,11 @@ const TARGET_TIME: u32 = 328_097_537;
 /// Activity prefab interface: the event REP the outro selects and awards
 /// when the result passes (`IntHub` input 1 → eventrep property, `Score`).
 const EVENT_REP: u32 = -21_022_429i32 as u32;
+/// The keeper link both activity outros' `ScoreContext` award through:
+/// `drivingscoringlinkchannel` port 2081069347, which the Gameplay scene's
+/// scoring keepers credit to Total (installed test
+/// `installed_activity_event_rep_credits_total`).
+pub const EVENT_REP_KEEPER: u32 = 2_081_069_347;
 /// Drift-corner prefab interface: the target score.
 const TARGET_SCORE: u32 = -2_056_697_156i32 as u32;
 /// Set-controlled spawner link to the set whose members get the logic.
@@ -1106,6 +1113,9 @@ impl AssetIndex {
 fn outro_stopwatch(nodes: &[Node]) -> Result<f32, Error> {
     only_float(nodes, "StopWatchEntityData", "TriggerOnTime")
 }
+
+mod mode;
+pub use mode::{ActivityMode, LogicOwner, ModeLogic};
 
 #[cfg(test)]
 mod tests;
