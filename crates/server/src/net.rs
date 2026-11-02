@@ -999,7 +999,17 @@ fn flush_owned(
             }
         }
     }
-    while listener.pending_content.is_empty() && listener.pending.is_empty() {
+    // Notifications follow every earlier creation, deletion and state change,
+    // but not plain motion and map snapshots: under a sustained motion inflow
+    // the section queue never empties, and waiting for it starved race
+    // progress, positions and deadlines for 18 s (E1282). The host carries
+    // them with its next replication frames once their objects are sent.
+    while listener.pending_content.is_empty()
+        && listener
+            .pending
+            .iter()
+            .all(nfs_world::session::snapshots_only)
+    {
         let Some(&reply) = listener.pending_rpcs.front() else {
             break;
         };
@@ -1322,7 +1332,14 @@ pub async fn run_world<I: WorldIo>(
         host: binding.host(),
         host_index: 0,
     };
-    let Some(mut host) = Host::new(codec, ids, io.policy(), io.random()) else {
+    // The host draws the session's first words from the injected source; the
+    // AI is keyed by them, so a replay injecting the same words draws alike.
+    let session_words = crate::seeds::SessionWords::default();
+    let random = Box::new(crate::seeds::Tapped::new(
+        io.random(),
+        session_words.clone(),
+    ));
+    let Some(mut host) = Host::new(codec, ids, io.policy(), random) else {
         warn!(connection, "world host: unusable connection ids");
         return WorldEnd::Stopped;
     };
@@ -1432,6 +1449,7 @@ pub async fn run_world<I: WorldIo>(
         }
     };
     let mut listener = players::PlayerListener::new(persona)
+        .with_ai_random(crate::seeds::AiRandom::new(session_words))
         .with_connection(connection)
         .with_challenges(challenges)
         .with_progression(progression)
