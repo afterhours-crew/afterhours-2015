@@ -901,6 +901,184 @@ struct Refused {
     entry: Option<Box<(Section, Vec<nfs_world::participants::HostRpc>)>>,
 }
 
+/// Queue the listener's owned output into the session: the flush, due car
+/// teleports and Speedwall handoffs. Runs after each input and after each
+/// world tick (see `world_tick`), as a live loop pass would.
+fn queue_owned(
+    listener: &mut players::PlayerListener,
+    host: &mut Host,
+    now: u64,
+    connection: u32,
+) -> Result<(), WorldEnd> {
+    if let Err(refused) = flush_owned(listener, host, connection) {
+        // Loud on purpose: the client never receives the refused output
+        // and loses its connection without a reason (E1188).
+        error!(
+            connection,
+            queue = refused.queue,
+            error = ?refused.error,
+            "owned output rejected; world host stopped, the client will lose its connection"
+        );
+        return Err(WorldEnd::Refused {
+            queue: refused.queue,
+            error: refused.error,
+            entry: refused.entry,
+        });
+    }
+    while let Some(command) = listener.due_teleport(now) {
+        let bytes = match command.encode() {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                warn!(connection, ?error, "owned car teleport rejected");
+                return Err(WorldEnd::Stopped);
+            }
+        };
+        match host.queue_content_after_replication(nfs_world::teleport::CONTENT_TARGET, &bytes) {
+            Ok(chunks) => {
+                info!(
+                    connection,
+                    chunks,
+                    participant = command.participant,
+                    vehicle = command.vehicle,
+                    "owned car teleport queued"
+                );
+                listener.teleport_sent();
+            }
+            Err(nfs_world::session::Error::Application(application::Error::Window)) => break,
+            Err(error) => {
+                warn!(connection, ?error, "owned car teleport rejected");
+                return Err(WorldEnd::Stopped);
+            }
+        }
+    }
+    // A reliable boundary after result reporting prevents a later mode
+    // deletion from overtaking its Speedwall handoff under queue pressure.
+    while listener.pending_content.is_empty()
+        && listener.pending.is_empty()
+        && listener.pending_rpcs.is_empty()
+        && listener.pending_entries.is_empty()
+    {
+        let Some(progress) = listener.pending_speedwalls.front() else {
+            break;
+        };
+        let bytes = match progress.encode() {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                warn!(connection, ?error, "owned Speedwall progress rejected");
+                return Err(WorldEnd::Stopped);
+            }
+        };
+        match host.queue_content_after_replication(nfs_world::speedwall::CONTENT_TARGET, &bytes) {
+            Ok(chunks) => {
+                info!(
+                    connection,
+                    chunks,
+                    event = progress.event_id,
+                    "owned Speedwall progress queued"
+                );
+                listener.pending_speedwalls.pop_front();
+            }
+            Err(nfs_world::session::Error::Application(application::Error::Window)) => break,
+            Err(error) => {
+                warn!(connection, ?error, "owned Speedwall handoff rejected");
+                return Err(WorldEnd::Stopped);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Run every world tick up to `now` before the input at `now` is processed.
+///
+/// A tick advances the session's time-driven state (sequences, level poll,
+/// settlement, traffic, roaming rivals, scoring, events) at the tick's own
+/// time on the state all earlier inputs left, then queues the output as a
+/// loop pass does. The steps therefore depend only on the inputs and their
+/// times, not on how many loop passes ran or when: a recorded session holds
+/// the inputs (client datagrams and host sends) but not the idle ticks, and
+/// its replay runs the same steps on the same state (E1282 replayed its AI
+/// differently because the rival cohort and the AI gate followed passes).
+fn world_ticks(
+    listener: &mut players::PlayerListener,
+    host: &mut Host,
+    timing: &mut loop_timing::Timing,
+    now: u64,
+    connection: u32,
+) -> Result<(), WorldEnd> {
+    while let Some(tick) = listener.next_world_tick(now) {
+        listener.release_intro_presentation(host);
+        if let Err(error) = listener.advance_sequences(tick) {
+            warn!(connection, ?error, "sequence world clock rejected");
+            return Err(WorldEnd::Stopped);
+        }
+        timing.record(loop_timing::Stage::Sequences, Instant::now());
+        if let Err(error) = listener.advance_level_poll(tick) {
+            warn!(connection, ?error, "level poll rejected");
+            return Err(WorldEnd::Stopped);
+        }
+        timing.record(loop_timing::Stage::LevelPoll, Instant::now());
+        if let Err(error) = listener.advance_settled(tick) {
+            warn!(connection, ?error, "world car settlement rejected");
+            return Err(WorldEnd::Stopped);
+        }
+        timing.record(loop_timing::Stage::Settled, Instant::now());
+        listener.session_backlog = host.replication_progress().1;
+        if let Err(error) = listener.advance_traffic(tick)
+            && listener.disable_traffic()
+        {
+            warn!(
+                connection,
+                ?error,
+                "owned traffic rejected; spawning disabled for this session"
+            );
+        }
+        timing.record(loop_timing::Stage::Traffic, Instant::now());
+        if let Err(error) = listener.advance_rivals(tick)
+            && listener.disable_rivals()
+        {
+            warn!(
+                connection,
+                ?error,
+                "owned rivals rejected; spawning disabled for this session"
+            );
+        }
+        timing.record(loop_timing::Stage::Rivals, Instant::now());
+        if let Err(error) = listener.advance_scoring(tick) {
+            // Scoring is best effort: a fault disables it for this session
+            // and never closes the world host.
+            warn!(
+                connection,
+                ?error,
+                "owned scoring rejected; scoring disabled for this session"
+            );
+            listener.disable_scoring();
+        }
+        timing.record(loop_timing::Stage::Scoring, Instant::now());
+        listener.replication_origin_ms = host.application().and_then(|a| a.origin_ms());
+        if let Err(error) = listener.advance_events(tick) {
+            // A first fault stages event teardown while retaining delegation.
+            // If teardown itself fails, dropping this session owns all cleanup.
+            if !listener.disable_events() {
+                warn!(
+                    connection,
+                    ?error,
+                    "owned event teardown rejected; closing world"
+                );
+                return Err(WorldEnd::Stopped);
+            }
+            warn!(
+                connection,
+                ?error,
+                "owned event rejected; scheduling event teardown"
+            );
+        }
+        timing.record(loop_timing::Stage::Events, Instant::now());
+        queue_owned(listener, host, tick, connection)?;
+        timing.record(loop_timing::Stage::Queue, Instant::now());
+    }
+    Ok(())
+}
+
 /// Move the listener's owned output into the session in client order:
 /// content, replication, notifications, then entries. A full session window
 /// pauses a queue until a later pass; any other refusal is final, because the
@@ -1439,22 +1617,6 @@ pub async fn run_world<I: WorldIo>(
     loop {
         let advance_started = Instant::now();
         timing.begin(advance_started);
-        listener.release_intro_presentation(&host);
-        if let Err(error) = listener.advance_sequences(io.now_ms()) {
-            warn!(connection, ?error, "sequence world clock rejected");
-            return WorldEnd::Stopped;
-        }
-        timing.record(loop_timing::Stage::Sequences, Instant::now());
-        if let Err(error) = listener.advance_level_poll(io.now_ms()) {
-            warn!(connection, ?error, "level poll rejected");
-            return WorldEnd::Stopped;
-        }
-        timing.record(loop_timing::Stage::LevelPoll, Instant::now());
-        if let Err(error) = listener.advance_settled(io.now_ms()) {
-            warn!(connection, ?error, "world car settlement rejected");
-            return WorldEnd::Stopped;
-        }
-        timing.record(loop_timing::Stage::Settled, Instant::now());
         // Settings the player saved while this session runs.
         if let Some(settings) = ai.changed() {
             listener.set_ai_settings(settings);
@@ -1465,64 +1627,14 @@ pub async fn run_world<I: WorldIo>(
                 "traffic and rival settings applied to this session"
             );
         }
-        listener.session_backlog = host.replication_progress().1;
-        if let Err(error) = listener.advance_traffic(io.now_ms())
-            && listener.disable_traffic()
-        {
-            warn!(
-                connection,
-                ?error,
-                "owned traffic rejected; spawning disabled for this session"
-            );
-        }
-        timing.record(loop_timing::Stage::Traffic, Instant::now());
-        if let Err(error) = listener.advance_rivals(io.now_ms())
-            && listener.disable_rivals()
-        {
-            warn!(
-                connection,
-                ?error,
-                "owned rivals rejected; spawning disabled for this session"
-            );
-        }
-        timing.record(loop_timing::Stage::Rivals, Instant::now());
-        if let Err(error) = listener.advance_scoring(io.now_ms()) {
-            // Scoring is best effort: a fault disables it for this session
-            // and never closes the world host.
-            warn!(
-                connection,
-                ?error,
-                "owned scoring rejected; scoring disabled for this session"
-            );
-            listener.disable_scoring();
-        }
-        timing.record(loop_timing::Stage::Scoring, Instant::now());
-        // Read-only: what the launcher's map shows, after this tick's AI.
+        // Time-driven state advances in `world_ticks`, before each input.
+        // Read-only: what the launcher's map shows, after the last tick's AI.
         if let Some(feed) = &mut map_feed
             && feed.due(io.now_ms())
         {
             feed.publish(listener.map_snapshot(io.now_ms()));
         }
         timing.record(loop_timing::Stage::MapFeed, Instant::now());
-        listener.replication_origin_ms = host.application().and_then(|a| a.origin_ms());
-        if let Err(error) = listener.advance_events(io.now_ms()) {
-            // A first fault stages event teardown while retaining delegation.
-            // If teardown itself fails, dropping this session owns all cleanup.
-            if !listener.disable_events() {
-                warn!(
-                    connection,
-                    ?error,
-                    "owned event teardown rejected; closing world"
-                );
-                return WorldEnd::Stopped;
-            }
-            warn!(
-                connection,
-                ?error,
-                "owned event rejected; scheduling event teardown"
-            );
-        }
-        timing.record(loop_timing::Stage::Events, Instant::now());
         if !listener.files_alive(io.now_ms()) {
             warn!(
                 connection,
@@ -1547,8 +1659,20 @@ pub async fn run_world<I: WorldIo>(
             input = io.next(working) => match (io.admit(&input).await, input) {
                 (Admit::Skip, _) => continue,
                 (Admit::Ended, _) => return WorldEnd::Ended,
-                (Admit::Process, WorldInput::Datagram(raw)) => host.receive(&raw, io.now_ms(), &mut listener),
-                (Admit::Process, WorldInput::Tick) => host.poll(io.now_ms()),
+                (Admit::Process, WorldInput::Datagram(raw)) => {
+                    timing.record(loop_timing::Stage::Receive, Instant::now());
+                    if let Err(end) = world_ticks(&mut listener, &mut host, &mut timing, io.now_ms(), connection) {
+                        return end;
+                    }
+                    host.receive(&raw, io.now_ms(), &mut listener)
+                }
+                (Admit::Process, WorldInput::Tick) => {
+                    timing.record(loop_timing::Stage::Receive, Instant::now());
+                    if let Err(end) = world_ticks(&mut listener, &mut host, &mut timing, io.now_ms(), connection) {
+                        return end;
+                    }
+                    host.poll(io.now_ms())
+                }
                 (Admit::Process, WorldInput::Ignore) => continue,
                 (Admit::Process, WorldInput::Idle) => {
                     info!(connection, "world host idle; closing");
@@ -1569,82 +1693,8 @@ pub async fn run_world<I: WorldIo>(
             io.now_ms(),
             nfs_storage::Timestamp(io.unix_micros().max(0) as u64 / 1_000),
         );
-        if let Err(refused) = flush_owned(&mut listener, &mut host, connection) {
-            // Loud on purpose: the client never receives the refused output
-            // and loses its connection without a reason (E1188).
-            error!(
-                connection,
-                queue = refused.queue,
-                error = ?refused.error,
-                "owned output rejected; world host stopped, the client will lose its connection"
-            );
-            return WorldEnd::Refused {
-                queue: refused.queue,
-                error: refused.error,
-                entry: refused.entry,
-            };
-        }
-        while let Some(command) = listener.due_teleport(io.now_ms()) {
-            let bytes = match command.encode() {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    warn!(connection, ?error, "owned car teleport rejected");
-                    return WorldEnd::Stopped;
-                }
-            };
-            match host.queue_content_after_replication(nfs_world::teleport::CONTENT_TARGET, &bytes)
-            {
-                Ok(chunks) => {
-                    info!(
-                        connection,
-                        chunks,
-                        participant = command.participant,
-                        vehicle = command.vehicle,
-                        "owned car teleport queued"
-                    );
-                    listener.teleport_sent();
-                }
-                Err(nfs_world::session::Error::Application(application::Error::Window)) => break,
-                Err(error) => {
-                    warn!(connection, ?error, "owned car teleport rejected");
-                    return WorldEnd::Stopped;
-                }
-            }
-        }
-        // A reliable boundary after result reporting prevents a later mode
-        // deletion from overtaking its Speedwall handoff under queue pressure.
-        while listener.pending_content.is_empty()
-            && listener.pending.is_empty()
-            && listener.pending_rpcs.is_empty()
-            && listener.pending_entries.is_empty()
-        {
-            let Some(progress) = listener.pending_speedwalls.front() else {
-                break;
-            };
-            let bytes = match progress.encode() {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    warn!(connection, ?error, "owned Speedwall progress rejected");
-                    return WorldEnd::Stopped;
-                }
-            };
-            match host.queue_content_after_replication(nfs_world::speedwall::CONTENT_TARGET, &bytes)
-            {
-                Ok(chunks) => {
-                    info!(
-                        connection,
-                        chunks,
-                        event = progress.event_id,
-                        "owned Speedwall progress queued"
-                    );
-                    listener.pending_speedwalls.pop_front();
-                }
-                Err(nfs_world::session::Error::Application(application::Error::Window)) => break,
-                Err(error) => {
-                    warn!(connection, ?error, "owned Speedwall handoff rejected");
-                    return WorldEnd::Stopped;
-                }
-            }
+        if let Err(end) = queue_owned(&mut listener, &mut host, io.now_ms(), connection) {
+            return end;
         }
         let queue_ms = queue_started.elapsed().as_millis() as u64;
         timing.record(loop_timing::Stage::Queue, Instant::now());

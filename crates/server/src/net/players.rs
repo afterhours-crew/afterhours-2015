@@ -191,6 +191,8 @@ pub(super) struct PlayerListener {
     /// sections kept that queue at 31 of 32 entries all session and held
     /// every later section, garage-return events included, for ~2.6 s).
     pub(in crate::net) session_backlog: usize,
+    /// The world tick the time-driven state last advanced to (see `next_world_tick`).
+    world_tick: Option<u64>,
     glass: crate::glass::Glass,
     customization: crate::customization_timer::Timers,
     driving_time: crate::driving_timer::Timers,
@@ -1105,6 +1107,7 @@ impl PlayerListener {
             pending_returns: VecDeque::new(),
             return_trace_until: 0,
             session_backlog: 0,
+            world_tick: None,
             arrivals: None,
             selected_destinations: Default::default(),
             returns: None,

@@ -5,6 +5,12 @@ use super::*;
 use crate::traffic_content::population::{Focus, Input};
 use nfs_world::participants::Stage;
 
+/// The world tick on which the time-driven state advances (the world loop's
+/// tick; the rival cohort rotates on the same grid).
+const WORLD_TICK_MS: u64 = crate::rival_content::population::COHORT_TICK_MS;
+/// Ticks caught up at most in one go: 30 s of world time.
+const MAX_TICK_CATCH_UP: u64 = 600;
+
 pub(super) fn ai_departures(
     calls: &[nfs_world::participants::HostRpc],
 ) -> Vec<(Section, Vec<nfs_world::participants::HostRpc>)> {
@@ -63,6 +69,23 @@ impl PlayerListener {
             });
         }
         Ok(focus)
+    }
+    /// The next world tick at or before `now` that the time-driven state has
+    /// not advanced to, and records it as done. Ticks lie on the world
+    /// clock's 50 ms grid from the first call; after a gap longer than
+    /// [`MAX_TICK_CATCH_UP`] ticks the grid resumes at `now` (the same rule
+    /// live and in a replay).
+    pub(in crate::net) fn next_world_tick(&mut self, now: u64) -> Option<u64> {
+        let floor = now / WORLD_TICK_MS * WORLD_TICK_MS;
+        let due = match self.world_tick {
+            None => floor,
+            Some(last) if floor.saturating_sub(last) > MAX_TICK_CATCH_UP * WORLD_TICK_MS => floor,
+            Some(last) => last + WORLD_TICK_MS,
+        };
+        (due <= now).then(|| {
+            self.world_tick = Some(due);
+            due
+        })
     }
     pub(in crate::net) fn advance_traffic(
         &mut self,
@@ -155,6 +178,41 @@ impl PlayerListener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The steps depend only on input times: live ticks every 50 ms and a
+    /// replay that only sees the inputs with sends run the same steps.
+    #[test]
+    fn world_ticks_follow_the_world_clock_grid_not_the_loop_passes() {
+        let steps = |inputs: &[u64]| {
+            let mut listener = PlayerListener::new(100);
+            let mut steps = Vec::new();
+            for &now in inputs {
+                while let Some(tick) = listener.next_world_tick(now) {
+                    steps.push((tick, now));
+                }
+            }
+            steps
+        };
+        // Live: every 50 ms tick (with jitter) plus client datagrams.
+        let live = steps(&[
+            1_007, 1_033, 1_051, 1_066, 1_099, 1_101, 1_133, 1_149, 1_150, 1_166,
+        ]);
+        // Replay: the datagrams and the ticks that sent something only.
+        let replay = steps(&[1_007, 1_033, 1_066, 1_099, 1_133, 1_150, 1_166]);
+        let ticks = |s: &[(u64, u64)]| s.iter().map(|(t, _)| *t).collect::<Vec<_>>();
+        assert_eq!(ticks(&live), [1_000, 1_050, 1_100, 1_150]);
+        assert_eq!(ticks(&live), ticks(&replay));
+        // Every step runs before the first input at or after its tick.
+        assert_eq!(live[1], (1_050, 1_051));
+        assert_eq!(replay[1], (1_050, 1_066));
+        // A long gap resumes the grid instead of replaying every tick.
+        let mut listener = PlayerListener::new(100);
+        assert_eq!(listener.next_world_tick(1_000), Some(1_000));
+        assert_eq!(listener.next_world_tick(1_000), None);
+        let far = 1_000 + (MAX_TICK_CATCH_UP + 2) * WORLD_TICK_MS;
+        assert_eq!(listener.next_world_tick(far + 7), Some(far));
+        assert_eq!(listener.next_world_tick(far + 7), None);
+    }
 
     fn unpublished_traffic() -> (
         PlayerListener,
