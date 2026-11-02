@@ -5,6 +5,11 @@
 use super::*;
 use nfs_content::progression::{conditions::Fact, results::Completion};
 
+/// The only score a filtered story completion may compare: the one-based
+/// finishing position the owned event computed (installed build01 filters
+/// `messagefork_top2ornot` and `messagefork_wonornot`).
+pub const POSITION_TAG: &str = "gameplay/scoring/scoretags/positionscoretag";
+
 impl Content {
     pub fn with_objective_results(mut self, rules: Vec<Completion>) -> Result<Self, Failure> {
         let main = self.catalog.objective_ids(Branch::Main);
@@ -20,6 +25,9 @@ impl Content {
                     || !ids.insert(r.objective)
                     || r.categories.is_empty()
                     || r.categories.len() > 128
+                    || r.requirement.as_ref().is_some_and(|q| {
+                        q.tag != POSITION_TAG || q.any.is_empty() || q.any.len() > 8
+                    })
                     || !r.enabled.facts().any(|f| f == Fact::Active(r.objective))
                     || r.enabled.facts().any(|f| match f {
                         Fact::Active(id) | Fact::Completed(id) => !all.contains(&id),
@@ -42,9 +50,15 @@ impl Content {
     /// Attribute an owned completed event using its exact authored categories
     /// and the account's committed conditions. Unknown condition inputs fail;
     /// an inactive story variant is not silently paid as an ordinary attempt.
+    /// A filtered objective completes only when the one-based finishing
+    /// `position` passes its authored filters; otherwise the attempt is an
+    /// ordinary result and the objective stays active (E1026: the drift contest
+    /// lost 4th of 4 stayed available; 034_nar's direct reporter completed on
+    /// a 2nd place).
     pub fn result_objective(
         &self,
         categories: &BTreeSet<u32>,
+        position: i32,
         loaded: &Loaded,
     ) -> Result<Option<u64>, Failure> {
         let selected: Vec<_> = self
@@ -71,6 +85,13 @@ impl Content {
         {
             return Err(Failure::ProfileConfig);
         }
+        if rule
+            .requirement
+            .as_ref()
+            .is_some_and(|requirement| !requirement.accepts(position))
+        {
+            return Ok(None);
+        }
         Ok(Some(rule.objective))
     }
 }
@@ -89,6 +110,7 @@ mod tests {
                     objective: 30,
                     categories: BTreeSet::from([71]),
                     enabled: Condition::all(&[Fact::Active(30), Fact::PositiveInt(id)]).unwrap(),
+                    requirement: None,
                 }])
         };
         assert!(make(99).is_err());
@@ -113,12 +135,82 @@ mod tests {
                     .insert(42, BTreeMap::from([(INTS, Value::Int(value))]));
             }
             let loaded = tables().view(&snapshot).unwrap();
-            let result = content.result_objective(&BTreeSet::from([71]), &loaded);
+            let result = content.result_objective(&BTreeSet::from([71]), 1, &loaded);
             if value.is_some_and(|v| v > 0) {
                 assert_eq!(result.unwrap(), Some(30));
             } else {
                 assert!(result.is_err());
             }
         }
+    }
+    /// Story attribution per authored result path (installed build01): the
+    /// direct sprint reporters complete on any finish (E1026: 034_nar
+    /// advanced from a 2nd place), the drift contest's `messagefork_top2ornot`
+    /// completes on position 1 or 2 only (E1026: a 4th of 4 left 029_nar
+    /// available, the win completed it) and `messagefork_wonornot` on a win.
+    #[test]
+    fn story_attribution_follows_each_authored_result_path() {
+        use nfs_content::progression::results::{Compare, Requirement};
+        let rule = |requirement: Option<Vec<(Compare, i32)>>| {
+            Content::from_json(&combined())
+                .unwrap()
+                .with_objective_results(vec![Completion {
+                    objective: 30,
+                    categories: BTreeSet::from([71]),
+                    enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
+                    requirement: requirement.map(|any| Requirement {
+                        tag: POSITION_TAG.into(),
+                        any,
+                    }),
+                }])
+                .unwrap()
+        };
+        let (_, _, mut snapshot) = local();
+        for id in [10, 20, 30] {
+            snapshot.tables.get_mut(&OBJECTIVES).unwrap().rows.insert(
+                id,
+                BTreeMap::from([
+                    (ACTIVE, Value::Int(i32::from(id == 30))),
+                    (COMPLETED, Value::Int(i32::from(id != 30))),
+                ]),
+            );
+        }
+        let loaded = tables().view(&snapshot).unwrap();
+        let outcomes = |content: &Content| -> Vec<Option<u64>> {
+            (1..=4)
+                .map(|position| {
+                    content
+                        .result_objective(&BTreeSet::from([71]), position, &loaded)
+                        .unwrap()
+                })
+                .collect()
+        };
+        // Sprint story (direct reporter): lost and won both complete.
+        assert_eq!(outcomes(&rule(None)), [Some(30); 4]);
+        // Drift contest story (top 2): the win and 2nd complete; 3rd/4th do not.
+        assert_eq!(
+            outcomes(&rule(Some(vec![(Compare::Equal, 1), (Compare::Equal, 2)]))),
+            [Some(30), Some(30), None, None]
+        );
+        // Won-or-not: only the win.
+        assert_eq!(
+            outcomes(&rule(Some(vec![(Compare::Equal, 1)]))),
+            [Some(30), None, None, None]
+        );
+        // Another score tag has no owned source: refused at preparation.
+        assert!(
+            Content::from_json(&combined())
+                .unwrap()
+                .with_objective_results(vec![Completion {
+                    objective: 30,
+                    categories: BTreeSet::from([71]),
+                    enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
+                    requirement: Some(Requirement {
+                        tag: "gameplay/scoring/scoretags/driftscoretag".into(),
+                        any: vec![(Compare::Greater, 1)],
+                    }),
+                }])
+                .is_err()
+        );
     }
 }
