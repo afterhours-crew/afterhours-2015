@@ -17,12 +17,71 @@ const DETAILS: u32 = 109_263_670;
 const MANAGER: u32 = (-1_713_696_348i32) as u32;
 const PARTICIPANT: u32 = (-1_232_400_965i32) as u32;
 const GAMEPLAY: &str = "levels/genesis01/gameplay";
+/// The reporter's result link into a filter prefab (installed build01).
+const RESULT: u32 = 1_108_556_351;
+/// ScoreResultFilterEntityData's event when the result's score passes.
+const PASSED: u32 = 519_031_723;
+const MAX_FILTERS: usize = 8;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Completion {
     pub objective: u64,
     pub categories: BTreeSet<u32>,
     pub enabled: Condition,
+    /// None: every reported result completes the objective. Some: only a
+    /// result whose score passes one of the authored filters does.
+    pub requirement: Option<Requirement>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Compare {
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+}
+impl Compare {
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "CompareOp_Equal" => Self::Equal,
+            "CompareOp_NotEqual" => Self::NotEqual,
+            "CompareOp_Less" => Self::Less,
+            "CompareOp_LessOrEqual" => Self::LessOrEqual,
+            "CompareOp_Greater" => Self::Greater,
+            "CompareOp_GreaterOrEqual" => Self::GreaterOrEqual,
+            _ => return None,
+        })
+    }
+    pub fn holds(self, value: i32, against: i32) -> bool {
+        match self {
+            Self::Equal => value == against,
+            Self::NotEqual => value != against,
+            Self::Less => value < against,
+            Self::LessOrEqual => value <= against,
+            Self::Greater => value > against,
+            Self::GreaterOrEqual => value >= against,
+        }
+    }
+}
+
+/// An objective completed through a result filter prefab (installed build01:
+/// `missionprefabs/messagefork_top2ornot` fires its completing output when the
+/// position score equals 1 or 2; `messagefork_wonornot` when it equals 1).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Requirement {
+    /// The lower-case score-tag asset every filter compares.
+    pub tag: String,
+    /// The result passes when any (operation, score) holds.
+    pub any: Vec<(Compare, i32)>,
+}
+impl Requirement {
+    pub fn accepts(&self, score: i32) -> bool {
+        self.any
+            .iter()
+            .any(|&(op, against)| op.holds(score, against))
+    }
 }
 
 impl AssetIndex {
@@ -86,6 +145,70 @@ fn direct<S: Source>(
     }
 }
 
+/// A completion through a result-filter prefab instance: every server source
+/// of the prefab output that completes the objective must be a
+/// ScoreResultFilter on one score tag, and every filter must read the same
+/// reporter's result link. Any other node or wiring is refused.
+fn filtered<S: Source>(
+    graph: &mut Graph<S>,
+    reference: &Site,
+    output: u32,
+) -> Result<(Site, Requirement), Error> {
+    let child = graph.target_field(reference, "Blueprint")?;
+    let mut interface = reference.clone();
+    interface.parents.push(Frame {
+        bus: reference.bus.clone(),
+        reference: reference.key.clone(),
+    });
+    interface.key = child.clone();
+    interface.bus = child;
+    interface.key = graph.target_field(&interface, "Interface")?;
+    let sources = graph.event_sources(&interface, output)?;
+    if sources.is_empty() || sources.len() > MAX_FILTERS {
+        return Err(bad("objective result filter count"));
+    }
+    let mut tag = None;
+    let mut reporter = None;
+    let mut any = Vec::new();
+    for (site, event) in sources {
+        let object = graph.object(&site)?;
+        if object.class != "ScoreResultFilterEntityData" || event != PASSED {
+            return Err(bad("unsupported objective result filter"));
+        }
+        let op = object
+            .fields
+            .get("CompareOperation")
+            .and_then(Value::as_enum_name)
+            .and_then(Compare::from_name)
+            .ok_or_else(|| bad("objective result filter operation"))?;
+        let score = match object.fields.get("Score") {
+            Some(Value::Int32(v)) => *v,
+            Some(Value::UInt32(v)) => {
+                i32::try_from(*v).map_err(|_| bad("objective result filter score"))?
+            }
+            _ => return Err(bad("objective result filter score")),
+        };
+        let scored = graph.target_field(&site, "ScoreId")?.0;
+        if *tag.get_or_insert_with(|| scored.clone()) != scored {
+            return Err(bad("objective result filters compare different scores"));
+        }
+        let source = graph.linked_source(&site, 0)?;
+        if source.port != RESULT
+            || graph.object(&source.site)?.class != "ParticipantResultReporterEntityData"
+        {
+            return Err(bad("objective result filter input"));
+        }
+        if *reporter.get_or_insert_with(|| source.site.clone()) != source.site {
+            return Err(bad("objective result filters read different reporters"));
+        }
+        any.push((op, score));
+    }
+    let (Some(tag), Some(reporter)) = (tag, reporter) else {
+        return Err(bad("objective result filter count"));
+    };
+    Ok((reporter, Requirement { tag, any }))
+}
+
 fn read<S: Source>(
     graph: &mut Graph<S>,
     nodes: &[Node],
@@ -108,7 +231,17 @@ fn read<S: Source>(
         if !found.insert(objective) {
             return Err(bad("duplicate result objective"));
         }
-        let (reporter, port) = super::delays::server_source(graph, &node.site, COMPLETE)?;
+        let (source, port) = super::delays::server_source(graph, &node.site, COMPLETE)?;
+        let (reporter, port, requirement) = if graph
+            .object(&source)?
+            .class
+            .ends_with("ReferenceObjectData")
+        {
+            let (reporter, requirement) = filtered(graph, &source, port)?;
+            (reporter, REPORTED, Some(requirement))
+        } else {
+            (source, port, None)
+        };
         let object = graph.object(&reporter)?;
         if port != REPORTED
             || object.class != "ParticipantResultReporterEntityData"
@@ -193,6 +326,7 @@ fn read<S: Source>(
             objective,
             categories,
             enabled,
+            requirement,
         });
     }
     if &found != objectives {

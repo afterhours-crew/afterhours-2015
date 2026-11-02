@@ -34,12 +34,13 @@ pub mod lifecycle;
 pub mod request;
 
 /// Native waypoint-channel command, shared by races and solo story drives.
+/// The second flag is the authored DoDrift (E1284: drift contest and drift
+/// trial goals carry `[false, true]`, races `[false, false]`); the word is
+/// the authored lap count (circuit 2, drift contest 7).
 pub(crate) fn route_goal(
     mode: &nfs_content::events::GameMode,
 ) -> Result<goto_waypoint::Initial, Error> {
-    if mode.drift != Some(false) {
-        return Err(Error::Unsupported);
-    }
+    let drift = mode.drift.ok_or(Error::Unsupported)?;
     if mode.points.is_empty()
         || mode.points.len() > goto_waypoint::MAX_WAYPOINTS
         || mode.points.len() != mode.checkpoints.len()
@@ -54,7 +55,7 @@ pub(crate) fn route_goal(
         waypoint: 0,
         word: mode.laps,
         points: mode.points.iter().map(|p| p.map(f32::to_bits)).collect(),
-        flags: [false, false],
+        flags: [false, drift],
         radius: 150f32.to_bits(),
         progress_updates: true,
     })
@@ -90,7 +91,261 @@ pub enum State {
     /// Spawn-AI prefab state after its wait; distinct from the root main state.
     AiSpawned,
 }
-const STATES: [(State, &str, &str); 12] = [
+/// The installed game-mode families this server models, by the launched
+/// mode's root asset. Event ids do not name their family reliably
+/// (`drifttrial_029` launches the time-trial mode), the mode asset does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Family {
+    Sprint,
+    Circuit,
+    TimeTrial,
+    DriftTrial,
+    DriftContest,
+}
+impl Family {
+    pub fn of(game_mode: &str) -> Option<Self> {
+        Some(match game_mode {
+            "gameplay/gamemodes/racegamemode" => Self::Sprint,
+            "gameplay/gamemodes/circuitracegamemode" => Self::Circuit,
+            "gameplay/gamemodes/timetrialgamemode" => Self::TimeTrial,
+            "gameplay/gamemodes/drifttrialgamemode" => Self::DriftTrial,
+            "gameplay/gamemodes/driftcontestgamemode" => Self::DriftContest,
+            _ => return None,
+        })
+    }
+    /// The mode's sound logic, created with the game mode (E1284: races
+    /// `gamemodesoundplb`, drift contests the unruly variant, trials none).
+    pub fn sound(self) -> Option<&'static str> {
+        match self {
+            Self::Sprint | Self::Circuit => Some(request::SOUND),
+            Self::DriftContest => Some("gameplay/gamemodes/gamemodesoundunrulyplb"),
+            Self::TimeTrial | Self::DriftTrial => None,
+        }
+    }
+    /// The intro sequence (drift modes play the drift intro, E1284).
+    pub fn intro_sequence(self) -> &'static str {
+        match self {
+            Self::Sprint | Self::Circuit | Self::TimeTrial => request::INTRO_SEQUENCE,
+            Self::DriftTrial | Self::DriftContest => "gameplay/sequences/driftintrosequence",
+        }
+    }
+    /// Whether the host plays the countdown sequence. The time trial's
+    /// countdown state completes in the intro's completion frame without one
+    /// (E1284: both official time_trial_027 attempts).
+    pub fn countdown_sequence(self) -> bool {
+        self != Self::TimeTrial
+    }
+    /// The result-tracking logic created with the race logics, if any.
+    pub fn result_tracking(self) -> Option<&'static str> {
+        match self {
+            Self::Sprint | Self::Circuit => Some(request::RESULT_TRACKING),
+            Self::TimeTrial => Some("gameplay/scoring/timetrialeventresulttrackinglogic"),
+            Self::DriftTrial | Self::DriftContest => None,
+        }
+    }
+    /// Whether the race's ongoing position score runs (races only).
+    pub fn ongoing_score(self) -> bool {
+        matches!(self, Self::Sprint | Self::Circuit)
+    }
+    /// The results logic the finish creates; it presents the shared result,
+    /// reward and group-play values.
+    pub fn results_logic(self) -> &'static str {
+        match self {
+            Self::Sprint | Self::Circuit => request::OUTRO,
+            Self::TimeTrial => "gameplay/scoring/timetrialeventresultanalysislogic",
+            Self::DriftTrial => "gameplay/scoring/drifttrialeventresultanalysislogic",
+            Self::DriftContest => "gameplay/scoring/driftcontesteventresultanalysislogic",
+        }
+    }
+    /// Whether a finish ranks the participants by crossing order. A time
+    /// trial is judged against its target instead (E1284: target-93
+    /// position 1 beaten, 0 not).
+    pub fn ranked(self) -> bool {
+        matches!(self, Self::Sprint | Self::Circuit)
+    }
+    /// The account's 2050/71 `COMP` value this family records (E1284 census
+    /// of all official EVEN replies, 273 rows): circuit and drift contest 1,
+    /// time and drift trials 0, sprints their 0-based best position.
+    pub fn record_completion(self) -> RecordCompletion {
+        match self {
+            Self::Sprint => RecordCompletion::Position,
+            Self::Circuit | Self::DriftContest => RecordCompletion::Constant(1),
+            Self::TimeTrial | Self::DriftTrial => RecordCompletion::Constant(0),
+        }
+    }
+}
+
+/// How an event record's `COMP` field is written (for the records owner).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecordCompletion {
+    /// The best 0-based finishing position.
+    Position,
+    /// The same value for every attempt of the family.
+    Constant(u32),
+}
+
+/// The lifecycle states the host calls, resolved from the installed mode's
+/// authored state graph rather than from fixed prefab names. Every family
+/// shares the mechanism (E1284: selectors from the prepared layouts match
+/// the official host calls in each family); the prefabs differ
+/// (`waypointgamemodestateprefab`, `drifttrialwaypointgamemodestateprefab`,
+/// `timedeventgamemodestateprefab`), and finish, result reporting, the
+/// root's secondary state, the DNF state and the race-position collector are
+/// optional.
+fn resolve_states(event: &Event) -> Result<BTreeMap<State, usize>, Error> {
+    use nfs_content::events::lifecycle::{StateKind, TransitionKind};
+    let lifecycle = &event.game_mode.lifecycle;
+    let fields = &event.game_mode.layout.fields;
+    let kind = |serializer: usize| {
+        lifecycle
+            .states
+            .iter()
+            .find(|s| s.serializer == serializer)
+            .map(|s| s.kind)
+    };
+    let unique_state = |wanted: StateKind| -> Result<usize, Error> {
+        let mut found = lifecycle.states.iter().filter(|s| s.kind == wanted);
+        let state = found.next().ok_or(Error::Unsupported)?;
+        if found.next().is_some() {
+            return Err(Error::DuplicateObject);
+        }
+        Ok(state.serializer)
+    };
+    let unique_transition = |wanted: TransitionKind| -> Result<&_, Error> {
+        let mut found = lifecycle.transitions.iter().filter(|t| t.kind == wanted);
+        let transition = found.next().ok_or(Error::Unsupported)?;
+        if found.next().is_some() {
+            return Err(Error::DuplicateObject);
+        }
+        Ok(transition)
+    };
+    // The single target of the transitions of `wanted` kind leaving `source`.
+    let next = |source: usize, wanted: TransitionKind| -> Result<Option<usize>, Error> {
+        let targets: BTreeSet<_> = lifecycle
+            .transitions
+            .iter()
+            .filter(|t| {
+                t.kind == wanted
+                    && t.sources
+                        .iter()
+                        .any(|s| s.port == 0 && s.serializer == source)
+            })
+            .filter_map(|t| t.target.filter(|e| e.port == 0).map(|e| e.serializer))
+            .collect();
+        match targets.len() {
+            0 => Ok(None),
+            1 => Ok(targets.into_iter().next()),
+            _ => Err(Error::DuplicateObject),
+        }
+    };
+    let spawner = |name: &str| -> Result<usize, Error> {
+        event
+            .sequences
+            .iter()
+            .find(|s| s.layout.blueprint == name)
+            .and_then(|s| s.spawner)
+            .ok_or(Error::Unsupported)
+    };
+    let mut states = BTreeMap::from([(State::Root, 0)]);
+    let countdown = unique_state(StateKind::Countdown)?;
+    let waypoints = unique_state(StateKind::Waypoints)?;
+    let waiting = unique_state(StateKind::WaitForAi)?;
+    states.insert(State::Countdown, countdown);
+    states.insert(State::Waypoints, waypoints);
+    states.insert(State::WaitForAi, waiting);
+    let final_state = lifecycle.final_state;
+    if kind(final_state) != Some(StateKind::Simple) {
+        return Err(Error::Unsupported);
+    }
+    states.insert(State::Final, final_state);
+    let dnf = unique_transition(TransitionKind::Dnf)?;
+    if !dnf
+        .sources
+        .iter()
+        .any(|s| s.port == 0 && s.serializer == waypoints)
+    {
+        return Err(Error::Unsupported);
+    }
+    states.insert(State::Dnf, dnf.serializer);
+    states.insert(
+        State::DnfTriggered,
+        unique_transition(TransitionKind::DnfTriggered)?.serializer,
+    );
+    let spawned = next(waiting, TransitionKind::Completed)?.ok_or(Error::Unsupported)?;
+    if kind(spawned) != Some(StateKind::GameMode) {
+        return Err(Error::Unsupported);
+    }
+    states.insert(State::AiSpawned, spawned);
+    // The root's secondary state, entered at departure (none in time trials).
+    if let Some(main) = lifecycle.root_state {
+        if kind(main) != Some(StateKind::GameMode) {
+            return Err(Error::Unsupported);
+        }
+        states.insert(State::Main, main);
+    }
+    let outro = spawner(request::OUTRO_SEQUENCE)?;
+    // Result reporting follows the outro when a state sits between it and
+    // the final state (absent in the drift trial: its root state does).
+    if let Some(reporting) = next(outro, TransitionKind::Completed)?
+        && reporting != final_state
+    {
+        if kind(reporting) != Some(StateKind::GameMode)
+            || next(reporting, TransitionKind::Completed)? != Some(final_state)
+        {
+            return Err(Error::Unsupported);
+        }
+        states.insert(State::ResultReporting, reporting);
+    }
+    // A finish state between the finish line and the outro (races only).
+    if let Some(finish) = next(waypoints, TransitionKind::FinishLine)?
+        && finish != outro
+    {
+        if kind(finish) != Some(StateKind::GameMode)
+            || next(finish, TransitionKind::Completed)? != Some(outro)
+        {
+            return Err(Error::Unsupported);
+        }
+        states.insert(State::Finish, finish);
+    }
+    if let Some(target) = dnf.target.filter(|e| e.port == 0).map(|e| e.serializer)
+        && target != final_state
+    {
+        if kind(target) != Some(StateKind::GameMode) {
+            return Err(Error::Unsupported);
+        }
+        states.insert(State::DnfState, target);
+    }
+    // The ongoing race-position collector and its local notification.
+    let collector = |class: &str| {
+        let mut found = fields
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.asset == STANDINGS && f.class == class);
+        match (found.next(), found.next()) {
+            (None, _) => Ok(None),
+            (Some((index, _)), None) => Ok(Some(index)),
+            _ => Err(Error::DuplicateObject),
+        }
+    };
+    match (
+        collector("EventInfoPresentationDataCollectorEntityData")?,
+        collector("IntParticipantPropertyClientNotificationEntityData")?,
+    ) {
+        (Some(positions), Some(local)) => {
+            states.insert(State::Positions, positions);
+            states.insert(State::LocalPosition, local);
+        }
+        (None, None) => {}
+        _ => return Err(Error::Unsupported),
+    }
+    Ok(states)
+}
+const STANDINGS: &str = "gameplay/gamemodes/ongoingscoringprefab";
+
+/// The race family's former fixed table, kept as the installed regression
+/// oracle for the structural resolution above.
+#[cfg(test)]
+pub(crate) const RACE_STATES: [(State, &str, &str); 12] = [
     (
         State::Main,
         "gameplay/gamemodes/racegamemode",
@@ -336,6 +591,7 @@ pub enum Owner {
 #[derive(Clone, Debug)]
 pub struct Content {
     event: Event,
+    family: Family,
     category: String,
     record_id: u32,
     speedwall_event: u32,
@@ -388,7 +644,7 @@ impl Content {
         if event
             .game_mode
             .standings_interval
-            .is_none_or(|interval| !interval.is_finite() || !(0.01..=60.).contains(&interval))
+            .is_some_and(|interval| !interval.is_finite() || !(0.01..=60.).contains(&interval))
         {
             return Err(Error::Bound);
         }
@@ -465,30 +721,15 @@ impl Content {
             .collect::<Result<Vec<_>, Error>>()?;
         let creation = CreationContent::new(catalogs, profiles.into_iter().collect())?;
         let fields = &event.game_mode.layout.fields;
-        let mut states = BTreeMap::from([(State::Root, 0)]);
-        for (state, asset, class) in STATES {
-            let mut found = fields
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| f.asset == asset && f.class == class);
-            let (index, _) = found.next().ok_or(Error::Unsupported)?;
-            if found.next().is_some() {
-                return Err(Error::DuplicateObject);
-            }
+        let family = Family::of(&event.game_mode.layout.blueprint).ok_or(Error::Unsupported)?;
+        let states = resolve_states(&event)?;
+        for &index in states.values() {
             selector(&event.game_mode.layout, index)?;
-            states.insert(state, index);
         }
-        let waiting: Vec<_> = fields
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.class == "WaitForAllAiToSpawnStateEntityData")
-            .collect();
-        match waiting.as_slice() {
-            [(index, _)] => {
-                selector(&event.game_mode.layout, *index)?;
-                states.insert(State::WaitForAi, *index);
-            }
-            _ => return Err(Error::Unsupported),
+        // The ongoing race-position collector and its repeating timer exist
+        // together: race families have both, score/time families neither.
+        if states.contains_key(&State::Positions) != event.game_mode.standings_interval.is_some() {
+            return Err(Error::Bound);
         }
         if fields.first().map(|f| f.kind) != Some(Kind::GameModeRoot)
             || event.game_mode.checkpoints.is_empty()
@@ -510,6 +751,7 @@ impl Content {
         }
         let content = Self {
             event,
+            family,
             category,
             record_id,
             speedwall_event: record_id,
@@ -520,14 +762,16 @@ impl Content {
             awards: None,
             discovery: BTreeSet::new(),
         };
-        for name in [
-            request::INTRO_SEQUENCE,
-            request::COUNTDOWN_SEQUENCE,
-            request::OUTRO_SEQUENCE,
-        ] {
-            content.sequence(name)?;
+        content.sequence(family.intro_sequence())?;
+        if family.countdown_sequence() {
+            content.sequence(request::COUNTDOWN_SEQUENCE)?;
         }
-        content.spawner(request::INTRO_SEQUENCE)?;
+        content.sequence(request::OUTRO_SEQUENCE)?;
+        // A time trial is judged against its authored target.
+        if family == Family::TimeTrial && content.event.game_mode.target_time.is_none() {
+            return Err(Error::Unsupported);
+        }
+        content.spawner(family.intro_sequence())?;
         content.spawner(request::OUTRO_SEQUENCE)?;
         for name in [request::IN_GAME_MODE, request::COOLDOWN] {
             content.scene_logic(name)?;
@@ -616,6 +860,13 @@ impl Content {
     /// participant count. Last place selects "other"; remaining positions clamp
     /// to the fourth tier. Departures must not reduce `participants`.
     pub fn rewards_for_finish(&self, finish: Finish) -> Result<Rewards, Error> {
+        // A missed time-trial target pays no event reward: the installed
+        // time-trial result analysis switches its reward factor between
+        // Gold 1.0 and Failed 0.0 (inferred; E1284's failed attempt still
+        // reported the driving-category REP).
+        if self.target_beaten(finish) == Some(false) {
+            return Ok(Rewards { cash: 0, rep: 0 });
+        }
         let position = usize::try_from(finish.position).map_err(|_| Error::Bound)?;
         if !(1..=nfs_world::race_progress::MAX_PARTICIPANTS).contains(&finish.participants)
             || position == 0
@@ -633,6 +884,23 @@ impl Content {
             None => Err(Error::Unsupported),
         }
     }
+    /// Whether a time trial's finish beat its authored target; None for the
+    /// other families. The boundary (a time equal to the target beats it) is
+    /// inferred; E1284 shows only clear wins (71.0 s) and losses.
+    pub fn target_beaten(&self, finish: Finish) -> Option<bool> {
+        let target = self.event.game_mode.target_time?;
+        (self.family == Family::TimeTrial)
+            .then(|| f64::from(finish.race_ms) <= f64::from(target) * 1000.)
+    }
+    /// The Speedwall progress position (E1284 target 93): races send the
+    /// one-based placing, a time trial 1 when its target was beaten and 0
+    /// when not.
+    pub fn speedwall_position(&self, finish: Finish) -> Result<u32, Error> {
+        match self.target_beaten(finish) {
+            Some(beaten) => Ok(u32::from(beaten)),
+            None => u32::try_from(finish.position).map_err(|_| Error::Bound),
+        }
+    }
     /// Prepare every authored opponent preset off the socket worker. The same
     /// immutable vehicle definitions serve garages, roaming rivals and events.
     pub fn with_ai(
@@ -643,7 +911,10 @@ impl Content {
         if !self.event.ai.spawns.is_empty() {
             self.race_goal()?;
             self.outro_goals()?;
-            if self.event.game_mode.pacing.is_none() || self.event.placement_rewards.is_none() {
+            // Ranked families pay opponents' placings; a time trial does not.
+            if self.event.game_mode.pacing.is_none()
+                || (self.family.ranked() && self.event.placement_rewards.is_none())
+            {
                 return Err(Error::Unsupported);
             }
             self.ai = Some(std::sync::Arc::new(crate::event_ai::Content::new(
@@ -772,9 +1043,27 @@ impl Content {
     pub fn game_mode_layout(&self) -> &Layout {
         &self.event.game_mode.layout
     }
-    /// The game-mode serializer index of a lifecycle state.
+    /// The game-mode serializer index of a lifecycle state. Panics for a state
+    /// this family does not author; use [`Self::has_state`] for optional ones.
     pub fn state(&self, state: State) -> usize {
         self.states[&state]
+    }
+    /// Whether this event's mode authors `state` (finish, result reporting,
+    /// the root's secondary state, the DNF state and the standings are
+    /// family-specific).
+    pub fn has_state(&self, state: State) -> bool {
+        self.states.contains_key(&state)
+    }
+    pub fn family(&self) -> Family {
+        self.family
+    }
+    /// This family's intro sequence blueprint.
+    pub fn intro_sequence(&self) -> &'static str {
+        self.family.intro_sequence()
+    }
+    /// The account record's `COMP` rule for this event's family (E1284).
+    pub fn record_completion(&self) -> RecordCompletion {
+        self.family.record_completion()
     }
     pub fn logic(&self, owner: Owner, name: &str, occurrence: usize) -> Result<&Layout, Error> {
         let list = match owner {
@@ -901,7 +1190,7 @@ impl Content {
             .transpose()?;
         let total_rep = results.map(|r| self.result_rep(r)).transpose()?;
         let driving = layout.blueprint == request::DRIVING_STYLE;
-        let outro = layout.blueprint == request::OUTRO;
+        let outro = layout.blueprint == self.family.results_logic();
         let awards = layout.blueprint == request::AWARDS;
         if results.and_then(|r| r.awards).is_some_and(|a| {
             a.rep < 0
@@ -979,7 +1268,7 @@ impl Content {
     pub fn result_rep(&self, results: Results<'_>) -> Result<i32, Error> {
         let rewards = self.rewards_for_finish(results.finish)?;
         Ok(self
-            .logic(Owner::GameMode, request::OUTRO, 0)?
+            .logic(Owner::GameMode, self.family.results_logic(), 0)?
             .fields
             .iter()
             .filter(|f| presented(f) == Some(Presented::Category))
@@ -1055,7 +1344,7 @@ impl Content {
                 participant,
                 start_seconds,
                 age_seconds: 0.,
-                members: BTreeSet::from([self.spawner(request::INTRO_SEQUENCE)?]),
+                members: BTreeSet::from([self.spawner(self.intro_sequence())?]),
                 laps: self.event.game_mode.laps,
                 waypoints,
             },
@@ -1124,8 +1413,27 @@ impl Content {
         reference: Option<u16>,
         arguments: Arguments,
     ) -> Result<Call, Error> {
-        let selector = selector(&self.event.game_mode.layout, self.state(state))?;
+        let index = *self.states.get(&state).ok_or(Error::Unsupported)?;
+        let selector = selector(&self.event.game_mode.layout, index)?;
         call(world, game_mode, selector, method, reference, arguments)
+    }
+    /// A call on a lifecycle state this mode may not author (finish, result
+    /// reporting, the root's secondary state, the DNF state, standings): None
+    /// when the family has no such state, as the official host sends nothing.
+    pub fn optional_state_call(
+        &self,
+        world: &World,
+        game_mode: u16,
+        state: State,
+        method: u32,
+        reference: Option<u16>,
+        arguments: Arguments,
+    ) -> Result<Option<Call>, Error> {
+        if !self.has_state(state) {
+            return Ok(None);
+        }
+        self.state_call(world, game_mode, state, method, reference, arguments)
+            .map(Some)
     }
     /// A call on a game-mode serializer by index (sequence spawner states).
     pub fn field_call(
@@ -1200,7 +1508,7 @@ impl Content {
     /// first value 0, second value 1, unset Booleans and selector 0 are the
     /// official intro goal's; the RPC serial is a new component's first one.
     pub fn intro_goals(&self) -> Result<Option<Vec<RecordInitial>>, Error> {
-        let Some(goto) = self.sequence(request::INTRO_SEQUENCE)?.goto else {
+        let Some(goto) = self.sequence(self.intro_sequence())?.goto else {
             return Ok(None);
         };
         Ok(Some(goto_goals(goto)?))
@@ -1420,5 +1728,7 @@ pub fn is_asset(world: &World, ghost: u16, asset: Asset) -> bool {
         Some(RecordInitial::Entity { prefix, .. }) if prefix.asset == asset)
 }
 
+#[cfg(test)]
+pub(crate) mod installed_tests;
 #[cfg(test)]
 pub(crate) mod tests;

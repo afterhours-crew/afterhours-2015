@@ -840,6 +840,8 @@ fn extract_inner(
                 pacing,
                 standings_interval,
                 laps,
+                event_time: None,
+                target_time: None,
             },
         },
         roster,
