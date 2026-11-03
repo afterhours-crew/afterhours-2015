@@ -51,6 +51,7 @@ pub(in crate::net::players) const ADD_TO_SET: &str =
     "gameplay/collectibles/addparticipanttosetlogic";
 pub(in crate::net::players) const PARTICIPANT_LOGIC: &str =
     "gameplay/collectibles/donutparticipantlogic";
+const DONOR_LOGIC: &str = "gameplay/collectibles/donorcarparticipantlogic";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::net::players) enum Phase {
@@ -372,6 +373,70 @@ impl PlayerListener {
         Ok(frame)
     }
 
+    /// A donor car's accepted prompt (E1285, 8/8): in the next frame the
+    /// host creates `donorcargamemode` with the participant in its initial
+    /// state, the mode's `donorcarparticipantlogic` and the spot's message
+    /// logic; the mode ends with the commit's frame (`credited_spot`).
+    /// `Ok(false)` without the spot's mode (the completion then needs none).
+    pub(in crate::net::players) fn donor_launch(
+        &mut self,
+        content: &crate::collectibles::Content,
+        participant: u16,
+        key: u32,
+    ) -> Result<bool, replication::Error> {
+        let modes = content.modes();
+        let Some(logic) = modes.logic_index(key, DONOR_LOGIC) else {
+            return Ok(false);
+        };
+        if self.collectibles.runs.contains_key(&(participant, key))
+            || self.collectibles.runs.len() >= crate::collectibles::MAX_TRACKED
+            || self.pending_entries.len() >= MAX_PENDING
+        {
+            return Ok(false);
+        }
+        let mut players = self.players.clone();
+        let start = self.event_seconds(self.world_ms).unwrap_or_default();
+        let gm = modes.game_mode(key, players.objects(), participant, start)?;
+        let mut records = players.spawn_entities(vec![gm], modes.creation_content()?)?;
+        let gm = records[0].id;
+        let pl = modes.logic(
+            key,
+            logic,
+            players.objects(),
+            participant,
+            Some(gm),
+            &|_, _| None,
+        )?;
+        records.extend(players.spawn_entities(vec![pl], modes.creation_content()?)?);
+        let message = content.spawn(
+            &mut players,
+            key,
+            crate::collectibles::Logic::Message,
+            participant,
+        )?;
+        let message_ghost = message.as_ref().map(|r| r.id);
+        records.extend(message);
+        self.players = players;
+        self.collectibles.runs.insert(
+            (participant, key),
+            Run {
+                game_mode: Some(gm),
+                hud: None,
+                add_to_set: None,
+                logic: Some(records[1].id),
+                launch_at: None,
+                phase: Phase::Crediting,
+                delete_at: None,
+                left_at: None,
+            },
+        );
+        if let Some(ghost) = message_ghost {
+            self.message_logic_created(participant, key, ghost);
+        }
+        self.queue_entries([(section_of(records, vec![]), vec![])]);
+        Ok(true)
+    }
+
     /// A collected spot's revisit completed: its end frame now, no credit.
     pub(in crate::net::players) fn revisit_end(
         &mut self,
@@ -430,15 +495,43 @@ impl PlayerListener {
             return Ok(None);
         };
         let mut run = run.clone();
-        let frame = self.end_frame(
-            content.modes(),
-            players,
-            &mut run,
-            id,
-            &content,
-            &collected,
-            End::Credit,
-        )?;
+        let donor = content
+            .spot(id.1)
+            .is_some_and(|s| s.family == Family::DonorCar);
+        let frame = if donor {
+            // E1285: the launcher learns the mode in the frame that deletes
+            // it and its logic, before the collected notification.
+            let mut frame = EndFrame::default();
+            if let Some(gm) = run.game_mode.take() {
+                frame
+                    .before
+                    .push(HostRpc::GameMode(content.modes().launcher_call(
+                        id.1,
+                        players.objects(),
+                        gm,
+                    )?));
+                let deleted: Vec<u16> = run
+                    .logic
+                    .take()
+                    .into_iter()
+                    .chain([gm])
+                    .filter(|g| players.objects().get(*g).is_some())
+                    .collect();
+                players.remove_entities(&deleted)?;
+                frame.deleted = deleted;
+            }
+            frame
+        } else {
+            self.end_frame(
+                content.modes(),
+                players,
+                &mut run,
+                id,
+                &content,
+                &collected,
+                End::Credit,
+            )?
+        };
         run.phase = Phase::Ended;
         run.delete_at = Some(self.world_ms + DELETE_DELAY_MS);
         Ok(Some((id, run, frame)))

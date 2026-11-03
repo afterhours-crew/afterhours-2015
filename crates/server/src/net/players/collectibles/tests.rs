@@ -443,6 +443,7 @@ fn offer_pass(
         call.encode().unwrap();
     }
     listener.collectibles.offered = pass.offered;
+    listener.collectibles.checked = pass.checking;
     offers(listener, &pass.calls)
 }
 
@@ -983,6 +984,10 @@ async fn a_completion_creates_its_message_logic_for_half_a_second() {
 /// `donutgamemode` shape) on the test scene: launcher 34, mode channels
 /// 35-37, HUD channel 38, add-to-set channel 39, Gameplay bindings 40-42.
 fn donut_mode_content() -> crate::collectibles::Content {
+    crate::collectibles::Content::new(donut_mode_content_source()).unwrap()
+}
+
+fn donut_mode_content_source() -> nfs_content::collectibles::Content {
     use nfs_content::events::Binding;
     let mut mode = crate::collectibles::modes::tests::donut_mode();
     mode.scene_content_key = SCENE;
@@ -1008,7 +1013,7 @@ fn donut_mode_content() -> crate::collectibles::Content {
     }
     let mut source = content_source();
     source.spots[0].mode = Some(mode);
-    crate::collectibles::Content::new(source).unwrap()
+    source
 }
 
 /// What one queued entry carries: its created blueprints' (sub-ID, kind),
@@ -1241,4 +1246,119 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
             (gm, 0, 7, None),
         ]
     );
+}
+
+/// The speed check's first evaluation (E1285, all 8 donor cars): a car
+/// entering at the check's speed or faster is offered and withdrawn in the
+/// creation tick (m0 then m1); a slower one is offered once; a later pass
+/// repeats nothing, and a collected donor car offers nothing even then.
+#[test]
+fn a_fast_entry_offers_and_withdraws_in_the_speed_checks_first_tick() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let none = BTreeSet::new();
+    let donor = [(participant, site(19))];
+    assert_eq!(
+        offer_pass(&mut listener, &donor, &none, Some(20.)),
+        [(DONOR_OFFER, true), (DONOR_OFFER, false)]
+    );
+    assert!(offer_pass(&mut listener, &donor, &none, Some(20.)).is_empty());
+    assert_eq!(
+        offer_pass(&mut listener, &donor, &none, Some(3.)),
+        [(DONOR_OFFER, true)],
+        "slowing below the speed check offers"
+    );
+    offer_pass(&mut listener, &[], &none, Some(3.));
+    assert_eq!(
+        offer_pass(&mut listener, &donor, &none, Some(3.)),
+        [(DONOR_OFFER, true)],
+        "a slow entry offers once"
+    );
+    offer_pass(&mut listener, &[], &none, Some(3.));
+    let collected = BTreeSet::from([key("DonorCar_101")]);
+    assert!(offer_pass(&mut listener, &donor, &collected, Some(20.)).is_empty());
+}
+
+/// A donor car's accepted prompt replicates its game mode (E1285, 8/8): the
+/// mode and its participant logic in the frame after the accept, the
+/// launcher call first in the commit's frame, which deletes both.
+#[tokio::test]
+async fn a_donor_car_runs_its_game_mode_around_its_commit() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let repository = Arc::new(repository);
+    let (mut listener, participant) = setup(&empty);
+    let mut source = donut_mode_content_source();
+    let mut mode = source.spots[0].mode.take().unwrap();
+    for logic in &mut mode.logics {
+        if logic.layout.blueprint == crate::collectibles::modes::tests::LOGIC {
+            logic.layout.blueprint = "gameplay/collectibles/donorcarparticipantlogic".into();
+        }
+    }
+    let donor = key("DonorCar_101");
+    source
+        .spots
+        .iter_mut()
+        .find(|s| s.key == donor)
+        .unwrap()
+        .mode = Some(mode);
+    let content = crate::collectibles::Content::new(source).unwrap();
+    let mut progression = (**listener.progression.as_ref().unwrap()).clone();
+    progression.collectibles = Some(Arc::new(content.clone()));
+    progression.messages = Some(Arc::new(donor_messages()));
+    let part = nfs_world::items::Definition {
+        class: nfs_world::items::DefinitionClass::CurrencyItemData,
+        buy_price: 5,
+        sell_price: 2,
+        quantity: 1,
+        ownership_level: nfs_world::items::OwnershipLevel::Claimable,
+        flags: Default::default(),
+        sub_items: vec![],
+        additional_items: vec![],
+        default_derived: Some(nfs_world::items::Derived::Empty),
+    };
+    let catalog =
+        Arc::new(nfs_world::items::InventoryCatalog::new([(PART, part)], vec![]).unwrap());
+    let profile = crate::net::items::Service::new(repository.clone(), catalog)
+        .with_persistent(Arc::new(tables()))
+        .bind(account);
+    listener.progression = Some(Arc::new(progression));
+    let none = BTreeSet::new();
+    listener.world_ms = 1_000;
+    listener.collectibles.accept(participant, donor);
+    listener.advance_cinematics(&content, &none, 1_000).unwrap();
+    let launched = entries(&mut listener);
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].0, [(2, 3399), (1, 3404)]);
+    let run = listener.collectibles.runs[&(participant, donor)].clone();
+    let gm = run.game_mode.unwrap();
+    let request = listener.take_story().unwrap();
+    let committed = profile
+        .story_for_test(&request, Timestamp(10))
+        .await
+        .unwrap();
+    listener.pending_rpcs.clear();
+    listener.story_committed(&request, committed).unwrap();
+    let scene = listener.players.objects().scene(SCENE).unwrap();
+    let launcher = listener
+        .players
+        .objects()
+        .scene_endpoint(SCENE, 34)
+        .unwrap()
+        .1;
+    match listener.pending_rpcs.front() {
+        Some(HostRpc::GameMode(c)) => {
+            assert_eq!(
+                (c.target, c.selector, c.method, c.reference),
+                (scene, launcher, 4, Some(gm))
+            );
+        }
+        other => panic!("first commit call {other:?}"),
+    }
+    let deleted: Vec<u16> = listener
+        .pending
+        .iter()
+        .flat_map(|s| s.deleted.clone())
+        .collect();
+    assert_eq!(deleted, [run.logic.unwrap(), gm]);
+    assert!(listener.players.objects().get(gm).is_none());
 }

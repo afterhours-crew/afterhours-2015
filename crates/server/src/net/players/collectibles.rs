@@ -45,6 +45,8 @@ pub(super) struct State {
     message_until: BTreeMap<u16, u64>,
     /// Replicated spot game modes: (participant, spot key) -> run.
     runs: BTreeMap<(u16, u32), modes::Run>,
+    /// Who the last offer pass speed-checked: (participant, spot key).
+    checked: BTreeSet<(u16, u32)>,
 }
 
 impl State {
@@ -244,7 +246,16 @@ impl PlayerListener {
             };
             match spot.family {
                 Family::DonorCar => {
-                    self.collect(participant, key, collected)?;
+                    // A replicated donor car's mode and message logic go out
+                    // before the commit (E1285).
+                    if !collected.contains(&key) && !self.collectibles.requested.contains(&key) {
+                        self.donor_launch(content, participant, key)?;
+                    }
+                    if self.collect(participant, key, collected)?
+                        && let Some(run) = self.collectibles.runs.get_mut(&(participant, key))
+                    {
+                        run.phase = modes::Phase::Crediting;
+                    }
                 }
                 Family::Vista | Family::Urbex => {
                     let Some(seconds) = content.cinematic_seconds() else {
@@ -349,6 +360,29 @@ impl PlayerListener {
             if let Some(call) = content.offer_call(world, spot, true)? {
                 calls.push(call);
                 offered.insert((participant, key));
+            }
+        }
+        // The speed check's first evaluation (E1285, 8/8 donor cars): its
+        // set starts from a zero speed, so a new check adds the participant
+        // and, on a car already at the check's speed, removes it in the same
+        // tick: offer m0 then m1.
+        for &(participant, key) in checking.difference(&self.collectibles.checked) {
+            if want.contains(&(participant, key))
+                || self.collectibles.offered.contains(&(participant, key))
+            {
+                continue;
+            }
+            let (Some(spot), Some(_)) = (content.spot(key), velocity(participant)) else {
+                continue;
+            };
+            if !crate::collectibles::Content::offered(spot, Some([0.; 3]), collected.contains(&key))
+            {
+                continue;
+            }
+            for on in [true, false] {
+                if let Some(call) = content.offer_call(world, spot, on)? {
+                    calls.push(call);
+                }
             }
         }
         Ok(OfferPass {
@@ -573,6 +607,7 @@ impl PlayerListener {
         self.players = players;
         self.collectibles.sent = sent;
         self.collectibles.offered = offered;
+        self.collectibles.checked = pass.checking;
         self.collectibles.logics = logics;
         self.collectibles.message_until = until;
         Ok(())
@@ -596,7 +631,13 @@ impl PlayerListener {
         ) else {
             return Ok(None);
         };
-        if stored(before)?.contains(&key) || !stored(after)?.contains(&key) {
+        if stored(before)?.contains(&key)
+            || !stored(after)?.contains(&key)
+            || self
+                .collectibles
+                .logics
+                .contains_key(&(request.participant, key, Logic::Message))
+        {
             return Ok(None);
         }
         Ok(content
