@@ -99,6 +99,7 @@ fn content() -> crate::progression::Content {
                 result: vec![],
                 unlocks: None,
                 unrestored: Default::default(),
+                chapters: Default::default(),
             }
             .with_result(vec![
                 nfs_content::messages::result::Invitation::new(
