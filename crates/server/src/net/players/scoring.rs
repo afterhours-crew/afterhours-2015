@@ -62,6 +62,8 @@ pub(super) struct Entity {
     pub ghost: u16,
     pub session: Session,
     pub reports: Vec<(u16, ReportBinding)>,
+    /// The world time the entity started at.
+    pub started_ms: u64,
 }
 
 /// Driving participants running for one participant.
@@ -1306,6 +1308,7 @@ impl PlayerListener {
             ghost,
             session,
             reports,
+            started_ms: now_ms,
         });
         tracing::info!(
             participant,
@@ -1777,9 +1780,13 @@ impl PlayerListener {
     /// the game mode's own frame (official amy-full-r2: the participant's
     /// `drivingstylescoringparticipantlogic` is deleted at 99,996 ms with the
     /// mode's creation), not with the next world tick's scoring pass. Only
-    /// that retirement runs here; starts and ticks stay with the pass.
+    /// that retirement runs here, for the participants whose event started
+    /// in this step (`started`); starts and ticks stay with the pass. An
+    /// entity the pass started in this same tick is left to the next pass,
+    /// so its start never meets its deletion in one flush.
     pub(super) fn retire_event_free_roam_scoring(
         &mut self,
+        started: &BTreeSet<u16>,
         now_ms: u64,
     ) -> Result<(), replication::Error> {
         let Some(content) = self.scoring.clone() else {
@@ -1790,8 +1797,11 @@ impl PlayerListener {
             .live
             .iter()
             .filter(|(participant, live)| {
-                live.entities.iter().any(|e| e.which == Which::Scoring)
-                    && self.event_state.in_race(**participant)
+                started.contains(participant)
+                    && live
+                        .entities
+                        .iter()
+                        .any(|e| e.which == Which::Scoring && e.started_ms < now_ms)
             })
             .map(|(&participant, _)| participant)
             .collect();

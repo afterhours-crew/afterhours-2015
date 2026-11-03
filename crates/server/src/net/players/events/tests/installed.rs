@@ -258,6 +258,16 @@ fn step(h: &mut Harness, inputs: Vec<Input>, run: &mut Run, now: &mut u64) -> De
 /// Drive one prepared event from the start volume to the departure and
 /// assert the official order of the human's state calls (E994/E1284).
 pub(super) fn drive(world: &World, content: Arc<event_logic::Content>) -> Run {
+    drive_with(world, content, |_, _| {})
+}
+
+/// `drive`, with `resumed` called right after the outro completes and free
+/// roam resumes (the race stays on the entry until the departure).
+fn drive_with(
+    world: &World,
+    content: Arc<event_logic::Content>,
+    mut resumed: impl FnMut(&mut Harness, u64),
+) -> Run {
     let id = content.event().game_mode_id.clone();
     let mut h = harness(world, content);
     let mut run = Run::default();
@@ -345,6 +355,7 @@ pub(super) fn drive(world: &World, content: Arc<event_logic::Content>) -> Run {
     step(&mut h, vec![logic(OUTRO_READY, outro)], &mut run, &mut now);
     let input = h.completed(outro);
     step(&mut h, vec![input], &mut run, &mut now);
+    resumed(&mut h, now);
     now += 200;
     // A configured storage worker commits the credit; mark it as it would.
     let batch = h.race().credit_batch.unwrap();
@@ -551,6 +562,7 @@ fn install_scores(h: &mut Harness, scoring: &Arc<crate::scoring::Content>, score
                 ghost,
                 session,
                 reports: vec![],
+                started_ms: 0,
             }],
             last_ms: 0,
         },
@@ -1064,4 +1076,99 @@ fn the_event_start_retires_the_free_roam_scoring_participant_in_the_mode_frame()
         !started.created().is_empty(),
         "the mode is created in this step"
     );
+}
+
+/// Regression (refplay story, integration faf5fc1): after an outro the pass
+/// restarts the free-roam participant while the finished race is still on
+/// the entry; the event step retired it again in the same tick and the
+/// queued start RPC then named a deleted object. Only an event that starts
+/// in the step retires, and never an entity started in that same tick.
+#[test]
+fn only_a_starting_event_retires_a_free_roam_participant_started_earlier() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &prepared);
+    let scoring = scoring_for(&installed, &prepared);
+    let content = prepared.contents().next().unwrap().clone();
+    let mut h = harness(&world, Arc::new(content));
+    h.listener.scoring = Some(scoring);
+    let p = h.participant;
+    let now = 1_000;
+    h.listener.open_free_roam_scoring(p, now).unwrap();
+    let ghost = |h: &Harness| {
+        h.listener.scoring_state.live[&p]
+            .entities
+            .iter()
+            .find(|e| e.which == crate::scoring::Which::Scoring)
+            .map(|e| e.ghost)
+    };
+    let driving = ghost(&h).expect("free-roam participant");
+    let started = std::collections::BTreeSet::from([p]);
+    // Started in this tick: left to the next pass.
+    h.listener
+        .retire_event_free_roam_scoring(&started, now)
+        .unwrap();
+    assert_eq!(ghost(&h), Some(driving));
+    // No event started in this step: nothing to retire.
+    h.listener
+        .retire_event_free_roam_scoring(&std::collections::BTreeSet::new(), now + 50)
+        .unwrap();
+    assert_eq!(ghost(&h), Some(driving));
+    assert!(h.listener.players.objects().get(driving).is_some());
+    // The event starts in this step: retired with it.
+    h.listener
+        .retire_event_free_roam_scoring(&started, now + 50)
+        .unwrap();
+    assert_eq!(ghost(&h), None);
+    assert!(h.listener.players.objects().get(driving).is_none());
+}
+
+/// Regression (story harness on integration families-act2/act3: world host
+/// stopped at the end of race 1's outro). After the outro the race stays on
+/// the entry until the departure; the next scoring pass restarts the
+/// free-roam participant, and the event step must not retire it again in
+/// the same tick (its start RPC then named a deleted object, UnknownObject).
+#[test]
+fn free_roam_scoring_restarted_after_the_outro_survives_the_event_step() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &prepared);
+    let scoring = scoring_for(&installed, &prepared);
+    let content = prepared.contents().next().unwrap().clone();
+    let mut checked = false;
+    drive_with(&world, Arc::new(content), |h, now| {
+        assert!(
+            h.listener.event_state.entries[&h.participant]
+                .race
+                .is_some()
+        );
+        h.listener.scoring = Some(scoring.clone());
+        // The pass of the next tick restarts free roam, then the step runs.
+        let tick = now + 50;
+        h.listener
+            .open_free_roam_scoring(h.participant, tick)
+            .unwrap();
+        let ghost = |h: &Harness| {
+            h.listener.scoring_state.live[&h.participant]
+                .entities
+                .iter()
+                .find(|e| e.which == crate::scoring::Which::Scoring)
+                .map(|e| e.ghost)
+        };
+        let driving = ghost(h).expect("free-roam participant");
+        let delivered = h.run(tick, vec![]);
+        assert!(
+            !delivered.deleted().contains(&driving),
+            "the restarted free-roam participant was retired in its start tick"
+        );
+        assert_eq!(ghost(h), Some(driving));
+        assert!(h.listener.players.objects().get(driving).is_some());
+        h.listener.scoring = None;
+        checked = true;
+    });
+    assert!(checked);
 }
