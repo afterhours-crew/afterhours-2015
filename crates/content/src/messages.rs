@@ -16,6 +16,7 @@ use nfs_frostbite::ebx::Value;
 use std::collections::BTreeMap;
 
 pub mod active;
+pub mod chapters;
 mod conditional;
 pub mod power;
 pub mod result;
