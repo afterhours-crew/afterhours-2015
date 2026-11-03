@@ -127,9 +127,48 @@ pub(in crate::net) struct Credited {
     pub unannounced: usize,
 }
 
+/// A scoring session another host model owns, run in the world's one delay
+/// walk with the players' and AI sessions (the activities' drift-corner
+/// main state, `activity_runs`). Its owner numbers it from `State::delays`
+/// before starting it, refreshes `inputs` (its car) and drains `outputs`;
+/// each world tick runs its queries and walks its delays in the shared
+/// order.
+#[derive(Clone)]
+pub(super) struct Hosted {
+    pub session: Session,
+    pub inputs: Inputs,
+    /// Outputs since the owner last drained them, each with the world tick
+    /// (ms) whose pass or walk produced it; at most `MAX_HOSTED_OUTPUTS`
+    /// (older ones are dropped).
+    pub outputs: VecDeque<(f64, Output)>,
+}
+impl std::fmt::Debug for Hosted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hosted")
+            .field("participant", &self.inputs.participant)
+            .field("outputs", &self.outputs.len())
+            .finish()
+    }
+}
+impl Hosted {
+    pub fn push(&mut self, tick_ms: f64, output: Output) {
+        if output == Output::default() {
+            return;
+        }
+        if self.outputs.len() >= MAX_HOSTED_OUTPUTS {
+            self.outputs.pop_front();
+        }
+        self.outputs.push_back((tick_ms, output));
+    }
+}
+/// Bound on undrained hosted outputs (two seconds of ticks).
+const MAX_HOSTED_OUTPUTS: usize = 60;
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
     pub live: BTreeMap<u16, Live>,
+    /// Sessions other host models own, by participant (`Hosted`).
+    pub hosted: BTreeMap<u16, Hosted>,
     pub ai: BTreeMap<u16, ai::Live>,
     pub reported: BTreeSet<u16>,
     pub reports: Vec<QueuedReport>,
@@ -1508,6 +1547,7 @@ impl PlayerListener {
             && starting.is_empty()
             && desired_ai.is_empty()
             && self.scoring_state.ai.is_empty()
+            && self.scoring_state.hosted.is_empty()
             && self.scoring_state.live.is_empty()
             && self.scoring_state.reports.is_empty()
             && self.scoring_state.reported.is_empty();
@@ -1697,10 +1737,15 @@ impl PlayerListener {
             }
             snapshots.insert(participant, inputs);
         }
+        let mut hosted_inputs: BTreeMap<u16, Inputs> = state
+            .hosted
+            .iter()
+            .map(|(&participant, hosted)| (participant, hosted.inputs.clone()))
+            .collect();
         // Fixed world ticks: pass 0 (queries, stopwatches) of every session
         // whose car has a recent sample, then one walk over the world's
         // shared delay order.
-        if state.live.is_empty() && state.ai.is_empty() {
+        if state.live.is_empty() && state.ai.is_empty() && state.hosted.is_empty() {
             state.clock.reset();
         }
         for tick_ms in state.clock.due(now_ms) {
@@ -1710,6 +1755,7 @@ impl PlayerListener {
                 &mut state,
                 &mut snapshots,
                 &mut ai_inputs,
+                &mut hosted_inputs,
                 tick_ms,
                 &mut collected,
             )?;
@@ -1808,6 +1854,7 @@ impl PlayerListener {
         state: &mut State,
         snapshots: &mut BTreeMap<u16, Inputs>,
         ai_inputs: &mut BTreeMap<u16, Inputs>,
+        hosted_inputs: &mut BTreeMap<u16, Inputs>,
         tick_ms: f64,
         collected: &mut Collected,
     ) -> Result<(), replication::Error> {
@@ -1875,8 +1922,22 @@ impl PlayerListener {
                 .map_err(fail("AI scoring tick"))?;
             ai::local_output(content, *participant, output, state.trace)?;
         }
-        // Sessions of the walk: players' entities, then AI participants.
+        for (participant, inputs) in hosted_inputs.iter_mut() {
+            inputs.now = tick_ms / 1000.0;
+            let hosted = state
+                .hosted
+                .get_mut(participant)
+                .ok_or(replication::Error::Shape)?;
+            let output = hosted
+                .session
+                .tick_queries(TICK_SECONDS, inputs)
+                .map_err(fail("hosted scoring tick"))?;
+            hosted.push(tick_ms, output);
+        }
+        // Sessions of the walk: players' entities, then AI participants,
+        // then hosted sessions (`hosted_from` on).
         let mut scopes: Vec<Result<Scope, u16>> = Vec::new();
+        let mut hosted_scopes: Vec<u16> = Vec::new();
         let outputs = {
             let mut sessions: Vec<(&mut Session, &Inputs)> = Vec::new();
             for (&participant, live) in state.live.iter_mut() {
@@ -1899,10 +1960,26 @@ impl PlayerListener {
                 scopes.push(Err(participant));
                 sessions.push((&mut live.session, inputs));
             }
+            for (&participant, hosted) in state.hosted.iter_mut() {
+                let Some(inputs) = hosted_inputs.get(&participant) else {
+                    continue;
+                };
+                hosted_scopes.push(participant);
+                sessions.push((&mut hosted.session, inputs));
+            }
             nfs_world::scoring::interpreter::walk_delays(&mut sessions, TICK_SECONDS)
                 .map_err(fail("delay walk"))?
         };
         for (index, output) in outputs {
+            if let Some(hosted) = index.checked_sub(scopes.len()) {
+                let participant = *hosted_scopes.get(hosted).ok_or(replication::Error::Shape)?;
+                state
+                    .hosted
+                    .get_mut(&participant)
+                    .ok_or(replication::Error::Shape)?
+                    .push(tick_ms, output);
+                continue;
+            }
             match scopes
                 .get(index)
                 .copied()
@@ -2180,6 +2257,9 @@ impl PlayerListener {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod hosted_tests;
 
 #[cfg(test)]
 mod remote_tests {

@@ -759,3 +759,86 @@ async fn cinematic_prompts_complete_their_spots_on_the_authored_schedule() {
     let request = h.listener.take_story().unwrap();
     assert_eq!(request.action, Action::Collect { key: donor });
 }
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`): the drift corner's
+/// core registered in the world's scoring walk (`scoring::Hosted`) builds
+/// and banks a slide like the stand-alone scorer when it walks alone. The
+/// idle world clock runs its first walk at the start time, one tick before
+/// the stand-alone scorer's first, so the walked chain may hold one more
+/// loop increment (107 or 108 points). A pass-0 value its walk resets in
+/// the same tick is not a bank.
+#[test]
+fn installed_drift_core_runs_in_the_world_scoring_walk() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let content = crate::activities::Content::prepare(&mut index).unwrap();
+    let score = content.drift_score().unwrap();
+    let mut listener = PlayerListener::new(100);
+    listener.scoring = Some(Arc::new(crate::scoring::tests::content()));
+    let mut state = State::default();
+    let mut alone = crate::activities::DriftScorer::default();
+    let car = |velocity: [f32; 3], yaw: f32| {
+        let mut vehicle = nfs_world::scoring::interpreter::Vehicle::from_motion(
+            1,
+            &nfs_world::replication::vehicle::chassis::Motion {
+                identity: 0,
+                revision: 0,
+                position: [0., 0., 0.],
+                quaternion: [0., 0., 0., 1.],
+                velocity,
+                angular_velocity: [0., yaw, 0.],
+            },
+        )
+        .unwrap();
+        vehicle.airborne = Some(false);
+        vehicle.state_3c230e35 = Some(false);
+        vehicle
+    };
+    let mut reference = crate::activities::Drift::default();
+    let (mut peak, mut reference_peak) = (0, 0);
+    // Four seconds of a 35 degree slide at 20 m/s, then two seconds straight,
+    // one 1/30 s world tick per step.
+    for step in 0..180u64 {
+        let now_ms = 100_000 + (step * 1000).div_ceil(30);
+        let now = now_ms as f64 / 1000.;
+        let sliding = step < 120;
+        let vehicle = car(
+            if sliding {
+                [11.5, 0., 16.4]
+            } else {
+                [0., 0., 20.]
+            },
+            if sliding { 1.2 } else { 0. },
+        );
+        let drift = listener
+            .hosted_drift(&mut state, score, 7, Some(vehicle), now)
+            .unwrap();
+        listener.advance_scoring(now_ms).unwrap();
+        reference = alone.step(score, 7, Some(vehicle), now).unwrap();
+        peak = peak.max(drift.chain);
+        reference_peak = reference_peak.max(reference.chain);
+    }
+    // Drain the last ticks' outputs.
+    let hosted = listener
+        .hosted_drift(&mut state, score, 7, None, 106.)
+        .unwrap();
+    eprintln!(
+        "hosted: peak {peak} banked {}; alone: peak {reference_peak} banked {}",
+        hosted.banked, reference.banked
+    );
+    assert!(peak > 0);
+    assert_eq!(hosted.banked, peak, "one slide, one bank");
+    assert_eq!(reference.banked, reference_peak);
+    assert!(
+        (0..=108).contains(&(peak - reference_peak)),
+        "{peak} against {reference_peak}"
+    );
+    assert_eq!(listener.scoring_state.hosted.len(), 1);
+}

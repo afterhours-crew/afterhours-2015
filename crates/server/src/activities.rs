@@ -902,8 +902,12 @@ pub fn passes(activity: &Activity, record: Record, standing: Standing) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum View {
     /// A drift corner's launch delay: no game mode yet.
-    Launching { key: u32 },
-    Countdown { key: u32 },
+    Launching {
+        key: u32,
+    },
+    Countdown {
+        key: u32,
+    },
     /// The main state, since its init on the replication clock.
     Main {
         key: u32,
@@ -916,7 +920,9 @@ pub enum View {
         standing: Standing,
         passed: bool,
     },
-    Disqualified { key: u32 },
+    Disqualified {
+        key: u32,
+    },
 }
 
 fn advance(
@@ -1057,11 +1063,12 @@ pub const MAX_DRIFT_SESSIONS: usize = 16;
 /// The native fixed tick: tick k at k/30 s on an absolute grid of world
 /// time, so ticks do not depend on how often the world loop advances; at
 /// most `DRIFT_CATCHUP_TICKS` behind are caught up (the families lane's
-/// scoring clock, e7b5502). Each tick runs the session's queries and its
-/// own delay walk. Joining the world's merged walk with the participant's
-/// other scoring sessions (`net::players::scoring`) is not done here: there
-/// a 0.1 s loop fires every second tick when another entry follows it, here
-/// every third, so chains run lower than the native host's.
+/// scoring clock, e7b5502). Here each tick runs the session's queries and
+/// its own delay walk: the fallback when the world has no scoring content.
+/// With it, the listener registers the session in the world's merged walk
+/// with the participant's other scoring sessions (`net::players::scoring`
+/// `Hosted`), where a 0.1 s loop fires every second tick when another entry
+/// follows it, as on the native host.
 const DRIFT_TICKS_PER_SECOND: f64 = 30.;
 const DRIFT_CATCHUP_TICKS: u64 = 15;
 
@@ -1103,17 +1110,35 @@ impl DriftScorer {
         drift: &mut Drift,
         output: &nfs_world::scoring::interpreter::Output,
     ) {
-        use nfs_world::scoring::value::Value;
-        for (node, value) in &output.synced {
-            if *node == score.chain
-                && let Value::Integer(chain) = value
-            {
-                if *chain == 0 && drift.chain > 0 {
-                    drift.banked = drift.banked.saturating_add(drift.chain);
-                }
-                drift.chain = *chain;
-            }
+        if let Some(chain) = Self::chain(score, [output]) {
+            Self::observe(drift, chain);
         }
+    }
+    /// The chain's last value in one tick's outputs, if it changed. A tick
+    /// run as separate passes (the shared walk) reports a value its pass 0
+    /// set and its walk reset again; only the tick's final value counts,
+    /// as in a tick run as one transaction.
+    pub fn chain<'a>(
+        score: &nfs_content::events::activities::DriftScore,
+        outputs: impl IntoIterator<Item = &'a nfs_world::scoring::interpreter::Output>,
+    ) -> Option<i32> {
+        use nfs_world::scoring::value::Value;
+        outputs
+            .into_iter()
+            .flat_map(|o| &o.synced)
+            .filter(|(node, _)| *node == score.chain)
+            .filter_map(|(_, value)| match value {
+                Value::Integer(chain) => Some(*chain),
+                _ => None,
+            })
+            .last()
+    }
+    /// A new chain value: its drop to zero banks the previous chain.
+    pub fn observe(drift: &mut Drift, chain: i32) {
+        if chain == 0 && drift.chain > 0 {
+            drift.banked = drift.banked.saturating_add(drift.chain);
+        }
+        drift.chain = chain;
     }
     /// Advance the participant's session to `now` on its car; started on
     /// the first call.

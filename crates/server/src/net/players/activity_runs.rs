@@ -50,6 +50,9 @@ pub(super) struct Overrides {
 pub(super) struct State {
     runs: crate::activities::Runs,
     drift: crate::activities::DriftScorer,
+    /// Drift values of the sessions registered in the world's scoring walk
+    /// (`scoring::Hosted`), by participant.
+    hosted_drift: BTreeMap<u16, crate::activities::Drift>,
     /// The last inside value seen per (participant, activity volume).
     seen: BTreeMap<(u16, Site), bool>,
     /// Checkpoint crossings from the receive loop: (car, checkpoint, seconds).
@@ -390,6 +393,10 @@ impl PlayerListener {
         let mut state = std::mem::take(&mut self.activity_runs);
         state.runs.retain(|p| inputs.contains_key(&p));
         state.drift.retain(|p| inputs.contains_key(&p));
+        state.hosted_drift.retain(|p, _| inputs.contains_key(p));
+        self.scoring_state
+            .hosted
+            .retain(|p, _| inputs.contains_key(p));
         state.seen.retain(|(p, _), _| inputs.contains_key(p));
         state.cinematics.retain(|(p, _), _| inputs.contains_key(p));
         let result = self.advance_activity_runs(
@@ -487,6 +494,8 @@ impl PlayerListener {
                 self.activity_drift(state, content, participant, *car, now)
             } else {
                 state.drift.stop(participant);
+                state.hosted_drift.remove(&participant);
+                self.scoring_state.hosted.remove(&participant);
                 None
             };
             let tick = crate::activities::Tick {
@@ -730,7 +739,7 @@ impl PlayerListener {
     /// state: its session on the participant's car, or none without the
     /// compiled score logic or a car.
     fn activity_drift(
-        &self,
+        &mut self,
         state: &mut State,
         content: &crate::activities::Content,
         participant: u16,
@@ -745,6 +754,9 @@ impl PlayerListener {
         }
         let score = content.drift_score()?;
         car?;
+        if self.scoring.is_some() && !self.scoring_failed {
+            return self.hosted_drift(state, score, participant, car, now);
+        }
         match state.drift.step(score, participant, car, now) {
             Ok(drift) => Some(drift),
             Err(error) => {
@@ -757,6 +769,69 @@ impl PlayerListener {
                 None
             }
         }
+    }
+
+    /// The drift core registered in the world's scoring walk: started on
+    /// the world's delay order, its inputs refreshed from the car and its
+    /// outputs drained here (`scoring::Hosted`).
+    fn hosted_drift(
+        &mut self,
+        state: &mut State,
+        score: &nfs_content::events::activities::DriftScore,
+        participant: u16,
+        car: Option<nfs_world::scoring::interpreter::Vehicle>,
+        now: f64,
+    ) -> Option<crate::activities::Drift> {
+        use nfs_world::scoring::interpreter::{Inputs, Session};
+        let inputs = Inputs {
+            participant: u64::from(participant),
+            vehicle: car,
+            others: vec![],
+            participants: vec![],
+            road: None,
+            stats: None,
+            now,
+            time_scale: crate::scoring::TIME_SCALE,
+        };
+        if !self.scoring_state.hosted.contains_key(&participant) {
+            if self.scoring_state.hosted.len() >= crate::activities::MAX_DRIFT_SESSIONS {
+                tracing::warn!(participant, "drift core sessions full; not started");
+                return None;
+            }
+            let started = Session::new(std::sync::Arc::clone(&score.program)).and_then(|mut s| {
+                s.share_delay_sequence(&self.scoring_state.delays)?;
+                let output = s.start(&inputs)?;
+                Ok((s, output))
+            });
+            let (session, output) = match started {
+                Ok(started) => started,
+                Err(error) => {
+                    tracing::warn!(?error, participant, "drift core session not started");
+                    return None;
+                }
+            };
+            let mut hosted = super::scoring::Hosted {
+                session,
+                inputs: inputs.clone(),
+                outputs: VecDeque::new(),
+            };
+            hosted.push(now * 1000., output);
+            self.scoring_state.hosted.insert(participant, hosted);
+            state
+                .hosted_drift
+                .insert(participant, crate::activities::Drift::default());
+        }
+        let hosted = self.scoring_state.hosted.get_mut(&participant)?;
+        hosted.inputs = inputs;
+        let drift = state.hosted_drift.entry(participant).or_default();
+        let outputs: Vec<(f64, _)> = hosted.outputs.drain(..).collect();
+        for tick in outputs.chunk_by(|a, b| a.0 == b.0) {
+            let outputs = tick.iter().map(|(_, o)| o);
+            if let Some(chain) = crate::activities::DriftScorer::chain(score, outputs) {
+                crate::activities::DriftScorer::observe(drift, chain);
+            }
+        }
+        Some(*drift)
     }
 
     fn queue_activity_calls(&mut self, calls: Vec<nfs_world::participants::HostRpc>) {
