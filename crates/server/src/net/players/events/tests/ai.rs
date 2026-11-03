@@ -83,7 +83,7 @@ pub(super) fn race(h: &mut Harness) {
     h.run(3400, vec![]);
 }
 
-fn checkpoint(h: &Harness, car: u16, serializer: usize, time: f64) -> Input {
+pub(super) fn checkpoint(h: &Harness, car: u16, serializer: usize, time: f64) -> Input {
     let bits = time.to_bits();
     rpc(
         &[h.scene(), car],
