@@ -749,7 +749,7 @@ impl PlayerListener {
         session_micros: u64,
     ) -> Self {
         self.scoring = scoring;
-        self.scoring_state.batch_base = (session_micros & 0x0000_0FFF_FFFF_FFFF) << 20;
+        self.scoring_state.batch_base = nfs_services::batch_ids::session_base(session_micros);
         self
     }
 
@@ -1680,10 +1680,10 @@ impl PlayerListener {
                 .sequence
                 .checked_add(1)
                 .ok_or(replication::Error::Bound)?;
-            if state.sequence >= 1 << 20 {
-                return Err(replication::Error::Bound);
-            }
-            let batch_id = state.batch_base | state.sequence;
+            // Sequences stay below the completions' bit (batch_ids).
+            let batch_id =
+                nfs_services::batch_ids::session_credit(state.batch_base, state.sequence)
+                    .ok_or(replication::Error::Bound)?;
             if state.held.is_empty() {
                 state.held_since_ms = now_ms;
             }

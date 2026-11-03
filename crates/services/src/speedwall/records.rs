@@ -204,6 +204,66 @@ impl Sprint {
     }
 }
 
+/// Fold sprint rows recorded under a narrative event ID into the standard
+/// event row: attempts add, REP keeps the high result and Time the low result
+/// with their vehicle tokens, and the narrative row is removed. Earlier local
+/// builds keyed narrative finishes by their own record ID (E1282); the client
+/// and the official server use the standard event only (E1280, E1283). `None`
+/// when no mapped narrative row exists.
+pub fn fold_narrative(
+    snapshot: &Snapshot,
+    standard: &BTreeMap<u32, u32>,
+) -> Result<Option<Op>, Error> {
+    let mut table = table(snapshot)?;
+    let mut changed = false;
+    for (&narrative, &event) in standard {
+        if narrative == event {
+            continue;
+        }
+        let Some(old) = table.rows.remove(&u64::from(narrative)) else {
+            continue;
+        };
+        changed = true;
+        let row = match table.rows.get(&u64::from(event)) {
+            None => old,
+            Some(kept) => {
+                let (old_rep, kept_rep) = (float(&old, "REP")?, float(kept, "REP")?);
+                let (old_time, kept_time) = (float(&old, "Time")?, float(kept, "Time")?);
+                let attempts = integer(kept, "Attempts")?
+                    .checked_add(integer(&old, "Attempts")?)
+                    .ok_or(Error::Bounds)?;
+                let (rep, vehicle) = if old_rep > kept_rep {
+                    (old_rep, text(&old, "Vehicle")?)
+                } else {
+                    (kept_rep, text(kept, "Vehicle")?)
+                };
+                let (time, secondary) = if old_time < kept_time {
+                    (old_time, text(&old, "SecondaryVehicle")?)
+                } else {
+                    (kept_time, text(kept, "SecondaryVehicle")?)
+                };
+                BTreeMap::from([
+                    (key("Version"), Value::Int(1)),
+                    (key("Attempts"), Value::Int(attempts)),
+                    (key("REP"), Value::Float(rep.to_bits())),
+                    (key("Time"), Value::Float(time.to_bits())),
+                    (key("Vehicle"), Value::String(vehicle.to_owned())),
+                    (key("SecondaryVehicle"), Value::String(secondary.to_owned())),
+                ])
+            }
+        };
+        let mut row = row;
+        row.insert(key("EventId"), Value::Int(event as i32));
+        validate(u64::from(event), &row)?;
+        table.rows.insert(u64::from(event), row);
+    }
+    if !changed {
+        return Ok(None);
+    }
+    table.validate()?;
+    Ok(Some(Op::SetTable(key(TABLE), table)))
+}
+
 impl Current {
     pub fn from_snapshot(account: AccountId, snapshot: &Snapshot) -> Result<Self, ContentError> {
         let table = table(snapshot).map_err(|_| ContentError::Invalid)?;

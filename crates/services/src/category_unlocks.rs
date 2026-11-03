@@ -104,7 +104,7 @@ impl Policy {
         mut snapshot: Snapshot,
         now: Timestamp,
     ) -> Result<Snapshot, inventory::Error> {
-        const NAMESPACE: u64 = 1 << 58;
+        const NAMESPACE: u64 = crate::batch_ids::CATEGORY_UNLOCKS;
         for _ in 0..4 {
             let ops = self.operations(&snapshot, catalog)?;
             if ops.is_empty() {

@@ -180,7 +180,7 @@ impl Policy {
         mut snapshot: Snapshot,
         now: Timestamp,
     ) -> Result<Snapshot, inventory::Error> {
-        const NAMESPACE: u64 = 1 << 57;
+        const NAMESPACE: u64 = crate::batch_ids::ITEM_UNLOCKS;
         if self.empty() {
             return Ok(snapshot);
         }
