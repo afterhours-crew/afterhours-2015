@@ -39,6 +39,9 @@ pub const SPRINT_WALLS: &str = "AfterhoursSprintSpeedwalls";
 /// registered generation-keyed namespace, story operation or session credit
 /// uses. Register it there at integration.
 pub const NAMESPACE: u64 = 3 << 47;
+/// The registry's generation bound (`batch_ids::GENERATION_LIMIT`): an ID
+/// carries the generation in the bits below the namespace.
+const GENERATION_LIMIT: u64 = 1 << 47;
 /// The installed content has 20 activities; leave room, stay bounded.
 pub const MAX_ROWS: usize = 64;
 
@@ -210,7 +213,7 @@ pub fn complete(snapshot: &Snapshot, completion: &Completion) -> Result<Option<B
     if last_run(snapshot, completion.activity)? == Some(completion.run) {
         return Ok(None);
     }
-    if snapshot.generation >= NAMESPACE {
+    if snapshot.generation >= GENERATION_LIMIT {
         return Err(Error::Conflict);
     }
     let mut ops = vec![];

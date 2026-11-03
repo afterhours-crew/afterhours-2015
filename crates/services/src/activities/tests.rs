@@ -192,11 +192,21 @@ fn malformed_rows_bounds_and_values_are_refused() {
     assert!(complete(&marker, &speed_run(1, 10)).is_err());
     assert!(complete(&empty(), &speed_run(1, 0)).is_err());
     assert!(complete(&empty(), &drift_corner(1, -1, "car")).is_err());
-    let late = Snapshot {
-        generation: NAMESPACE,
+    // A generation at the registry's bound would reach into the claims'
+    // namespace (`NAMESPACE | 2^47` = `1 << 49`): refused.
+    for generation in [1 << 47, NAMESPACE] {
+        let late = Snapshot {
+            generation,
+            ..empty()
+        };
+        assert!(complete(&late, &speed_run(1, 10)).is_err());
+    }
+    let last = Snapshot {
+        generation: (1 << 47) - 1,
         ..empty()
     };
-    assert!(complete(&late, &speed_run(1, 10)).is_err());
+    let batch = complete(&last, &speed_run(1, 10)).unwrap().unwrap();
+    assert_eq!(batch.id, (1 << 49) - 1);
 }
 
 /// Two accounts stay separate, and a write prepared from a stale snapshot
