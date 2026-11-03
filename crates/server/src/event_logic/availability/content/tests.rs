@@ -84,6 +84,50 @@ fn content() -> Arc<Content> {
     Arc::new(Content::new(source(), &known()).unwrap())
 }
 
+#[test]
+fn paired_eligibility_notifications_survive_variant_switch_and_remain_participant_owned() {
+    let mut source = source();
+    source.availability.memberships.push(Binding {
+        notification: site(3),
+        program: source.availability.memberships[0].program.clone(),
+    });
+    let content = Arc::new(Content::new(source, &known()).unwrap());
+    assert!(content.notifications().contains(&site(3)));
+    assert!(
+        content
+            .entries()
+            .iter()
+            .all(|entry| !entry.notifications.contains(&site(3)))
+    );
+    let mut state = State::new(content).unwrap();
+    for story_selected in [true, false, true] {
+        let result = state
+            .update(&BTreeSet::from([1, 2]), &[], |participant, fact| {
+                Some(match fact {
+                    Fact::Player(_) => participant == 1,
+                    Fact::Boolean(_) => story_selected,
+                    _ => panic!("unexpected constructed fact"),
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            result[&1].eligible,
+            BTreeSet::from([if story_selected { "story" } else { "normal" }.into()])
+        );
+        for serializer in [1, 3] {
+            assert!(result[&1].notifications.contains(&site(serializer)));
+            assert!(!result[&2].notifications.contains(&site(serializer)));
+        }
+        assert!(result[&2].eligible.is_empty());
+    }
+    assert!(
+        state
+            .update(&BTreeSet::new(), &[], |_, _| None)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// Constructed definition for exercising the real listener projection.
 pub(crate) fn gated_fixture(event: &crate::event_logic::Content) -> Arc<Content> {
     let mut source = source();

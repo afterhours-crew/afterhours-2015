@@ -10,6 +10,7 @@ use super::*;
 pub mod channels;
 pub mod integers;
 pub mod membership;
+mod notification_peers;
 pub mod requirements;
 pub mod teleport;
 pub mod volumes;
@@ -190,6 +191,11 @@ impl AssetIndex {
                     &mut BTreeSet::new(),
                 )
                 .map_err(|e| bad(&format!("event {id} visibility: {e}")))?;
+                let peers = if include_memberships {
+                    notification_peers::read(&mut graph, &nodes, notifications.keys())?
+                } else {
+                    BTreeMap::new()
+                };
                 let mut resolved = Vec::new();
                 let mut conditions = BTreeMap::new();
                 for (site, enabled) in notifications {
@@ -222,9 +228,30 @@ impl AssetIndex {
                             endpoint,
                             membership::Binding {
                                 notification: endpoint,
-                                program,
+                                program: program.clone(),
                             },
                         );
+                        // Other consumers of this exact authored set have the
+                        // same membership, independently of POI visibility.
+                        // In particular, changing the selected event variant
+                        // must not withdraw its still-eligible notification.
+                        for peer in peers.get(&site).into_iter().flatten() {
+                            let (scene_key, serializer) = scenes.endpoint(&mut graph, peer)?;
+                            let notification = Endpoint {
+                                scene_key,
+                                serializer,
+                            };
+                            let binding = membership::Binding {
+                                notification,
+                                program: program.clone(),
+                            };
+                            if memberships
+                                .insert(notification, binding.clone())
+                                .is_some_and(|old| old != binding)
+                            {
+                                return Err(bad("conflicting paired notification membership"));
+                            }
+                        }
                     }
                     if enabled {
                         resolved.push(endpoint);
