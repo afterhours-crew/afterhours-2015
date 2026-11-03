@@ -949,6 +949,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 let tutorials = nfs_server::tutorials::Content::prepare(&mut index);
                 let chapters = nfs_server::chapter_notifications::Content::prepare(&mut index);
                 let collectibles = nfs_server::collectibles::Content::prepare(&mut index);
+                let activities = nfs_server::activities::Content::prepare(&mut index);
                 let objective_delays = index.objective_delays(
                     "gameplay/progression/missionchapters/build01",
                     &std::collections::BTreeSet::from([
@@ -958,9 +959,12 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     ]),
                 );
                 let objective_results =
+                    // Build01 Obj01/Obj02 (direct reporters) and Obj04, the
+                    // drift contest completed through its top-two filter.
                     index.objective_results(&std::collections::BTreeSet::from([
                         2_320_741_721_389_474_841,
                         2_879_990_053_341_782_397,
+                        2_838_912_880_632_049_317,
                     ]));
                 tracing::info!(
                     phase = "shared_content",
@@ -1052,6 +1056,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     tutorials,
                     chapters,
                     collectibles,
+                    activities,
                     keepers,
                     objective_delays,
                     objective_results,
@@ -1071,6 +1076,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     tutorials,
                     chapters,
                     collectibles,
+                    activities,
                     keepers,
                     objective_delays,
                     objective_results,
@@ -1197,6 +1203,36 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         Err(error) => tracing::warn!(
                             ?error,
                             "collectible spots unavailable; spots stay inert"
+                        ),
+                    }
+                    // Free-roam activities need their launch and gate
+                    // volumes among the assigned memberships.
+                    match activities {
+                        Ok(activities) => {
+                            let assigned = prologue.as_ref().is_some_and(|p| {
+                                activities.check_volumes(&p.volumes.activities).is_ok()
+                            });
+                            match progression.take() {
+                                Some(current) if assigned => {
+                                    tracing::info!(
+                                        activities = activities.activities().len(),
+                                        "free-roam activities read from the installation"
+                                    );
+                                    progression = Some(Arc::new(
+                                        (*current).clone().with_activities(activities),
+                                    ));
+                                }
+                                current => {
+                                    progression = current;
+                                    tracing::warn!(
+                                        "activity volumes are not assigned; activities stay inert"
+                                    );
+                                }
+                            }
+                        }
+                        Err(error) => tracing::warn!(
+                            ?error,
+                            "free-roam activities unavailable; activities stay inert"
                         ),
                     }
                     let mut content = nfs_server::scoring::Content::new(Arc::new(content))

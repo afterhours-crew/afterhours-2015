@@ -52,6 +52,11 @@ impl State {
     pub(super) fn requested(&self) -> &BTreeSet<u32> {
         &self.requested
     }
+    /// A held prompt offer, as an offer pass leaves it.
+    #[cfg(test)]
+    pub(super) fn offer_for_test(&mut self, participant: u16, key: u32) {
+        self.offered.insert((participant, key));
+    }
     /// Queue an accepted prompt; a full queue drops it (the client can
     /// accept again while offered).
     pub(super) fn accept(&mut self, participant: u16, key: u32) {

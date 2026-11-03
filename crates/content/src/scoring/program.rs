@@ -36,6 +36,10 @@ pub const UNSUPPORTED: &[&str] = &[
     "LinkedSchematicChannelReferenceEntityData",
     "LinkedSchematicChannelRelayEntityData",
     "AchievementEntityData",
+    // Activities lane: the activity main states' speed-wall reader. Its
+    // best-value output stays unready; the host applies the target rule
+    // that reads it (`activities`).
+    "ServerSpeedWallOutputEntityData",
 ];
 /// Created on the server but with no behavior of their own in this graph.
 pub const INERT: &[&str] = &[
@@ -194,6 +198,17 @@ pub fn compile_with_properties(
     properties: &BTreeMap<Identity, super::participant_properties::Property>,
 ) -> Result<Program, Error> {
     compile_inputs(sources, &BTreeMap::new(), properties, &BTreeSet::new())
+}
+
+/// Compile accessors against a participant-owned store while the listed bound
+/// channel references take host-owned values (a timed event channel). The
+/// same snapshot restrictions apply as in `compile_with_snapshots`.
+pub fn compile_with_properties_and_snapshots(
+    sources: &Sources,
+    properties: &BTreeMap<Identity, super::participant_properties::Property>,
+    snapshots: &BTreeMap<Identity, Vec<(u32, Value)>>,
+) -> Result<Program, Error> {
+    compile_inputs(sources, snapshots, properties, &BTreeSet::new())
 }
 
 /// Compile a composition whose explicitly identified entities execute through
