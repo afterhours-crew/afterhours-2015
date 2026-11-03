@@ -425,6 +425,8 @@ pub fn compile(object: &Object) -> Result<Option<Declaration>, Error> {
         }
         "RaceVehicleDonutQueryEntityData" => {
             super::donut::compile(object)?;
+            d.outputs.push((world::donut::TIME_IN_DONUT, Kind::Float));
+            d.outputs.push((world::donut::COUNT, Kind::Integer));
         }
         "RaceVehicleAccumulatingCollisionsQueryEntityData" => {
             d.outputs.push((1_977_761_241, Kind::Integer));

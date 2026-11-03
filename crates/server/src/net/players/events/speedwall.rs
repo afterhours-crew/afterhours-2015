@@ -31,14 +31,10 @@ impl PlayerListener {
             return Err(replication::Error::Bound);
         }
         let progress = nfs_world::speedwall::Progress {
-            score_bits: 0f32.to_bits(),
+            score_bits: (results.finish.score.unwrap_or(0) as f32).to_bits(),
             time_ms_bits: (results.finish.race_ms as f32).to_bits(),
             rep_bits: (total as f32).to_bits(),
-            position: results
-                .finish
-                .position
-                .try_into()
-                .map_err(|_| replication::Error::Bound)?,
+            position: content.speedwall_position(results.finish)?,
             // The client keys its speed-wall store by the standard event (E1280).
             event_id: content.speedwall_event(),
             vehicle: info.short_name.as_str().as_bytes().to_vec(),
