@@ -1495,3 +1495,128 @@ fn a_vista_runs_its_cinematic_game_mode() {
         "offered again once the mode is gone"
     );
 }
+
+/// An account store whose every write takes `delay` (a loaded PC's disk).
+struct SlowStore {
+    inner: Arc<nfs_storage::MemoryRepository>,
+    delay: std::time::Duration,
+}
+impl InventoryRepository for SlowStore {
+    fn open(
+        &self,
+        account: nfs_storage::AccountId,
+    ) -> Result<nfs_storage::Snapshot, nfs_storage::Error> {
+        self.inner.open(account)
+    }
+    fn snapshot(
+        &self,
+        account: nfs_storage::AccountId,
+    ) -> Result<nfs_storage::Snapshot, nfs_storage::Error> {
+        self.inner.snapshot(account)
+    }
+    fn receipt(
+        &self,
+        account: nfs_storage::AccountId,
+        batch_id: u64,
+    ) -> Result<Option<nfs_storage::Applied>, nfs_storage::Error> {
+        self.inner.receipt(account, batch_id)
+    }
+    fn apply(
+        &self,
+        account: nfs_storage::AccountId,
+        batch: &nfs_storage::Batch,
+        now: Timestamp,
+    ) -> Result<nfs_storage::Applied, nfs_storage::Error> {
+        std::thread::sleep(self.delay);
+        self.inner.apply(account, batch, now)
+    }
+}
+
+/// The world loop stays free during a 5.5-second story write (longer than
+/// the old job deadline that stopped the session under load, 2026-11-03):
+/// with the loop's own select (inventory completion against the 50 ms
+/// tick), every tick keeps advancing the listener, flushing its output
+/// into the session and passing the Items deadline check; a second spot
+/// collected meanwhile waits for the first write (one account job at a
+/// time) and is not lost; each commit is delivered as its write lands, in
+/// order, with its collected notification and counter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_world_loop_keeps_serving_during_a_slow_story_write() {
+    let (memory, account, empty) = crate::progression::tests::local();
+    let memory = Arc::new(memory);
+    let store = Arc::new(SlowStore {
+        inner: memory.clone(),
+        delay: std::time::Duration::from_millis(5_500),
+    });
+    let mut jobs = crate::net::items::Exchanges::new(Some(service(store, account)), 1);
+    let mut host = crate::net::players::test_wire::session_host();
+    let (mut listener, participant) = setup(&empty);
+    listener.advance_collectibles(1_000).unwrap();
+    assert_eq!(values(&mut listener), [(14, 0)]);
+    let none = BTreeSet::new();
+    assert!(
+        listener
+            .collect(participant, key("Donut_101"), &none)
+            .unwrap()
+    );
+    let utc = Timestamp(10);
+    let mut now = 1_100;
+    jobs.start(&mut listener, now, utc);
+    assert!(jobs.working(), "the first write is in flight");
+    let started = std::time::Instant::now();
+    let mut ticks = 0;
+    let mut delivered = vec![];
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
+    while delivered.len() < 2 {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "bounded"
+        );
+        let working = jobs.working();
+        tokio::select! {
+            success = jobs.completed(&mut listener), if working => {
+                assert!(success, "a slow write is not a failure");
+            }
+            _ = tick.tick() => {
+                now += 50;
+                ticks += 1;
+                if ticks == 20 {
+                    // Collected while the first write is still running.
+                    let stored = BTreeSet::from([]);
+                    assert!(listener.collect(participant, key("Donut_102"), &stored).unwrap());
+                }
+            }
+        }
+        // The rest of one loop pass, as in `run_world`.
+        assert!(jobs.advance(&mut host, &[], now), "no Items deadline");
+        jobs.start(&mut listener, now, utc);
+        listener.advance_collectibles(now).unwrap();
+        let counters = values(&mut listener);
+        if !counters.is_empty() {
+            delivered.push((started.elapsed(), counters));
+        }
+        crate::net::players::test_wire::flush(&mut listener, &mut host).unwrap();
+    }
+    let first = &delivered[0];
+    assert!(
+        first.0 >= std::time::Duration::from_millis(5_500),
+        "delivered when the write landed, not before"
+    );
+    assert_eq!(first.1, [(11, 1), (14, 1)]);
+    assert!(
+        ticks >= 90,
+        "the loop served {ticks} ticks during the write"
+    );
+    let second = &delivered[1];
+    assert!(second.0 >= first.0 + std::time::Duration::from_millis(5_500));
+    assert_eq!(second.1, [(13, 1), (14, 2)]);
+    assert_eq!(
+        stored(listener.persistent.as_ref().unwrap()).unwrap(),
+        BTreeSet::from([key("Donut_101"), key("Donut_102")])
+    );
+    assert_eq!(
+        stored(listener.persistent.as_ref().unwrap()).unwrap().len(),
+        2,
+        "each spot written once"
+    );
+}

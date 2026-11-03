@@ -52,7 +52,7 @@ impl Profile {
         let service = self.service.clone();
         let account = self.account;
         let session = self.garage_session.clone();
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .clone()
@@ -167,7 +167,7 @@ impl Profile {
         let service = self.service.clone();
         let account = self.account;
         let request = request.clone();
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .clone()
