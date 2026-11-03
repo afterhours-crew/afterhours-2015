@@ -18,6 +18,31 @@ pub(super) struct State {
     power: BTreeMap<(Manager, u64), Choice>,
     result: BTreeMap<(Manager, u64), result::Choice>,
     results: BTreeMap<u64, (u64, bool)>,
+    /// Threshold forks decided on their objective's activation edge: the
+    /// chosen hash and whether its send is queued.
+    thresholds: BTreeMap<(Manager, u64), (u32, bool)>,
+    /// Count gates whose comparison completes their objective (queued once).
+    completing: BTreeSet<u64>,
+}
+
+/// A server-owned participant integer read from committed account state.
+fn chapter_property(
+    loaded: &crate::persistent::Loaded,
+    property: nfs_content::messages::chapters::Property,
+) -> Result<i32, replication::Error> {
+    use nfs_content::messages::chapters::Property;
+    let (table, column) = match property {
+        Property::TotalRep => ("RepValuesTable", "RepScore"),
+        Property::SpeedlistsCompleted => ("SpeedListStatsTable", "Finished"),
+    };
+    loaded
+        .stores()
+        .get(&(
+            crate::persistent::key(table),
+            crate::persistent::key(column),
+        ))
+        .copied()
+        .ok_or(replication::Error::Shape)
 }
 
 #[derive(Clone, Debug)]
@@ -70,7 +95,14 @@ impl PlayerListener {
         let Some(content) = &progression.messages else {
             return Ok(());
         };
-        if content.active.is_empty() && content.power.is_empty() && content.result.is_empty() {
+        let chapters = &content.chapters;
+        if content.active.is_empty()
+            && content.power.is_empty()
+            && content.result.is_empty()
+            && chapters.gated.is_empty()
+            && chapters.thresholds.is_empty()
+            && chapters.counts.is_empty()
+        {
             return Ok(());
         }
         if content.active.len() > 64 || content.power.len() > 16 || content.result.len() > 16 {
@@ -122,6 +154,78 @@ impl PlayerListener {
                     .ok_or(replication::Error::UnknownObject)?;
                 if objective.active && !held.contains(&(manager, invitation.hash)) {
                     wanted.insert((manager, invitation.hash));
+                }
+            }
+            let main = restored.branch(Branch::Main).objectives();
+            let state = |id: u64| main.get(&id).map(|o| (o.active, o.completed));
+            for sender in &chapters.gated {
+                let manager = content
+                    .manager(sender.manager)
+                    .ok_or(replication::Error::Shape)?;
+                let open = sender
+                    .gate
+                    .eval(&state)
+                    .ok_or(replication::Error::UnknownObject)?;
+                if open && !held.contains(&(manager, sender.hash)) {
+                    wanted.insert((manager, sender.hash));
+                }
+            }
+            for plan in &chapters.thresholds {
+                let manager = content
+                    .manager(plan.manager)
+                    .ok_or(replication::Error::Shape)?;
+                let (active, _) = state(plan.objective).ok_or(replication::Error::UnknownObject)?;
+                let held_count = plan
+                    .hashes()
+                    .iter()
+                    .filter(|h| held.contains(&(manager, **h)))
+                    .count();
+                if held_count > 1 {
+                    return Err(replication::Error::Shape);
+                }
+                let key = (manager, plan.objective);
+                if active && held_count == 0 {
+                    // Decided once, on the first committed generation that
+                    // shows the objective active (the authored activation edge).
+                    if let std::collections::btree_map::Entry::Vacant(entry) =
+                        next.thresholds.entry(key)
+                    {
+                        let value = chapter_property(loaded, plan.input)?;
+                        let hash = plan.choose(value);
+                        tracing::info!(
+                            objective = plan.objective,
+                            value,
+                            threshold = plan.threshold,
+                            hash,
+                            "chapter threshold message chosen"
+                        );
+                        entry.insert((hash, false));
+                    }
+                } else {
+                    next.thresholds.remove(&key);
+                }
+            }
+            for gate in &chapters.counts {
+                let manager = content
+                    .manager(gate.manager)
+                    .ok_or(replication::Error::Shape)?;
+                let (active, completed) =
+                    state(gate.objective).ok_or(replication::Error::UnknownObject)?;
+                if !active || completed {
+                    next.completing.remove(&gate.objective);
+                    continue;
+                }
+                if held.contains(&(manager, gate.hash)) {
+                    continue;
+                }
+                match gate.outcome(chapter_property(loaded, gate.input)?) {
+                    nfs_content::messages::chapters::CountOutcome::Send => {
+                        wanted.insert((manager, gate.hash));
+                    }
+                    nfs_content::messages::chapters::CountOutcome::Complete => {
+                        next.completing.insert(gate.objective);
+                    }
+                    nfs_content::messages::chapters::CountOutcome::Nothing => {}
                 }
             }
             next.wanted = wanted;
@@ -199,6 +303,36 @@ impl PlayerListener {
             })
             .collect::<Vec<_>>();
         next.queued.extend(selected);
+        for (&(manager, objective), (hash, queued)) in &mut next.thresholds {
+            if !*queued && jobs.len() < capacity {
+                jobs.push(Request {
+                    participant,
+                    player_index: u32::from(player_index),
+                    progression: progression.clone(),
+                    action: Action::ConditionalMessage {
+                        objective,
+                        hash: *hash,
+                        manager,
+                    },
+                });
+                *queued = true;
+            }
+        }
+        let completing: Vec<u64> = next.completing.iter().copied().collect();
+        for objective in completing {
+            if jobs.len() >= capacity {
+                break;
+            }
+            jobs.push(Request {
+                participant,
+                player_index: u32::from(player_index),
+                progression: progression.clone(),
+                action: Action::Complete { objective },
+            });
+            // Queued once; the completed objective leaves the set on the
+            // next generation, a failed commit re-queues on reconnect.
+            next.completing.remove(&objective);
+        }
         // Resolve the participant's current owned vehicle, not an arbitrary
         // account car. No vehicle yet is an authored delayed-default case;
         // a present vehicle with invalid/missing statistics remains an error.
@@ -284,5 +418,7 @@ impl PlayerListener {
     }
 }
 
+#[cfg(test)]
+mod chapter_tests;
 #[cfg(test)]
 mod tests;

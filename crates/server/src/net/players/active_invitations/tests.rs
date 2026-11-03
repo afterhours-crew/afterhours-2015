@@ -45,7 +45,7 @@ impl InventoryRepository for Failable {
 }
 
 const HASH: u32 = 71;
-fn messages() -> crate::messages::Content {
+pub(super) fn messages() -> crate::messages::Content {
     crate::messages::Content {
         catalog: Catalog::new(
             3,
@@ -71,6 +71,7 @@ fn messages() -> crate::messages::Content {
         result: vec![],
         unlocks: None,
         unrestored: Default::default(),
+        chapters: Default::default(),
     }
     .with_active(vec![Invitation {
         objective: 30,
