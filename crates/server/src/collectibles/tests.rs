@@ -28,6 +28,58 @@ fn installed_collectible_presentation_is_bound_to_its_authored_owners() {
     )
     .unwrap();
     let content = Content::prepare(&mut index).unwrap();
+    // These are the four category gates changed by vista/urbex presentation.
+    // Bind their serializer indices from authored scene objects; the leading
+    // Noop means their wire selectors are respectively 1, 9, 1 and 0.
+    for (scene, serializers) in [
+        ("levels/genesis01/events", vec![2, 10]),
+        ("levels/genesis01/collectibles", vec![2]),
+        ("levels/genesis01/activities", vec![1]),
+    ] {
+        let notifications = index.scene_mode_notifications(scene).unwrap();
+        assert_eq!(
+            notifications
+                .iter()
+                .map(|n| n.serializer)
+                .collect::<Vec<_>>(),
+            serializers
+        );
+        let bindings = index.scene_bindings(scene).unwrap();
+        for notification in notifications {
+            let binding = bindings
+                .iter()
+                .find(|b| b.serializer == notification.serializer)
+                .unwrap();
+            assert_eq!(binding.class, "BoolPropertyClientNotificationEntityData");
+            for spot in content
+                .spots()
+                .iter()
+                .filter(|s| matches!(s.family, Family::Vista | Family::Urbex))
+            {
+                assert!(
+                    notification.matches(
+                        content
+                            .modes()
+                            .mode(spot.key)
+                            .unwrap()
+                            .categories
+                            .as_ref()
+                            .unwrap()
+                    )
+                );
+            }
+        }
+    }
+    let volumes = crate::prologue::volumes::WorldVolumes::prepare(&mut index).unwrap();
+    let activities = index.activities().unwrap();
+    for activity in &activities.activities {
+        assert!(volumes.activities.contains(&activity.volume));
+        assert!(!volumes.spots.contains(&activity.volume));
+        for gate in &activity.gates {
+            assert!(volumes.spots.contains(&gate.volume));
+            assert!(!volumes.activities.contains(&gate.volume));
+        }
+    }
     for (kind, scene) in [
         (Presence::Sound, "levels/genesis01/donuts"),
         (Presence::InMode, "levels/genesis01/events"),

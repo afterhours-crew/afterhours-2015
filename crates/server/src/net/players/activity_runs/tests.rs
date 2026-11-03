@@ -583,85 +583,144 @@ impl Harness {
     }
 }
 
-/// A running activity's categories must not revoke the subscription that
-/// supplies its occupancy. Projection is real here; the overrides only supply
-/// motion/scoring and the constructed harness's starting memberships.
+/// The activity's notification gate withdraws, but its separate main-volume
+/// subscription keeps receiving real exits. E1285's completed corner exits
+/// that main volume while the gate subscriptions are still withdrawn.
 #[test]
 fn activity_projection_keeps_running_corner_occupancy_and_done_latch() {
+    use nfs_content::events::discovery::{membership, volumes::Binding};
     let (_, _, empty) = crate::progression::tests::local();
-    let mut h = Harness::new(&empty);
-    let participant = h.participant;
-    let volumes = crate::prologue::volumes::WorldVolumes {
-        activities: BTreeSet::from([site(START), site(CORNER), site(GATE)]),
-        ..Default::default()
-    };
-    Arc::make_mut(h.listener.prologue.as_mut().unwrap()).volumes = volumes.clone();
-    h.listener.world_volumes = super::super::prologue::volumes::State::normal_for_test(participant);
-    let initial = h
-        .listener
-        .world_volumes
-        .plan(&volumes, usize::MAX, |_| true);
-    h.listener
-        .world_volumes
-        .commit(&volumes, &initial, |_| true);
-    h.advance(100);
-    assert_eq!(h.arm_and_enter(), [(GATE_FLAG, 1)]);
+    for finish_on_exit in [false, true] {
+        let mut h = Harness::new(&empty);
+        let participant = h.participant;
+        let manager = nfs_content::scoring::events::Identity {
+            asset: "constructed/player-manager".into(),
+            index: 0,
+            instances: vec![],
+        };
+        let program: membership::Program = serde_json::from_value(serde_json::json!({
+        "ops": [{"Fact": {"Player": manager}}, {"Fact": {"GameMode": {"categories": [BLOCKING], "all": false}}}, {"Combine": ["Difference", 0, 1]}],
+        "ranges": [], "empty_sets": []
+    })).unwrap();
+        let volumes = crate::prologue::volumes::WorldVolumes {
+            activities: BTreeSet::from([site(START), site(CORNER)]),
+            spots: BTreeSet::from([site(GATE)]),
+            spot_memberships: vec![Binding {
+                endpoint: site(GATE),
+                program,
+            }],
+            spot_player_manager: Some(manager),
+            driving_order: vec![site(GATE), site(START), site(CORNER)],
+            ..Default::default()
+        };
+        Arc::make_mut(h.listener.prologue.as_mut().unwrap()).volumes = volumes.clone();
+        h.listener.world_volumes =
+            super::super::prologue::volumes::State::normal_for_test(participant);
+        let now = h.listener.world_ms;
+        h.listener.advance_world_volumes(now).unwrap();
+        h.listener.pending_rpcs.clear();
+        assert!(h.listener.world_volumes.member(participant, site(GATE)));
+        h.advance(100);
+        assert_eq!(h.arm_and_enter(), [(GATE_FLAG, 1)]);
 
-    // The production projection identifies this authored gate by its scene.
-    // Add it after launch so the synthetic scene's notification assertions
-    // above remain independent of that real scene key.
-    Arc::make_mut(h.listener.prologue.as_mut().unwrap())
-        .mode_notifications
-        .push((
-            nfs_content::assets::scene_key("levels/genesis01/activities"),
-            ModeNotification {
-                serializer: GATE_FLAG,
-                categories: BTreeSet::from([BLOCKING]),
-                all: false,
-            },
+        let now = h.listener.world_ms;
+        h.listener.advance_world_volumes(now).unwrap();
+        assert!(!h.listener.world_volumes.member(participant, site(GATE)));
+        assert!(h.listener.world_volumes.member(participant, site(CORNER)));
+        assert_eq!(
+            h.listener.activity_inside.get(&(participant, site(CORNER))),
+            Some(&true)
+        );
+        h.advance(100);
+        assert_eq!(
+            h.listener.activity_runs.running(participant),
+            Some(corner_key())
+        );
+        let content = content();
+        assert!(matches!(
+            h.listener.activity_runs.runs.view(&content, participant),
+            Some(crate::activities::View::Main { key, .. }) if key == corner_key()
         ));
-    let now = h.listener.world_ms;
-    h.listener.advance_world_volumes(now).unwrap();
-    assert!(h.listener.world_volumes.member(participant, site(CORNER)));
-    assert_eq!(
-        h.listener.activity_inside.get(&(participant, site(CORNER))),
-        Some(&true)
-    );
-    h.advance(100);
-    assert_eq!(
-        h.listener.activity_runs.running(participant),
-        Some(corner_key())
-    );
-    let content = content();
-    assert!(matches!(
-        h.listener.activity_runs.runs.view(&content, participant),
-        Some(crate::activities::View::Main { key, .. }) if key == corner_key()
-    ));
 
-    // A real bank completes the run. Remaining physically inside must keep
-    // its done latch, so returning to free roam cannot relaunch the corner.
-    h.drift(0, 3_400);
-    h.advance(100);
-    h.advance(5_100);
-    assert_eq!(h.listener.activity_runs.running(participant), None);
-    assert!(
-        h.listener
-            .activity_runs
-            .runs
-            .sets(&content, participant, corner_key(), h.seconds())
-            .done
-    );
-    h.advance(200);
-    assert_eq!(h.listener.activity_runs.running(participant), None);
-    h.inside(CORNER, false);
-    h.advance(100);
-    assert!(
-        !h.listener
-            .activity_runs
-            .runs
-            .sets(&content, participant, corner_key(), h.seconds())
-            .done
-    );
+        let report_exit = |h: &mut Harness| {
+            let (scene, selector) = h
+                .listener
+                .players
+                .objects()
+                .scene_endpoint(SCENE, CORNER)
+                .unwrap();
+            let mut payload = nfs_world::bits::BitWriter::new();
+            payload
+                .put(selector.into(), 9)
+                .put(3, 32)
+                .put(h.seconds().to_bits(), 64)
+                .put(0, 32)
+                .put(0, 7);
+            let mut body = nfs_world::bits::BitWriter::new();
+            body.put(0, 32)
+                .put(0, 32)
+                .put(2, 8)
+                .put(scene.into(), 13)
+                .put(participant.into(), 13)
+                .put(payload.bytes().len() as u64, 9)
+                .put_span(payload.span());
+            let mut inside = h.listener.activity_inside.clone();
+            assert!(
+                h.listener
+                    .activity_crossing(
+                        &h.listener.players,
+                        &mut BTreeMap::new(),
+                        &mut inside,
+                        body.span()
+                    )
+                    .unwrap()
+            );
+            h.listener.activity_inside = inside;
+            assert_eq!(
+                h.listener.activity_inside.get(&(participant, site(CORNER))),
+                Some(&false)
+            );
+        };
+        if finish_on_exit {
+            h.drift(3_400, 0);
+            report_exit(&mut h);
+        } else {
+            h.drift(0, 3_400);
+        }
+        h.advance(100);
+        assert!(matches!(
+            h.listener.activity_runs.runs.view(&content, participant),
+            Some(crate::activities::View::Outro { .. })
+        ));
+        h.advance(5_100);
+        assert_eq!(h.listener.activity_runs.running(participant), None);
+        let now = h.listener.world_ms;
+        h.listener.advance_world_volumes(now).unwrap();
+        assert!(
+            h.listener.world_volumes.member(participant, site(GATE)),
+            "notification eligibility restored"
+        );
+        assert_eq!(
+            h.listener
+                .activity_runs
+                .runs
+                .sets(&content, participant, corner_key(), h.seconds())
+                .done,
+            !finish_on_exit,
+            "only a physical main-volume exit clears the latch"
+        );
+        h.advance(200);
+        assert_eq!(h.listener.activity_runs.running(participant), None);
+        report_exit(&mut h);
+        h.advance(100);
+        assert!(
+            !h.listener
+                .activity_runs
+                .runs
+                .sets(&content, participant, corner_key(), h.seconds())
+                .done
+        );
+    }
 }
 
 /// A drift corner armed through its gate launches on corner entry, banks

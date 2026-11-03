@@ -61,9 +61,6 @@ pub(in crate::net::players) struct State {
     // A driving transaction commits this together with its complete output.
     published: BTreeSet<(Option<u16>, Site)>,
     normal_spots: BTreeSet<(u16, Site)>,
-    /// Speed-run and drift-corner volumes withdrawn by the authored
-    /// activities gate. Narrative and mission volumes stay subscribed.
-    suppressed_activities: BTreeSet<(u16, Site)>,
 }
 
 impl State {
@@ -413,13 +410,7 @@ impl State {
                 desired.extend(volumes.events.iter().map(|&s| (who, s)));
             }
             if wanted.activities {
-                desired.extend(
-                    volumes
-                        .activities
-                        .iter()
-                        .filter(|&&s| !self.suppressed_activities.contains(&(participant, s)))
-                        .map(|&s| (who, s)),
-                );
+                desired.extend(volumes.activities.iter().map(|&s| (who, s)));
             }
             if wanted.spots == Pulse::Joining {
                 desired.extend(volumes.spots.iter().map(|&s| (who, s)));
@@ -604,54 +595,11 @@ impl PlayerListener {
         let Some(content) = self.prologue.as_deref() else {
             return Ok(());
         };
-        let mut suppressed = BTreeSet::new();
-        if let Some(activities) = self
-            .progression
-            .as_ref()
-            .and_then(|p| p.activities.as_ref())
-        {
-            for (&participant, wanted) in &state.wanted {
-                if !wanted.normal {
-                    continue;
-                }
-                for (_, notification) in content.mode_notifications.iter().filter(|(key, _)| {
-                    *key == nfs_content::assets::scene_key("levels/genesis01/activities")
-                }) {
-                    // An activity's own launch subscription also supplies
-                    // its current occupancy to the activity model. Its
-                    // removal needs a separate in-mode exit-report owner;
-                    // do not turn a subscription change into a crossing.
-                    let event = events
-                        .matches_held_mode(
-                            participant,
-                            self.events.as_deref(),
-                            &notification.categories,
-                            notification.all,
-                        )
-                        .ok_or(replication::Error::Unsupported)?;
-                    let cinematic = match self
-                        .progression
-                        .as_ref()
-                        .and_then(|p| p.collectibles.as_ref())
-                    {
-                        Some(content) => collectibles
-                            .held_categories(content, participant)?
-                            .into_iter()
-                            .any(|categories| notification.matches(categories)),
-                        None => false,
-                    };
-                    if event || cinematic {
-                        suppressed.extend(
-                            activities
-                                .activities()
-                                .iter()
-                                .map(|a| (participant, a.volume)),
-                        );
-                    }
-                }
-            }
-        }
-        state.suppressed_activities = suppressed;
+        // The authored spot programs include activitynotificationarea gates.
+        // Main/start activity volumes belong to the alive subscription set
+        // and keep reporting physical exits while a mode holds its owner.
+        // E1285: DriftCorner_002 withdraws its notification gates, but its
+        // main volume remains published through the exit that ends the run.
         state.project_normal(&content.volumes, |participant, fact| {
             use nfs_content::events::discovery::membership::Fact;
             match fact {
