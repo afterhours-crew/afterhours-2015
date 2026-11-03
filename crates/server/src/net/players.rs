@@ -1621,6 +1621,7 @@ impl Listener for PlayerListener {
         let mut intro_composites = self.intro_composites.clone();
         let mut unsupported_logic = 0;
         let mut event_inputs = Vec::new();
+        let mut collectible_accepts = Vec::new();
         let mut glass = self.glass.clone();
         let mut customization = self.customization.clone();
         customization.retain_ghosts(|id| players.objects().get(id).is_some());
@@ -2735,8 +2736,12 @@ impl Listener for PlayerListener {
                 Err(error) => return self.refuse_rpc(error, body),
             }
             match self.collectible_prompt(&players, body) {
-                Ok(true) => continue,
-                Ok(false) => {}
+                Ok(collectibles::Prompt::Accepted(participant, key)) => {
+                    collectible_accepts.push((participant, key));
+                    continue;
+                }
+                Ok(collectibles::Prompt::Consumed) => continue,
+                Ok(collectibles::Prompt::Other) => {}
                 Err(error) => return self.refuse_rpc(error, body),
             }
             if let Some(activation) = &mut world_activation {
@@ -3566,6 +3571,9 @@ impl Listener for PlayerListener {
         self.pending_rpcs.extend(responses);
         self.pending_intro_presentation
             .extend(deferred_presentation);
+        for (participant, key) in collectible_accepts {
+            self.collectibles.accept(participant, key);
+        }
         for input in event_inputs {
             if self.event_state.inputs.len() >= events::MAX_INPUTS {
                 tracing::warn!("owned event input queue full; input dropped");

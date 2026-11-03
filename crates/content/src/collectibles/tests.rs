@@ -167,15 +167,17 @@ fn a_spot_resolves_its_key_count_and_collected_notification_through_the_interfac
     assert!(found.prompt.is_none());
     // A vista completes through its prompt; without one it is refused.
     assert!(resolve(&mut graph, &nodes, &volume, Family::Vista, "p").is_err());
+    // A prompt without the offer wiring is refused too.
     let mut memory = spot_scene("Realm_Server", 1, 1);
     let mut graph = Graph::new(&mut memory);
     let nodes = graph.read(Site::root("s")).unwrap();
     let volume = filter(&nodes);
-    let vista = resolve(&mut graph, &nodes, &volume, Family::Vista, "p").unwrap();
+    assert!(resolve(&mut graph, &nodes, &volume, Family::Vista, "p").is_err());
+    let vista = resolve_prompt(&mut prompt_scene(Wiring::Set), Family::Vista).unwrap();
     assert_eq!(vista.required, 1, "no count is read outside donuts");
     assert_eq!(vista.prompt.unwrap().key, ("d".to_owned(), 21));
     // A donut instance with a prompt is not the installed wiring.
-    assert!(resolve(&mut graph, &nodes, &volume, Family::Donut, "p").is_err());
+    assert!(resolve_prompt(&mut prompt_scene(Wiring::Set), Family::Donut).is_err());
 }
 
 #[test]
@@ -360,6 +362,7 @@ fn spot(id: &str, volume: usize, collected: usize) -> Spot {
         },
         prompt: None,
         reward: None,
+        offer: None,
     }
 }
 
@@ -381,6 +384,7 @@ fn content_validation_refuses_duplicates_and_mismatched_keys() {
             time_in_donut_threshold: 0.,
             allow_donuts_in_reverse: false,
         }),
+        cinematic_seconds: None,
     };
     good.validate().unwrap();
     let at = Endpoint {
@@ -492,5 +496,394 @@ fn installed_spots_and_counters_match_the_census() {
             "{}",
             spot.id
         );
+    }
+    // Every prompt spot offers its prompt from its own scene through the
+    // speed check; only donor cars stop offering once collected (E1285: a
+    // collected vista or urbex spot offers again, a donor car does not).
+    let mut speeds = BTreeSet::new();
+    for spot in content.spots.iter().filter(|s| s.prompt.is_some()) {
+        let offer = spot
+            .offer
+            .unwrap_or_else(|| panic!("{} has no offer", spot.id));
+        assert_eq!(
+            offer.notification.scene_key, spot.volume.scene_key,
+            "{}",
+            spot.id
+        );
+        assert_eq!(
+            offer.until_collected,
+            spot.family == Family::DonorCar,
+            "{}",
+            spot.id
+        );
+        speeds.insert(offer.speed.to_bits());
+    }
+    let speeds: Vec<f32> = speeds.into_iter().map(f32::from_bits).collect();
+    eprintln!("offer speeds (m/s): {speeds:?}");
+    assert_eq!(speeds, [15.]);
+    assert_eq!(content.cinematic_seconds, Some(2.));
+}
+
+/// The prefab interface field carrying the speed-check speed (installed
+/// prefabs: `Float32 15`).
+const SPEED_FIELD: u32 = -141_474_860i32 as u32;
+
+/// How a constructed prompt prefab differs from the installed wiring.
+#[derive(Clone, Copy, PartialEq)]
+enum Wiring {
+    /// The set itself (vista and urbex prefabs).
+    Set,
+    /// `DIF` of the set and the collected predicate's adapter (donor prefab).
+    Difference,
+    /// A `UNION` instead of the `DIF`.
+    Union,
+    /// The speed-check spawner is controlled by another filter.
+    OtherFilter,
+    /// The spawner's channel is not the speed-check channel.
+    OtherChannel,
+    /// Two notifications in the instance.
+    TwoNotifications,
+    /// The instance sets the speed (12.5) in its parent.
+    InstanceSpeed,
+}
+
+/// `spot_scene` with one prompt and the offer wiring of the installed
+/// prompt prefabs: notification `d.30` reports set `d.31` (or predicate
+/// `d.32` over it and adapter `d.33`), spawner `d.34` of the speed-check
+/// logic `v` controlled by the volume filter `d.3` fills `d.31` through
+/// channel `d.35` (asset `c`), whose speed comes from interface field
+/// `SPEED_FIELD` (default 15).
+fn prompt_scene(wiring: Wiring) -> Memory {
+    let mut m = spot_scene("Realm_Server", 1, 1);
+    let mut objects = vec![
+        local(1),
+        local(3),
+        local(5),
+        local(20),
+        local(21),
+        local(30),
+        local(31),
+        local(33),
+        local(34),
+        local(35),
+        local(36),
+    ];
+    let mut links = vec![
+        edge(
+            local(5),
+            NOTIFICATION_SOURCE,
+            local(1),
+            PERSISTENCE_PREDICATE,
+        ),
+        edge(
+            local(33),
+            NOTIFICATION_SOURCE,
+            local(1),
+            PERSISTENCE_PREDICATE,
+        ),
+        edge(
+            local(34),
+            SPAWNER_SET,
+            local(if wiring == Wiring::OtherFilter { 36 } else { 3 }),
+            0,
+        ),
+        edge(local(34), SPAWNER_CHANNEL, local(35), 0),
+        edge(local(35), CHANNEL_SET, local(31), 0),
+    ];
+    match wiring {
+        Wiring::Difference | Wiring::Union => {
+            objects.push(local(32));
+            links.push(edge(local(30), NOTIFICATION_SET, local(32), 0));
+            links.push(edge(local(32), OPERAND_A, local(31), 0));
+            links.push(edge(local(32), OPERAND_B, local(33), 0));
+        }
+        _ => links.push(edge(local(30), NOTIFICATION_SET, local(31), 0)),
+    }
+    if wiring == Wiring::TwoNotifications {
+        objects.push(local(37));
+        links.push(edge(local(37), NOTIFICATION_SET, local(31), 0));
+    }
+    m.put(
+        "d",
+        0,
+        "LogicPrefabBlueprint",
+        &[
+            ("Objects", Value::Array(objects)),
+            ("Interface", local(4)),
+            (
+                "PropertyConnections",
+                Value::Array(vec![
+                    edge(local(4), 525_378_295, local(1), PERSISTENCE_KEY),
+                    edge(local(4), SPEED_FIELD, local(35), SPEED_INPUT),
+                ]),
+            ),
+            ("LinkConnections", Value::Array(links)),
+            (
+                "EventConnections",
+                Value::Array(vec![event(local(21), PROMPT_EVENT, local(20), LAUNCH)]),
+            ),
+        ],
+    );
+    let field = |id: u32, value: &str| {
+        Value::Struct(nfs_frostbite::ebx::Fields(vec![
+            ("Value".into(), Value::String(value.into())),
+            ("Id".into(), Value::Int32(id as i32)),
+        ]))
+    };
+    m.put(
+        "d",
+        4,
+        "InterfaceDescriptorData",
+        &[(
+            "Fields",
+            Value::Array(vec![
+                field(525_378_295, ""),
+                field(SPEED_FIELD, "Float32 15"),
+            ]),
+        )],
+    );
+    m.put("d", 30, SET_NOTIFICATION, &[]);
+    m.put("d", 37, SET_NOTIFICATION, &[]);
+    m.put("d", 31, SET, &[]);
+    let operation = if wiring == Wiring::Union {
+        "UNION"
+    } else {
+        "DIF"
+    };
+    m.put(
+        "d",
+        32,
+        SET_PREDICATE,
+        &[(
+            "Operation",
+            Value::Enum {
+                value: 0,
+                name: Some(operation.into()),
+            },
+        )],
+    );
+    m.put("d", 33, BOOL_ADAPTER, &[]);
+    m.put(
+        "d",
+        34,
+        SET_SPAWNER,
+        &[("ParticipantLogicBlueprint", ptr("v", 0))],
+    );
+    let channel = if wiring == Wiring::OtherChannel {
+        "x"
+    } else {
+        "c"
+    };
+    m.put("d", 35, CHANNEL, &[("ChannelAsset", ptr(channel, 0))]);
+    m.put("d", 36, VOLUME_FILTER, &[]);
+    m.put("v", 0, "ParticipantLogicBlueprint", &[]);
+    m.put("c", 0, "LinkedSchematicChannelAsset", &[]);
+    m.put("x", 0, "LinkedSchematicChannelAsset", &[]);
+    if wiring == Wiring::InstanceSpeed {
+        let world = m.0.get_mut(&("s".to_owned(), 0)).unwrap();
+        let (_, edges) = world
+            .fields
+            .0
+            .iter_mut()
+            .find(|(k, _)| k == "PropertyConnections")
+            .unwrap();
+        let Value::Array(edges) = edges else {
+            unreachable!()
+        };
+        edges.push(edge(ptr("w", 4), 0, ptr("w", 1), SPEED_FIELD));
+        let part = m.0.get_mut(&("w".to_owned(), 0)).unwrap();
+        part.fields.0[0].1 = Value::Array(vec![ptr("w", 1), ptr("w", 2), ptr("w", 3), ptr("w", 4)]);
+        m.put(
+            "w",
+            4,
+            "FloatEntityData",
+            &[("DefaultValue", Value::Float32(12.5))],
+        );
+    }
+    m
+}
+
+fn resolve_prompt(memory: &mut Memory, family: Family) -> Result<Found, Error> {
+    let mut graph = Graph::new(memory);
+    let nodes = graph.read(Site::root("s")).unwrap();
+    let volume = nodes
+        .iter()
+        .find(|n| n.object.class == VOLUME_FILTER && n.site.key.1 == 3)
+        .unwrap()
+        .clone();
+    resolve_with(&mut graph, &nodes, &volume, family, "p", ("v", "c"))
+}
+
+#[test]
+fn a_prompt_spot_offers_the_speed_checked_set_and_a_donor_excludes_collectors() {
+    let vista = resolve_prompt(&mut prompt_scene(Wiring::Set), Family::Vista).unwrap();
+    let offer = vista.offer.unwrap();
+    assert_eq!(offer.notification.key, ("d".to_owned(), 30));
+    assert_eq!(offer.speed, 15.);
+    assert!(!offer.until_collected, "a vista offers its prompt again");
+    let donor = resolve_prompt(&mut prompt_scene(Wiring::Difference), Family::Vista).unwrap();
+    assert!(donor.offer.unwrap().until_collected);
+    let instance = resolve_prompt(&mut prompt_scene(Wiring::InstanceSpeed), Family::Vista).unwrap();
+    assert_eq!(
+        instance.offer.unwrap().speed,
+        12.5,
+        "the instance value wins"
+    );
+}
+
+#[test]
+fn an_offer_with_other_wiring_is_refused() {
+    for wiring in [
+        Wiring::Union,
+        Wiring::OtherFilter,
+        Wiring::OtherChannel,
+        Wiring::TwoNotifications,
+    ] {
+        assert!(resolve_prompt(&mut prompt_scene(wiring), Family::Vista).is_err());
+    }
+}
+
+/// `vehiclespeedchecklogic` as installed (`v`), or with its GREATER and
+/// LESS_EQUAL outputs swapped.
+fn speed_logic(swapped: bool) -> Memory {
+    let (greater, less) = (193_445_336, 2_088_725_063);
+    let (set_true, set_false) = (-1_541_066_415i32 as u32, 668_205_626);
+    let (on_true, on_false) = (-1_433_512_622i32 as u32, -81_881_639i32 as u32);
+    let (add, remove) = (-1_657_392_005i32 as u32, -772_017_604i32 as u32);
+    let mut m = Memory::default();
+    let classes = [
+        "CompareFloatEntityData",
+        "MathOpEntityData",
+        "VectorMathOpEntityData",
+        "RaceVehiclePhysicsQueryEntityData",
+        "BoolEntityData",
+        "CompareBoolEntityData",
+        "ParticipantSetAccessorEntityData",
+        "LinkedSchematicChannelReferenceEntityData",
+    ];
+    let (first, second) = if swapped {
+        (less, greater)
+    } else {
+        (greater, less)
+    };
+    m.put(
+        "v",
+        0,
+        "ParticipantLogicBlueprint",
+        &[
+            (
+                "Objects",
+                Value::Array((1..=classes.len()).map(local).collect()),
+            ),
+            (
+                "PropertyConnections",
+                Value::Array(vec![
+                    edge(local(2), 193_453_899, local(1), 177_636),
+                    edge(local(3), -2_106_434_364i32 as u32, local(1), 177_639),
+                    edge(local(8), SPEED_INPUT, local(2), 193_450_866),
+                    edge(local(8), SPEED_INPUT, local(2), 193_450_867),
+                    edge(local(4), 0x4aa8_68cf, local(3), -1_882_417_649i32 as u32),
+                    edge(local(4), 0x4aa8_68cf, local(3), -1_993_058_836i32 as u32),
+                    edge(local(5), 225_375_086, local(6), 2_088_812_747),
+                ]),
+            ),
+            ("LinkConnections", Value::Array(vec![])),
+            (
+                "EventConnections",
+                Value::Array(vec![
+                    event(local(1), first, local(5), set_true),
+                    event(local(1), second, local(5), set_false),
+                    event(local(6), on_true, local(7), add),
+                    event(local(6), on_false, local(7), remove),
+                ]),
+            ),
+        ],
+    );
+    for (i, class) in classes.iter().enumerate() {
+        m.put("v", i + 1, class, &[]);
+    }
+    let name = |n: &str| Value::Enum {
+        value: 0,
+        name: Some(n.into()),
+    };
+    m.put(
+        "v",
+        2,
+        "MathOpEntityData",
+        &[("Operators", Value::Array(vec![name("MathOp_Multiply")]))],
+    );
+    m.put(
+        "v",
+        3,
+        "VectorMathOpEntityData",
+        &[("MathOperator", name("VectorMathOp_Dot"))],
+    );
+    m
+}
+
+#[test]
+fn the_speed_check_adds_only_while_slower_than_the_channel_speed() {
+    let mut memory = speed_logic(false);
+    speed_check(&mut Graph::new(&mut memory), "v").unwrap();
+    let mut memory = speed_logic(true);
+    assert!(speed_check(&mut Graph::new(&mut memory), "v").is_err());
+}
+
+fn good_donut() -> Option<nfs_world::scoring::donut::Configuration> {
+    Some(nfs_world::scoring::donut::Configuration {
+        min_linear_velocity: 5.,
+        max_linear_velocity: 35.,
+        donut_scale_threshold: 0.7,
+        time_in_donut_threshold: 0.,
+        allow_donuts_in_reverse: false,
+    })
+}
+
+#[test]
+fn validation_refuses_offers_without_prompts_and_cinematics_without_a_delay() {
+    let offer = Offer {
+        notification: Endpoint {
+            scene_key: 7,
+            serializer: 9,
+        },
+        speed: 15.,
+        until_collected: false,
+    };
+    let mut vista = spot("Vista_001", 1, 2);
+    vista.family = Family::Vista;
+    vista.prompt = Some(Endpoint {
+        scene_key: 7,
+        serializer: 3,
+    });
+    vista.offer = Some(offer);
+    let good = Content {
+        spots: vec![vista.clone()],
+        counters: vec![],
+        donut: None,
+        cinematic_seconds: Some(2.),
+    };
+    good.validate().unwrap();
+    let mut no_delay = good.clone();
+    no_delay.cinematic_seconds = None;
+    let mut slow = good.clone();
+    slow.spots[0].offer = Some(Offer {
+        speed: f32::NAN,
+        ..offer
+    });
+    let mut shared = good.clone();
+    shared.spots[0].offer = Some(Offer {
+        notification: vista.collected,
+        ..offer
+    });
+    let mut donut = spot("Donut_001", 1, 2);
+    donut.offer = Some(offer);
+    let unprompted = Content {
+        spots: vec![donut],
+        counters: vec![],
+        donut: good_donut(),
+        cinematic_seconds: None,
+    };
+    for content in [no_delay, slow, shared, unprompted] {
+        assert!(content.validate().is_err());
     }
 }

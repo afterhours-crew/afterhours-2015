@@ -165,6 +165,16 @@ impl PlayerListener {
         )?;
         let mut unlock_notifications = self.unlock_notifications.clone();
         let seen_points = self.committed_map_points(request, &committed.loaded)?;
+        // A collectible completion: its notifications go first, in the
+        // official frame order, before a donor message (E1285).
+        let collectibles_state =
+            if let crate::net::items::story::Action::Collect { .. } = request.action {
+                let (collected, sent, offered) = self.committed_collectibles(&committed.loaded)?;
+                calls.extend(collected);
+                Some((sent, offered))
+            } else {
+                None
+            };
         // Announce newly committed state. A competing connection can have
         // committed another member of the same restrictor while this request
         // waited; publish that winner, not the losing request's proposed hash.
@@ -510,6 +520,9 @@ impl PlayerListener {
         self.distance_committed(&request.action);
         self.unlock_notifications = unlock_notifications;
         self.seen_points = seen_points;
+        if let Some((sent, offered)) = collectibles_state {
+            self.collectibles_committed(sent, offered);
+        }
         self.story_pending.extend(licensed);
         if event_reported {
             self.release_event_story(request.participant);

@@ -125,6 +125,48 @@ impl Content {
         }))
     }
 
+    /// The cinematic game mode's result time for vistas and urbex spots.
+    pub fn cinematic_seconds(&self) -> Option<f32> {
+        self.content.cinematic_seconds
+    }
+
+    /// Whether `participant` is offered `spot`'s prompt: inside its volume
+    /// (the caller's published membership), slower than the offer's speed
+    /// (the speed check adds while speed squared exceeds velocity squared;
+    /// no owned motion offers nothing) and, for donor cars, not collected
+    /// (`DIF` with the collected predicate, E1285: no prompt after a donor
+    /// collection, a vista or urbex spot prompts again).
+    pub fn offered(spot: &Spot, velocity: Option<[f32; 3]>, collected: bool) -> bool {
+        let Some(offer) = spot.offer else {
+            return false;
+        };
+        let Some(v) = velocity else {
+            return false;
+        };
+        let squared = v.iter().map(|c| c * c).sum::<f32>();
+        squared.is_finite()
+            && offer.speed * offer.speed > squared
+            && !(offer.until_collected && collected)
+    }
+
+    /// The spot's prompt offer notification: method 0 while the participant
+    /// is in the offered set, 1 when it leaves it (E1285: `m0`/`m1`, 5-bit
+    /// arguments, on the spot scene). `None` until the scene exists.
+    pub fn offer_call(
+        &self,
+        world: &World,
+        spot: &Spot,
+        enabled: bool,
+    ) -> Result<Option<HostRpc>, Error> {
+        let offer = spot.offer.ok_or(Error::Unsupported)?;
+        let Some(endpoint) = Self::endpoint(world, offer.notification)? else {
+            return Ok(None);
+        };
+        Ok(Some(HostRpc::ModeNotification(
+            nfs_world::garage::presence::Notification { endpoint, enabled },
+        )))
+    }
+
     /// The calls that bring the client to `collected`: each collected spot's
     /// notification once (and false again if a sent spot is no longer
     /// stored), then each family counter whose value changed, the first time

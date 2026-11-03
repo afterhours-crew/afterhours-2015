@@ -28,7 +28,22 @@ fn spot(id: &str, volume: usize, collected: usize) -> Spot {
         },
         prompt: None,
         reward: None,
+        offer: None,
     }
+}
+
+const VISTA_OFFER: usize = 18;
+const DONOR_OFFER: usize = 22;
+
+fn offer(serializer: usize, until_collected: bool) -> Option<nfs_content::collectibles::Offer> {
+    Some(nfs_content::collectibles::Offer {
+        notification: Endpoint {
+            scene_key: SCENE,
+            serializer,
+        },
+        speed: 15.,
+        until_collected,
+    })
 }
 
 /// Two donut spots and the donut counter on the test world's scene.
@@ -43,6 +58,7 @@ fn content() -> crate::collectibles::Content {
                     scene_key: SCENE,
                     serializer: PROMPT,
                 }),
+                offer: offer(VISTA_OFFER, false),
                 ..spot("Vista_101", 15, 16)
             },
             Spot {
@@ -55,6 +71,7 @@ fn content() -> crate::collectibles::Content {
                     item: PART,
                     message: DONOR_MESSAGE,
                 }),
+                offer: offer(DONOR_OFFER, true),
                 ..spot("DonorCar_101", 19, 20)
             },
         ],
@@ -72,6 +89,7 @@ fn content() -> crate::collectibles::Content {
             time_in_donut_threshold: 0.,
             allow_donuts_in_reverse: false,
         }),
+        cinematic_seconds: Some(2.),
     })
     .unwrap()
 }
@@ -352,35 +370,221 @@ fn prompt_call(scene: u16, selector: u16, participant: u16, method: u32) -> BitW
     body
 }
 
-/// A prompt accept is recognised on the spot's own serializer and consumed
-/// without completing anything (its cinematic game mode is not run here);
-/// other serializers are not prompts.
-#[test]
-fn a_prompt_accept_is_consumed_without_completing_the_spot() {
-    let (_, _, empty) = crate::progression::tests::local();
-    let (listener, participant) = setup(&empty);
+/// The serializer of a test-scene selector.
+fn serializer_of(listener: &PlayerListener, selector: u16) -> usize {
     let world = listener.players.objects();
     let scene = world.scene(SCENE).unwrap();
     let Some(replication::Initial::SubLevel { fields, .. }) = world.get(scene).map(|o| &o.initial)
     else {
         panic!("scene")
     };
-    let selector = |serializer: usize| fields[serializer].rpc().unwrap().selector;
-    for method in [0, 1] {
-        let call = prompt_call(scene, selector(PROMPT), participant, method);
-        assert!(
-            listener
-                .collectible_prompt(&listener.players, call.span())
-                .unwrap()
-        );
+    fields
+        .iter()
+        .position(|f| f.rpc().is_some_and(|r| r.selector == selector))
+        .unwrap()
+}
+
+fn selector_of(listener: &PlayerListener, serializer: usize) -> u16 {
+    let world = listener.players.objects();
+    let scene = world.scene(SCENE).unwrap();
+    let Some(replication::Initial::SubLevel { fields, .. }) = world.get(scene).map(|o| &o.initial)
+    else {
+        panic!("scene")
+    };
+    fields[serializer].rpc().unwrap().selector
+}
+
+/// (serializer, enabled) of offer notifications.
+fn offers(listener: &PlayerListener, calls: &[HostRpc]) -> Vec<(usize, bool)> {
+    calls
+        .iter()
+        .map(|call| match call {
+            HostRpc::ModeNotification(n) => {
+                (serializer_of(listener, n.endpoint.selector), n.enabled)
+            }
+            _ => panic!("offer shape"),
+        })
+        .collect()
+}
+
+fn site(serializer: usize) -> nfs_content::events::discovery::Endpoint {
+    nfs_content::events::discovery::Endpoint {
+        scene_key: SCENE,
+        serializer,
     }
-    let other = prompt_call(scene, selector(PROMPT + 1), participant, 0);
-    assert!(
-        !listener
-            .collectible_prompt(&listener.players, other.span())
-            .unwrap()
+}
+
+/// One offer pass: the calls, adopted as sent.
+fn offer_pass(
+    listener: &mut PlayerListener,
+    inside: &[(u16, nfs_content::events::discovery::Endpoint)],
+    collected: &BTreeSet<u32>,
+    speed: Option<f32>,
+) -> Vec<(usize, bool)> {
+    let content = listener
+        .progression
+        .as_ref()
+        .unwrap()
+        .collectibles
+        .clone()
+        .unwrap();
+    let velocity = |_: u16| speed.map(|s| [s, 0., 0.]);
+    let (calls, offered) = listener
+        .offer_calls(&content, inside, collected, &velocity)
+        .unwrap();
+    for call in &calls {
+        call.encode().unwrap();
+    }
+    listener.collectibles.offered = offered;
+    offers(listener, &calls)
+}
+
+/// A participant inside a prompt spot is offered its prompt (`m0` on the
+/// spot's offer notification) while slower than the speed check (15 m/s),
+/// once; speeding up, leaving or having no owned motion withdraws it (`m1`).
+/// A donut spot offers nothing.
+#[test]
+fn a_slow_participant_inside_a_prompt_spot_is_offered_once() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let none = BTreeSet::new();
+    let vista = [(participant, site(15))];
+    assert_eq!(
+        offer_pass(&mut listener, &vista, &none, Some(3.)),
+        [(VISTA_OFFER, true)]
     );
+    assert!(offer_pass(&mut listener, &vista, &none, Some(14.9)).is_empty());
+    assert_eq!(
+        offer_pass(&mut listener, &vista, &none, Some(15.)),
+        [(VISTA_OFFER, false)],
+        "the speed check adds only below its speed"
+    );
+    assert_eq!(
+        offer_pass(&mut listener, &vista, &none, Some(1.)),
+        [(VISTA_OFFER, true)]
+    );
+    assert_eq!(
+        offer_pass(&mut listener, &[], &none, Some(1.)),
+        [(VISTA_OFFER, false)],
+        "leaving the volume"
+    );
+    assert!(offer_pass(&mut listener, &vista, &none, None).is_empty());
+    assert!(offer_pass(&mut listener, &[(participant, site(10))], &none, Some(0.)).is_empty());
+}
+
+/// E1285: a collected donor car no longer offers its prompt (`DIF` with the
+/// collected predicate); a collected vista offers it again.
+#[test]
+fn only_a_collected_donor_car_stops_offering() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let collected = BTreeSet::from([key("Vista_101"), key("DonorCar_101")]);
+    assert_eq!(
+        offer_pass(
+            &mut listener,
+            &[(participant, site(15))],
+            &collected,
+            Some(0.)
+        ),
+        [(VISTA_OFFER, true)]
+    );
+    listener.collectibles.offered.clear();
+    assert!(
+        offer_pass(
+            &mut listener,
+            &[(participant, site(19))],
+            &collected,
+            Some(0.)
+        )
+        .is_empty()
+    );
+}
+
+/// The accept is method 0 on the prompt serializer from the owner while
+/// offered; any other call on it is consumed without an accept, and other
+/// serializers are not prompts.
+#[test]
+fn only_an_offered_prompt_is_accepted() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let scene = listener.players.objects().scene(SCENE).unwrap();
+    let call = |listener: &PlayerListener, serializer: usize, method: u32| {
+        let call = prompt_call(
+            scene,
+            selector_of(listener, serializer),
+            participant,
+            method,
+        );
+        listener
+            .collectible_prompt(&listener.players, call.span())
+            .unwrap()
+    };
+    assert_eq!(call(&listener, PROMPT, 0), Prompt::Consumed, "not offered");
+    offer_pass(
+        &mut listener,
+        &[(participant, site(15))],
+        &BTreeSet::new(),
+        Some(0.),
+    );
+    assert_eq!(
+        call(&listener, PROMPT, 0),
+        Prompt::Accepted(participant, key("Vista_101"))
+    );
+    assert_eq!(call(&listener, PROMPT, 1), Prompt::Consumed);
+    assert_eq!(call(&listener, VISTA_OFFER, 0), Prompt::Other);
+    assert_eq!(call(&listener, 23, 0), Prompt::Other);
     assert!(listener.story_pending.is_empty());
+}
+
+/// A vista's accept withdraws its offer and completes the spot when the
+/// cinematic's result time (2 s) has run, once; a repeated accept while the
+/// cinematic runs adds nothing.
+#[test]
+fn a_vista_completes_after_its_cinematic_result_time() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let none = BTreeSet::new();
+    let content = listener
+        .progression
+        .as_ref()
+        .unwrap()
+        .collectibles
+        .clone()
+        .unwrap();
+    let vista = [(participant, site(15))];
+    offer_pass(&mut listener, &vista, &none, Some(0.));
+    listener.collectibles.accept(participant, key("Vista_101"));
+    listener
+        .advance_cinematics(&content, &none, 10_000)
+        .unwrap();
+    assert_eq!(
+        offer_pass(&mut listener, &vista, &none, Some(0.)),
+        [(VISTA_OFFER, false)],
+        "the cinematic holds the participant's offers"
+    );
+    listener.collectibles.accept(participant, key("Vista_101"));
+    listener
+        .advance_cinematics(&content, &none, 11_999)
+        .unwrap();
+    assert!(listener.story_pending.is_empty());
+    listener
+        .advance_cinematics(&content, &none, 12_000)
+        .unwrap();
+    assert_eq!(listener.story_pending.len(), 1);
+    assert!(matches!(
+        listener.story_pending[0].action,
+        crate::net::items::story::Action::Collect { key: k } if k == key("Vista_101")
+    ));
+    listener
+        .advance_cinematics(&content, &none, 13_000)
+        .unwrap();
+    assert_eq!(listener.story_pending.len(), 1, "one result");
+    // After the result the spot is offered again (a collected vista prompts).
+    let collected = BTreeSet::from([key("Vista_101")]);
+    assert_eq!(
+        offer_pass(&mut listener, &vista, &collected, Some(0.)),
+        [(VISTA_OFFER, true)]
+    );
 }
 
 fn donor_messages() -> crate::messages::Content {
@@ -446,11 +650,23 @@ async fn a_donor_completion_awards_a_claimable_part_and_its_message_once() {
         .with_persistent(Arc::new(tables()))
         .bind(account);
     let donor = key("DonorCar_101");
-    assert!(
-        listener
-            .collect(participant, donor, &BTreeSet::new())
-            .unwrap()
+    // The offered prompt's accept completes a donor car at once (E1285:
+    // collected 0.3-0.5 s after the accept).
+    let none = BTreeSet::new();
+    assert_eq!(
+        offer_pass(&mut listener, &[(participant, site(19))], &none, Some(2.)),
+        [(DONOR_OFFER, true)]
     );
+    listener.collectibles.accept(participant, donor);
+    let content = listener
+        .progression
+        .as_ref()
+        .unwrap()
+        .collectibles
+        .clone()
+        .unwrap();
+    listener.advance_cinematics(&content, &none, 1_000).unwrap();
+    assert_eq!(listener.story_pending.len(), 1);
     let request = listener.take_story().unwrap();
     let committed = profile
         .story_for_test(&request, Timestamp(10))
@@ -491,6 +707,26 @@ async fn a_donor_completion_awards_a_claimable_part_and_its_message_once() {
     assert_eq!(stored(&committed.loaded).unwrap(), BTreeSet::from([donor]));
     let saved = repository.snapshot(account).unwrap();
     listener.story_committed(&request, committed).unwrap();
+    // E1285 frame order: the collected notification, the family counter
+    // (here the donut family, first sent), the withdrawn prompt, then the
+    // underground message (method 2).
+    let order: Vec<_> = listener
+        .pending_rpcs
+        .iter()
+        .map(|call| match call {
+            HostRpc::ModeNotification(n) => {
+                format!(
+                    "{}:{}",
+                    serializer_of(&listener, n.endpoint.selector),
+                    n.enabled
+                )
+            }
+            HostRpc::GameMode(c) => format!("call m{}", c.method),
+            _ => "other".into(),
+        })
+        .collect();
+    assert_eq!(order, ["20:true", "call m0", "22:false", "call m2"]);
+    assert!(listener.collectibles.offered.is_empty());
     let announced: Vec<_> = listener
         .pending_rpcs
         .drain(..)

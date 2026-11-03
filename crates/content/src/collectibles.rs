@@ -72,6 +72,40 @@ const GROUP_PROPERTY: u32 = -1_320_848_144i32 as u32;
 pub const MAX_SPOTS: usize = 256;
 const MAX_KEY: usize = 64;
 
+/// The prompt offer of a vista, donor-car or urbex prefab: its
+/// `SetClientNotification` reports a participant set the client turns into
+/// the prompt (client `CompareBool` -> `SimplePromptSender`).
+const SET_NOTIFICATION: &str = "SetClientNotificationEntityData";
+const SET: &str = "ParticipantSetEntityData";
+const SET_PREDICATE: &str = "ParticipantSetPredicateEntityData";
+const BOOL_ADAPTER: &str = "ParticipantSetBoolPropertyAdapterEntityData";
+const CHANNEL: &str = "LinkedSchematicChannelEntityData";
+const SET_SPAWNER: &str = "ParticipantLogicSpawnerSetControlledEntityData";
+/// The server-realm logic each spot spawns for the participants inside its
+/// volume, and the channel it fills the offered set through.
+pub const SPEED_CHECK: &str = "gameplay/vehiclespeedchecklogic";
+const SPEED_CHANNEL: &str = "gameplay/vehiclespeedcheckchannel";
+/// The notification's set link, the predicate operands `0` and `1` (name
+/// hashes) and the channel's set link.
+const NOTIFICATION_SET: u32 = -1_629_977_277i32 as u32;
+const OPERAND_A: u32 = 177_557;
+const OPERAND_B: u32 = 177_556;
+const CHANNEL_SET: u32 = -489_239_776i32 as u32;
+/// Spawner links: the set that controls it and its channel.
+const SPAWNER_SET: u32 = -1_334_461_173i32 as u32;
+const SPAWNER_CHANNEL: u32 = -1_772_576_872i32 as u32;
+/// The speed-check channel's input: the speed (m/s) the logic compares with.
+const SPEED_INPUT: u32 = 396_228_950;
+/// Bound on an authored offer speed (m/s).
+const MAX_OFFER_SPEED: f32 = 200.;
+/// Vista and urbex game modes spawn this logic; its delay is the cinematic's
+/// result time.
+pub const CINEMATIC_LOGIC: &str = "gameplay/collectibles/vistaparticipantlogic";
+const CINEMATIC_MODES: [&str; 2] = [
+    "gameplay/collectibles/vistagamemode",
+    "gameplay/collectibles/urbexgamemode",
+];
+
 /// The authored collectible families with world spots.
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize, serde::Deserialize,
@@ -119,7 +153,29 @@ pub struct Spot {
     /// Donor cars: the part their `AwardItemTransaction` creates and the phone
     /// message their `DynamicMessageSender` sends after it.
     pub reward: Option<Reward>,
+    /// Vista, donor-car and urbex spots: when the host offers the prompt.
+    #[serde(default)]
+    pub offer: Option<Offer>,
 }
+
+/// The prompt offer of one spot (installed prefabs). The spot spawns
+/// `vehiclespeedchecklogic` for every participant inside its volume; that
+/// logic adds the participant to the offered set while the authored speed
+/// squared is greater than its velocity's (`CompareFloat` GREATER on
+/// speed x speed against velocity . velocity) and removes it otherwise and when
+/// it ends. The prefab's `SetClientNotification` reports that set, minus the
+/// participants who collected the spot when `until_collected` (the donor
+/// prefab's `DIF` with the collected predicate; vistas and urbex spots report
+/// the set itself, so they offer the prompt again after a collection).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Offer {
+    pub notification: Endpoint,
+    /// The speed, in m/s, below which an inside participant is offered.
+    pub speed: f32,
+    pub until_collected: bool,
+}
+// The speed is validated finite and positive, so equality is an equivalence.
+impl Eq for Offer {}
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Counter {
@@ -137,6 +193,11 @@ pub struct Content {
     /// The donut query of `donutparticipantlogic`, which the donut game mode
     /// spawns for its participant; present when there are donut spots.
     pub donut: Option<nfs_world::scoring::donut::Configuration>,
+    /// Vista and urbex spots: the seconds from the cinematic game mode's
+    /// start to its result (the `Delay` of the `vistaparticipantlogic` both
+    /// modes spawn); present when there are such spots.
+    #[serde(default)]
+    pub cinematic_seconds: Option<f32>,
 }
 impl Content {
     pub fn validate(&self) -> Result<(), Error> {
@@ -156,9 +217,25 @@ impl Content {
                 || spot.prompt.is_some_and(|p| !endpoints.insert(p))
                 || spot.prompt.is_some() == (spot.family == Family::Donut)
                 || spot.reward.is_some() != (spot.family == Family::DonorCar)
+                || spot.offer.is_some_and(|o| {
+                    spot.prompt.is_none()
+                        || !endpoints.insert(o.notification)
+                        || !(o.speed.is_finite() && o.speed > 0. && o.speed <= MAX_OFFER_SPEED)
+                })
             {
                 return Err(bad("collectible spot"));
             }
+        }
+        let cinematic = self
+            .spots
+            .iter()
+            .any(|s| matches!(s.family, Family::Vista | Family::Urbex));
+        match self.cinematic_seconds {
+            Some(s) if !(s.is_finite() && (0. ..=600.).contains(&s)) => {
+                return Err(bad("cinematic result delay"));
+            }
+            None if cinematic => return Err(bad("cinematic spots without a result delay")),
+            _ => {}
         }
         let families: BTreeSet<_> = self.counters.iter().map(|c| c.family).collect();
         if families.len() != self.counters.len()
@@ -201,6 +278,157 @@ pub(crate) struct Found {
     pub collected: Site,
     pub prompt: Option<Site>,
     pub reward: Option<Reward>,
+    pub offer: Option<FoundOffer>,
+}
+
+/// An [`Offer`] before serializer lookup.
+pub(crate) struct FoundOffer {
+    pub notification: Site,
+    pub speed: f32,
+    pub until_collected: bool,
+}
+
+fn unique_link(
+    graph: &mut Graph<impl crate::graph::Source>,
+    site: &Site,
+    port: u32,
+) -> Result<Site, Error> {
+    let targets = graph.link_targets(site, port)?;
+    match targets.as_slice() {
+        [one] if one.port == 0 => Ok(one.site.clone()),
+        _ => Err(bad("collectible offer link")),
+    }
+}
+
+/// The offer of one prompt instance: its one `SetClientNotification`, the
+/// set it reports (directly, or the `DIF` of that set and the collected
+/// predicate's adapter), the speed-check spawner controlled by the spot's own
+/// volume filter that fills the same set through its channel, and the speed
+/// that channel carries (the instance's value, else the prefab default).
+fn offer<S: crate::graph::Source>(
+    graph: &mut Graph<S>,
+    instance: &[&Node],
+    volume: &Site,
+    persistence: &Site,
+    (logic, channel_asset): (&str, &str),
+) -> Result<FoundOffer, Error> {
+    let notifications: Vec<&&Node> = instance
+        .iter()
+        .filter(|n| n.object.class == SET_NOTIFICATION)
+        .collect();
+    let [notification] = notifications.as_slice() else {
+        return Err(bad("collectible offer notification"));
+    };
+    let reported = unique_link(graph, &notification.site, NOTIFICATION_SET)?;
+    let (set, until_collected) = match graph.object(&reported)?.class.as_str() {
+        SET => (reported, false),
+        SET_PREDICATE => {
+            let object = graph.object(&reported)?;
+            if object.fields.get("Operation").and_then(Value::as_enum_name) != Some("DIF") {
+                return Err(bad("collectible offer set operation"));
+            }
+            let set = unique_link(graph, &reported, OPERAND_A)?;
+            let collected = unique_link(graph, &reported, OPERAND_B)?;
+            if graph.object(&set)?.class != SET || graph.object(&collected)?.class != BOOL_ADAPTER {
+                return Err(bad("collectible offer operands"));
+            }
+            let predicate = graph.link_targets(&collected, NOTIFICATION_SOURCE)?;
+            if !matches!(predicate.as_slice(), [p] if p.site.key == persistence.key
+                && p.site.bus == persistence.bus && p.port == PERSISTENCE_PREDICATE)
+            {
+                return Err(bad("collectible offer collected operand"));
+            }
+            (set, true)
+        }
+        _ => return Err(bad("collectible offer set class")),
+    };
+    let mut channels = vec![];
+    for spawner in instance.iter().filter(|n| n.object.class == SET_SPAWNER) {
+        if graph.target_field(&spawner.site, "ParticipantLogicBlueprint")? != (logic.to_owned(), 0)
+        {
+            continue;
+        }
+        if unique_link(graph, &spawner.site, SPAWNER_SET)? != *volume {
+            continue;
+        }
+        let channel = unique_link(graph, &spawner.site, SPAWNER_CHANNEL)?;
+        if graph.object(&channel)?.class != CHANNEL
+            || graph.target_field(&channel, "ChannelAsset")?.0 != channel_asset
+            || unique_link(graph, &channel, CHANNEL_SET)? != set
+        {
+            return Err(bad("collectible speed-check channel"));
+        }
+        channels.push(channel);
+    }
+    let [channel] = channels.as_slice() else {
+        return Err(bad("collectible speed check"));
+    };
+    let speed = speed(graph, channel)?;
+    Ok(FoundOffer {
+        notification: notification.site.clone(),
+        speed,
+        until_collected,
+    })
+}
+
+/// The speed on the speed-check channel's input: the prefab interface field
+/// it comes from, as the instance sets it in its parent (a `FloatEntityData`)
+/// or else the interface default.
+fn speed<S: crate::graph::Source>(graph: &mut Graph<S>, channel: &Site) -> Result<f32, Error> {
+    let sources = graph.property_sources(channel, SPEED_INPUT)?;
+    let [source] = sources.as_slice() else {
+        return Err(bad("speed-check speed source"));
+    };
+    let interface = graph.object(&source.site)?;
+    if interface.class != "InterfaceDescriptorData" {
+        return Err(bad("speed-check speed is not a prefab input"));
+    }
+    let mut parent = source.site.clone();
+    let frame = parent
+        .parents
+        .pop()
+        .ok_or_else(|| bad("speed-check prefab reference"))?;
+    parent.key = frame.reference;
+    parent.bus = frame.bus;
+    let set = graph.property_sources(&parent, source.port)?;
+    let value = match set.as_slice() {
+        [] => {
+            let fields = interface
+                .fields
+                .get("Fields")
+                .and_then(Value::as_array)
+                .ok_or_else(|| bad("speed-check interface fields"))?;
+            let mut found = fields
+                .iter()
+                .filter_map(Value::as_fields)
+                .filter(|f| f.get("Id").and_then(Value::bits32) == Some(source.port));
+            let field = found
+                .next()
+                .ok_or_else(|| bad("speed-check interface field"))?;
+            if found.next().is_some() {
+                return Err(bad("duplicate speed-check interface field"));
+            }
+            let text = field
+                .get("Value")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad("speed-check interface default"))?;
+            text.strip_prefix("Float32 ")
+                .and_then(|v| v.parse::<f32>().ok())
+                .ok_or_else(|| bad("speed-check interface default"))?
+        }
+        [one] => {
+            let object = graph.object(&one.site)?;
+            match (object.class.as_str(), object.fields.get("DefaultValue")) {
+                ("FloatEntityData", Some(Value::Float32(v))) => *v,
+                _ => return Err(bad("speed-check instance speed")),
+            }
+        }
+        _ => return Err(bad("speed-check speed sources")),
+    };
+    if !(value.is_finite() && value > 0. && value <= MAX_OFFER_SPEED) {
+        return Err(bad("speed-check speed"));
+    }
+    Ok(value)
 }
 
 /// The prompt event of one prefab instance: the `LocalParticipantEvent` whose
@@ -242,6 +470,25 @@ pub(crate) fn resolve<S: crate::graph::Source>(
     volume: &Node,
     family: Family,
     persistence_asset: &str,
+) -> Result<Found, Error> {
+    resolve_with(
+        graph,
+        nodes,
+        volume,
+        family,
+        persistence_asset,
+        (SPEED_CHECK, SPEED_CHANNEL),
+    )
+}
+
+/// [`resolve`] with the speed-check logic and channel asset names.
+pub(crate) fn resolve_with<S: crate::graph::Source>(
+    graph: &mut Graph<S>,
+    nodes: &[Node],
+    volume: &Node,
+    family: Family,
+    persistence_asset: &str,
+    names: (&str, &str),
 ) -> Result<Found, Error> {
     let instance: Vec<&Node> = nodes
         .iter()
@@ -308,6 +555,10 @@ pub(crate) fn resolve<S: crate::graph::Source>(
     if prompt.is_some() == (family == Family::Donut) {
         return Err(bad("collectible prompt"));
     }
+    let offer = match prompt {
+        Some(_) => Some(offer(graph, &instance, &volume.site, persistence, names)?),
+        None => None,
+    };
     Ok(Found {
         family,
         id,
@@ -316,6 +567,7 @@ pub(crate) fn resolve<S: crate::graph::Source>(
         collected: collected.clone(),
         prompt,
         reward,
+        offer,
     })
 }
 
@@ -433,6 +685,126 @@ pub(crate) fn counter<S: crate::graph::Source>(
     }
 }
 
+/// `vehiclespeedchecklogic` as installed: `CompareFloat` A is the channel
+/// speed times itself (`MathOp` Multiply) and B the car's velocity dotted with
+/// itself (`VectorMathOp` Dot of `RaceVehiclePhysicsQuery` Velocity); GREATER
+/// sets the Boolean, LESS_EQUAL clears it; the Boolean's `CompareBool` true
+/// adds the participant to the channel's set and false removes it. Any other
+/// wiring is refused, so [`Offer`] semantics stay the authored ones.
+pub(crate) fn speed_check<S: crate::graph::Source>(
+    graph: &mut Graph<S>,
+    logic: &str,
+) -> Result<(), Error> {
+    const A: u32 = 177_636;
+    const B: u32 = 177_639;
+    const MATH_OUT: u32 = 193_453_899;
+    const MATH_IN: [u32; 2] = [193_450_866, 193_450_867];
+    const DOT_OUT: u32 = -2_106_434_364i32 as u32;
+    const DOT_IN: [u32; 2] = [-1_882_417_649i32 as u32, -1_993_058_836i32 as u32];
+    const VELOCITY: u32 = 0x4aa8_68cf;
+    const BOOL_OUT: u32 = 225_375_086;
+    const COMPARE_IN: u32 = 2_088_812_747;
+    const GREATER: u32 = 193_445_336;
+    const LESS_OR_EQUAL: u32 = 2_088_725_063;
+    const SET_TRUE: u32 = -1_541_066_415i32 as u32;
+    const SET_FALSE: u32 = 668_205_626;
+    const TRUE: u32 = -1_433_512_622i32 as u32;
+    const FALSE: u32 = -81_881_639i32 as u32;
+    const ADD: u32 = -1_657_392_005i32 as u32;
+    const REMOVE: u32 = -772_017_604i32 as u32;
+    let nodes = graph.read(Site::root(logic))?;
+    let one = |class: &str| -> Result<Site, Error> {
+        let found: Vec<_> = nodes.iter().filter(|n| n.object.class == class).collect();
+        match found.as_slice() {
+            [n] => Ok(n.site.clone()),
+            _ => Err(bad("speed-check logic shape")),
+        }
+    };
+    let compare = one("CompareFloatEntityData")?;
+    let multiply = one("MathOpEntityData")?;
+    let dot = one("VectorMathOpEntityData")?;
+    let query = one("RaceVehiclePhysicsQueryEntityData")?;
+    let boolean = one("BoolEntityData")?;
+    let test = one("CompareBoolEntityData")?;
+    let accessor = one("ParticipantSetAccessorEntityData")?;
+    let channel = one("LinkedSchematicChannelReferenceEntityData")?;
+    let from = |graph: &mut Graph<S>, site: &Site, port: u32| -> Result<(Site, u32), Error> {
+        match graph.property_sources(site, port)?.as_slice() {
+            [e] => Ok((e.site.clone(), e.port)),
+            _ => Err(bad("speed-check logic input")),
+        }
+    };
+    let fields = |graph: &mut Graph<S>, site: &Site| graph.object(site).map(|o| o.fields);
+    let ops = fields(graph, &multiply)?;
+    let multiplies = matches!(ops.get("Operators").and_then(Value::as_array),
+        Some([op]) if op.as_enum_name() == Some("MathOp_Multiply"));
+    let dots = fields(graph, &dot)?
+        .get("MathOperator")
+        .and_then(Value::as_enum_name)
+        == Some("VectorMathOp_Dot");
+    let mut wired = multiplies
+        && dots
+        && from(graph, &compare, A)? == (multiply.clone(), MATH_OUT)
+        && from(graph, &compare, B)? == (dot.clone(), DOT_OUT)
+        && from(graph, &test, COMPARE_IN)? == (boolean.clone(), BOOL_OUT);
+    for port in MATH_IN {
+        wired &= from(graph, &multiply, port)? == (channel.clone(), SPEED_INPUT);
+    }
+    for port in DOT_IN {
+        wired &= from(graph, &dot, port)? == (query.clone(), VELOCITY);
+    }
+    let fired = |graph: &mut Graph<S>, target: &Site, event: u32, source: &Site, out: u32| {
+        graph.event_sources(target, event).map(|s| {
+            s.iter()
+                .any(|(site, e)| site.key == source.key && *e == out)
+        })
+    };
+    wired = wired
+        && fired(graph, &boolean, SET_TRUE, &compare, GREATER)?
+        && fired(graph, &boolean, SET_FALSE, &compare, LESS_OR_EQUAL)?
+        && fired(graph, &accessor, ADD, &test, TRUE)?
+        && fired(graph, &accessor, REMOVE, &test, FALSE)?
+        && !fired(graph, &accessor, ADD, &test, FALSE)?
+        && !fired(graph, &boolean, SET_TRUE, &compare, LESS_OR_EQUAL)?;
+    if !wired {
+        return Err(bad("speed-check logic wiring"));
+    }
+    Ok(())
+}
+
+/// The cinematic result delay: the one `Delay` of `vistaparticipantlogic`,
+/// which both cinematic game modes spawn.
+pub(crate) fn cinematic_seconds<S: crate::graph::Source>(
+    graph: &mut Graph<S>,
+) -> Result<f32, Error> {
+    for mode in CINEMATIC_MODES {
+        let nodes = graph.read(Site::root(mode))?;
+        let mut spawns = false;
+        for node in nodes
+            .iter()
+            .filter(|n| n.object.class == "ParticipantLogicSpawnerEntityData")
+        {
+            spawns |= graph.target_field(&node.site, "ParticipantLogicBlueprint")?
+                == (CINEMATIC_LOGIC.to_owned(), 0);
+        }
+        if !spawns {
+            return Err(bad("cinematic game mode does not spawn the vista logic"));
+        }
+    }
+    let nodes = graph.read(Site::root(CINEMATIC_LOGIC))?;
+    let delays: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.object.class == "DelayEntityData")
+        .collect();
+    match delays.as_slice() {
+        [d] => match d.object.fields.get("Delay") {
+            Some(Value::Float32(s)) if s.is_finite() && (0. ..=600.).contains(s) => Ok(*s),
+            _ => Err(bad("cinematic result delay")),
+        },
+        _ => Err(bad("cinematic result delay")),
+    }
+}
+
 impl AssetIndex {
     /// Resolve every collectible spot and family counter in the startup
     /// scenes. A spot whose wiring differs from the installed prefabs fails
@@ -483,6 +855,21 @@ impl AssetIndex {
                     }
                     None => None,
                 };
+                let offer = match &found.offer {
+                    Some(o) => {
+                        let (scene_key, serializer) =
+                            scenes.endpoint(&mut graph, &o.notification)?;
+                        Some(Offer {
+                            notification: Endpoint {
+                                scene_key,
+                                serializer,
+                            },
+                            speed: o.speed,
+                            until_collected: o.until_collected,
+                        })
+                    }
+                    None => None,
+                };
                 if let Some(parent) = root.parents.last() {
                     parents.insert((parent.bus.0.clone(), family));
                 }
@@ -498,9 +885,21 @@ impl AssetIndex {
                     collected,
                     prompt,
                     reward: found.reward,
+                    offer,
                 });
             }
         }
+        if spots.iter().any(|s| s.offer.is_some()) {
+            speed_check(&mut graph, SPEED_CHECK)?;
+        }
+        let cinematic_seconds = if spots
+            .iter()
+            .any(|s| matches!(s.family, Family::Vista | Family::Urbex))
+        {
+            Some(cinematic_seconds(&mut graph)?)
+        } else {
+            None
+        };
         let mut counters = vec![];
         for name in &order {
             let families: Vec<Family> = parents
@@ -537,6 +936,7 @@ impl AssetIndex {
             spots,
             counters,
             donut,
+            cinematic_seconds,
         };
         content.validate()?;
         Ok(content)

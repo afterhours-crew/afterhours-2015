@@ -44,6 +44,7 @@ fn spot(family: Family, id: &str, scene_key: u32, volume: usize, collected: usiz
             serializer: collected + 1,
         }),
         reward: None,
+        offer: None,
     }
 }
 
@@ -73,6 +74,7 @@ pub(crate) fn content() -> Content {
             },
         ],
         donut: Some(configuration()),
+        cinematic_seconds: Some(2.),
     })
     .unwrap()
 }
