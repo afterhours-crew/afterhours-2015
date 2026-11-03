@@ -5,10 +5,14 @@
 //! Rich Presence logics of the session's participants (`crate::presence`).
 //! A participant is held by its owned event's game mode while the event's
 //! in-event flags are set (the host release, as for the other mode-category
-//! properties) and by the prologue's intro modes while it plays them. Runs
-//! once per world tick after the event step, so a game mode created in this
-//! tick is observed in the same tick and its value goes out one host frame
-//! later.
+//! properties) and by the prologue's intro modes while it plays them. The
+//! logic is created with the participant's join, in its section (official
+//! E1026: one frame); the world tick creates it later only when its scenes
+//! did not exist at the join. Runs once per world tick after the event step,
+//! so a game mode created in this tick is observed in the same tick and its
+//! value goes out one host frame later, in the section that tick's event
+//! step queued last (E1026: the race bool left in the frame that created the
+//! event's starting logics), not in a section of its own behind it.
 use super::*;
 
 /// The presence content and per-participant state of one world session.
@@ -58,6 +62,39 @@ impl PlayerListener {
         Some(event || intro)
     }
 
+    /// The participant's logic created with its join (None: no content,
+    /// scenes not there yet, disabled, or already created). A rejected
+    /// creation disables reporting for the session instead of refusing the
+    /// join.
+    pub(super) fn presence_join(
+        &self,
+        state: &mut crate::presence::State,
+        players: &mut Players,
+        participant: u16,
+    ) -> Option<replication::Record> {
+        let content = self.presence_content()?;
+        match state.create(&content, players, participant) {
+            Ok(Some(record)) => {
+                tracing::info!(
+                    participant,
+                    ghost = record.id,
+                    "rich presence logic created with the join"
+                );
+                Some(record)
+            }
+            Ok(None) => None,
+            Err(error) => {
+                tracing::warn!(
+                    participant,
+                    ?error,
+                    "rich presence creation rejected; presence disabled for this session"
+                );
+                state.disable();
+                None
+            }
+        }
+    }
+
     /// Create each participant's logic and send its changed values. A full
     /// section queue retries at a later tick; pending changes keep their
     /// due time.
@@ -81,7 +118,18 @@ impl PlayerListener {
             self.presence.state = state;
             return Ok(());
         }
-        let sections = split_scenes(records, nfs_world::application::OUTBOUND_FRAME_BITS - 96)?;
+        // The last queued section is the latest output (this tick's event
+        // step, when it had any): the records leave in its frame when they
+        // fit, which keeps their order behind it.
+        let merged = self
+            .pending
+            .back()
+            .and_then(|back| join_section(back, &records));
+        let sections = if merged.is_some() {
+            Vec::new()
+        } else {
+            split_scenes(records, nfs_world::application::OUTBOUND_FRAME_BITS - 96)?
+        };
         if sections.len() > MAX_PENDING.saturating_sub(self.pending.len()) {
             return Ok(());
         }
@@ -94,6 +142,9 @@ impl PlayerListener {
         }
         self.players = players;
         self.presence.state = state;
+        if let Some(merged) = merged {
+            *self.pending.back_mut().ok_or(replication::Error::Shape)? = merged;
+        }
         self.pending.extend(sections);
         Ok(())
     }
@@ -102,4 +153,34 @@ impl PlayerListener {
     pub(in crate::net) fn disable_presence(&mut self) {
         self.presence.state.disable();
     }
+}
+
+/// `back` with `records` appended, when `back` is an ordinary host section
+/// (packed setup, or deletions only; not a motion snapshot, whose queue
+/// handling differs), names none of the records' objects, and the result
+/// still fits one stamped frame.
+pub(super) fn join_section(back: &Section, records: &[replication::Record]) -> Option<Section> {
+    let ordinary = Setup::Packed {
+        tag: None,
+        width: None,
+        axes: [None; 3],
+    };
+    let shape_ok = match back.setup {
+        Some(setup) => setup == ordinary && !back.records.is_empty(),
+        None => back.records.is_empty() && !back.deleted.is_empty(),
+    };
+    if !shape_ok
+        || records.is_empty()
+        || nfs_world::session::snapshots_only(back)
+        || records
+            .iter()
+            .any(|r| back.deleted.contains(&r.id) || back.records.iter().any(|b| b.id == r.id))
+    {
+        return None;
+    }
+    let mut merged = back.clone();
+    merged.setup = Some(ordinary);
+    merged.records.extend(records.iter().cloned());
+    let bits = nfs_world::session::queued_replication_bits(&merged, &[]).ok()?;
+    (bits <= nfs_world::session::MAX_REPLICATION_FRAME_BITS).then_some(merged)
 }
