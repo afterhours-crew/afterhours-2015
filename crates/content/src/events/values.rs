@@ -276,31 +276,120 @@ impl<'g, 'a, S: Source> Evaluator<'g, 'a, S> {
             ))
         })
     }
-    /// A channel can have an interface fallback and one start-selected hub.
-    /// Interface defaults bind before activation; the hub's explicit startup
-    /// selection then publishes the difficulty-specific value.
+    /// A channel can have an interface fallback and one startup producer.
+    /// Interface defaults only fill a cell that is not ready (E898:
+    /// `033faebe`/`033fac40` call `033cd2c0` with force=false), while entity
+    /// initial outputs overwrite a shared cell (E896: output binding
+    /// `033faef0`), so the producer's value is the startup value whichever
+    /// is constructed first:
+    /// - a hub publishes its explicit startup selection (a difficulty);
+    /// - a Float/Int entity publishes its `DefaultValue` at binding;
+    /// - a ConfigEntity publishes the entry of its asset's data lists named
+    ///   by the output port (prestige targets).
     fn channel_value(&mut self, site: &Site, port: u32) -> Result<Number, Error> {
         let rows = self.graph.property_sources(site, port)?;
         if rows.len() <= 1 {
             return self.required(site, port);
         }
-        let mut hub = None;
+        let mut producer = None;
         let mut fallback = None;
-        for source in rows {
-            match self.graph.object(&source.site)?.class.as_str() {
-                "FloatHubEntityData" | "IntHubEntityData" if hub.is_none() => {
-                    hub = Some(source);
+        let mut classes = Vec::with_capacity(rows.len());
+        for source in &rows {
+            classes.push(self.graph.object(&source.site)?.class.clone());
+        }
+        for (source, class) in rows.into_iter().zip(&classes) {
+            match class.as_str() {
+                "FloatHubEntityData" | "IntHubEntityData" | "FloatEntityData" | "IntEntityData"
+                | "ConfigEntityData"
+                    if producer.is_none() =>
+                {
+                    producer = Some((source, class.as_str()));
                 }
                 "InterfaceDescriptorData" if fallback.is_none() => {
                     fallback = Some(source);
                 }
-                _ => return Err(bad("ambiguous startup channel value")),
+                _ => {
+                    return Err(bad(&format!(
+                        "ambiguous startup channel value: sources {classes:?}"
+                    )));
+                }
             }
         }
-        let (Some(hub), Some(fallback)) = (hub, fallback) else {
+        let (Some((producer, class)), Some(fallback)) = (producer, fallback) else {
             return Err(bad("startup channel sources"));
         };
-        // Refuse a hub that never receives an initial selection.
+        let value = match class {
+            "FloatEntityData" | "IntEntityData" => self.output(&producer.site, producer.port)?,
+            "ConfigEntityData" => self.config_value(&producer.site, producer.port)?,
+            _ => self.hub_value(&producer)?,
+        };
+        let a = self.output(&fallback.site, fallback.port)?;
+        if std::mem::discriminant(&a) != std::mem::discriminant(&value) {
+            return Err(bad("channel fallback type"));
+        }
+        Ok(value)
+    }
+    /// A ConfigEntity output: the entry of its `AssetToOutput` data lists
+    /// whose name hashes to the output port (installed
+    /// `prestigebronzetargets`: "Outlaw2 DT_007" is port 1643770939).
+    fn config_value(&mut self, site: &Site, port: u32) -> Result<Number, Error> {
+        let key = self.graph.target_field(site, "AssetToOutput")?;
+        let root = |key: Key| Site {
+            key: key.clone(),
+            bus: key,
+            parents: Vec::new(),
+        };
+        let config = self.graph.object(&root(key.clone()))?;
+        if config.class != "ConfigEntityAssetData" {
+            return Err(bad("config entity asset class"));
+        }
+        let lists = config
+            .fields
+            .get("DataLists")
+            .and_then(Value::as_array)
+            .ok_or_else(|| bad("config entity data lists"))?
+            .to_vec();
+        let mut found = None;
+        for pointer in lists.iter().filter_map(Value::as_pointer) {
+            let Some(list) = self.graph.pointer(&key.0, pointer)? else {
+                return Err(bad("config entity data list"));
+            };
+            let list = self.graph.object(&root(list))?;
+            let (entries, field) = match list.class.as_str() {
+                "IntListAsset" => ("IntTypes", "IntValue"),
+                "FloatListAsset" => ("FloatTypes", "FloatValue"),
+                _ => return Err(bad("config entity data list class")),
+            };
+            for entry in list
+                .fields
+                .get(entries)
+                .and_then(Value::as_array)
+                .ok_or_else(|| bad("config entity entries"))?
+            {
+                let entry = entry
+                    .as_fields()
+                    .ok_or_else(|| bad("config entity entry"))?;
+                let Some(text) = entry.get("Name").and_then(Value::as_str) else {
+                    return Err(bad("config entity entry name"));
+                };
+                if name(text) != port {
+                    continue;
+                }
+                if found.is_some() {
+                    return Err(bad("duplicate config entity entry"));
+                }
+                found = Some(scalar(
+                    entry
+                        .get(field)
+                        .ok_or_else(|| bad("config entity entry value"))?,
+                )?);
+            }
+        }
+        found.ok_or_else(|| bad("config entity entry missing"))
+    }
+    /// A hub's startup value: refuse a hub that never receives an initial
+    /// selection.
+    fn hub_value(&mut self, hub: &Endpoint) -> Result<Number, Error> {
         let count = self
             .graph
             .object(&hub.site)?
@@ -321,12 +410,7 @@ impl<'g, 'a, S: Source> Evaluator<'g, 'a, S> {
         if !selects {
             return Err(bad("channel hub has no startup selection"));
         }
-        let a = self.output(&fallback.site, fallback.port)?;
-        let b = self.output(&hub.site, hub.port)?;
-        if std::mem::discriminant(&a) != std::mem::discriminant(&b) {
-            return Err(bad("channel fallback type"));
-        }
-        Ok(b)
+        self.output(&hub.site, hub.port)
     }
     /// An input that falls back to the node's own field.
     pub fn field_or_input(&mut self, site: &Site, port: u32, field: &str) -> Result<Number, Error> {
@@ -515,7 +599,14 @@ impl<'g, 'a, S: Source> Evaluator<'g, 'a, S> {
             }
             outcome = Some(inside);
         }
-        outcome.ok_or_else(|| bad("unconnected range comparison"))
+        // An unconnected comparison keeps its authored `Value`: an empty
+        // interface declaration publishes nothing, so the receiving node keeps
+        // its own default (see `interface_default`). time_trial_035_pres and
+        // 038_pres leave their WYW-threshold prefab's tier unbound.
+        match outcome {
+            Some(inside) => Ok(inside),
+            None => Ok((min..=max).contains(&bound("Value")?)),
+        }
     }
 }
 
@@ -854,6 +945,103 @@ mod channel_tests {
             Evaluator::new(&mut Graph::new(&mut m))
                 .output(&site(1), 77)
                 .is_err()
+        );
+    }
+    #[test]
+    fn an_unconnected_range_comparison_keeps_its_authored_value() {
+        use nfs_frostbite::ebx::Fields;
+        let mut m = fixture();
+        let field = |id, text: &str| {
+            Value::Struct(Fields(vec![
+                ("Id".into(), Value::UInt32(id)),
+                ("Value".into(), Value::String(text.into())),
+            ]))
+        };
+        let event = |id| Value::Struct(Fields(vec![("Id".into(), Value::UInt32(id))]));
+        m.put(
+            "r",
+            0,
+            "Blueprint",
+            &[
+                (
+                    "LinkConnections",
+                    Value::Array(vec![edge(local(2), 0, local(1), 0)]),
+                ),
+                (
+                    "PropertyConnections",
+                    Value::Array(vec![
+                        edge(local(4), 7, local(5), name("In0")),
+                        edge(local(4), 8, local(2), 77),
+                        edge(local(5), OUT, local(2), 77),
+                    ]),
+                ),
+                (
+                    "EventConnections",
+                    Value::Array(vec![Value::Struct(Fields(vec![
+                        ("Source".into(), local(6)),
+                        ("Target".into(), local(5)),
+                        ("SourceEvent".into(), event(IN_RANGE)),
+                        ("TargetEvent".into(), event(name("SelectIn0"))),
+                    ]))]),
+                ),
+            ],
+        );
+        m.put(
+            "r",
+            3,
+            "IntEntityData",
+            &[("DefaultValue", Value::Int32(0))],
+        );
+        m.put(
+            "r",
+            4,
+            "InterfaceDescriptorData",
+            &[(
+                "Fields",
+                Value::Array(vec![field(7, "Float32 60"), field(8, "Float32 44")]),
+            )],
+        );
+        m.put(
+            "r",
+            5,
+            "FloatHubEntityData",
+            &[
+                ("InputCount", Value::UInt32(1)),
+                ("InputSelect", Value::UInt32(0)),
+            ],
+        );
+        // No source reaches Value: the authored Value (0 when absent) is
+        // compared, as an empty interface declaration publishes nothing.
+        let range = |m: &mut Memory, value: Option<i32>, min: i32| {
+            let mut fields = vec![
+                ("Min", Value::Int32(min)),
+                ("Max", Value::Int32(15)),
+                ("TriggerOnStart", Value::Bool(true)),
+            ];
+            if let Some(value) = value {
+                fields.push(("Value", Value::Int32(value)));
+            }
+            m.put("r", 6, "CompareIntRangeEntityData", &fields);
+        };
+        range(&mut m, None, 0);
+        assert_eq!(
+            Evaluator::new(&mut Graph::new(&mut m))
+                .output(&site(1), 77)
+                .unwrap(),
+            Number::Float(60.)
+        );
+        range(&mut m, Some(0), 1);
+        assert!(
+            Evaluator::new(&mut Graph::new(&mut m))
+                .output(&site(1), 77)
+                .is_err()
+        );
+        range(&mut m, Some(5), 1);
+        assert_eq!(
+            Evaluator::new(&mut Graph::new(&mut m))
+                .output(&site(1), 77)
+                .unwrap(),
+            Number::Float(60.)
         );
     }
 }
