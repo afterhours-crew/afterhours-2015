@@ -1028,3 +1028,96 @@ fn outros_outlive_the_mode_and_a_new_start_disables_the_route_first() {
         .contains(&1)
     );
 }
+
+/// Race-end lane (2026-11-03): official E1026 creates the sprint's game mode
+/// and deletes the start area's objects in one frame (99,996 ms); our start
+/// queued the deletions as a section of their own, one frame later.
+#[test]
+fn the_start_deletes_its_area_in_the_frame_that_creates_the_mode() {
+    let mut h = harness();
+    h.run(1000, vec![h.start_crossing(2)]);
+    let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
+        .area
+        .clone();
+    assert!(!area.is_empty());
+    let started = h.run(2000, vec![logic(START, area[1])]);
+    let game_mode = h.race().game_mode;
+    let with_mode: Vec<_> = started
+        .sections
+        .iter()
+        .filter(|s| s.records.iter().any(|r| r.id == game_mode))
+        .collect();
+    assert_eq!(with_mode.len(), 1);
+    let last = started.sections.last().unwrap();
+    assert!(
+        area.iter().all(|g| last.deleted.contains(g)),
+        "the area goes with the step's creations: {:?}",
+        started
+            .sections
+            .iter()
+            .map(|s| (s.records.len(), s.deleted.clone()))
+            .collect::<Vec<_>>()
+    );
+    assert!(!last.records.is_empty(), "not a deletion-only section");
+    assert!(started.sections.iter().all(|s| !s.records.is_empty()));
+    for section in &started.sections {
+        assert!(
+            section.frame().unwrap().len() <= nfs_world::application::OUTBOUND_FRAME_BITS - 104
+        );
+    }
+}
+
+#[test]
+fn deletions_join_the_last_section_only_when_safe_and_within_the_frame() {
+    use super::super::packing::pack_deletions;
+    let mut h = harness();
+    let created = h.run(1000, vec![h.start_crossing(2)]);
+    let record = created
+        .sections
+        .iter()
+        .flat_map(|s| &s.records)
+        .next()
+        .unwrap()
+        .clone();
+    let ordinary = |records: Vec<replication::Record>| Section {
+        float_bits: Some(0),
+        flag: true,
+        deleted: Vec::new(),
+        setup: Some(Setup::Packed {
+            tag: None,
+            width: None,
+            axes: [None; 3],
+        }),
+        records,
+    };
+    // Joined: deletions in the last section, which keeps its records.
+    let packed = pack_deletions(vec![ordinary(vec![record.clone()])], vec![900, 901]);
+    assert_eq!(packed.len(), 1);
+    assert_eq!(packed[0].deleted, [900, 901]);
+    assert_eq!(packed[0].records, std::slice::from_ref(&record));
+    // Nothing to delete, or nothing to join: unchanged / a section of its own.
+    assert_eq!(
+        pack_deletions(vec![ordinary(vec![record.clone()])], vec![]).len(),
+        1
+    );
+    let alone = pack_deletions(vec![], vec![900]);
+    assert_eq!((alone.len(), alone[0].deleted.clone()), (1, vec![900]));
+    // A record of a deleted object keeps them apart (it was created or
+    // changed before its deletion).
+    let kept = pack_deletions(vec![ordinary(vec![record.clone()])], vec![record.id]);
+    assert_eq!(kept.len(), 2);
+    assert!(kept[0].deleted.is_empty() && kept[1].records.is_empty());
+    // An AI registration step's raw setup takes them too; a client-info
+    // (context-only) section never does.
+    let mut raw = ordinary(vec![record.clone()]);
+    raw.setup = Some(Setup::RawEscape([0; 3]));
+    assert_eq!(pack_deletions(vec![raw], vec![900]).len(), 1);
+    let mut context = ordinary(vec![record.clone()]);
+    context.setup = Some(Setup::ContextOnly);
+    assert_eq!(pack_deletions(vec![context], vec![900]).len(), 2);
+    // Not past the frame budget.
+    let many: Vec<u16> = (1000..3000).collect();
+    let split = pack_deletions(vec![ordinary(vec![record])], many.clone());
+    assert_eq!(split.len(), 2);
+    assert_eq!(split[1].deleted, many);
+}
