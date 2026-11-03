@@ -507,6 +507,88 @@ impl Players {
         Ok(records)
     }
 
+    /// Replace the goals of AI control started by
+    /// [`Self::start_controlled_goals`] in one commit: the new goals are
+    /// created, the Actor's goal list names them (its flag stays set) and the
+    /// old goals are deleted (official drift intro: the second scripted input
+    /// replaces the first in one frame). Returns the new goals' creations and
+    /// the Actor's update, last.
+    pub fn replace_controlled_goals(
+        &mut self,
+        connection: u8,
+        persona: u64,
+        participant: u16,
+        old: &[u16],
+        goals: Vec<Initial>,
+    ) -> Result<Vec<Record>, Error> {
+        let actor = self
+            .owned_actor(connection, persona, participant)
+            .ok_or(Error::UnknownObject)?;
+        let Some(state::Object {
+            current: Update::Actor(current),
+            ..
+        }) = self.objects.get(actor)
+        else {
+            return Err(Error::TypeMismatch);
+        };
+        if old.is_empty() || current.references_a.as_deref() != Some(old) {
+            return Err(Error::Shape);
+        }
+        if goals.is_empty() || goals.len() > MAX_REFERENCES {
+            return Err(Error::Bound);
+        }
+        let retired: Vec<_> = old
+            .iter()
+            .filter_map(|goal| {
+                self.human_goal_owner(connection, persona, *goal)
+                    .map(|owner| (*goal, owner))
+            })
+            .collect();
+        let mut next = self.objects.clone();
+        let mut serial = self.goal_allocation_serial;
+        let mut records = Vec::with_capacity(goals.len() + 1);
+        for mut goal in goals {
+            serial = (serial + 1) & 63;
+            let update = match &mut goal {
+                Initial::ScriptedInputGoal(g) => {
+                    g.allocation_serial = serial;
+                    Update::ScriptedInputGoal
+                }
+                Initial::SpeedLimitGoal(g) => {
+                    g.allocation_serial = serial;
+                    Update::SpeedLimitGoal
+                }
+                _ => return Err(Error::Unsupported),
+            };
+            records.push(next.spawn(goal, update)?);
+        }
+        let assigned = next
+            .change(
+                actor,
+                Update::Actor(ActorUpdate {
+                    references_a: Some(records.iter().map(|r| r.id).collect()),
+                    ..ActorUpdate::default()
+                }),
+            )?
+            .ok_or(Error::Shape)?;
+        for goal in old {
+            if !next.get(*goal).is_some_and(|o| {
+                matches!(
+                    o.initial,
+                    Initial::ScriptedInputGoal(_) | Initial::SpeedLimitGoal(_)
+                )
+            }) {
+                return Err(Error::UnknownObject);
+            }
+            next.remove(*goal)?;
+        }
+        records.push(assigned);
+        self.objects = next;
+        self.goal_allocation_serial = serial;
+        self.retired_goals.extend(retired);
+        Ok(records)
+    }
+
     /// End AI control started by [`Self::start_controlled_goals`]: the Actor's first
     /// flag and goal list clear and the goals are deleted, in one commit (E997: at
     /// the intro's end). Returns the Actor's update; the goal IDs are deleted.
@@ -950,10 +1032,58 @@ mod tests {
                 .is_err()
         );
         assert_eq!(world.objects.snapshot(), before);
-        world
-            .release_controlled_goals(3, 101, p, &[records[0].id])
+        // A replacement creates the next goal, names it and deletes the old.
+        let second = crate::replication::scripted_input::Initial {
+            selector: 0,
+            serial: 1,
+            allocation_serial: 0,
+            throttle: 1f32.to_bits(),
+            steering: 0,
+            brake: 1f32.to_bits(),
+            handbrake: 1f32.to_bits(),
+            use_nos: false,
+        };
+        for (connection, persona, participant, old) in [
+            (7, 202, other, records[0].id),
+            (3, 101, p, records[0].id + 1000),
+        ] {
+            assert!(
+                world
+                    .replace_controlled_goals(
+                        connection,
+                        persona,
+                        participant,
+                        &[old],
+                        vec![Initial::ScriptedInputGoal(second.clone())],
+                    )
+                    .is_err()
+            );
+            assert_eq!(world.objects.snapshot(), before);
+        }
+        let replaced = world
+            .replace_controlled_goals(
+                3,
+                101,
+                p,
+                &[records[0].id],
+                vec![Initial::ScriptedInputGoal(second)],
+            )
             .unwrap();
+        assert!(
+            matches!(&replaced[0].initial, Some(Initial::ScriptedInputGoal(goal)) if goal.allocation_serial == 5 && goal.handbrake == 1f32.to_bits())
+        );
+        assert_eq!(
+            replaced[1].update,
+            Update::Actor(ActorUpdate {
+                references_a: Some(vec![replaced[0].id]),
+                ..ActorUpdate::default()
+            })
+        );
         assert!(world.objects.get(records[0].id).is_none());
+        world
+            .release_controlled_goals(3, 101, p, &[replaced[0].id])
+            .unwrap();
+        assert!(world.objects.get(replaced[0].id).is_none());
     }
 
     /// E1280: the race outro's authored wander and speed-limit commands take the

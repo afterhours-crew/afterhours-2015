@@ -41,6 +41,8 @@ fn rule() -> Completion {
             },
         ])
         .unwrap(),
+        requirement: None,
+        feedback: Vec::new(),
     }
 }
 fn content() -> crate::progression::Content {
@@ -188,12 +190,16 @@ async fn authored_reward_and_story_report_have_separate_retryable_commit_boundar
     let categories = BTreeSet::from([91, 92]);
     assert!(
         progression
-            .result_objective(&categories, listener.persistent.as_ref().unwrap())
+            .result_objective(&categories, 1, listener.persistent.as_ref().unwrap())
             .is_err()
     );
     assert_eq!(
         progression
-            .result_objective(&BTreeSet::from([92]), listener.persistent.as_ref().unwrap())
+            .result_objective(
+                &BTreeSet::from([92]),
+                1,
+                listener.persistent.as_ref().unwrap()
+            )
             .unwrap(),
         None
     );
@@ -215,7 +221,7 @@ async fn authored_reward_and_story_report_have_separate_retryable_commit_boundar
     }
     assert!(
         progression
-            .result_objective(&categories, listener.persistent.as_ref().unwrap())
+            .result_objective(&categories, 1, listener.persistent.as_ref().unwrap())
             .is_err()
     );
     // A read invitation in the other manager does not open this reporter.
@@ -230,7 +236,7 @@ async fn authored_reward_and_story_report_have_separate_retryable_commit_boundar
         );
         assert!(
             progression
-                .result_objective(&categories, listener.persistent.as_ref().unwrap())
+                .result_objective(&categories, 1, listener.persistent.as_ref().unwrap())
                 .is_err()
         );
         story_request.action = Action::MessageRead {
@@ -248,14 +254,14 @@ async fn authored_reward_and_story_report_have_separate_retryable_commit_boundar
         if manager == Manager::Underground {
             assert!(
                 progression
-                    .result_objective(&categories, listener.persistent.as_ref().unwrap())
+                    .result_objective(&categories, 1, listener.persistent.as_ref().unwrap())
                     .is_err()
             );
         }
     }
     assert_eq!(
         progression
-            .result_objective(&categories, listener.persistent.as_ref().unwrap())
+            .result_objective(&categories, 1, listener.persistent.as_ref().unwrap())
             .unwrap(),
         Some(30)
     );
@@ -312,6 +318,7 @@ async fn authored_reward_and_story_report_have_separate_retryable_commit_boundar
         race_ms: 123_000,
         position: 3,
         participants: 4,
+        score: None,
     };
     assert!(
         listener
@@ -446,7 +453,7 @@ async fn authored_reward_and_story_report_have_separate_retryable_commit_boundar
     );
     assert!(
         progression
-            .result_objective(&categories, listener.persistent.as_ref().unwrap())
+            .result_objective(&categories, 1, listener.persistent.as_ref().unwrap())
             .is_err()
     );
     let mut wrong = award.clone();

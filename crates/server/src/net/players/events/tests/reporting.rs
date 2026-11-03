@@ -26,6 +26,8 @@ fn story_finish() -> (
                     nfs_content::progression::conditions::Fact::Active(30),
                 ])
                 .unwrap(),
+                requirement: None,
+                feedback: Vec::new(),
             }])
             .unwrap(),
     );
