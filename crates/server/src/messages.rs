@@ -20,6 +20,51 @@ use nfs_world::{
     replication::{Error, state::World},
 };
 
+/// The mission-chapter senders after the intro. Observed E1026 career start:
+/// storage 1,307.8 s, speed (low REP) 1,367.9 s, hot rods 1,427.7 s and
+/// speed lists 1,487.7 s after the intro completed (~1,247.8 s); E912 and
+/// E1026 flow 9 restore all four.
+pub const CHAPTER_SELECTION: nfs_content::messages::chapters::Selection<'static> =
+    nfs_content::messages::chapters::Selection {
+        gated: &[
+            "gameplay/progression/messages/storage_01_pho_invite_1",
+            "gameplay/progression/messages/hotrods_01_pho_advice_2",
+        ],
+        thresholds: &[[
+            "gameplay/progression/messages/speed_01_obj01_pho_invite_lowrep_01",
+            "gameplay/progression/messages/speed_01_obj01_pho_invite_highrep_02",
+        ]],
+        counts: &["gameplay/progression/messages/speedlist_01_pho_advice_1"],
+    };
+/// Authored server world-time delay objectives of the story chapters: build01
+/// (480 s to the Amy invitation and its two later timers) and the four
+/// chapter delays of 60/120/180/240 s, all activated when the intro completes.
+pub const STORY_DELAYS: [(&str, &[u64]); 5] = [
+    (
+        "gameplay/progression/missionchapters/build01",
+        &[
+            2_448_038_077_392_274_584,
+            2_782_020_775_968_532_496,
+            2_568_254_148_653_413_499,
+        ],
+    ),
+    (
+        "gameplay/progression/missionchapters/carstorage01",
+        &[2_709_483_386_695_924_130],
+    ),
+    (
+        "gameplay/progression/missionchapters/speed01",
+        &[2_394_195_610_499_054_896],
+    ),
+    (
+        "gameplay/progression/missionchapters/hotrods01",
+        &[2_488_982_683_883_503_312],
+    ),
+    (
+        "gameplay/progression/missionchapters/speedlists01",
+        &[2_711_353_648_853_654_481],
+    ),
+];
 const RESTORED: u32 = 0;
 const INITIATED: u32 = 1;
 const ADDED: u32 = 2;
@@ -58,6 +103,9 @@ pub struct Content {
     pub power: Vec<nfs_content::messages::power::Invitation>,
     pub result: Vec<nfs_content::messages::result::Invitation>,
     pub unlocks: Option<nfs_content::messages::unlocks::Delivery>,
+    /// Mission-chapter senders after the intro (objective gates, threshold
+    /// forks, count gates), each compiled strictly from installed content.
+    pub chapters: nfs_content::messages::chapters::Chapters,
 }
 
 impl Content {
@@ -79,6 +127,7 @@ impl Content {
             power: vec![],
             result: vec![],
             unlocks: None,
+            chapters: Default::default(),
         })
     }
     pub fn with_unlocks(
@@ -339,15 +388,93 @@ impl Content {
         self.result = invitations;
         Ok(self)
     }
-    pub(crate) fn conditional_hashes(&self, objective: u64, manager: Manager) -> Option<[u32; 3]> {
-        let mut groups = self
-            .power
+    /// Chapter senders share the hash and objective namespaces of every other
+    /// selected invitation; unknown managers and non-durable messages refuse.
+    pub fn with_chapters(
+        mut self,
+        chapters: nfs_content::messages::chapters::Chapters,
+    ) -> Result<Self, nfs_content::Error> {
+        let invalid = |what: &str| nfs_content::Error::Content(format!("invalid chapter {what}"));
+        if chapters.gated.len() > 16 || chapters.thresholds.len() > 16 || chapters.counts.len() > 16
+        {
+            return Err(invalid("message bound"));
+        }
+        let mut hashes: std::collections::BTreeSet<_> = self
+            .active
             .iter()
-            .map(|p| (p.objective(), p.manager(), p.hashes()))
+            .map(|p| (p.manager, p.hash))
+            .chain(
+                self.power
+                    .iter()
+                    .flat_map(|p| p.hashes().map(|h| (p.manager(), h))),
+            )
             .chain(
                 self.result
                     .iter()
-                    .map(|p| (p.objective(), p.manager(), p.hashes())),
+                    .flat_map(|p| p.hashes().map(|h| (p.manager(), h))),
+            )
+            .chain(
+                self.unlocks
+                    .iter()
+                    .flat_map(|d| d.notifications.iter().map(|n| (n.manager, n.hash))),
+            )
+            .collect();
+        let mut objectives: std::collections::BTreeSet<_> = self
+            .power
+            .iter()
+            .map(|p| p.objective())
+            .chain(self.result.iter().map(|p| p.objective()))
+            .collect();
+        let mut accept = |manager: usize, hash: u32| {
+            self.manager(manager).is_some()
+                && self.catalog.by_hash(hash).is_some_and(|m| m.persisted)
+                && hashes.insert((manager, hash))
+        };
+        for g in &chapters.gated {
+            if !accept(g.manager, g.hash) {
+                return Err(invalid("gated message"));
+            }
+        }
+        for t in &chapters.thresholds {
+            if !t.hashes().iter().all(|&h| accept(t.manager, h)) {
+                return Err(invalid("threshold message"));
+            }
+        }
+        for c in &chapters.counts {
+            if !accept(c.manager, c.hash) {
+                return Err(invalid("count message"));
+            }
+        }
+        for objective in chapters
+            .thresholds
+            .iter()
+            .map(|t| t.objective)
+            .chain(chapters.counts.iter().map(|c| c.objective))
+        {
+            if objective == 0 || !objectives.insert(objective) {
+                return Err(invalid("message objective"));
+            }
+        }
+        self.chapters = chapters;
+        Ok(self)
+    }
+    /// Every member of the restrictor group owned by `objective` on `manager`:
+    /// one of them may be stored, never two.
+    pub(crate) fn conditional_hashes(&self, objective: u64, manager: Manager) -> Option<Vec<u32>> {
+        let mut groups = self
+            .power
+            .iter()
+            .map(|p| (p.objective(), p.manager(), p.hashes().to_vec()))
+            .chain(
+                self.result
+                    .iter()
+                    .map(|p| (p.objective(), p.manager(), p.hashes().to_vec())),
+            )
+            .chain(
+                self.chapters
+                    .thresholds
+                    .iter()
+                    .map(|p| (p.objective, p.manager, p.hashes().to_vec())),
             )
             .filter(|(o, m, _)| *o == objective && self.manager(*m) == Some(manager));
         let (_, _, hashes) = groups.next()?;
@@ -513,5 +640,7 @@ impl Content {
     }
 }
 
+#[cfg(test)]
+mod installed_chapter_tests;
 #[cfg(test)]
 mod tests;
