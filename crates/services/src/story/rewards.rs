@@ -14,7 +14,7 @@ use nfs_world_core::items::{Guid, InventoryCatalog};
 use std::collections::BTreeMap;
 
 const VERSION: i32 = 1;
-const BATCH_NAMESPACE: u64 = 1 << 54;
+const BATCH_NAMESPACE: u64 = crate::batch_ids::STORY_REWARDS;
 const FORMAT: u32 = 0;
 const DEFINITION: u32 = 0;
 const ITEM: u32 = 1;

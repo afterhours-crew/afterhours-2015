@@ -8,6 +8,7 @@ pub mod account_state;
 pub mod authentication;
 pub mod awards;
 pub mod bank;
+pub mod batch_ids;
 pub mod bootstrap;
 pub mod category_unlocks;
 pub mod challenges;
