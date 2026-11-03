@@ -165,6 +165,27 @@ impl PlayerListener {
         )?;
         let mut unlock_notifications = self.unlock_notifications.clone();
         let seen_points = self.committed_map_points(request, &committed.loaded)?;
+        // A collectible completion: its notifications go first, in the
+        // official frame order, before a donor message (E1285).
+        let collectibles_state =
+            if let crate::net::items::story::Action::Collect { .. } = request.action {
+                let (collected, sent, offered) = self.committed_collectibles(&committed.loaded)?;
+                // A replicated spot mode's end frame rides the commit: its
+                // state calls around the collected notification and counter
+                // (E1285 order).
+                let mut scratch = self.players.clone();
+                let credited = self.credited_spot(&mut scratch, &committed.loaded)?;
+                if let Some((_, _, frame)) = &credited {
+                    calls.extend(frame.before.iter().cloned());
+                }
+                calls.extend(collected);
+                if let Some((_, _, frame)) = &credited {
+                    calls.extend(frame.after.iter().cloned());
+                }
+                Some((sent, offered))
+            } else {
+                None
+            };
         // Announce newly committed state. A competing connection can have
         // committed another member of the same restrictor while this request
         // waited; publish that winner, not the losing request's proposed hash.
@@ -212,6 +233,15 @@ impl PlayerListener {
                     }
                 }
                 Action::Message { hash, manager } => Some((manager, vec![hash])),
+                // A donor car's message, committed with its part: the donor
+                // senders use the underground manager (channel link 0xf54f2db0).
+                Action::Collect { key } => request
+                    .progression
+                    .collectibles
+                    .as_ref()
+                    .and_then(|c| c.spot(key))
+                    .and_then(|s| s.reward)
+                    .map(|r| (crate::messages::Manager::Underground, vec![r.message])),
                 Action::ConditionalMessage {
                     objective, manager, ..
                 } => {
@@ -288,6 +318,20 @@ impl PlayerListener {
         let mut states = self.selection_execution.clone();
         let mut logic_ghosts = self.logic_ghosts.clone();
         let mut output = crate::vehicle_content::population::Output::default();
+        let spot_credit = match request.action {
+            crate::net::items::story::Action::Collect { .. } => {
+                self.credited_spot(&mut players, &committed.loaded)?
+            }
+            _ => None,
+        };
+        if let Some((_, _, frame)) = &spot_credit {
+            output.records.extend(frame.records.iter().cloned());
+            output.deleted.extend(frame.deleted.iter().copied());
+        }
+        let message_logic = self.spawn_message_logic(&mut players, request, &committed.loaded)?;
+        if let Some((_, record)) = &message_logic {
+            output.records.push(record.clone());
+        }
         if let crate::net::items::story::Action::Complete { objective } = request.action
             && let Some(content) = self.prologue.as_deref()
             && content
@@ -501,6 +545,15 @@ impl PlayerListener {
         self.distance_committed(&request.action);
         self.unlock_notifications = unlock_notifications;
         self.seen_points = seen_points;
+        if let Some((sent, offered)) = collectibles_state {
+            self.collectibles_committed(sent, offered);
+        }
+        if let Some((key, record)) = message_logic {
+            self.message_logic_created(request.participant, key, record.id);
+        }
+        if let Some((id, run, _)) = spot_credit {
+            self.spot_credited(id, run);
+        }
         self.story_pending.extend(licensed);
         if event_reported {
             self.release_event_story(request.participant);

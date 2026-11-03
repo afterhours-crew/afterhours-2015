@@ -58,6 +58,10 @@ pub struct Content {
     pub power: Vec<nfs_content::messages::power::Invitation>,
     pub result: Vec<nfs_content::messages::result::Invitation>,
     pub unlocks: Option<nfs_content::messages::unlocks::Delivery>,
+    /// Installed messages a restart does not restore: the client's message
+    /// persistence restores only its `MessageCollection` (E1129; the donor
+    /// cars' messages are outside it), though the live announcement works.
+    pub unrestored: std::collections::BTreeSet<u32>,
 }
 
 impl Content {
@@ -79,7 +83,12 @@ impl Content {
             power: vec![],
             result: vec![],
             unlocks: None,
+            unrestored: std::collections::BTreeSet::new(),
         })
+    }
+    pub fn with_unrestored(mut self, hashes: std::collections::BTreeSet<u32>) -> Self {
+        self.unrestored = hashes;
+        self
     }
     pub fn with_unlocks(
         mut self,
@@ -447,6 +456,9 @@ impl Content {
                         ?manager,
                         "stored message is not installed; not restored"
                     );
+                    continue;
+                }
+                if self.unrestored.contains(&row.hash) {
                     continue;
                 }
                 out.push(self.message(world, manager, RESTORED, row.hash, row.read)?);
