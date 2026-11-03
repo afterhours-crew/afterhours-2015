@@ -133,6 +133,31 @@ fn each_start_area_receives_its_eligibility_once_per_participant() {
 }
 
 #[test]
+fn selecting_another_event_keeps_the_previous_events_selected_children() {
+    let mut h = Harness::new();
+    let second = add_second(&mut h);
+    let first_children = selection::select(&mut h, 1000);
+    selection::abandon(&mut h, 2000);
+    h.run(3000, vec![crossing(&h, 12, true)]);
+    let prompt = h.listener.event_state.entries[&h.participant].areas[&second.record_id()].area[1];
+    h.run(3100, vec![logic(START, prompt)]);
+    let second_children: [u16; 2] = h.run(3200, vec![]).created()[..2].try_into().unwrap();
+    assert!(first_children.iter().all(|&g| h.world().get(g).is_some()));
+    assert!(second_children.iter().all(|&g| h.world().get(g).is_some()));
+    selection::abandon(&mut h, 4000);
+    let next_first = selection::select(&mut h, 5000);
+    assert!(first_children.iter().all(|&g| h.world().get(g).is_none()));
+    assert!(next_first.iter().all(|&g| h.world().get(g).is_some()));
+    assert!(second_children.iter().all(|&g| h.world().get(g).is_some()));
+    assert_eq!(
+        h.listener.event_state.entries[&h.participant]
+            .selected_children
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn overlapping_starts_choose_the_prompt_identity_and_discard_stale_prompt_inputs() {
     let mut h = Harness::new();
     let second = add_second(&mut h);

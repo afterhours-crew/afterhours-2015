@@ -17,6 +17,7 @@ mod presence;
 mod recovery;
 mod reporting;
 mod restart;
+mod selection;
 mod speedwall;
 mod volumes;
 
