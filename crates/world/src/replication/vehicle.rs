@@ -184,6 +184,13 @@ pub struct PhysicsControls {
     pub wheel_pairs: Option<[[u8; 2]; 4]>,
 }
 impl PhysicsControls {
+    /// The absent tire block is a partial update. Keep its last measurement;
+    /// absence before the first measurement remains absence.
+    pub fn retain_wheels(&mut self, previous: Option<&Self>) {
+        if self.wheel_pairs.is_none() {
+            self.wheel_pairs = previous.and_then(|old| old.wheel_pairs);
+        }
+    }
     /// The first four-bit control value is the physical state enum. The
     /// native airborne query tests exactly state 1; the other values are not
     /// interchangeable with true. Wheel slips and the trailing flags do not

@@ -39,6 +39,8 @@ use nfs_world::{
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub mod input;
+
 pub const SUB_ID: u32 = 1;
 /// Engine context time scale used for free roam. The native scale table is
 /// not available statically (E893/E895); ordinary free roam runs at real time.
