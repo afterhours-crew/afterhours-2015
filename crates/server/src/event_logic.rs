@@ -737,7 +737,15 @@ impl Content {
         if event.rewards.cash < 0
             || event.rewards.rep < 0
             || event.placement_rewards.is_some_and(|tiers| {
-                tiers[0] != event.rewards || tiers.iter().any(|r| r.cash < 0 || r.rep < 0)
+                // The start area's map-POI pair may show the first tier's
+                // cash and REP swapped (driftcontest_028_pres); the payout is
+                // the tiers'.
+                let swapped = Rewards {
+                    cash: event.rewards.rep,
+                    rep: event.rewards.cash,
+                };
+                (tiers[0] != event.rewards && tiers[0] != swapped)
+                    || tiers.iter().any(|r| r.cash < 0 || r.rep < 0)
             })
         {
             return Err(Error::Shape);
@@ -946,13 +954,13 @@ impl Content {
     /// participant count. Last place selects "other"; remaining positions clamp
     /// to the fourth tier. Departures must not reduce `participants`.
     pub fn rewards_for_finish(&self, finish: Finish) -> Result<Rewards, Error> {
-        // A missed time-trial target pays no event reward: the installed
-        // time-trial result analysis switches its reward factor between
-        // Gold 1.0 and Failed 0.0 (inferred; E1284's failed attempt still
-        // reported the driving-category REP).
+        // A missed trial target pays the cash channel's failed amount: both
+        // trial result analyses pick the passed or failed cash with the pass
+        // Bool (content). Its event REP stays 0: the time-trial analysis
+        // switches its reward factor between Gold 1.0 and Failed 0.0
+        // (inferred; E1284's failed attempt still reported the
+        // driving-category REP).
         if self.target_beaten(finish) == Some(false) {
-            // A drift trial pays its cash channel's failed amount (content);
-            // REP stays inferred.
             return Ok(Rewards {
                 cash: self.event.failed_cash.unwrap_or(0),
                 rep: 0,
@@ -975,9 +983,10 @@ impl Content {
             None => Err(Error::Unsupported),
         }
     }
-    /// Whether a time trial's finish beat its authored target; None for the
-    /// other families. The boundary (a time equal to the target beats it) is
-    /// inferred; E1284 shows only clear wins (71.0 s) and losses.
+    /// Whether a trial's finish beat its authored target; None for the other
+    /// families. A time equal to the target beats it: the time-trial result
+    /// analysis compares the race time LessOrEqual the target x 1000
+    /// (content).
     pub fn target_beaten(&self, finish: Finish) -> Option<bool> {
         match self.family {
             Family::TimeTrial => {

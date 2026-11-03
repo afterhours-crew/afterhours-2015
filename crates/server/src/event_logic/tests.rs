@@ -1623,6 +1623,7 @@ fn a_time_trial_is_judged_against_its_authored_target() {
         Err(Error::Unsupported)
     ));
     trial.game_mode.target_time = Some(100.);
+    trial.failed_cash = Some(750);
     let content = Content::new(trial, "x".into()).unwrap();
     assert_eq!(content.family(), Family::TimeTrial);
     assert_eq!(content.record_completion(), RecordCompletion::Constant(0));
@@ -1643,7 +1644,8 @@ fn a_time_trial_is_judged_against_its_authored_target() {
         if beaten {
             assert_eq!(rewards, content.event().rewards);
         } else {
-            assert_eq!((rewards.cash, rewards.rep), (0, 0));
+            // The cash channel's failed amount; no event REP.
+            assert_eq!((rewards.cash, rewards.rep), (750, 0));
         }
     }
     // Races keep their placing and are not judged against a target.

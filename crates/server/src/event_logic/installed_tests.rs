@@ -210,9 +210,9 @@ fn every_circuit_variant_prepares_with_placement_tiers_and_laps() {
 
 /// The installed time-trial mode family (it also launches `drifttrial_029`
 /// and `drag_time_trial_001`): every normal and narrative variant prepares
-/// with an authored target. The six prestige variants are refused (their
-/// target channel has several start-time sources, a prestige selection this
-/// reader does not resolve) without failing the batch.
+/// with an authored target, and four prestige variants take theirs from the
+/// prestige config (`prestigebronzetargets` -> `PrestigeTimeTrials`). Two
+/// prestige variants are refused without failing the batch.
 #[test]
 fn every_time_trial_variant_prepares_with_its_target_and_refusals_stay_local() {
     let Some(mut installed) = installed() else {
@@ -225,16 +225,15 @@ fn every_time_trial_variant_prepares_with_its_target_and_refusals_stay_local() {
     eprintln!("refused {:?}", prepared.refused());
     assert_eq!(
         refused,
-        ["020", "035", "038", "040", "041", "042"]
-            .map(|n| format!("gameplay/gamemodes/time_trial_{n}_pres"))
+        ["035", "038"].map(|n| format!("gameplay/gamemodes/time_trial_{n}_pres"))
     );
     assert!(
         prepared
             .refused()
             .iter()
-            .all(|r| r.reason.contains("channel"))
+            .all(|r| r.reason.contains("unconnected range comparison"))
     );
-    assert_eq!(prepared.contents().count(), 36);
+    assert_eq!(prepared.contents().count(), 40);
     for content in prepared.contents() {
         let target = content.event().game_mode.target_time.unwrap();
         assert!(target > 0., "{}", content.event().game_mode_id);
@@ -242,6 +241,27 @@ fn every_time_trial_variant_prepares_with_its_target_and_refusals_stay_local() {
         assert_eq!(
             content.record_completion(),
             super::RecordCompletion::Constant(0)
+        );
+        // A missed target pays the time-trial cash channel's failed amount.
+        let failed = content.event().failed_cash.unwrap();
+        eprintln!("{} failed cash {failed}", content.event().game_mode_id);
+        assert!(
+            (0..content.event().rewards.cash).contains(&failed),
+            "{}",
+            content.event().game_mode_id
+        );
+        let late = super::Finish {
+            race_ms: (target * 1000.) as i32 + 1,
+            position: 1,
+            participants: 1,
+            score: None,
+        };
+        assert_eq!(
+            content.rewards_for_finish(late).unwrap(),
+            super::Rewards {
+                cash: failed,
+                rep: 0
+            }
         );
     }
     let target = |id: &str| {
