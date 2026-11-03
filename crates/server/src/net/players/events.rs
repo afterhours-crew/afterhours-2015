@@ -45,9 +45,11 @@ mod ai;
 pub(super) mod discovery;
 mod drift;
 mod finish;
+mod packing;
 mod reporting;
 mod restart;
 mod speedwall;
+mod teardown;
 
 /// Client logic events on entity 1 of the named object (E995).
 const START: u32 = 12_645_288;
@@ -237,6 +239,8 @@ pub(in crate::net) struct State {
     restarts: BTreeMap<u16, restart::Instance>,
     /// Next authored location in this session's event restart grid.
     restart_cursor: BTreeMap<u32, usize>,
+    /// Left events whose AI racers are still in the world (`teardown`).
+    teardowns: Vec<teardown::Teardown>,
 }
 
 impl State {
@@ -723,6 +727,9 @@ impl PlayerListener {
             players.remove_entities(&gone)?;
             out.deleted.extend(gone);
             state.inputs.clear();
+            for mut teardown in std::mem::take(&mut state.teardowns) {
+                self.event_teardown_end(&mut players, &mut teardown, &mut out)?;
+            }
         } else {
             let left: Vec<u16> = state.active.difference(&active).copied().collect();
             for &participant in &active {
@@ -812,6 +819,7 @@ impl PlayerListener {
                     &mut out,
                 )?;
             }
+            self.advance_teardowns(&mut players, &mut state, now_ms, &mut out)?;
             while let Some(&(due, ghost)) = state.cooldowns.front() {
                 if due > now_ms {
                     break;
@@ -992,7 +1000,7 @@ impl PlayerListener {
             out.rpcs
                 .extend(world_volumes.reserve_normal(&content.volumes, &players)?);
         }
-        let mut sections = if out.registrations.is_some() {
+        let sections = if out.registrations.is_some() {
             split_scenes(
                 out.records,
                 nfs_world::application::OUTBOUND_FRAME_BITS - 104,
@@ -1011,9 +1019,8 @@ impl PlayerListener {
                 nfs_world::application::OUTBOUND_FRAME_BITS - 104,
             )?
         };
-        if !out.deleted.is_empty() {
-            sections.push(packed(Vec::new(), out.deleted));
-        }
+        // The step's deletions share its last frame when they fit (`packing`).
+        let sections = packing::pack_deletions(sections, out.deleted);
         if state.steps.len() > MAX_STEPS {
             return Err(replication::Error::Bound);
         }
@@ -1531,7 +1538,7 @@ impl PlayerListener {
             if leave.participant != participant || !awaiting {
                 return Ok(());
             }
-            return self.event_left(content, players, state, participant, out);
+            return self.event_left(content, players, state, participant, now_ms, out);
         }
         let Ok(completed) = Completed::decode(body) else {
             return ignore("sequence call");
@@ -1769,6 +1776,12 @@ impl PlayerListener {
                 method,
             )?));
             return Ok(());
+        }
+        // The race enables its route's checkpoints in this step. A left
+        // event's pending disables on the same route go first, so every
+        // enable has one disable before the next (`teardown`).
+        if step == Step::Started {
+            state.flush_teardown_disables(&event.game_mode.checkpoints, out);
         }
         let Some(race) = state
             .entries
@@ -3000,14 +3013,17 @@ impl PlayerListener {
         Ok(())
     }
 
-    /// The client left the game mode: its final calls, the checkpoint disables and
-    /// the deletion of the game mode with every remaining event object, in one frame.
+    /// The client left the game mode: its final calls and the deletion of the
+    /// game mode with every remaining event object, in one frame. The
+    /// checkpoint disables go with it when no AI racer is left; otherwise
+    /// they wait for the racers (`teardown`).
     fn event_left(
         &self,
         content: &event_logic::Content,
         players: &mut Players,
         state: &mut State,
         participant: u16,
+        now_ms: u64,
         out: &mut Out,
     ) -> Result<(), replication::Error> {
         let event = content.event();
@@ -3036,7 +3052,7 @@ impl PlayerListener {
                 restart::Instance::new(content.record_id(), race.car, destination),
             );
         }
-        self.event_ai_stop(players, &mut race, out)?;
+        let racers = self.event_ai_depart(content, players, &mut race, now_ms, out)?;
         release_goals(
             players,
             self.persona,
@@ -3067,11 +3083,12 @@ impl PlayerListener {
                 calls.push(call(Gm::Root, 4, p)?);
             }
         }
+        let mut disables = Vec::new();
         for &(key, serializer) in &event.game_mode.checkpoints {
             let (scene, selector) = world
                 .scene_endpoint(key, serializer)
                 .ok_or(replication::Error::UnknownObject)?;
-            calls.push(event_logic::call(
+            disables.push(event_logic::call(
                 world,
                 scene,
                 selector,
@@ -3080,6 +3097,28 @@ impl PlayerListener {
                 Arguments::None,
             )?);
         }
+        let disables = match racers {
+            // Racers still in the world keep the route enabled (`teardown`).
+            Some((racers, outros, participants))
+                if !racers.members.is_empty()
+                    || participants
+                        .iter()
+                        .any(|&p| players.objects().get(p).is_some()) =>
+            {
+                let teardown = teardown::Teardown {
+                    event_id: content.record_id(),
+                    racers,
+                    outros,
+                    participants,
+                    checkpoints: event.game_mode.checkpoints.clone(),
+                    disables: disables.into_iter().map(HostRpc::GameMode).collect(),
+                };
+                self.event_teardown_begin(players, state, teardown, out)?;
+                Vec::new()
+            }
+            _ => disables,
+        };
+        calls.extend(disables);
         let mut gone: Vec<u16> = race.logics.values().copied().collect();
         gone.extend(race.scene);
         gone.extend(race.sequence.map(|(_, g, _)| g));
