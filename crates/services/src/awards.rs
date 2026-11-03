@@ -18,7 +18,7 @@ use nfs_storage::{
 use std::collections::BTreeMap;
 
 mod storage;
-pub use storage::ensure_empty;
+pub use storage::{ensure_empty, present};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
