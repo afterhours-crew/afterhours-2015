@@ -233,8 +233,16 @@ impl PlayerListener {
             if let (Some(at), Some(gm)) = (run.delete_at, run.game_mode)
                 && world_ms >= at
             {
-                players.remove_entities(&[gm])?;
-                gone.push(gm);
+                // A donor car's logic goes with its mode.
+                let deleted: Vec<u16> = run
+                    .logic
+                    .take()
+                    .into_iter()
+                    .chain([gm])
+                    .filter(|g| players.objects().get(*g).is_some())
+                    .collect();
+                players.remove_entities(&deleted)?;
+                gone.extend(deleted);
                 run.game_mode = None;
                 run.delete_at = None;
             }
@@ -626,7 +634,10 @@ impl PlayerListener {
             // E1285: the launcher learns the mode in the frame that deletes
             // it and its logic, before the collected notification.
             let mut frame = EndFrame::default();
-            if let Some(gm) = run.game_mode.take() {
+            // The mode and its logic go in the next pass, after these
+            // calls: the session sends a frame's sections before its calls,
+            // and the launcher call names the mode.
+            if let Some(gm) = run.game_mode {
                 frame
                     .before
                     .push(HostRpc::GameMode(content.modes().launcher_call(
@@ -634,15 +645,6 @@ impl PlayerListener {
                         players.objects(),
                         gm,
                     )?));
-                let deleted: Vec<u16> = run
-                    .logic
-                    .take()
-                    .into_iter()
-                    .chain([gm])
-                    .filter(|g| players.objects().get(*g).is_some())
-                    .collect();
-                players.remove_entities(&deleted)?;
-                frame.deleted = deleted;
             }
             frame
         } else {
@@ -657,7 +659,11 @@ impl PlayerListener {
             )?
         };
         run.phase = Phase::Ended;
-        run.delete_at = Some(self.world_ms + DELETE_DELAY_MS);
+        run.delete_at = Some(if donor {
+            self.world_ms
+        } else {
+            self.world_ms + DELETE_DELAY_MS
+        });
         Ok(Some((id, run, frame)))
     }
 

@@ -1354,12 +1354,20 @@ async fn a_donor_car_runs_its_game_mode_around_its_commit() {
         }
         other => panic!("first commit call {other:?}"),
     }
-    let deleted: Vec<u16> = listener
-        .pending
-        .iter()
-        .flat_map(|s| s.deleted.clone())
-        .collect();
-    assert_eq!(deleted, [run.logic.unwrap(), gm]);
+    // The commit's sections go before its calls, and the launcher call
+    // names the mode: the mode and its logic go in the next pass (a
+    // deletion in the commit's section refused the launcher call, run c1).
+    assert!(listener.pending.iter().all(|s| s.deleted.is_empty()));
+    assert!(listener.players.objects().get(gm).is_some());
+    let collected = BTreeSet::from([donor]);
+    let now = listener.world_ms;
+    listener
+        .advance_spot_modes(&content, &collected, &[], now)
+        .unwrap();
+    assert_eq!(
+        entries(&mut listener),
+        [(vec![], vec![run.logic.unwrap(), gm], vec![])]
+    );
     assert!(listener.players.objects().get(gm).is_none());
 }
 
