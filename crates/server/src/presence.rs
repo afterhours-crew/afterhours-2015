@@ -10,17 +10,21 @@
 //! into its Rich Presence state (race group, drift group), which is the
 //! description its post-race snapshot carries.
 //!
-//! Official E1026 (amy-full-r4): the logic is created with the participant
-//! (ghost 369 at 31,935 ms, all bools unset) and lives for the session; the
-//! race-group bool (serializer 10) became true at 100,088 ms, 92 ms after the
-//! sprint's game mode (99,996 ms); the drift-group bool (serializer 7) true
-//! at 1,098,694 ms in the drift contest mode's own frame and false at
-//! 1,239,788 ms, 200 ms before that mode's deletion. A change is sent one
-//! host frame after the held mode changes (the sprint's lead; the drift
-//! sample's same-frame value is not modeled), and a release the same frame
-//! later (the official race release was not decoded). Only this
-//! participant's own modes are reported: no other players are invented
-//! offline.
+//! Official E1026 (amy-full-r4): the logic is created in the participant's
+//! own frame (participant 362 and ghost 369 both at 31,935 ms, all bools
+//! unset), so the listener creates it with the join ([`State::create`]),
+//! and lives for the session; the race-group bool (serializer 10) became
+//! true at 100,088 ms, in the host's next ghost frame after the sprint's game
+//! mode (99,996 ms; the official host sends ghost frames every ~100 ms, E1026
+//! sequenced host datagrams 99,088-100,988 ms), together with the event's
+//! starting logics (eventstartinglogic and telemetry, created in that same
+//! frame); the drift-group bool (serializer 7) true at 1,098,694 ms in the
+//! drift contest mode's own frame and false at 1,239,788 ms, 200 ms before
+//! that mode's deletion. A change is sent one host frame after the held mode
+//! changes (the sprint's lead; the drift sample's same-frame value is not
+//! modeled), and a release the same frame later (the official race release
+//! was not decoded). Only this participant's own modes are reported: no
+//! other players are invented offline.
 use crate::prologue::membership::presentation::Definition;
 use nfs_content::participant_logic::{Layout, Owner};
 use nfs_world::replication::{
@@ -31,8 +35,10 @@ use nfs_world::replication::{
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One host frame between a held-mode change and the reporter's value
-/// (official E1026: 92 ms after the sprint mode's creation; E994 host frame
-/// 100 ms).
+/// (official E1026: the next ghost frame, 92 ms after the sprint mode's
+/// creation; official ghost frames are ~100 ms apart, E994 and E1026). The
+/// event step's own follow-up (`events::FOLLOW_MS`) uses the same frame, so
+/// the value leaves with the event's starting logics as in E1026.
 pub const DELAY_MS: u64 = 100;
 /// Bound on the bools of the logic (the supported build has 15).
 const MAX_FIELDS: usize = 64;
@@ -51,6 +57,8 @@ pub struct Field {
 #[derive(Clone, Debug)]
 pub struct Content {
     spawn: Definition,
+    /// The scene the logic is created in.
+    scene: u32,
     fields: Vec<Field>,
 }
 
@@ -94,8 +102,10 @@ impl Content {
         {
             return Err(Error::Shape);
         }
+        let scene = layout.scene_content_key;
         Ok(Self {
             spawn: Definition::new(layout)?,
+            scene,
             fields,
         })
     }
@@ -105,12 +115,15 @@ impl Content {
     pub fn fields(&self) -> &[Field] {
         &self.fields
     }
-    /// Whether every scene the logic's references bind exists.
+    /// Whether the logic's own scene and every scene its references bind
+    /// exist.
     fn ready(&self, players: &Players) -> bool {
-        self.spawn
-            .channels()
-            .iter()
-            .all(|&(key, _)| players.objects().scene(key).is_some())
+        players.objects().scene(self.scene).is_some()
+            && self
+                .spawn
+                .channels()
+                .iter()
+                .all(|&(key, _)| players.objects().scene(key).is_some())
     }
 }
 
@@ -154,6 +167,41 @@ impl State {
         self.failed = true;
     }
 
+    /// Create `participant`'s logic if it has none and its scenes exist: the
+    /// join calls this so the logic leaves in the participant's own section
+    /// (official E1026: one frame). None when it already exists, its scenes
+    /// do not exist yet ([`State::advance`] creates it later) or reporting
+    /// is disabled.
+    pub fn create(
+        &mut self,
+        content: &Content,
+        players: &mut Players,
+        participant: u16,
+    ) -> Result<Option<Record>, Error> {
+        if self.failed
+            || self
+                .sessions
+                .get(&participant)
+                .is_some_and(|s| players.objects().get(s.ghost).is_some())
+            || !content.ready(players)
+        {
+            return Ok(None);
+        }
+        if !self.sessions.contains_key(&participant) && self.sessions.len() >= MAX_SESSIONS {
+            return Err(Error::Bound);
+        }
+        let record = content.spawn.spawn(players, participant)?;
+        self.sessions.insert(
+            participant,
+            Session {
+                ghost: record.id,
+                sent: vec![false; content.fields.len()],
+                pending: BTreeMap::new(),
+            },
+        );
+        Ok(Some(record))
+    }
+
     /// Create the logic for each of `participants` that has none (once its
     /// scene exists), forget participants that left, and send each bool's
     /// held-mode value [`DELAY_MS`] after it changes. `held` answers whether
@@ -175,22 +223,10 @@ impl State {
         let mut records = Vec::new();
         for &participant in participants {
             if !self.sessions.contains_key(&participant) {
-                if !content.ready(players) {
-                    continue;
+                match self.create(content, players, participant)? {
+                    Some(record) => records.push(record),
+                    None => continue,
                 }
-                if self.sessions.len() >= MAX_SESSIONS {
-                    return Err(Error::Bound);
-                }
-                let record = content.spawn.spawn(players, participant)?;
-                self.sessions.insert(
-                    participant,
-                    Session {
-                        ghost: record.id,
-                        sent: vec![false; content.fields.len()],
-                        pending: BTreeMap::new(),
-                    },
-                );
-                records.push(record);
             }
             let session = self
                 .sessions
