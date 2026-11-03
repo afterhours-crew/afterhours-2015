@@ -215,3 +215,100 @@ fn kickback_screenshot_routes_stay_unsupported_without_kickback_state() {
         Ok(Outcome::Unsupported)
     );
 }
+
+fn add_body(name: u64) -> Vec<u8> {
+    nfs_protocol::kickback::AddPendingScreenshotRequest {
+        automatic: Some(1),
+        description: Some(b"2:4:6:0:ID_CAR_CONSTRUCTED_SHORT_NAME"),
+        name: Some(name),
+        st: Some(1),
+        x: Some(159),
+        y: Some(102),
+        ..Default::default()
+    }
+    .encode(nfs_services::kickback::body_limits())
+    .unwrap()
+}
+fn snapshot_put(persona: i64, name: &str, body: &[u8]) -> Vec<u8> {
+    let mut bytes = format!(
+        "PUT /1.0/contexts/nfs-2016-pc/categories/Screenshots/records/{name}?ownerId={persona}&ownerType=2&subrecordupdate=false HTTP/1.1\r\nHost: 127.0.0.1:3001\r\nContent-Length: {}\r\nUser-Agent: ProtoHttp 1.3/DS 15.1.1.0.0 (Windows)\r\nX-USER-ID: {persona}\r\nX-TOKEN-TYPE: NUCLEUS_ACCESS_TOKEN\r\nAuthorization: NFS16-PC-Client;constructed\r\nContent-Type: image/jpeg\r\nX-USER-TYPE: NUCLEUS_PERSONA\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    bytes.extend_from_slice(body);
+    bytes
+}
+fn jpeg(len: usize) -> Vec<u8> {
+    let mut bytes = vec![0xff, 0xd8, 0xff, 0xe0];
+    bytes.resize(len - 2, 0x33);
+    bytes.extend_from_slice(&[0xff, 0xd9]);
+    bytes
+}
+
+/// The post-race exchange in its official order (E1283, Amy Hard): 2053/8,
+/// the picture and thumbnail uploads to the auxiliary record service, then
+/// 2053/9, answered `{SCC 1, SCCM 70}` from this account's counters.
+#[test]
+fn snapshot_is_allocated_uploaded_twice_then_committed() {
+    let p = profiles(12);
+    let account = nfs_storage::AccountId::from_owned_config([12; 16]).unwrap();
+    let state = State::new(account, 1, 70, None).unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "nfs-snapshot-flow-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let repo = nfs_storage::SqliteRepository::open_owned_directory(&root).unwrap();
+    nfs_storage::InventoryRepository::open(&repo, account).unwrap();
+    let records = p.records.clone().with_storage(
+        std::sync::Arc::new(nfs_storage::records::SqliteRecords(repo.clone())),
+        account,
+    );
+    let mut session = ControlSession::new(&p).with_kickback(&state, account);
+    bootstrap(&mut session);
+    reply(&mut session, &login());
+    session.committed().unwrap();
+    reply(&mut session, &postauth());
+    session.committed().unwrap();
+    open_services(&mut session);
+    let f = decoded(&reply(&mut session, &frame(2053, 8, &add_body(1_761_118_161)))[0])
+        .body
+        .to_vec();
+    session.committed().unwrap();
+    let fields = fields(&f);
+    let Value::Integer(id) = fields[0].1 else {
+        panic!("ID")
+    };
+    let Value::String(recn) = fields[1].1 else {
+        panic!("RECN")
+    };
+    let recn = std::str::from_utf8(recn).unwrap().to_owned();
+    assert_eq!(recn, "1761118161");
+    for (name, len, status) in [
+        (recn.clone(), 168_601, "HTTP/1.1 201 Created\r\n"),
+        (format!("{recn}p"), 47_558, "HTTP/1.1 201 Created\r\n"),
+    ] {
+        let (stop, wire) = nfs_server::auxiliary::response_at(
+            &snapshot_put(p.persona, &name, &jpeg(len)),
+            "127.0.0.1:3001",
+            &records,
+            &[5; 32],
+            nfs_storage::records::UnixMicros(1_700_000_000_000_000),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(stop, nfs_server::auxiliary::Stop::Stored);
+        assert!(wire.starts_with(status.as_bytes()), "{name}");
+    }
+    let replies = reply(&mut session, &frame(2053, 9, &commit_body(id)));
+    let f = decoded(&replies[0]);
+    assert_eq!((f.fields.routing_b, f.fields.category), (9, 1));
+    assert_eq!(f.body, hex(COMMIT_REPLY), "SCC 1 / SCCM 70");
+    session.committed().unwrap();
+    assert_eq!(session.phase(), PhaseName::Startup);
+    std::fs::remove_dir_all(root).unwrap();
+}

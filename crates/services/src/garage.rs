@@ -43,7 +43,7 @@ impl From<crate::inventory::Error> for Error {
     }
 }
 
-const BATCH_NAMESPACE: u64 = 1 << 55;
+const BATCH_NAMESPACE: u64 = crate::batch_ids::GARAGE;
 fn apply(
     repository: &dyn nfs_storage::InventoryRepository,
     account: nfs_storage::AccountId,
