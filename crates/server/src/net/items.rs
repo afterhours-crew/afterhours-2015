@@ -103,6 +103,8 @@ pub struct Service {
     category_unlocks: Option<Arc<nfs_services::category_unlocks::Policy>>,
     unlock_notifications: Option<Arc<nfs_services::messages::unlocks::Policy>>,
     records: Option<Arc<dyn nfs_storage::records::Repository>>,
+    /// Narrative record ID to standard event ID of the prepared events.
+    narrative_events: Option<Arc<std::collections::BTreeMap<u32, u32>>>,
     workers: Arc<Semaphore>,
 }
 impl Service {
@@ -116,6 +118,7 @@ impl Service {
             category_unlocks: None,
             unlock_notifications: None,
             records: None,
+            narrative_events: None,
             workers: Arc::new(Semaphore::new(WORKERS)),
         }
     }
@@ -212,6 +215,13 @@ impl Profile {
             .map_err(|_| crate::Failure::ProfileConfig)?;
         self.service.unlock_notifications = Some(Arc::new(policy));
         Ok(self)
+    }
+
+    /// Correct race-event and sprint records an earlier build kept under a
+    /// narrative event ID whenever this account is read for them.
+    pub fn with_narrative_events(mut self, events: std::collections::BTreeMap<u32, u32>) -> Self {
+        self.service.narrative_events = (!events.is_empty()).then(|| Arc::new(events));
+        self
     }
 
     pub(super) fn bind_records(
@@ -412,6 +422,40 @@ impl Profile {
         nfs_services::speedwall::Current::from_snapshot(self.account, &snapshot)
             .map_err(|_| crate::Failure::ProfileConfig)
     }
+    /// Record a committed Kickback screenshot on the event row its `NAME`
+    /// names (see `nfs_services::event_rewards::commit_screenshot`).
+    pub async fn commit_screenshot(
+        &self,
+        name: u64,
+        screenshot_id: u64,
+        now: Timestamp,
+    ) -> Result<bool, crate::Failure> {
+        let service = self.service.clone();
+        let account = self.account;
+        timeout(JOB_TIMEOUT, async move {
+            let permit = service
+                .workers
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| crate::Failure::Io)?;
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                nfs_services::event_rewards::commit_screenshot(
+                    service.repository.as_ref(),
+                    account,
+                    name,
+                    screenshot_id,
+                    now,
+                )
+                .map_err(|_| crate::Failure::ProfileConfig)
+            })
+            .await
+            .map_err(|_| crate::Failure::Io)?
+        })
+        .await
+        .map_err(|_| crate::Failure::Io)?
+    }
     pub async fn current_challenges(
         &self,
         now: Timestamp,
@@ -490,6 +534,17 @@ impl Profile {
                 } else {
                     snapshot
                 };
+                let snapshot = match &service.narrative_events {
+                    Some(events) => nfs_services::event_rewards::normalize_narrative(
+                        service.repository.as_ref(),
+                        account,
+                        events,
+                        snapshot,
+                        now,
+                    )
+                    .map_err(|_| crate::Failure::ProfileConfig)?,
+                    None => snapshot,
+                };
                 tables
                     .ensure_loaded(service.repository.as_ref(), account, snapshot, now)
                     .map_err(|_| crate::Failure::ProfileConfig)
@@ -552,13 +607,25 @@ impl Profile {
                 let applied = match &event {
                     // An event completion's rewards commit as one transaction.
                     Some(event) => {
-                        nfs_services::awards::ensure_empty(
+                        let snapshot = nfs_services::awards::ensure_empty(
                             service.repository.as_ref(),
                             account,
                             snapshot,
                             now,
                         )
                         .map_err(|_| Error::Inventory(nfs_storage::Error::Config.into()))?;
+                        // Fold legacy narrative rows first, so this completion
+                        // adds to the one standard row.
+                        if let Some(events) = &service.narrative_events {
+                            nfs_services::event_rewards::normalize_narrative(
+                                service.repository.as_ref(),
+                                account,
+                                events,
+                                snapshot,
+                                now,
+                            )
+                            .map_err(Error::Inventory)?;
+                        }
                         nfs_services::event_rewards::commit(
                             service.repository.as_ref(),
                             account,

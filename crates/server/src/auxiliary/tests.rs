@@ -5,6 +5,7 @@
 use super::*;
 use std::net::Ipv4Addr;
 mod records;
+mod screenshots;
 
 fn get(authority: &str, user: i64, owner: i64, pictures: bool) -> Vec<u8> {
     let (context, category, kind, name) = if pictures {
@@ -26,6 +27,20 @@ fn response(bytes: &[u8], records: &EmptyLocalRecords) -> Result<(Stop, Vec<u8>)
         &[0xab; 32],
     )
 }
+/// Serve one connection with a 100 ms idle bound, so a kept-alive
+/// connection closes soon after its last reply.
+pub(super) async fn serve_one(
+    stream: TcpStream,
+    records: &EmptyLocalRecords,
+    seed: &[u8; SEED_BYTES],
+    exchange: Duration,
+) -> Served {
+    let timing = Timing {
+        exchange,
+        idle: Duration::from_millis(100),
+    };
+    serve(stream, records, seed, timing, None).await
+}
 fn replace(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
     std::str::from_utf8(bytes)
         .unwrap()
@@ -40,7 +55,9 @@ fn missing_records_are_native_errors_for_both_owned_address_types() {
         get("127.0.0.1:1234", 7, 7, false),
         get("127.0.0.1:1234", 7, 9, true),
     ] {
-        let expected=b"HTTP/1.1 404 Not Found\r\nX-BLAZE-ERRORCODE: 1179679\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        // No `connection` header: the connection stays open (E1283).
+        let expected =
+            b"HTTP/1.1 404 Not Found\r\nX-BLAZE-ERRORCODE: 1179679\r\nContent-Length: 0\r\n\r\n";
         for _ in 0..3 {
             let (stop, wire) = response(&bytes, &records).unwrap();
             assert_eq!(stop, Stop::MissingRecord);
@@ -214,11 +231,11 @@ async fn loopback_fragmentation_closure_and_deadline_are_bounded() {
     let mut client = TcpStream::connect(address).await.unwrap();
     let (stream, _) = listener.accept().await.unwrap();
     let task = tokio::spawn(async move {
-        serve(
+        serve_one(
             stream,
             &EmptyLocalRecords::new(7, 9).unwrap(),
             &[1; 32],
-            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(2),
         )
         .await
     });
@@ -234,7 +251,7 @@ async fn loopback_fragmentation_closure_and_deadline_are_bounded() {
     .await
     .unwrap()
     .unwrap();
-    let observed = task.await.unwrap();
+    let observed = task.await.unwrap().first.unwrap();
     assert_eq!(observed.stop, Stop::MissingRecord);
     assert_eq!(observed.request, request);
     assert_eq!(observed.response, response);
@@ -242,13 +259,15 @@ async fn loopback_fragmentation_closure_and_deadline_are_bounded() {
 
     let _idle = TcpStream::connect(address).await.unwrap();
     let (stream, _) = listener.accept().await.unwrap();
-    let observed = serve(
+    let observed = serve_one(
         stream,
         &EmptyLocalRecords::new(7, 9).unwrap(),
         &[1; 32],
-        Instant::now() + Duration::from_millis(25),
+        Duration::from_millis(25),
     )
-    .await;
+    .await
+    .first
+    .unwrap();
     assert_eq!(observed.stop, Stop::Deadline);
     assert_eq!(observed.response_bytes, 0);
 
@@ -256,13 +275,15 @@ async fn loopback_fragmentation_closure_and_deadline_are_bounded() {
     let (stream, _) = listener.accept().await.unwrap();
     closed.write_all(b"GET ").await.unwrap();
     closed.shutdown().await.unwrap();
-    let observed = serve(
+    let observed = serve_one(
         stream,
         &EmptyLocalRecords::new(7, 9).unwrap(),
         &[1; 32],
-        Instant::now() + Duration::from_secs(1),
+        Duration::from_secs(1),
     )
-    .await;
+    .await
+    .first
+    .unwrap();
     assert_eq!(observed.stop, Stop::PeerClosed);
     assert_eq!(observed.request, b"GET ");
 }
@@ -277,11 +298,11 @@ async fn concurrent_endpoints_keep_owners_and_cancellation_closes_partial_reques
         let client = TcpStream::connect(address).await.unwrap();
         let (stream, _) = listener.accept().await.unwrap();
         tasks.spawn(async move {
-            serve(
+            serve_one(
                 stream,
                 &EmptyLocalRecords::new(persona, account).unwrap(),
                 &[1; 32],
-                Instant::now() + Duration::from_secs(2),
+                Duration::from_secs(2),
             )
             .await
         });
@@ -295,7 +316,7 @@ async fn concurrent_endpoints_keep_owners_and_cancellation_closes_partial_reques
     }
     let mut stops = Vec::new();
     while let Some(result) = tasks.join_next().await {
-        stops.push(result.unwrap().stop);
+        stops.push(result.unwrap().stops[0]);
     }
     assert!(stops.contains(&Stop::MissingRecord) && stops.contains(&Stop::Forbidden));
 
@@ -304,11 +325,11 @@ async fn concurrent_endpoints_keep_owners_and_cancellation_closes_partial_reques
     let mut client = TcpStream::connect(address).await.unwrap();
     let (stream, _) = listener.accept().await.unwrap();
     let task = tokio::spawn(async move {
-        serve(
+        serve_one(
             stream,
             &EmptyLocalRecords::new(7, 9).unwrap(),
             &[1; 32],
-            Instant::now() + Duration::from_secs(60),
+            Duration::from_secs(60),
         )
         .await
     });
