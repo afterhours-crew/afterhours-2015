@@ -229,6 +229,7 @@ fn mode_bound_sequences_reject_foreign_modes_and_bind_live_mode_selectors() {
         spawner: Some(1),
         goto: None,
         wander: None,
+        scripted: None,
     };
     let content = Authored::from_mode(
         &sequence,

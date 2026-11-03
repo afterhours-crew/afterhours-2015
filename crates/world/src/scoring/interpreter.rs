@@ -464,6 +464,43 @@ impl Session {
         self.started
     }
 
+    /// Publish new host-owned values on a snapshot node, such as the timed
+    /// event channel a game mode feeds from its own timer. Only the fields the
+    /// snapshot declared may change, each keeping its declared value type.
+    pub fn update_snapshot(
+        &mut self,
+        node: u16,
+        values: &[(u32, Value)],
+        inputs: &Inputs,
+    ) -> Result<Output, Error> {
+        if !self.started || values.len() > MAX_OUTPUT {
+            return Err(Error::InvalidGraph);
+        }
+        let Behavior::Snapshot(declared) = &self.program.node(node)?.behavior else {
+            return Err(Error::InvalidGraph);
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for (field, value) in values {
+            let Some((_, authored)) = declared.iter().find(|(f, _)| f == field) else {
+                return Err(Error::InvalidGraph);
+            };
+            if std::mem::discriminant(authored) != std::mem::discriminant(value)
+                || !seen.insert(*field)
+            {
+                return Err(Error::InvalidGraph);
+            }
+            if let Value::Float(v) = value {
+                finite(*v)?;
+            }
+        }
+        self.transaction(inputs, |candidate, dispatch| {
+            for (field, value) in values {
+                candidate.publish_bound(node, *field, value.clone(), dispatch)?;
+            }
+            Ok(())
+        })
+    }
+
     fn transaction(
         &mut self,
         inputs: &Inputs,
@@ -1052,6 +1089,49 @@ impl Session {
         }
         self.transaction(inputs, |candidate, dispatch| {
             candidate.tick_owned(delta, dispatch)
+        })
+    }
+
+    /// The update before the delay pass: active queries, then stopwatches. A
+    /// host that walks delays across sessions (`walk_delays`) calls this for
+    /// every session, then walks once.
+    pub fn tick_queries(&mut self, delta: f32, inputs: &Inputs) -> Result<Output, Error> {
+        if !self.started {
+            return Err(Error::InvalidGraph);
+        }
+        self.transaction(inputs, |candidate, dispatch| {
+            candidate.tick_pass(delta, false, dispatch)
+        })
+    }
+
+    /// Number this session's delay entries from a sequence shared by the
+    /// other sessions of the same host realm. Before startup only.
+    pub fn share_delay_sequence(&mut self, sequence: &delay::Sequence) -> Result<(), Error> {
+        if self.started {
+            return Err(Error::InvalidGraph);
+        }
+        self.state.delays.share(sequence)
+    }
+
+    /// The first pending delay entry after `after` in the shared order.
+    pub fn next_delay(&self, after: Option<u64>) -> Option<u64> {
+        self.state.delays.next_after(after)
+    }
+
+    /// The most recently appended pending delay entry.
+    pub fn last_delay(&self) -> Option<u64> {
+        self.state.delays.last()
+    }
+
+    /// Visit one delay entry of a merged realm walk: decrement it by the
+    /// scaled `delta` and fire it when due. Its Out runs synchronously; any
+    /// entry it appends joins the tail of the shared order.
+    pub fn step_delay(&mut self, entry: u64, delta: f32, inputs: &Inputs) -> Result<Output, Error> {
+        if !self.started {
+            return Err(Error::InvalidGraph);
+        }
+        self.transaction(inputs, |candidate, dispatch| {
+            dispatch.step_delay(candidate, entry, delta)
         })
     }
 
@@ -3440,3 +3520,59 @@ impl vehicle_query::Handler for Candidate<'_> {
 
 #[cfg(test)]
 mod tests;
+
+/// Upper bound on the visits of one merged delay walk.
+pub const MAX_WALK_VISITS: usize = 4 * delay::MAX_PENDING;
+
+/// One delay pass over every scoring session of a host realm, in the shared
+/// append order of their delay entries. The native host keeps one delay list
+/// per realm and walks it once per update (update pass 1, NFS16 0x376eb30):
+/// each entry is decremented and fired in list order, a fired entry's Out
+/// runs before the walk moves on, and entries appended during the walk are
+/// visited in the same walk unless the visited entry was the list's tail
+/// (2026-11-02 delay trace). A 0.1 s self-retriggering loop therefore fires
+/// every 3 ticks at 30 Hz when alone and every 2 ticks when any other entry
+/// follows it. Each visit commits in its own session; graphs stay
+/// independent, so the cross-session order decides only timing. Sessions with
+/// pending entries must share one `delay::Sequence`. Returns each session's
+/// non-empty outputs in visit order.
+pub fn walk_delays(
+    sessions: &mut [(&mut Session, &Inputs)],
+    delta: f32,
+) -> Result<Vec<(usize, Output)>, Error> {
+    finite(delta)?;
+    let mut shared: Option<&delay::Sequence> = None;
+    for (session, _) in sessions.iter() {
+        if session.last_delay().is_none() {
+            continue;
+        }
+        let sequence = session.state.delays.sequence();
+        match shared {
+            Some(s) if !s.same(sequence) => return Err(Error::InvalidGraph),
+            _ => shared = Some(sequence),
+        }
+    }
+    let mut outputs = Vec::new();
+    let mut after = None;
+    for _ in 0..MAX_WALK_VISITS {
+        let next = sessions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (s, _))| s.next_delay(after).map(|entry| (entry, i)))
+            .min();
+        let Some((entry, index)) = next else {
+            return Ok(outputs);
+        };
+        let tail = sessions.iter().filter_map(|(s, _)| s.last_delay()).max() == Some(entry);
+        let (session, inputs) = &mut sessions[index];
+        let output = session.step_delay(entry, delta, inputs)?;
+        if output != Output::default() {
+            outputs.push((index, output));
+        }
+        if tail {
+            return Ok(outputs);
+        }
+        after = Some(entry);
+    }
+    Err(Error::Bound)
+}
