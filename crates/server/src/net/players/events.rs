@@ -51,7 +51,8 @@ mod speedwall;
 
 /// Client logic events on entity 1 of the named object (E995).
 const START: u32 = 12_645_288;
-const INTRO_READY: u32 = 14_506_768;
+const INTRO_READY: u32 = event_logic::RACE_INTRO_READY;
+const DRIFT_INTRO_READY: u32 = event_logic::DRIFT_INTRO_READY;
 const OUTRO_READY: u32 = 5_775_918;
 const RESTART: u32 = 2_481_527;
 const LEAVE: u32 = 17_642_391;
@@ -620,7 +621,7 @@ impl PlayerListener {
         self.event_state.entries.values().any(|entry| {
             (*event == START && entry.areas.values().any(|a| a.area.contains(&target.ghost)))
                 || entry.race.as_ref().is_some_and(|race| {
-                    matches!(*event, INTRO_READY | OUTRO_READY)
+                    matches!(*event, INTRO_READY | DRIFT_INTRO_READY | OUTRO_READY)
                         && race
                             .sequence
                             .is_some_and(|(_, ghost, _)| ghost == target.ghost)
@@ -1348,7 +1349,7 @@ impl PlayerListener {
                         now,
                         out,
                     ),
-                    INTRO_READY | OUTRO_READY => {
+                    INTRO_READY | DRIFT_INTRO_READY | OUTRO_READY => {
                         let entry = state
                             .entries
                             .get_mut(&participant)
@@ -1359,10 +1360,11 @@ impl PlayerListener {
                         if let Some((which, ghost, stopping)) = race.sequence.as_mut()
                             && *ghost == target.ghost
                             && !*stopping
-                            && matches!(
-                                (*which, event),
-                                (Sequence::Intro, INTRO_READY) | (Sequence::Outro, OUTRO_READY)
-                            )
+                            && match *which {
+                                Sequence::Intro => event == content.intro_ready(),
+                                Sequence::Outro => event == OUTRO_READY,
+                                Sequence::Countdown => false,
+                            }
                         {
                             *stopping = true;
                             out.rpcs.push(HostRpc::SequenceStop(Stop {
