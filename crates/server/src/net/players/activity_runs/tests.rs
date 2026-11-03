@@ -1017,13 +1017,28 @@ async fn a_speed_run_is_replicated_on_the_event_path() {
     let launcher = world.scene_endpoint(SCENE, 32).unwrap();
     assert_eq!(launched[1], Out::Call(launcher.0, launcher.1, 4, Some(gm)));
     assert_eq!(launched[2], Out::Fire(gm, 1, 2));
-    // Countdown and leave logics, then the launch logic goes and the
-    // done-set logic comes.
+    // Countdown, leave and restart logics, then the launch logic goes and
+    // the done-set logic comes.
     assert_eq!(
         created(&launched),
-        [(3399, 0), (3404, 9), (3404, 10), (3404, 6)]
+        [(3399, 0), (3404, 9), (3404, 10), (3404, 8), (3404, 6)]
     );
     assert!(launched.contains(&Out::Deleted(vec![launch])));
+    // The countdown holds the car: its scripted-input goal on the Actor,
+    // controls in the native order throttle, steering, brake, handbrake.
+    let goals = h.listener.activity_runs.replication().goals(h.participant);
+    let [goal] = goals.as_slice() else {
+        panic!("one countdown goal")
+    };
+    let Some(replication::Initial::ScriptedInputGoal(held)) =
+        h.listener.players.objects().get(*goal).map(|o| &o.initial)
+    else {
+        panic!("scripted-input goal")
+    };
+    assert_eq!(
+        (held.throttle, held.steering, held.brake, held.handbrake),
+        (1f32.to_bits(), 0, 1f32.to_bits(), 1f32.to_bits())
+    );
     let countdown = h
         .listener
         .activity_runs
@@ -1039,8 +1054,12 @@ async fn a_speed_run_is_replicated_on_the_event_path() {
     });
     h.advance(4_100);
     let started = h.entries();
-    assert_eq!(state_calls(&started, gm), [(1, 1), (2, 0)]);
+    // Countdown left, waypoints entered, then the DNF deadline (selector 11).
+    assert_eq!(state_calls(&started, gm), [(1, 1), (2, 0), (11, 0)]);
     assert!(started.contains(&Out::Deleted(vec![countdown])));
+    // The countdown's end releases the car.
+    assert!(started.contains(&Out::Deleted(goals.clone())));
+    assert!(h.listener.players.objects().get(*goal).is_none());
     assert_eq!(created(&started), [(3404, 0)]);
     let main = h
         .listener
@@ -1054,13 +1073,16 @@ async fn a_speed_run_is_replicated_on_the_event_path() {
     h.advance(8_000);
     h.checkpoint(0);
     h.advance(100);
-    assert!(h.entries().contains(&Out::Progress(0, 1)));
+    let first = h.entries();
+    assert!(first.contains(&Out::Progress(0, 1)));
+    // Each crossing renews the DNF deadline.
+    assert_eq!(state_calls(&first, gm), [(11, 0)]);
     h.advance(8_000);
     h.checkpoint(1);
     h.advance(100);
     let finished = h.entries();
     assert!(finished.contains(&Out::Progress(1, 0)));
-    assert_eq!(state_calls(&finished, gm), [(2, 1), (3, 0)]);
+    assert_eq!(state_calls(&finished, gm), [(11, 0), (2, 1), (3, 0)]);
     assert!(finished.contains(&Out::Deleted(vec![main])));
     assert_eq!(created(&finished), [(3404, 4)]);
     let outro = h
@@ -1194,4 +1216,208 @@ async fn a_drift_corner_collision_report_disqualifies_and_the_mode_is_removed() 
     assert_eq!(state_calls(&removed, gm), [(0, 4), (3, 0), (1, 1)]);
     assert!(h.listener.players.objects().get(gm).is_none());
     assert!(h.listener.story_pending.is_empty());
+}
+
+impl Harness {
+    /// The client's in-run menu choice on the run's leave (false) or
+    /// restart (true) logic.
+    fn choose(&mut self, restart: bool) -> bool {
+        let modes = replicated();
+        let modes = modes.modes().unwrap();
+        let blueprint = if restart {
+            "gameplay/gamemodes/restarteventlogic"
+        } else {
+            "gameplay/gamemodes/leaveeventlogic"
+        };
+        let index = modes.logic_named(run_key(), blueprint).unwrap();
+        let Some(ghost) = self
+            .listener
+            .activity_runs
+            .replication()
+            .logic(self.participant, index)
+        else {
+            return false;
+        };
+        let message = nfs_world::logic::Message::Reached {
+            event: if restart {
+                super::super::events::RESTART
+            } else {
+                super::super::events::LEAVE
+            },
+            target: nfs_world::logic::EntityRef { ghost, entity: 1 },
+            player: 0,
+        };
+        let Some(input) = self.listener.activity_mode_choice(&message) else {
+            return false;
+        };
+        self.listener.activity_runs.queue_mode_input(input);
+        true
+    }
+    /// Launch the speed run and drive into its main state.
+    fn drive_into_main(&mut self) -> u16 {
+        self.advance(100);
+        self.sample(still());
+        self.inside(START, true);
+        self.advance(100);
+        self.sample(Sample {
+            forward: [0., 0., 1.],
+            velocity: [0., 0., 30.],
+            crashed: false,
+        });
+        self.advance(4_100);
+        self.entries();
+        self.listener.pending.clear();
+        self.game_mode().unwrap()
+    }
+}
+
+/// The in-run leave choice ends a speed run the way the event path's
+/// abandon does: DNF-triggered (selector 12), waypoints left, Final, the
+/// root's abandon and release, the participant's logics deleted at once,
+/// no result; a repeated choice changes nothing; the client's leave then
+/// takes the abandoned departure order (root 7, Final 1, root state 0,
+/// root 4). The restart choice takes the same path without the abandon.
+#[tokio::test]
+async fn in_run_choices_end_the_run_through_the_event_exit() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::with(&empty, replicated());
+    let gm = h.drive_into_main();
+    let main = h
+        .listener
+        .activity_runs
+        .replication()
+        .logic(h.participant, 3)
+        .unwrap();
+    assert!(h.choose(false));
+    h.advance(100);
+    let left = h.entries();
+    assert_eq!(
+        state_calls(&left, gm),
+        [(12, 0), (2, 1), (6, 0), (0, 3), (0, 1)]
+    );
+    let Some(Out::Deleted(gone)) = left.iter().find(|o| matches!(o, Out::Deleted(_))) else {
+        panic!("logics deleted")
+    };
+    assert!(gone.contains(&main));
+    assert_eq!(h.listener.activity_runs.running(h.participant), None);
+    // The leave logic is gone with the others: a repeated choice finds no
+    // logic, and a queued one does nothing.
+    assert!(!h.choose(false));
+    h.listener
+        .activity_runs
+        .queue_mode_input(super::super::activity_modes::Input::Choice {
+            participant: h.participant,
+            restart: false,
+        });
+    h.advance(100);
+    assert!(state_calls(&h.entries(), gm).is_empty());
+    let leave = client_call(&[gm, h.participant], 0, 0, &[(0, 7)]);
+    let input = h
+        .listener
+        .activity_mode_input(&h.listener.players, leave.span())
+        .unwrap()
+        .unwrap();
+    h.listener.activity_runs.queue_mode_input(input);
+    h.advance(100);
+    assert_eq!(
+        state_calls(&h.entries(), gm),
+        [(0, 7), (6, 1), (7, 0), (0, 4)]
+    );
+    assert!(h.listener.players.objects().get(gm).is_none());
+    assert!(h.listener.story_pending.is_empty());
+    assert!(h.listener.take_award().is_none());
+    // Restart: no abandon call; the run ends the same way.
+    let mut r = Harness::with(&empty, replicated());
+    let gm = r.drive_into_main();
+    assert!(r.choose(true));
+    r.advance(100);
+    assert_eq!(
+        state_calls(&r.entries(), gm),
+        [(12, 0), (2, 1), (6, 0), (0, 1)]
+    );
+    assert_eq!(r.listener.activity_runs.running(r.participant), None);
+}
+
+/// Without a crossing the DNF deadline expires: the DNF transition's
+/// method 1, waypoints left, Final, the root's abandon and release; the
+/// activity runs again after the released mode goes, and a participant
+/// the connection no longer owns takes its replicated objects with it.
+#[tokio::test]
+async fn the_dnf_time_out_ends_a_run_and_a_departed_participant_takes_its_objects() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::with(&empty, replicated());
+    let gm = h.drive_into_main();
+    // Keep above the minimum speed: only the deadline can end the run.
+    h.advance(59_000);
+    assert!(state_calls(&h.entries(), gm).is_empty());
+    h.advance(1_200);
+    assert_eq!(
+        state_calls(&h.entries(), gm),
+        [(11, 1), (2, 1), (6, 0), (0, 3), (0, 1)]
+    );
+    assert_eq!(h.listener.activity_runs.running(h.participant), None);
+    // Without the client's leave the released mode goes after the fallback;
+    // the activity runs again (a repeat), then the connection no longer
+    // owns the participant (its departure): its objects go with it.
+    h.inside(START, false);
+    h.advance(10_100);
+    assert!(h.listener.players.objects().get(gm).is_none());
+    let again = h.drive_into_main();
+    assert_ne!(again, gm);
+    h.listener.persona ^= 1;
+    h.advance(100);
+    assert!(h.listener.players.objects().get(again).is_none());
+    assert_eq!(h.game_mode(), None);
+}
+
+/// A committed first completion spawns the instance's screenshot logic
+/// (the persistence's `OnSet` sets its spawner's predicate) for the 0.5 s
+/// its own delay keeps it; a run that records nothing spawns none.
+#[tokio::test]
+async fn a_committed_completion_spawns_the_screenshot_logic_for_half_a_second() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let profile = service(Arc::new(repository), account);
+    let mut h = Harness::with(&empty, replicated());
+    h.drive_into_main();
+    h.inside(START, false);
+    h.advance(8_000);
+    h.checkpoint(0);
+    h.advance(8_000);
+    h.checkpoint(1);
+    h.advance(5_200);
+    // The replicated output goes first (the worker waits for it).
+    h.entries();
+    h.listener.pending.clear();
+    let request = h.listener.take_story().unwrap();
+    let screenshot = |h: &Harness| {
+        h.listener
+            .activity_runs
+            .replication()
+            .screenshot(h.participant, run_key())
+    };
+    h.advance(100);
+    assert_eq!(screenshot(&h), None, "nothing before the commit");
+    let committed = profile
+        .story_for_test(&request, Timestamp(20))
+        .await
+        .unwrap();
+    h.listener.story_committed(&request, committed).unwrap();
+    h.entries();
+    h.advance(100);
+    let ghost = screenshot(&h).unwrap();
+    let Some(replication::Initial::Entity { prefix, .. }) =
+        h.listener.players.objects().get(ghost).map(|o| &o.initial)
+    else {
+        panic!("screenshot logic")
+    };
+    assert_eq!((prefix.asset.type_id, prefix.asset.local_index), (3404, 3));
+    assert_eq!(
+        prefix.blueprint,
+        h.listener.players.objects().scene(SCENE).unwrap()
+    );
+    h.advance(300);
+    assert!(h.listener.players.objects().get(ghost).is_some());
+    h.advance(300);
+    assert!(h.listener.players.objects().get(ghost).is_none());
+    assert_eq!(screenshot(&h), None);
 }

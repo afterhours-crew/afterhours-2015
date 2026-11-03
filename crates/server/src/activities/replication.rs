@@ -62,6 +62,10 @@ pub enum Role {
     Final,
     /// The root's secondary state, entered at departure.
     RootState,
+    /// The waypoints state's DNF transition (speed runs).
+    Dnf,
+    /// The leaving prefab's DNF-triggered transition (leave and restart).
+    DnfTriggered,
 }
 impl Role {
     fn serializer(self, roles: &Roles) -> Option<usize> {
@@ -74,6 +78,8 @@ impl Role {
             Self::Reporting => roles.reporting,
             Self::Final => roles.final_state,
             Self::RootState => roles.root,
+            Self::Dnf => roles.dnf?,
+            Self::DnfTriggered => roles.dnf_triggered?,
         })
     }
 }
@@ -243,6 +249,8 @@ impl Modes {
                     Some(roles.reporting),
                     Some(roles.final_state),
                     Some(roles.root),
+                    roles.dnf,
+                    roles.dnf_triggered,
                 ]
                 .into_iter()
                 .flatten()
@@ -488,6 +496,68 @@ impl Modes {
             .position(|f| {
                 f.kind == Kind::RpcBool && f.class == "RaceVehicleCollisionQueryEntityData"
             })
+    }
+
+    /// The goals a state's AI control assigns to its participants' cars:
+    /// each `ScriptedInputCommand` of a `ControlAiIn*State` controlling the
+    /// state (the speed-run countdown: throttle, brake and handbrake 1,
+    /// steering 0), as the `ScriptedInputGoal` the event path assigns
+    /// through the participant's Actor (`Players::start_controlled_goals`).
+    /// The goal's controls are in the native order throttle, steering,
+    /// brake, handbrake (registry 19 writer `03fbbed0`).
+    pub fn held(
+        &self,
+        key: u32,
+        state: usize,
+    ) -> Result<Vec<nfs_world::replication::Initial>, Error> {
+        use nfs_content::events::lifecycle::{Endpoint, bindings::ai::Command};
+        let mode = self.get(key)?;
+        let bindings = &mode.game_mode.lifecycle.bindings;
+        let serial = nfs_protocol::world::rpc::Serial::new(0)
+            .ok_or(Error::Shape)?
+            .next_initialization()
+            .value();
+        let mut goals = vec![];
+        for control in bindings.ai_controls.iter().filter(|c| {
+            c.states.contains(&Endpoint {
+                serializer: state,
+                port: 0,
+            })
+        }) {
+            for identity in &control.commands {
+                if let Some(Command::ScriptedInput { controls, use_nos }) =
+                    bindings.ai_commands.get(identity)
+                {
+                    let [throttle, brake, handbrake, steering] = *controls;
+                    goals.push(nfs_world::replication::Initial::ScriptedInputGoal(
+                        nfs_world::replication::scripted_input::Initial {
+                            selector: 0,
+                            serial,
+                            allocation_serial: 0,
+                            throttle,
+                            steering,
+                            brake,
+                            handbrake,
+                            use_nos: *use_nos,
+                        },
+                    ));
+                }
+            }
+        }
+        Ok(goals)
+    }
+
+    pub fn dnf_timeout(&self, key: u32) -> Option<f32> {
+        self.modes.get(&key)?.dnf_timeout
+    }
+
+    /// The index of the mode logic of `blueprint`, if the mode has one.
+    pub fn logic_named(&self, key: u32, blueprint: &str) -> Option<usize> {
+        self.modes
+            .get(&key)?
+            .logics
+            .iter()
+            .position(|l| l.layout.blueprint == blueprint)
     }
 
     pub fn roles(&self, key: u32) -> Option<Roles> {

@@ -1269,6 +1269,52 @@ fn installed_activity_modes_prepare_and_present_their_values() {
             );
         }
         assert_eq!(mode.started.len(), 1, "{}", activity.id);
+        // Every mode authors the leaving prefab's DNF-triggered transition,
+        // its leave logic and the instance's screenshot logic; speed runs
+        // also the waypoints' DNF transition with its time-out, the restart
+        // logic and the countdown's scripted-input hold.
+        let roles = modes.roles(activity.key).unwrap();
+        assert!(roles.dnf_triggered.is_some(), "{}", activity.id);
+        for blueprint in [
+            "gameplay/gamemodes/leaveeventlogic",
+            "gameplay/activities/activityscreenshotlogic",
+        ] {
+            assert!(
+                modes.logic_named(activity.key, blueprint).is_some(),
+                "{blueprint}"
+            );
+        }
+        let speed_run = activity.family == Family::SpeedRun;
+        assert_eq!(roles.dnf.is_some(), speed_run, "{}", activity.id);
+        assert_eq!(
+            modes
+                .logic_named(activity.key, "gameplay/gamemodes/restarteventlogic")
+                .is_some(),
+            speed_run
+        );
+        if speed_run {
+            eprintln!(
+                "{} DNF time-out {:?}",
+                activity.id,
+                modes.dnf_timeout(activity.key)
+            );
+            assert!(modes.dnf_timeout(activity.key).is_some());
+            let goals = modes.held(activity.key, roles.countdown.unwrap()).unwrap();
+            let [nfs_world::replication::Initial::ScriptedInputGoal(goal)] = goals.as_slice()
+            else {
+                panic!("{}: one countdown goal", activity.id)
+            };
+            assert_eq!(
+                (goal.throttle, goal.steering, goal.brake, goal.handbrake),
+                (
+                    1f32.to_bits(),
+                    0f32.to_bits(),
+                    1f32.to_bits(),
+                    1f32.to_bits()
+                )
+            );
+            assert!(modes.held(activity.key, roles.main).unwrap().is_empty());
+        }
     }
 }
 
@@ -1362,7 +1408,7 @@ fn installed_drift_corner_chain_shares_the_world_walk_with_free_roam_scoring() {
                     Value::Integer(v) => Some(*v),
                     _ => None,
                 })
-                .last();
+                .next_back();
             if let Some(value) = last {
                 if value > chain {
                     grew.push(tick);
@@ -1378,5 +1424,8 @@ fn installed_drift_corner_chain_shares_the_world_walk_with_free_roam_scoring() {
     eprintln!("alone {alone:?}\nshared {shared:?}");
     assert!(alone.len() > 10 && shared.len() > 10);
     assert!(periods(&alone).iter().skip(1).all(|&p| p == 3), "{alone:?}");
-    assert!(periods(&shared).iter().skip(1).all(|&p| p == 2), "{shared:?}");
+    assert!(
+        periods(&shared).iter().skip(1).all(|&p| p == 2),
+        "{shared:?}"
+    );
 }

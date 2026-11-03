@@ -1749,6 +1749,11 @@ impl Listener for PlayerListener {
                 {
                     continue;
                 }
+                // An activity run's in-run leave or restart choice.
+                if let Some(choice) = self.activity_mode_choice(&message) {
+                    activity_mode_inputs.push(choice);
+                    continue;
+                }
                 if self.event_claims_logic(&message) {
                     event_inputs.push(Self::event_input_logic(&message));
                     continue;

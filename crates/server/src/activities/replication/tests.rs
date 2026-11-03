@@ -81,6 +81,49 @@ fn logic(
     }
     layout(blueprint, 3404, local_index, fields)
 }
+/// The speed run's countdown hold: `speedruncountdownstateprefab`'s
+/// `ControlAiInGameModeState` with its scripted-input command (throttle,
+/// brake and handbrake 1, steering 0) on `state`.
+fn held(mut lifecycle: Lifecycle, state: usize) -> Lifecycle {
+    use nfs_content::events::lifecycle::{
+        Endpoint,
+        bindings::ai::{Command, Control},
+    };
+    let identity = |index| nfs_content::scoring::events::Identity {
+        asset: "gameplay/activities/speedruncountdownstateprefab".into(),
+        index,
+        instances: vec![],
+    };
+    let property = |port| nfs_content::scoring::participant_properties::Property {
+        channel: "gameplay/aimanagerschannel".into(),
+        port,
+    };
+    lifecycle.bindings.ai_controls.push(Control {
+        identity: identity(1),
+        context_hash: 1,
+        one_by_one: false,
+        apply_existing: true,
+        states: vec![Endpoint {
+            serializer: state,
+            port: 0,
+        }],
+        commands: vec![identity(10)],
+        command_manager: property(1),
+        actor_manager: property(2),
+        game_mode: None,
+    });
+    lifecycle.bindings.ai_commands.insert(
+        identity(10),
+        Command::ScriptedInput {
+            controls: [1f32, 1., 1., 0.].map(f32::to_bits),
+            use_nos: false,
+        },
+    );
+    lifecycle
+}
+/// The constructed speed run's DNF time-out.
+pub(crate) const TIMEOUT: Option<f32> = Some(60.);
+
 fn lifecycle(initial: usize, final_state: usize, root: usize) -> Lifecycle {
     Lifecycle {
         imports: BTreeMap::new(),
@@ -160,12 +203,27 @@ pub(crate) fn speed_run_mode(key: u32, at: Place) -> ActivityMode {
             }),
         ),
     ];
-    // A channel of the mode its logics bind to.
+    // A channel of the mode its logics bind to, the waypoints state's DNF
+    // transition and the leaving prefab's DNF-triggered transition.
     fields.push(field(
         Kind::Rpc,
         "LinkedSchematicChannelEntityData",
         gm_asset,
         30,
+        None,
+    ));
+    fields.push(field(
+        Kind::DnfTransition,
+        "DNFGameModeStateTransitionEntityData",
+        "gameplay/gamemodes/waypointgamemodestateprefab",
+        8,
+        None,
+    ));
+    fields.push(field(
+        Kind::Rpc,
+        "DNFTriggeredGameModeStateTransitionEntityData",
+        "gameplay/gamemodes/controlgamemodeleavingallowedstates",
+        10,
         None,
     ));
     let channel = Binding::GameMode { serializer: 10 };
@@ -256,6 +314,23 @@ pub(crate) fn speed_run_mode(key: u32, at: Place) -> ActivityMode {
             sets: vec![],
             screenshot: vec![],
         },
+        ModeLogic {
+            layout: logic("gameplay/gamemodes/restarteventlogic", 8, channel, vec![]),
+            owner: LogicOwner::GameMode,
+            sets: vec![],
+            screenshot: vec![],
+        },
+        ModeLogic {
+            layout: logic(
+                "gameplay/activities/activityscreenshotlogic",
+                3,
+                scene_channel,
+                vec![],
+            ),
+            owner: LogicOwner::Scene,
+            sets: vec![],
+            screenshot: vec![],
+        },
     ];
     let gm = layout(gm_asset, 3399, 0, fields);
     ActivityMode {
@@ -264,7 +339,7 @@ pub(crate) fn speed_run_mode(key: u32, at: Place) -> ActivityMode {
         scene_content_key: at.scene,
         launcher: at.launcher,
         game_mode: GameMode {
-            lifecycle: lifecycle(1, 6, 7),
+            lifecycle: held(lifecycle(1, 6, 7), 1),
             recovery: None,
             layout: gm,
             root_bindings: at.managers.map(|s| (at.manager_scene, s)),
@@ -287,11 +362,14 @@ pub(crate) fn speed_run_mode(key: u32, at: Place) -> ActivityMode {
             reporting: 5,
             final_state: 6,
             root: 7,
+            dnf: Some(11),
+            dnf_triggered: Some(12),
         },
         started: vec![RemoteEvent {
             entity: 1,
             index: 2,
         }],
+        dnf_timeout: TIMEOUT,
         logics,
     }
 }
@@ -337,6 +415,13 @@ pub(crate) fn drift_corner_mode(key: u32, at: Place) -> ActivityMode {
             "LinkedSchematicChannelEntityData",
             gm_asset,
             30,
+            None,
+        ),
+        field(
+            Kind::Rpc,
+            "DNFTriggeredGameModeStateTransitionEntityData",
+            "gameplay/gamemodes/controlgamemodeleavingallowedstates",
+            10,
             None,
         ),
     ];
@@ -443,11 +528,14 @@ pub(crate) fn drift_corner_mode(key: u32, at: Place) -> ActivityMode {
             reporting: 4,
             final_state: 1,
             root: 3,
+            dnf: None,
+            dnf_triggered: Some(8),
         },
         started: vec![RemoteEvent {
             entity: 1,
             index: 2,
         }],
+        dnf_timeout: None,
         logics,
     }
 }

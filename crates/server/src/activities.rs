@@ -637,6 +637,16 @@ impl Runs {
             armed: is_corner && state.armed(key, now, armed_seconds),
         }
     }
+    /// End the participant's run without a result, the way the mode's
+    /// DNF and DNF-triggered transitions lead to its final state (a leave
+    /// or restart choice, or the DNF time-out). The activity it ran.
+    pub fn abort(&mut self, participant: u16) -> Option<u32> {
+        self.participants
+            .get_mut(&participant)?
+            .run
+            .take()
+            .map(|r| r.key)
+    }
     /// Whether the speed run's wrong-direction flag is on for `key`.
     pub fn wrong_direction(&self, participant: u16, key: u32) -> bool {
         self.participants

@@ -52,8 +52,8 @@ mod speedwall;
 const START: u32 = 12_645_288;
 const INTRO_READY: u32 = 14_506_768;
 const OUTRO_READY: u32 = 5_775_918;
-const RESTART: u32 = 2_481_527;
-const LEAVE: u32 = 17_642_391;
+pub(super) const RESTART: u32 = 2_481_527;
+pub(super) const LEAVE: u32 = 17_642_391;
 /// One host frame between a creation and the calls on its objects (E994: 100 ms).
 const FOLLOW_MS: u64 = 100;
 /// Finish calls follow the results creations by two frames (E994: 206 ms).

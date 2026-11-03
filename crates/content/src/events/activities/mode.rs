@@ -55,6 +55,11 @@ pub struct Roles {
     pub final_state: usize,
     /// The root's secondary state.
     pub root: usize,
+    /// The waypoints state's DNF transition (speed runs).
+    pub dnf: Option<usize>,
+    /// The leaving prefab's DNF-triggered transition, which the leave and
+    /// restart choices take (`controlgamemodeleavingallowedstates`).
+    pub dnf_triggered: Option<usize>,
 }
 
 /// A spawned participant logic of an activity.
@@ -93,6 +98,8 @@ pub struct ActivityMode {
     pub roles: Roles,
     /// `NetworkedClient` rows from the root's `OnStarted`.
     pub started: Vec<RemoteEvent>,
+    /// The DNF transition's time-out in seconds, when the mode has one.
+    pub dnf_timeout: Option<f32>,
     pub logics: Vec<ModeLogic>,
 }
 impl ActivityMode {
@@ -424,6 +431,23 @@ impl AssetIndex {
             .ok_or_else(|| bad("activity bundle is not loaded"))?;
         let catalog = self.catalog(&scene)?;
         let roles = roles(&game_mode)?;
+        // The DNF transition's authored time-out, read as the event
+        // resolver reads it.
+        let dnf_timeout = match roles.dnf {
+            Some(index) => {
+                let site = gm_fields[index].0.clone();
+                let mut graph = Graph::new(&mut self.assets);
+                match Evaluator::new(&mut graph).field_or_input(
+                    &site,
+                    name("TimeOutDuration"),
+                    "TimeOutDuration",
+                )? {
+                    Number::Float(v) if v.is_finite() && v > 0. && v <= 3600. => Some(v),
+                    _ => return Err(bad("activity DNF time-out")),
+                }
+            }
+            None => None,
+        };
         let started = remote_events(
             &mut self.assets,
             &gm_name,
@@ -446,6 +470,7 @@ impl AssetIndex {
             game_mode,
             roles,
             started,
+            dnf_timeout,
             logics,
         };
         let layouts = std::iter::once(&mut mode.game_mode.layout)
@@ -541,6 +566,11 @@ fn roles(game_mode: &GameMode) -> Result<Roles, Error> {
             .lifecycle
             .root_state
             .ok_or_else(|| bad("activity mode has no root state"))?,
+        dnf: find(&|_| true, &["DNFGameModeStateTransitionEntityData"])?,
+        dnf_triggered: find(
+            &|_| true,
+            &["DNFTriggeredGameModeStateTransitionEntityData"],
+        )?,
     };
     let lifecycle = &game_mode.lifecycle;
     if lifecycle.final_state != roles.final_state

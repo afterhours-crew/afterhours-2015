@@ -548,6 +548,7 @@ impl PlayerListener {
             &inside,
             &blocked,
             &drifts,
+            completed,
             now,
         ) {
             Ok(events) => events,
