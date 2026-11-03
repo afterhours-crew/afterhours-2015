@@ -34,7 +34,9 @@ impl PlayerListener {
         let game_mode = race.game_mode;
         let mut creations = Vec::new();
         for logic in [Logic::AddSet(1), Logic::Outro, Logic::Awards] {
-            let (name, occurrence) = logic.name();
+            let (name, occurrence) = logic
+                .name(content.family())
+                .ok_or(replication::Error::Shape)?;
             let layout = content.logic(Owner::GameMode, name, occurrence)?;
             creations.push(content.game_mode_logic(
                 layout,
@@ -107,6 +109,7 @@ impl PlayerListener {
             Logic::OngoingScore,
             Logic::ResultTracking,
             Logic::DrivingStyle,
+            Logic::Score,
         ] {
             gone.extend(race.logics.remove(&logic));
         }

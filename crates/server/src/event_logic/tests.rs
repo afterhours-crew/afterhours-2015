@@ -141,7 +141,7 @@ fn game_mode() -> Layout {
             scene(8),
         ),
     ];
-    for (state, asset, class) in STATES {
+    for (state, asset, class) in RACE_STATES {
         let kind = match state {
             State::Countdown => Kind::CountdownState,
             State::Waypoints => Kind::WaypointsState,
@@ -192,7 +192,7 @@ fn game_mode() -> Layout {
     l.bus_count = 12;
     l
 }
-const INTRO_SPAWNER: usize = 2 + STATES.len();
+const INTRO_SPAWNER: usize = 2 + RACE_STATES.len();
 pub(crate) const GOTO: Goto = Goto {
     point: [10.5, 2.0, -30.25],
     radius: 150.,
@@ -207,6 +207,149 @@ pub(crate) const FLAGS: [(u32, usize); 5] = [
     (GAMEPLAY, 3),
 ];
 const OUTRO_SPAWNER: usize = INTRO_SPAWNER + 1;
+
+/// The race state graph over the constructed layout: the shape the installed
+/// sprint and circuit modes author (intro, countdown, waypoints, finish line
+/// to the finish state, outro, result reporting, final; DNF to its state).
+pub(crate) fn race_lifecycle(gm: &Layout) -> nfs_content::events::lifecycle::Lifecycle {
+    use nfs_content::events::lifecycle::{
+        Endpoint, Lifecycle, State as Authored, StateConfiguration, StateKind, Transition,
+        TransitionConfiguration, TransitionKind,
+    };
+    let at = |state: State| {
+        2 + RACE_STATES
+            .iter()
+            .position(|(s, _, _)| *s == state)
+            .unwrap()
+    };
+    let waiting = gm
+        .fields
+        .iter()
+        .position(|f| f.class == "WaitForAllAiToSpawnStateEntityData")
+        .unwrap();
+    let state = |serializer, kind| Authored {
+        serializer,
+        kind,
+        configuration: StateConfiguration::Default,
+        handles_marked_for_delete: false,
+        send_rpc_to_client: true,
+    };
+    let end = |serializer| Endpoint {
+        serializer,
+        port: 0,
+    };
+    let mut next = 100;
+    let mut transition = |kind, source: usize, target: usize, serializer: Option<usize>| {
+        let serializer = serializer.unwrap_or_else(|| {
+            next += 1;
+            next
+        });
+        Transition {
+            serializer,
+            kind,
+            sources: vec![end(source)],
+            target: Some(end(target)),
+            configuration: TransitionConfiguration::Default,
+        }
+    };
+    let transitions = vec![
+        transition(
+            TransitionKind::Completed,
+            waiting,
+            at(State::AiSpawned),
+            None,
+        ),
+        transition(
+            TransitionKind::Completed,
+            at(State::AiSpawned),
+            INTRO_SPAWNER,
+            None,
+        ),
+        transition(
+            TransitionKind::Completed,
+            INTRO_SPAWNER,
+            at(State::Countdown),
+            None,
+        ),
+        transition(
+            TransitionKind::Completed,
+            at(State::Countdown),
+            at(State::Waypoints),
+            None,
+        ),
+        transition(
+            TransitionKind::FinishLine,
+            at(State::Waypoints),
+            at(State::Finish),
+            None,
+        ),
+        transition(
+            TransitionKind::Completed,
+            at(State::Finish),
+            OUTRO_SPAWNER,
+            None,
+        ),
+        transition(
+            TransitionKind::Completed,
+            OUTRO_SPAWNER,
+            at(State::ResultReporting),
+            None,
+        ),
+        transition(
+            TransitionKind::Completed,
+            at(State::ResultReporting),
+            at(State::Final),
+            None,
+        ),
+        transition(
+            TransitionKind::Completed,
+            at(State::Final),
+            at(State::Main),
+            None,
+        ),
+        transition(
+            TransitionKind::Dnf,
+            at(State::Waypoints),
+            at(State::DnfState),
+            Some(at(State::Dnf)),
+        ),
+        transition(
+            TransitionKind::DnfTriggered,
+            at(State::Waypoints),
+            at(State::DnfState),
+            Some(at(State::DnfTriggered)),
+        ),
+        transition(
+            TransitionKind::Completed,
+            at(State::DnfState),
+            at(State::Final),
+            None,
+        ),
+    ];
+    Lifecycle {
+        imports: BTreeMap::new(),
+        bindings: Default::default(),
+        initial: gm.fields.len() - 1,
+        final_state: at(State::Final),
+        root_state: Some(at(State::Main)),
+        states: vec![
+            state(at(State::Main), StateKind::GameMode),
+            state(at(State::Final), StateKind::Simple),
+            state(at(State::Countdown), StateKind::Countdown),
+            state(at(State::Waypoints), StateKind::Waypoints),
+            state(at(State::ResultReporting), StateKind::GameMode),
+            state(at(State::Finish), StateKind::GameMode),
+            state(at(State::DnfState), StateKind::GameMode),
+            state(at(State::AiSpawned), StateKind::GameMode),
+            state(INTRO_SPAWNER, StateKind::Sequence),
+            state(OUTRO_SPAWNER, StateKind::Sequence),
+            state(waiting, StateKind::WaitForAi),
+        ],
+        transitions,
+        registered_states: vec![],
+        registered_transitions: vec![],
+    }
+}
 
 pub(crate) fn event() -> Event {
     let gm = game_mode();
@@ -379,6 +522,7 @@ pub(crate) fn event() -> Event {
             spawner,
             goto: (name == request::INTRO_SEQUENCE).then_some(GOTO),
             wander: None,
+            scripted: None,
         }
     };
     let root = || {
@@ -501,25 +645,9 @@ pub(crate) fn event() -> Event {
                 rep: 1500,
             },
         ]),
+        failed_cash: None,
         game_mode: GameMode {
-            lifecycle: nfs_content::events::lifecycle::Lifecycle {
-                imports: BTreeMap::new(),
-                bindings: Default::default(),
-                initial: gm.fields.len() - 1,
-                final_state: gm
-                    .fields
-                    .iter()
-                    .position(|f| f.class == "SimpleGameModeStateEntityData")
-                    .unwrap(),
-                root_state: gm
-                    .fields
-                    .iter()
-                    .position(|f| f.asset == gm.blueprint && f.class == "GameModeStateEntityData"),
-                states: vec![],
-                transitions: vec![],
-                registered_states: vec![],
-                registered_transitions: vec![],
-            },
+            lifecycle: race_lifecycle(&gm),
             recovery: Some(nfs_world::crash::route::Config {
                 time_before_corner: 2.,
                 sharp_corner_degrees: 60.,
@@ -538,6 +666,10 @@ pub(crate) fn event() -> Event {
             pacing: None,
             standings_interval: Some(0.3),
             laps: 1,
+            event_time: None,
+            target_time: None,
+            target_score: None,
+            score_links: Default::default(),
         },
         start_logics,
         game_mode_logics,
@@ -866,6 +998,7 @@ fn placement_payouts_use_finish_order_and_the_original_field_size() {
             race_ms: 50_000,
             position,
             participants,
+            score: None,
         };
         assert_eq!(c.rewards_for_finish(finish).unwrap(), Rewards { cash, rep });
     }
@@ -875,6 +1008,7 @@ fn placement_payouts_use_finish_order_and_the_original_field_size() {
                 race_ms: 50_000,
                 position,
                 participants,
+                score: None,
             })
             .is_err()
         );
@@ -897,13 +1031,64 @@ fn content_names_every_state_and_refuses_missing_or_repeated_ones() {
         content.spawner(request::INTRO_SEQUENCE).unwrap(),
         INTRO_SPAWNER
     );
+    // States come from the authored graph: a missing or repeated state kind,
+    // a non-simple final state or a lone standings collector is refused.
+    use nfs_content::events::lifecycle::StateKind;
     let mut missing = event();
-    missing.game_mode.layout.fields[3].class = "Other".into();
-    assert!(Content::new(missing, "x".into()).is_err());
+    missing
+        .game_mode
+        .lifecycle
+        .states
+        .retain(|s| s.kind != StateKind::Countdown);
+    assert!(matches!(
+        Content::new(missing, "x".into()),
+        Err(Error::Unsupported)
+    ));
     let mut repeated = event();
-    let copy = repeated.game_mode.layout.fields[4].clone();
-    repeated.game_mode.layout.fields[5] = copy;
-    assert!(Content::new(repeated, "x".into()).is_err());
+    let copy = repeated
+        .game_mode
+        .lifecycle
+        .states
+        .iter()
+        .find(|s| s.kind == StateKind::Waypoints)
+        .unwrap()
+        .clone();
+    repeated.game_mode.lifecycle.states.push(copy);
+    assert!(matches!(
+        Content::new(repeated, "x".into()),
+        Err(Error::DuplicateObject)
+    ));
+    let mut not_final = event();
+    not_final.game_mode.lifecycle.final_state = content.state(State::Main);
+    assert!(Content::new(not_final, "x".into()).is_err());
+    let mut lone = event();
+    lone.game_mode.standings_interval = None;
+    assert!(matches!(Content::new(lone, "x".into()), Err(Error::Bound)));
+    // Optional states stay optional: without the finish state the finish
+    // line leads straight to the outro, as in the trials.
+    let mut trial = event();
+    let finish = content.state(State::Finish);
+    trial
+        .game_mode
+        .lifecycle
+        .states
+        .retain(|s| s.serializer != finish);
+    for t in &mut trial.game_mode.lifecycle.transitions {
+        if t.target.is_some_and(|e| e.serializer == finish) {
+            t.target = Some(nfs_content::events::lifecycle::Endpoint {
+                serializer: OUTRO_SPAWNER,
+                port: 0,
+            });
+        }
+    }
+    trial
+        .game_mode
+        .lifecycle
+        .transitions
+        .retain(|t| !t.sources.iter().any(|e| e.serializer == finish));
+    let trial = Content::new(trial, "x".into()).unwrap();
+    assert!(!trial.has_state(State::Finish));
+    assert!(trial.has_state(State::ResultReporting));
     assert!(Content::new(event(), String::new()).is_err());
     let mut other_catalog = event();
     other_catalog.start_logics[0].catalog = vec![(10, 41)];
@@ -1072,6 +1257,7 @@ fn logics_follow_bindings_and_present_owned_values_only() {
         race_ms: 148_129,
         position: 1,
         participants: 6,
+        score: None,
     };
     let none = BTreeMap::new();
     let outro = content
@@ -1334,7 +1520,6 @@ fn race_goal_uses_authored_destinations_laps_and_drift_and_rejects_invalid_route
         (vec![[0.; 3]], Some(false)),
         (vec![[f32::NAN; 3]; 2], Some(false)),
         (event.game_mode.points.clone(), None),
-        (event.game_mode.points.clone(), Some(true)),
     ] {
         let mut invalid = event.clone();
         invalid.game_mode.points = points;
@@ -1346,6 +1531,24 @@ fn race_goal_uses_authored_destinations_laps_and_drift_and_rejects_invalid_route
                 .is_err()
         );
     }
+}
+
+/// The authored DoDrift is the goal's second flag (E1284: drift contest and
+/// drift trial goals `[false, true]`); the word stays the lap count.
+#[test]
+fn race_goal_carries_the_authored_drift_flag() {
+    let mut drifting = event();
+    drifting.game_mode.drift = Some(true);
+    drifting.game_mode.laps = 7;
+    let (nfs_world::replication::Initial::GotoWaypointGoal(goal), _) =
+        Content::new(drifting, "race".into())
+            .unwrap()
+            .race_goal()
+            .unwrap()
+    else {
+        panic!("goal")
+    };
+    assert_eq!((goal.word, goal.flags), (7, [false, true]));
 }
 
 #[test]
@@ -1399,4 +1602,53 @@ fn event_ids_of_both_sprint_007_variants_are_pinned_for_the_tweet_lookup() {
     let narrative = Content::new(narrative, "category".into()).unwrap();
     assert_eq!(narrative.record_id(), 3_196_290_035);
     assert_eq!(content().record_id(), 1_761_118_161);
+}
+
+/// A time-trial-mode event: no standings, judged against its authored target
+/// (E1284 target 93: position 1 beaten, 0 not); a missed target pays no event
+/// reward (inferred from the installed result analysis' Gold/Failed factor).
+#[test]
+fn a_time_trial_is_judged_against_its_authored_target() {
+    let mut trial = event();
+    trial.game_mode.layout.blueprint = "gameplay/gamemodes/timetrialgamemode".into();
+    for field in &mut trial.game_mode.layout.fields {
+        if field.asset == "gameplay/gamemodes/ongoingscoringprefab" {
+            field.asset = "synthetic/no-standings".into();
+        }
+    }
+    trial.game_mode.standings_interval = None;
+    trial.placement_rewards = None;
+    assert!(matches!(
+        Content::new(trial.clone(), "x".into()),
+        Err(Error::Unsupported)
+    ));
+    trial.game_mode.target_time = Some(100.);
+    let content = Content::new(trial, "x".into()).unwrap();
+    assert_eq!(content.family(), Family::TimeTrial);
+    assert_eq!(content.record_completion(), RecordCompletion::Constant(0));
+    assert!(!content.has_state(State::Positions));
+    let finish = |race_ms| Finish {
+        race_ms,
+        position: 1,
+        participants: 1,
+        score: None,
+    };
+    for (ms, beaten) in [(70_926, true), (100_000, true), (100_001, false)] {
+        assert_eq!(content.target_beaten(finish(ms)), Some(beaten));
+        assert_eq!(
+            content.speedwall_position(finish(ms)).unwrap(),
+            u32::from(beaten)
+        );
+        let rewards = content.rewards_for_finish(finish(ms)).unwrap();
+        if beaten {
+            assert_eq!(rewards, content.event().rewards);
+        } else {
+            assert_eq!((rewards.cash, rewards.rep), (0, 0));
+        }
+    }
+    // Races keep their placing and are not judged against a target.
+    let race = self::content();
+    assert_eq!(race.target_beaten(finish(1)), None);
+    assert_eq!(race.speedwall_position(finish(1)).unwrap(), 1);
+    assert_eq!(race.record_completion(), RecordCompletion::Position);
 }

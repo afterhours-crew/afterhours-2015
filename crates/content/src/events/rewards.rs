@@ -89,12 +89,23 @@ fn amount<S: Source>(graph: &mut Graph<S>, channel: &Site, port: u32) -> Result<
     }
 }
 
+/// The cash channel a placed mode binds: races `gameplay/racerewards`, drift
+/// contests `gameplay/driftcontestrewards` (the same four position ports).
+pub(super) fn cash_channel(game_mode: &str) -> &'static str {
+    if game_mode == "gameplay/gamemodes/driftcontestgamemode" {
+        "gameplay/driftcontestrewards"
+    } else {
+        CASH
+    }
+}
+
 pub(super) fn extract<S: Source>(
     graph: &mut Graph<S>,
     bindings: &BTreeMap<Site, (Site, Binding)>,
     first: Rewards,
+    cash: &str,
 ) -> Result<[Rewards; 4], Error> {
-    let cash = channel(graph, bindings, CASH)?;
+    let cash = channel(graph, bindings, cash)?;
     let rep = channel(graph, bindings, REP)?;
     let mut tiers = [first; 4];
     for (index, reward) in tiers.iter_mut().enumerate() {
@@ -104,12 +115,38 @@ pub(super) fn extract<S: Source>(
         };
     }
     if tiers[0] != first {
-        return Err(bad(
-            "first-place channel rewards disagree with the start area",
-        ));
+        return Err(bad(&format!(
+            "first-place channel rewards {:?} disagree with the start area {first:?}",
+            tiers[0]
+        )));
     }
     Ok(tiers)
 }
 
 #[cfg(test)]
 mod tests;
+
+/// A drift trial's cash channel: `drifttrialeventresultanalysislogic` pays
+/// the passed amount when the score reaches the target (CompareInt
+/// GreaterOrEqual of the score against `TargetDriftScore`, ConditionalInt
+/// true) and the failed amount otherwise (ConditionalInt false).
+pub(super) const DRIFT_TRIAL_CASH: &str = "gameplay/scoring/drifttrialcashreward";
+const PASSED_CASH: u32 = 1_349_903_147;
+const FAILED_CASH: u32 = 459_957_192;
+
+/// The failed attempt's cash; the passed amount must agree with the start
+/// area, as the first placement tier does for races.
+pub(super) fn failed_cash<S: Source>(
+    graph: &mut Graph<S>,
+    bindings: &BTreeMap<Site, (Site, Binding)>,
+    passed: i32,
+) -> Result<i32, Error> {
+    let cash = channel(graph, bindings, DRIFT_TRIAL_CASH)?;
+    let paid = amount(graph, &cash, PASSED_CASH)?;
+    if paid != passed {
+        return Err(bad(&format!(
+            "passed drift trial cash {paid} disagrees with the start area {passed}"
+        )));
+    }
+    amount(graph, &cash, FAILED_CASH)
+}

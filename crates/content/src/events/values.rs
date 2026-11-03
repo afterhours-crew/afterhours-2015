@@ -286,15 +286,23 @@ impl<'g, 'a, S: Source> Evaluator<'g, 'a, S> {
         }
         let mut hub = None;
         let mut fallback = None;
-        for source in rows {
-            match self.graph.object(&source.site)?.class.as_str() {
+        let mut classes = Vec::with_capacity(rows.len());
+        for source in &rows {
+            classes.push(self.graph.object(&source.site)?.class.clone());
+        }
+        for (source, class) in rows.into_iter().zip(&classes) {
+            match class.as_str() {
                 "FloatHubEntityData" | "IntHubEntityData" if hub.is_none() => {
                     hub = Some(source);
                 }
                 "InterfaceDescriptorData" if fallback.is_none() => {
                     fallback = Some(source);
                 }
-                _ => return Err(bad("ambiguous startup channel value")),
+                _ => {
+                    return Err(bad(&format!(
+                        "ambiguous startup channel value: sources {classes:?}"
+                    )));
+                }
             }
         }
         let (Some(hub), Some(fallback)) = (hub, fallback) else {
