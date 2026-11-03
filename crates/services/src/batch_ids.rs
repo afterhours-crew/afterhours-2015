@@ -47,6 +47,9 @@ pub const FRESH_ACCOUNT_INITIAL: u64 = u64::MAX - 4;
 pub const EVENT_SCREENSHOT: u64 = 1 << 47;
 /// Narrative race-event and sprint rows folded into the standard event.
 pub const NARRATIVE_FOLD: u64 = 1 << 48;
+/// Free-roam activity completions: speed runs and drift corners
+/// (`activities`). It sits between the narrative fold and the claims.
+pub const ACTIVITIES: u64 = 3 << 47;
 /// Reserved: parts-inbox claims (collectibles lane).
 pub const CLAIM: u64 = 1 << 49;
 /// Reserved: collected spots (collectibles lane).
@@ -81,9 +84,10 @@ pub const STORY_OPERATIONS: u64 = 3 << 60;
 pub const SESSION_CREDITS: u64 = 1 << 63;
 
 /// Every generation-keyed namespace, for the registry's own checks.
-pub const GENERATION_KEYED: [(&str, u64); 16] = [
+pub const GENERATION_KEYED: [(&str, u64); 17] = [
     ("event screenshot", EVENT_SCREENSHOT),
     ("narrative fold", NARRATIVE_FOLD),
+    ("activities", ACTIVITIES),
     ("claim", CLAIM),
     ("collectibles", COLLECTIBLES),
     ("driving distance", DRIVING_DISTANCE),
@@ -188,6 +192,15 @@ mod tests {
         assert_eq!(keyed(MESSAGES, GENERATION_LIMIT), None);
         assert_ne!(keyed(EVENT_SCREENSHOT, 4), keyed(MAP_POINTS, 4));
         assert_ne!(keyed(NARRATIVE_FOLD, 4), keyed(MESSAGES, 4));
+        // Activities fill the gap between the narrative fold and the claims.
+        assert_eq!(
+            keyed(NARRATIVE_FOLD, GENERATION_LIMIT - 1).map(|id| id + 1),
+            Some(ACTIVITIES)
+        );
+        assert_eq!(
+            keyed(ACTIVITIES, GENERATION_LIMIT - 1).map(|id| id + 1),
+            Some(CLAIM)
+        );
         let base = session_base(1_793_229_486_171_947);
         assert!((SESSION_CREDITS..FRESH_ACCOUNT_INITIAL).contains(&base));
         assert_eq!(base & ((1 << 20) - 1), 0);
