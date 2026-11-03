@@ -25,7 +25,11 @@
 //! }
 //! samples: [{"t_ms", "position", "quaternion", "velocity",
 //!            "angular_velocity", "airborne", "crashed"}]
-use nfs_content::{Options, assets::AssetIndex, scoring::content::TimedChannel};
+use nfs_content::{
+    Options,
+    assets::AssetIndex,
+    scoring::content::{Field, TimedChannel},
+};
 use nfs_world::{
     replication::vehicle::chassis::Motion,
     scoring::{
@@ -58,6 +62,21 @@ struct Spec {
     #[serde(default)]
     timer_start_ms: u64,
     participants: Vec<ParticipantSpec>,
+    /// Client query reports, each to one session's serializer selector.
+    #[serde(default)]
+    reports: Vec<ReportSpec>,
+}
+
+#[derive(serde::Deserialize)]
+struct ReportSpec {
+    t_ms: u64,
+    participant: u64,
+    session: String,
+    selector: u16,
+    #[serde(default)]
+    value: i32,
+    #[serde(default)]
+    values: [f32; 4],
 }
 
 #[derive(serde::Deserialize)]
@@ -81,6 +100,8 @@ struct Running {
     names: Arc<Vec<String>>,
     categories: Arc<BTreeMap<u32, Category>>,
     timed: Option<TimedChannel>,
+    /// RPC selector of each serializer to its graph node.
+    selectors: BTreeMap<u16, u16>,
 }
 
 struct Rider {
@@ -164,6 +185,10 @@ fn main() -> Result<(), Failure> {
     }
     let shared = std::env::var("REPLAY_DELAYS").map_or(true, |v| v != "session");
     let stale_stop = std::env::var("REPLAY_STALE").is_ok_and(|v| v == "stop");
+    let lag_ms: f64 = std::env::var("REPLAY_LAG_MS")
+        .ok()
+        .map_or(Ok(0.), |v| v.parse())?;
+    let tick50 = std::env::var("REPLAY_SAMPLE").is_ok_and(|v| v == "tick50");
     let spec: Spec = serde_json::from_slice(&std::fs::read(&args[1])?)?;
     let mut index = AssetIndex::open(&PathBuf::from(&args[0]), &Options::default())?;
     let road = index.road_network()?;
@@ -196,56 +221,63 @@ fn main() -> Result<(), Failure> {
             return Err("no samples".into());
         }
         for kind in &p.sessions {
-            let (program, categories, timed, bind): (Arc<Program>, _, _, Option<_>) =
-                match (kind.as_str(), &event) {
-                    ("acquisition", _) => (
-                        free.acquisition.program.clone(),
-                        free_categories.clone(),
+            let (program, categories, timed, bind, fields): (
+                Arc<Program>,
+                _,
+                _,
+                Option<_>,
+                Vec<Field>,
+            ) = match (kind.as_str(), &event) {
+                ("acquisition", _) => (
+                    free.acquisition.program.clone(),
+                    free_categories.clone(),
+                    None,
+                    None,
+                    free.acquisition.fields.clone(),
+                ),
+                ("driving", None) => (
+                    free.scoring.program.clone(),
+                    free_categories.clone(),
+                    None,
+                    None,
+                    free.scoring.fields.clone(),
+                ),
+                ("driving", Some(event)) => {
+                    let layout = event
+                        .game_mode_logics
+                        .iter()
+                        .find(|l| l.blueprint == nfs_server::event_logic::request::DRIVING_STYLE)
+                        .ok_or("driving-style layout")?;
+                    let scoring = index.event_scoring(layout)?;
+                    (
+                        scoring.program.clone(),
+                        Arc::new(scoring.categories.clone()),
                         None,
                         None,
-                    ),
-                    ("driving", None) => (
-                        free.scoring.program.clone(),
-                        free_categories.clone(),
-                        None,
-                        None,
-                    ),
-                    ("driving", Some(event)) => {
-                        let layout = event
-                            .game_mode_logics
-                            .iter()
-                            .find(|l| {
-                                l.blueprint == nfs_server::event_logic::request::DRIVING_STYLE
-                            })
-                            .ok_or("driving-style layout")?;
-                        let scoring = index.event_scoring(layout)?;
-                        (
-                            scoring.program.clone(),
-                            Arc::new(scoring.categories.clone()),
-                            None,
-                            None,
-                        )
-                    }
-                    ("logic", Some(event)) => {
-                        let name = spec.logic.as_deref().ok_or("no logic")?;
-                        let layout = event
-                            .game_mode_logics
-                            .iter()
-                            .find(|l| l.blueprint == name)
-                            .ok_or("logic not in the event")?;
-                        let (compiled, timed) = match event.game_mode.event_time {
-                            Some(time) => index.event_participant_timed(layout, time)?,
-                            None => (index.event_participant(layout)?, None),
-                        };
-                        (
-                            compiled.program.clone(),
-                            Arc::new(BTreeMap::new()),
-                            timed,
-                            Some(&event.game_mode.score_links),
-                        )
-                    }
-                    (other, _) => return Err(format!("unknown session {other}").into()),
-                };
+                        scoring.fields.clone(),
+                    )
+                }
+                ("logic", Some(event)) => {
+                    let name = spec.logic.as_deref().ok_or("no logic")?;
+                    let layout = event
+                        .game_mode_logics
+                        .iter()
+                        .find(|l| l.blueprint == name)
+                        .ok_or("logic not in the event")?;
+                    let (compiled, timed) = match event.game_mode.event_time {
+                        Some(time) => index.event_participant_timed(layout, time)?,
+                        None => (index.event_participant(layout)?, None),
+                    };
+                    (
+                        compiled.program.clone(),
+                        Arc::new(BTreeMap::new()),
+                        timed,
+                        Some(&event.game_mode.score_links),
+                        compiled.fields.clone(),
+                    )
+                }
+                (other, _) => return Err(format!("unknown session {other}").into()),
+            };
             let mut session = Session::new(program.clone())?;
             if shared {
                 session.share_delay_sequence(&sequence)?;
@@ -268,6 +300,7 @@ fn main() -> Result<(), Failure> {
                 names: names(&program),
                 categories,
                 timed,
+                selectors: selectors(&fields),
             };
             print(samples[0].t_ms as f64, &run, &start);
             if let (Some(links), true) = (bind, p.human) {
@@ -306,18 +339,30 @@ fn main() -> Result<(), Failure> {
         .max()
         .ok_or("no participants")?;
     if shared {
-        let mut tick = 0u64;
+        let mut reports: Vec<&ReportSpec> = spec.reports.iter().collect();
+        reports.sort_by_key(|r| r.t_ms);
+        let mut next_report = 0;
+        // Walk k at k/30 s on the absolute world grid.
+        let mut tick = begin * 30 / 1000;
         loop {
             tick += 1;
-            let now_ms = begin as f64 + tick as f64 * TICK_MS;
+            let now_ms = tick as f64 * TICK_MS;
             if now_ms > end as f64 {
                 break;
             }
-            // Each participant holds its latest sample at this tick.
+            // Each participant holds its latest sample as of the sample time:
+            // the walk's own time less REPLAY_LAG_MS, or with
+            // REPLAY_SAMPLE=tick50 the end of the 50 ms world tick that runs
+            // the walk (the listener's choice under the world-tick driver).
+            let sample_ms = if tick50 {
+                (now_ms / 50.).ceil() * 50.
+            } else {
+                now_ms
+            } - lag_ms;
             let mut current: BTreeMap<u64, Inputs> = BTreeMap::new();
             for rider in &mut riders {
                 while rider.next < rider.samples.len()
-                    && rider.samples[rider.next].t_ms as f64 <= now_ms
+                    && rider.samples[rider.next].t_ms as f64 <= sample_ms
                 {
                     rider.last_ms = Some(rider.samples[rider.next].t_ms);
                     rider.next += 1;
@@ -327,6 +372,21 @@ fn main() -> Result<(), Failure> {
                         rider.id,
                         inputs(rider.id, &rider.samples[index], &road, now_ms / 1000.)?,
                     );
+                }
+            }
+            // Recorded client reports up to the sample time, before pass 0.
+            while next_report < reports.len() && reports[next_report].t_ms as f64 <= sample_ms {
+                let report = reports[next_report];
+                next_report += 1;
+                let Some(inputs) = current.get(&report.participant) else {
+                    continue;
+                };
+                for run in running
+                    .iter_mut()
+                    .filter(|r| r.participant == report.participant && r.name == report.session)
+                {
+                    let out = deliver(run, report, inputs)?;
+                    print(now_ms, run, &out);
                 }
             }
             for run in &mut running {
@@ -348,7 +408,7 @@ fn main() -> Result<(), Failure> {
                     .find(|r| r.id == run.participant)
                     .and_then(|r| r.last_ms)
                     .is_some_and(|last| {
-                        now_ms <= last as f64 + f64::from(MAX_TICK_SECONDS) * 1000.
+                        sample_ms <= last as f64 + f64::from(MAX_TICK_SECONDS) * 1000.
                     });
                 if fresh {
                     let out = run.session.tick_queries(TICK_SECONDS, inputs)?;
@@ -392,6 +452,9 @@ fn main() -> Result<(), Failure> {
             }
         }
         events.sort();
+        let mut reports: Vec<&ReportSpec> = spec.reports.iter().collect();
+        reports.sort_by_key(|r| r.t_ms);
+        let mut next_report = 0;
         for (t_ms, r, s) in events {
             let previous = riders[r].samples[s - 1].t_ms;
             if t_ms <= previous {
@@ -400,6 +463,20 @@ fn main() -> Result<(), Failure> {
             let covered = ((t_ms - previous) as f32 / 1000.).min(MAX_TICK_SECONDS);
             let id = riders[r].id;
             let mut tick = inputs(id, &riders[r].samples[s], &road, 0.)?;
+            // Reports queued since the previous advance are delivered first,
+            // as the listener did.
+            while next_report < reports.len() && reports[next_report].t_ms <= t_ms {
+                let report = reports[next_report];
+                next_report += 1;
+                tick.now = report.t_ms as f64 / 1000.;
+                for run in running
+                    .iter_mut()
+                    .filter(|x| x.participant == report.participant && x.name == report.session)
+                {
+                    let out = deliver(run, report, &tick)?;
+                    print(report.t_ms as f64, run, &out);
+                }
+            }
             let begin = t_ms as f64 / 1000. - f64::from(covered);
             for run in running.iter_mut().filter(|run| run.participant == id) {
                 let mut remaining = covered;
@@ -424,4 +501,44 @@ fn main() -> Result<(), Failure> {
         }
     }
     Ok(())
+}
+
+/// The client's RPC selector of each serializer: its ordinal among the
+/// RPC-bearing serializers.
+fn selectors(fields: &[Field]) -> BTreeMap<u16, u16> {
+    use nfs_world::replication::entity::Kind;
+    let mut sorted: Vec<_> = fields.iter().collect();
+    sorted.sort_by_key(|f| f.serializer);
+    let mut out = BTreeMap::new();
+    let mut selector = 0u16;
+    for field in sorted {
+        if !matches!(
+            field.kind,
+            Kind::BoolProperty | Kind::FloatProperty | Kind::I32Property | Kind::StringProperty
+        ) {
+            out.insert(selector, field.node);
+            selector += 1;
+        }
+    }
+    out
+}
+
+/// Deliver one recorded client report to its session's query node.
+fn deliver(run: &mut Running, report: &ReportSpec, inputs: &Inputs) -> Result<Output, Failure> {
+    use nfs_world::scoring::reports::Report;
+    let node = *run
+        .selectors
+        .get(&report.selector)
+        .ok_or("report selector")?;
+    let class = run.session.program().node(node)?.class.clone();
+    let report = match class.as_str() {
+        "RaceVehicleCollisionQueryEntityData" => Report::Collision {
+            value: report.value,
+            reference: None,
+        },
+        "RaceVehicleAccumulatingCollisionsQueryEntityData" => Report::CollisionWeight(report.value),
+        "RaceVehicleNearMissQueryEntityData" => Report::NearMiss(report.values),
+        other => return Err(format!("report to {other}").into()),
+    };
+    Ok(run.session.report(node, &report, inputs)?)
 }

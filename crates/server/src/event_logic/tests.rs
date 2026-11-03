@@ -667,6 +667,7 @@ pub(crate) fn event() -> Event {
             laps: 1,
             event_time: None,
             target_time: None,
+            target_score: None,
             score_links: Default::default(),
         },
         start_logics,
@@ -996,6 +997,7 @@ fn placement_payouts_use_finish_order_and_the_original_field_size() {
             race_ms: 50_000,
             position,
             participants,
+            score: None,
         };
         assert_eq!(c.rewards_for_finish(finish).unwrap(), Rewards { cash, rep });
     }
@@ -1005,6 +1007,7 @@ fn placement_payouts_use_finish_order_and_the_original_field_size() {
                 race_ms: 50_000,
                 position,
                 participants,
+                score: None,
             })
             .is_err()
         );
@@ -1253,6 +1256,7 @@ fn logics_follow_bindings_and_present_owned_values_only() {
         race_ms: 148_129,
         position: 1,
         participants: 6,
+        score: None,
     };
     let none = BTreeMap::new();
     let outro = content
@@ -1626,6 +1630,7 @@ fn a_time_trial_is_judged_against_its_authored_target() {
         race_ms,
         position: 1,
         participants: 1,
+        score: None,
     };
     for (ms, beaten) in [(70_926, true), (100_000, true), (100_001, false)] {
         assert_eq!(content.target_beaten(finish(ms)), Some(beaten));

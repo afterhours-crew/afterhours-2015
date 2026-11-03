@@ -122,6 +122,26 @@ impl Family {
             Self::TimeTrial | Self::DriftTrial => None,
         }
     }
+    /// The drift families' score logic, created with the driving style
+    /// (official drift trial 023 ghost 1774, contest 029 ghost 8134).
+    pub fn score_logic(self) -> Option<&'static str> {
+        match self {
+            Self::DriftTrial => Some("gameplay/scoring/drifttrialscorelogic"),
+            Self::DriftContest => Some("gameplay/scoring/driftcontestscorelogic"),
+            Self::Sprint | Self::Circuit | Self::TimeTrial => None,
+        }
+    }
+    /// The score logic's synchronized running chain (official ghost field 6):
+    /// the trial's object 5, the contest's object 6. A finish adds the
+    /// unbanked chain to the bank (official trial 023_nar: bank 30440 plus
+    /// chain 2230 = result 32670).
+    pub fn score_chain(self) -> Option<usize> {
+        match self {
+            Self::DriftTrial => Some(5),
+            Self::DriftContest => Some(6),
+            Self::Sprint | Self::Circuit | Self::TimeTrial => None,
+        }
+    }
     /// The intro sequence (drift modes play the drift intro, E1284).
     pub fn intro_sequence(self) -> &'static str {
         match self {
@@ -428,10 +448,74 @@ enum Presented {
     Position,
     /// The group-play participant count [1].
     GroupSize,
+    /// A drift family's banked drift score (official contest 027: 79769,
+    /// trial 023_nar: 32670).
+    Score,
+    /// Whether a drift trial's score reached its target (trial 023_nar: 1).
+    Passed,
+    /// A drift trial's target score (trial 023_nar: 15000).
+    TargetScore,
     /// A bonus or multiplier this host does not offer [0].
     Zero,
 }
-const RESULTS: [(&str, usize, Presented); 27] = [
+const RESULTS: [(&str, usize, Presented); 38] = [
+    // Drift result analyses, from full decodes of the official creations
+    // (contest 027 E1026 manu and 029_nar lost/won, trial 023_nar mro).
+    (
+        "gameplay/scoring/driftcontesteventresultanalysislogic",
+        1,
+        Presented::Position,
+    ),
+    (
+        "gameplay/scoring/driftcontesteventresultanalysislogic",
+        5,
+        Presented::Score,
+    ),
+    (
+        "gameplay/scoring/driftcontesteventresultanalysislogic",
+        3,
+        Presented::Cash,
+    ),
+    (
+        "gameplay/scoring/driftcontesteventresultanalysislogic",
+        8,
+        Presented::Zero,
+    ),
+    (
+        "gameplay/scoring/driftcontesteventresultanalysislogic",
+        6,
+        Presented::Zero,
+    ),
+    (
+        "gameplay/scoring/drifttrialeventresultanalysislogic",
+        4,
+        Presented::Passed,
+    ),
+    (
+        "gameplay/scoring/drifttrialeventresultanalysislogic",
+        5,
+        Presented::Score,
+    ),
+    (
+        "gameplay/scoring/drifttrialeventresultanalysislogic",
+        9,
+        Presented::Cash,
+    ),
+    (
+        "gameplay/scoring/drifttrialeventresultanalysislogic",
+        8,
+        Presented::TargetScore,
+    ),
+    (
+        "gameplay/scoring/drifttrialeventresultanalysislogic",
+        6,
+        Presented::Zero,
+    ),
+    (
+        "gameplay/scoring/drifttrialeventresultanalysislogic",
+        1,
+        Presented::Zero,
+    ),
     (
         "gameplay/scoring/eventresultscorelogic",
         7,
@@ -553,6 +637,8 @@ pub struct Finish {
     pub position: i32,
     /// Largest membership reached during this race, retained after departures.
     pub participants: usize,
+    /// A drift family's banked drift score; None for other families.
+    pub score: Option<i32>,
 }
 
 /// The results logic's inputs: the finish and the participant properties the
@@ -888,9 +974,21 @@ impl Content {
     /// other families. The boundary (a time equal to the target beats it) is
     /// inferred; E1284 shows only clear wins (71.0 s) and losses.
     pub fn target_beaten(&self, finish: Finish) -> Option<bool> {
-        let target = self.event.game_mode.target_time?;
-        (self.family == Family::TimeTrial)
-            .then(|| f64::from(finish.race_ms) <= f64::from(target) * 1000.)
+        match self.family {
+            Family::TimeTrial => {
+                let target = self.event.game_mode.target_time?;
+                Some(f64::from(finish.race_ms) <= f64::from(target) * 1000.)
+            }
+            // A drift trial passes when its score reaches the target (official
+            // 023_nar: 32670 against 15000, result field 4 = 1). The
+            // boundary and a failed attempt's rewards are inferred like the
+            // time trial's.
+            Family::DriftTrial => {
+                let target = self.event.game_mode.target_score?;
+                Some(finish.score.unwrap_or(0) as f32 >= target)
+            }
+            _ => None,
+        }
     }
     /// The Speedwall progress position (E1284 target 93): races send the
     /// one-based placing, a time trial 1 when its target was beaten and 0
@@ -1239,6 +1337,9 @@ impl Content {
                 Presented::RaceTimeMs => finish.race_ms,
                 Presented::Position => finish.position,
                 Presented::GroupSize => 1,
+                Presented::Score => finish.score.unwrap_or(0),
+                Presented::Passed => i32::from(self.target_beaten(finish) == Some(true)),
+                Presented::TargetScore => self.event.game_mode.target_score.map_or(0, |t| t as i32),
             };
             Some(match field.kind {
                 Kind::FloatProperty => Value::Float(number as f32),
@@ -1703,6 +1804,15 @@ pub(crate) fn logic_creation_fields(
                 None => (Initial::FloatProperty(None), Update::FloatProperty(None)),
                 Some(_) => return Err(Error::TypeMismatch),
             },
+            // A ranked slot (the contest's top-three sorter queries) starts
+            // empty; the official creation names its current holders.
+            Kind::RpcOptionalReferenceI32 => (
+                Initial::RpcOptionalReferenceI32 {
+                    rpc: take()?,
+                    value: None,
+                },
+                Update::Noop,
+            ),
             Kind::StringProperty => (Initial::StringProperty(None), Update::StringProperty(None)),
             _ => return Err(Error::Unsupported),
         };

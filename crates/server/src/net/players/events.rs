@@ -43,6 +43,7 @@ use nfs_world::{
 
 mod ai;
 pub(super) mod discovery;
+mod drift;
 mod finish;
 mod reporting;
 mod restart;
@@ -107,6 +108,8 @@ enum Logic {
     DrivingStyle,
     Awards,
     Outro,
+    /// The drift families' score logic.
+    Score,
 }
 impl Logic {
     /// The blueprint this family creates for the logic, or None when the
@@ -124,6 +127,7 @@ impl Logic {
             Self::DrivingStyle => (names::DRIVING_STYLE, 0),
             Self::Awards => (names::AWARDS, 0),
             Self::Outro => (family.results_logic(), 0),
+            Self::Score => (family.score_logic()?, 0),
         })
     }
     /// The listed logics this family creates, in order.
@@ -547,6 +551,51 @@ impl PlayerListener {
             .get(&Logic::DrivingStyle)
             .copied()
     }
+    /// A drift family's score for the human at this moment (bank plus running
+    /// chain); 0 without a score session; None for the other families.
+    pub(super) fn event_drift_score(
+        &self,
+        content: &event_logic::Content,
+        participant: u16,
+    ) -> Option<i32> {
+        let family = content.family();
+        family.score_logic()?;
+        let total = (|| {
+            let live = self.scoring_state.live.get(&participant)?;
+            let entity = live
+                .entities
+                .iter()
+                .find(|e| matches!(e.which, crate::scoring::Which::EventLogic(_)))?;
+            drift_total(
+                self.scoring.as_deref()?,
+                family,
+                entity.which,
+                &entity.session,
+                participant,
+            )
+        })();
+        Some(total.unwrap_or(0))
+    }
+    /// A timed event's remaining time at world time `now` (seconds): the full
+    /// duration until the race starts, then counting down to 0 (official
+    /// contest 029: the Waypoints state lasts exactly the 120 s EventTime).
+    pub(super) fn event_time_left(&self, participant: u16, now: f64) -> Option<f32> {
+        let race = self.event_state.entries.get(&participant)?.race.as_ref()?;
+        let total = self
+            .events
+            .as_deref()?
+            .get(race.event_id)?
+            .event()
+            .game_mode
+            .event_time?;
+        let elapsed = race.start.map_or(0., |start| (now - start).max(0.)) as f32;
+        Some((total - elapsed).max(0.))
+    }
+    /// A drift family event's score logic entity and the event's record id.
+    pub(super) fn event_score_logic(&self, participant: u16) -> Option<(u32, u16)> {
+        let race = self.event_state.entries.get(&participant)?.race.as_ref()?;
+        Some((race.event_id, *race.logics.get(&Logic::Score)?))
+    }
     /// A crash changes driving presentation, not membership in an existing event.
     pub(super) fn crashing_event_participants(&self) -> impl Iterator<Item = u16> + '_ {
         self.event_state.active.iter().copied().filter(|p| {
@@ -770,7 +819,40 @@ impl PlayerListener {
                     out.deleted.push(ghost);
                 }
             }
-            // A passed DNF deadline leaves the race as a leave choice does.
+            // A drift contest ends when its timer runs out: everyone is ranked
+            // by score (official 029: Waypoints m1 for all at EventTime).
+            let timed: Vec<u16> = state
+                .entries
+                .iter()
+                .filter(|(_, e)| {
+                    e.race.as_ref().is_some_and(|r| {
+                        r.phase == Phase::Racing
+                            && r.exit.is_none()
+                            && r.finish.is_none()
+                            && catalog.get(r.event_id).is_some_and(|c| {
+                                c.family() == event_logic::Family::DriftContest
+                                    && c.event().game_mode.event_time.is_some_and(|t| {
+                                        r.start.is_some_and(|s| now >= s + f64::from(t))
+                                    })
+                            })
+                    })
+                })
+                .map(|(p, _)| *p)
+                .collect();
+            for participant in timed {
+                let content = state.content(&catalog, participant)?;
+                self.event_contest_end(
+                    content,
+                    &mut players,
+                    &mut state,
+                    participant,
+                    now_ms,
+                    &mut out,
+                    &mut completions,
+                )?;
+            }
+            // A passed DNF deadline leaves the race as a leave choice does. A
+            // drift contest runs to its timer instead.
             let late: Vec<u16> = state
                 .entries
                 .iter()
@@ -779,6 +861,9 @@ impl PlayerListener {
                         r.phase == Phase::Racing
                             && r.exit.is_none()
                             && r.deadline.is_some_and(|d| now >= d)
+                            && catalog
+                                .get(r.event_id)
+                                .is_some_and(|c| c.family() != event_logic::Family::DriftContest)
                     })
                 })
                 .map(|(p, _)| *p)
@@ -1800,7 +1885,12 @@ impl PlayerListener {
                 let mut creations = Vec::new();
                 let counting = Logic::present(
                     content.family(),
-                    &[Logic::AddSet(0), Logic::OngoingScore, Logic::ResultTracking],
+                    &[
+                        Logic::AddSet(0),
+                        Logic::Score,
+                        Logic::OngoingScore,
+                        Logic::ResultTracking,
+                    ],
                 );
                 for &logic in &counting {
                     let (name, occurrence) = logic
@@ -2100,6 +2190,22 @@ impl PlayerListener {
                     return Ok(());
                 }
                 let goal = event_logic::Content::scripted_goal(&scripted.second)?;
+                // The opponents switch with the same timeline (official drift
+                // trial 023: the opponent's goal 1758 replaces 1756).
+                if let Some(grid) = &race.ai {
+                    for member in &grid.racers.members {
+                        ai::append(
+                            out,
+                            players.replace_ai_goals(
+                                HOST_SELECTOR as u8,
+                                self.persona,
+                                member.selection.car_key,
+                                ai::goals(vec![goal.clone()])?,
+                                None,
+                            )?,
+                        );
+                    }
+                }
                 let old = std::mem::take(&mut race.goals);
                 match players.replace_controlled_goals(
                     HOST_SELECTOR as u8,
@@ -2476,6 +2582,11 @@ impl PlayerListener {
             seconds,
             "owned event checkpoint passed"
         );
+        // A drift contest ends on its timer, not on the route (official 029:
+        // the Waypoints state lasts the 120 s EventTime).
+        if content.family() == event_logic::Family::DriftContest {
+            return Ok(());
+        }
         let Some(position) = progress.finish else {
             return Ok(());
         };
@@ -2498,7 +2609,39 @@ impl PlayerListener {
                 .ok_or(replication::Error::Shape)?
                 .participants()
                 .len(),
+            score: self.event_drift_score(content, participant),
         };
+        self.event_human_finished(
+            content,
+            players,
+            state,
+            participant,
+            finish,
+            now_ms,
+            out,
+            completions,
+        )
+    }
+
+    /// The human's finish: the results logics and the outro sequence replace
+    /// the race logics, and the completion's rewards are queued.
+    #[allow(clippy::too_many_arguments)]
+    fn event_human_finished(
+        &self,
+        content: &event_logic::Content,
+        players: &mut Players,
+        state: &mut State,
+        participant: u16,
+        finish: Finish,
+        now_ms: u64,
+        out: &mut Out,
+        completions: &mut Vec<AwardRequest>,
+    ) -> Result<(), replication::Error> {
+        let race = state
+            .entries
+            .get_mut(&participant)
+            .and_then(|e| e.race.as_mut())
+            .ok_or(replication::Error::Shape)?;
         race.finish = Some(finish);
         race.phase = Phase::Outro;
         race.deadline = None;
@@ -2910,3 +3053,43 @@ impl PlayerListener {
 
 #[cfg(test)]
 mod tests;
+
+/// A drift score session's total: its banked `driftscoreresult` plus the
+/// running chain it has not banked yet.
+pub(super) fn drift_total(
+    content: &crate::scoring::Content,
+    family: event_logic::Family,
+    which: crate::scoring::Which,
+    session: &nfs_world::scoring::interpreter::Session,
+    participant: u16,
+) -> Option<i32> {
+    let result = content.drift_result(which)?;
+    let bank = session
+        .participant_property(u64::from(participant), result)
+        .unwrap_or(0);
+    let (asset, index) = (family.score_logic()?, family.score_chain()?);
+    let chain = session
+        .program()
+        .nodes
+        .iter()
+        .position(|n| {
+            n.identity.asset == asset
+                && n.identity.index == index as u32
+                && matches!(n.behavior, nfs_world::scoring::program::Behavior::Synced(_))
+        })
+        .and_then(|node| {
+            session
+                .read(nfs_world::scoring::properties::Port {
+                    node: node as u16,
+                    field: nfs_world::scoring::nodes::OUT,
+                })
+                .ok()
+                .flatten()
+        })
+        .and_then(|v| match v {
+            nfs_world::scoring::value::Value::Integer(v) => Some(v),
+            _ => None,
+        })
+        .unwrap_or(0);
+    bank.checked_add(chain)
+}

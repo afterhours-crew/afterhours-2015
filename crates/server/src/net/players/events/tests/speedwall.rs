@@ -205,6 +205,7 @@ fn narrative_progress_is_keyed_by_the_standard_event_the_client_holds() {
             race_ms: 147_062,
             position,
             participants: 4,
+            score: None,
         },
         properties: &properties,
         awards: None,

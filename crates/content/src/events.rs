@@ -164,6 +164,11 @@ pub struct GameMode {
     /// state prefab, from the event scene through `gameplay/timetrialtargets`.
     #[serde(default)]
     pub target_time: Option<f32>,
+    /// A drift trial's target score: the scene value the mode publishes as the
+    /// participant's `TargetDriftScore` (through `driftscoretargets`;
+    /// installed drift trial 023_nar: 15000, official result field 8).
+    #[serde(default)]
+    pub target_score: Option<f32>,
     /// Scene curves and sets the mode's score channels link to.
     #[serde(default)]
     pub score_links: ScoreLinks,
@@ -464,11 +469,37 @@ fn scene_input<S: Source>(
     rules: &Rules,
     field: &str,
 ) -> Result<Option<f32>, Error> {
+    scene_value(
+        graph,
+        nodes,
+        root,
+        launcher,
+        rules,
+        "LogicPrefabReferenceObjectData",
+        field,
+        3600.,
+    )
+}
+
+/// The value a mode-root node of `class` receives at input `field` from the
+/// event scene through one of the mode's channel references, positive and at
+/// most `bound`.
+#[allow(clippy::too_many_arguments)]
+fn scene_value<S: Source>(
+    graph: &mut Graph<S>,
+    nodes: &[Node],
+    root: &Site,
+    launcher: &Site,
+    rules: &Rules,
+    class: &str,
+    field: &str,
+    bound: f32,
+) -> Result<Option<f32>, Error> {
     let port = name(field);
     let mut found = None;
     for node in nodes
         .iter()
-        .filter(|n| n.site.parents.is_empty() && n.object.class == "LogicPrefabReferenceObjectData")
+        .filter(|n| n.site.parents.is_empty() && n.object.class == class)
     {
         let mut references = Vec::new();
         for source in graph.property_sources(&node.site, port)? {
@@ -491,8 +522,8 @@ fn scene_input<S: Source>(
             .collect();
         let value = Evaluator::with_channels(graph, &channels).input(&node.site, port)?;
         found = Some(match value {
-            Some(Number::Float(v)) if v.is_finite() && v > 0. && v <= 3600. => v,
-            Some(Number::Integer(v)) if v > 0 && v <= 3600 => v as f32,
+            Some(Number::Float(v)) if v.is_finite() && v > 0. && v <= bound => v,
+            Some(Number::Integer(v)) if v > 0 && v as f32 <= bound => v as f32,
             _ => return Err(bad(&format!("{field} value"))),
         });
     }
@@ -973,9 +1004,18 @@ impl AssetIndex {
         // families have no placement tiers.
         let placement_rewards = matches!(
             gm_name.as_str(),
-            "gameplay/gamemodes/racegamemode" | "gameplay/gamemodes/circuitracegamemode"
+            "gameplay/gamemodes/racegamemode"
+                | "gameplay/gamemodes/circuitracegamemode"
+                | "gameplay/gamemodes/driftcontestgamemode"
         )
-        .then(|| rewards::extract(&mut graph, &gm_binding, rewards))
+        .then(|| {
+            rewards::extract(
+                &mut graph,
+                &gm_binding,
+                rewards,
+                rewards::cash_channel(&gm_name),
+            )
+        })
         .transpose()?;
         let manager_root = scenes
             .roots
@@ -1069,6 +1109,16 @@ impl AssetIndex {
                 &launcher,
                 &rules,
                 "TargetTime",
+            )?,
+            target_score: scene_value(
+                &mut graph,
+                &gm_nodes,
+                &gm_root,
+                &launcher,
+                &rules,
+                "LinkedSchematicChannelEntityData",
+                "TargetDriftScore",
+                10_000_000.,
             )?,
             score_links: score_links(&mut graph, &gm_nodes, &gm_root, &launcher, &rules)?,
         };

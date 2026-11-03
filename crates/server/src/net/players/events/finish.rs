@@ -109,6 +109,7 @@ impl PlayerListener {
             Logic::OngoingScore,
             Logic::ResultTracking,
             Logic::DrivingStyle,
+            Logic::Score,
         ] {
             gone.extend(race.logics.remove(&logic));
         }

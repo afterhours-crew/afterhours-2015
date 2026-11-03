@@ -28,6 +28,7 @@ pub(super) fn goals(values: Vec<Initial>) -> Result<Vec<(Initial, Update)>, repl
                 }
                 Initial::SpeedLimitGoal(_) => Update::SpeedLimitGoal,
                 Initial::WanderGoal(_) => Update::WanderGoal,
+                Initial::ScriptedInputGoal(_) => Update::ScriptedInputGoal,
                 _ => return Err(replication::Error::TypeMismatch),
             };
             Ok((initial, update))
@@ -163,11 +164,18 @@ impl PlayerListener {
         let Some(grid) = &race.ai else {
             return Ok(());
         };
-        let intro = goals(
-            content
-                .intro_goals()?
-                .ok_or(replication::Error::Unsupported)?,
-        )?;
+        // A race intro drives to its waypoint; the drift intro holds every
+        // participant with its first scripted input (official drift trial 023:
+        // the opponent's Actor 1747 gets goal 1756, later 1758).
+        let intro = goals(match content.intro_goals()? {
+            Some(goto) => goto,
+            None => vec![event_logic::Content::scripted_goal(
+                &content
+                    .intro_scripted()?
+                    .ok_or(replication::Error::Unsupported)?
+                    .first,
+            )?],
+        })?;
         let spawner = content.spawner(content.intro_sequence())?;
         for member in &grid.racers.members {
             let p = Some(member.ids.participant);

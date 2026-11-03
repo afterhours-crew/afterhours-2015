@@ -20,6 +20,8 @@ pub(crate) struct Installed {
     pub index: AssetIndex,
     pub generated: crate::install_content::Generated,
     pub categories: BTreeMap<u32, Category>,
+    /// The free-roam scoring participants (the base of event scoring content).
+    pub scoring: std::sync::Arc<nfs_content::scoring::content::ScoringContent>,
     pub items: nfs_services::item_content::ItemContent,
     pub vehicles: crate::vehicle_content::Content,
     /// Every authored launcher (normal, narrative and prestige variants).
@@ -40,10 +42,11 @@ fn load(game: PathBuf) -> Installed {
     )
     .unwrap();
     let mut index = AssetIndex::open(&game, &Options::default()).unwrap();
-    let categories =
+    let scoring = std::sync::Arc::new(
         crate::prepared_content::scoring::prepare(&mut index, "levels/genesis01/gameplay", None)
-            .unwrap()
-            .categories;
+            .unwrap(),
+    );
+    let categories = scoring.categories.clone();
     let items = nfs_services::item_content::ItemContent::load(&generated.item_content).unwrap();
     let vehicles = crate::vehicle_content::Content::load_with_parts(
         &generated.vehicle_profiles,
@@ -56,6 +59,7 @@ fn load(game: PathBuf) -> Installed {
         index,
         generated,
         categories,
+        scoring,
         items,
         vehicles,
         roster,

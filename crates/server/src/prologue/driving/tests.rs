@@ -242,6 +242,7 @@ pub(crate) fn content(parent: Asset, manager: Component) -> (Mode, Mode) {
             recovery: None,
             event_time: None,
             target_time: None,
+            target_score: None,
             score_links: Default::default(),
         },
         launcher: 1,

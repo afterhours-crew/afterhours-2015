@@ -17,8 +17,17 @@ use std::{
     time::Instant,
 };
 
+/// One prepared event: its runtime content, driving-style program and asset,
+/// and a drift family's score logic with its asset.
+type Attached = (
+    Content,
+    EventScoring,
+    Asset,
+    Option<(scoring::DriftLogic, Asset)>,
+);
+
 pub struct Prepared {
-    entries: Vec<(Content, EventScoring, Asset)>,
+    entries: Vec<Attached>,
     roster: Vec<Entry>,
     availability: Option<Arc<crate::event_logic::availability::Content>>,
     refused: Vec<Refusal>,
@@ -47,10 +56,34 @@ fn refuse(id: &str, reason: String, refused: &mut Vec<Refusal>) {
 
 impl Prepared {
     pub fn contents(&self) -> impl Iterator<Item = &Content> {
-        self.entries.iter().map(|(c, _, _)| c)
+        self.entries.iter().map(|(c, _, _, _)| c)
     }
     pub fn refused(&self) -> &[Refusal] {
         &self.refused
+    }
+    /// The batch's scoring parts on `scoring`, keeping the batch (checks).
+    pub fn scoring(
+        &self,
+        mut scoring: scoring::Content,
+    ) -> Result<scoring::Content, nfs_world::replication::Error> {
+        for (content, program, asset, drift) in &self.entries {
+            scoring = scoring.with_authored_event(
+                content.record_id(),
+                program.clone(),
+                content.creation_content(),
+                *asset,
+            )?;
+            if let Some((logic, logic_asset)) = drift {
+                scoring = scoring.with_event_logic(
+                    content.record_id(),
+                    logic.clone(),
+                    content.event().game_mode.score_links.clone(),
+                    content.creation_content(),
+                    *logic_asset,
+                )?;
+            }
+        }
+        Ok(scoring)
     }
     /// Attach the entire batch atomically. A missing program or binding cannot
     /// leave a visible playable entry whose scoring silently uses another race.
@@ -59,13 +92,22 @@ impl Prepared {
         mut scoring: scoring::Content,
     ) -> Result<(Catalog, scoring::Content), nfs_world::replication::Error> {
         let mut contents = Vec::new();
-        for (content, program, asset) in self.entries {
+        for (content, program, asset, drift) in self.entries {
             scoring = scoring.with_authored_event(
                 content.record_id(),
                 program,
                 content.creation_content(),
                 asset,
             )?;
+            if let Some((logic, logic_asset)) = drift {
+                scoring = scoring.with_event_logic(
+                    content.record_id(),
+                    logic,
+                    content.event().game_mode.score_links.clone(),
+                    content.creation_content(),
+                    logic_asset,
+                )?;
+            }
             contents.push(content);
         }
         let catalog = match self.availability {
@@ -253,6 +295,9 @@ struct Input {
     awards: nfs_content::events::awards::Content,
     program: EventScoring,
     category: String,
+    /// A drift family's score logic.
+    #[serde(default)]
+    drift: Option<crate::scoring::DriftLogic>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -368,6 +413,7 @@ fn compile(
         .ok_or_else(|| Error::Content("event driving-style layout".into()))?;
     let stage = Instant::now();
     let program = index.event_scoring(driving)?;
+    let drift = drift_logic(index, &event)?;
     // A narrative variant without its own wall records under its standard
     // event's category, the key its speed walls already use (E1280).
     let category = index.speed_wall_category_or_standard(&entry.id, narrative_map)?;
@@ -388,6 +434,7 @@ fn compile(
         awards,
         program,
         category,
+        drift,
     })
 }
 
@@ -437,7 +484,7 @@ impl Snapshot {
             return Err(Error::Cache("empty sprint catalog"));
         }
         Catalog::new(
-            entries.iter().map(|(c, _, _)| c.clone()).collect(),
+            entries.iter().map(|(c, _, _, _)| c.clone()).collect(),
             &self.roster,
         )
         .map_err(|_| Error::Cache("invalid compiled sprint input"))?;
@@ -460,13 +507,44 @@ fn attach(
     items: Option<&ItemContent>,
     navigation: Arc<nfs_world::road_distance::Network>,
     narrative_map: &NarrativeEventMap,
-) -> Result<(Content, EventScoring, Asset), String> {
+) -> Result<Attached, String> {
     let Input {
         event,
         awards,
         program,
         category,
+        drift,
     } = input;
+    // A drift family needs its score logic, compiled on its own layout.
+    let drift = match super::super::Family::of(&event.game_mode.layout.blueprint)
+        .and_then(super::super::Family::score_logic)
+    {
+        Some(name) => {
+            let logic = drift.ok_or("drift score logic")?;
+            let layout = event
+                .game_mode_logics
+                .iter()
+                .find(|l| l.blueprint == name)
+                .ok_or("drift score logic layout")?;
+            nfs_content::scoring::content::EventParticipant {
+                blueprint: logic.scoring.blueprint.clone(),
+                program: logic.scoring.program.clone(),
+                fields: logic.scoring.fields.clone(),
+                bus_entities: logic.scoring.bus_entities.clone(),
+                event_sync: vec![],
+            }
+            .validate_layout(layout)
+            .map_err(|e| format!("drift score layout: {e}"))?;
+            logic
+                .scoring
+                .program
+                .validate()
+                .map_err(|e| format!("drift score program: {e:?}"))?;
+            Some((logic, layout.asset))
+        }
+        None if drift.is_some() => return Err("score logic outside a drift family".into()),
+        None => None,
+    };
     if event.game_mode_id != context.game_mode_id
         || event.scene != context.scene
         || program.categories != *categories
@@ -538,5 +616,63 @@ fn attach(
             )
             .map_err(|e| format!("opponent model: {e:?}"))?
     };
-    Ok((content, program, asset))
+    Ok((content, program, asset, drift))
+}
+
+/// The channel a drift score logic banks the participant's score into.
+const DRIFT_RESULT: &str = "gameplay/gamemodes/driftscoreresult";
+
+/// Compile a drift family event's score logic against the owned participant
+/// store, holding the timed-event channel when the mode is timed. Other
+/// families have none.
+fn drift_logic(
+    index: &mut AssetIndex,
+    event: &nfs_content::events::Event,
+) -> Result<Option<scoring::DriftLogic>, Error> {
+    use nfs_world::scoring::program::Behavior;
+    let Some(name) = super::super::Family::of(&event.game_mode.layout.blueprint)
+        .and_then(super::super::Family::score_logic)
+    else {
+        return Ok(None);
+    };
+    let layout = event
+        .game_mode_logics
+        .iter()
+        .find(|l| l.blueprint == name)
+        .ok_or_else(|| Error::Content("drift score logic layout".into()))?;
+    let (compiled, timed) = match event.game_mode.event_time {
+        Some(time) => index.event_participant_timed(layout, time)?,
+        None => (index.event_participant(layout)?, None),
+    };
+    let mut properties = Vec::new();
+    let mut results = Vec::new();
+    for (node, n) in compiled.program.nodes.iter().enumerate() {
+        if let Behavior::ParticipantProperty {
+            property,
+            write: true,
+            ..
+        } = &n.behavior
+        {
+            let node = u16::try_from(node).map_err(|_| Error::Content("drift node".into()))?;
+            properties.push((node, property.clone()));
+            if property.channel == DRIFT_RESULT && !results.contains(property) {
+                results.push(property.clone());
+            }
+        }
+    }
+    let [result] = results.as_slice() else {
+        return Err(Error::Content("drift score result property".into()));
+    };
+    Ok(Some(scoring::DriftLogic {
+        result: result.clone(),
+        timed: timed.map(|t| (t.node, t.total, t.left)),
+        scoring: EventScoring {
+            blueprint: compiled.blueprint,
+            program: compiled.program,
+            fields: compiled.fields,
+            bus_entities: compiled.bus_entities,
+            categories: BTreeMap::new(),
+            properties,
+        },
+    }))
 }
