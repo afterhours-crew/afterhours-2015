@@ -54,6 +54,15 @@ pub(in crate::net) enum Action {
     Collect {
         key: u32,
     },
+    /// A free-roam activity's run reported its result: the activity's
+    /// `ActivitiesTable` row, its speed-wall row and the run marker commit
+    /// once (`crate::activities`, `nfs_services::activities`).
+    Activity {
+        key: u32,
+        run: u64,
+        record: crate::activities::Record,
+        vehicle: String,
+    },
     /// A map marker reported by the owned participant at this scene lifetime.
     PoiSeen {
         endpoint: nfs_world::participants::Endpoint,
@@ -326,6 +335,64 @@ impl Profile {
                                 reward,
                             )
                             .map_err(Error::Inventory)?
+                            else {
+                                result = Some(snapshot);
+                                break;
+                            };
+                            match service.repository.apply(account, &batch, now) {
+                                Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
+                                Err(e) => return Err(Error::Inventory(e.into())),
+                            }
+                        }
+                        result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
+                    }
+                    Action::Activity {
+                        key,
+                        run,
+                        record,
+                        ref vehicle,
+                    } => {
+                        // Only an installed activity's key, with its own
+                        // family's record and speed-wall event.
+                        let activity = request
+                            .progression
+                            .activities
+                            .as_ref()
+                            .and_then(|c| c.activity(key))
+                            .ok_or(Error::Worker)?;
+                        let record = match (activity.family, record) {
+                            (
+                                nfs_content::events::activities::Family::SpeedRun,
+                                crate::activities::Record::SpeedRun { time_ms },
+                            ) => nfs_services::activities::Record::SpeedRun {
+                                time_ms,
+                                rep: activity.event_rep,
+                                vehicle: vehicle.clone(),
+                            },
+                            (
+                                nfs_content::events::activities::Family::DriftCorner,
+                                crate::activities::Record::DriftCorner { score },
+                            ) => nfs_services::activities::Record::DriftCorner {
+                                score,
+                                vehicle: vehicle.clone(),
+                            },
+                            _ => return Err(Error::Worker),
+                        };
+                        let completion = nfs_services::activities::Completion {
+                            activity: key,
+                            speedwall: nfs_content::events::record_id(&activity.event),
+                            run,
+                            record,
+                        };
+                        let mut result = None;
+                        for _ in 0..8 {
+                            let snapshot = service
+                                .repository
+                                .snapshot(account)
+                                .map_err(|e| Error::Inventory(e.into()))?;
+                            let Some(batch) =
+                                nfs_services::activities::complete(&snapshot, &completion)
+                                    .map_err(|e| Error::Inventory(e.into()))?
                             else {
                                 result = Some(snapshot);
                                 break;

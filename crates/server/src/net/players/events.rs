@@ -55,8 +55,8 @@ mod teardown;
 const START: u32 = 12_645_288;
 const INTRO_READY: u32 = 14_506_768;
 const OUTRO_READY: u32 = 5_775_918;
-const RESTART: u32 = 2_481_527;
-const LEAVE: u32 = 17_642_391;
+pub(super) const RESTART: u32 = 2_481_527;
+pub(super) const LEAVE: u32 = 17_642_391;
 /// One host frame between a creation and the calls on its objects (E994: 100 ms).
 const FOLLOW_MS: u64 = 100;
 /// Finish calls follow the results creations by two frames (E994: 206 ms).
@@ -244,6 +244,17 @@ pub(in crate::net) struct State {
 }
 
 impl State {
+    /// The next completion ordinal of this session. Free-roam activity
+    /// credits take theirs from the same count, so an activity's credit
+    /// batch never repeats an event's (`batch_base | 1 << 19 | ordinal`).
+    pub(super) fn next_completion(&mut self) -> Result<u64, replication::Error> {
+        self.completed = self
+            .completed
+            .checked_add(1)
+            .filter(|n| *n < 1 << 19)
+            .ok_or(replication::Error::Bound)?;
+        Ok(self.completed)
+    }
     /// Mode-category properties end with the host release, not deletion after
     /// the client's leave acknowledgement. Unknown content is not an empty set.
     pub(super) fn matches_held_mode(
@@ -2417,7 +2428,7 @@ impl PlayerListener {
     }
 
     /// The participant's car ID: the hash of its equipped vehicle's blueprint path.
-    fn event_car_id(&self, car: u16) -> Option<u32> {
+    pub(super) fn event_car_id(&self, car: u16) -> Option<u32> {
         let item = self
             .players
             .vehicle_item_of(HOST_SELECTOR as u8, self.persona, car)?;
