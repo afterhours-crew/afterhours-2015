@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 
 pub const TABLE: &str = "CollectiblesTable";
 const COLUMN: &str = "Collected";
-const NAMESPACE: u64 = 1 << 50;
+const NAMESPACE: u64 = crate::batch_ids::COLLECTIBLES;
 /// The installed roster lists 145 collectibles; leave room, stay bounded.
 pub const MAX_ROWS: usize = 512;
 
