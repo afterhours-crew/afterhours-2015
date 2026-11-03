@@ -7,37 +7,37 @@
 //! Standard output and standard error are redirected to pipes and drained
 //! by two threads so a slow console can never block the child. Each stream
 //! is written to its own log file of at most [`MAX_LOG_BYTES`]. A log that
-//! keeps its newest output ([`Keep::End`], every log) is trimmed in place
-//! when full: its oldest part is removed and one line at the top says how
-//! much, so the end, where a crash shows, is always on disk. A log kept
-//! from its start ([`Keep::Start`], JSON results) stops growing instead:
-//! the pump keeps draining and discards, and marks the output truncated.
-//! The first line of standard output can be captured as a readiness record,
-//! and standard error is also queued, bounded, for the supervisor to echo.
+//! keeps its newest output ([`Keep::End`], every log) rotates when full:
+//! its content moves to a numbered segment beside it and the log starts
+//! again, up to [`MAX_KEPT_LOG_BYTES`] in all, past which the oldest
+//! segment is removed after the log's head has been saved (see
+//! [`rotating`]). The end, where a crash shows, is always on disk, and a
+//! session of several hours keeps all its output. Standard error's warning
+//! lines are also kept in a `.warn.log` of their own. A log kept from its
+//! start ([`Keep::Start`], JSON results) stops growing instead: the pump
+//! keeps draining and discards, and marks the output truncated. The first
+//! line of standard output can be captured as a readiness record, and
+//! standard error is also queued, bounded, for the supervisor to echo. A
+//! log that cannot be written is reported once and the pump keeps draining.
+
+pub mod rotating;
+
+pub use rotating::{
+    HEAD_LOG_BYTES, MAX_KEPT_LOG_BYTES, MAX_KEPT_WARN_BYTES, MAX_LOG_BYTES, head_log_path,
+    segment_path, segments_dir, warn_log_path,
+};
 
 use super::{ChildProcess, Keep, SpawnSpec};
 use crate::exit::{Failure, Result};
+use rotating::{LOG_LIMITS, Rotating, Warnings, open_log};
 use std::{
     collections::VecDeque,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Write},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread::JoinHandle,
 };
 
-/// Largest size of a log file.
-pub const MAX_LOG_BYTES: usize = 4 * 1024 * 1024;
-/// Newest output a full [`Keep::End`] log keeps when it is trimmed; the rest
-/// of the bound is room for new output, so a log is trimmed about once per
-/// MiB written.
-pub const RETAINED_LOG_BYTES: usize = 3 * 1024 * 1024;
-/// Oldest output a [`Keep::End`] log saves beside itself the first time it
-/// is trimmed: the server's preparation and startup lines, which a session
-/// diagnosis needs and which a trim would otherwise discard first.
-pub const HEAD_LOG_BYTES: usize = 1024 * 1024;
-/// How far into the kept part a trim looks for a line start, so it does not
-/// begin in the middle of a line.
-const LINE_SEARCH_BYTES: usize = 64 * 1024;
 /// Longest readiness line accepted.
 pub const MAX_FIRST_LINE_BYTES: usize = 65_536;
 /// Diagnostic chunks queued for the console before dropping.
@@ -75,8 +75,8 @@ impl StdChild {
         for (key, value) in &spec.environment {
             command.env(key, value);
         }
-        let stdout_log = open_log(&spec.stdout_log)?;
-        let stderr_log = open_log(&spec.stderr_log)?;
+        let stdout_log = Sink::open(&spec.stdout_log, spec.stdout_keeps, false)?;
+        let stderr_log = Sink::open(&spec.stderr_log, Keep::End, true)?;
         let mut child = command
             .spawn()
             .map_err(|e| Failure::session(format!("Process failed to start: {e}")))?;
@@ -92,28 +92,13 @@ impl StdChild {
         let pumps = vec![
             pump(
                 stdout,
-                Sink {
-                    log: stdout_log,
-                    head: (spec.stdout_keeps == Keep::End).then(|| head_log_path(&spec.stdout_log)),
-                    keep: spec.stdout_keeps,
-                },
+                stdout_log,
                 Arc::clone(&shared),
                 spec.capture_first_line,
                 spec.map_feed,
                 false,
             ),
-            pump(
-                stderr,
-                Sink {
-                    log: stderr_log,
-                    head: Some(head_log_path(&spec.stderr_log)),
-                    keep: Keep::End,
-                },
-                Arc::clone(&shared),
-                false,
-                false,
-                true,
-            ),
+            pump(stderr, stderr_log, Arc::clone(&shared), false, false, true),
         ];
         Ok(StdChild {
             child,
@@ -137,134 +122,79 @@ impl StdChild {
     }
 }
 
-fn open_log(path: &std::path::Path) -> Result<std::fs::File> {
-    // Read access lets a full log be trimmed in place.
-    Ok(std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(path)?)
-}
-
-/// A full log trimmed so far: output bytes removed and the length of the
-/// line at its top that says so.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct Trimmed {
-    removed: u64,
-    notice: u64,
-}
-
-/// Where a log's saved head goes: `server.stderr.log` -> `server.stderr.head.log`.
-pub fn head_log_path(log: &std::path::Path) -> std::path::PathBuf {
-    let stem = log
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let name = match log.extension() {
-        Some(ext) => format!("{stem}.head.{}", ext.to_string_lossy()),
-        None => format!("{stem}.head"),
-    };
-    log.with_file_name(name)
-}
-
-/// Save the first [`HEAD_LOG_BYTES`] of `log`, up to the last line end among
-/// them, as `head`. Done once, before the first trim removes them.
-fn save_head(log: &mut std::fs::File, head: &std::path::Path) -> std::io::Result<()> {
-    log.seek(SeekFrom::Start(0))?;
-    let mut bytes = Vec::with_capacity(HEAD_LOG_BYTES);
-    Read::by_ref(log)
-        .take(HEAD_LOG_BYTES as u64)
-        .read_to_end(&mut bytes)?;
-    let end = bytes
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(bytes.len(), |at| at + 1);
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(head)?
-        .write_all(&bytes[..end])
-}
-
-/// Remove the oldest part of a full log in place. Keeps its newest
-/// [`RETAINED_LOG_BYTES`], from the first line start among them when one is
-/// near, behind one line saying how many bytes of output have been removed
-/// in all. The first trim first saves the log's head beside it (`head`).
-/// Returns the new length.
-fn trim_to_newest(
-    log: &mut std::fs::File,
-    trimmed: &mut Trimmed,
-    head: Option<&std::path::Path>,
-) -> std::io::Result<usize> {
-    log.flush()?;
-    if let Some(head) = head
-        && trimmed.removed == 0
-    {
-        save_head(log, head)?;
-    }
-    let len = log.seek(SeekFrom::End(0))?;
-    let start = len.saturating_sub(RETAINED_LOG_BYTES as u64);
-    log.seek(SeekFrom::Start(start))?;
-    let mut tail = Vec::with_capacity(RETAINED_LOG_BYTES);
-    Read::by_ref(log)
-        .take(RETAINED_LOG_BYTES as u64)
-        .read_to_end(&mut tail)?;
-    let cut = tail
-        .iter()
-        .take(LINE_SEARCH_BYTES)
-        .position(|&byte| byte == b'\n')
-        .map_or(0, |at| at + 1);
-    // The previous notice sits at the top and is removed with the rest.
-    let dropped = start + cut as u64;
-    trimmed.removed += dropped.saturating_sub(trimmed.notice);
-    let saved = head.map_or(String::new(), |head| {
-        format!(
-            "; the first {} MiB are in {}",
-            HEAD_LOG_BYTES / (1024 * 1024),
-            head.file_name().unwrap_or_default().to_string_lossy()
-        )
-    });
-    let notice = format!(
-        "[nfs-afterhours: {} earlier bytes removed to keep this log within {} MiB{saved}]\n",
-        trimmed.removed,
-        MAX_LOG_BYTES / (1024 * 1024)
-    );
-    trimmed.notice = notice.len() as u64;
-    log.set_len(0)?;
-    log.seek(SeekFrom::Start(0))?;
-    log.write_all(notice.as_bytes())?;
-    log.write_all(&tail[cut..])?;
-    log.flush()?;
-    Ok(notice.len() + tail.len() - cut)
-}
-
-/// Where a pump writes: the log file, the sibling that keeps its head once
-/// it is trimmed, and which end of the output the log keeps.
+/// Where a pump writes: a log kept from its start, which stops at
+/// [`MAX_LOG_BYTES`], or a rotating log kept from its newest output; and,
+/// for standard error, the copy of its warning lines.
 struct Sink {
-    log: std::fs::File,
-    head: Option<std::path::PathBuf>,
-    keep: Keep,
+    log: Log,
+    warnings: Option<Warnings>,
+}
+
+enum Log {
+    Start { file: std::fs::File, kept: usize },
+    End(Rotating),
+}
+
+impl Sink {
+    /// Create the log at `path`. Created before the child starts, so a log
+    /// that cannot be created stops the launch.
+    fn open(path: &std::path::Path, keep: Keep, warnings: bool) -> Result<Sink> {
+        let file = open_log(path)?;
+        let log = match keep {
+            Keep::Start => Log::Start { file, kept: 0 },
+            Keep::End => Log::End(Rotating::new(
+                file,
+                path,
+                LOG_LIMITS,
+                Some(head_log_path(path)),
+            )),
+        };
+        Ok(Sink {
+            log,
+            warnings: warnings.then(|| Warnings::of(path)),
+        })
+    }
+
+    /// Log `chunk`. Returns whether all of it was kept: `false` when a log
+    /// kept from its start is full.
+    fn write(&mut self, chunk: &[u8]) -> std::io::Result<bool> {
+        if let Some(warnings) = &mut self.warnings {
+            warnings.feed(chunk)?;
+        }
+        match &mut self.log {
+            Log::Start { file, kept } => {
+                let write = chunk.len().min(MAX_LOG_BYTES.saturating_sub(*kept));
+                file.write_all(&chunk[..write])?;
+                *kept += write;
+                Ok(write == chunk.len())
+            }
+            Log::End(log) => log.write(chunk).map(|()| true),
+        }
+    }
+
+    fn finish(&mut self) -> std::io::Result<()> {
+        match &mut self.warnings {
+            Some(warnings) => warnings.finish(),
+            None => Ok(()),
+        }
+    }
 }
 
 fn pump(
     mut reader: impl Read + Send + 'static,
-    sink: Sink,
+    mut sink: Sink,
     shared: Arc<Mutex<Shared>>,
     capture_first: bool,
     map_feed: bool,
     queue_diagnostics: bool,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        let Sink {
-            mut log,
-            head,
-            keep,
-        } = sink;
         let mut buffer = [0u8; 4096];
-        let mut kept = 0usize;
-        let mut trimmed = Trimmed::default();
         let mut line: Vec<u8> = Vec::new();
         let mut found = !capture_first;
+        // Once a log cannot be written, the pump still drains the pipe so
+        // the child never blocks, and logs nothing more.
+        let mut writing = true;
         loop {
             let count = match reader.read(&mut buffer) {
                 Ok(0) => break,
@@ -313,38 +243,34 @@ fn pump(
                 s.map_feed.push(chunk);
                 logged = &[];
             }
-            let (chunk, count) = (logged, logged.len());
-            if count == 0 {
+            // A rotation copies a segment: not while holding the lock.
+            drop(s);
+            if logged.is_empty() || !writing {
                 continue;
             }
-            if keep == Keep::End && kept + count > MAX_LOG_BYTES {
-                match trim_to_newest(&mut log, &mut trimmed, head.as_deref()) {
-                    Ok(len) => kept = len,
-                    Err(e) => {
-                        s.fault = Some(format!("Could not trim child log: {e}"));
-                        break;
-                    }
+            match sink.write(logged) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    s.output_truncated = true;
                 }
-            }
-            let write = count.min(MAX_LOG_BYTES.saturating_sub(kept));
-            if write > 0 {
-                if let Err(e) = log.write_all(&chunk[..write]).and_then(|()| log.flush()) {
+                Err(e) => {
+                    writing = false;
+                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
                     s.fault = Some(format!("Could not write child log: {e}"));
-                    break;
                 }
-                kept += write;
-            }
-            if write < count {
-                s.output_truncated = true;
             }
         }
+        let finished = if writing { sink.finish() } else { Ok(()) };
         let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        if let Err(e) = finished {
+            s.fault = Some(format!("Could not write child log: {e}"));
+        }
         if !found && s.first_line.is_none() {
             s.first_line = Some(Err("Process exited without readiness output".into()));
         }
     })
 }
-
 impl ChildProcess for StdChild {
     fn id(&self) -> u32 {
         self.child.id()
@@ -455,14 +381,13 @@ mod tests {
             .collect()
     }
 
-    /// The lines of a trimmed log after its notice: whole, consecutive, and
-    /// ending with `last`. Returns the first kept line's number.
+    /// The lines of a log after its notice: whole, consecutive, and ending
+    /// with `last`. Returns the first line's number.
     fn assert_newest_lines(text: &str, last: usize) -> usize {
         let mut lines = text.lines();
         let notice = lines.next().unwrap();
         assert!(
-            notice.starts_with("[nfs-afterhours: ")
-                && (notice.ends_with(" MiB]") || notice.ends_with(".head.log]")),
+            notice.starts_with(rotating::NOTICE_PREFIX) && notice.ends_with(".log]"),
             "{notice}"
         );
         let numbers: Vec<usize> = lines
@@ -478,50 +403,9 @@ mod tests {
     }
 
     #[test]
-    fn a_full_log_keeps_its_newest_lines_behind_one_notice() {
-        let dir = crate::testing::scratch("trim");
-        let path = dir.join("server.stderr.log");
-        let head = head_log_path(&path);
-        assert_eq!(head, dir.join("server.stderr.head.log"));
-        let mut log = open_log(&path).unwrap();
-        let mut trimmed = Trimmed::default();
-        // 5 MiB of lines, then a trim.
-        let first = 5 * 1024 * 1024 / 13;
-        log.write_all(&numbered(0, first)).unwrap();
-        let len = trim_to_newest(&mut log, &mut trimmed, Some(&head)).unwrap();
-        assert_eq!(len as u64, std::fs::metadata(&path).unwrap().len());
-        assert!(len <= RETAINED_LOG_BYTES + 128);
-        let text = std::fs::read_to_string(&path).unwrap();
-        let kept_from = assert_newest_lines(&text, first - 1);
-        assert_eq!(trimmed.removed, kept_from as u64 * 13, "counts output only");
-        assert!(text.starts_with(&format!(
-            "[nfs-afterhours: {} earlier bytes removed",
-            trimmed.removed
-        )));
-        assert!(text.contains("the first 1 MiB are in server.stderr.head.log]\n"));
-        // The head saved before the trim: whole lines from the start.
-        let saved = std::fs::read_to_string(&head).unwrap();
-        assert!(saved.starts_with("line 0000000\n"));
-        assert!(saved.ends_with('\n'));
-        assert!(saved.len() <= HEAD_LOG_BYTES && saved.len() > HEAD_LOG_BYTES - 16);
-        let head_len = saved.len();
-        // More output and a second trim: still one notice, with the total,
-        // and the head is left as it was.
-        log.write_all(&numbered(first, 100_000)).unwrap();
-        trim_to_newest(&mut log, &mut trimmed, Some(&head)).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        let kept_from = assert_newest_lines(&text, first + 100_000 - 1);
-        assert_eq!(trimmed.removed, kept_from as u64 * 13);
-        assert_eq!(text.matches("[nfs-afterhours: ").count(), 1);
-        assert_eq!(std::fs::metadata(&head).unwrap().len() as usize, head_len);
-        drop(log);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn logs_keep_the_newest_output_and_results_keep_their_start() {
+    fn logs_rotate_keeping_the_newest_output_and_results_keep_their_start() {
         let dir = crate::testing::scratch("child");
-        // About 9 MiB of lines on both streams: two trims or more.
+        // About 9 MiB of lines on both streams: two rotations.
         let total = 9 * 1024 * 1024 / 13;
         let big = dir.join("lines.txt");
         std::fs::write(&big, numbered(0, total)).unwrap();
@@ -541,18 +425,30 @@ mod tests {
         for name in ["long.stdout.log", "long.stderr.log"] {
             let path = dir.join(name);
             assert!(std::fs::metadata(&path).unwrap().len() as usize <= MAX_LOG_BYTES);
+            // The log holds the newest lines behind a notice naming the
+            // segments; the segments hold the rest, so nothing is lost and
+            // no head is saved.
             let text = std::fs::read_to_string(&path).unwrap();
-            assert_newest_lines(&text, total - 1);
-            // Each trimmed log saved its start beside itself, once.
-            let head = std::fs::read_to_string(head_log_path(&path)).unwrap();
-            assert!(head.starts_with("line 0000000\n"));
-            assert!(head.len() <= HEAD_LOG_BYTES);
-            assert!(text.contains(&format!(
-                "the first 1 MiB are in {}]",
-                name.replace(".log", ".head.log")
+            let first = assert_newest_lines(&text, total - 1);
+            let stem = name.trim_end_matches(".log");
+            assert!(text.starts_with(&format!(
+                "[nfs-afterhours: earlier output is in {stem}.segments, \
+                 {stem}.000001.log to {stem}.000002.log]\n"
             )));
+            assert!(first > 0);
+            assert!(segment_path(&path, 2).is_file() && !segment_path(&path, 3).exists());
+            for number in 1..=2 {
+                let len = std::fs::metadata(segment_path(&path, number))
+                    .unwrap()
+                    .len();
+                assert!(len as usize <= MAX_LOG_BYTES && len as usize > MAX_LOG_BYTES - 4096);
+            }
+            assert_eq!(read_back(&path).len(), total);
+            assert!(!head_log_path(&path).exists());
         }
-        assert!(!dir.join("result.stdout.head.log").exists());
+        // Standard output has no warnings log; these lines are no warnings.
+        assert!(!warn_log_path(&dir.join("long.stdout.log")).exists());
+        assert!(!warn_log_path(&dir.join("long.stderr.log")).exists());
         // The same output kept from its start stops at the bound instead.
         let mut child =
             StdChild::spawn(&spec_keeping(&dir, "result", &script, Keep::Start)).unwrap();
@@ -561,6 +457,94 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("result.stdout.log")).unwrap();
         assert_eq!(text.len(), MAX_LOG_BYTES);
         assert!(text.starts_with("line 0000000\n"));
+        assert!(!segments_dir(&dir.join("result.stdout.log")).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn standard_error_keeps_its_warnings_beside_its_log() {
+        let dir = crate::testing::scratch("child-warn");
+        let lines = "2026-11-02T15:52:15.000001Z  INFO nfs_server: started\n\
+                     2026-11-02T15:52:16.000002Z  WARN nfs_server::world: owned world frame refused error=Late\n\
+                     2026-11-02T15:52:17.000003Z ERROR nfs_server::net: failed\n\
+                     2026-11-02T15:52:18.000004Z DEBUG nfs_server: quiet\n";
+        let file = dir.join("warn-lines.txt");
+        std::fs::write(&file, lines).unwrap();
+        let script = if cfg!(windows) {
+            format!(
+                "@echo off\r\ntype \"{0}\"\r\ntype \"{0}\" 1>&2\r\nexit 0\r\n",
+                file.display()
+            )
+        } else {
+            format!("cat '{0}'\ncat '{0}' >&2\nexit 0\n", file.display())
+        };
+        let mut child = StdChild::spawn(&spec_keeping(&dir, "server", &script, Keep::End)).unwrap();
+        wait_exit(&mut child);
+        child.check_logs().unwrap();
+        let log = dir.join("server.stderr.log");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), lines);
+        let warnings = std::fs::read_to_string(warn_log_path(&log)).unwrap();
+        assert_eq!(
+            warnings,
+            "2026-11-02T15:52:16.000002Z  WARN nfs_server::world: owned world frame refused error=Late\n\
+             2026-11-02T15:52:17.000003Z ERROR nfs_server::net: failed\n"
+        );
+        assert_eq!(warn_log_path(&log), dir.join("server.stderr.warn.log"));
+        assert!(!warn_log_path(&dir.join("server.stdout.log")).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every line a long session wrote, read back from the files a
+    /// [`Keep::End`] log leaves: the saved head, then the rotated segments
+    /// oldest first, then the log itself, each without its launcher notice.
+    fn read_back(path: &std::path::Path) -> Vec<String> {
+        let mut files = Vec::new();
+        let head = head_log_path(path);
+        if head.exists() {
+            files.push(head);
+        }
+        if let Ok(entries) = std::fs::read_dir(segments_dir(path)) {
+            let mut found: Vec<_> = entries.map(|e| e.unwrap().path()).collect();
+            found.sort();
+            files.extend(found);
+        }
+        files.push(path.to_path_buf());
+        let mut lines = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(file).unwrap();
+            lines.extend(
+                text.lines()
+                    .filter(|line| !line.starts_with("[nfs-afterhours: "))
+                    .map(str::to_owned),
+            );
+        }
+        lines
+    }
+
+    /// E1282: a 26-minute session wrote about 12 MiB to standard error and
+    /// the 7 MiB between the saved head and the newest output were lost,
+    /// with the warnings the diagnosis needed. Every line must survive.
+    #[test]
+    fn a_long_session_keeps_every_line_of_standard_error() {
+        let dir = crate::testing::scratch("child-long");
+        // About 12 MiB of lines: three times the old 4 MiB bound.
+        let total = 12 * 1024 * 1024 / 13;
+        let big = dir.join("lines.txt");
+        std::fs::write(&big, numbered(0, total)).unwrap();
+        let script = if cfg!(windows) {
+            format!("@echo off\r\ntype \"{}\" 1>&2\r\nexit 0\r\n", big.display())
+        } else {
+            format!("cat '{}' >&2\nexit 0\n", big.display())
+        };
+        let mut child = StdChild::spawn(&spec_keeping(&dir, "server", &script, Keep::End)).unwrap();
+        wait_exit(&mut child);
+        child.check_logs().unwrap();
+        let lines = read_back(&dir.join("server.stderr.log"));
+        let middle = format!("line {:07}", total / 2);
+        assert!(lines.contains(&middle), "{middle} was lost");
+        let expected: Vec<String> = (0..total).map(|n| format!("line {n:07}")).collect();
+        assert_eq!(lines.len(), expected.len());
+        assert!(lines == expected, "every line once, in order");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
