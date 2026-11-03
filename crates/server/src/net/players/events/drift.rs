@@ -1,0 +1,438 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Drift families: the score each participant's drift score logic holds, the
+//! contest's opponents and the contest's end on its timer.
+use super::*;
+
+/// One drift contest opponent whose score logic the host runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::net::players) struct DriftRacer {
+    /// The human whose event the opponent races in.
+    pub owner: u16,
+    pub event_id: u32,
+    pub participant: u16,
+    pub car_key: u64,
+    pub vehicle: u16,
+}
+
+impl PlayerListener {
+    /// Opponents of running drift contests, each with its own score logic
+    /// fed by its car (official E1026 029: the host ranks AI scores 17848
+    /// and 16822 beside the player's 52970).
+    pub(in crate::net::players) fn event_drift_racers(&self) -> Vec<DriftRacer> {
+        let Some(catalog) = self.events.as_deref() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (&owner, entry) in &self.event_state.entries {
+            let Some(race) = entry.race.as_ref() else {
+                continue;
+            };
+            if !matches!(race.phase, Phase::Countdown | Phase::Racing)
+                || race.finish.is_some()
+                || !race.logics.contains_key(&Logic::Score)
+                || catalog
+                    .get(race.event_id)
+                    .is_none_or(|c| c.family() != event_logic::Family::DriftContest)
+            {
+                continue;
+            }
+            for member in race.ai.iter().flat_map(|g| &g.racers.members) {
+                out.push(DriftRacer {
+                    owner,
+                    event_id: race.event_id,
+                    participant: member.ids.participant,
+                    car_key: member.selection.car_key,
+                    vehicle: member.ids.vehicle,
+                });
+            }
+        }
+        out
+    }
+
+    /// Each contest opponent's score at this moment (bank plus chain).
+    fn event_drift_opponent_scores(
+        &self,
+        content: &event_logic::Content,
+        owner: u16,
+    ) -> BTreeMap<u16, i32> {
+        let Some(scoring) = self.scoring.as_deref() else {
+            return BTreeMap::new();
+        };
+        self.scoring_state
+            .drift_ai
+            .iter()
+            .filter(|(_, ai)| ai.owner == owner)
+            .filter_map(|(&p, ai)| {
+                drift_total(scoring, content.family(), ai.which, &ai.session, p).map(|s| (p, s))
+            })
+            .collect()
+    }
+
+    /// A drift contest's timer end: the human and every opponent are ranked
+    /// by score (ties keep the human ahead), the opponents finish in rank
+    /// order, then the human (official E1026 029_nar: 4th of 4 lost, 1st won).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn event_contest_end(
+        &self,
+        content: &event_logic::Content,
+        players: &mut Players,
+        state: &mut State,
+        participant: u16,
+        now_ms: u64,
+        out: &mut Out,
+        completions: &mut Vec<AwardRequest>,
+    ) -> Result<(), replication::Error> {
+        let human = self.event_drift_score(content, participant).unwrap_or(0);
+        let opponents = self.event_drift_opponent_scores(content, participant);
+        let race = state
+            .entries
+            .get_mut(&participant)
+            .and_then(|e| e.race.as_mut())
+            .ok_or(replication::Error::Shape)?;
+        let members: Vec<u16> = race
+            .ai
+            .iter()
+            .flat_map(|g| g.racers.members.iter().map(|m| m.ids.participant))
+            .collect();
+        let mut ranking: Vec<(i32, bool, u16)> = members
+            .iter()
+            .map(|&p| (opponents.get(&p).copied().unwrap_or(0), false, p))
+            .chain(std::iter::once((human, true, participant)))
+            .collect();
+        ranking.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        // Everyone leaves the pacing group (the human too, as a finish
+        // crossing would release it) and the opponents leave the route.
+        for &(_, is_human, racer) in &ranking {
+            if !is_human && let Some(progress) = race.progress.as_mut() {
+                progress.withdraw(racer);
+            }
+            if let Some(commands) = race.ai.as_mut().and_then(|g| g.commands.as_mut()) {
+                ai::append(out, commands.withdraw(players, racer)?);
+            }
+        }
+        for (rank, &(_, is_human, racer)) in ranking.iter().enumerate() {
+            if !is_human {
+                let position = u16::try_from(rank + 1).map_err(|_| replication::Error::Bound)?;
+                self.event_ai_finish(content, players, race, racer, position, now_ms, out)?;
+            }
+        }
+        let position = ranking
+            .iter()
+            .position(|r| r.1)
+            .ok_or(replication::Error::Shape)?
+            + 1;
+        let event_time = content
+            .event()
+            .game_mode
+            .event_time
+            .ok_or(replication::Error::Shape)?;
+        tracing::info!(
+            participant,
+            human,
+            ?opponents,
+            position,
+            "owned drift contest timer ended"
+        );
+        let finish = Finish {
+            race_ms: (event_time * 1000.) as i32,
+            position: i32::try_from(position).map_err(|_| replication::Error::Bound)?,
+            participants: members.len() + 1,
+            score: Some(human),
+        };
+        self.event_human_finished(
+            content,
+            players,
+            state,
+            participant,
+            finish,
+            now_ms,
+            out,
+            completions,
+        )
+    }
+}
+
+/// Standings slots of a drift contest's score logic.
+pub(in crate::net::players) const SLOTS: usize = 3;
+/// The first slot's serializer (`driftcontestscorelogic` s4; s5 and s6 follow).
+const FIRST_SLOT_SELECTOR: u16 = 4;
+
+/// A drift contest's top-three standings: `participantscorelistlogic`'s
+/// sorter over the racers' banked `driftscoreresult` and its three
+/// IntParticipantPropertySorterQueryByIndex slots, which the host replicates
+/// as `RpcOptionalReferenceI32` serializers s4..s6 (observed):
+/// - manu dc027 creation: the slots name the three opponents with 0, in their
+///   spawn order (the player's own row is not among them);
+/// - E1026 029 D3: each change of a racer's banked score re-sorts the table,
+///   and every slot whose holder or score changed is sent as method 0 with
+///   the participant and the score (a 32-bit word).
+///
+/// Sorting follows the traced small-grid contract (`rank_sorter`): rows in
+/// first-notification order, equal scores keep their order.
+#[derive(Clone, Debug)]
+pub(in crate::net::players) struct Standings {
+    sorter: nfs_world::scoring::rank_sorter::Sorter,
+    notified: BTreeMap<u16, i32>,
+    slots: [Option<nfs_world::scoring::rank_query::Row>; SLOTS],
+}
+
+impl Standings {
+    /// The opponents in spawn order, each notified at 0.
+    pub(in crate::net::players) fn new(opponents: &[u16]) -> Result<Self, replication::Error> {
+        use nfs_world::scoring::rank_sorter::{Order, Sorter};
+        let mut sorter = Sorter::new(Order::Descending);
+        let mut notified = BTreeMap::new();
+        for &opponent in opponents {
+            sorter
+                .notify(u64::from(opponent), 0)
+                .map_err(|_| replication::Error::Bound)?;
+            notified.insert(opponent, 0);
+        }
+        let mut slots = [None; SLOTS];
+        for (slot, row) in slots.iter_mut().zip(sorter.rows()) {
+            *slot = Some(*row);
+        }
+        Ok(Self {
+            sorter,
+            notified,
+            slots,
+        })
+    }
+
+    /// The slots' holders for the score logic's creation.
+    pub(in crate::net::players) fn holders(&self) -> [Option<(u16, i32)>; SLOTS] {
+        self.slots
+            .map(|row| row.and_then(|r| u16::try_from(r.participant).ok().map(|p| (p, r.value))))
+    }
+
+    /// A racer's banked score; the slots whose holder or score changed. An
+    /// equal score is not a notification (the score store suppresses it).
+    pub(in crate::net::players) fn notify(
+        &mut self,
+        racer: u16,
+        score: i32,
+    ) -> Result<Vec<(usize, u16, i32)>, replication::Error> {
+        if self.notified.get(&racer) == Some(&score) {
+            return Ok(Vec::new());
+        }
+        self.notified.insert(racer, score);
+        let rows = self
+            .sorter
+            .notify(u64::from(racer), score)
+            .map_err(|_| replication::Error::Bound)?;
+        let mut changed = Vec::new();
+        for (slot, current) in self.slots.iter_mut().enumerate() {
+            let row = rows.get(slot).copied();
+            if row != *current {
+                *current = row;
+                if let Some(row) = row {
+                    let holder =
+                        u16::try_from(row.participant).map_err(|_| replication::Error::Shape)?;
+                    changed.push((slot, holder, row.value));
+                }
+            }
+        }
+        Ok(changed)
+    }
+}
+
+/// Name the standings' holders in the score logic's slot serializers, in
+/// field order (s4, s5, s6).
+pub(in crate::net::players) fn seed_slots(
+    creation: &mut nfs_world::replication::entity::creation::Creation,
+    holders: [Option<(u16, i32)>; SLOTS],
+) -> Result<(), replication::Error> {
+    use nfs_world::replication::entity::Initial;
+    let initial = creation
+        .body
+        .initial
+        .as_mut()
+        .ok_or(replication::Error::Shape)?;
+    let mut holders = holders.into_iter();
+    for field in initial.iter_mut() {
+        if let Initial::RpcOptionalReferenceI32 { rpc, value } = field {
+            let slot = rpc
+                .selector
+                .checked_sub(FIRST_SLOT_SELECTOR)
+                .ok_or(replication::Error::Shape)?;
+            if usize::from(slot) >= SLOTS {
+                return Err(replication::Error::Shape);
+            }
+            *value = holders.next().ok_or(replication::Error::Shape)?;
+        }
+    }
+    Ok(())
+}
+
+impl PlayerListener {
+    /// Every racer's banked score in a running drift contest (opponents in
+    /// spawn order, then the human), notified to the standings; each changed
+    /// slot is sent on the score logic (official E1026 029 s4..s6 m0).
+    pub(super) fn event_contest_standings(
+        &self,
+        players: &Players,
+        state: &mut State,
+        participant: u16,
+        out: &mut Out,
+    ) -> Result<(), replication::Error> {
+        let Some(scoring) = self.scoring.as_deref() else {
+            return Ok(());
+        };
+        let mut banks: Vec<(u16, i32)> = Vec::new();
+        let race = state
+            .entries
+            .get(&participant)
+            .and_then(|e| e.race.as_ref())
+            .ok_or(replication::Error::Shape)?;
+        for member in race.ai.iter().flat_map(|g| &g.racers.members) {
+            let racer = member.ids.participant;
+            if let Some(ai) = self.scoring_state.drift_ai.get(&racer)
+                && ai.owner == participant
+                && let Some(bank) = drift_bank(scoring, ai.which, &ai.session, racer)
+            {
+                banks.push((racer, bank));
+            }
+        }
+        let human = self.scoring_state.live.get(&participant).and_then(|live| {
+            let entity = live
+                .entities
+                .iter()
+                .find(|e| matches!(e.which, crate::scoring::Which::EventLogic(_)))?;
+            drift_bank(scoring, entity.which, &entity.session, participant)
+        });
+        if let Some(bank) = human {
+            banks.push((participant, bank));
+        }
+        let race = state
+            .entries
+            .get_mut(&participant)
+            .and_then(|e| e.race.as_mut())
+            .ok_or(replication::Error::Shape)?;
+        let ghost = *race
+            .logics
+            .get(&Logic::Score)
+            .ok_or(replication::Error::Shape)?;
+        let Some(standings) = race.standings.as_mut() else {
+            return Ok(());
+        };
+        for (racer, bank) in banks {
+            for (slot, holder, score) in standings.notify(racer, bank)? {
+                let selector = FIRST_SLOT_SELECTOR + slot as u16;
+                out.rpcs.push(HostRpc::GameMode(
+                    event_logic::call(
+                        players.objects(),
+                        ghost,
+                        selector,
+                        0,
+                        Some(holder),
+                        Arguments::Word(score as u32),
+                    )
+                    .map_err(|_| replication::Error::Shape)?,
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standings_start_with_the_opponents_and_send_only_changed_slots() {
+        // Three opponents in spawn order hold the slots at 0 (manu dc027).
+        let mut s = Standings::new(&[2636, 2637, 2635]).unwrap();
+        assert_eq!(
+            s.holders(),
+            [Some((2636, 0)), Some((2637, 0)), Some((2635, 0))]
+        );
+        // The player at 0 is the fourth row: no slot changes.
+        assert_eq!(s.notify(2628, 0).unwrap(), vec![]);
+        // An equal score is not a notification.
+        assert_eq!(s.notify(2636, 0).unwrap(), vec![]);
+        // The last opponent banks first and takes the top slot.
+        assert_eq!(
+            s.notify(2635, 20).unwrap(),
+            vec![(0, 2635, 20), (1, 2636, 0), (2, 2637, 0)]
+        );
+        // A raised score that keeps its place changes only its own slot.
+        assert_eq!(s.notify(2635, 30).unwrap(), vec![(0, 2635, 30)]);
+        // The player passes everyone; ties keep their earlier order.
+        assert_eq!(
+            s.notify(2628, 4872).unwrap(),
+            vec![(0, 2628, 4872), (1, 2635, 30), (2, 2636, 0)]
+        );
+        assert_eq!(
+            s.holders(),
+            [Some((2628, 4872)), Some((2635, 30)), Some((2636, 0))]
+        );
+    }
+
+    #[test]
+    fn fewer_racers_leave_slots_empty_until_someone_fills_them() {
+        let mut s = Standings::new(&[8064]).unwrap();
+        assert_eq!(s.holders(), [Some((8064, 0)), None, None]);
+        assert_eq!(s.notify(362, 0).unwrap(), vec![(1, 362, 0)]);
+        assert_eq!(s.notify(362, 5).unwrap(), vec![(0, 362, 5), (1, 8064, 0)]);
+        assert_eq!(s.holders()[2], None);
+    }
+
+    #[test]
+    fn slot_seeding_names_the_holders_in_selector_order() {
+        use nfs_world::replication::entity::{
+            Body, Initial, Rpc,
+            creation::{Asset, Creation, Prefix},
+        };
+        let rpc = |selector| Rpc {
+            selector,
+            serial: Serial::new(1).unwrap(),
+        };
+        let slot = |selector| Initial::RpcOptionalReferenceI32 {
+            rpc: rpc(selector),
+            value: None,
+        };
+        let mut creation = Creation {
+            prefix: Prefix {
+                parent: None,
+                blueprint: 1,
+                sub_id: 1,
+                owner: None,
+                asset: Asset {
+                    bundle: 1,
+                    type_id: 1,
+                    local_index: 0,
+                },
+            },
+            body: Body {
+                initial: Some(vec![
+                    Initial::I32Property(Some(0)),
+                    slot(4),
+                    slot(5),
+                    slot(6),
+                    Initial::I32Property(Some(1)),
+                ]),
+                updates: vec![],
+            },
+        };
+        seed_slots(&mut creation, [Some((7, 0)), Some((8, 0)), None]).unwrap();
+        let values: Vec<_> = creation
+            .body
+            .initial
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter_map(|f| match f {
+                Initial::RpcOptionalReferenceI32 { value, .. } => Some(*value),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(values, vec![Some((7, 0)), Some((8, 0)), None]);
+        // A slot outside s4..s6 is not a standings slot.
+        creation.body.initial.as_mut().unwrap()[1] = slot(9);
+        assert!(seed_slots(&mut creation, [None; SLOTS]).is_err());
+    }
+}

@@ -54,6 +54,8 @@ pub enum Which {
     Event,
     /// A catalog event's own program and serializer binding.
     EventFor(u32),
+    /// A drift family event's score logic, on the entity the event creates.
+    EventLogic(u32),
 }
 impl Which {
     /// The participants free roam runs.
@@ -70,6 +72,25 @@ struct EventPart {
     binding: Arc<Binding>,
 }
 
+/// A drift family's score logic for one catalog event: the compiled
+/// program on the owned participant store, its host-held timed channel
+/// (drift contests: TotalTime and TimeLeft) and the participant property it
+/// banks the drift score into (`gameplay/gamemodes/driftscoreresult`).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct DriftLogic {
+    pub scoring: EventScoring,
+    /// The timed channel's snapshot node and its TotalTime and TimeLeft fields.
+    pub timed: Option<(u16, u32, u32)>,
+    pub result: Property,
+}
+
+#[derive(Clone, Debug)]
+struct LogicPart {
+    logic: DriftLogic,
+    links: nfs_content::events::ScoreLinks,
+    binding: Arc<Binding>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Content {
     installed: Arc<ScoringContent>,
@@ -83,6 +104,7 @@ pub struct Content {
     nitrous: nfs_content::nitrous::Catalog,
     event: Option<Arc<EventPart>>,
     events: BTreeMap<u32, Arc<EventPart>>,
+    logics: BTreeMap<u32, Arc<LogicPart>>,
     /// Gameplay scene serializer of the ScoreKeeper each keeper link reaches.
     keepers: BTreeMap<u32, usize>,
 }
@@ -135,6 +157,7 @@ impl Content {
             nitrous: Default::default(),
             event: None,
             events: BTreeMap::new(),
+            logics: BTreeMap::new(),
             keepers: BTreeMap::new(),
         })
     }
@@ -176,6 +199,63 @@ impl Content {
             .insert(id, Arc::new(EventPart { scoring, binding }));
         Ok(self)
     }
+    /// Attach a drift family event's score logic. Its entity is created by the
+    /// event in its game-mode bundle; `links` are the scene curves and player
+    /// sets its score channel takes (drift contests).
+    pub fn with_event_logic(
+        mut self,
+        id: u32,
+        logic: DriftLogic,
+        links: nfs_content::events::ScoreLinks,
+        creation: &CreationContent,
+        asset: nfs_world::replication::entity::creation::Asset,
+    ) -> Result<Self, replication::Error> {
+        if self.logics.len() >= nfs_content::events::discovery::MAX_EVENTS
+            || self.logics.contains_key(&id)
+        {
+            return Err(replication::Error::Bound);
+        }
+        logic
+            .result
+            .validate()
+            .map_err(|_| replication::Error::Shape)?;
+        if let Some((node, _, _)) = logic.timed
+            && usize::from(node) >= logic.scoring.program.nodes.len()
+        {
+            return Err(replication::Error::Shape);
+        }
+        let binding = Arc::new(creation.binding(asset)?);
+        self.logics.insert(
+            id,
+            Arc::new(LogicPart {
+                logic,
+                links,
+                binding,
+            }),
+        );
+        Ok(self)
+    }
+    /// The score-logic kind of a drift family event, if it has one.
+    pub fn event_logic_kind(&self, id: u32) -> Option<Which> {
+        self.logics
+            .contains_key(&id)
+            .then_some(Which::EventLogic(id))
+    }
+    fn logic_part(&self, which: Which) -> Result<&LogicPart, replication::Error> {
+        match which {
+            Which::EventLogic(id) => self.logics.get(&id).map(Arc::as_ref),
+            _ => None,
+        }
+        .ok_or(replication::Error::Unsupported)
+    }
+    /// A score logic's timed channel: node, TotalTime and TimeLeft fields.
+    pub fn timed(&self, which: Which) -> Option<(u16, u32, u32)> {
+        self.logic_part(which).ok().and_then(|p| p.logic.timed)
+    }
+    /// The participant property a score logic banks its drift score into.
+    pub fn drift_result(&self, which: Which) -> Option<&Property> {
+        self.logic_part(which).ok().map(|p| &p.logic.result)
+    }
     pub fn event_kind(&self, id: u32) -> Option<Which> {
         if self.events.contains_key(&id) {
             Some(Which::EventFor(id))
@@ -196,12 +276,14 @@ impl Content {
         Ok(match which {
             Which::Acquisition | Which::Scoring | Which::Ai => &self.participant(which).program,
             Which::Event | Which::EventFor(_) => &self.event_part(which)?.scoring.program,
+            Which::EventLogic(_) => &self.logic_part(which)?.logic.scoring.program,
         })
     }
     fn fields(&self, which: Which) -> Result<&[Field], replication::Error> {
         Ok(match which {
             Which::Acquisition | Which::Scoring | Which::Ai => &self.participant(which).fields,
             Which::Event | Which::EventFor(_) => &self.event_part(which)?.scoring.fields,
+            Which::EventLogic(_) => &self.logic_part(which)?.logic.scoring.fields,
         })
     }
     /// Composition bus to client entity index, for remote event rows.
@@ -211,6 +293,7 @@ impl Content {
                 &self.participant(which).bus_entities
             }
             Which::Event | Which::EventFor(_) => &self.event_part(which)?.scoring.bus_entities,
+            Which::EventLogic(_) => &self.logic_part(which)?.logic.scoring.bus_entities,
         })
     }
     /// The integer participant properties an event session has written:
@@ -309,7 +392,9 @@ impl Content {
         match which {
             Which::Acquisition => &self.installed.acquisition,
             Which::Ai => &self.installed.ai.participant,
-            Which::Scoring | Which::Event | Which::EventFor(_) => &self.installed.scoring,
+            Which::Scoring | Which::Event | Which::EventFor(_) | Which::EventLogic(_) => {
+                &self.installed.scoring
+            }
         }
     }
     pub fn binding(&self, which: Which) -> Result<Arc<Binding>, replication::Error> {
@@ -318,6 +403,7 @@ impl Content {
             Which::Scoring => self.bindings[1].clone(),
             Which::Ai => self.bindings[2].clone(),
             Which::Event | Which::EventFor(_) => self.event_part(which)?.binding.clone(),
+            Which::EventLogic(_) => self.logic_part(which)?.binding.clone(),
         })
     }
     pub fn creation_content(&self) -> &CreationContent {
@@ -325,16 +411,65 @@ impl Content {
     }
 
     /// Start a fresh session for one participant blueprint.
+    /// Start one participant kind. Its delays join the host realm's shared
+    /// delay order (`delays`), walked once per world tick.
     pub fn start(
         &self,
         which: Which,
         inputs: &Inputs,
+        delays: &nfs_world::scoring::delay::Sequence,
     ) -> Result<(Session, Output), nfs_world::scoring::Error> {
         let program = self
             .program(which)
             .map_err(|_| nfs_world::scoring::Error::InvalidGraph)?;
         let mut session = Session::new(program.clone())?;
+        session.share_delay_sequence(delays)?;
         let output = session.start(inputs)?;
+        Ok((session, output))
+    }
+
+    /// Start a drift score logic for one participant: the event scene's
+    /// curves are bound before startup, and a human joins the score channel's
+    /// player set after it (the set's members take the unscaled score; AI
+    /// participants are scaled by the content curves).
+    pub fn start_logic(
+        &self,
+        which: Which,
+        inputs: &Inputs,
+        delays: &nfs_world::scoring::delay::Sequence,
+        human: bool,
+    ) -> Result<(Session, Output), nfs_world::scoring::Error> {
+        let part = self
+            .logic_part(which)
+            .map_err(|_| nfs_world::scoring::Error::InvalidGraph)?;
+        let program = &part.logic.scoring.program;
+        let mut session = Session::new(program.clone())?;
+        session.share_delay_sequence(delays)?;
+        for curve in &part.links.curves {
+            if program.nodes.iter().any(|n| {
+                matches!(&n.behavior, nfs_world::scoring::program::Behavior::LinkedCurve { source } if *source == curve.property)
+            }) {
+                session.bind_curve(curve.property.clone(), curve.curve.clone(), curve.apply)?;
+            }
+        }
+        let mut output = session.start(inputs)?;
+        if human && !part.links.player_sets.is_empty() {
+            let changes: Vec<_> = part
+                .links
+                .player_sets
+                .iter()
+                .map(|set| nfs_world::scoring::participant_sets::Change {
+                    set: set.clone(),
+                    participant: inputs.participant,
+                    member: true,
+                })
+                .collect();
+            let joined = session.import_participant_sets(&changes, inputs)?;
+            output.synced.extend(joined.synced);
+            output
+                .participant_properties
+                .extend(joined.participant_properties);
+        }
         Ok((session, output))
     }
 
