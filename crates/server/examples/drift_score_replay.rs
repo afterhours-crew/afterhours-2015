@@ -54,7 +54,43 @@ use nfs_world::{
     },
 };
 use serde_json::json;
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, sync::Arc};
+
+/// Replay settings; the binary takes them from the `REPLAY_*` variables.
+#[derive(Clone, Debug, Default)]
+struct Settings {
+    session_delays: bool,
+    stale_stop: bool,
+    lag_ms: f64,
+    tick50: bool,
+    pose: Option<String>,
+}
+impl Settings {
+    fn from_env() -> Result<Self, Failure> {
+        Ok(Self {
+            session_delays: std::env::var("REPLAY_DELAYS").is_ok_and(|v| v == "session"),
+            stale_stop: std::env::var("REPLAY_STALE").is_ok_and(|v| v == "stop"),
+            lag_ms: std::env::var("REPLAY_LAG_MS")
+                .ok()
+                .map_or(Ok(0.), |v| v.parse())?,
+            tick50: std::env::var("REPLAY_SAMPLE").is_ok_and(|v| v == "tick50"),
+            pose: std::env::var("REPLAY_POSE").ok(),
+        })
+    }
+}
+
+thread_local! {
+    static SETTINGS: RefCell<Settings> = RefCell::new(Settings::default());
+    /// When set, output records are collected here instead of printed.
+    static CAPTURE: RefCell<Option<Vec<serde_json::Value>>> = const { RefCell::new(None) };
+}
+
+fn emit(record: serde_json::Value) {
+    CAPTURE.with(|capture| match capture.borrow_mut().as_mut() {
+        Some(records) => records.push(record),
+        None => println!("{record}"),
+    });
+}
 
 #[derive(serde::Deserialize)]
 struct Sample {
@@ -148,25 +184,22 @@ fn names(program: &Program) -> Arc<Vec<String>> {
 
 fn print(t_ms: f64, run: &Running, out: &Output) {
     for (node, value) in &out.synced {
-        println!(
-            "{}",
+        emit(
             json!({"t_ms": t_ms, "participant": run.participant, "session": run.name,
-                   "node": node, "name": run.names[usize::from(*node)], "value": format!("{value:?}")})
+                   "node": node, "name": run.names[usize::from(*node)], "value": format!("{value:?}")}),
         );
     }
     for write in &out.participant_properties {
-        println!(
-            "{}",
+        emit(
             json!({"t_ms": t_ms, "participant": run.participant, "session": run.name,
-                   "property_write": format!("{write:?}")})
+                   "property_write": format!("{write:?}")}),
         );
     }
     for award in &out.awards {
-        println!(
-            "{}",
+        emit(
             json!({"t_ms": t_ms, "participant": run.participant, "session": run.name,
                    "award": award.amount, "keeper": award.keeper,
-                   "category": run.categories.get(&award.keeper).map(|c| format!("{c:?}"))})
+                   "category": run.categories.get(&award.keeper).map(|c| format!("{c:?}"))}),
         );
     }
 }
@@ -233,14 +266,20 @@ fn main() -> Result<(), Failure> {
     if args.len() != 2 {
         return Err("usage: drift_score_replay <game-dir> <spec.json>".into());
     }
-    let shared = std::env::var("REPLAY_DELAYS").map_or(true, |v| v != "session");
-    let stale_stop = std::env::var("REPLAY_STALE").is_ok_and(|v| v == "stop");
-    let lag_ms: f64 = std::env::var("REPLAY_LAG_MS")
-        .ok()
-        .map_or(Ok(0.), |v| v.parse())?;
-    let tick50 = std::env::var("REPLAY_SAMPLE").is_ok_and(|v| v == "tick50");
+    let settings = Settings::from_env()?;
+    SETTINGS.with(|s| *s.borrow_mut() = settings);
     let spec: Spec = serde_json::from_slice(&std::fs::read(&args[1])?)?;
-    let mut index = AssetIndex::open(&PathBuf::from(&args[0]), &Options::default())?;
+    replay(&args[0], &spec)
+}
+
+/// Replay one spec with the thread's settings, emitting the output records.
+fn replay(game_dir: &str, spec: &Spec) -> Result<(), Failure> {
+    let settings = SETTINGS.with(|s| s.borrow().clone());
+    let shared = !settings.session_delays;
+    let stale_stop = settings.stale_stop;
+    let lag_ms = settings.lag_ms;
+    let tick50 = settings.tick50;
+    let mut index = AssetIndex::open(&PathBuf::from(game_dir), &Options::default())?;
     let road = index.road_network()?;
     let free = index.scoring_content("levels/genesis01/gameplay")?;
     let free_categories = Arc::new(free.categories.clone());
@@ -616,7 +655,7 @@ fn deliver(run: &mut Running, report: &ReportSpec, inputs: &Inputs) -> Result<Ou
 /// `Players::pose_at`; see the module notes for `REPLAY_POSE`.
 fn pose(samples: &[Sample], index: usize, at_ms: f64) -> Option<Pose> {
     let of = |s: &Sample| (s.quaternion, s.position);
-    let mode = std::env::var("REPLAY_POSE").ok();
+    let mode = SETTINGS.with(|s| s.borrow().pose.clone());
     match mode.as_deref() {
         Some("latest") => return None,
         Some("previous") => return index.checked_sub(1).map(|i| of(&samples[i])),
@@ -680,4 +719,171 @@ fn pose(samples: &[Sample], index: usize, at_ms: f64) -> Option<Pose> {
     let q = q.map(|v| v / norm);
     let position = [0, 1, 2].map(|i| pa[i] + (pb[i] - pa[i]) * f);
     Some((q, position))
+}
+
+/// E914 oracle (round 11). Runs only with `AFTERHOURS_GAME_DIR` (installed
+/// content) and `AFTERHOURS_E914_ORACLE`: a local expectations file built by
+/// the research lane from the official capture (never part of this
+/// repository). It holds the arrival-timed replay spec, the host coverage
+/// gaps, every included drift chain's observed host ticks with the official
+/// value and the [min, max] reachable by admissible arrivals, and the
+/// official category totals over included episodes.
+#[cfg(test)]
+mod oracle {
+    use super::*;
+    use serde_json::Value as Json;
+
+    fn load() -> Option<(String, Json)> {
+        let game = std::env::var("AFTERHOURS_GAME_DIR").ok()?;
+        let path = std::env::var("AFTERHOURS_E914_ORACLE").ok()?;
+        Some((
+            game,
+            serde_json::from_slice(&std::fs::read(path).ok()?).ok()?,
+        ))
+    }
+
+    fn run(game: &str, oracle: &Json, settings: Settings) -> Vec<Json> {
+        SETTINGS.with(|s| *s.borrow_mut() = settings);
+        CAPTURE.with(|c| *c.borrow_mut() = Some(Vec::new()));
+        let spec: Spec = serde_json::from_value(oracle["spec"].clone()).unwrap();
+        replay(game, &spec).unwrap();
+        CAPTURE.with(|c| c.borrow_mut().take().unwrap())
+    }
+
+    fn number(record: &Json) -> Option<f64> {
+        let value = record["value"].as_str()?;
+        let inner = value.split_once('(')?.1.strip_suffix(')')?;
+        inner.parse().ok()
+    }
+
+    /// Episodes of a category's presented score: (start, end, peak).
+    fn episodes(points: &[(f64, f64)]) -> Vec<(f64, f64, f64)> {
+        let (mut out, mut peak, mut start) = (Vec::new(), 0.0f64, None);
+        for &(t, v) in points {
+            if v > 0.0 && start.is_none() {
+                start = Some(t);
+            }
+            peak = peak.max(v);
+            if v == 0.0 && peak > 0.0 {
+                out.push((start.unwrap_or(t), t, peak));
+                peak = 0.0;
+                start = None;
+            }
+        }
+        out
+    }
+
+    /// Every check the oracle asserts; the first failure is returned.
+    fn check(records: &[Json], oracle: &Json) -> Result<(), String> {
+        let tick = |t_ms: f64| (t_ms / TICK_MS).round() as i64;
+        let driving = records
+            .iter()
+            .filter(|r| r["session"] == "driving" && r.get("name").is_some());
+        let mut chain: Vec<(i64, f64)> = Vec::new();
+        let mut fields: BTreeMap<&str, Vec<(f64, f64)>> = BTreeMap::new();
+        for r in driving {
+            let (Some(name), Some(v), Some(t)) =
+                (r["name"].as_str(), number(r), r["t_ms"].as_f64())
+            else {
+                continue;
+            };
+            if name == "simpledriftscoringlogic:7" && r["node"] == 50 {
+                chain.push((tick(t), v));
+            }
+            for key in [
+                "drivingstylescoringlogic:14",
+                "drivingstylescoringlogic:20",
+                "drivingstylescoringlogic:4",
+            ] {
+                if name == key {
+                    fields.entry(key).or_default().push((t, v));
+                }
+            }
+        }
+        // B chains: at every observed host tick our value and the official
+        // one both lie inside the admissible bounds.
+        for c in oracle["chains"].as_array().ok_or("chains")? {
+            for row in c["ticks"].as_array().ok_or("ticks")? {
+                let h = row[0].as_i64().ok_or("tick")?;
+                let [official, lo, hi] = [1, 2, 3].map(|i| row[i].as_f64().unwrap_or(f64::NAN));
+                let tol = (1e-5 * official.abs()).max(1e-3);
+                let ours = chain
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| *k <= h)
+                    .map_or(0.0, |(_, v)| *v);
+                if !(lo - tol <= official && official <= hi + tol) {
+                    return Err(format!(
+                        "chain {} tick {h}: official {official} outside [{lo}, {hi}]",
+                        c["chain"]
+                    ));
+                }
+                if !(lo - tol <= ours && ours <= hi + tol) {
+                    return Err(format!(
+                        "chain {} tick {h}: ours {ours} outside [{lo}, {hi}]",
+                        c["chain"]
+                    ));
+                }
+            }
+        }
+        // Totals over episodes outside the host coverage gaps.
+        let gaps: Vec<(f64, f64)> = oracle["gaps"]
+            .as_array()
+            .ok_or("gaps")?
+            .iter()
+            .map(|g| (g[0].as_f64().unwrap_or(0.0), g[1].as_f64().unwrap_or(0.0)))
+            .collect();
+        let total = |key: &str| {
+            episodes(fields.get(key).map_or(&[][..], Vec::as_slice))
+                .into_iter()
+                .filter(|(a, b, _)| !gaps.iter().any(|(g0, g1)| *a <= *g1 && *b >= *g0))
+                .map(|(_, _, p)| p)
+                .sum::<f64>()
+        };
+        let totals = &oracle["totals"];
+        for (key, field) in [
+            ("speed", "drivingstylescoringlogic:20"),
+            ("outlaw", "drivingstylescoringlogic:4"),
+        ] {
+            let official = totals[key].as_f64().ok_or("total")?;
+            let ours = total(field);
+            if (ours - official).abs() > 1e-3 * official.abs().max(1.0) {
+                return Err(format!("{key} total {ours} against official {official}"));
+            }
+        }
+        let style = total("drivingstylescoringlogic:14");
+        let (lo, hi) = (
+            totals["style_min"].as_f64().ok_or("style_min")?,
+            totals["style_max"].as_f64().ok_or("style_max")?,
+        );
+        if !(lo <= style && style <= hi) {
+            return Err(format!("style total {style} outside [{lo}, {hi}]"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e914_replays_inside_the_admissible_arrival_bounds() {
+        let Some((game, oracle)) = load() else {
+            return;
+        };
+        let records = run(&game, &oracle, Settings::default());
+        check(&records, &oracle).unwrap();
+    }
+
+    /// Negative control: without the keyframed body step (the report's own
+    /// pose), observed chain ticks leave the admissible bounds.
+    #[test]
+    fn e914_oracle_rejects_the_pose_without_the_keyframe_step() {
+        let Some((game, oracle)) = load() else {
+            return;
+        };
+        let settings = Settings {
+            pose: Some("report".into()),
+            ..Settings::default()
+        };
+        let records = run(&game, &oracle, settings);
+        let error = check(&records, &oracle).expect_err("the oracle must reject it");
+        assert!(error.contains("ours"), "{error}");
+    }
 }
