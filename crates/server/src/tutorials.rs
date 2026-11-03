@@ -493,6 +493,19 @@ impl Session {
         }
     }
 
+    /// The live logic ghost of the tutorial with logic blueprint `blueprint`.
+    pub fn live_ghost(&self, content: &Content, blueprint: &str) -> Option<u16> {
+        self.live
+            .iter()
+            .find(|&(&index, _)| {
+                content
+                    .entries
+                    .get(index)
+                    .is_some_and(|e| e.tutorial.blueprint == blueprint)
+            })
+            .map(|(_, &ghost)| ghost)
+    }
+
     pub fn owns(&self, ghost: u16) -> bool {
         self.live.values().any(|g| *g == ghost)
     }

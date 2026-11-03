@@ -18,7 +18,8 @@
 //! spot's game mode: a donor car completes at once (E1285: collected 0.3-0.5 s
 //! after the accept, its game mode lives 0.2 s), a vista or urbex spot when
 //! the cinematic's `vistaparticipantlogic` delay has run (2 s; E1285:
-//! 2.1-2.4 s). The game modes themselves are not replicated by this host.
+//! 2.1-2.4 s). The donut game mode is replicated (`modes`); the donor-car,
+//! vista and urbex game modes are not yet.
 use super::*;
 use crate::net::items::story::{Action, Request};
 use nfs_content::events::discovery::Endpoint as Site;
@@ -42,6 +43,8 @@ pub(super) struct State {
     logics: BTreeMap<(u16, u32, crate::collectibles::Logic), u16>,
     /// Message logics' deletion times (world ms), by ghost.
     message_until: BTreeMap<u16, u64>,
+    /// Replicated spot game modes: (participant, spot key) -> run.
+    runs: BTreeMap<(u16, u32), modes::Run>,
 }
 
 impl State {
@@ -449,15 +452,26 @@ impl PlayerListener {
         self.collectibles
             .donuts
             .retain(|participant, site| inside.contains(&(participant, site)));
+        self.advance_spot_modes(&content, &collected, &inside, world_ms)?;
         if let Some(configuration) = content.donut() {
             for &(participant, site) in &inside {
                 let Some(spot) = content.spot_at_volume(site) else {
                     continue;
                 };
+                // A replicated donut queries while its game mode runs, on a
+                // collected spot too (its revisit ends the mode, no credit).
+                let moded = content.modes().mode(spot.key).is_some();
+                let running = self
+                    .collectibles
+                    .runs
+                    .get(&(participant, spot.key))
+                    .is_some_and(|r| r.phase == modes::Phase::Running);
                 if spot.family != nfs_content::collectibles::Family::Donut
-                    || collected.contains(&spot.key)
-                    || self.collectibles.requested.contains(&spot.key)
                     || self.story_pending.len() >= MAX_PENDING
+                    || (moded && !running)
+                    || (!moded
+                        && (collected.contains(&spot.key)
+                            || self.collectibles.requested.contains(&spot.key)))
                 {
                     continue;
                 }
@@ -471,6 +485,14 @@ impl PlayerListener {
                     sample,
                     elapsed,
                 ) {
+                    Ok(true)
+                        if moded
+                            && (collected.contains(&spot.key)
+                                || self.collectibles.requested.contains(&spot.key)) =>
+                    {
+                        tracing::info!(participant, spot = spot.id, "donut revisit completed");
+                        self.revisit_end(&content, &collected, participant, spot.key, world_ms)?;
+                    }
                     Ok(true) => {
                         tracing::info!(
                             participant,
@@ -478,7 +500,12 @@ impl PlayerListener {
                             key = spot.key,
                             "donut spot completed; collecting"
                         );
-                        self.collect(participant, spot.key, &collected)?;
+                        if self.collect(participant, spot.key, &collected)?
+                            && let Some(run) =
+                                self.collectibles.runs.get_mut(&(participant, spot.key))
+                        {
+                            run.phase = modes::Phase::Crediting;
+                        }
                     }
                     Ok(false) => {}
                     Err(error) => {
@@ -692,6 +719,8 @@ impl PlayerListener {
         Ok(())
     }
 }
+
+mod modes;
 
 #[cfg(test)]
 mod tests;

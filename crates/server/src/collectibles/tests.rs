@@ -46,6 +46,8 @@ fn spot(family: Family, id: &str, scene_key: u32, volume: usize, collected: usiz
         reward: None,
         offer: None,
         logics: Default::default(),
+        launcher: None,
+        mode: None,
     }
 }
 

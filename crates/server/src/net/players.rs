@@ -2748,6 +2748,10 @@ impl Listener for PlayerListener {
                 Ok(false) => {}
                 Err(error) => return self.refuse_rpc(error, body),
             }
+            // A replicated spot game mode's acknowledgement (consumed).
+            if self.spot_mode_input(&players, body) {
+                continue;
+            }
             match self.collectible_prompt(&players, body) {
                 Ok(collectibles::Prompt::Accepted(participant, key)) => {
                     collectible_accepts.push((participant, key));

@@ -133,7 +133,7 @@ pub fn key(id: &str) -> u32 {
     nfs_frostbite::name_hash(id.to_ascii_lowercase().as_bytes())
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Spot {
     pub family: Family,
     /// The server-realm key string (`Donut_001`).
@@ -159,6 +159,15 @@ pub struct Spot {
     /// The participant logics the spot's instance spawns.
     #[serde(default)]
     pub logics: SpotLogics,
+    /// The spot's `SimpleGameModeLauncher` (every family launches its game
+    /// mode through it: donuts from the volume, the others from the prompt).
+    #[serde(default)]
+    pub launcher: Option<Endpoint>,
+    /// The composition the launcher launches: the spot's game mode and the
+    /// logics it and the spot instance spawn (E1285: donut, donor-car, vista
+    /// and urbex game modes).
+    #[serde(default)]
+    pub mode: Option<crate::events::activities::LaunchedMode>,
 }
 
 /// One participant logic a spot's prefab instance spawns: its layout under
@@ -316,6 +325,7 @@ pub(crate) struct Found {
     pub prompt: Option<Site>,
     pub reward: Option<Reward>,
     pub offer: Option<FoundOffer>,
+    pub launcher: Option<Site>,
 }
 
 /// An [`Offer`] before serializer lookup.
@@ -584,6 +594,16 @@ pub(crate) fn resolve_with<S: crate::graph::Source>(
         1
     };
     let prompt = prompt(graph, &instance)?;
+    let launchers: Vec<Site> = instance
+        .iter()
+        .filter(|n| n.object.class == LAUNCHER)
+        .map(|n| n.site.clone())
+        .collect();
+    let launcher = match launchers.as_slice() {
+        [] => None,
+        [one] => Some(one.clone()),
+        _ => return Err(bad("ambiguous collectible launcher")),
+    };
     let reward = if family == Family::DonorCar {
         Some(reward(graph, nodes, &volume.site)?)
     } else {
@@ -605,6 +625,7 @@ pub(crate) fn resolve_with<S: crate::graph::Source>(
         prompt,
         reward,
         offer,
+        launcher,
     })
 }
 
@@ -973,6 +994,16 @@ impl AssetIndex {
                     }
                     None => None,
                 };
+                let launcher = match &found.launcher {
+                    Some(site) => {
+                        let (scene_key, serializer) = scenes.endpoint(&mut graph, site)?;
+                        Some(Endpoint {
+                            scene_key,
+                            serializer,
+                        })
+                    }
+                    None => None,
+                };
                 if let Some(parent) = root.parents.last() {
                     parents.insert((parent.bus.0.clone(), family));
                 }
@@ -991,6 +1022,8 @@ impl AssetIndex {
                     reward: found.reward,
                     offer,
                     logics: SpotLogics::default(),
+                    launcher,
+                    mode: None,
                 });
             }
         }
@@ -1038,6 +1071,11 @@ impl AssetIndex {
             Some(message_seconds(&mut graph, MESSAGE_LOGIC)?)
         };
         self.spot_logics(&mut spots, &places, &startup)?;
+        for spot in &mut spots {
+            if let Some(launcher) = spot.launcher {
+                spot.mode = Some(self.launched_mode(launcher)?);
+            }
+        }
         let donut = match donuts.as_slice() {
             [] if !spots.iter().any(|s| s.family == Family::Donut) => None,
             [one] => Some(one.configuration),

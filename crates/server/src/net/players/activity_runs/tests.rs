@@ -664,6 +664,8 @@ fn spots() -> crate::collectibles::Content {
         }),
         offer: None,
         logics: Default::default(),
+        launcher: None,
+        mode: None,
     };
     crate::collectibles::Content::new(nfs_content::collectibles::Content {
         spots: vec![
@@ -749,19 +751,29 @@ async fn cinematic_prompts_complete_their_spots_on_the_authored_schedule() {
     let none = BTreeSet::new();
     let mut now = h.listener.world_ms;
     h.listener.collectibles.accept(participant, vista);
-    h.listener.advance_cinematics(&spot_content, &none, now).unwrap();
+    h.listener
+        .advance_cinematics(&spot_content, &none, now)
+        .unwrap();
     now += 1_900;
-    h.listener.advance_cinematics(&spot_content, &none, now).unwrap();
+    h.listener
+        .advance_cinematics(&spot_content, &none, now)
+        .unwrap();
     assert!(h.listener.story_pending.is_empty());
     now += 200;
-    h.listener.advance_cinematics(&spot_content, &none, now).unwrap();
+    h.listener
+        .advance_cinematics(&spot_content, &none, now)
+        .unwrap();
     let request = h.listener.take_story().unwrap();
     assert_eq!(request.action, Action::Collect { key: vista });
     // A repeated accept while the first is in flight queues nothing more.
     h.listener.collectibles.accept(participant, vista);
-    h.listener.advance_cinematics(&spot_content, &none, now).unwrap();
+    h.listener
+        .advance_cinematics(&spot_content, &none, now)
+        .unwrap();
     now += 2_100;
-    h.listener.advance_cinematics(&spot_content, &none, now).unwrap();
+    h.listener
+        .advance_cinematics(&spot_content, &none, now)
+        .unwrap();
     assert!(h.listener.story_pending.is_empty());
     // The donor car's result follows at once.
     let call = prompt_call(&h, DONOR_PROMPT, participant, 0);
@@ -772,7 +784,9 @@ async fn cinematic_prompts_complete_their_spots_on_the_authored_schedule() {
         super::super::collectibles::Prompt::Accepted(participant, donor)
     );
     h.listener.collectibles.accept(participant, donor);
-    h.listener.advance_cinematics(&spot_content, &none, now).unwrap();
+    h.listener
+        .advance_cinematics(&spot_content, &none, now)
+        .unwrap();
     let request = h.listener.take_story().unwrap();
     assert_eq!(request.action, Action::Collect { key: donor });
 }

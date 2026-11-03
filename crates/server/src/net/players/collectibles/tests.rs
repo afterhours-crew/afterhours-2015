@@ -30,6 +30,8 @@ fn spot(id: &str, volume: usize, collected: usize) -> Spot {
         reward: None,
         offer: None,
         logics: Default::default(),
+        launcher: None,
+        mode: None,
     }
 }
 
@@ -975,4 +977,268 @@ async fn a_completion_creates_its_message_logic_for_half_a_second() {
     )
     .unwrap();
     assert_eq!(deleted, [ghost]);
+}
+
+/// `content()` with Donut_101's replicated game mode (the constructed
+/// `donutgamemode` shape) on the test scene: launcher 34, mode channels
+/// 35-37, HUD channel 38, add-to-set channel 39, Gameplay bindings 40-42.
+fn donut_mode_content() -> crate::collectibles::Content {
+    use nfs_content::events::Binding;
+    let mut mode = crate::collectibles::modes::tests::donut_mode();
+    mode.scene_content_key = SCENE;
+    mode.launcher = 34;
+    mode.game_mode.root_bindings = [(SCENE, 40), (SCENE, 41), (SCENE, 42)];
+    let rebind = |b: &mut Option<Binding>| {
+        if let Some(Binding::Scene {
+            content_key,
+            serializer,
+        }) = b
+        {
+            *content_key = SCENE;
+            *serializer += 30;
+        }
+    };
+    for f in &mut mode.game_mode.layout.fields {
+        rebind(&mut f.binding);
+    }
+    for l in &mut mode.logics {
+        for f in &mut l.layout.fields {
+            rebind(&mut f.binding);
+        }
+    }
+    let mut source = content_source();
+    source.spots[0].mode = Some(mode);
+    crate::collectibles::Content::new(source).unwrap()
+}
+
+/// What one queued entry carries: its created blueprints' (sub-ID, kind),
+/// deleted ghosts and its calls as (target, selector, method, reference).
+type Entry = (Vec<(u32, u16)>, Vec<u16>, Vec<(u16, u16, u32, Option<u16>)>);
+fn entries(listener: &mut PlayerListener) -> Vec<Entry> {
+    listener
+        .pending_entries
+        .drain(..)
+        .map(|(section, calls)| {
+            (
+                section
+                    .records
+                    .iter()
+                    .filter_map(|r| match &r.initial {
+                        Some(replication::Initial::Entity { prefix, .. }) => {
+                            Some((prefix.sub_id, prefix.asset.type_id))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                section.deleted.clone(),
+                calls
+                    .iter()
+                    .filter_map(|c| match c {
+                        HostRpc::GameMode(c) => Some((c.target, c.selector, c.method, c.reference)),
+                        _ => None,
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// The donut spot's game mode follows the official E1285 cycle: the launch
+/// creations (HUD, add-to-set, mode, participant logic) the frame after the
+/// entry, the launcher call two frames later; a credited completion's end
+/// frame rides its commit around the collected notification and counter
+/// (state A leave, collected, counter, state B join, root methods 1 and 7),
+/// deletes the participant logic and updates the HUD, and the mode goes
+/// 0.15 s later; the HUD and add-to-set logics go after the leave. A
+/// revisit runs the same cycle without credit; a leave ends a running mode
+/// and deletes every logic in its end frame.
+#[tokio::test]
+async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let repository = Arc::new(repository);
+    let (mut listener, participant) = setup(&empty);
+    let mut progression = (**listener.progression.as_ref().unwrap()).clone();
+    let content = donut_mode_content();
+    progression.collectibles = Some(Arc::new(content.clone()));
+    listener.progression = Some(Arc::new(progression));
+    let profile = service(repository.clone(), account);
+    let donut = key("Donut_101");
+    let inside = [(participant, site(10))];
+    let none = BTreeSet::new();
+    let scene = listener.players.objects().scene(SCENE).unwrap();
+    let selector = |l: &PlayerListener, s| l.players.objects().scene_endpoint(SCENE, s).unwrap().1;
+    // Launch: four creations in one entry, in the official order.
+    listener.world_ms = 1_000;
+    listener
+        .advance_spot_modes(&content, &none, &inside, 1_000)
+        .unwrap();
+    let launched = entries(&mut listener);
+    assert_eq!(launched.len(), 1);
+    assert_eq!(
+        launched[0].0,
+        [(15, 3404), (14, 3404), (2, 3399), (1, 3404)]
+    );
+    let run = listener.collectibles.runs[&(participant, donut)].clone();
+    let gm = run.game_mode.unwrap();
+    // Created once while inside; the launcher learns the mode 0.2 s later.
+    listener.world_ms = 1_100;
+    listener
+        .advance_spot_modes(&content, &none, &inside, 1_100)
+        .unwrap();
+    assert!(entries(&mut listener).is_empty());
+    listener.world_ms = 1_200;
+    listener
+        .advance_spot_modes(&content, &none, &inside, 1_200)
+        .unwrap();
+    assert_eq!(
+        entries(&mut listener),
+        [(
+            vec![],
+            vec![],
+            vec![(scene, selector(&listener, 34), 4, Some(gm))]
+        )]
+    );
+    // A credited completion: the end frame rides the commit.
+    assert!(listener.collect(participant, donut, &none).unwrap());
+    listener
+        .collectibles
+        .runs
+        .get_mut(&(participant, donut))
+        .unwrap()
+        .phase = modes::Phase::Crediting;
+    let request = listener.take_story().unwrap();
+    let committed = profile
+        .story_for_test(&request, Timestamp(10))
+        .await
+        .unwrap();
+    listener.world_ms = 5_000;
+    listener.pending_rpcs.clear();
+    listener.story_committed(&request, committed).unwrap();
+    let calls: Vec<_> = listener
+        .pending_rpcs
+        .drain(..)
+        .map(|c| match c {
+            HostRpc::GameMode(c) => (c.target, c.selector, c.method, c.reference),
+            HostRpc::ModeNotification(n) => (n.endpoint.scene, n.endpoint.selector, 0, None),
+            other => panic!("call kind {other:?}"),
+        })
+        .collect();
+    let collected_selector = selector(&listener, 11);
+    let counter_selector = selector(&listener, 14);
+    assert_eq!(
+        calls,
+        [
+            (gm, 1, 1, Some(participant)),
+            (scene, collected_selector, 0, None),
+            (scene, counter_selector, 0, None),
+            (gm, 2, 0, Some(participant)),
+            (gm, 0, 1, None),
+            (gm, 0, 7, None),
+        ]
+    );
+    let deleted: Vec<u16> = listener
+        .pending
+        .iter()
+        .flat_map(|s| s.deleted.clone())
+        .collect();
+    assert_eq!(deleted, [run.logic.unwrap()]);
+    let updated: Vec<u16> = listener
+        .pending
+        .iter()
+        .flat_map(|s| {
+            s.records
+                .iter()
+                .filter(|r| r.initial.is_none())
+                .map(|r| r.id)
+        })
+        .collect();
+    assert_eq!(updated, [run.hud.unwrap()], "the HUD shows (true, 1)");
+    listener.pending.clear();
+    let collected = BTreeSet::from([donut]);
+    // The mode goes 0.15 s after the end frame.
+    listener
+        .advance_spot_modes(&content, &collected, &inside, 5_149)
+        .unwrap();
+    assert!(entries(&mut listener).is_empty());
+    listener
+        .advance_spot_modes(&content, &collected, &inside, 5_150)
+        .unwrap();
+    assert_eq!(entries(&mut listener), [(vec![], vec![gm], vec![])]);
+    // The leave: the HUD and add-to-set logics go 0.1 s later.
+    listener
+        .advance_spot_modes(&content, &collected, &[], 6_000)
+        .unwrap();
+    assert!(entries(&mut listener).is_empty());
+    listener
+        .advance_spot_modes(&content, &collected, &[], 6_100)
+        .unwrap();
+    assert_eq!(
+        entries(&mut listener),
+        [(
+            vec![],
+            vec![run.hud.unwrap(), run.add_to_set.unwrap()],
+            vec![]
+        )]
+    );
+    assert!(listener.collectibles.runs.is_empty());
+    // A revisit: the same launch, the end frame without credit.
+    listener.world_ms = 7_000;
+    listener
+        .advance_spot_modes(&content, &collected, &inside, 7_000)
+        .unwrap();
+    assert_eq!(entries(&mut listener)[0].0.len(), 4);
+    let revisit = listener.collectibles.runs[&(participant, donut)].clone();
+    let gm = revisit.game_mode.unwrap();
+    listener
+        .revisit_end(&content, &collected, participant, donut, 9_000)
+        .unwrap();
+    assert_eq!(
+        entries(&mut listener),
+        [(
+            vec![],
+            vec![revisit.logic.unwrap()],
+            vec![
+                (gm, 1, 1, Some(participant)),
+                (gm, 2, 0, Some(participant)),
+                (gm, 0, 1, None),
+                (gm, 0, 7, None),
+            ]
+        )]
+    );
+    listener
+        .advance_spot_modes(&content, &collected, &[], 10_000)
+        .unwrap();
+    listener
+        .advance_spot_modes(&content, &collected, &[], 10_100)
+        .unwrap();
+    entries(&mut listener);
+    // A leave while the mode runs ends it and deletes every logic at once.
+    listener.world_ms = 11_000;
+    listener
+        .advance_spot_modes(&content, &collected, &inside, 11_000)
+        .unwrap();
+    entries(&mut listener);
+    let aborted = listener.collectibles.runs[&(participant, donut)].clone();
+    let gm = aborted.game_mode.unwrap();
+    listener
+        .advance_spot_modes(&content, &collected, &[], 11_500)
+        .unwrap();
+    let ended = entries(&mut listener);
+    assert_eq!(
+        ended[0].1,
+        [
+            aborted.logic.unwrap(),
+            aborted.hud.unwrap(),
+            aborted.add_to_set.unwrap()
+        ]
+    );
+    assert_eq!(
+        ended[0].2,
+        [
+            (gm, 1, 1, Some(participant)),
+            (gm, 2, 0, Some(participant)),
+            (gm, 0, 1, None),
+            (gm, 0, 7, None),
+        ]
+    );
 }

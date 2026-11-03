@@ -14,8 +14,8 @@
 //! `ScoreResultFilter` (drift score >= 1) sets the predicate that writes the
 //! `CollectiblesTable` row and drives the spot's `BoolPropertyClientNotification`.
 //! This host evaluates that chain directly from the owned motion while the
-//! participant is inside the spot's volume; it does not replicate the donut
-//! game mode (no HUD), which needs the owned game-mode launch path.
+//! participant is inside the spot's volume, and replicates the donut game
+//! mode with its HUD and logics around it (`modes`; official E1285).
 //!
 //! Notifications: the spot's Bool notification (method 0 = true) for every
 //! collected spot, and each family's `IntParticipantPropertyClientNotification`
@@ -57,6 +57,8 @@ pub struct Content {
     content: nfs_content::collectibles::Content,
     /// The creation codec of each spot logic, derived from its layout.
     codecs: BTreeMap<(u32, Logic), nfs_world::replication::entity::creation::Content>,
+    /// Each spot's launched game mode and logics.
+    modes: modes::Modes,
 }
 // The donut thresholds are validated finite, so equality is an equivalence.
 impl Eq for Content {}
@@ -86,7 +88,16 @@ impl Content {
                 codecs.insert((spot.key, logic), codec);
             }
         }
-        Ok(Self { content, codecs })
+        let modes = modes::Modes::new(&content.spots).map_err(|_| crate::Failure::ProfileConfig)?;
+        Ok(Self {
+            content,
+            codecs,
+            modes,
+        })
+    }
+    /// Each spot's launched game mode and logics.
+    pub fn modes(&self) -> &modes::Modes {
+        &self.modes
     }
     /// Refuse a spot whose volume is not one the host assigns: its crossings
     /// would never arrive.
@@ -418,5 +429,7 @@ pub fn sample(vehicle: &nfs_world::scoring::interpreter::Vehicle) -> donut::Samp
     }
 }
 
+pub mod modes;
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

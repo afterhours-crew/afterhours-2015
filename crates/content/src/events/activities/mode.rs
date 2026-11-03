@@ -114,11 +114,89 @@ impl ActivityMode {
     }
 }
 
+/// The replicated composition a `SimpleGameModeLauncher` launches: its game
+/// mode (layout, lifecycle, bindings through the launcher) and every
+/// participant logic a set-controlled spawner creates, in the launcher's
+/// prefab instance (scene-owned) or in the mode. Activities and collectible
+/// spots both launch through it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LaunchedMode {
+    pub scene: String,
+    pub scene_content_key: u32,
+    /// The launcher's scene serializer.
+    pub launcher: usize,
+    pub game_mode: GameMode,
+    pub logics: Vec<ModeLogic>,
+}
+
 impl AssetIndex {
-    /// Resolve `activity`'s replicated composition. Every channel binds
-    /// through its own spawner (the launcher for the mode, the logic's
-    /// spawner for a logic), never by channel asset alone.
+    /// Resolve the composition the launcher at `launcher` launches. Every
+    /// channel binds through its own spawner (the launcher for the mode,
+    /// the logic's spawner for a logic), never by channel asset alone.
+    pub fn launched_mode(&mut self, launcher: discovery::Endpoint) -> Result<LaunchedMode, Error> {
+        Ok(self.compose(launcher)?.0)
+    }
+
+    /// Resolve `activity`'s replicated composition ([`Self::launched_mode`]
+    /// with the activity lifecycle roles and rows).
     pub fn activity_mode(&mut self, activity: &Activity) -> Result<ActivityMode, Error> {
+        let (launched, gm_sites) = self.compose(activity.launcher)?;
+        let LaunchedMode {
+            scene,
+            scene_content_key,
+            launcher,
+            game_mode,
+            mut logics,
+        } = launched;
+        let roles = roles(&game_mode)?;
+        // The DNF transition's authored time-out, read as the event
+        // resolver reads it.
+        let dnf_timeout = match roles.dnf {
+            Some(index) => {
+                let site = gm_sites[index].clone();
+                let mut graph = Graph::new(&mut self.assets);
+                match Evaluator::new(&mut graph).field_or_input(
+                    &site,
+                    name("TimeOutDuration"),
+                    "TimeOutDuration",
+                )? {
+                    Number::Float(v) if v.is_finite() && v > 0. && v <= 3600. => Some(v),
+                    _ => return Err(bad("activity DNF time-out")),
+                }
+            }
+            None => None,
+        };
+        let started = remote_events(
+            &mut self.assets,
+            &game_mode.layout.blueprint,
+            Some((GAME_MODE_ROOT, GAME_MODE_STARTED)),
+            None,
+        )?;
+        for logic in &mut logics {
+            logic.screenshot = remote_events(
+                &mut self.assets,
+                &logic.layout.blueprint,
+                None,
+                Some(("ScreenshotTriggerEntityData", TAKE_SCREENSHOT)),
+            )?;
+        }
+        Ok(ActivityMode {
+            key: activity.key,
+            scene,
+            scene_content_key,
+            launcher,
+            game_mode,
+            roles,
+            started,
+            dnf_timeout,
+            logics,
+        })
+    }
+
+    fn compose(
+        &mut self,
+        launcher_at: discovery::Endpoint,
+    ) -> Result<(LaunchedMode, Vec<Site>), Error> {
         let rules = Rules::from_json(&self.identity.participant_logic.to_json())?;
         let scene_rules = self.identity.scenes.clone();
         let startup = self.startup_entries(&scene_rules.level)?;
@@ -132,14 +210,14 @@ impl AssetIndex {
         let (scene, root) = scenes
             .roots
             .iter()
-            .find(|(name, _)| crate::assets::scene_key(name) == activity.launcher.scene_key)
+            .find(|(name, _)| crate::assets::scene_key(name) == launcher_at.scene_key)
             .map(|(n, r)| (n.clone(), r.clone()))
             .ok_or_else(|| bad("activity scene"))?;
         let scene_nodes = graph.read(root)?;
         let mut launchers = vec![];
         for node in scene_nodes.iter().filter(|n| n.object.class == LAUNCHER) {
             let endpoint = scenes.endpoint(&mut graph, &node.site)?;
-            if endpoint == (activity.launcher.scene_key, activity.launcher.serializer) {
+            if endpoint == (launcher_at.scene_key, launcher_at.serializer) {
                 launchers.push(node.site.clone());
             }
         }
@@ -430,47 +508,11 @@ impl AssetIndex {
             .and_then(|i| u16::try_from(i + 1).ok())
             .ok_or_else(|| bad("activity bundle is not loaded"))?;
         let catalog = self.catalog(&scene)?;
-        let roles = roles(&game_mode)?;
-        // The DNF transition's authored time-out, read as the event
-        // resolver reads it.
-        let dnf_timeout = match roles.dnf {
-            Some(index) => {
-                let site = gm_fields[index].0.clone();
-                let mut graph = Graph::new(&mut self.assets);
-                match Evaluator::new(&mut graph).field_or_input(
-                    &site,
-                    name("TimeOutDuration"),
-                    "TimeOutDuration",
-                )? {
-                    Number::Float(v) if v.is_finite() && v > 0. && v <= 3600. => Some(v),
-                    _ => return Err(bad("activity DNF time-out")),
-                }
-            }
-            None => None,
-        };
-        let started = remote_events(
-            &mut self.assets,
-            &gm_name,
-            Some((GAME_MODE_ROOT, GAME_MODE_STARTED)),
-            None,
-        )?;
-        for logic in &mut logics {
-            logic.screenshot = remote_events(
-                &mut self.assets,
-                &logic.layout.blueprint,
-                None,
-                Some(("ScreenshotTriggerEntityData", TAKE_SCREENSHOT)),
-            )?;
-        }
-        let mut mode = ActivityMode {
-            key: activity.key,
+        let mut mode = LaunchedMode {
             scene_content_key: crate::assets::scene_key(&scene),
             scene,
-            launcher: activity.launcher.serializer,
+            launcher: launcher_at.serializer,
             game_mode,
-            roles,
-            started,
-            dnf_timeout,
             logics,
         };
         let layouts = std::iter::once(&mut mode.game_mode.layout)
@@ -485,7 +527,8 @@ impl AssetIndex {
             layout.catalog = catalog.clone();
         }
         mode.game_mode.layout.profile()?;
-        Ok(mode)
+        let sites = gm_fields.into_iter().map(|(site, _, _)| site).collect();
+        Ok((mode, sites))
     }
 }
 

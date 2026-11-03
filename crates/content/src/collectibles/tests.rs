@@ -364,6 +364,8 @@ fn spot(id: &str, volume: usize, collected: usize) -> Spot {
         reward: None,
         offer: None,
         logics: SpotLogics::default(),
+        launcher: None,
+        mode: None,
     }
 }
 
@@ -928,5 +930,82 @@ fn validation_refuses_offers_without_prompts_and_cinematics_without_a_delay() {
     };
     for content in [no_delay, slow, shared, unprompted] {
         assert!(content.validate().is_err());
+    }
+}
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`): every spot's
+/// launcher resolves the composition it launches, with the official
+/// sub-IDs (E1285: Donut_009 HUD 15, add-to-set 14, message 17; DonorCar_007
+/// speed check 13, HUD 16, message 15; Vista_021 2, 3, 4; Urbex_008 18, 19,
+/// 20; each mode's participant logic sub 1, owned by the mode).
+#[test]
+fn installed_spot_launchers_resolve_their_game_modes() {
+    use crate::events::activities::LogicOwner;
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    let mut index =
+        crate::assets::AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default())
+            .unwrap();
+    let content = index.collectibles().unwrap();
+    assert!(content.spots.iter().all(|s| s.mode.is_some()));
+    for (id, mode, logics) in [
+        (
+            "Donut_009",
+            "gameplay/collectibles/donutgamemode",
+            vec![
+                ("gameplay/collectibles/donuthudlogic", 15),
+                ("gameplay/collectibles/addparticipanttosetlogic", 14),
+                ("gameplay/collectibles/collectiblesmessagelogic", 17),
+                ("gameplay/collectibles/donutparticipantlogic", 1),
+            ],
+        ),
+        (
+            "DonorCar_007",
+            "gameplay/collectibles/donorcargamemode",
+            vec![
+                ("gameplay/collectibles/collectiblesmessagelogic", 15),
+                ("gameplay/vehiclespeedchecklogic", 13),
+                ("gameplay/collectibles/collectibleshudlogic", 16),
+                ("gameplay/collectibles/donorcarparticipantlogic", 1),
+            ],
+        ),
+        (
+            "Vista_021",
+            "gameplay/collectibles/vistagamemode",
+            vec![
+                ("gameplay/collectibles/collectibleshudlogic", 3),
+                ("gameplay/vehiclespeedchecklogic", 2),
+                ("gameplay/collectibles/collectiblesmessagelogic", 4),
+                ("gameplay/collectibles/vistaparticipantlogic", 1),
+            ],
+        ),
+        (
+            "Urbex_008",
+            "gameplay/collectibles/urbexgamemode",
+            vec![
+                ("gameplay/collectibles/collectibleshudlogic", 19),
+                ("gameplay/vehiclespeedchecklogic", 18),
+                ("gameplay/collectibles/collectiblesmessagelogic", 20),
+                ("gameplay/collectibles/vistaparticipantlogic", 1),
+            ],
+        ),
+    ] {
+        let spot = content.spots.iter().find(|s| s.id == id).unwrap();
+        let launched = spot.mode.as_ref().unwrap();
+        assert_eq!(launched.game_mode.layout.blueprint, mode, "{id}");
+        assert_eq!(launched.game_mode.layout.sub_id, 2, "{id}");
+        let got: Vec<_> = launched
+            .logics
+            .iter()
+            .map(|l| (l.layout.blueprint.as_str(), l.layout.sub_id))
+            .collect();
+        assert_eq!(got, logics, "{id}");
+        assert_eq!(
+            launched.logics.last().unwrap().owner,
+            LogicOwner::GameMode,
+            "{id}"
+        );
     }
 }
