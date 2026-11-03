@@ -202,6 +202,8 @@ struct Race {
     /// Whether the in-event flags are set.
     flags: bool,
     ai: Option<ai::Grid>,
+    /// A drift contest's top-three standings, from the score logic's creation.
+    standings: Option<drift::Standings>,
 }
 #[derive(Clone, Debug, Default)]
 struct Entry {
@@ -818,6 +820,21 @@ impl PlayerListener {
                     players.remove_entities(&[ghost])?;
                     out.deleted.push(ghost);
                 }
+            }
+            // Running drift contests: the standings slots follow every racer's
+            // banked score.
+            let contests: Vec<u16> = state
+                .entries
+                .iter()
+                .filter(|(_, e)| {
+                    e.race.as_ref().is_some_and(|r| {
+                        r.phase == Phase::Racing && r.finish.is_none() && r.standings.is_some()
+                    })
+                })
+                .map(|(p, _)| *p)
+                .collect();
+            for participant in contests {
+                self.event_contest_standings(&players, &mut state, participant, &mut out)?;
             }
             // A drift contest ends when its timer runs out: everyone is ranked
             // by score (official 029: Waypoints m1 for all at EventTime).
@@ -1692,6 +1709,7 @@ impl PlayerListener {
             goals: Vec::new(),
             flags: true,
             ai,
+            standings: None,
         });
         records.push(intro);
         event_flags(content, players, state, participant, 0, now_ms, out)?;
@@ -1897,13 +1915,27 @@ impl PlayerListener {
                         .name(content.family())
                         .ok_or(replication::Error::Shape)?;
                     let layout = content.logic(Owner::GameMode, name, occurrence)?;
-                    creations.push(content.game_mode_logic(
+                    let mut creation = content.game_mode_logic(
                         layout,
                         players.objects(),
                         participant,
                         game_mode,
                         None,
-                    )?);
+                    )?;
+                    // A contest's standings slots name the opponents at 0.
+                    if logic == Logic::Score
+                        && content.family() == event_logic::Family::DriftContest
+                    {
+                        let opponents: Vec<u16> = race
+                            .ai
+                            .iter()
+                            .flat_map(|g| g.racers.members.iter().map(|m| m.ids.participant))
+                            .collect();
+                        let standings = drift::Standings::new(&opponents)?;
+                        drift::seed_slots(&mut creation, standings.holders())?;
+                        race.standings = Some(standings);
+                    }
+                    creations.push(creation);
                 }
                 let records = players.spawn_entities(creations, content.creation_content())?;
                 for (logic, record) in counting.into_iter().zip(&records) {
@@ -3056,6 +3088,22 @@ mod tests;
 
 /// A drift score session's total: its banked `driftscoreresult` plus the
 /// running chain it has not banked yet.
+/// The banked score (`driftscoreresult`) a drift score logic holds for a
+/// participant, without the running chain.
+pub(super) fn drift_bank(
+    content: &crate::scoring::Content,
+    which: crate::scoring::Which,
+    session: &nfs_world::scoring::interpreter::Session,
+    participant: u16,
+) -> Option<i32> {
+    let result = content.drift_result(which)?;
+    Some(
+        session
+            .participant_property(u64::from(participant), result)
+            .unwrap_or(0),
+    )
+}
+
 pub(super) fn drift_total(
     content: &crate::scoring::Content,
     family: event_logic::Family,

@@ -645,6 +645,7 @@ pub(crate) fn event() -> Event {
                 rep: 1500,
             },
         ]),
+        failed_cash: None,
         game_mode: GameMode {
             lifecycle: race_lifecycle(&gm),
             recovery: Some(nfs_world::crash::route::Config {

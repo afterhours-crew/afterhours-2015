@@ -951,7 +951,12 @@ impl Content {
         // Gold 1.0 and Failed 0.0 (inferred; E1284's failed attempt still
         // reported the driving-category REP).
         if self.target_beaten(finish) == Some(false) {
-            return Ok(Rewards { cash: 0, rep: 0 });
+            // A drift trial pays its cash channel's failed amount (content);
+            // REP stays inferred.
+            return Ok(Rewards {
+                cash: self.event.failed_cash.unwrap_or(0),
+                rep: 0,
+            });
         }
         let position = usize::try_from(finish.position).map_err(|_| Error::Bound)?;
         if !(1..=nfs_world::race_progress::MAX_PARTICIPANTS).contains(&finish.participants)
@@ -979,10 +984,9 @@ impl Content {
                 let target = self.event.game_mode.target_time?;
                 Some(f64::from(finish.race_ms) <= f64::from(target) * 1000.)
             }
-            // A drift trial passes when its score reaches the target (official
-            // 023_nar: 32670 against 15000, result field 4 = 1). The
-            // boundary and a failed attempt's rewards are inferred like the
-            // time trial's.
+            // A drift trial passes when its score reaches the target: the
+            // result analysis compares the score GreaterOrEqual the target
+            // (content; official 023_nar: 32670 against 15000, field 4 = 1).
             Family::DriftTrial => {
                 let target = self.event.game_mode.target_score?;
                 Some(finish.score.unwrap_or(0) as f32 >= target)

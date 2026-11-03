@@ -723,6 +723,28 @@ fn remote_fires(
     (fires, skipped)
 }
 
+/// A walk's view of the inputs: the latest velocity with the pose of one
+/// world tick earlier (`Players::pose_at`), as the host's vehicle queries
+/// read the transform from the pose buffer.
+fn posed<'a>(
+    players: &Players,
+    inputs: &'a Inputs,
+    tick_ms: f64,
+) -> Result<std::borrow::Cow<'a, Inputs>, replication::Error> {
+    use std::borrow::Cow;
+    let Some(car) = inputs.vehicle.and_then(|v| u16::try_from(v.identity).ok()) else {
+        return Ok(Cow::Borrowed(inputs));
+    };
+    let Some(pose) = players.pose_at(car, tick_ms) else {
+        return Ok(Cow::Borrowed(inputs));
+    };
+    let mut posed = inputs.clone();
+    if let Some(vehicle) = posed.vehicle.as_mut() {
+        vehicle.set_pose(pose).map_err(fail("vehicle pose"))?;
+    }
+    Ok(Cow::Owned(posed))
+}
+
 /// Every other replicated car with decodable chassis physics, for the draft
 /// query. Other participants' cars are replicated into this world, including
 /// client-simulated traffic. The proximity filters (drift train, speed match)
@@ -1909,6 +1931,7 @@ impl PlayerListener {
                 .iter()
                 .map(|e| e.which)
                 .collect();
+            let walk = posed(players, inputs, tick_ms)?;
             for which in kinds {
                 let (output, ghost) = {
                     let entity = state
@@ -1918,7 +1941,7 @@ impl PlayerListener {
                         .ok_or(replication::Error::Shape)?;
                     let output = entity
                         .session
-                        .tick_queries(TICK_SECONDS, inputs)
+                        .tick_queries(TICK_SECONDS, &walk)
                         .map_err(fail("session tick"))?;
                     (output, entity.ghost)
                 };
@@ -1944,7 +1967,7 @@ impl PlayerListener {
                 .ok_or(replication::Error::Shape)?;
             let output = live
                 .session
-                .tick_queries(TICK_SECONDS, inputs)
+                .tick_queries(TICK_SECONDS, &*posed(players, inputs, tick_ms)?)
                 .map_err(fail("AI scoring tick"))?;
             ai::local_output(content, *participant, output, state.trace)?;
         }
@@ -1967,7 +1990,7 @@ impl PlayerListener {
                     .map_err(fail("drift opponent timer"))?;
             }
             ai.session
-                .tick_queries(TICK_SECONDS, inputs)
+                .tick_queries(TICK_SECONDS, &*posed(players, inputs, tick_ms)?)
                 .map_err(fail("drift opponent tick"))?;
         }
         // Sessions of the walk: players' entities, then AI participants.

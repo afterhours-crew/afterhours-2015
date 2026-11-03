@@ -115,12 +115,38 @@ pub(super) fn extract<S: Source>(
         };
     }
     if tiers[0] != first {
-        return Err(bad(
-            "first-place channel rewards disagree with the start area",
-        ));
+        return Err(bad(&format!(
+            "first-place channel rewards {:?} disagree with the start area {first:?}",
+            tiers[0]
+        )));
     }
     Ok(tiers)
 }
 
 #[cfg(test)]
 mod tests;
+
+/// A drift trial's cash channel: `drifttrialeventresultanalysislogic` pays
+/// the passed amount when the score reaches the target (CompareInt
+/// GreaterOrEqual of the score against `TargetDriftScore`, ConditionalInt
+/// true) and the failed amount otherwise (ConditionalInt false).
+pub(super) const DRIFT_TRIAL_CASH: &str = "gameplay/scoring/drifttrialcashreward";
+const PASSED_CASH: u32 = 1_349_903_147;
+const FAILED_CASH: u32 = 459_957_192;
+
+/// The failed attempt's cash; the passed amount must agree with the start
+/// area, as the first placement tier does for races.
+pub(super) fn failed_cash<S: Source>(
+    graph: &mut Graph<S>,
+    bindings: &BTreeMap<Site, (Site, Binding)>,
+    passed: i32,
+) -> Result<i32, Error> {
+    let cash = channel(graph, bindings, DRIFT_TRIAL_CASH)?;
+    let paid = amount(graph, &cash, PASSED_CASH)?;
+    if paid != passed {
+        return Err(bad(&format!(
+            "passed drift trial cash {paid} disagrees with the start area {passed}"
+        )));
+    }
+    amount(graph, &cash, FAILED_CASH)
+}

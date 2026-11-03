@@ -24,16 +24,24 @@
 //!                     "sessions": ["acquisition", "driving", "logic"]}]
 //! }
 //! samples: [{"t_ms", "position", "quaternion", "velocity",
-//!            "angular_velocity", "airborne", "crashed"}]
+//!            "angular_velocity", "airborne", "crashed",
+//!            "controls": [steering, throttle, brake, handbrake] (raw chassis
+//!            control values 7..=10, optional)}]
+//!
+//! Vehicle queries see the latest velocity with the pose of one world tick
+//! earlier, as the server does (`Players::pose_at`); `REPLAY_POSE=latest`
+//! pairs both from the same sample, `REPLAY_POSE=previous` takes the pose of
+//! the sample before the latest (comparison runs).
 use nfs_content::{
     Options,
     assets::AssetIndex,
     scoring::content::{Field, TimedChannel},
 };
 use nfs_world::{
-    replication::vehicle::chassis::Motion,
+    replication::vehicle::{PhysicsControls, chassis::Motion, orientation::basis_from_quaternion},
     scoring::{
         delay::Sequence,
+        donut,
         interpreter::{Category, Inputs, Output, Session, Vehicle, walk_delays},
         participant_sets::Change,
         program::Program,
@@ -53,6 +61,8 @@ struct Sample {
     angular_velocity: [f32; 3],
     airborne: bool,
     crashed: bool,
+    #[serde(default)]
+    controls: Option<[u16; 4]>,
 }
 
 #[derive(serde::Deserialize)]
@@ -152,7 +162,13 @@ fn print(t_ms: f64, run: &Running, out: &Output) {
     }
 }
 
-fn inputs(participant: u64, sample: &Sample, road: &Network, now: f64) -> Result<Inputs, Failure> {
+fn inputs(
+    participant: u64,
+    sample: &Sample,
+    pose: Option<&Sample>,
+    road: &Network,
+    now: f64,
+) -> Result<Inputs, Failure> {
     let mut vehicle = Vehicle::from_motion(
         1,
         &Motion {
@@ -166,6 +182,23 @@ fn inputs(participant: u64, sample: &Sample, road: &Network, now: f64) -> Result
     )?;
     vehicle.airborne = Some(sample.airborne);
     vehicle.state_3c230e35 = Some(sample.crashed);
+    if let Some(raw) = sample.controls {
+        let mut wire = PhysicsControls {
+            value3: 0,
+            value6: 0,
+            optional6: None,
+            flag: false,
+            values: [0; 11],
+            flags: [false; 4],
+            wheel_pairs: None,
+        };
+        wire.values[7..].copy_from_slice(&raw);
+        vehicle.driver = Some(donut::Controls::from_wire(&wire)?);
+    }
+    if let Some(pose) = pose {
+        let basis = basis_from_quaternion(pose.quaternion).map_err(|e| format!("pose: {e:?}"))?;
+        vehicle.transform = [basis[0], basis[1], basis[2], pose.position];
+    }
     Ok(Inputs {
         participant,
         vehicle: Some(vehicle),
@@ -291,7 +324,13 @@ fn main() -> Result<(), Failure> {
                     }
                 }
             }
-            let first = inputs(p.id, &samples[0], &road, samples[0].t_ms as f64 / 1000.)?;
+            let first = inputs(
+                p.id,
+                &samples[0],
+                None,
+                &road,
+                samples[0].t_ms as f64 / 1000.,
+            )?;
             let start = session.start(&first)?;
             let mut run = Running {
                 participant: p.id,
@@ -370,7 +409,13 @@ fn main() -> Result<(), Failure> {
                 if let Some(index) = rider.next.checked_sub(1) {
                     current.insert(
                         rider.id,
-                        inputs(rider.id, &rider.samples[index], &road, now_ms / 1000.)?,
+                        inputs(
+                            rider.id,
+                            &rider.samples[index],
+                            pose(&rider.samples, index, sample_ms),
+                            &road,
+                            now_ms / 1000.,
+                        )?,
                     );
                 }
             }
@@ -462,7 +507,13 @@ fn main() -> Result<(), Failure> {
             }
             let covered = ((t_ms - previous) as f32 / 1000.).min(MAX_TICK_SECONDS);
             let id = riders[r].id;
-            let mut tick = inputs(id, &riders[r].samples[s], &road, 0.)?;
+            let mut tick = inputs(
+                id,
+                &riders[r].samples[s],
+                pose(&riders[r].samples, s, riders[r].samples[s].t_ms as f64),
+                &road,
+                0.,
+            )?;
             // Reports queued since the previous advance are delivered first,
             // as the listener did.
             while next_report < reports.len() && reports[next_report].t_ms <= t_ms {
@@ -541,4 +592,18 @@ fn deliver(run: &mut Running, report: &ReportSpec, inputs: &Inputs) -> Result<Ou
         other => return Err(format!("report to {other}").into()),
     };
     Ok(run.session.report(node, &report, inputs)?)
+}
+
+/// The pose the vehicle queries read at `at_ms` (sample `index` being the
+/// latest): the newest sample at or before one world tick earlier, as
+/// `Players::pose_at`; see the module notes for `REPLAY_POSE`.
+fn pose(samples: &[Sample], index: usize, at_ms: f64) -> Option<&Sample> {
+    match std::env::var("REPLAY_POSE").as_deref() {
+        Ok("latest") => return None,
+        Ok("previous") => return index.checked_sub(1).map(|i| &samples[i]),
+        _ => {}
+    }
+    let cutoff = at_ms - TICK_MS;
+    let older = samples[..=index].partition_point(|s| s.t_ms as f64 <= cutoff);
+    older.checked_sub(1).map(|i| &samples[i])
 }

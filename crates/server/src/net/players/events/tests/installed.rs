@@ -505,6 +505,13 @@ pub(super) struct DriftRun {
     pub switched: bool,
     pub story: Vec<crate::net::items::story::Action>,
     pub calls: Vec<(u16, u32)>,
+    /// The score logic's standings slots at its creation (contests).
+    pub holders: Vec<Option<(u16, i32)>>,
+    /// Standings slot calls in the timer's tick: (selector, holder).
+    pub slots: Vec<(u16, u16)>,
+    /// The human and the opponents in spawn order.
+    pub human: u16,
+    pub members: Vec<u16>,
 }
 
 /// Start the human's and every opponent's score logic on the race's score
@@ -599,6 +606,13 @@ pub(super) fn drive_drift(
     step(&mut h, vec![logic(START, area[1])], &mut run, &mut now);
     assert!(h.race().phase == Phase::Intro, "{id}: started");
     drift.opponents = h.race().ai.as_ref().map_or(0, |g| g.racers.members.len());
+    drift.human = h.participant;
+    drift.members = h
+        .race()
+        .ai
+        .iter()
+        .flat_map(|g| g.racers.members.iter().map(|m| m.ids.participant))
+        .collect();
     step(&mut h, vec![], &mut run, &mut now);
     // The intro holds the car with its first scripted input.
     let first = h.race().goals.clone();
@@ -619,6 +633,24 @@ pub(super) fn drive_drift(
         h.race().logics.contains_key(&Logic::Score),
         "{id}: the score logic is created with the countdown"
     );
+    let score_ghost = h.race().logics[&Logic::Score];
+    if let Some(nfs_world::replication::Initial::Entity { fields, .. }) = h
+        .listener
+        .players
+        .objects()
+        .get(score_ghost)
+        .map(|o| &o.initial)
+    {
+        drift.holders = fields
+            .iter()
+            .filter_map(|f| match f {
+                nfs_world::replication::entity::Initial::RpcOptionalReferenceI32 {
+                    value, ..
+                } => Some(*value),
+                _ => None,
+            })
+            .collect();
+    }
     let countdown = h.race().sequence.unwrap().1;
     let input = h.completed(countdown);
     step(&mut h, vec![input], &mut run, &mut now);
@@ -631,7 +663,13 @@ pub(super) fn drive_drift(
         // The contest ends on its timer, wherever the car is.
         Some(time) => {
             now = ((start + f64::from(time)) * 1000.) as u64 + 50;
-            step(&mut h, vec![], &mut run, &mut now);
+            let delivered = step(&mut h, vec![], &mut run, &mut now);
+            drift.slots = delivered
+                .calls()
+                .into_iter()
+                .filter(|(target, _, method, _)| *target == score_ghost && *method == 0)
+                .map(|(_, selector, _, holder)| (selector, holder.unwrap_or(0)))
+                .collect();
         }
         // The trial ends on its route.
         None => {
@@ -712,6 +750,27 @@ fn every_prepared_drift_event_runs_start_to_finish() {
     let mut ids = installed.family(event_logic::request::DRIFT_TRIAL_MODE);
     ids.extend(installed.family(event_logic::request::DRIFT_CONTEST_MODE));
     let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    for refused in prepared.refused() {
+        eprintln!("refused {} {}", refused.id, refused.reason);
+    }
+    // Refused (deferred): 028_pres pays cash 8000 / REP 19500 for first
+    // place while its start area shows them swapped; 030_pres and the
+    // prestige trials take a startup value from a second source (a Float
+    // entity, the prestige config) whose order against the start area's
+    // default is not traced.
+    let mut refused: Vec<_> = prepared.refused().iter().map(|r| r.id.as_str()).collect();
+    refused.sort_unstable();
+    assert_eq!(
+        refused,
+        [
+            "gameplay/gamemodes/driftcontest_028_pres",
+            "gameplay/gamemodes/driftcontest_030_pres",
+            "gameplay/gamemodes/drifttrial_007_pres",
+            "gameplay/gamemodes/drifttrial_025_pres",
+            "gameplay/gamemodes/drifttrial_026_pres",
+            "gameplay/gamemodes/drifttrial_027_pres",
+        ]
+    );
     let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
     let world = world(&mut installed, &sprint);
     let scoring = scoring_for(&installed, &prepared);
@@ -750,7 +809,18 @@ fn every_prepared_drift_event_runs_start_to_finish() {
     }
     assert_eq!(checked, prepared.contents().count());
     assert!(checked >= 39, "{checked}");
-    // A trial below its target pays nothing (inferred like the time trial).
+    // A trial below its target pays its cash channel's failed amount
+    // (content); its REP stays inferred at 0. Every prepared trial reads it.
+    for content in prepared.contents() {
+        if content.family() == event_logic::Family::DriftTrial {
+            eprintln!(
+                "{} failed cash {:?}",
+                content.event().game_mode_id,
+                content.event().failed_cash
+            );
+            assert!(content.event().failed_cash.is_some_and(|c| c >= 0));
+        }
+    }
     let trial = prepared
         .contents()
         .find(|c| c.event().game_mode_id == "gameplay/gamemodes/drifttrial_023_nar")
@@ -768,7 +838,11 @@ fn every_prepared_drift_event_runs_start_to_finish() {
     );
     assert_eq!(
         (run.position, run.cash, run.rep),
-        (Some(1), Some(0), Some(0))
+        (
+            Some(1),
+            Some(u32::try_from(trial.event().failed_cash.unwrap()).unwrap()),
+            Some(0)
+        )
     );
 }
 
@@ -858,6 +932,12 @@ fn the_029_nar_contest_story_paths_follow_the_score_rank() {
         (lost.position, lost.cash, lost.rep),
         (Some(4), Some(500), Some(1500))
     );
+    // The standings slots start with the opponents at 0 in spawn order and
+    // follow the banked scores; the human's 107 stays fourth.
+    let m = &lost.members;
+    let opening: Vec<_> = m.iter().map(|&p| Some((p, 0))).collect();
+    assert_eq!(lost.holders, opening);
+    assert_eq!(lost.slots, vec![(4, m[0]), (5, m[1]), (6, m[2])]);
     assert!(
         lost.story
             .iter()
@@ -886,6 +966,19 @@ fn the_029_nar_contest_story_paths_follow_the_score_rank() {
     assert_eq!(
         (won.position, won.cash, won.rep),
         (Some(1), Some(4000), Some(13_500))
+    );
+    // The human's 52970 takes the top slot and pushes everyone down.
+    assert_eq!(won.holders, opening);
+    assert_eq!(
+        won.slots,
+        vec![
+            (4, m[0]),
+            (5, m[1]),
+            (6, m[2]),
+            (4, won.human),
+            (5, m[0]),
+            (6, m[1])
+        ]
     );
     assert!(
         won.story

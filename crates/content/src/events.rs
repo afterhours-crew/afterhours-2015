@@ -262,6 +262,10 @@ pub struct Event {
     /// First, second, third and other payouts. The last finisher also selects
     /// "other", using the race's maximum participant count.
     pub placement_rewards: Option<[Rewards; 4]>,
+    /// A drift trial's cash for an attempt below its target (content:
+    /// the result analysis pays the cash channel's failed amount).
+    #[serde(default)]
+    pub failed_cash: Option<i32>,
     pub game_mode: GameMode,
     pub start_logics: Vec<Layout>,
     pub game_mode_logics: Vec<Layout>,
@@ -1017,6 +1021,9 @@ impl AssetIndex {
             )
         })
         .transpose()?;
+        let failed_cash = (gm_name == "gameplay/gamemodes/drifttrialgamemode")
+            .then(|| rewards::failed_cash(&mut graph, &gm_binding, rewards.cash))
+            .transpose()?;
         let manager_root = scenes
             .roots
             .get(&request.manager_scene.to_lowercase())
@@ -1564,6 +1571,7 @@ impl AssetIndex {
             start_volume,
             rewards,
             placement_rewards,
+            failed_cash,
             game_mode,
             start_logics,
             game_mode_logics,
