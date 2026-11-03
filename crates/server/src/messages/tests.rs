@@ -56,6 +56,7 @@ fn content() -> Content {
         power: vec![],
         result: vec![],
         unlocks: None,
+        unrestored: Default::default(),
     }
 }
 

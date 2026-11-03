@@ -21,6 +21,7 @@ mod activation;
 mod activities;
 mod challenges;
 mod client_info;
+mod collectibles;
 mod crashing;
 mod customization;
 mod destinations;
@@ -133,6 +134,7 @@ pub(super) struct PlayerListener {
     story_pending: VecDeque<super::items::story::Request>,
     distance: driving_distance::State,
     seen_points: map_points::State,
+    collectibles: collectibles::State,
     objective_timers: BTreeMap<u16, crate::progression::timers::State>,
     active_invitations: active_invitations::State,
     unlock_notifications: unlock_notifications::State,
@@ -1072,6 +1074,7 @@ impl PlayerListener {
             story_pending: VecDeque::new(),
             distance: driving_distance::State::default(),
             seen_points: map_points::State::default(),
+            collectibles: collectibles::State::default(),
             objective_timers: BTreeMap::new(),
             active_invitations: active_invitations::State::default(),
             unlock_notifications: unlock_notifications::State::default(),
@@ -1667,6 +1670,7 @@ impl Listener for PlayerListener {
         let mut intro_composites = self.intro_composites.clone();
         let mut unsupported_logic = 0;
         let mut event_inputs = Vec::new();
+        let mut collectible_accepts = Vec::new();
         let mut glass = self.glass.clone();
         let mut customization = self.customization.clone();
         customization.retain_ghosts(|id| players.objects().get(id).is_some());
@@ -2780,6 +2784,15 @@ impl Listener for PlayerListener {
                 Ok(false) => {}
                 Err(error) => return self.refuse_rpc(error, body),
             }
+            match self.collectible_prompt(&players, body) {
+                Ok(collectibles::Prompt::Accepted(participant, key)) => {
+                    collectible_accepts.push((participant, key));
+                    continue;
+                }
+                Ok(collectibles::Prompt::Consumed) => continue,
+                Ok(collectibles::Prompt::Other) => {}
+                Err(error) => return self.refuse_rpc(error, body),
+            }
             if let Some(activation) = &mut world_activation {
                 match activation.receive_ready(
                     body,
@@ -3654,6 +3667,9 @@ impl Listener for PlayerListener {
         self.pending_rpcs.extend(responses);
         self.pending_intro_presentation
             .extend(deferred_presentation);
+        for (participant, key) in collectible_accepts {
+            self.collectibles.accept(participant, key);
+        }
         for input in event_inputs {
             if self.event_state.inputs.len() >= events::MAX_INPUTS {
                 tracing::warn!("owned event input queue full; input dropped");
