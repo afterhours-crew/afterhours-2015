@@ -29,6 +29,7 @@ fn spot(id: &str, volume: usize, collected: usize) -> Spot {
         prompt: None,
         reward: None,
         offer: None,
+        logics: Default::default(),
     }
 }
 
@@ -48,7 +49,11 @@ fn offer(serializer: usize, until_collected: bool) -> Option<nfs_content::collec
 
 /// Two donut spots and the donut counter on the test world's scene.
 fn content() -> crate::collectibles::Content {
-    crate::collectibles::Content::new(nfs_content::collectibles::Content {
+    crate::collectibles::Content::new(content_source()).unwrap()
+}
+
+fn content_source() -> nfs_content::collectibles::Content {
+    nfs_content::collectibles::Content {
         spots: vec![
             spot("Donut_101", 10, 11),
             spot("Donut_102", 12, 13),
@@ -90,8 +95,8 @@ fn content() -> crate::collectibles::Content {
             allow_donuts_in_reverse: false,
         }),
         cinematic_seconds: Some(2.),
-    })
-    .unwrap()
+        message_seconds: None,
+    }
 }
 
 /// The schema's `CollectiblesTable` column (`Collected`, int, default 0).
@@ -429,14 +434,14 @@ fn offer_pass(
         .clone()
         .unwrap();
     let velocity = |_: u16| speed.map(|s| [s, 0., 0.]);
-    let (calls, offered) = listener
+    let pass = listener
         .offer_calls(&content, inside, collected, &velocity)
         .unwrap();
-    for call in &calls {
+    for call in &pass.calls {
         call.encode().unwrap();
     }
-    listener.collectibles.offered = offered;
-    offers(listener, &calls)
+    listener.collectibles.offered = pass.offered;
+    offers(listener, &pass.calls)
 }
 
 /// A participant inside a prompt spot is offered its prompt (`m0` on the
@@ -765,4 +770,206 @@ async fn a_donor_completion_awards_a_claimable_part_and_its_message_once() {
         restores(&messages.with_unrestored(BTreeSet::from([DONOR_MESSAGE]))),
         0
     );
+}
+
+/// A constructed spot logic on the test scene: root plus one channel
+/// reference to `channel`, spawned with sub-ID `sub_id`.
+fn spot_logic(
+    sub_id: u32,
+    local_index: u16,
+    channel: usize,
+) -> nfs_content::collectibles::SpotLogic {
+    use nfs_content::participant_logic::{Channel, Field, Layout, Owner};
+    use nfs_world::replication::entity::{Kind, creation::Asset};
+    nfs_content::collectibles::SpotLogic {
+        layout: Layout {
+            asset: Asset {
+                bundle: 7,
+                type_id: 3404,
+                local_index,
+            },
+            catalog: vec![(3404, 3)],
+            scene_content_key: SCENE,
+            owner: Owner::Scene,
+            bus_count: 1,
+            fields: vec![
+                Field {
+                    kind: Kind::Root,
+                    channel: None,
+                },
+                Field {
+                    kind: Kind::RpcReference,
+                    channel: Some(Channel::Scene {
+                        content_key: SCENE,
+                        serializer: channel,
+                    }),
+                },
+            ],
+        },
+        sub_id,
+    }
+}
+
+/// The vista of `content()` with its three spot logics (E1285 Vista_021:
+/// message 4, speed check 2, HUD 3).
+fn logic_content() -> crate::collectibles::Content {
+    let mut content = content_source();
+    let vista = content
+        .spots
+        .iter_mut()
+        .find(|s| s.id == "Vista_101")
+        .unwrap();
+    vista.logics = nfs_content::collectibles::SpotLogics {
+        message: Some(spot_logic(4, 2, 30)),
+        speed_check: Some(spot_logic(2, 1, 31)),
+        hud: Some(spot_logic(3, 0, 32)),
+    };
+    content.message_seconds = Some(0.5);
+    crate::collectibles::Content::new(content).unwrap()
+}
+
+/// (blueprint, sub-ID, participant) of an entity creation.
+fn created(record: &nfs_world::replication::Record) -> (u16, u32, u16) {
+    let Some(replication::Initial::Entity { prefix, fields }) = &record.initial else {
+        panic!("entity creation")
+    };
+    let Some(nfs_world::replication::entity::Initial::Root { reference, .. }) = fields.first()
+    else {
+        panic!("root field")
+    };
+    (prefix.blueprint, prefix.sub_id, *reference)
+}
+
+/// The speed-check logic lives while the participant is inside a prompt
+/// spot and the HUD logic while it is in the checked set, each created once
+/// with the spot scene as blueprint and its spawner's sub-ID (E1285:
+/// created at entry and at the speed check, deleted on leaving); a departed
+/// participant's logics go.
+#[test]
+fn prompt_spot_logics_follow_the_participant() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (listener, participant) = setup(&empty);
+    let content = logic_content();
+    let scene = listener.players.objects().scene(SCENE).unwrap();
+    let mut players = listener.players.clone();
+    let mut logics = BTreeMap::new();
+    let mut until = BTreeMap::new();
+    let vista = key("Vista_101");
+    let inside = BTreeSet::from([(participant, vista)]);
+    let none = BTreeSet::new();
+    let mut step =
+        |checking: &BTreeSet<(u16, u32)>, slow: &BTreeSet<(u16, u32)>, players: &mut _| {
+            spot_logic_changes(
+                &content,
+                players,
+                &mut logics,
+                &mut until,
+                [(Logic::SpeedCheck, checking), (Logic::Hud, slow)],
+                1_000,
+            )
+            .unwrap()
+        };
+    let (records, deleted) = step(&inside, &none, &mut players);
+    assert!(deleted.is_empty());
+    assert_eq!(
+        records.iter().map(created).collect::<Vec<_>>(),
+        [(scene, 2, participant)]
+    );
+    let speed_check = records[0].id;
+    let (records, _) = step(&inside, &inside, &mut players);
+    assert_eq!(
+        records.iter().map(created).collect::<Vec<_>>(),
+        [(scene, 3, participant)]
+    );
+    let hud = records[0].id;
+    let (records, deleted) = step(&inside, &inside, &mut players);
+    assert!(records.is_empty() && deleted.is_empty(), "created once");
+    let (records, deleted) = step(&inside, &none, &mut players);
+    assert!(records.is_empty());
+    assert_eq!(deleted, [hud], "faster than the speed check");
+    let (_, deleted) = step(&none, &none, &mut players);
+    assert_eq!(deleted, [speed_check], "left the volume");
+    assert!(players.objects().get(speed_check).is_none());
+    // A departed participant's logics go without a wanted change.
+    step(&inside, &inside, &mut players);
+    assert_eq!(logics.len(), 2);
+    let gone = spot_logic_changes(
+        &content,
+        &mut players,
+        &mut logics,
+        &mut until,
+        [(Logic::SpeedCheck, &none), (Logic::Hud, &none)],
+        1_000,
+    )
+    .unwrap();
+    assert_eq!(gone.1.len(), 2);
+    assert!(logics.is_empty());
+}
+
+/// A completion creates the spot's message logic for the completing
+/// participant with the collected notifications and deletes it after its
+/// lifetime (0.5 s); a replayed commit creates none.
+#[tokio::test]
+async fn a_completion_creates_its_message_logic_for_half_a_second() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let repository = Arc::new(repository);
+    let (mut listener, participant) = setup(&empty);
+    let mut progression = (**listener.progression.as_ref().unwrap()).clone();
+    progression.collectibles = Some(Arc::new(logic_content()));
+    listener.progression = Some(Arc::new(progression));
+    let profile = service(repository.clone(), account);
+    let vista = key("Vista_101");
+    let scene = listener.players.objects().scene(SCENE).unwrap();
+    assert!(
+        listener
+            .collect(participant, vista, &BTreeSet::new())
+            .unwrap()
+    );
+    let request = listener.take_story().unwrap();
+    let committed = profile
+        .story_for_test(&request, Timestamp(10))
+        .await
+        .unwrap();
+    listener.world_ms = 20_000;
+    listener.story_committed(&request, committed).unwrap();
+    let created_now: Vec<_> = listener
+        .pending
+        .iter()
+        .flat_map(|s| s.records.iter().map(created))
+        .collect();
+    assert_eq!(created_now, [(scene, 4, participant)]);
+    let ghost = listener.pending[0].records[0].id;
+    assert_eq!(listener.collectibles.message_until[&ghost], 20_500);
+    // A replayed commit (no change) creates none.
+    listener.pending.clear();
+    let replay = profile
+        .story_for_test(&request, Timestamp(11))
+        .await
+        .unwrap();
+    listener.story_committed(&request, replay).unwrap();
+    assert!(listener.pending.iter().all(|s| s.records.is_empty()));
+    // The lifetime runs out.
+    let content = logic_content();
+    let none = BTreeSet::new();
+    let mut players = listener.players.clone();
+    let (_, deleted) = spot_logic_changes(
+        &content,
+        &mut players,
+        &mut listener.collectibles.logics,
+        &mut listener.collectibles.message_until,
+        [(Logic::SpeedCheck, &none), (Logic::Hud, &none)],
+        20_499,
+    )
+    .unwrap();
+    assert!(deleted.is_empty());
+    let (_, deleted) = spot_logic_changes(
+        &content,
+        &mut players,
+        &mut listener.collectibles.logics,
+        &mut listener.collectibles.message_until,
+        [(Logic::SpeedCheck, &none), (Logic::Hud, &none)],
+        20_500,
+    )
+    .unwrap();
+    assert_eq!(deleted, [ghost]);
 }

@@ -307,6 +307,10 @@ impl PlayerListener {
         let mut states = self.selection_execution.clone();
         let mut logic_ghosts = self.logic_ghosts.clone();
         let mut output = crate::vehicle_content::population::Output::default();
+        let message_logic = self.spawn_message_logic(&mut players, request, &committed.loaded)?;
+        if let Some((_, record)) = &message_logic {
+            output.records.push(record.clone());
+        }
         if let crate::net::items::story::Action::Complete { objective } = request.action
             && let Some(content) = self.prologue.as_deref()
             && content
@@ -522,6 +526,9 @@ impl PlayerListener {
         self.seen_points = seen_points;
         if let Some((sent, offered)) = collectibles_state {
             self.collectibles_committed(sent, offered);
+        }
+        if let Some((key, record)) = message_logic {
+            self.message_logic_created(request.participant, key, record.id);
         }
         self.story_pending.extend(licensed);
         if event_reported {

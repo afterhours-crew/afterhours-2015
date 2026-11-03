@@ -363,6 +363,7 @@ fn spot(id: &str, volume: usize, collected: usize) -> Spot {
         prompt: None,
         reward: None,
         offer: None,
+        logics: SpotLogics::default(),
     }
 }
 
@@ -385,6 +386,7 @@ fn content_validation_refuses_duplicates_and_mismatched_keys() {
             allow_donuts_in_reverse: false,
         }),
         cinematic_seconds: None,
+        message_seconds: None,
     };
     good.validate().unwrap();
     let at = Endpoint {
@@ -522,6 +524,45 @@ fn installed_spots_and_counters_match_the_census() {
     eprintln!("offer speeds (m/s): {speeds:?}");
     assert_eq!(speeds, [15.]);
     assert_eq!(content.cinematic_seconds, Some(2.));
+    // E1285 creations: every spot spawns its message logic in its own scene
+    // (the official sub-IDs of message, speed check and HUD logic: Donut_009
+    // 17; DonorCar_007 15, 13, 16; DonorCar_001 10, 8, 11; Vista_021 4, 2, 3);
+    // prompt spots also the speed check and the HUD logic.
+    assert_eq!(content.message_seconds, Some(0.5));
+    let sub = |id: &str| {
+        content
+            .spots
+            .iter()
+            .find(|s| s.id == id)
+            .and_then(|s| s.logics.message.as_ref())
+            .map(|l| l.sub_id)
+    };
+    let ids = |id: &str| {
+        let logics = &content.spots.iter().find(|s| s.id == id).unwrap().logics;
+        [&logics.message, &logics.speed_check, &logics.hud].map(|l| l.as_ref().map(|l| l.sub_id))
+    };
+    assert_eq!(sub("Donut_009"), Some(17));
+    assert_eq!(ids("DonorCar_007"), [Some(15), Some(13), Some(16)]);
+    assert_eq!(ids("DonorCar_001"), [Some(10), Some(8), Some(11)]);
+    assert_eq!(ids("Vista_021"), [Some(4), Some(2), Some(3)]);
+    for spot in &content.spots {
+        let logics = &spot.logics;
+        let message = logics
+            .message
+            .as_ref()
+            .unwrap_or_else(|| panic!("{}", spot.id));
+        assert_eq!(
+            message.layout.scene_content_key, spot.volume.scene_key,
+            "{}",
+            spot.id
+        );
+        assert_eq!(
+            logics.speed_check.is_some() && logics.hud.is_some(),
+            spot.prompt.is_some(),
+            "{}",
+            spot.id
+        );
+    }
 }
 
 /// The prefab interface field carrying the speed-check speed (installed
@@ -861,6 +902,7 @@ fn validation_refuses_offers_without_prompts_and_cinematics_without_a_delay() {
         counters: vec![],
         donut: None,
         cinematic_seconds: Some(2.),
+        message_seconds: None,
     };
     good.validate().unwrap();
     let mut no_delay = good.clone();
@@ -882,6 +924,7 @@ fn validation_refuses_offers_without_prompts_and_cinematics_without_a_delay() {
         counters: vec![],
         donut: good_donut(),
         cinematic_seconds: None,
+        message_seconds: None,
     };
     for content in [no_delay, slow, shared, unprompted] {
         assert!(content.validate().is_err());

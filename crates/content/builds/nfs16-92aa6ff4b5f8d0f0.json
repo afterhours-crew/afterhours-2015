@@ -1522,6 +1522,7 @@
       "UpdateableManagerEntityData": null,
       "UpdateableParticipantStateEntityData": "rpc_references",
       "Vec2BuilderEntityData": null,
+      "SelectEventEntityData": null,
       "VolumeParticipantSetFilterEntityData": "rpc",
       "WaypointTelemetryEntityData": null
     },

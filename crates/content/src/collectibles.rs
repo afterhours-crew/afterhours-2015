@@ -156,6 +156,30 @@ pub struct Spot {
     /// Vista, donor-car and urbex spots: when the host offers the prompt.
     #[serde(default)]
     pub offer: Option<Offer>,
+    /// The participant logics the spot's instance spawns.
+    #[serde(default)]
+    pub logics: SpotLogics,
+}
+
+/// One participant logic a spot's prefab instance spawns: its layout under
+/// the build rules, with channels bound to the spot's scene, and the
+/// spawner's embedded bus in that scene (the creation sub-ID; E1285 creates
+/// them with the spot scene as blueprint).
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SpotLogic {
+    pub layout: crate::participant_logic::Layout,
+    pub sub_id: u32,
+}
+
+/// The participant logics of one spot (E1285 creations, every family:
+/// `collectiblesmessagelogic` at the completion; prompt spots:
+/// `vehiclespeedchecklogic` while inside the volume, `collectibleshudlogic`
+/// while offered).
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SpotLogics {
+    pub message: Option<SpotLogic>,
+    pub speed_check: Option<SpotLogic>,
+    pub hud: Option<SpotLogic>,
 }
 
 /// The prompt offer of one spot (installed prefabs). The spot spawns
@@ -198,6 +222,11 @@ pub struct Content {
     /// modes spawn); present when there are such spots.
     #[serde(default)]
     pub cinematic_seconds: Option<f32>,
+    /// The seconds `collectiblesmessagelogic` lives: the delay its start
+    /// runs before it clears its own spawn predicate (E1285: deleted
+    /// 0.3-0.5 s after its creation).
+    #[serde(default)]
+    pub message_seconds: Option<f32>,
 }
 impl Content {
     pub fn validate(&self) -> Result<(), Error> {
@@ -235,6 +264,14 @@ impl Content {
                 return Err(bad("cinematic result delay"));
             }
             None if cinematic => return Err(bad("cinematic spots without a result delay")),
+            _ => {}
+        }
+        let messages = self.spots.iter().any(|s| s.logics.message.is_some());
+        match self.message_seconds {
+            Some(s) if !(s.is_finite() && (0. ..=600.).contains(&s)) => {
+                return Err(bad("message logic lifetime"));
+            }
+            None if messages => return Err(bad("message logics without a lifetime")),
             _ => {}
         }
         let families: BTreeSet<_> = self.counters.iter().map(|c| c.family).collect();
@@ -772,6 +809,71 @@ pub(crate) fn speed_check<S: crate::graph::Source>(
     Ok(())
 }
 
+/// The spot participant logics (E1285 creations).
+pub const MESSAGE_LOGIC: &str = "gameplay/collectibles/collectiblesmessagelogic";
+pub const HUD_LOGIC: &str = "gameplay/collectibles/collectibleshudlogic";
+
+/// Whether `site` lies in the prefab instance holding `volume`: the instance
+/// itself or a prefab nested in it.
+fn in_instance(site: &Site, volume: &Site) -> bool {
+    let n = volume.parents.len();
+    site.parents.len() >= n
+        && site.parents[..n] == volume.parents[..]
+        && match site.parents.get(n) {
+            None => site.bus == volume.bus,
+            Some(frame) => frame.bus == volume.bus,
+        }
+}
+
+/// How long `collectiblesmessagelogic` lives: the one delay its root's start
+/// event starts that clears the logic's spawn Boolean (the 0.5 s delay; the
+/// 20 s auto-start delay is its fallback).
+pub(crate) fn message_seconds<S: crate::graph::Source>(
+    graph: &mut Graph<S>,
+    logic: &str,
+) -> Result<f32, Error> {
+    const ROOT_STARTED: u32 = -1_635_202_463i32 as u32;
+    const START: u32 = 5_862_146;
+    const OUT: u32 = 193_453_899;
+    const SET_FALSE: u32 = 668_205_626;
+    let nodes = graph.read(Site::root(logic))?;
+    let roots: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.object.class == "ParticipantLogicEntityData")
+        .collect();
+    let [root] = roots.as_slice() else {
+        return Err(bad("message logic root"));
+    };
+    let booleans: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.object.class == "BoolEntityData")
+        .collect();
+    let [boolean] = booleans.as_slice() else {
+        return Err(bad("message logic Boolean"));
+    };
+    let clears = graph.event_sources(&boolean.site, SET_FALSE)?;
+    let mut found = vec![];
+    for delay in nodes.iter().filter(|n| n.object.class == "DelayEntityData") {
+        let started = graph
+            .event_sources(&delay.site, START)?
+            .iter()
+            .any(|(s, e)| s.key == root.site.key && *e == ROOT_STARTED);
+        let clearing = clears
+            .iter()
+            .any(|(s, e)| s.key == delay.site.key && *e == OUT);
+        if started && clearing {
+            found.push(delay);
+        }
+    }
+    match found.as_slice() {
+        [d] => match d.object.fields.get("Delay") {
+            Some(Value::Float32(s)) if s.is_finite() && (0. ..=600.).contains(s) => Ok(*s),
+            _ => Err(bad("message logic delay")),
+        },
+        _ => Err(bad("message logic delay")),
+    }
+}
+
 /// The cinematic result delay: the one `Delay` of `vistaparticipantlogic`,
 /// which both cinematic game modes spawn.
 pub(crate) fn cinematic_seconds<S: crate::graph::Source>(
@@ -826,6 +928,7 @@ impl AssetIndex {
             loaded: BTreeSet::new(),
         };
         let mut spots = vec![];
+        let mut places = vec![];
         let mut parents = BTreeSet::new();
         for name in &order {
             let root = roots[name].clone();
@@ -876,6 +979,7 @@ impl AssetIndex {
                 if spots.len() >= MAX_SPOTS {
                     return Err(bad("collectible bound"));
                 }
+                places.push((spots.len(), name.clone(), found.volume.clone()));
                 spots.push(Spot {
                     family: found.family,
                     key: key(&found.id),
@@ -886,6 +990,7 @@ impl AssetIndex {
                     prompt,
                     reward: found.reward,
                     offer,
+                    logics: SpotLogics::default(),
                 });
             }
         }
@@ -927,6 +1032,12 @@ impl AssetIndex {
                 },
             });
         }
+        let message_seconds = if spots.is_empty() {
+            None
+        } else {
+            Some(message_seconds(&mut graph, MESSAGE_LOGIC)?)
+        };
+        self.spot_logics(&mut spots, &places, &startup)?;
         let donut = match donuts.as_slice() {
             [] if !spots.iter().any(|s| s.family == Family::Donut) => None,
             [one] => Some(one.configuration),
@@ -937,9 +1048,159 @@ impl AssetIndex {
             counters,
             donut,
             cinematic_seconds,
+            message_seconds,
         };
         content.validate()?;
         Ok(content)
+    }
+}
+
+impl AssetIndex {
+    /// Each spot's participant logics: the one spawner of the blueprint in
+    /// the spot's prefab instance (or a prefab nested in it), its layout under
+    /// the build rules with every channel reference bound to the spot scene's
+    /// serializers, and the spawner's embedded bus (the creation sub-ID).
+    /// Every spot spawns `collectiblesmessagelogic`; prompt spots also the
+    /// speed check and the collectibles HUD logic. Missing or ambiguous
+    /// spawners fail preparation.
+    fn spot_logics(
+        &mut self,
+        spots: &mut [Spot],
+        places: &[(usize, String, Site)],
+        startup: &[crate::world::StartupEntry],
+    ) -> Result<(), Error> {
+        use crate::participant_logic::{Channel, Field, Layout, Owner, Rules, bind, shape};
+        use nfs_world::replication::entity::{Kind, creation::Asset};
+        let logic_rules = Rules::from_json(&self.identity.participant_logic.to_json())?;
+        let scene_rules = self.identity.scenes.clone();
+        let blueprints = [MESSAGE_LOGIC, SPEED_CHECK, HUD_LOGIC];
+        // Per scene: bundle, catalog and each blueprint's registry reference.
+        let mut registry = BTreeMap::new();
+        for (_, name, _) in places {
+            if registry.contains_key(name) {
+                continue;
+            }
+            let bundle = startup
+                .iter()
+                .position(|e| {
+                    e.kind == crate::world::StartupKind::SubLevel
+                        && e.name.eq_ignore_ascii_case(name)
+                })
+                .and_then(|i| u16::try_from(i + 1).ok())
+                .ok_or_else(|| bad("collectible scene bundle is not loaded"))?;
+            let catalog = self.catalog(name)?;
+            let mut references = BTreeMap::new();
+            for blueprint in blueprints {
+                if let Ok(reference) = self.reference(name, blueprint) {
+                    references.insert(blueprint, reference);
+                }
+            }
+            registry.insert(name.clone(), (bundle, catalog, references));
+        }
+        let mut graph = Graph::new(&mut self.assets);
+        let roots = scene_roots(&mut graph, &scene_rules.level, startup)?;
+        let mut scenes = SceneLookup {
+            roots: roots.clone(),
+            rules: &scene_rules,
+            endpoints: BTreeMap::new(),
+            loaded: BTreeSet::new(),
+        };
+        let mut shapes = BTreeMap::new();
+        for blueprint in blueprints {
+            let nodes = graph.read(Site::root(blueprint))?;
+            let (buses, fields) = shape(&nodes, &logic_rules)?;
+            let references = graph.links(&fields[0].0, logic_rules.root_channels)?;
+            shapes.insert(blueprint, (nodes, buses, fields, references));
+        }
+        let mut scene_nodes: BTreeMap<String, Vec<Node>> = BTreeMap::new();
+        for (index, name, volume) in places {
+            if !scene_nodes.contains_key(name) {
+                let root = roots
+                    .get(name)
+                    .ok_or_else(|| bad("collectible scene missing"))?
+                    .clone();
+                scene_nodes.insert(name.clone(), graph.read(root)?);
+            }
+            let nodes = &scene_nodes[name];
+            let spot = spots
+                .get_mut(*index)
+                .ok_or_else(|| bad("collectible spot index"))?;
+            let (bundle, catalog, references) = &registry[name];
+            let wanted: &[&str] = if spot.prompt.is_some() {
+                &blueprints
+            } else {
+                &blueprints[..1]
+            };
+            for &blueprint in wanted {
+                let mut spawners = vec![];
+                for node in nodes.iter().filter(|n| {
+                    logic_rules.spawners.contains(&n.object.class) && in_instance(&n.site, volume)
+                }) {
+                    if graph.target_field(&node.site, "ParticipantLogicBlueprint")?
+                        == (blueprint.to_owned(), 0)
+                    {
+                        spawners.push(node.site.clone());
+                    }
+                }
+                let [spawner] = spawners.as_slice() else {
+                    return Err(bad(&format!(
+                        "{}: missing or ambiguous {blueprint} spawner",
+                        spot.id
+                    )));
+                };
+                let (logic_nodes, buses, fields, refs) = &shapes[blueprint];
+                let targets = graph.links(spawner, logic_rules.spawner_channels)?;
+                let bound = bind(&mut graph, logic_nodes, refs.clone(), targets)?;
+                let mut layout_fields = Vec::with_capacity(fields.len());
+                for (site, kind) in fields {
+                    let channel = match bound.get(site) {
+                        Some(target) => {
+                            let (content_key, serializer) = scenes.endpoint(&mut graph, target)?;
+                            Some(Channel::Scene {
+                                content_key,
+                                serializer,
+                            })
+                        }
+                        None => None,
+                    };
+                    if (*kind == Kind::RpcReference) != channel.is_some() {
+                        return Err(bad("collectible logic channel layout"));
+                    }
+                    layout_fields.push(Field {
+                        kind: *kind,
+                        channel,
+                    });
+                }
+                let reference = references
+                    .get(blueprint)
+                    .ok_or_else(|| bad(&format!("{blueprint} is not registered in {name}")))?;
+                let layout = Layout {
+                    asset: Asset {
+                        bundle: *bundle,
+                        type_id: u16::try_from(reference.class_id)
+                            .map_err(|_| bad("collectible logic class ID"))?,
+                        local_index: u16::try_from(reference.local_index)
+                            .map_err(|_| bad("collectible logic ordinal"))?,
+                    },
+                    catalog: catalog.clone(),
+                    scene_content_key: crate::assets::scene_key(name),
+                    owner: Owner::Scene,
+                    bus_count: *buses,
+                    fields: layout_fields,
+                };
+                layout.profile()?;
+                let logic = SpotLogic {
+                    layout,
+                    sub_id: scenes.embedded_bus(&mut graph, spawner)?,
+                };
+                match blueprint {
+                    MESSAGE_LOGIC => spot.logics.message = Some(logic),
+                    SPEED_CHECK => spot.logics.speed_check = Some(logic),
+                    _ => spot.logics.hud = Some(logic),
+                }
+            }
+        }
+        Ok(())
     }
 }
 

@@ -38,6 +38,10 @@ pub(super) struct State {
     /// Cinematic results due at a world time (ms); the participant's offers
     /// are withdrawn until then.
     cinematics: BTreeMap<(u16, u32), u64>,
+    /// Live spot logics: (participant, spot key, logic) -> ghost.
+    logics: BTreeMap<(u16, u32, crate::collectibles::Logic), u16>,
+    /// Message logics' deletion times (world ms), by ghost.
+    message_until: BTreeMap<u16, u64>,
 }
 
 impl State {
@@ -65,8 +69,16 @@ impl State {
 
 /// Offers held by this connection: (participant, spot key).
 type Offers = BTreeSet<(u16, u32)>;
-/// An offer pass: its calls and the offers they leave.
-type OfferPass = (Vec<nfs_world::participants::HostRpc>, Offers);
+/// An offer pass: its calls, the offers they leave and who the spot logics
+/// are wanted for.
+pub(super) struct OfferPass {
+    pub calls: Vec<nfs_world::participants::HostRpc>,
+    pub offered: Offers,
+    /// Inside a prompt spot and not in a cinematic: the speed-check logic.
+    pub checking: Offers,
+    /// Of those, slower than the speed check (the checked set): the HUD logic.
+    pub slow: Offers,
+}
 /// A committed completion: its calls, the sent state and offers they leave.
 type CommittedSpots = (
     Vec<nfs_world::participants::HostRpc>,
@@ -280,6 +292,8 @@ impl PlayerListener {
         velocity: &dyn Fn(u16) -> Option<[f32; 3]>,
     ) -> Result<OfferPass, replication::Error> {
         let mut want = BTreeSet::new();
+        let mut checking = BTreeSet::new();
+        let mut slow = BTreeSet::new();
         for &(participant, site) in inside {
             let Some(spot) = content.spot_at_volume(site) else {
                 continue;
@@ -295,7 +309,12 @@ impl PlayerListener {
             }
             let done =
                 collected.contains(&spot.key) || self.collectibles.requested.contains(&spot.key);
-            if crate::collectibles::Content::offered(spot, velocity(participant), done) {
+            let velocity = velocity(participant);
+            checking.insert((participant, spot.key));
+            if crate::collectibles::Content::offered(spot, velocity, false) {
+                slow.insert((participant, spot.key));
+            }
+            if crate::collectibles::Content::offered(spot, velocity, done) {
                 want.insert((participant, spot.key));
             }
         }
@@ -323,7 +342,12 @@ impl PlayerListener {
                 offered.insert((participant, key));
             }
         }
-        Ok((calls, offered))
+        Ok(OfferPass {
+            calls,
+            offered,
+            checking,
+            slow,
+        })
     }
 
     /// A committed completion's calls in the official frame order (E1285:
@@ -475,19 +499,144 @@ impl PlayerListener {
         let mut sent = self.collectibles.sent.clone();
         let mut calls = content.update(self.players.objects(), &collected, &mut sent)?;
         let velocity = |participant| self.owned_velocity(participant);
-        let (offers, offered) = self.offer_calls(&content, &inside, &collected, &velocity)?;
-        calls.extend(offers);
+        let pass = self.offer_calls(&content, &inside, &collected, &velocity)?;
+        calls.extend(pass.calls);
+        let offered = pass.offered;
         if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len()) {
+            return Ok(());
+        }
+        let mut players = self.players.clone();
+        let mut logics = self.collectibles.logics.clone();
+        let mut until = self.collectibles.message_until.clone();
+        let (records, deleted) = spot_logic_changes(
+            &content,
+            &mut players,
+            &mut logics,
+            &mut until,
+            [
+                (Logic::SpeedCheck, &pass.checking),
+                (Logic::Hud, &pass.slow),
+            ],
+            world_ms,
+        )?;
+        let mut sections = split_scenes(records, nfs_world::application::OUTBOUND_FRAME_BITS - 96)?;
+        if !deleted.is_empty() {
+            sections.push(Section {
+                float_bits: None,
+                flag: false,
+                setup: None,
+                records: vec![],
+                deleted,
+            });
+        }
+        if sections.len() > MAX_PENDING.saturating_sub(self.pending.len()) {
             return Ok(());
         }
         for call in &calls {
             call.encode()?;
         }
         self.pending_rpcs.extend(calls);
+        self.pending.extend(sections);
+        self.players = players;
         self.collectibles.sent = sent;
         self.collectibles.offered = offered;
+        self.collectibles.logics = logics;
+        self.collectibles.message_until = until;
         Ok(())
     }
+
+    /// A committed completion's message logic, created with its notifications
+    /// for the completing participant (E1285: in the collected frame), when
+    /// the commit newly collected the spot.
+    pub(super) fn spawn_message_logic(
+        &self,
+        players: &mut Players,
+        request: &Request,
+        after: &crate::persistent::Loaded,
+    ) -> Result<Option<(u32, nfs_world::replication::Record)>, replication::Error> {
+        let crate::net::items::story::Action::Collect { key } = request.action else {
+            return Ok(None);
+        };
+        let (Some(content), Some(before)) = (
+            request.progression.collectibles.as_ref(),
+            self.persistent.as_deref(),
+        ) else {
+            return Ok(None);
+        };
+        if stored(before)?.contains(&key) || !stored(after)?.contains(&key) {
+            return Ok(None);
+        }
+        Ok(content
+            .spawn(players, key, Logic::Message, request.participant)?
+            .map(|record| (key, record)))
+    }
+
+    /// Track a created message logic until its lifetime has run.
+    pub(super) fn message_logic_created(&mut self, participant: u16, key: u32, ghost: u16) {
+        let seconds = self
+            .progression
+            .as_ref()
+            .and_then(|p| p.collectibles.as_ref())
+            .and_then(|c| c.message_seconds())
+            .unwrap_or(0.);
+        let until = self
+            .world_ms
+            .saturating_add((f64::from(seconds) * 1000.).round() as u64);
+        self.collectibles
+            .logics
+            .insert((participant, key, Logic::Message), ghost);
+        self.collectibles.message_until.insert(ghost, until);
+    }
+}
+
+use crate::collectibles::Logic;
+
+/// Bring the live spot logics to what is wanted: speed-check and HUD logics
+/// for the given (participant, spot) sets, message logics until their
+/// lifetime ran; a departed participant's logics go. Returns the creations
+/// and the deleted ghosts.
+fn spot_logic_changes(
+    content: &crate::collectibles::Content,
+    players: &mut Players,
+    logics: &mut BTreeMap<(u16, u32, Logic), u16>,
+    until: &mut BTreeMap<u16, u64>,
+    wanted: [(Logic, &BTreeSet<(u16, u32)>); 2],
+    world_ms: u64,
+) -> Result<(Vec<nfs_world::replication::Record>, Vec<u16>), replication::Error> {
+    let mut deleted = vec![];
+    let live: Vec<_> = logics.iter().map(|(&k, &g)| (k, g)).collect();
+    for ((participant, key, logic), ghost) in live {
+        let keep = players.objects().get(participant).is_some()
+            && match logic {
+                Logic::Message => until.get(&ghost).is_some_and(|&at| at > world_ms),
+                _ => wanted
+                    .iter()
+                    .any(|(l, set)| *l == logic && set.contains(&(participant, key))),
+            };
+        if !keep {
+            logics.remove(&(participant, key, logic));
+            until.remove(&ghost);
+            if players.objects().get(ghost).is_some() {
+                players.remove_entities(&[ghost])?;
+                deleted.push(ghost);
+            }
+        }
+    }
+    let mut records = vec![];
+    for (logic, set) in wanted {
+        for &(participant, key) in set {
+            if logics.contains_key(&(participant, key, logic))
+                || logics.len() >= 3 * crate::collectibles::MAX_TRACKED
+            {
+                continue;
+            }
+            if let Some(record) = content.spawn(players, key, logic, participant)? {
+                logics.insert((participant, key, logic), record.id);
+                records.push(record);
+            }
+        }
+    }
+    Ok((records, deleted))
 }
 
 impl PlayerListener {

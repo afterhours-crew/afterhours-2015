@@ -41,9 +41,22 @@ pub const MAX_TRACKED: usize = 64;
 /// last motion sample into a full turn.
 pub const MAX_STEP_SECONDS: f32 = 0.25;
 
+/// A spot participant logic (E1285 creations).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Logic {
+    /// `collectiblesmessagelogic`: at the completion, for `message_seconds`.
+    Message,
+    /// `vehiclespeedchecklogic`: while inside a prompt spot.
+    SpeedCheck,
+    /// `collectibleshudlogic`: while in the speed-checked set.
+    Hud,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Content {
     content: nfs_content::collectibles::Content,
+    /// The creation codec of each spot logic, derived from its layout.
+    codecs: BTreeMap<(u32, Logic), nfs_world::replication::entity::creation::Content>,
 }
 // The donut thresholds are validated finite, so equality is an equivalence.
 impl Eq for Content {}
@@ -59,7 +72,21 @@ impl Content {
         content
             .validate()
             .map_err(|_| crate::Failure::ProfileConfig)?;
-        Ok(Self { content })
+        let mut codecs = BTreeMap::new();
+        for spot in &content.spots {
+            for (logic, layout) in [
+                (Logic::Message, &spot.logics.message),
+                (Logic::SpeedCheck, &spot.logics.speed_check),
+                (Logic::Hud, &spot.logics.hud),
+            ] {
+                let Some(layout) = layout else {
+                    continue;
+                };
+                let codec = codec(&layout.layout).map_err(|_| crate::Failure::ProfileConfig)?;
+                codecs.insert((spot.key, logic), codec);
+            }
+        }
+        Ok(Self { content, codecs })
     }
     /// Refuse a spot whose volume is not one the host assigns: its crossings
     /// would never arrive.
@@ -222,6 +249,97 @@ impl Content {
             sent.counters.insert(counter.family, value);
         }
         Ok(out)
+    }
+}
+
+/// The creation codec of one spot logic layout (its scene bundle catalog and
+/// serializer profile).
+fn codec(
+    layout: &nfs_content::participant_logic::Layout,
+) -> Result<nfs_world::replication::entity::creation::Content, Error> {
+    use nfs_world::replication::entity::creation::{Catalog, Content as Codec};
+    let entries = layout
+        .catalog
+        .iter()
+        .map(|&(a, b)| {
+            Ok((
+                u16::try_from(a).map_err(|_| Error::Bound)?,
+                u16::try_from(b).map_err(|_| Error::Bound)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    Codec::new(
+        vec![Catalog::new(layout.asset.bundle, &entries)?],
+        vec![(layout.asset, layout.profile().map_err(|_| Error::Shape)?)],
+    )
+}
+
+impl Content {
+    /// The seconds a message logic lives.
+    pub fn message_seconds(&self) -> Option<f32> {
+        self.content.message_seconds
+    }
+
+    /// Create one spot logic for `participant`: an entity creation with the
+    /// spot scene as blueprint, the spawner's sub-ID and its channel
+    /// references on the scene's serializers (E1285: e.g. Donut_009's message
+    /// logic, blueprint D2_Donuts, sub-ID 17). `None` when the spot has no
+    /// such logic or its scene does not exist yet.
+    pub fn spawn(
+        &self,
+        players: &mut nfs_world::replication::players::Players,
+        key: u32,
+        logic: Logic,
+        participant: u16,
+    ) -> Result<Option<nfs_world::replication::Record>, Error> {
+        use nfs_content::events::Binding;
+        use nfs_content::participant_logic::Channel;
+        let (Some(spot), Some(codec)) = (self.spot(key), self.codecs.get(&(key, logic))) else {
+            return Ok(None);
+        };
+        let layout = match logic {
+            Logic::Message => &spot.logics.message,
+            Logic::SpeedCheck => &spot.logics.speed_check,
+            Logic::Hud => &spot.logics.hud,
+        };
+        let Some(logic) = layout else {
+            return Ok(None);
+        };
+        let world = players.objects();
+        let Some(scene) = world.scene(logic.layout.scene_content_key) else {
+            return Ok(None);
+        };
+        let sub_id = logic.sub_id;
+        let fields = logic.layout.fields.iter().map(|f| {
+            let binding = f.channel.as_ref().map(|channel| match *channel {
+                Channel::Scene {
+                    content_key,
+                    serializer,
+                } => Binding::Scene {
+                    content_key,
+                    serializer,
+                },
+                Channel::Participant { serializer } => Binding::Participant { serializer },
+            });
+            (f.kind, binding, None)
+        });
+        let creation = crate::event_logic::logic_creation_fields(
+            logic.layout.asset,
+            (sub_id, logic.layout.bus_count),
+            scene,
+            participant,
+            fields,
+            |binding| match binding {
+                Binding::Scene {
+                    content_key,
+                    serializer,
+                } => world
+                    .scene_endpoint(content_key, serializer)
+                    .ok_or(Error::UnknownObject),
+                _ => Err(Error::Unsupported),
+            },
+        )?;
+        Ok(players.spawn_entities(vec![creation], codec)?.pop())
     }
 }
 
