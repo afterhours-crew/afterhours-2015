@@ -1504,7 +1504,7 @@ fn donut_sound_lifecycle_is_owned_and_atomic() {
 }
 
 #[test]
-fn cinematic_membership_uses_categories_and_preserves_narrative_and_event_volumes() {
+fn cinematic_membership_withdraws_notification_gates_and_preserves_activity_occupancy() {
     use nfs_content::events::discovery::{membership, volumes::Binding};
     use nfs_world::replication::sublevel;
     let (_, _, empty) = crate::progression::tests::local();
@@ -1520,54 +1520,69 @@ fn cinematic_membership_uses_categories_and_preserves_narrative_and_event_volume
         "ops": [ {"Fact": {"Player": identity}}, {"Fact": {"GameMode": {"categories": [42], "all": false}}}, {"Combine": ["Difference", 0, 1]} ], "ranges": [], "empty_sets": []
     })).unwrap();
     prologue.volumes = crate::prologue::volumes::WorldVolumes {
-        spots: BTreeSet::from([site(10)]),
+        spots: BTreeSet::from([site(10), site(59)]),
         activities: BTreeSet::from([site(60), site(61), site(62)]),
         events: BTreeSet::from([site(63)]),
-        spot_memberships: vec![Binding {
-            endpoint: site(10),
-            program,
-        }],
+        spot_memberships: [10, 59]
+            .map(|index| Binding {
+                endpoint: site(index),
+                program: program.clone(),
+            })
+            .to_vec(),
         spot_player_manager: Some(identity),
-        driving_order: vec![site(10), site(60), site(61), site(62)],
+        driving_order: vec![site(10), site(59), site(60), site(61), site(62)],
         ..Default::default()
     };
     let activity_scene = nfs_content::assets::scene_key("levels/genesis01/activities");
-    prologue.mode_notifications = vec![
+    let event_scene = nfs_content::assets::scene_key("levels/genesis01/events");
+    let collectible_scene = nfs_content::assets::scene_key("levels/genesis01/collectibles");
+    prologue.mode_notifications = [
+        (event_scene, 2),
+        (event_scene, 10),
+        (collectible_scene, 2),
+        (activity_scene, 1),
+    ]
+    .map(|(scene, serializer)| {
         (
-            SCENE,
+            scene,
             nfs_content::events::intro::ModeNotification {
-                serializer: 50,
+                serializer,
                 categories: BTreeSet::from([42]),
                 all: false,
             },
-        ),
-        (
-            activity_scene,
-            nfs_content::events::intro::ModeNotification {
-                serializer: 1,
-                categories: BTreeSet::from([42]),
-                all: false,
-            },
-        ),
-    ];
-    let profiles = sublevel::Content::new(vec![(
-        activity_scene,
-        sublevel::Profile::new(false, &[sublevel::Kind::Noop, sublevel::Kind::RpcBool]).unwrap(),
-    )])
-    .unwrap();
-    let creation = sublevel::ordinary::creation(
-        2000,
-        activity_scene,
-        None,
-        nfs_protocol::world::rpc::Serial::new(0).unwrap(),
-        &sublevel::ordinary::unpopulated(profiles.profile(activity_scene).unwrap()).unwrap(),
-        &profiles,
-    )
-    .unwrap();
-    listener
-        .players
-        .create_scenes(&[2000], vec![creation], &profiles)
+        )
+    })
+    .to_vec();
+    for (ordinal, (scene, count)) in [
+        (event_scene, 11),
+        (collectible_scene, 3),
+        (activity_scene, 2),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source_id = 2000 + ordinal as u16;
+        let mut fields = vec![sublevel::Kind::RpcBool; count];
+        fields[0] = sublevel::Kind::Noop;
+        let profiles = sublevel::Content::new(vec![(
+            scene,
+            sublevel::Profile::new(false, &fields).unwrap(),
+        )])
         .unwrap();
+        let creation = sublevel::ordinary::creation(
+            source_id,
+            scene,
+            None,
+            nfs_protocol::world::rpc::Serial::new(0).unwrap(),
+            &sublevel::ordinary::unpopulated(profiles.profile(scene).unwrap()).unwrap(),
+            &profiles,
+        )
+        .unwrap();
+        listener
+            .players
+            .create_scenes(&[source_id], vec![creation], &profiles)
+            .unwrap();
+    }
     let mut activities = crate::activities::tests::activities();
     for (index, activity) in activities.activities.iter_mut().enumerate() {
         activity.volume = site(60 + index);
@@ -1629,6 +1644,8 @@ fn cinematic_membership_uses_categories_and_preserves_narrative_and_event_volume
             .1
     };
     let activity_ghost = listener.players.objects().scene(activity_scene).unwrap();
+    let event_ghost = listener.players.objects().scene(event_scene).unwrap();
+    let collectible_ghost = listener.players.objects().scene(collectible_scene).unwrap();
     let describe = |calls: Vec<HostRpc>| {
         calls
             .into_iter()
@@ -1643,10 +1660,11 @@ fn cinematic_membership_uses_categories_and_preserves_narrative_and_event_volume
     assert_eq!(
         describe(calls),
         [
-            (scene, selector(50), 0, None),
+            (event_ghost, 1, 0, None),
+            (event_ghost, 9, 0, None),
             (scene, selector(10), 1, Some(participant)),
-            (scene, selector(60), 1, Some(participant)),
-            (scene, selector(61), 1, Some(participant)),
+            (collectible_ghost, 1, 0, None),
+            (scene, selector(59), 1, Some(participant)),
             (activity_ghost, 0, 0, None)
         ]
     );
@@ -1659,6 +1677,16 @@ fn cinematic_membership_uses_categories_and_preserves_narrative_and_event_volume
         "event volume remains"
     );
     assert!(!volumes.member(participant, site(10)));
+    assert!(
+        !volumes.member(participant, site(59)),
+        "notification gate withdraws"
+    );
+    for index in [60, 61] {
+        assert!(
+            volumes.member(participant, site(index)),
+            "activity main volume remains"
+        );
+    }
     state
         .runs
         .get_mut(&(participant, key("Donut_101")))
@@ -1676,14 +1704,15 @@ fn cinematic_membership_uses_categories_and_preserves_narrative_and_event_volume
     assert_eq!(
         describe(calls),
         [
-            (scene, selector(50), 1, None),
+            (event_ghost, 1, 1, None),
+            (event_ghost, 9, 1, None),
             (scene, selector(10), 0, Some(participant)),
-            (scene, selector(60), 0, Some(participant)),
-            (scene, selector(61), 0, Some(participant)),
+            (collectible_ghost, 1, 1, None),
+            (scene, selector(59), 0, Some(participant)),
             (activity_ghost, 0, 1, None)
         ]
     );
-    for index in [10, 60, 61, 62, 63] {
+    for index in [10, 59, 60, 61, 62, 63] {
         assert!(volumes.member(participant, site(index)));
     }
 }

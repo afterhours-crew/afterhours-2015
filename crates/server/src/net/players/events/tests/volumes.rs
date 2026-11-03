@@ -300,3 +300,58 @@ fn held_mode_categories_distinguish_any_all_release_and_unknown_content() {
         Some(false)
     );
 }
+
+#[test]
+fn event_mode_withdraws_notification_gates_but_keeps_activity_main_volumes() {
+    let mut h = started();
+    configure(&mut h);
+    let main: BTreeSet<_> = [COUNT - 1, COUNT]
+        .map(|serializer| Endpoint {
+            scene_key: SPOTS,
+            serializer,
+        })
+        .into();
+    let mut activities = crate::activities::tests::activities();
+    for (activity, volume) in activities.activities.iter_mut().zip(main.iter()) {
+        activity.volume = *volume;
+    }
+    h.listener.progression = Some(Arc::new(
+        crate::progression::Content::from_json(&crate::progression::tests::combined())
+            .unwrap()
+            .with_activities(crate::activities::Content::new(activities).unwrap()),
+    ));
+    let prologue = Arc::make_mut(h.listener.prologue.as_mut().unwrap());
+    prologue.volumes.spots.retain(|s| !main.contains(s));
+    prologue
+        .volumes
+        .spot_memberships
+        .retain(|b| !main.contains(&b.endpoint));
+    prologue.volumes.activities = main.clone();
+    prologue.mode_notifications.push((
+        nfs_content::assets::scene_key("levels/genesis01/activities"),
+        nfs_content::events::intro::ModeNotification {
+            serializer: 1,
+            categories: BTreeSet::from([41]),
+            all: false,
+        },
+    ));
+    h.listener.pending_rpcs.clear();
+    for held in [false, true, false] {
+        h.listener
+            .event_state
+            .entries
+            .get_mut(&h.participant)
+            .unwrap()
+            .race
+            .as_mut()
+            .unwrap()
+            .flags = held;
+        h.listener.advance_world_volumes(5_000).unwrap();
+        h.listener.advance_world_volumes(5_100).unwrap();
+        assert_eq!(members(&h), if held { 0 } else { COUNT - main.len() });
+        for &volume in &main {
+            assert!(h.listener.world_volumes.member(h.participant, volume));
+        }
+        h.listener.pending_rpcs.clear();
+    }
+}
