@@ -85,15 +85,10 @@ async fn post_race_snapshot_upload_over_loopback_is_stored() {
     let address = listener.local_addr().unwrap();
     let mut client = TcpStream::connect(address).await.unwrap();
     let (stream, _) = listener.accept().await.unwrap();
-    let task = tokio::spawn(async move {
-        serve(
-            stream,
-            &records,
-            &[1; 32],
-            Instant::now() + Duration::from_secs(5),
-        )
-        .await
-    });
+    let task =
+        tokio::spawn(
+            async move { serve_one(stream, &records, &[1; 32], Duration::from_secs(5)).await },
+        );
     let request = upload(
         &address.to_string(),
         PERSONA,
@@ -112,7 +107,7 @@ async fn post_race_snapshot_upload_over_loopback_is_stored() {
     .await
     .unwrap()
     .unwrap();
-    let observed = task.await.unwrap();
+    let observed = task.await.unwrap().first.unwrap();
     assert_eq!(observed.stop, Stop::Stored, "the upload is accepted");
     assert!(
         reply.starts_with(b"HTTP/1.1 201 Created\r\n"),
@@ -183,8 +178,7 @@ fn upsert_replies_201_then_200_with_the_record_description() {
             "x-lastupdate",
             "etag",
             "content-type",
-            "content-length",
-            "connection"
+            "content-length"
         ]
     );
     let header = |name: &str| headers.iter().find(|(k, _)| k == name).unwrap().1.clone();
@@ -358,4 +352,239 @@ fn screenshots_are_owner_bound_jpeg_uploads_within_the_body_bound() {
         at(&request, &LocalRecords::new(PERSONA, ACCOUNT).unwrap(), 5),
         Err(Stop::UnsupportedRequest)
     );
+}
+
+/// Read one HTTP response (head and `Content-Length` body) from a kept-alive
+/// connection, without waiting for it to close.
+async fn read_reply(client: &mut TcpStream, buffer: &mut Vec<u8>) -> Vec<u8> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(end) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = std::str::from_utf8(&buffer[..end])
+                .unwrap()
+                .to_ascii_lowercase();
+            let length: usize = head
+                .split("\r\n")
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            if buffer.len() >= end + 4 + length {
+                return buffer.drain(..end + 4 + length).collect();
+            }
+        }
+        let mut chunk = [0u8; 4096];
+        let n = timeout_at(deadline, client.read(&mut chunk))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(n > 0, "the connection closed before the reply");
+        buffer.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// F3 (findings lane, 2026-11-03): the official ByteVault service answered
+/// record requests without a `connection` header and kept the connection
+/// for the next request, closing it 36.0 s after the last reply (E1283
+/// packet listings). The client's post-race upload sequence (`PUT <RECN>`,
+/// `PUT <RECN>p`, later `GET`s) completes on one connection; the host closes
+/// it when idle, and at once when the client asks to close.
+#[tokio::test]
+async fn the_upload_sequence_reuses_one_kept_alive_connection() {
+    let (_temp, records) = setup();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let authority = address.to_string();
+    let mut client = TcpStream::connect(address).await.unwrap();
+    let (stream, _) = listener.accept().await.unwrap();
+    let served = {
+        let records = records.clone();
+        tokio::spawn(
+            async move { serve_one(stream, &records, &[1; 32], Duration::from_secs(5)).await },
+        )
+    };
+    let picture = jpeg(154_835, 0x5a);
+    let thumbnail = jpeg(48_000, 0x33);
+    let mut buffer = Vec::new();
+    let mut statuses = Vec::new();
+    for request in [
+        upload(&authority, PERSONA, PERSONA, "1761118161", &picture),
+        upload(&authority, PERSONA, PERSONA, "1761118161p", &thumbnail),
+        swap(
+            &download(PERSONA, PERSONA, "1761118161p"),
+            AUTHORITY,
+            &authority,
+        ),
+        swap(&download(PERSONA, PERSONA, "0002p"), AUTHORITY, &authority),
+        // The repeat of the event overwrites on the same connection.
+        upload(&authority, PERSONA, PERSONA, "1761118161", &picture),
+    ] {
+        for chunk in request.chunks(16 * 1024) {
+            client.write_all(chunk).await.unwrap();
+        }
+        let reply = read_reply(&mut client, &mut buffer).await;
+        let (status, headers, _) = parts(&reply);
+        assert!(
+            !headers.iter().any(|(k, _)| k == "connection"),
+            "{status}: kept alive"
+        );
+        statuses.push(status);
+    }
+    assert_eq!(
+        statuses,
+        [
+            "HTTP/1.1 201 Created",
+            "HTTP/1.1 201 Created",
+            "HTTP/1.1 200 OK",
+            "HTTP/1.1 404 Not Found",
+            "HTTP/1.1 200 OK"
+        ]
+    );
+    // Idle: the host closes the connection (100 ms in this test, 36 s live).
+    let mut tail = Vec::new();
+    timeout_at(
+        Instant::now() + Duration::from_secs(5),
+        client.read_to_end(&mut tail),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(tail.is_empty());
+    let served = served.await.unwrap();
+    assert_eq!(
+        served.stops,
+        [
+            Stop::Stored,
+            Stop::Stored,
+            Stop::Record,
+            Stop::MissingRecord,
+            Stop::Stored,
+            Stop::Idle
+        ]
+    );
+    assert_eq!(IDLE, Duration::from_secs(36));
+
+    // A client that asks to close gets `Connection: close` and the close.
+    let mut client = TcpStream::connect(address).await.unwrap();
+    let (stream, _) = listener.accept().await.unwrap();
+    let served = {
+        let records = records.clone();
+        tokio::spawn(
+            async move { serve_one(stream, &records, &[1; 32], Duration::from_secs(5)).await },
+        )
+    };
+    let request = swap(
+        &download(PERSONA, PERSONA, "1761118161p"),
+        "X-USER-TYPE",
+        "Connection: close\r\nX-USER-TYPE",
+    );
+    let request = swap(&request, AUTHORITY, &authority);
+    client.write_all(&request).await.unwrap();
+    let mut reply = Vec::new();
+    timeout_at(
+        Instant::now() + Duration::from_secs(5),
+        client.read_to_end(&mut reply),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let (status, headers, _) = parts(&reply);
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    assert!(headers.contains(&("connection".into(), "close".into())));
+    assert_eq!(served.await.unwrap().stops, [Stop::Record]);
+
+    // Two requests in one write are answered in order.
+    let mut client = TcpStream::connect(address).await.unwrap();
+    let (stream, _) = listener.accept().await.unwrap();
+    let served =
+        tokio::spawn(
+            async move { serve_one(stream, &records, &[1; 32], Duration::from_secs(5)).await },
+        );
+    let mut both = swap(
+        &download(PERSONA, PERSONA, "1761118161"),
+        AUTHORITY,
+        &authority,
+    );
+    both.extend(swap(
+        &download(PERSONA, PERSONA, "missing"),
+        AUTHORITY,
+        &authority,
+    ));
+    client.write_all(&both).await.unwrap();
+    let mut buffer = Vec::new();
+    let first = read_reply(&mut client, &mut buffer).await;
+    let second = read_reply(&mut client, &mut buffer).await;
+    assert!(first.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    assert!(second.starts_with(b"HTTP/1.1 404 Not Found\r\n"));
+    drop(client);
+    assert_eq!(
+        served.await.unwrap().stops,
+        [Stop::Record, Stop::MissingRecord, Stop::PeerClosed]
+    );
+}
+
+/// A kept-alive connection is bounded: it closes after `MAX_EXCHANGES`
+/// requests, and a refused request still closes it at once.
+#[tokio::test]
+async fn a_kept_alive_connection_is_bounded() {
+    let (_temp, records) = setup();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let authority = address.to_string();
+    let mut client = TcpStream::connect(address).await.unwrap();
+    let (stream, _) = listener.accept().await.unwrap();
+    let served = {
+        let records = records.clone();
+        tokio::spawn(
+            async move { serve_one(stream, &records, &[1; 32], Duration::from_secs(5)).await },
+        )
+    };
+    let request = swap(
+        &download(PERSONA, PERSONA, "missing"),
+        AUTHORITY,
+        &authority,
+    );
+    let mut buffer = Vec::new();
+    for _ in 0..MAX_EXCHANGES {
+        client.write_all(&request).await.unwrap();
+        read_reply(&mut client, &mut buffer).await;
+    }
+    let mut tail = Vec::new();
+    timeout_at(
+        Instant::now() + Duration::from_secs(5),
+        client.read_to_end(&mut tail),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(tail.is_empty());
+    let stops = served.await.unwrap().stops;
+    assert_eq!(stops.len(), MAX_EXCHANGES + 1);
+    assert_eq!(stops.last(), Some(&Stop::ExchangeLimit));
+
+    // Another owner's record is refused and the connection closes.
+    let mut client = TcpStream::connect(address).await.unwrap();
+    let (stream, _) = listener.accept().await.unwrap();
+    let served =
+        tokio::spawn(
+            async move { serve_one(stream, &records, &[1; 32], Duration::from_secs(5)).await },
+        );
+    client
+        .write_all(&swap(
+            &download(PERSONA, PERSONA + 1, "x"),
+            AUTHORITY,
+            &authority,
+        ))
+        .await
+        .unwrap();
+    let mut reply = Vec::new();
+    timeout_at(
+        Instant::now() + Duration::from_secs(5),
+        client.read_to_end(&mut reply),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(reply.starts_with(b"HTTP/1.1 403 Forbidden\r\n"));
+    assert_eq!(served.await.unwrap().stops, [Stop::Forbidden]);
 }

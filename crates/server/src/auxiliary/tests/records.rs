@@ -226,13 +226,7 @@ async fn fragmented_upload_and_disconnect_preserve_transaction_boundary() {
         let (stream, _) = listener.accept().await.unwrap();
         let records = records.clone();
         let task = tokio::spawn(async move {
-            serve(
-                stream,
-                &records,
-                &[1; 32],
-                Instant::now() + Duration::from_secs(3),
-            )
-            .await
+            serve_one(stream, &records, &[1; 32], Duration::from_secs(3)).await
         });
         let request = put(&address.to_string(), 7, 7, &payload);
         let sent = if complete {
@@ -252,7 +246,7 @@ async fn fragmented_upload_and_disconnect_preserve_transaction_boundary() {
         .await
         .unwrap()
         .unwrap();
-        let observed = task.await.unwrap();
+        let observed = task.await.unwrap().first.unwrap();
         assert_eq!(
             observed.stop,
             if complete {

@@ -28,8 +28,21 @@ pub const MAX_HEADER_BYTES: usize = 8192;
 pub const MAX_BODY_BYTES: usize = nfs_storage::records::MAX_RECORD_BYTES;
 pub const MAX_REQUEST_BYTES: usize = MAX_HEADER_BYTES + MAX_BODY_BYTES;
 const MAX_HEADERS: usize = 32;
-const MAX_CONNECTIONS: usize = 4;
+/// Open connections at once. A kept-alive connection holds its slot while it
+/// waits for the client's next request.
+const MAX_CONNECTIONS: usize = 8;
+/// Record operations (blocking storage) at once.
+const MAX_WORKERS: usize = 4;
+/// One request, from its first awaited byte to the last response byte.
 const DEADLINE: Duration = Duration::from_secs(10);
+/// How long a kept-alive connection waits for the next request. The official
+/// ByteVault service kept a connection open after its record replies and
+/// closed it 36.0 s after the last one (E1283 packet listings of port 42210:
+/// 39 idle closes at 35.999-36.061 s; one connection carried up to 108
+/// requests).
+pub const IDLE: Duration = Duration::from_secs(36);
+/// Requests one connection may carry before the host closes it.
+const MAX_EXCHANGES: usize = 256;
 pub const NO_MATCHING_RECORD: u32 = 0x0012_001f;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,8 +62,23 @@ pub enum Stop {
     ExtraBytes,
     PeerClosed,
     Deadline,
+    /// A kept-alive connection saw no further request within [`IDLE`].
+    Idle,
+    /// The connection carried [`MAX_EXCHANGES`] requests.
+    ExchangeLimit,
     IoError,
     NonLoopback,
+}
+impl Stop {
+    /// A record reply after which the connection stays open for the next
+    /// request (official ByteVault: no `connection` header on its record
+    /// replies, 200, 201 and 404 alike).
+    fn keeps_alive(self) -> bool {
+        matches!(
+            self,
+            Stop::Record | Stop::MissingRecord | Stop::Stored | Stop::Deleted
+        )
+    }
 }
 pub struct Observation {
     pub stop: Stop,
@@ -73,7 +101,7 @@ impl LocalRecords {
             persona,
             account,
             storage: None,
-            workers: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            workers: Arc::new(Semaphore::new(MAX_WORKERS)),
         })
     }
     pub fn with_storage(mut self, repository: Arc<dyn Repository>, account: AccountId) -> Self {
@@ -115,6 +143,8 @@ enum Route<'a> {
 struct Request<'a> {
     host: &'a [u8],
     route: Route<'a>,
+    /// The client asked to close the connection after this reply.
+    close: bool,
 }
 
 fn integer(bytes: &[u8]) -> Result<i64, Stop> {
@@ -131,7 +161,16 @@ fn integer(bytes: &[u8]) -> Result<i64, Stop> {
     Ok(value)
 }
 
+/// One complete request that is exactly `bytes`.
 fn inspect(bytes: &[u8]) -> Result<Option<Request<'_>>, Stop> {
+    match parse(bytes)? {
+        Some((_, length)) if length != bytes.len() => Err(Stop::ExtraBytes),
+        parsed => Ok(parsed.map(|(request, _)| request)),
+    }
+}
+/// The request at the start of `bytes` and its length; a kept-alive
+/// connection may already hold the start of the next one behind it.
+fn parse(bytes: &[u8]) -> Result<Option<(Request<'_>, usize)>, Stop> {
     if bytes.len() > MAX_REQUEST_BYTES {
         return Err(Stop::BodyLimit);
     }
@@ -210,12 +249,11 @@ fn inspect(bytes: &[u8]) -> Result<Option<Request<'_>>, Stop> {
         .filter(|v| !v.is_empty())
         .ok_or(Stop::InvalidHttp)?;
     let expected = end + length.unwrap_or(0);
-    if bytes.len() > expected {
-        return Err(Stop::ExtraBytes);
-    }
     if bytes.len() < expected {
         return Ok(None);
     }
+    let close = get("connection").is_some_and(|v| v.eq_ignore_ascii_case(b"close"));
+    let body = &bytes[end..expected];
     let path = parsed.path.ok_or(Stop::InvalidHttp)?;
     let route = match parsed.method {
         Some("POST") if path == "/connect/token" => {
@@ -226,7 +264,7 @@ fn inspect(bytes: &[u8]) -> Result<Option<Request<'_>>, Stop> {
             {
                 return Err(Stop::UnsupportedRequest);
             }
-            token_body(&bytes[end..])?;
+            token_body(body)?;
             Route::Token
         }
         Some(method @ ("GET" | "HEAD" | "PUT" | "DELETE")) => {
@@ -300,7 +338,7 @@ fn inspect(bytes: &[u8]) -> Result<Option<Request<'_>>, Stop> {
                     }
                     Operation::Put {
                         content_type,
-                        bytes: &bytes[end..],
+                        bytes: body,
                     }
                 }
                 // No screenshot deletion was observed; it stays unsupported.
@@ -325,7 +363,7 @@ fn inspect(bytes: &[u8]) -> Result<Option<Request<'_>>, Stop> {
         }
         _ => return Err(Stop::UnsupportedRequest),
     };
-    Ok(Some(Request { host, route }))
+    Ok(Some((Request { host, route, close }, expected)))
 }
 fn token_body(body: &[u8]) -> Result<(), Stop> {
     if !body.iter().all(u8::is_ascii_graphic) {
@@ -390,18 +428,25 @@ fn answer_at(
             }
             Ok((Stop::Token,format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 83\r\nConnection: close\r\n\r\n{{\"access_token\":\"{token}\"}}").into_bytes()))
         }
-        Route::Record(record) if records.permits(&record) => record_answer(record, records, now),
+        Route::Record(record) if records.permits(&record) => {
+            record_answer(record, records, now, request.close)
+        }
         Route::Record(_) => Ok((
             Stop::Forbidden,
             b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
         )),
     }
 }
-fn missing_record() -> (Stop, Vec<u8>) {
-    (Stop::MissingRecord,format!("HTTP/1.1 404 Not Found\r\nX-BLAZE-ERRORCODE: {NO_MATCHING_RECORD}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes())
+/// Record replies keep the connection open (no `connection` header, as the
+/// official service sent them, E1283) unless the client asked to close it.
+fn connection(close: bool) -> &'static str {
+    if close { "Connection: close\r\n" } else { "" }
 }
-fn record_wire(record: &Record, head: bool) -> Vec<u8> {
-    let mut out = format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-CREATION: {}\r\nX-LASTUPDATE: {}\r\nConnection: close\r\n\r\n", record.content_type, record.bytes.len(), record.created.0, record.updated.0).into_bytes();
+fn missing_record(close: bool) -> (Stop, Vec<u8>) {
+    (Stop::MissingRecord,format!("HTTP/1.1 404 Not Found\r\nX-BLAZE-ERRORCODE: {NO_MATCHING_RECORD}\r\nContent-Length: 0\r\n{}\r\n", connection(close)).into_bytes())
+}
+fn record_wire(record: &Record, head: bool, close: bool) -> Vec<u8> {
+    let mut out = format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-CREATION: {}\r\nX-LASTUPDATE: {}\r\n{}\r\n", record.content_type, record.bytes.len(), record.created.0, record.updated.0, connection(close)).into_bytes();
     if !head {
         out.extend_from_slice(&record.bytes);
     }
@@ -412,7 +457,12 @@ fn record_wire(record: &Record, head: bool) -> Vec<u8> {
 /// overwrite, the upsertRecord headers, `x-lastupdate` and an `etag` that is
 /// the MD5 of the stored payload (all 79 official upserts), and the record
 /// description with this record's own times and the persona owner.
-fn upsert_wire(name: &str, stored: &nfs_storage::records::Stored, persona: i64) -> Vec<u8> {
+fn upsert_wire(
+    name: &str,
+    stored: &nfs_storage::records::Stored,
+    persona: i64,
+    close: bool,
+) -> Vec<u8> {
     let status = if stored.created {
         "201 Created"
     } else {
@@ -442,8 +492,9 @@ fn upsert_wire(name: &str, stored: &nfs_storage::records::Stored, persona: i64) 
         wire.push_str(&format!("etag: {etag}\r\n"));
     }
     wire.push_str(&format!(
-        "content-type: application/json;charset=utf-8\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
+        "content-type: application/json;charset=utf-8\r\ncontent-length: {}\r\n{}\r\n{body}",
+        body.len(),
+        connection(close)
     ));
     wire.into_bytes()
 }
@@ -451,12 +502,13 @@ fn record_answer(
     record: RecordRequest<'_>,
     records: &LocalRecords,
     now: Option<UnixMicros>,
+    close: bool,
 ) -> Result<(Stop, Vec<u8>), Stop> {
     let storage = records.storage.as_ref().filter(|_| record.owner_type == 2);
     match record.operation {
         Operation::Get | Operation::Head => {
             let Some((store, account)) = storage else {
-                return Ok(missing_record());
+                return Ok(missing_record(close));
             };
             match store
                 .get_in(*account, record.category, record.name)
@@ -464,9 +516,9 @@ fn record_answer(
             {
                 Some(value) => Ok((
                     Stop::Record,
-                    record_wire(&value, matches!(record.operation, Operation::Head)),
+                    record_wire(&value, matches!(record.operation, Operation::Head), close),
                 )),
-                None => Ok(missing_record()),
+                None => Ok(missing_record(close)),
             }
         }
         Operation::Put {
@@ -488,7 +540,7 @@ fn record_answer(
             // committed the payload.
             Ok((
                 Stop::Stored,
-                upsert_wire(record.name, &stored, record.owner),
+                upsert_wire(record.name, &stored, record.owner, close),
             ))
         }
         Operation::Delete => {
@@ -501,7 +553,11 @@ fn record_answer(
                 .map_err(|_| Stop::Storage)?;
             Ok((
                 Stop::Deleted,
-                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n{}\r\n",
+                    connection(close)
+                )
+                .into_bytes(),
             ))
         }
     }
@@ -530,20 +586,32 @@ pub fn response(
         .transpose()
 }
 
+/// Read one request (behind any bytes `pending` already holds) and answer it.
+/// Bytes after the request stay in `pending` for the next exchange. Returns
+/// the stop and whether the client asked to close.
 async fn exchange(
     stream: &mut TcpStream,
     records: &EmptyLocalRecords,
     seed: &[u8; SEED_BYTES],
+    pending: &mut Vec<u8>,
     result: &mut Observation,
-) -> Result<Stop, Stop> {
+) -> Result<(Stop, bool), Stop> {
     let local = stream.local_addr().map_err(|_| Stop::IoError)?;
     let peer = stream.peer_addr().map_err(|_| Stop::IoError)?;
     if !crate::net::serves(local.ip(), peer.ip()) {
         return Err(Stop::NonLoopback);
     }
     let mut chunk = [0u8; 1024];
-    let (stop, response) = loop {
-        if inspect(&result.request)?.is_some() {
+    let (stop, close, response) = loop {
+        let complete = match parse(pending) {
+            Ok(parsed) => parsed.map(|(request, length)| (request.close, length)),
+            Err(stop) => {
+                result.request = std::mem::take(pending);
+                return Err(stop);
+            }
+        };
+        if let Some((close, length)) = complete {
+            result.request = pending.drain(..length).collect();
             let permit = records
                 .workers
                 .clone()
@@ -558,27 +626,32 @@ async fn exchange(
                 .map_err(|_| Stop::Storage)?
                 .as_micros();
             let now = UnixMicros(u64::try_from(now).map_err(|_| Stop::Storage)?);
-            let response = tokio::task::spawn_blocking(move || {
+            let (stop, response) = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 response_at(&bytes, &local.to_string(), &records, &seed, now)
             })
             .await
             .map_err(|_| Stop::Storage)??
             .ok_or(Stop::InvalidHttp)?;
-            break response;
+            break (stop, close, response);
         }
-        let available = (MAX_REQUEST_BYTES - result.request.len()).min(chunk.len());
+        let available = (MAX_REQUEST_BYTES - pending.len()).min(chunk.len());
         if available == 0 {
+            result.request = std::mem::take(pending);
             return Err(Stop::BodyLimit);
         }
-        let n = stream
-            .read(&mut chunk[..available])
-            .await
-            .map_err(|_| Stop::IoError)?;
+        let n = match stream.read(&mut chunk[..available]).await {
+            Ok(n) => n,
+            Err(_) => {
+                result.request = std::mem::take(pending);
+                return Err(Stop::IoError);
+            }
+        };
         if n == 0 {
+            result.request = std::mem::take(pending);
             return Err(Stop::PeerClosed);
         }
-        result.request.extend_from_slice(&chunk[..n]);
+        pending.extend_from_slice(&chunk[..n]);
     };
     result.response = response;
     while result.response_bytes < result.response.len() {
@@ -591,27 +664,131 @@ async fn exchange(
         }
         result.response_bytes += n;
     }
-    Ok(stop)
+    Ok((stop, close))
 }
 
+/// Per-connection timing: one request's bound, and how long a kept-alive
+/// connection waits for the next request.
+#[derive(Clone, Copy, Debug)]
+pub struct Timing {
+    pub exchange: Duration,
+    pub idle: Duration,
+}
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            exchange: DEADLINE,
+            idle: IDLE,
+        }
+    }
+}
+
+/// What one connection did: every exchange's stop (and the stop that ended
+/// it), and its first exchange in full (all were recorded as they finished).
+pub struct Served {
+    pub stops: Vec<Stop>,
+    pub first: Option<Observation>,
+}
+
+/// Serve requests on one connection until a reply that ends it, the client
+/// closes, a request misses its deadline, the connection idles past
+/// `timing.idle`, or it carried [`MAX_EXCHANGES`] requests. Each exchange is
+/// recorded when it finishes.
 async fn serve(
     mut stream: TcpStream,
     records: &EmptyLocalRecords,
     seed: &[u8; SEED_BYTES],
-    deadline: Instant,
-) -> Observation {
-    let mut result = Observation {
-        stop: Stop::IoError,
-        request: Vec::new(),
-        response: Vec::new(),
-        response_bytes: 0,
-    };
-    result.stop =
-        match timeout_at(deadline, exchange(&mut stream, records, seed, &mut result)).await {
-            Ok(Ok(stop) | Err(stop)) => stop,
-            Err(_) => Stop::Deadline,
+    timing: Timing,
+    recorder: Option<(&Recorder, u32)>,
+) -> Served {
+    let mut stops = Vec::new();
+    let mut first = None;
+    let mut pending = Vec::new();
+    loop {
+        let mut result = Observation {
+            stop: Stop::IoError,
+            request: Vec::new(),
+            response: Vec::new(),
+            response_bytes: 0,
         };
-    result
+        // A kept-alive connection first waits (up to the idle bound) for the
+        // next request's first byte; the request then has its own deadline.
+        if !stops.is_empty() && pending.is_empty() {
+            let mut byte = [0u8; 1];
+            let waited = tokio::time::timeout(timing.idle, stream.peek(&mut byte)).await;
+            let ended = match waited {
+                // The client closed between requests: nothing to answer.
+                Ok(Ok(0)) => Some(Stop::PeerClosed),
+                Ok(Ok(_)) => None,
+                Ok(Err(_)) => Some(Stop::IoError),
+                Err(_) => Some(Stop::Idle),
+            };
+            if let Some(stop) = ended {
+                stops.push(stop);
+                break Served { stops, first };
+            }
+        }
+        let deadline = Instant::now() + timing.exchange;
+        let outcome = timeout_at(
+            deadline,
+            exchange(&mut stream, records, seed, &mut pending, &mut result),
+        )
+        .await;
+        let keep = match outcome {
+            Ok(Ok((stop, close))) => {
+                result.stop = stop;
+                stop.keeps_alive() && !close
+            }
+            Ok(Err(stop)) => {
+                result.stop = stop;
+                false
+            }
+            Err(_) => {
+                // The partial request is still in `pending`.
+                if result.request.is_empty() {
+                    result.request = std::mem::take(&mut pending);
+                }
+                result.stop = Stop::Deadline;
+                false
+            }
+        };
+        stops.push(result.stop);
+        if let Some((recorder, n)) = recorder {
+            record(recorder, n, &result).await;
+        }
+        if first.is_none() {
+            first = Some(result);
+        }
+        if !keep {
+            break Served { stops, first };
+        }
+        if stops.len() >= MAX_EXCHANGES {
+            stops.push(Stop::ExchangeLimit);
+            break Served { stops, first };
+        }
+    }
+}
+
+async fn record(recorder: &Recorder, n: u32, observed: &Observation) {
+    let note = (!matches!(
+        observed.stop,
+        Stop::Token | Stop::MissingRecord | Stop::Record | Stop::Stored | Stop::Deleted
+    ))
+    .then_some("unsupported");
+    let _ = recorder
+        .chunk("auxiliary", n, Direction::In, &observed.request, note)
+        .await;
+    if observed.response_bytes > 0 {
+        let _ = recorder
+            .chunk(
+                "auxiliary",
+                n,
+                Direction::Out,
+                &observed.response[..observed.response_bytes],
+                None,
+            )
+            .await;
+    }
 }
 
 pub async fn listener(
@@ -626,21 +803,18 @@ pub async fn listener(
     loop {
         tokio::select! {
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
-            accepted = listener.accept(), if tasks.len()<MAX_CONNECTIONS => {
-                let Ok((stream,peer))=accepted else { break };
-                let n=connections.fetch_add(1,Ordering::Relaxed);
-                let records=records.clone();
-                let recorder=recorder.clone();
+            accepted = listener.accept(), if tasks.len() < MAX_CONNECTIONS => {
+                let Ok((stream, peer)) = accepted else { break };
+                let n = connections.fetch_add(1, Ordering::Relaxed);
+                let records = records.clone();
+                let recorder = recorder.clone();
                 tasks.spawn(async move {
-                    let observed=serve(stream,&records,&seed,Instant::now()+DEADLINE).await;
-                    let note=(!matches!(observed.stop,Stop::Token|Stop::MissingRecord|Stop::Record|Stop::Stored|Stop::Deleted)).then_some("unsupported");
-                    let _=recorder.chunk("auxiliary",n,Direction::In,&observed.request,note).await;
-                    if observed.response_bytes>0 { let _=recorder.chunk("auxiliary",n,Direction::Out,&observed.response[..observed.response_bytes],None).await; }
-                    info!(connection=n,%peer,stop=?observed.stop,"auxiliary request");
-                    // One exchange per connection; do not print the URL,
-                    // query, headers or body (they may carry authentication).
-                    if observed.stop == Stop::UnsupportedRequest {
-                        warn!(service="auxiliary",connection=n,disposition="closing","unsupported operation received");
+                    let served = serve(stream, &records, &seed, Timing::default(), Some((&recorder, n))).await;
+                    // Do not print the URL, query, headers or body (they may
+                    // carry authentication).
+                    info!(connection = n, %peer, exchanges = served.stops.len(), stop = ?served.stops.last(), "auxiliary connection closed");
+                    if served.stops.contains(&Stop::UnsupportedRequest) {
+                        warn!(service = "auxiliary", connection = n, disposition = "closing", "unsupported operation received");
                     }
                 });
             },
