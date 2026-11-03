@@ -728,7 +728,7 @@ fn remote_fires(
 /// A walk's view of the inputs: the latest velocity with the pose of one
 /// world tick earlier (`Players::pose_at`), as the host's vehicle queries
 /// read the transform from the pose buffer.
-fn posed<'a>(
+pub(in crate::net::players) fn posed<'a>(
     players: &Players,
     inputs: &'a Inputs,
     tick_ms: f64,
@@ -737,12 +737,21 @@ fn posed<'a>(
     let Some(car) = inputs.vehicle.and_then(|v| u16::try_from(v.identity).ok()) else {
         return Ok(Cow::Borrowed(inputs));
     };
-    let Some(pose) = players.pose_at(car, tick_ms) else {
+    // The host's rule (E914 host scan rows): velocity from the newest report
+    // received by the tick, pose from the newest received a tick earlier.
+    let latest = players.physics_at(car, tick_ms);
+    let pose = players.pose_at(car, tick_ms);
+    if latest.is_none() && pose.is_none() {
         return Ok(Cow::Borrowed(inputs));
-    };
+    }
     let mut posed = inputs.clone();
     if let Some(vehicle) = posed.vehicle.as_mut() {
-        vehicle.set_pose(pose).map_err(fail("vehicle pose"))?;
+        if let Some(latest) = latest {
+            vehicle.set_motion(latest).map_err(fail("vehicle motion"))?;
+        }
+        if let Some(pose) = pose {
+            vehicle.set_pose(pose).map_err(fail("vehicle pose"))?;
+        }
     }
     Ok(Cow::Owned(posed))
 }

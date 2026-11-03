@@ -99,6 +99,21 @@ impl Vehicle {
         Ok(())
     }
 
+    /// Take the velocity, angular velocity and control state from `latest`,
+    /// the newest report the host holds at the tick (see `Players::physics_at`).
+    pub fn set_motion(
+        &mut self,
+        latest: &crate::replication::vehicle::Physics,
+    ) -> Result<(), Error> {
+        let measured = Self::from_physics(self.identity, latest)?;
+        self.velocity = measured.velocity;
+        self.angular_velocity = measured.angular_velocity;
+        self.airborne = measured.airborne;
+        self.state_3c230e35 = measured.state_3c230e35;
+        self.driver = measured.driver;
+        Ok(())
+    }
+
     /// Motion measurements from a decoded chassis report. Control state is
     /// supplied separately by the caller, including the airborne enum; fields
     /// not present in Motion remain absent until that input is supplied.
