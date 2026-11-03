@@ -703,6 +703,40 @@ pub(super) fn drive_drift(
                 .filter(|(target, _, method, _)| *target == score_ghost && *method == 0)
                 .map(|(_, selector, _, holder)| (selector, holder.unwrap_or(0)))
                 .collect();
+            // Timer completion leaves the human's route unfinished. Late
+            // crossings from any car must not advance it or re-arm DNF.
+            let progress = h.race().progress.clone();
+            let deadlines = h.race().ai.as_ref().map(|g| g.deadlines.clone());
+            let cars: Vec<_> = std::iter::once(h.car)
+                .chain(
+                    h.race()
+                        .ai
+                        .iter()
+                        .flat_map(|g| g.racers.members.iter().map(|m| m.ids.vehicle)),
+                )
+                .collect();
+            let (scene, checkpoint_selector) = endpoint(
+                &h,
+                event.game_mode.checkpoints[0].0,
+                event.game_mode.checkpoints[0].1,
+            );
+            for car in cars {
+                let bits = (now as f64 / 1000.).to_bits();
+                let late = rpc(
+                    &[scene, car],
+                    checkpoint_selector,
+                    2,
+                    &[(bits >> 32, 32), (bits & 0xffff_ffff, 32), (0, 7)],
+                );
+                let delivered = step(&mut h, vec![late], &mut run, &mut now);
+                assert_eq!(h.race().progress, progress, "{id}: late route progress");
+                assert_eq!(h.race().deadline, None, "{id}: late human DNF");
+                assert_eq!(h.race().ai.as_ref().map(|g| g.deadlines.clone()), deadlines);
+                let waypoint = selector(&h, Gm::Waypoints);
+                assert!(delivered.calls().iter().all(|&(target, s, method, _)| {
+                    target != h.race().game_mode || (s, method) != (waypoint, 2)
+                }));
+            }
         }
         // The trial ends on its route.
         None => {

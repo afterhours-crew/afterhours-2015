@@ -404,6 +404,97 @@ fn started() -> Harness {
 }
 
 #[test]
+fn a_finish_without_the_final_checkpoint_rejects_late_human_progress() {
+    let mut h = started();
+    // A timer finish takes this path without completing the route roster.
+    // Use the synthetic event so this regression is portable.
+    let mut players = h.listener.players.clone();
+    let mut state = h.listener.event_state.clone();
+    let mut out = Out::default();
+    let mut completions = vec![];
+    h.listener
+        .event_human_finished(
+            &h.content,
+            &mut players,
+            &mut state,
+            h.participant,
+            Finish {
+                race_ms: 2_000,
+                position: 1,
+                participants: 1,
+                score: None,
+            },
+            8_000,
+            &mut out,
+            &mut completions,
+        )
+        .unwrap();
+    h.listener.players = players;
+    h.listener.event_state = state;
+    assert_eq!(h.race().phase, Phase::Outro);
+    assert_eq!(h.race().deadline, None);
+    let before = h.race().progress.clone();
+    let finish = h.race().finish;
+    assert_eq!(
+        before
+            .as_ref()
+            .unwrap()
+            .participant(h.participant)
+            .unwrap()
+            .finished,
+        None
+    );
+    for now in [8_100, 8_200] {
+        let delivered = h.run(now, vec![h.checkpoint(6, now as f64 / 1_000.)]);
+        assert_eq!(h.race().progress, before);
+        assert_eq!(h.race().deadline, None);
+        assert_eq!(h.race().finish, finish);
+        assert!(
+            delivered
+                .calls()
+                .iter()
+                .all(|&(target, selector, method, p)| {
+                    target != h.race().game_mode
+                        || p != Some(h.participant)
+                        || ![
+                            (h.content.state(Gm::Waypoints) as u16, 2),
+                            (h.content.state(Gm::Dnf) as u16, 0),
+                        ]
+                        .contains(&(selector, method))
+                })
+        );
+    }
+    assert_eq!(completions.len(), 1);
+    assert_eq!(h.listener.event_state.completed, 1);
+}
+
+#[test]
+fn unfinished_opponents_keep_checkpoint_progress_during_the_human_outro() {
+    let mut h = ai::harness();
+    ai::race(&mut h);
+    let member = h.race().ai.as_ref().unwrap().racers.members[0];
+    h.run(10_000, vec![h.checkpoint(6, 10.)]);
+    h.run(11_000, vec![h.checkpoint(7, 11.)]);
+    assert_eq!(h.race().phase, Phase::Outro);
+    let delivered = h.run(12_000, vec![ai::checkpoint(&h, member.ids.vehicle, 6, 12.)]);
+    let progress = h
+        .race()
+        .progress
+        .as_ref()
+        .unwrap()
+        .participant(member.ids.participant)
+        .unwrap();
+    assert_eq!(progress.next, 1);
+    assert_eq!(progress.finished, None);
+    assert!(delivered.calls().contains(&(
+        h.race().game_mode,
+        h.content.state(Gm::Waypoints) as u16,
+        2,
+        Some(member.ids.participant),
+    )));
+}
+
+#[test]
 fn a_win_runs_the_official_order_and_pays_once() {
     let mut h = started();
     let gm = h.race().game_mode;
