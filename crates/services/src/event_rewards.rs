@@ -283,7 +283,8 @@ pub const SCREENSHOT_NAMESPACE: u64 = crate::batch_ids::EVENT_SCREENSHOT;
 /// screenshot: E1283, the official row carries the ID of the latest
 /// committed screenshot of that event, replaced on each repeat (E1026:
 /// 249017895, 249017955 and 249018089 were the last commits of their events).
-/// `name` is the `2053/8` NAME, the standard event ID. A separate change from
+/// `name` is the `2053/8` NAME: the standard event ID, or a collected spot's
+/// or completed activity's key (E1285). A separate change from
 /// the completion: `None` when the account has no row for that event (an
 /// unknown record name leaves every row alone) or already holds this ID.
 pub fn record_screenshot(
@@ -298,13 +299,23 @@ pub fn record_screenshot(
         return Ok(None);
     };
     let mut state = awards::State::load(snapshot).map_err(|_| nfs_storage::Error::Config)?;
-    let Some((_, row)) = state.events.iter_mut().find(|(id, _)| *id == event) else {
-        return Ok(None);
+    // A race event by its standard ID; else a collected spot's or a
+    // completed activity's record by its key (E1285: every COLE and ACTI
+    // record carries the ID of the snapshot committed under its key).
+    let record = match state.events.iter_mut().find(|(id, _)| *id == event) {
+        Some((_, row)) => &mut row.record,
+        None => match state.collectibles.get_mut(&event) {
+            Some(record) => record,
+            None => match state.activities.get_mut(&event) {
+                Some(record) => record,
+                None => return Ok(None),
+            },
+        },
     };
-    if row.record.screenshot == screenshot_id {
+    if record.screenshot == screenshot_id {
         return Ok(None);
     }
-    row.record.screenshot = screenshot_id;
+    record.screenshot = screenshot_id;
     let batch = Batch {
         id: crate::batch_ids::keyed(SCREENSHOT_NAMESPACE, snapshot.generation)
             .ok_or(nfs_storage::Error::Bounds)?,
@@ -334,6 +345,11 @@ pub fn commit_screenshot(
                         s.events
                             .iter()
                             .any(|(id, e)| *id == event && e.record.screenshot == screenshot_id)
+                            || [&s.collectibles, &s.activities].iter().any(|records| {
+                                records
+                                    .get(&event)
+                                    .is_some_and(|r| r.screenshot == screenshot_id)
+                            })
                     })
             }));
         };
