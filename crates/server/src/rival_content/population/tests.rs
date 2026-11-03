@@ -244,6 +244,12 @@ fn focus() -> Focus {
         position: [0., 1., 0.],
     }
 }
+/// The world time of the `n`th host update. The director queries one cohort per
+/// world tick, so tests that step update by update drive the clock by ticks.
+fn tick(n: u64) -> u64 {
+    n * COHORT_TICK_MS
+}
+
 fn input(now: u64, focus: &[Focus]) -> Input<'_> {
     Input {
         now,
@@ -493,13 +499,19 @@ fn authored_pose_personality_wander_and_mesh_namespace_are_published() {
         .controls;
     assert_eq!((controls.value3, controls.value6), (0, 0));
     assert!(
-        p.advance(&mut world, &mut registry, 1, 100, input(0, &[focus()]))
-            .unwrap()
-            .records
-            .is_empty()
+        p.advance(
+            &mut world,
+            &mut registry,
+            1,
+            100,
+            input(tick(0), &[focus()])
+        )
+        .unwrap()
+        .records
+        .is_empty()
     );
     let cleanup = p
-        .advance(&mut world, &mut registry, 1, 100, input(1, &[]))
+        .advance(&mut world, &mut registry, 1, 100, input(tick(1), &[]))
         .unwrap();
     assert_eq!(
         (
@@ -512,11 +524,23 @@ fn authored_pose_personality_wander_and_mesh_namespace_are_published() {
     assert_eq!(p.authority, vehicle::authority::Registry::default());
     assert!(p.delegated(&world, 1, 100).is_empty());
     for now in 2..10 {
-        p.advance(&mut world, &mut registry, 1, 100, input(now, &[focus()]))
-            .unwrap();
+        p.advance(
+            &mut world,
+            &mut registry,
+            1,
+            100,
+            input(tick(now), &[focus()]),
+        )
+        .unwrap();
     }
     let c = p
-        .advance(&mut world, &mut registry, 1, 100, input(10, &[focus()]))
+        .advance(
+            &mut world,
+            &mut registry,
+            1,
+            100,
+            input(tick(10), &[focus()]),
+        )
         .unwrap();
     assert!(c.spawned.is_some());
     let actor = c
@@ -577,7 +601,7 @@ fn native_view_retention_uses_current_pose_and_strict_horizontal_distance() {
     };
     for now in 1..=20 {
         assert!(
-            p.advance(&mut world, &mut registry, 1, 100, input(now, &[near]))
+            p.advance(&mut world, &mut registry, 1, 100, input(tick(now), &[near]))
                 .unwrap()
                 .deleted
                 .is_empty()
@@ -592,11 +616,11 @@ fn native_view_retention_uses_current_pose_and_strict_horizontal_distance() {
         ..focus()
     };
     for now in 21..=29 {
-        p.advance(&mut world, &mut registry, 1, 100, input(now, &[edge]))
+        p.advance(&mut world, &mut registry, 1, 100, input(tick(now), &[edge]))
             .unwrap();
     }
     let c = p
-        .advance(&mut world, &mut registry, 1, 100, input(30, &[edge]))
+        .advance(&mut world, &mut registry, 1, 100, input(tick(30), &[edge]))
         .unwrap();
     assert!(c.deleted.contains(&ids.vehicle));
     assert_eq!(p.count(), 0);
@@ -666,12 +690,18 @@ fn empty_focus_retires_all_cohorts_and_a_fresh_session_has_no_rivals() {
         .collect();
     p.racers = vec![Racer::default(); 12];
     for now in 0..12 {
-        p.advance(&mut world, &mut registry, 1, 100, input(now, &[focus()]))
-            .unwrap();
+        p.advance(
+            &mut world,
+            &mut registry,
+            1,
+            100,
+            input(tick(now), &[focus()]),
+        )
+        .unwrap();
     }
     assert_eq!(p.count(), 12);
     let c = p
-        .advance(&mut world, &mut registry, 1, 100, input(12, &[]))
+        .advance(&mut world, &mut registry, 1, 100, input(tick(12), &[]))
         .unwrap();
     assert_eq!((p.count(), world.ai_count(), c.deleted.len()), (0, 0, 48));
     let (fresh, other, _, _) = fixture(1);
@@ -700,14 +730,26 @@ fn first_rival_registers_a_missing_vehicle_bundle_and_reuses_it_after_retirement
     assert!(changes.messages.iter().any(
         |m| matches!(m,Message::Names(n) if n.entries.iter().any(|(_,s)|s==b"car/test_bundle"))
     ));
-    p.advance(&mut world, &mut registry, 1, 100, input(1, &[]))
+    p.advance(&mut world, &mut registry, 1, 100, input(tick(1), &[]))
         .unwrap();
     for now in 2..10 {
-        p.advance(&mut world, &mut registry, 1, 100, input(now, &[focus()]))
-            .unwrap();
+        p.advance(
+            &mut world,
+            &mut registry,
+            1,
+            100,
+            input(tick(now), &[focus()]),
+        )
+        .unwrap();
     }
     let next = p
-        .advance(&mut world, &mut registry, 1, 100, input(10, &[focus()]))
+        .advance(
+            &mut world,
+            &mut registry,
+            1,
+            100,
+            input(tick(10), &[focus()]),
+        )
         .unwrap();
     assert!(next.spawned.is_some());
     assert!(next.messages.is_empty());
@@ -738,18 +780,30 @@ fn all_populations_share_the_world_budget_and_resume_after_a_slot_is_freed() {
         .collect();
     p.racers = vec![Racer::default(); 128];
     for now in 0..150 {
-        p.advance(&mut world, &mut registry, 1, 100, input(now, &[focus()]))
-            .unwrap();
+        p.advance(
+            &mut world,
+            &mut registry,
+            1,
+            100,
+            input(tick(now), &[focus()]),
+        )
+        .unwrap();
     }
     assert_eq!((p.count(), other.count(), world.ai_count()), (127, 1, 128));
     other
-        .advance(&mut world, &mut registry, 1, 100, input(150, &[]))
+        .advance(&mut world, &mut registry, 1, 100, input(tick(150), &[]))
         .unwrap();
     assert!(
-        p.advance(&mut world, &mut registry, 1, 100, input(150, &[focus()]))
-            .unwrap()
-            .spawned
-            .is_some()
+        p.advance(
+            &mut world,
+            &mut registry,
+            1,
+            100,
+            input(tick(150), &[focus()])
+        )
+        .unwrap()
+        .spawned
+        .is_some()
     );
     assert_eq!((p.count(), world.ai_count()), (128, 128));
 }
@@ -965,10 +1019,16 @@ fn host_drives_rivals_and_hands_cars_over_within_790_m_and_back_beyond_800_m() {
 #[test]
 fn hand_over_distances_include_height() {
     let (mut p, mut world, mut registry) = far_fixture();
-    p.advance(&mut world, &mut registry, 1, 100, input(0, &[focus()]))
-        .unwrap()
-        .activated
-        .unwrap();
+    p.advance(
+        &mut world,
+        &mut registry,
+        1,
+        100,
+        input(tick(0), &[focus()]),
+    )
+    .unwrap()
+    .activated
+    .unwrap();
     // 700 m away horizontally but 922 m in 3D: no car yet. The racer stays
     // active through its region until its cohort is evaluated again.
     let above = Focus {
@@ -976,7 +1036,7 @@ fn hand_over_distances_include_height() {
         ..focus()
     };
     let c = p
-        .advance(&mut world, &mut registry, 1, 100, input(1, &[above]))
+        .advance(&mut world, &mut registry, 1, 100, input(tick(1), &[above]))
         .unwrap();
     assert!(c.spawned.is_none() && c.deleted.is_empty());
     assert_eq!((p.count(), world.ai_count()), (1, 0));
@@ -985,7 +1045,7 @@ fn hand_over_distances_include_height() {
         ..focus()
     };
     let car = p
-        .advance(&mut world, &mut registry, 1, 100, input(2, &[level]))
+        .advance(&mut world, &mut registry, 1, 100, input(tick(2), &[level]))
         .unwrap()
         .spawned
         .unwrap();
@@ -998,7 +1058,13 @@ fn hand_over_distances_include_height() {
         [-20., 0., 0.],
     );
     let c = p
-        .advance(&mut world, &mut registry, 1, 100, input(3, &[focus()]))
+        .advance(
+            &mut world,
+            &mut registry,
+            1,
+            100,
+            input(tick(3), &[focus()]),
+        )
         .unwrap();
     assert!(c.deleted.contains(&car.vehicle));
     assert!(!c.deleted.contains(&car.participant));
@@ -1222,7 +1288,7 @@ fn active(p: &Population) -> Vec<usize> {
         .collect()
 }
 
-/// Advance `ticks` milliseconds around one player.
+/// Advance `ticks` world ticks (host updates) around one player.
 fn drive(
     p: &mut Population,
     world: &mut Players,
@@ -1236,7 +1302,7 @@ fn drive(
             let c = p
                 .advance(world, registry, 1, 100, input(*now, &[player]))
                 .unwrap();
-            *now += 1;
+            *now += COHORT_TICK_MS;
             c
         })
         .collect()
@@ -1390,13 +1456,25 @@ fn chosen_rivals_still_get_cars_when_traffic_holds_its_whole_share() {
     let mut p = p.with_limit(Some(crate::ai_settings::MAX_RIVALS));
     for now in 0..share as u64 + 10 {
         traffic
-            .advance(&mut world, &mut registry, 1, 100, input(now, &[focus()]))
+            .advance(
+                &mut world,
+                &mut registry,
+                1,
+                100,
+                input(tick(now), &[focus()]),
+            )
             .unwrap();
     }
     assert_eq!(world.ai_count(), share);
     for now in 0..30 {
-        p.advance(&mut world, &mut registry, 1, 100, input(now, &[focus()]))
-            .unwrap();
+        p.advance(
+            &mut world,
+            &mut registry,
+            1,
+            100,
+            input(tick(now), &[focus()]),
+        )
+        .unwrap();
     }
     let cars = p
         .racers
