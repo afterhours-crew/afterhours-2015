@@ -9,7 +9,86 @@ use super::*;
 /// (E979: 369 updates, median gap 1,901 ms); membership changes go at once.
 pub const RIVAL_MAP_PERIOD_MS: u64 = 1900;
 
+/// Official hosts republish the human location map (location service slot 3)
+/// about once a second while its members only move: an official story
+/// session's human map had 95 updates over 1,018 s, median gap 1,000 ms,
+/// shortest 697 ms, also while racing. Membership changes go at once.
+pub const HUMAN_MAP_PERIOD_MS: u64 = 1000;
+
 impl Players {
+    /// [`Self::sync_location_service`] at the official cadence: while the map
+    /// exists, is bound and keeps its participants, moved positions wait for
+    /// [`HUMAN_MAP_PERIOD_MS`] after the last publication. A new map, a
+    /// membership change, a clear and a rebinding publish at once.
+    pub fn sync_location_service_paced(
+        &mut self,
+        connection: u8,
+        persona: u64,
+        cars: &BTreeMap<u16, u16>,
+        origin: [f32; 3],
+        site: crate::world_activation::Site,
+        now_ms: u64,
+    ) -> Result<Vec<Record>, Error> {
+        let key = (connection, persona);
+        if let (Some(&id), Some(&published)) = (
+            self.location_maps.get(&key),
+            self.location_published.get(&key),
+        ) && now_ms.saturating_sub(published) < HUMAN_MAP_PERIOD_MS
+            && self.location_service_reference(site, 3)? == id
+            && let Some(state::Object {
+                current: Update::ParticipantLocationMap(current),
+                ..
+            }) = self.objects.get(id)
+        {
+            let listed: Vec<u16> = current
+                .groups
+                .iter()
+                .flatten()
+                .flat_map(|g| g.entries.iter().map(|e| e.participant))
+                .collect();
+            if listed.iter().eq(cars.keys()) {
+                // Same members as published; ownership and cars are still
+                // checked by the next due publication.
+                return Ok(Vec::new());
+            }
+        }
+        let records = self.sync_location_service(connection, persona, cars, origin, site)?;
+        if let Some(&id) = self.location_maps.get(&key)
+            && records.iter().any(|record| record.id == id)
+        {
+            self.location_published.insert(key, now_ms);
+        }
+        Ok(records)
+    }
+
+    /// The location service's reference in `slot` (0 when unset).
+    fn location_service_reference(
+        &self,
+        site: crate::world_activation::Site,
+        slot: usize,
+    ) -> Result<u16, Error> {
+        let scene = self
+            .objects
+            .scene(site.scene_key)
+            .ok_or(Error::UnknownObject)?;
+        let Some(state::Object {
+            current: Update::SubLevel { profile, fields },
+            ..
+        }) = self.objects.get(scene)
+        else {
+            return Err(Error::TypeMismatch);
+        };
+        if profile.kinds().get(site.serializer) != Some(&sublevel::Kind::RpcFourReferences) {
+            return Err(Error::TypeMismatch);
+        }
+        match fields.get(site.serializer) {
+            Some(Some(sublevel::Update::FourReferences(values))) => {
+                Ok(values.get(slot).copied().flatten().unwrap_or(0))
+            }
+            _ => Err(Error::TypeMismatch),
+        }
+    }
+
     /// Publish an owner's locations and bind the resulting human map to the
     /// configured location service. The map precedes its reference in the
     /// returned batch. Returning to the garage clears both atomically; a later

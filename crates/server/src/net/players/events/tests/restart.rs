@@ -402,3 +402,164 @@ fn restart_content_rejects_unbounded_invalid_or_unbound_destinations() {
         .push(event.sequences.last().unwrap().clone());
     assert!(event_logic::Content::new(invalid, "test".into()).is_err());
 }
+
+/// E1282: a pause-menu Restart relocates the car without leaving the world,
+/// so the garage-zone subscription from the garage exit must survive it. The
+/// official host neither clears nor assigns SpawnPoints again around a
+/// restart (E994). Clearing it left the client without the zone: back in free
+/// roam it never reported the zone again and never showed Enter Garage.
+#[test]
+fn a_restart_keeps_the_garage_zone_subscription_into_free_roam() {
+    use nfs_world::{
+        replication::sublevel::{Content as Scenes, Kind, Profile, gameplay, ordinary},
+        spawn_points::REQUEST,
+        world_activation::{Activation, Catalog as Volumes, Site},
+    };
+    let mut h = started();
+    configure(&mut h);
+    let p = h.participant;
+    // The garage exit's world: the gameplay volumes and SpawnPoints.
+    let profiles = Scenes::new(vec![
+        (990, gameplay::profile().unwrap()),
+        (
+            991,
+            Profile::new(false, &[Kind::Noop, Kind::Rpc, Kind::RpcBool]).unwrap(),
+        ),
+    ])
+    .unwrap();
+    let creations = [990, 991]
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| {
+            sublevel::ordinary::creation(
+                80 + i as u16,
+                key,
+                None,
+                Serial::new(0).unwrap(),
+                &ordinary::unpopulated(profiles.profile(key).unwrap()).unwrap(),
+                &profiles,
+            )
+            .unwrap()
+        })
+        .collect();
+    let records = h
+        .listener
+        .players
+        .create_scenes(&[80, 81], creations, &profiles)
+        .unwrap();
+    assert!(h.listener.spawn_points.bind(&records, 991).unwrap());
+    let site = |serializer| Site {
+        scene_key: 990,
+        serializer,
+    };
+    h.listener.world_activation = Some(
+        Activation::bind(
+            &records,
+            &Volumes {
+                volumes: vec![site(5)],
+                presence: site(19),
+                streamed: site(47),
+                location: site(28),
+            },
+        )
+        .unwrap(),
+    );
+    // The garage exit assigned the zone and free roam presented it.
+    let assign = h.listener.spawn_points.assign(p, 1).unwrap();
+    h.listener
+        .spawn_points
+        .set_presentation_ready(p, true)
+        .unwrap();
+    h.listener.advance_world_activation().unwrap();
+    h.listener.pending_rpcs.clear();
+    // Every pass of the world loop also advances world activation.
+    let mut sent = Vec::new();
+    let mut pass = |h: &mut Harness, now: u64, inputs: Vec<Input>| {
+        let delivered = h.run(now, inputs);
+        h.listener.advance_world_activation().unwrap();
+        sent.extend(delivered.rpcs.iter().copied());
+        sent.extend(delivered.entries.iter().flat_map(|e| e.1.iter().copied()));
+        sent.extend(h.listener.pending_rpcs.drain(..));
+        delivered
+    };
+    let target = h.race().logics[&Logic::Restart];
+    pass(&mut h, 5000, vec![logic(RESTART, target)]);
+    pass(&mut h, 5100, vec![]);
+    let leave = h.leave();
+    pass(&mut h, 5200, vec![leave]);
+    assert_eq!(h.listener.participants.stage(p), Some(Stage::Relocating));
+    let x = h.listener.participants.exit_bindings().unwrap();
+    let ack = || rpc(&[x.state_77.scene, p], x.state_77.selector, 3, &[(0, 7)]);
+    let ready = || {
+        rpc(
+            &[x.ready_request.scene, p],
+            x.ready_request.selector,
+            0,
+            &[(0, 7)],
+        )
+    };
+    pass(&mut h, 5300, vec![]);
+    pass(&mut h, 5400, vec![]);
+    assert!(h.listener.due_teleport(5400).is_some());
+    h.listener.teleport_sent();
+    pass(&mut h, 5500, vec![ack()]);
+    let arrived = pass(&mut h, 5600, vec![ready()]);
+    let sequence = arrived
+        .entries
+        .iter()
+        .flat_map(|e| &e.0.records)
+        .find_map(|r| {
+            matches!(
+                &r.initial,
+                Some(nfs_world::replication::Initial::Entity { .. })
+            )
+            .then_some(r.id)
+        })
+        .unwrap();
+    let complete = h.completed(sequence);
+    pass(&mut h, 5700, vec![complete]);
+    pass(&mut h, 5750, vec![]);
+    pass(&mut h, 5800, vec![]);
+    pass(&mut h, 5900, vec![]);
+    assert_eq!(h.listener.participants.stage(p), Some(Stage::FreeRoam));
+    // No SpawnPoints call went out for the restart: no Leave, no new Assign.
+    assert!(
+        !sent.iter().any(|rpc| matches!(
+            rpc,
+            HostRpc::Participant(n) if n.endpoint == assign.endpoint
+        )),
+        "SpawnPoints calls around the restart: {:?}",
+        sent.iter()
+            .filter(|rpc| matches!(rpc, HostRpc::Participant(n) if n.endpoint == assign.endpoint))
+            .collect::<Vec<_>>()
+    );
+    assert!(h.listener.spawn_points.subscribed(p));
+    assert_eq!(h.listener.spawn_points.assigned(p), Some(1));
+    // Back in free roam the client reports the zone under the same token and
+    // the occupied notification (the Enter Garage prompt) goes out.
+    let mut payload = BitWriter::new();
+    payload
+        .put(assign.endpoint.selector.into(), 9)
+        .put(REQUEST.into(), 32)
+        .put(6.0f64.to_bits(), 64)
+        .put(1, 32)
+        .align();
+    let mut request = BitWriter::new();
+    request
+        .put(0, 32)
+        .put(0, 32)
+        .put(2, 8)
+        .put(assign.endpoint.scene.into(), 13)
+        .put(p.into(), 13)
+        .put(payload.bytes().len() as u64, 9)
+        .put_span(payload.span());
+    let flag = h
+        .listener
+        .spawn_points
+        .receive(request.span(), |id| id == p)
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(flag.enabled);
+    assert_eq!(HostRpc::SpawnOccupied(flag).scene(), assign.endpoint.scene);
+}
