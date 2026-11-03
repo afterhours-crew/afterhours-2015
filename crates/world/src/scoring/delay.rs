@@ -10,6 +10,10 @@ use super::{
     finite,
 };
 use std::collections::BTreeMap;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 pub const IN: u32 = super::nodes::IN;
 pub const OUT: u32 = super::nodes::OUT;
 pub const RESET: u32 = super::nodes::RESET;
@@ -19,6 +23,37 @@ pub const DELAY: u32 = 0x0c71_8d70;
 pub const MAX_PENDING: usize = 4096;
 pub const MAX_PER_NODE: usize = 255;
 pub const MAX_CONTEXT_BYTES: usize = 256;
+
+/// Append order of delay entries. The native host keeps one delay list per
+/// realm, shared by every logic and participant there, and appends at its
+/// tail (NFS16 0x3754b40; update walk 0x376eb30). Managers that share one
+/// sequence number their entries in that common order, so a host can walk
+/// several sessions' queues as one list (`Session::step_delay`). A manager
+/// alone keeps its own sequence. Ids taken by a rolled-back candidate are
+/// skipped; only their order matters. The source is not part of equality.
+#[derive(Clone, Debug, Default)]
+pub struct Sequence(Arc<AtomicU64>);
+impl PartialEq for Sequence {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Sequence {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Whether both managers number entries from the same source.
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+    fn next(&self) -> Result<u64, Error> {
+        let id = self.0.fetch_add(1, Ordering::Relaxed);
+        if id == u64::MAX {
+            return Err(Error::Bound);
+        }
+        Ok(id)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Definition {
@@ -44,7 +79,7 @@ pub struct Manager<C: Copy> {
     nodes: usize,
     definitions: BTreeMap<u16, Node>,
     queue: Vec<Entry<C>>,
-    next_id: u64,
+    sequence: Sequence,
     updating: bool,
     cursor: Option<u64>,
 }
@@ -118,7 +153,7 @@ impl<C: Copy> Manager<C> {
             nodes,
             definitions: BTreeMap::new(),
             queue: vec![],
-            next_id: 0,
+            sequence: Sequence::default(),
             updating: false,
             cursor: None,
         };
@@ -148,6 +183,42 @@ impl<C: Copy> Manager<C> {
             return Err(Error::UnknownNode);
         }
         Ok(self.queue.iter().filter(|e| e.node == node).count())
+    }
+    /// Number later entries from a sequence shared with other managers. Only
+    /// an idle manager with no pending entries may join one.
+    pub fn share(&mut self, sequence: &Sequence) -> Result<(), Error> {
+        if self.updating || !self.queue.is_empty() {
+            return Err(Error::InvalidGraph);
+        }
+        self.sequence = sequence.clone();
+        Ok(())
+    }
+    /// The first pending entry after `after` in append order.
+    pub fn next_after(&self, after: Option<u64>) -> Option<u64> {
+        self.queue
+            .iter()
+            .map(|e| e.id)
+            .find(|&id| after.is_none_or(|after| id > after))
+    }
+    /// The most recently appended pending entry.
+    pub fn last(&self) -> Option<u64> {
+        self.queue.last().map(|e| e.id)
+    }
+    pub fn sequence(&self) -> &Sequence {
+        &self.sequence
+    }
+    /// Begin an update that visits only entry `id`, for a walk merged across
+    /// managers. False when the entry is no longer pending.
+    pub(crate) fn begin_entry(&mut self, id: u64) -> Result<bool, Error> {
+        if self.updating {
+            return Err(Error::InvalidGraph);
+        }
+        if !self.queue.iter().any(|e| e.id == id) {
+            return Ok(false);
+        }
+        self.updating = true;
+        self.cursor = Some(id);
+        Ok(true)
     }
     pub(crate) fn nodes(&self) -> usize {
         self.nodes
@@ -218,8 +289,7 @@ impl<C: Copy> Manager<C> {
         if self.queue.len() >= MAX_PENDING || self.pending(node)? >= MAX_PER_NODE {
             return Err(Error::Bound);
         }
-        let id = self.next_id;
-        self.next_id = id.checked_add(1).ok_or(Error::Bound)?;
+        let id = self.sequence.next()?;
         self.queue.push(Entry {
             id,
             node,

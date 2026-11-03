@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 use super::*;
 mod ai;
+mod delay_walk;
 mod participant_pacing;
 mod vehicle_stats;
 use crate::scoring::properties::{DefaultMode, Kind};
@@ -2416,6 +2417,96 @@ fn integer_subtraction_and_division_propagate_changes_and_isolate_sessions() {
     assert_eq!(
         independent.read(port(4, OUT)).unwrap(),
         Some(Value::Integer(6))
+    );
+}
+
+#[test]
+fn host_snapshot_updates_propagate_and_reject_undeclared_fields_and_types() {
+    use crate::scoring::integers::{self, Operation};
+    let program = Program {
+        nodes: vec![
+            node(
+                0,
+                Behavior::Snapshot(vec![(FLOAT_VALUE, Value::Integer(20))]),
+            ),
+            node(
+                1,
+                Behavior::Snapshot(vec![(FLOAT_VALUE, Value::Integer(2))]),
+            ),
+            node(
+                2,
+                Behavior::IntegerArithmetic {
+                    operations: vec![Operation::Subtract],
+                },
+            ),
+        ],
+        cells: vec![
+            cell(
+                Kind::Integer,
+                &[port(0, FLOAT_VALUE), port(2, integers::port("In", 0))],
+            ),
+            cell(
+                Kind::Integer,
+                &[port(1, FLOAT_VALUE), port(2, integers::port("In", 1))],
+            ),
+            cell(Kind::Integer, &[port(2, OUT)]),
+        ],
+        connections: vec![],
+        startup: vec![
+            Step::Bind(0),
+            Step::Bind(1),
+            Step::Bind(2),
+            Step::Register(Registration::Notify(port(2, integers::port("In", 0)))),
+            Step::Register(Registration::Notify(port(2, integers::port("In", 1)))),
+        ],
+        unmodeled: vec![],
+    };
+    let mut session = Session::new(Arc::new(program)).unwrap();
+    assert!(
+        session
+            .update_snapshot(1, &[(FLOAT_VALUE, Value::Integer(5))], &inputs())
+            .is_err()
+    );
+    session.start(&inputs()).unwrap();
+    assert_eq!(
+        session.read(port(2, OUT)).unwrap(),
+        Some(Value::Integer(18))
+    );
+    let independent = session.clone();
+    session
+        .update_snapshot(1, &[(FLOAT_VALUE, Value::Integer(5))], &inputs())
+        .unwrap();
+    assert_eq!(
+        session.read(port(2, OUT)).unwrap(),
+        Some(Value::Integer(15))
+    );
+    session
+        .update_snapshot(0, &[(FLOAT_VALUE, Value::Integer(9))], &inputs())
+        .unwrap();
+    assert_eq!(session.read(port(2, OUT)).unwrap(), Some(Value::Integer(4)));
+    assert_eq!(
+        independent.read(port(2, OUT)).unwrap(),
+        Some(Value::Integer(18))
+    );
+    let before = session.clone();
+    for (node, values) in [
+        (1, vec![(FLOAT_VALUE, Value::Float(1.0))]),
+        (1, vec![(OUT, Value::Integer(1))]),
+        (
+            1,
+            vec![
+                (FLOAT_VALUE, Value::Integer(1)),
+                (FLOAT_VALUE, Value::Integer(2)),
+            ],
+        ),
+        (2, vec![(OUT, Value::Integer(1))]),
+    ] {
+        assert!(session.update_snapshot(node, &values, &inputs()).is_err());
+    }
+    assert_eq!(session.read(port(2, OUT)).unwrap(), Some(Value::Integer(4)));
+    assert_eq!(
+        session.read(port(1, FLOAT_VALUE)).unwrap(),
+        before.read(port(1, FLOAT_VALUE)).unwrap()
     );
 }
 
