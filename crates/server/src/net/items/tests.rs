@@ -961,3 +961,84 @@ async fn a_parts_inbox_claim_commits_then_replies_with_the_owned_part() {
     assert_eq!(repeat.reply.bytes, [24, 0, 0, 0, 3]);
     assert_eq!(repo.snapshot(account(8)).unwrap(), after);
 }
+
+/// A slow account job is waited for; only one outliving its ceiling ends,
+/// and the ceiling, not the Items exchange deadline, is what bounds it.
+#[tokio::test]
+async fn a_slow_job_is_waited_for_and_only_a_stuck_one_reaches_its_ceiling() {
+    let slow = std::time::Duration::from_millis(40);
+    let ceiling = std::time::Duration::from_millis(400);
+    let finished = patient_within(
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            7
+        },
+        slow,
+        ceiling,
+    )
+    .await;
+    assert_eq!(finished.ok(), Some(7));
+    let started = std::time::Instant::now();
+    let stuck = patient_within(std::future::pending::<()>(), slow, ceiling).await;
+    assert!(stuck.is_err());
+    assert!(started.elapsed() >= ceiling);
+    // The production bounds: a stuck job meets its own ceiling, and the
+    // exchange clock only runs for the reply's transfer.
+    assert!(JOB_CEILING > SLOW_JOB);
+    assert_eq!(EXCHANGE_MS, 60_000);
+}
+
+fn session_host() -> Host {
+    let key = nfs_world::crypto::session_key(
+        "11111111-2222-3333-4444-555555555555",
+        "66666666-7777-8888-9999-aaaaaaaaaaaa",
+    )
+    .unwrap();
+    let codec =
+        nfs_world::transport::Codec::new(key, std::array::from_fn(|i| (i * 5) as u8)).unwrap();
+    Host::new(
+        codec,
+        nfs_world::session::Ids {
+            client: 0x0102_0304,
+            host: 0x0a0b_0c0d,
+            host_index: 0,
+        },
+        nfs_world::application::Policy::default(),
+        Box::new(nfs_world::application::Fixed::new([1, 2, 3])),
+    )
+    .unwrap()
+}
+
+/// The exchange deadline cannot end a request whose account job is still
+/// running (that is the job ceiling's call, which names the job); once the
+/// reply exists, its transfer gets the full exchange window from queueing.
+#[test]
+fn the_exchange_deadline_times_the_transfer_not_the_running_job() {
+    let mut host = session_host();
+    let mut jobs = Exchanges::new(None, 9);
+    // A request accepted at 0 whose job is still running far past 60 s.
+    jobs.started[0] = Some(0);
+    jobs.answering[0] = true;
+    assert!(jobs.advance(&mut host, &[], EXCHANGE_MS * 2));
+    // Its reply is ready at 130 s (the job phase cleared the clock).
+    jobs.answering[0] = false;
+    jobs.started[0] = None;
+    jobs.pending[0] = Some(Completed {
+        name: b"Items".to_vec(),
+        bytes: request(1),
+    });
+    let ready = 130_000;
+    assert!(jobs.advance(&mut host, &[], ready));
+    assert_eq!(
+        jobs.started[0],
+        Some(ready),
+        "the transfer clock starts at queueing"
+    );
+    assert!(jobs.advance(&mut host, &[], ready + EXCHANGE_MS - 1));
+    // A transfer that never completes still ends at the exchange deadline.
+    assert!(!jobs.advance(&mut host, &[], ready + EXCHANGE_MS));
+    // Without the job phase flag the old single clock would have ended it.
+    let mut old = Exchanges::new(None, 9);
+    old.started[0] = Some(0);
+    assert!(!old.advance(&mut host, &[], EXCHANGE_MS));
+}
