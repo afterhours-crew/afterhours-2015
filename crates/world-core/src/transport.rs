@@ -17,6 +17,9 @@
 //! descriptors, twelve zero bytes and the part bytes.
 use crate::crypto::{KEY_LEN, MAC_LEN, MAC_TEMPLATE_LEN, RC4_DROP, Rc4, mac};
 
+mod channels;
+pub use channels::{ChannelZero, ChannelZeroError, channel_zero};
+
 pub const MAX_DATAGRAM: usize = 1264;
 pub const MAX_PARTS: usize = 8;
 pub const MAX_CHANNEL: u8 = 7;

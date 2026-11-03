@@ -138,6 +138,11 @@ pub enum Event {
     HandshakeReply,
     Established,
     Ignored(Ignored),
+    /// Authenticated nonzero-channel transport body; no semantic support claimed.
+    OpaqueTransportPart {
+        channel: u8,
+        bytes: usize,
+    },
     Link(link::Error),
     Application(application::Event),
     Initialized,
@@ -800,38 +805,47 @@ impl Host {
         let mut closed = false;
         match &mut self.stage {
             Stage::Closed(_) => {}
-            Stage::Handshake(handshake, _) => match handshake.receive(raw) {
-                Step::Send(bytes) => {
-                    out.send.push(bytes);
-                    out.events.push(Event::HandshakeReply);
-                }
-                Step::Ignored(ignored) => out.events.push(Event::Ignored(ignored)),
-                Step::Established => {
-                    let Stage::Handshake(handshake, application) =
-                        std::mem::replace(&mut self.stage, Stage::Closed(None))
-                    else {
-                        unreachable!("matched above")
-                    };
-                    let Some((codec, cursors)) = handshake.established() else {
-                        unreachable!("the handshake reported Established")
-                    };
-                    match Link::start(codec, cursors, now_ms) {
-                        Ok((link, initial_sync)) => {
-                            out.send.push(initial_sync);
-                            out.events.push(Event::Established);
-                            self.stage = Stage::Running {
-                                link,
-                                application,
-                                world: Box::default(),
-                            };
-                        }
-                        Err(e) => {
-                            out.events.push(Event::Link(e));
-                            self.stage = Stage::Closed(Some(application));
+            Stage::Handshake(handshake, _) => {
+                let received = handshake.receive_with_opaque(raw);
+                out.events.extend(received.opaque_parts.iter().map(|part| {
+                    Event::OpaqueTransportPart {
+                        channel: part.channel,
+                        bytes: part.bytes.len(),
+                    }
+                }));
+                match received.step {
+                    Step::Send(bytes) => {
+                        out.send.push(bytes);
+                        out.events.push(Event::HandshakeReply);
+                    }
+                    Step::Ignored(ignored) => out.events.push(Event::Ignored(ignored)),
+                    Step::Established => {
+                        let Stage::Handshake(handshake, application) =
+                            std::mem::replace(&mut self.stage, Stage::Closed(None))
+                        else {
+                            unreachable!("matched above")
+                        };
+                        let Some((codec, cursors)) = handshake.established() else {
+                            unreachable!("the handshake reported Established")
+                        };
+                        match Link::start(codec, cursors, now_ms) {
+                            Ok((link, initial_sync)) => {
+                                out.send.push(initial_sync);
+                                out.events.push(Event::Established);
+                                self.stage = Stage::Running {
+                                    link,
+                                    application,
+                                    world: Box::default(),
+                                };
+                            }
+                            Err(e) => {
+                                out.events.push(Event::Link(e));
+                                self.stage = Stage::Closed(Some(application));
+                            }
                         }
                     }
                 }
-            },
+            }
             Stage::Running {
                 link,
                 application,

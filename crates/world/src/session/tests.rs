@@ -13,6 +13,63 @@ use nfs_protocol::world::{
 
 struct AcceptSignals;
 
+#[test]
+fn multiplexed_handshake_reports_opaque_parts_without_world_delivery() {
+    use crate::transport::{Header, Part};
+    let mut client = Client::new();
+    let decoded = codec().decode(&client.request()).unwrap();
+    let parts = [
+        Part {
+            channel: 1,
+            bytes: vec![0xa5; 23],
+        },
+        decoded.parts[0].clone(),
+        Part {
+            channel: 1,
+            bytes: vec![0x5a; 17],
+        },
+    ];
+    let wire = codec().encode(decoded.header, &parts).unwrap();
+    let mut host = host();
+    let out = host.receive(&wire, 0, &mut AcceptSignals);
+    assert_eq!(
+        out.events,
+        [
+            Event::OpaqueTransportPart {
+                channel: 1,
+                bytes: 23
+            },
+            Event::OpaqueTransportPart {
+                channel: 1,
+                bytes: 17
+            },
+            Event::HandshakeReply
+        ]
+    );
+    assert_eq!(out.send.len(), 1);
+    assert_eq!(host.stage(), StageName::Handshake);
+    let confirm = Part {
+        channel: 0,
+        bytes: crate::handshake::Control::Confirm {
+            token: super::testing::TOKEN,
+        }
+        .encode(),
+    };
+    let wire = codec()
+        .encode(
+            Header::Ordinary {
+                index: HOST_INDEX,
+                cursor: codec().decode(&wire).unwrap().next_cursor().unwrap(),
+            },
+            &[confirm],
+        )
+        .unwrap();
+    let out = host.receive(&wire, 1, &mut AcceptSignals);
+    assert!(out.events.contains(&Event::Established));
+    assert_eq!(host.stage(), StageName::Running);
+    assert_eq!(host.application().unwrap().stats().frames_complete, 0);
+}
+
 fn entry_setup() -> (Host, Client, AcceptSignals, u64, Output) {
     use crate::replication::players::{Players, Request};
     let (mut host, client, listener, now) = established_with_content();

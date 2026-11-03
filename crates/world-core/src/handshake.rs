@@ -49,6 +49,13 @@ pub enum Step {
     Ignored(Ignored),
 }
 
+/// Result with authenticated, structurally separated nonzero-channel bodies.
+/// These bytes remain opaque; a successful handshake does not validate them.
+pub struct Received {
+    pub step: Step,
+    pub opaque_parts: Vec<Part>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum State {
     AwaitRequest,
@@ -119,19 +126,43 @@ impl HostHandshake {
         }
     }
 
-    /// Process one datagram from the client.
+    /// Process one datagram from the client, discarding other-channel observations.
+    /// Use [`Self::receive_with_opaque`] when those bodies must be inspected.
     pub fn receive(&mut self, raw: &[u8]) -> Step {
+        self.receive_with_opaque(raw).step
+    }
+
+    /// Process a unique channel-zero control and retain other-channel parts.
+    /// Authentication, framing and unique-channel selection precede state changes.
+    pub fn receive_with_opaque(&mut self, raw: &[u8]) -> Received {
         let decoded = match self.codec.decode(raw) {
             Ok(d) => d,
-            Err(e) => return Step::Ignored(Ignored::Transport(e)),
+            Err(e) => {
+                return Received {
+                    step: Step::Ignored(Ignored::Transport(e)),
+                    opaque_parts: Vec::new(),
+                };
+            }
         };
-        let [part] = decoded.parts.as_slice() else {
-            return Step::Ignored(Ignored::Unexpected);
+        let Ok(selected) = transport::channel_zero(&decoded.parts) else {
+            return Received {
+                step: Step::Ignored(Ignored::Unexpected),
+                opaque_parts: Vec::new(),
+            };
         };
-        if part.channel != 0 {
-            return Step::Ignored(Ignored::Unexpected);
+        let step = self.receive_control(&decoded, selected.body);
+        Received {
+            step,
+            opaque_parts: decoded
+                .parts
+                .into_iter()
+                .filter(|part| part.channel != 0)
+                .collect(),
         }
-        match (self.state, decoded.header, Control::decode(&part.bytes)) {
+    }
+
+    fn receive_control(&mut self, decoded: &transport::Decoded, body: &[u8]) -> Step {
+        match (self.state, decoded.header, Control::decode(body)) {
             (
                 State::AwaitRequest,
                 Header::Initial {
@@ -229,6 +260,8 @@ impl HostHandshake {
 mod tests {
     use super::*;
     use crate::crypto::session_key;
+
+    mod multiplexed;
 
     const CLIENT: u32 = 0x0102_0304;
     const HOST: u32 = 0x0a0b_0c0d;
