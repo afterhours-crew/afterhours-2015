@@ -8,7 +8,7 @@ use crate::{
 };
 use nfs_frostbite::ebx::Value;
 
-fn vector(v: &Value) -> Result<[f32; 3], Error> {
+pub(super) fn vector(v: &Value) -> Result<[f32; 3], Error> {
     let f = v.as_fields().ok_or_else(|| bad("event locator vector"))?;
     let mut out = [0.; 3];
     for (i, k) in ["x", "y", "z"].iter().enumerate() {
@@ -26,6 +26,11 @@ pub(crate) struct Transform {
 }
 impl Transform {
     fn read(v: &Value) -> Result<Self, Error> {
+        let value = Self::read_affine(v)?;
+        value.validate()?;
+        Ok(value)
+    }
+    fn read_affine(v: &Value) -> Result<Self, Error> {
         let f = v
             .as_fields()
             .ok_or_else(|| bad("event locator transform"))?;
@@ -39,7 +44,6 @@ impl Transform {
             basis: [get("right")?, get("up")?, get("forward")?],
             position: get("trans")?,
         };
-        value.validate()?;
         Ok(value)
     }
     fn validate(&self) -> Result<(), Error> {
@@ -60,7 +64,12 @@ impl Transform {
         })
     }
     fn compose(self, child: Self) -> Result<Self, Error> {
-        let out = Self {
+        let out = self.compose_affine(child);
+        out.validate()?;
+        Ok(out)
+    }
+    fn compose_affine(self, child: Self) -> Self {
+        Self {
             basis: child.basis.map(|v| self.direction(v)),
             // Preserve the native transform's f32 accumulation order: parent
             // translation joins the x contribution before the y and z terms.
@@ -69,10 +78,38 @@ impl Transform {
                     + self.basis[1][i] * child.position[1])
                     + self.basis[2][i] * child.position[2]
             }),
-        };
-        out.validate()?;
-        Ok(out)
+        }
     }
+}
+
+/// A volume may be scaled by its prefab occurrences; locator orientations
+/// remain subject to the stricter rotation-only validation in `location`.
+pub(super) fn affine_location<S: Source>(
+    g: &mut Graph<S>,
+    site: &Site,
+) -> Result<Transform, Error> {
+    let o = g.object(site)?;
+    let mut value = Transform::read_affine(
+        o.fields
+            .get("Transform")
+            .ok_or_else(|| bad("volume transform"))?,
+    )?;
+    for frame in site.parents.iter().rev() {
+        let reference = g.source.object(&frame.reference)?;
+        if let Some(transform) = reference.fields.get("BlueprintTransform") {
+            value = Transform::read_affine(transform)?.compose_affine(value);
+        }
+    }
+    if value
+        .basis
+        .iter()
+        .flatten()
+        .chain(value.position.iter())
+        .any(|v| !v.is_finite() || v.abs() > 1_000_000.)
+    {
+        return Err(bad("volume world transform"));
+    }
+    Ok(value)
 }
 
 pub(crate) fn location<S: Source>(g: &mut Graph<S>, site: &Site) -> Result<Transform, Error> {

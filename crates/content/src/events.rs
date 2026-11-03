@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub mod activities;
 pub mod ai;
 pub mod awards;
+pub mod bounds;
 pub mod discovery;
 pub mod intro;
 mod invitations;
