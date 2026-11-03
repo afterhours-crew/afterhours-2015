@@ -619,6 +619,7 @@ fn donor_messages() -> crate::messages::Content {
         result: vec![],
         unlocks: None,
         unrestored: Default::default(),
+        chapters: Default::default(),
     }
 }
 
