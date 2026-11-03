@@ -57,6 +57,7 @@ fn content() -> Content {
         result: vec![],
         unlocks: None,
         unrestored: Default::default(),
+        chapters: Default::default(),
     }
 }
 

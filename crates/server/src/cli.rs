@@ -955,23 +955,27 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         "frontfenders", "headlights", "rearbumpers", "rearcanards", "rearfenders",
                         "sideskirts", "taillights", "tirebombing", "trunklid", "wingmirror",
                     ].map(|name| format!("gameplay/progression/messages/unlockmessages/{name}"))).collect())?;
+                    let chapters = index.chapter_messages(&nfs_server::messages::CHAPTER_SELECTION)?;
                     nfs_server::messages::Content::prepare(&mut index)?
                         .with_active(invitations)?
                         .with_power(vec![power])?
                         .with_result(vec![result])?
-                        .with_unlocks(unlocks)
+                        .with_unlocks(unlocks)?
+                        .with_chapters(chapters)
                 })();
                 let tutorials = nfs_server::tutorials::Content::prepare(&mut index);
                 let chapters = nfs_server::chapter_notifications::Content::prepare(&mut index);
                 let collectibles = nfs_server::collectibles::Content::prepare(&mut index);
                 let activities = nfs_server::activities::Content::prepare(&mut index);
-                let objective_delays = index.objective_delays(
-                    "gameplay/progression/missionchapters/build01",
-                    &std::collections::BTreeSet::from([
-                        2_448_038_077_392_274_584,
-                        2_782_020_775_968_532_496,
-                        2_568_254_148_653_413_499,
-                    ]),
+                let objective_delays = nfs_server::messages::STORY_DELAYS.iter().try_fold(
+                    Vec::new(),
+                    |mut all, (chapter, ids)| {
+                        all.extend(index.objective_delays(
+                            chapter,
+                            &ids.iter().copied().collect(),
+                        )?);
+                        Ok::<_, nfs_content::Error>(all)
+                    },
                 );
                 let objective_results =
                     // Build01 Obj01/Obj02 (direct reporters) and Obj04, the
