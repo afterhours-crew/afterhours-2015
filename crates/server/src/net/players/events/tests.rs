@@ -11,6 +11,7 @@ use std::sync::Arc;
 mod ai;
 mod availability;
 mod catalog;
+mod flow;
 mod recovery;
 mod reporting;
 mod restart;

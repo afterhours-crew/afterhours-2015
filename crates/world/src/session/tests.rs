@@ -2,23 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use super::testing::{CLIENT, Client, HOST, HOST_INDEX, client5, codec, message_frame};
 use super::*;
-use crate::{
-    application::{Event as App, Fixed, HOST_SELECTOR, Retain},
-    crypto::session_key,
-    transport::{self, Header, Part},
-};
+use crate::application::{Event as App, Fixed, HOST_SELECTOR, Retain};
 use nfs_protocol::world::{
-    admission::{Decoded as Admission, Message, type_zero::Client5},
+    admission::{Decoded as Admission, Message},
     challenge::{OpaqueAnswer16, Request13},
     timing::Decoded as Timing,
 };
-
-const CLIENT: u32 = 0x0102_0304;
-const HOST: u32 = 0x0a0b_0c0d;
-const CLIENT_INDEX: u16 = 9;
-const HOST_INDEX: u16 = 0;
-const TOKEN: u32 = 0x5151_0001;
 
 struct AcceptSignals;
 
@@ -1437,15 +1428,6 @@ fn typed_dispatch_retains_the_section_under_application_backpressure() {
     assert_eq!(host.replication_progress(), (1, 0));
 }
 
-fn codec() -> Codec {
-    let key = session_key(
-        "11111111-2222-3333-4444-555555555555",
-        "66666666-7777-8888-9999-aaaaaaaaaaaa",
-    )
-    .unwrap();
-    Codec::new(key, std::array::from_fn(|i| (i * 5) as u8)).unwrap()
-}
-
 fn host() -> Host {
     Host::new(
         codec(),
@@ -1780,107 +1762,6 @@ fn unsent_car_and_minimap_snapshots_stay_current_during_backpressure() {
         axes: [None; 3],
     });
     assert!(super::motion::combine(&section(1, 121), &leave).is_none());
-}
-
-struct Client {
-    codec: Codec,
-    tx: u16,
-    unreliable: u32,
-}
-
-impl Client {
-    fn new() -> Self {
-        Self {
-            codec: codec(),
-            tx: 0,
-            unreliable: 128,
-        }
-    }
-    fn send(&mut self, header: Header, bytes: Vec<u8>) -> Vec<u8> {
-        let wire = self
-            .codec
-            .encode(header, &[Part { channel: 0, bytes }])
-            .unwrap();
-        let header_len = match header {
-            Header::Initial { .. } => 11,
-            Header::Ordinary { .. } => 4,
-        };
-        self.tx = transport::advance(self.tx, wire.len() - header_len).unwrap();
-        wire
-    }
-    fn request(&mut self) -> Vec<u8> {
-        let header = Header::Initial {
-            sender: CLIENT,
-            index: CLIENT_INDEX,
-            peer_known: false,
-            cursor: self.tx,
-        };
-        self.send(
-            header,
-            [1, TOKEN, CLIENT]
-                .iter()
-                .flat_map(|w| w.to_be_bytes())
-                .collect(),
-        )
-    }
-    fn ordinary(&self) -> Header {
-        Header::Ordinary {
-            index: HOST_INDEX,
-            cursor: self.tx,
-        }
-    }
-    fn confirm(&mut self) -> Vec<u8> {
-        let header = self.ordinary();
-        self.send(
-            header,
-            [2, TOKEN].iter().flat_map(|w| w.to_be_bytes()).collect(),
-        )
-    }
-    fn close(&mut self) -> Vec<u8> {
-        let header = self.ordinary();
-        self.send(
-            header,
-            [3, TOKEN].iter().flat_map(|w| w.to_be_bytes()).collect(),
-        )
-    }
-    fn sync(&mut self, now: u32) -> Vec<u8> {
-        let mut inner = 256u32.to_be_bytes().to_vec();
-        inner.extend_from_slice(&256u32.to_be_bytes());
-        inner.extend_from_slice(&now.to_be_bytes());
-        inner.extend_from_slice(&(now + 3).to_be_bytes());
-        inner.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 16, 0x40]);
-        let header = self.ordinary();
-        self.send(header, inner)
-    }
-    fn app(&mut self, body: &[u8]) -> Vec<u8> {
-        let mut inner = self.unreliable.to_be_bytes().to_vec();
-        self.unreliable += 1;
-        inner.extend_from_slice(&256u32.to_be_bytes());
-        inner.extend_from_slice(body);
-        inner.push(6);
-        let header = self.ordinary();
-        self.send(header, inner)
-    }
-    fn open(&self, wire: &[u8]) -> Option<Vec<u8>> {
-        let inner = self.codec.decode(wire).unwrap().parts[0].bytes.clone();
-        let parsed = crate::link::parse(&inner).unwrap();
-        parsed
-            .envelopes
-            .iter()
-            .find(|e| e.kind == 6)
-            .map(|e| e.body.to_vec())
-    }
-}
-
-fn client5(client_fresh: u32) -> Vec<u8> {
-    Client5 {
-        peer_echo: 0x4444_4444,
-        client_fresh,
-        client_selector: 7,
-        callback: vec![],
-    }
-    .new_body(HOST_SELECTOR)
-    .unwrap()
 }
 
 #[test]
@@ -2374,28 +2255,6 @@ fn established_with_content() -> (Host, Client, AcceptSignals, u64) {
     );
     assert_eq!(host.content_progress(), (3, 0));
     (host, client, listener, 2_300)
-}
-
-fn message_frame(number: u16, index: u8, width: usize, value: u64) -> Vec<u8> {
-    let mut w = crate::bits::BitWriter::new();
-    w.put(0b10, 6)
-        .put(1, 4)
-        .put(0, 1)
-        .put(1, 1)
-        .put(0, 3)
-        .put(u64::from(number.saturating_sub(2) & 127), 7);
-    w.put(u64::from(index), 7).put(value, width).put(0, 1);
-    w.align();
-    let mut queued = crate::bits::BitWriter::new();
-    queued
-        .put(0, 1)
-        .put(0, 1)
-        .put(u64::from(number), 16)
-        .put(0, 6)
-        .put(w.len() as u64, 15)
-        .put(1, 1)
-        .put_span(w.span());
-    crate::application::sequenced(HOST_SELECTOR, number, 0, 0, &queued)
 }
 
 fn host_frames(client: &Client, wires: &[Vec<u8>]) -> Vec<(Vec<u8>, usize)> {
