@@ -163,7 +163,7 @@ pub fn with_inputs(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Vector, tuning};
+    use super::super::{Update, Vector, tuning};
     use super::*;
     use crate::items::{Catalog, DefinitionClass, Derived, Item, Layout, OWNED};
     use std::collections::BTreeMap;
@@ -294,6 +294,63 @@ mod tests {
         let mut new = fresh(&profile, f.items(), f.lifecycle(), &mut Registry::default()).unwrap();
         assert_eq!(new.fields.remove(7), Initial::Empty);
         assert_eq!(new, old);
+    }
+    #[test]
+    fn rpc_component_initializes_before_authority_and_advances_later_selectors() {
+        let f = Fixture::new();
+        let original = profile();
+        let old = fresh(
+            &original,
+            f.items(),
+            f.lifecycle(),
+            &mut Registry::default(),
+        )
+        .unwrap();
+        let mut kinds = original.kinds().to_vec();
+        kinds.insert(5, Kind::Rpc);
+        let profile = Profile::new(kinds).unwrap();
+        let new = fresh(&profile, f.items(), f.lifecycle(), &mut Registry::default()).unwrap();
+        let Initial::Rpc(inserted) = &new.fields[5] else {
+            panic!()
+        };
+        assert_eq!(inserted.selector, 4);
+        assert_eq!(new.fields[6..8], old.fields[5..7]);
+        let Initial::Rpc(later) = new.fields.last().unwrap() else {
+            panic!()
+        };
+        assert_eq!(later.selector, 5);
+        let Initial::Rpc(previous) = old.fields.last().unwrap() else {
+            panic!()
+        };
+        assert_eq!(previous.selector, 4);
+
+        let mut body = Body {
+            creation: Some(new),
+            updates: vec![None; profile.kinds().len()],
+        };
+        body.updates[5] = Some(Update::Noop);
+        body.updates[6] = Some(Update::Noop);
+        body.updates[8] = Some(Update::Bool(Some(true)));
+        let wire = body.encode(&profile).unwrap();
+        let decoded = Body::decode(wire.span(), &profile, true).unwrap();
+        assert_eq!(decoded.body, body);
+        assert_eq!(decoded.bits, wire.len());
+        let old_body = Body {
+            creation: Some(old),
+            updates: vec![None; original.kinds().len()],
+        };
+        let old_wire = old_body.encode(&original).unwrap();
+        let old_decoded = Body::decode(old_wire.span(), &original, true).unwrap();
+        assert_eq!(
+            decoded.initial_bits.unwrap(),
+            old_decoded.initial_bits.unwrap() + 19
+        );
+        let mut wrong = profile.kinds().to_vec();
+        wrong[5] = Kind::Empty;
+        assert!(matches!(
+            body.encode(&Profile::new(wrong).unwrap()),
+            Err(Error::TypeMismatch)
+        ));
     }
     #[test]
     fn composition_keeps_current_pose_separate_from_spawn_and_round_trips() {

@@ -254,3 +254,42 @@ pub(crate) fn build(index: &mut AssetIndex, classes: &Catalog) -> Result<Vec<u8>
     }
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_suspension_profiles_keep_rpc_and_authored_order() {
+        let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+            eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+            return;
+        };
+        let mut index =
+            AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+        let rules = index.identity.vehicles.clone();
+        for name in ["Car_Ford_Hotrod_1932", "Car_Beck_KustomsF132_1932"] {
+            let bundle = format!("Vehicles/player/{name}/{name}_Bundle");
+            let (_, _, nodes) = composition(&mut index, &bundle, &rules).unwrap();
+            let classes: Vec<_> = nodes
+                .iter()
+                .filter(|node| rules.classes[&node.object.class].is_some())
+                .collect();
+            let ordinals: Vec<_> = classes
+                .iter()
+                .enumerate()
+                .filter_map(|(ordinal, node)| {
+                    (node.object.class == "SuspensionComponentData").then_some(ordinal)
+                })
+                .collect();
+            assert_eq!(ordinals.len(), 1);
+            let row = profile(&mut index, &bundle, &[], &rules).unwrap();
+            let definition = Definition::from_json(&row).unwrap();
+            assert_eq!(
+                definition.profile.kinds()[ordinals[0]],
+                nfs_world::replication::vehicle::Kind::Rpc
+            );
+            assert_eq!(definition.profile.kinds().len(), classes.len());
+        }
+    }
+}

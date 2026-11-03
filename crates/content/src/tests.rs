@@ -546,7 +546,7 @@ fn vehicle_profiles_follow_components_links_and_installed_defaults() {
 }
 
 #[test]
-fn vehicle_profile_retains_suspension_serializer_between_nested_components() {
+fn vehicle_profile_retains_suspension_rpc_between_nested_components() {
     use synthetic::{Field, vehicles};
     let replacement = vehicles::assets_with(|_, objects| {
         let suspension = objects.len() as u32 + 2;
@@ -554,8 +554,8 @@ fn vehicle_profile_retains_suspension_serializer_between_nested_components() {
         let Field::RawPointers(components) = &mut objects[0].1[1].1 else {
             panic!()
         };
-        // Wheel customization is pointer12. An empty serializer must retain its
-        // place before appearance instead of silently dropping that component.
+        // Wheel customization is pointer12. Suspension must initialize its RPC
+        // identity before appearance, retaining the authored component order.
         let after_wheels = components.iter().position(|id| *id == 12).unwrap() + 1;
         components.insert(after_wheels, suspension);
     });
@@ -571,15 +571,15 @@ fn vehicle_profile_retains_suspension_serializer_between_nested_components() {
     use nfs_world::replication::vehicle::Kind as V;
     assert_eq!(
         &definition.profile.kinds()[10..13],
-        &[V::Tuning, V::Empty, V::Appearance]
+        &[V::Tuning, V::Rpc, V::Appearance]
     );
     assert_eq!(definition.profile.kinds().len(), 18);
-    assert_eq!(json["vehicles"][0]["profile"][11]["kind"], "empty");
+    assert_eq!(json["vehicles"][0]["profile"][11]["kind"], "rpc");
     let rules =
         vehicle_profiles::Rules::from_json(&crate::synthetic::vehicles::rules().to_json()).unwrap();
     assert_eq!(
         rules.classes["SuspensionComponentData"].as_deref(),
-        Some("empty")
+        Some("rpc")
     );
 }
 
