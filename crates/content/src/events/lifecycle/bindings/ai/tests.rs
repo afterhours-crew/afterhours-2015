@@ -149,3 +149,59 @@ fn shared_controller_rejects_untyped_context_and_manager_substitutions() {
         );
     }
 }
+
+/// The speed-run countdown holds the car with a scripted-input command
+/// (`speedruncountdownstateprefab` object 10); its controls are kept as
+/// authored and a non-finite control is refused.
+#[test]
+fn scripted_input_command_keeps_its_authored_controls() {
+    let mut m = fixture();
+    let controls = [1.0f32, 1.0, 1.0, 0.0];
+    let put = |m: &mut Memory, throttle: f32| {
+        m.put(
+            "r",
+            3,
+            "ScriptedInputCommandEntityData",
+            &[
+                ("Throttle", Value::Float32(throttle)),
+                ("Brake", Value::Float32(controls[1])),
+                ("HandBrake", Value::Float32(controls[2])),
+                ("Steering", Value::Float32(controls[3])),
+                ("UseNos", Value::Bool(false)),
+            ],
+        );
+    };
+    put(&mut m, controls[0]);
+    let mut g = Graph::new(&mut m);
+    let nodes = g.read(Site::root("r")).unwrap();
+    let node = nodes.iter().find(|n| n.site.key.1 == 3).unwrap();
+    let parsed = command(&mut g, node, &BTreeMap::new(), &[]).unwrap();
+    assert_eq!(
+        parsed,
+        Command::ScriptedInput {
+            controls: controls.map(f32::to_bits),
+            use_nos: false
+        }
+    );
+    let state = nodes.iter().find(|n| n.site.key.1 == 2).unwrap();
+    let fields = vec![(
+        state.site.clone(),
+        state.object.class.clone(),
+        nfs_world::replication::entity::Kind::WaypointsState,
+    )];
+    let index = BTreeMap::from([(state.site.clone(), 0)]);
+    let controller = control(
+        &mut g,
+        nodes.iter().find(|n| n.site.key.1 == 1).unwrap(),
+        &index,
+        &fields,
+    )
+    .unwrap();
+    assert_eq!(controller.commands.len(), 1);
+    let mut m = fixture();
+    put(&mut m, f32::NAN);
+    let mut g = Graph::new(&mut m);
+    let nodes = g.read(Site::root("r")).unwrap();
+    let node = nodes.iter().find(|n| n.site.key.1 == 3).unwrap();
+    assert!(command(&mut g, node, &BTreeMap::new(), &[]).is_err());
+}
