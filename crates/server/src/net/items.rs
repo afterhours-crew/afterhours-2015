@@ -21,7 +21,44 @@ use tokio::{sync::Semaphore, task::JoinSet, time::timeout};
 use tracing::{info, warn};
 
 const WORKERS: usize = 4;
-const JOB_TIMEOUT: Duration = Duration::from_secs(5);
+/// An account job slower than this is logged, not abandoned. Its blocking
+/// write cannot be cancelled: reporting a failure while it may still commit
+/// ended the session over a write that landed (story persistence Deadline
+/// under CPU and disk contention, 2026-11-03).
+const SLOW_JOB: Duration = Duration::from_secs(5);
+/// A job still unfinished after this ends its session (stuck storage). The
+/// worker semaphore keeps the backpressure: later jobs wait for a permit.
+const JOB_CEILING: Duration = Duration::from_secs(120);
+
+/// The job outlived [`JOB_CEILING`].
+#[derive(Debug)]
+struct Ceiling;
+
+/// Wait for an account job, warning once it is slower than [`SLOW_JOB`].
+async fn patient<F: std::future::Future>(job: F) -> Result<F::Output, Ceiling> {
+    patient_within(job, SLOW_JOB, JOB_CEILING).await
+}
+async fn patient_within<F: std::future::Future>(
+    job: F,
+    slow: Duration,
+    ceiling: Duration,
+) -> Result<F::Output, Ceiling> {
+    let mut job = std::pin::pin!(job);
+    if let Ok(output) = timeout(slow, &mut job).await {
+        return Ok(output);
+    }
+    warn!(
+        slow_ms = slow.as_millis() as u64,
+        "slow account job; waiting for its commit"
+    );
+    timeout(ceiling.saturating_sub(slow), job)
+        .await
+        .map_err(|_| Ceiling)
+}
+/// The transfer of one Items reply, from its queueing to the client's
+/// completion. The account job before it has its own bound, [`JOB_CEILING`]:
+/// one clock for both let a 60-second exchange end a slow job's session
+/// before the job's own ceiling, with the write still free to commit.
 const EXCHANGE_MS: u64 = 60_000;
 /// Separate notifications per kind and credit; more changes share them.
 const MAX_SEPARATE: usize = 16;
@@ -248,7 +285,7 @@ impl Profile {
         let service = self.service.clone();
         let account = self.account;
         let request = request.clone();
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .clone()
@@ -443,7 +480,7 @@ impl Profile {
     ) -> Result<bool, crate::Failure> {
         let service = self.service.clone();
         let account = self.account;
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .clone()
@@ -473,7 +510,7 @@ impl Profile {
     ) -> Result<nfs_services::challenges::Current, crate::Failure> {
         let service = self.service.clone();
         let account = self.account;
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .clone()
@@ -513,7 +550,7 @@ impl Profile {
     ) -> Result<(nfs_storage::Snapshot, crate::persistent::Loaded), crate::Failure> {
         let service = self.service.clone();
         let account = self.account;
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .clone()
@@ -585,7 +622,7 @@ impl Profile {
         {
             return Err(Error::Inventory(nfs_storage::Error::Invalid.into()));
         }
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .acquire_owned()
@@ -722,7 +759,7 @@ impl Profile {
         }
         let service = self.service.clone();
         let account = self.account;
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .acquire_owned()
@@ -841,6 +878,9 @@ pub(super) struct Exchanges {
     story_delivery: Option<(story::Request, story::Committed)>,
     pending: [Option<Completed>; 2],
     started: [Option<u64>; 2],
+    /// A request's account job is in flight on this handler: its time is
+    /// bounded by [`JOB_CEILING`], not by the exchange deadline.
+    answering: [bool; 2],
     /// Unsolicited notifications awaiting the request handler, in order.
     notifications: VecDeque<Completed>,
     /// Display objects may refer to newly purchased item IDs. Publish them only
@@ -863,6 +903,7 @@ impl Exchanges {
             story_delivery: None,
             pending: [None, None],
             started: [None, None],
+            answering: [false, false],
             notifications: VecDeque::new(),
             garage_delivery: None,
             failed: false,
@@ -1071,6 +1112,7 @@ impl Exchanges {
                 continue;
             }
             self.started[index] = Some(now);
+            self.answering[index] = true;
             let operation = request.bytes[4];
             let rejection = nfs_world::items::rejected_reply(&request.bytes);
             self.jobs.spawn(async move {
@@ -1302,6 +1344,10 @@ impl Exchanges {
         let Some(Ok((index, operation, rejection, result))) = self.jobs.join_next().await else {
             return false;
         };
+        // The job phase is over; the reply's transfer starts its own clock
+        // when it is queued (`advance`). The pending reply keeps the handler.
+        self.answering[index] = false;
+        self.started[index] = None;
         match result {
             Ok(Some(LoadedReply {
                 reply,
@@ -1443,7 +1489,9 @@ impl Exchanges {
         }
         self.promote();
         for index in 0..2 {
-            if self.started[index].is_some_and(|start| now.saturating_sub(start) >= EXCHANGE_MS) {
+            if !self.answering[index]
+                && self.started[index].is_some_and(|start| now.saturating_sub(start) >= EXCHANGE_MS)
+            {
                 warn!(
                     connection = self.connection,
                     handler = index + 4,
