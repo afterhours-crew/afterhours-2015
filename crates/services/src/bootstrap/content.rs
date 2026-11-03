@@ -296,6 +296,15 @@ pub fn local_configuration() -> Json {
             "statsAndAwardsCacheSecondsEveryoneElse" | "statsAndAwardsCacheSecondsLocalPlayer" => {
                 "30"
             }
+            // Kickback reward tiers and snapshot tuning as the official 9/7
+            // configuration lists them (E1283, E1026 PreAuth reply). The
+            // client's Kickback and snapshot code reads them; no reward is
+            // granted by sending them.
+            "kickbackRewardLevels" => "5, 25, 100",
+            "kickbackRewardLevelRep" => "1000, 2500, 5000",
+            "snapshotMostLikedREPAmount" => "100",
+            "snapshotLoadTimeDelay" => "500",
+            "minimalUploadStreamKBForSnapShotUpload" => "512",
             _ => "0",
         };
         settings.push(json!({"name":name,"value":value}));
