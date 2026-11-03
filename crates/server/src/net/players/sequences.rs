@@ -47,6 +47,9 @@ impl PlayerListener {
         self.advance_map_points().inspect_err(|error| {
             tracing::warn!(?error, world_ms, "seen map points update rejected");
         })?;
+        self.advance_collectibles(world_ms).inspect_err(|error| {
+            tracing::warn!(?error, world_ms, "collectible update rejected");
+        })?;
         self.advance_crashes(world_ms).inspect_err(|error| {
             tracing::warn!(?error, world_ms, "crash recovery update rejected");
         })?;

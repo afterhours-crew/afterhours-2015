@@ -9,12 +9,14 @@
 //! be skipped because individual records have no length prefix.
 use std::collections::{BTreeMap, BTreeSet};
 
+mod claim;
 mod derived;
 mod dyno;
 mod inventory;
 mod purchase;
 mod sell;
 mod update;
+pub use claim::ClaimRequest;
 pub use derived::{DefinitionClass, Derived, Layout};
 pub use dyno::DynoStats;
 pub use inventory::{
@@ -30,6 +32,30 @@ pub const PURCHASABLE: u8 = 4;
 pub const LOAD_INVENTORY: u8 = 0x10;
 pub const PURCHASE_ITEMS: u8 = 0x02;
 pub const SELL_ITEMS: u8 = 0x04;
+/// The client's request serializer (`0x1440728c0`) writes one operation byte
+/// per `*ItemsOperation` class: Award 1, Purchase 2, Sell 4, Update 8, Load
+/// 0x10 and Claim 0x20. Award and Update are not modeled; a request of either
+/// still needs a reply, or the client's File stays pending (E1130).
+pub const AWARD_ITEMS: u8 = 0x01;
+pub const UPDATE_ITEMS: u8 = 0x08;
+pub const CLAIM_ITEMS: u8 = 0x20;
+/// Item state of a reward waiting in the parts inbox (the inbox predicate at
+/// RVA `0x4321590` admits it; listed by the game in E1130).
+pub const CLAIMABLE: u8 = 8;
+/// Reply state of a rejected transaction: the request's sequence and this
+/// byte, with no length word or body. The client's reply dispatcher
+/// (`0x14407dca0`) handles it for every operation; the server already sends it
+/// for a refused purchase and for a car request while the garage loads.
+pub const REJECTED: u8 = 3;
+
+/// The rejected-transaction reply to a request, or `None` when the request is
+/// too short to carry its four-byte sequence.
+pub fn rejected_reply(request: &[u8]) -> Option<[u8; 5]> {
+    let sequence: [u8; 4] = request.get(..4)?.try_into().ok()?;
+    let mut bytes = [REJECTED; 5];
+    bytes[..4].copy_from_slice(&sequence);
+    Some(bytes)
+}
 
 mod handling;
 pub use handling::HandlingChanges;
