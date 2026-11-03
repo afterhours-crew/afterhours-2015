@@ -1529,7 +1529,14 @@ pub async fn run_world<I: WorldIo>(
             input = io.next(working) => match (io.admit(&input).await, input) {
                 (Admit::Skip, _) => continue,
                 (Admit::Ended, _) => return WorldEnd::Ended,
-                (Admit::Process, WorldInput::Datagram(raw)) => host.receive(&raw, io.now_ms(), &mut listener),
+                (Admit::Process, WorldInput::Datagram(raw)) => {
+                    // Frames of this datagram carry its receive time.
+                    let received_ms = io.now_ms();
+                    listener.received_ms = Some(received_ms);
+                    let output = host.receive(&raw, received_ms, &mut listener);
+                    listener.received_ms = None;
+                    output
+                }
                 (Admit::Process, WorldInput::Tick) => host.poll(io.now_ms()),
                 (Admit::Process, WorldInput::Ignore) => continue,
                 (Admit::Process, WorldInput::Idle) => {
