@@ -110,6 +110,11 @@ impl<'a, S: Source> Graph<'a, S> {
             .target(&site.key.0, pointer)?
             .ok_or_else(|| bad("null pointer field"))
     }
+    /// The object a pointer stored in `asset` names (an import or an
+    /// internal reference).
+    pub fn pointer(&mut self, asset: &str, pointer: Pointer) -> Result<Option<Key>, Error> {
+        self.source.target(asset, pointer)
+    }
     pub fn read(&mut self, root: Site) -> Result<Vec<Node>, Error> {
         let mut rows = Vec::new();
         self.visit(root, &mut BTreeSet::new(), &mut rows)?;

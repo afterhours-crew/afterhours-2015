@@ -180,6 +180,7 @@ impl Reports {
             match target {
                 Target::Player => {
                     let records = world.set_vehicle_physics(connection, persona, id, physics)?;
+                    world.record_pose(id, now_ms)?;
                     if echo {
                         output.echoes.extend(records);
                     }
@@ -187,6 +188,7 @@ impl Reports {
                 Target::Ai(key) => {
                     let records =
                         world.set_ai_vehicle_physics(connection, persona, key, physics)?;
+                    world.record_pose(id, now_ms)?;
                     // The first accepted report proves the client drives the car;
                     // only then is its actor's control suppression cleared.
                     if echo {
