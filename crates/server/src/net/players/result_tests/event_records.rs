@@ -72,6 +72,7 @@ fn content(narrative: bool) -> crate::event_logic::Content {
 
 fn finish(position: i32) -> crate::event_logic::Finish {
     crate::event_logic::Finish {
+        score: None,
         race_ms: 147_062,
         position,
         participants: 4,
@@ -203,6 +204,7 @@ async fn lost_story_finish_counts_as_an_attempt() {
         vehicle: b"ID_CAR_CONSTRUCTED".to_vec(),
     };
     let lost = crate::event_logic::Finish {
+        score: None,
         race_ms: 152_000,
         position: 2,
         participants: 2,
@@ -408,6 +410,7 @@ async fn each_family_records_its_own_completion_value() {
     let mut commit = |content: &crate::event_logic::Content, position: i32, race_ms: i32| {
         ordinal += 1;
         let finish = crate::event_logic::Finish {
+            score: None,
             race_ms,
             position,
             participants: 4,
