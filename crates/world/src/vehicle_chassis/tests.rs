@@ -757,3 +757,50 @@ fn wheel_requests_affect_only_the_selected_tire_and_revoke_with_delegation() {
         Err(Error::UnknownObject)
     );
 }
+
+#[test]
+fn the_query_pose_is_the_report_received_one_world_tick_earlier() {
+    use crate::replication::players::MAX_POSES;
+    let mut f = fixture();
+    let base = f.players.vehicle_physics(1, 101, f.owned).unwrap();
+    assert!(f.players.pose_at(f.owned, 1_000.0).is_none());
+    // Twelve reports, one per 33 ms; only the newest MAX_POSES are kept.
+    for i in 0..12u32 {
+        let mut physics = base.clone();
+        physics.identity_words[2] = 100 + i;
+        f.players
+            .set_vehicle_physics(1, 101, f.owned, physics)
+            .unwrap();
+        f.players
+            .record_pose(f.owned, 1_000 + 33 * u64::from(i))
+            .unwrap();
+    }
+    let revision = |players: &Players, at: f64| {
+        players
+            .pose_at(f.owned, at)
+            .map(|physics| physics.identity_words[2])
+    };
+    // The newest report (revision 111, received at 1363) is the latest
+    // state; a walk at 1373 sees the pose received at or before 1339.7.
+    assert_eq!(revision(&f.players, 1_373.0), Some(110));
+    // A tick after a receipt, that report is the pose; just before, the one
+    // before it.
+    assert_eq!(revision(&f.players, 1_330.5 + 1_000.0 / 30.0), Some(110));
+    assert_eq!(revision(&f.players, 1_329.5 + 1_000.0 / 30.0), Some(109));
+    // Long after the last report, the pose catches up with it.
+    assert_eq!(revision(&f.players, 9_000.0), Some(111));
+    // Older than every kept receipt (the first four were dropped): none.
+    assert_eq!(revision(&f.players, 1_131.0 + 1_000.0 / 30.0), None);
+    assert_eq!(
+        revision(&f.players, 1_132.5 + 1_000.0 / 30.0),
+        Some(104),
+        "bounded to {MAX_POSES}"
+    );
+    // A clock that went back restarts the history.
+    f.players.record_pose(f.owned, 500).unwrap();
+    assert_eq!(revision(&f.players, 9_000.0), Some(111));
+    assert_eq!(revision(&f.players, 1_373.0), Some(111));
+    // Other cars keep their own history; unknown cars have none.
+    assert!(f.players.pose_at(f.foreign, 9_000.0).is_none());
+    assert!(f.players.record_pose(999, 1_000).is_err());
+}

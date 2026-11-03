@@ -40,7 +40,7 @@ mod route;
 mod sequence;
 pub(crate) mod spatial;
 mod standings;
-mod values;
+pub(crate) mod values;
 use values::{Evaluator, Number, name};
 
 pub const MAX_CHECKPOINTS: usize = 255;
@@ -155,6 +155,23 @@ pub struct GameMode {
     /// Score- and time-based modes without that collector have no such timer.
     pub standings_interval: Option<f32>,
     pub laps: u8,
+    /// A timed mode's event duration in seconds: the `EventTime` input of the
+    /// mode's state prefab, published by the event scene through a channel
+    /// (installed drift contests: 120). None for untimed modes.
+    #[serde(default)]
+    pub event_time: Option<f32>,
+    /// A time trial's target in seconds: the `TargetTime` input of the mode's
+    /// state prefab, from the event scene through `gameplay/timetrialtargets`.
+    #[serde(default)]
+    pub target_time: Option<f32>,
+    /// A drift trial's target score: the scene value the mode publishes as the
+    /// participant's `TargetDriftScore` (through `driftscoretargets`;
+    /// installed drift trial 023_nar: 15000, official result field 8).
+    #[serde(default)]
+    pub target_score: Option<f32>,
+    /// Scene curves and sets the mode's score channels link to.
+    #[serde(default)]
+    pub score_links: ScoreLinks,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -168,6 +185,32 @@ pub struct Sequence {
     pub goto: Option<Goto>,
     /// Authored post-race AI commands and the sequence's server timeout.
     pub wander: Option<Wander>,
+    /// The scripted inputs of a cinematic intro and when they switch.
+    #[serde(default)]
+    pub scripted: Option<Scripted>,
+}
+
+/// One ScriptedInputCommand's controls.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Controls {
+    pub throttle: f32,
+    pub steering: f32,
+    pub brake: f32,
+    pub handbrake: f32,
+    pub use_nos: bool,
+}
+
+/// A cinematic intro's scripted inputs: the controls of the state its
+/// participants enter at the start, those of the state one timeline event
+/// moves them to, that event's time after the start, and the two states'
+/// objects (installed `driftintrosequence`: objects 95 and 96, handbrake 1
+/// then 0 at 6000 ms).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Scripted {
+    pub first: Controls,
+    pub second: Controls,
+    pub switch_ms: u32,
+    pub states: [(String, usize); 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -219,6 +262,10 @@ pub struct Event {
     /// First, second, third and other payouts. The last finisher also selects
     /// "other", using the race's maximum participant count.
     pub placement_rewards: Option<[Rewards; 4]>,
+    /// A trial's cash for an attempt that misses its target (content: the
+    /// result analysis pays the cash channel's failed amount).
+    #[serde(default)]
+    pub failed_cash: Option<i32>,
     pub game_mode: GameMode,
     pub start_logics: Vec<Layout>,
     pub game_mode_logics: Vec<Layout>,
@@ -413,6 +460,163 @@ pub(crate) fn fields(
 /// `spawner`, in declared order: a linked-schematic reference takes the next
 /// unused target with its channel asset; a typed reference takes the next unused
 /// target of its channel class.
+/// The float a mode-root prefab instance's input `field` receives from the
+/// event scene: a channel reference of the mode feeds it, bound to the start
+/// area's channel like the mode's other channels, and the scene's channel
+/// carries the authored value. None when no root prefab reads `field` from a
+/// channel; several readers or disagreeing values are refused.
+fn scene_input<S: Source>(
+    graph: &mut Graph<S>,
+    nodes: &[Node],
+    root: &Site,
+    launcher: &Site,
+    rules: &Rules,
+    field: &str,
+) -> Result<Option<f32>, Error> {
+    scene_value(
+        graph,
+        nodes,
+        root,
+        launcher,
+        rules,
+        "LogicPrefabReferenceObjectData",
+        field,
+        3600.,
+    )
+}
+
+/// The value a mode-root node of `class` receives at input `field` from the
+/// event scene through one of the mode's channel references, positive and at
+/// most `bound`.
+#[allow(clippy::too_many_arguments)]
+fn scene_value<S: Source>(
+    graph: &mut Graph<S>,
+    nodes: &[Node],
+    root: &Site,
+    launcher: &Site,
+    rules: &Rules,
+    class: &str,
+    field: &str,
+    bound: f32,
+) -> Result<Option<f32>, Error> {
+    let port = name(field);
+    let mut found = None;
+    for node in nodes
+        .iter()
+        .filter(|n| n.site.parents.is_empty() && n.object.class == class)
+    {
+        let mut references = Vec::new();
+        for source in graph.property_sources(&node.site, port)? {
+            let class = graph.object(&source.site)?.class;
+            if class == "LinkedSchematicChannelReferenceEntityData" {
+                references.push((source.site, class));
+            }
+        }
+        if references.is_empty() {
+            continue;
+        }
+        if found.is_some() {
+            return Err(bad(&format!("several {field} channel readers")));
+        }
+        let targets = bind(graph, &references, root, launcher, rules)?;
+        let channels: BTreeMap<Site, Site> = references
+            .iter()
+            .map(|(site, _)| site.clone())
+            .zip(targets)
+            .collect();
+        let value = Evaluator::with_channels(graph, &channels).input(&node.site, port)?;
+        found = Some(match value {
+            Some(Number::Float(v)) if v.is_finite() && v > 0. && v <= bound => v,
+            Some(Number::Integer(v)) if v > 0 && v as f32 <= bound => v as f32,
+            _ => return Err(bad(&format!("{field} value"))),
+        });
+    }
+    Ok(found)
+}
+
+/// A curve the event scene lends to one of the mode's score channels.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LinkedCurve {
+    /// The score channel link a participant logic's CurveWrapper reads.
+    pub property: Property,
+    pub curve: nfs_world::scoring::curve::Curve,
+    pub apply: bool,
+}
+
+/// Scene-owned values a mode root's score channels link to through the start
+/// area: content curves and participant sets. Installed drift contests link
+/// the time-scaling curves of `driftcontestscorechannel` to the event
+/// schematic's server curves and its set to the gameplay player-set adapter.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ScoreLinks {
+    pub curves: Vec<LinkedCurve>,
+    /// Score channel links that resolve to the set of human players.
+    pub player_sets: Vec<Property>,
+}
+
+/// Follow each root score channel link that a channel reference forwards (the
+/// reference binds to the start area's channel like the mode's other
+/// channels) to the scene entity at its end. Curves and the player set are
+/// collected; other forwarded entities belong to their own readers.
+fn score_links<S: Source>(
+    graph: &mut Graph<S>,
+    nodes: &[Node],
+    root: &Site,
+    launcher: &Site,
+    rules: &Rules,
+) -> Result<ScoreLinks, Error> {
+    let mut links = ScoreLinks::default();
+    for node in nodes.iter().filter(|n| {
+        n.site.parents.is_empty() && n.object.class == "LinkedSchematicChannelEntityData"
+    }) {
+        let channel = graph.target_field(&node.site, "ChannelAsset")?.0;
+        for port in graph.link_ports(&node.site)? {
+            let mut forwarded = Vec::new();
+            for target in graph.link_targets(&node.site, port)? {
+                let class = graph.object(&target.site)?.class;
+                if class == "LinkedSchematicChannelReferenceEntityData" && target.port == port {
+                    forwarded.push((target.site, class));
+                }
+            }
+            if forwarded.is_empty() {
+                continue;
+            }
+            if forwarded.len() != 1 {
+                return Err(bad("score channel link forwarded twice"));
+            }
+            let bound = bind(graph, &forwarded, root, launcher, rules)?;
+            let ends = graph.links(&bound[0], port)?;
+            let [end] = ends.as_slice() else {
+                return Err(bad("score channel link end"));
+            };
+            let object = graph.object(&end.site)?;
+            let property = Property {
+                channel: channel.clone(),
+                port,
+            };
+            match (object.class.as_str(), end.port) {
+                ("CurveEntityData", 0) => {
+                    let crate::scoring::Calculation::Curve { curve, apply, .. } =
+                        crate::scoring::compile_curve(&object.fields)?
+                    else {
+                        return Err(bad("score channel curve"));
+                    };
+                    links.curves.push(LinkedCurve {
+                        property,
+                        curve,
+                        apply,
+                    });
+                }
+                ("ParticipantSetPlayerAdapterEntityData", 0) => links.player_sets.push(property),
+                // Other forwarded entities (event details, waypoints) are bound
+                // by their own readers.
+                _ => {}
+            }
+        }
+    }
+    Ok(links)
+}
+
 fn bind<S: Source>(
     graph: &mut Graph<S>,
     references: &[(Site, String)],
@@ -798,8 +1002,27 @@ impl AssetIndex {
                 ),
             );
         }
-        let placement_rewards = (gm_name == "gameplay/gamemodes/racegamemode")
-            .then(|| rewards::extract(&mut graph, &gm_binding, rewards))
+        // Sprints and circuits present placement tiers through the race
+        // reward channels; extraction refuses a circuit whose channels are not
+        // bound or whose first tier disagrees with the start area. Other
+        // families have no placement tiers.
+        let placement_rewards = matches!(
+            gm_name.as_str(),
+            "gameplay/gamemodes/racegamemode"
+                | "gameplay/gamemodes/circuitracegamemode"
+                | "gameplay/gamemodes/driftcontestgamemode"
+        )
+        .then(|| {
+            rewards::extract(
+                &mut graph,
+                &gm_binding,
+                rewards,
+                rewards::cash_channel(&gm_name),
+            )
+        })
+        .transpose()?;
+        let failed_cash = rewards::trial_cash_channel(&gm_name)
+            .map(|channel| rewards::failed_cash(&mut graph, &gm_binding, channel, rewards.cash))
             .transpose()?;
         let manager_root = scenes
             .roots
@@ -878,6 +1101,33 @@ impl AssetIndex {
             pacing: pacing::extract(&mut graph, &gm_nodes, &gm_binding)?,
             standings_interval: standings::interval(&mut graph, &gm_nodes)?,
             laps,
+            event_time: scene_input(
+                &mut graph,
+                &gm_nodes,
+                &gm_root,
+                &launcher,
+                &rules,
+                "EventTime",
+            )?,
+            target_time: scene_input(
+                &mut graph,
+                &gm_nodes,
+                &gm_root,
+                &launcher,
+                &rules,
+                "TargetTime",
+            )?,
+            target_score: scene_value(
+                &mut graph,
+                &gm_nodes,
+                &gm_root,
+                &launcher,
+                &rules,
+                "LinkedSchematicChannelEntityData",
+                "TargetDriftScore",
+                10_000_000.,
+            )?,
+            score_links: score_links(&mut graph, &gm_nodes, &gm_root, &launcher, &rules)?,
         };
         game_mode.layout.profile()?;
         phase("game_mode");
@@ -1159,6 +1409,7 @@ impl AssetIndex {
                 spawner,
                 goto,
                 wander: sequence::wander(&mut graph, &nodes)?,
+                scripted: sequence::scripted(&mut graph, &nodes)?,
             });
         }
         phase("sequences");
@@ -1320,6 +1571,7 @@ impl AssetIndex {
             start_volume,
             rewards,
             placement_rewards,
+            failed_cash,
             game_mode,
             start_logics,
             game_mode_logics,
@@ -1335,10 +1587,37 @@ impl AssetIndex {
     /// The SpeedWall category of a game-mode ID: the `CategoryName` of the SpeedWall
     /// asset in the installed shape container whose `GameModeIds` name it (E996:
     /// `SpeedWall_SprintRace` for `gameplay/gamemodes/sprint_race_007`). The account's
-    /// race-event record carries it as its type string.
+    /// race-event record carries it as its type string. A repeated listing of the
+    /// same category is one category (the installed container names
+    /// `sprint_race_030_nar` twice, both `SpeedWall_SprintRace`); two different
+    /// categories are ambiguous and refused.
     pub fn speed_wall_category(&mut self, game_mode_id: &str) -> Result<String, Error> {
-        const CONTAINER: &str = "gameplay/speedwallshapecontainer";
         let wanted = game_mode_id.to_lowercase();
+        let walls = self.speed_wall_categories()?;
+        single_category(walls.iter().filter(|(mode, _)| *mode == wanted))
+    }
+    /// The category of `game_mode_id`, or of its standard event when no wall
+    /// names the variant itself. The installed NarrativeToStandardEventMap is
+    /// the key the client already uses for this variant's speed walls (E1280).
+    /// A variant with its own entry keeps it; ambiguity is still refused.
+    pub fn speed_wall_category_or_standard(
+        &mut self,
+        game_mode_id: &str,
+        map: &recommendations::NarrativeEventMap,
+    ) -> Result<String, Error> {
+        let walls = self.speed_wall_categories()?;
+        let wanted = game_mode_id.to_lowercase();
+        let event = record_id(&wanted);
+        let standard = map.standard_event(event);
+        if standard != event && !walls.iter().any(|(mode, _)| *mode == wanted) {
+            return single_category(walls.iter().filter(|(mode, _)| record_id(mode) == standard));
+        }
+        single_category(walls.iter().filter(|(mode, _)| *mode == wanted))
+    }
+    /// Every (lower-case game-mode asset, category) pair the installed speed
+    /// walls name, in container order.
+    fn speed_wall_categories(&mut self) -> Result<Vec<(String, String)>, Error> {
+        const CONTAINER: &str = "gameplay/speedwallshapecontainer";
         let container = self
             .assets
             .objects(CONTAINER)?
@@ -1375,23 +1654,24 @@ impl AssetIndex {
                 .ok_or_else(|| bad("speed wall game modes"))?;
             for id in ids {
                 let pointer = id.as_pointer().ok_or_else(|| bad("game mode pointer"))?;
-                if self
-                    .assets
-                    .target(&key.0, pointer)?
-                    .is_some_and(|k| k.0 == wanted)
-                {
+                if let Some(mode) = self.assets.target(&key.0, pointer)? {
                     let category = object
                         .fields
                         .get("CategoryName")
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty() && s.len() <= 128)
                         .ok_or_else(|| bad("speed wall category"))?;
-                    found.push(category.to_owned());
+                    found.push((mode.0, category.to_owned()));
                 }
             }
         }
-        let [category] = <[String; 1]>::try_from(found)
-            .map_err(|_| bad("missing or ambiguous speed wall category"))?;
-        Ok(category)
+        Ok(found)
     }
+}
+
+fn single_category<'a>(rows: impl Iterator<Item = &'a (String, String)>) -> Result<String, Error> {
+    let categories: BTreeSet<_> = rows.map(|(_, category)| category.clone()).collect();
+    let [category] = <[String; 1]>::try_from(categories.into_iter().collect::<Vec<_>>())
+        .map_err(|_| bad("missing or ambiguous speed wall category"))?;
+    Ok(category)
 }
