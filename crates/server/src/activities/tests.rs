@@ -1271,3 +1271,112 @@ fn installed_activity_modes_prepare_and_present_their_values() {
         assert_eq!(mode.started.len(), 1, "{}", activity.id);
     }
 }
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`): the drift corner's
+/// 0.1 s chain loop walks the host world's one delay queue with the
+/// participant's free-roam acquisition and driving-style sessions (the
+/// 2026-11-02 delay trace: one list per realm, fixed 1/30 s ticks). Alone
+/// it adds every third tick; with the driving-style drift loop behind it in
+/// the same walk, every second tick, the 2:1 zig-zag of the official drift
+/// series.
+#[test]
+fn installed_drift_corner_chain_shares_the_world_walk_with_free_roam_scoring() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    use nfs_world::scoring::{
+        delay::Sequence,
+        interpreter::{Inputs, Session, walk_delays},
+        value::Value,
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let score = index.drift_corner_score().unwrap();
+    let scoring = crate::scoring::Content::new(std::sync::Arc::new(
+        index.scoring_content("levels/genesis01/gameplay").unwrap(),
+    ))
+    .unwrap();
+    let car = |now: f64| {
+        let mut vehicle = nfs_world::scoring::interpreter::Vehicle::from_motion(
+            1,
+            &nfs_world::replication::vehicle::chassis::Motion {
+                identity: 0,
+                revision: 0,
+                position: [0., 0., 0.],
+                quaternion: [0., 0., 0., 1.],
+                velocity: [11.5, 0., 16.4],
+                angular_velocity: [0., 1.2, 0.],
+            },
+        )
+        .unwrap();
+        vehicle.airborne = Some(false);
+        vehicle.state_3c230e35 = Some(false);
+        Inputs {
+            participant: 7,
+            vehicle: Some(vehicle),
+            others: vec![],
+            participants: vec![],
+            road: None,
+            stats: None,
+            now,
+            time_scale: crate::scoring::TIME_SCALE,
+        }
+    };
+    // The ticks at which the drift chain grew, over a 4 s slide.
+    let run = |free_roam: bool| -> Vec<u64> {
+        let sequence = Sequence::new();
+        let mut drift = Session::new(std::sync::Arc::clone(&score.program)).unwrap();
+        drift.share_delay_sequence(&sequence).unwrap();
+        let mut sessions = vec![];
+        if free_roam {
+            for which in crate::scoring::Which::FREE_ROAM {
+                sessions.push(scoring.start(which, &car(0.), &sequence).unwrap().0);
+            }
+        }
+        drift.start(&car(0.)).unwrap();
+        let (mut chain, mut grew) = (0, vec![]);
+        for tick in 1..=120u64 {
+            let inputs = car(tick as f64 / 30.);
+            let mut outputs = vec![drift.tick_queries(1. / 30., &inputs).unwrap()];
+            for session in &mut sessions {
+                session.tick_queries(1. / 30., &inputs).unwrap();
+            }
+            let mut walked: Vec<(&mut Session, &Inputs)> = vec![(&mut drift, &inputs)];
+            walked.extend(sessions.iter_mut().map(|s| (s, &inputs)));
+            outputs.extend(
+                walk_delays(&mut walked, 1. / 30.)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|(i, _)| *i == 0)
+                    .map(|(_, o)| o),
+            );
+            let last = outputs
+                .iter()
+                .flat_map(|o| &o.synced)
+                .filter(|(n, _)| *n == score.chain)
+                .filter_map(|(_, v)| match v {
+                    Value::Integer(v) => Some(*v),
+                    _ => None,
+                })
+                .last();
+            if let Some(value) = last {
+                if value > chain {
+                    grew.push(tick);
+                }
+                chain = value;
+            }
+        }
+        grew
+    };
+    let periods = |ticks: &[u64]| -> Vec<u64> { ticks.windows(2).map(|w| w[1] - w[0]).collect() };
+    let alone = run(false);
+    let shared = run(true);
+    eprintln!("alone {alone:?}\nshared {shared:?}");
+    assert!(alone.len() > 10 && shared.len() > 10);
+    assert!(periods(&alone).iter().skip(1).all(|&p| p == 3), "{alone:?}");
+    assert!(periods(&shared).iter().skip(1).all(|&p| p == 2), "{shared:?}");
+}
