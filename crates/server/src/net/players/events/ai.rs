@@ -28,6 +28,7 @@ pub(super) fn goals(values: Vec<Initial>) -> Result<Vec<(Initial, Update)>, repl
                 }
                 Initial::SpeedLimitGoal(_) => Update::SpeedLimitGoal,
                 Initial::WanderGoal(_) => Update::WanderGoal,
+                Initial::ScriptedInputGoal(_) => Update::ScriptedInputGoal,
                 _ => return Err(replication::Error::TypeMismatch),
             };
             Ok((initial, update))
@@ -163,12 +164,19 @@ impl PlayerListener {
         let Some(grid) = &race.ai else {
             return Ok(());
         };
-        let intro = goals(
-            content
-                .intro_goals()?
-                .ok_or(replication::Error::Unsupported)?,
-        )?;
-        let spawner = content.spawner(names::INTRO_SEQUENCE)?;
+        // A race intro drives to its waypoint; the drift intro holds every
+        // participant with its first scripted input (official drift trial 023:
+        // the opponent's Actor 1747 gets goal 1756, later 1758).
+        let intro = goals(match content.intro_goals()? {
+            Some(goto) => goto,
+            None => vec![event_logic::Content::scripted_goal(
+                &content
+                    .intro_scripted()?
+                    .ok_or(replication::Error::Unsupported)?
+                    .first,
+            )?],
+        })?;
+        let spawner = content.spawner(content.intro_sequence())?;
         for member in &grid.racers.members {
             let p = Some(member.ids.participant);
             for (state, method) in [
@@ -271,7 +279,12 @@ impl PlayerListener {
         grid.commands = Some(commands);
         grid.route = Some(route);
         grid.next_pacing = now_ms.saturating_add(2001);
-        grid.next_positions = now_ms;
+        // Score- and time-based modes have no race-position collector.
+        grid.next_positions = if content.has_state(Gm::Positions) {
+            now_ms
+        } else {
+            u64::MAX
+        };
         let deadline = race.deadline.ok_or(replication::Error::Shape)?;
         grid.deadlines = grid
             .racers
@@ -292,7 +305,7 @@ impl PlayerListener {
         let Some(grid) = &race.ai else {
             return Ok(());
         };
-        let intro = content.spawner(names::INTRO_SEQUENCE)?;
+        let intro = content.spawner(content.intro_sequence())?;
         for member in &grid.racers.members {
             let p = Some(member.ids.participant);
             out.rpcs.push(HostRpc::GameMode(content.field_call(
@@ -340,14 +353,18 @@ impl PlayerListener {
                 ),
                 (Gm::Dnf, 0, Arguments::time(deadline)),
             ] {
-                out.rpcs.push(HostRpc::GameMode(content.state_call(
-                    players.objects(),
-                    race.game_mode,
-                    state,
-                    method,
-                    p,
-                    arguments,
-                )?));
+                out.rpcs.extend(
+                    content
+                        .optional_state_call(
+                            players.objects(),
+                            race.game_mode,
+                            state,
+                            method,
+                            p,
+                            arguments,
+                        )?
+                        .map(HostRpc::GameMode),
+                );
             }
             out.rpcs.push(HostRpc::GameMode(
                 content.state_call(
@@ -411,17 +428,21 @@ impl PlayerListener {
                             .ok_or(replication::Error::Shape)?
                             .withdraw(players, participant)?,
                     );
-                    out.rpcs.push(HostRpc::GameMode(content.state_call(
-                        players.objects(),
-                        race.game_mode,
-                        Gm::Positions,
-                        0,
-                        Some(participant),
-                        Arguments::EventPosition {
-                            position: 0,
-                            active: false,
-                        },
-                    )?));
+                    out.rpcs.extend(
+                        content
+                            .optional_state_call(
+                                players.objects(),
+                                race.game_mode,
+                                Gm::Positions,
+                                0,
+                                Some(participant),
+                                Arguments::EventPosition {
+                                    position: 0,
+                                    active: false,
+                                },
+                            )?
+                            .map(HostRpc::GameMode),
+                    );
                     for (state, method) in [
                         (Gm::Dnf, 1),
                         (Gm::Waypoints, 1),
@@ -430,14 +451,18 @@ impl PlayerListener {
                         (Gm::Final, 0),
                         (Gm::Root, 3),
                     ] {
-                        out.rpcs.push(HostRpc::GameMode(content.state_call(
-                            players.objects(),
-                            race.game_mode,
-                            state,
-                            method,
-                            Some(participant),
-                            Arguments::None,
-                        )?));
+                        out.rpcs.extend(
+                            content
+                                .optional_state_call(
+                                    players.objects(),
+                                    race.game_mode,
+                                    state,
+                                    method,
+                                    Some(participant),
+                                    Arguments::None,
+                                )?
+                                .map(HostRpc::GameMode),
+                        );
                     }
                     let index = grid
                         .racers
@@ -472,14 +497,18 @@ impl PlayerListener {
                         (Gm::Final, 0),
                         (Gm::Root, 3),
                     ] {
-                        out.rpcs.push(HostRpc::GameMode(content.state_call(
-                            players.objects(),
-                            race.game_mode,
-                            state,
-                            method,
-                            Some(participant),
-                            Arguments::None,
-                        )?));
+                        out.rpcs.extend(
+                            content
+                                .optional_state_call(
+                                    players.objects(),
+                                    race.game_mode,
+                                    state,
+                                    method,
+                                    Some(participant),
+                                    Arguments::None,
+                                )?
+                                .map(HostRpc::GameMode),
+                        );
                     }
                     let index = grid
                         .racers
@@ -542,7 +571,7 @@ impl PlayerListener {
                 );
                 grid.next_pacing = now_ms.saturating_add(2001);
             }
-            if now_ms >= grid.next_positions {
+            if now_ms >= grid.next_positions && content.has_state(Gm::Positions) {
                 for (participant, position) in progress.positions(&measured.remaining)? {
                     // Results retain finish order, but the presentation collector
                     // contains only racers still participating. A later tick must
@@ -556,26 +585,34 @@ impl PlayerListener {
                     if grid.positions.insert(participant, position) == Some(position) {
                         continue;
                     }
-                    out.rpcs.push(HostRpc::GameMode(content.state_call(
-                        players.objects(),
-                        race.game_mode,
-                        Gm::Positions,
-                        0,
-                        Some(participant),
-                        Arguments::EventPosition {
-                            position: position.into(),
-                            active: true,
-                        },
-                    )?));
+                    out.rpcs.extend(
+                        content
+                            .optional_state_call(
+                                players.objects(),
+                                race.game_mode,
+                                Gm::Positions,
+                                0,
+                                Some(participant),
+                                Arguments::EventPosition {
+                                    position: position.into(),
+                                    active: true,
+                                },
+                            )?
+                            .map(HostRpc::GameMode),
+                    );
                     if participant == human {
-                        out.rpcs.push(HostRpc::GameMode(content.state_call(
-                            players.objects(),
-                            race.game_mode,
-                            Gm::LocalPosition,
-                            0,
-                            None,
-                            Arguments::Word(position.into()),
-                        )?));
+                        out.rpcs.extend(
+                            content
+                                .optional_state_call(
+                                    players.objects(),
+                                    race.game_mode,
+                                    Gm::LocalPosition,
+                                    0,
+                                    None,
+                                    Arguments::Word(position.into()),
+                                )?
+                                .map(HostRpc::GameMode),
+                        );
                     }
                 }
                 grid.next_positions = now_ms.saturating_add(
@@ -625,14 +662,18 @@ impl PlayerListener {
             (Gm::Finish, 0, Arguments::None),
             (Gm::Finish, 1, Arguments::None),
         ] {
-            out.rpcs.push(HostRpc::GameMode(content.state_call(
-                players.objects(),
-                race.game_mode,
-                state,
-                method,
-                p,
-                arguments,
-            )?));
+            out.rpcs.extend(
+                content
+                    .optional_state_call(
+                        players.objects(),
+                        race.game_mode,
+                        state,
+                        method,
+                        p,
+                        arguments,
+                    )?
+                    .map(HostRpc::GameMode),
+            );
         }
         out.rpcs.push(HostRpc::GameMode(content.field_call(
             players.objects(),
