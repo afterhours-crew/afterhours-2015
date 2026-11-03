@@ -45,7 +45,7 @@ impl InventoryRepository for Failable {
 }
 
 const HASH: u32 = 71;
-fn messages() -> crate::messages::Content {
+pub(super) fn messages() -> crate::messages::Content {
     crate::messages::Content {
         catalog: Catalog::new(
             3,

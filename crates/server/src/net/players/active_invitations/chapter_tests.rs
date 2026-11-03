@@ -8,7 +8,7 @@
 use super::*;
 use crate::net::players::prologue::tests::setup;
 use nfs_content::messages::{
-    Catalog, Managers, Message,
+    Catalog, Message,
     chapters::{Chapters, CountGate, Gate, Gated, Property, Threshold},
 };
 use nfs_storage::{
@@ -46,41 +46,31 @@ fn progression(chapters: Chapters) -> Arc<crate::progression::Content> {
             .unwrap()
             .push(serde_json::json!("rpc_flags"));
     }
-    let messages = crate::messages::Content {
-        catalog: Catalog::new(
-            3,
-            [GATED, LOW, HIGH, COUNT]
-                .into_iter()
-                .enumerate()
-                .map(|(i, hash)| {
-                    let name = format!("constructed/{hash}");
-                    (
-                        (name.clone(), 0),
-                        Message {
-                            name,
-                            hash,
-                            flat: 10 + i as u16,
-                            persisted: true,
-                        },
-                    )
-                })
-                .collect(),
-        )
-        .unwrap(),
-        managers: Managers {
-            scene_key: 909,
-            normal: 3,
-            underground: 4,
-        },
-        licensed: vec![],
-        active: vec![],
-        power: vec![],
-        result: vec![],
-        unlocks: None,
-        chapters: Default::default(),
-    }
-    .with_chapters(chapters)
+    // The sibling fixture's managers (normal 3, underground 4) and other
+    // fields, with this module's catalog and no direct invitations.
+    let mut messages = super::tests::messages();
+    messages.active.clear();
+    messages.catalog = Catalog::new(
+        3,
+        [GATED, LOW, HIGH, COUNT]
+            .into_iter()
+            .enumerate()
+            .map(|(i, hash)| {
+                let name = format!("constructed/{hash}");
+                (
+                    (name.clone(), 0),
+                    Message {
+                        name,
+                        hash,
+                        flat: 10 + i as u16,
+                        persisted: true,
+                    },
+                )
+            })
+            .collect(),
+    )
     .unwrap();
+    let messages = messages.with_chapters(chapters).unwrap();
     Arc::new(
         crate::progression::Content::from_json(&json)
             .unwrap()
