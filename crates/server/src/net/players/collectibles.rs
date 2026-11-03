@@ -1,0 +1,785 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Collectible spots for this connection (`crate::collectibles`). A donut
+//! spot completes from the owned motion while the participant is inside its
+//! volume (the crossing reports of `activities` on a published membership);
+//! the completion becomes durable through the account worker
+//! (`story::Action::Collect`), and only the committed table drives the
+//! spot's collected notification and the family counters.
+//!
+//! Vista, donor-car and urbex spots (official E1285): the host offers the
+//! prompt (the prefab's `SetClientNotification`, `m0`) while a participant
+//! inside the spot volume is slower than the authored speed check, and
+//! withdraws it (`m1`) when it speeds up, leaves, starts the cinematic or,
+//! for a donor car, has collected the spot. The client's accept (method 0 on
+//! the prompt's `LocalParticipantEvent`, `[scene, participant]`) launches the
+//! spot's game mode: a donor car completes at once (E1285: collected 0.3-0.5 s
+//! after the accept, its game mode lives 0.2 s), a vista or urbex spot when
+//! the cinematic's `vistaparticipantlogic` delay has run (2 s; E1285:
+//! 2.1-2.4 s). Every family's game mode is replicated (`modes`). Not yet
+//! replicated around the vista and urbex cinematic: the membership leave
+//! and rejoin with the events, collectibles and activities gates, the test
+//! sequence, the in-mode and cooldown logics, the scripted-input goal and
+//! the sound logic swap.
+use super::*;
+use crate::net::items::story::{Action, Request};
+use nfs_content::events::discovery::Endpoint as Site;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct State {
+    donuts: crate::collectibles::Donuts,
+    /// Completions sent to the account worker and not yet committed.
+    requested: BTreeSet<u32>,
+    /// What this connection's client was told.
+    sent: crate::collectibles::Sent,
+    last_ms: Option<u64>,
+    /// Prompt offers this connection's client holds: (participant, spot key).
+    offered: BTreeSet<(u16, u32)>,
+    /// Accepted prompts, applied at the next advance.
+    accepts: VecDeque<(u16, u32)>,
+    /// Cinematic results due at a world time (ms); the participant's offers
+    /// are withdrawn until then.
+    cinematics: BTreeMap<(u16, u32), u64>,
+    /// Live spot logics: (participant, spot key, logic) -> ghost.
+    logics: BTreeMap<(u16, u32, crate::collectibles::Logic), u16>,
+    /// Message logics' deletion times (world ms), by ghost.
+    message_until: BTreeMap<u16, u64>,
+    /// Replicated spot game modes: (participant, spot key) -> run.
+    runs: BTreeMap<(u16, u32), modes::Run>,
+    /// Who the last offer pass speed-checked: (participant, spot key).
+    checked: BTreeSet<(u16, u32)>,
+}
+
+impl State {
+    pub(super) fn failed(&mut self, key: u32) {
+        self.requested.remove(&key);
+    }
+    #[cfg(test)]
+    pub(super) fn requested(&self) -> &BTreeSet<u32> {
+        &self.requested
+    }
+    /// A held prompt offer, as an offer pass leaves it.
+    #[cfg(test)]
+    pub(super) fn offer_for_test(&mut self, participant: u16, key: u32) {
+        self.offered.insert((participant, key));
+    }
+    /// Queue an accepted prompt; a full queue drops it (the client can
+    /// accept again while offered).
+    pub(super) fn accept(&mut self, participant: u16, key: u32) {
+        if self.accepts.len() >= crate::collectibles::MAX_TRACKED {
+            tracing::warn!(
+                participant,
+                key,
+                "collectible accept queue full; accept dropped"
+            );
+            return;
+        }
+        self.accepts.push_back((participant, key));
+    }
+}
+
+/// Offers held by this connection: (participant, spot key).
+type Offers = BTreeSet<(u16, u32)>;
+/// An offer pass: its calls, the offers they leave and who the spot logics
+/// are wanted for.
+pub(super) struct OfferPass {
+    pub calls: Vec<nfs_world::participants::HostRpc>,
+    pub offered: Offers,
+    /// Inside a prompt spot and not in a cinematic: the speed-check logic.
+    pub checking: Offers,
+    /// Of those, slower than the speed check (the checked set): the HUD logic.
+    pub slow: Offers,
+}
+/// A committed completion: its calls, the sent state and offers they leave.
+type CommittedSpots = (
+    Vec<nfs_world::participants::HostRpc>,
+    crate::collectibles::Sent,
+    Offers,
+);
+
+/// What a call on a spot's prompt event is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Prompt {
+    /// Not a spot prompt call.
+    Other,
+    /// A spot prompt call that accepts nothing (logged).
+    Consumed,
+    /// The owner accepted the offered prompt of (participant, spot key).
+    Accepted(u16, u32),
+}
+
+/// The committed collected keys of the loaded account.
+pub(super) fn stored(
+    loaded: &crate::persistent::Loaded,
+) -> Result<BTreeSet<u32>, replication::Error> {
+    nfs_services::collectibles::collected(
+        loaded
+            .tables()
+            .get(&crate::persistent::key(nfs_services::collectibles::TABLE)),
+    )
+    .map_err(|_| replication::Error::Shape)
+}
+
+impl PlayerListener {
+    /// Queue the durable completion of one installed spot for `participant`.
+    /// `Ok(false)` when there is nothing to do: unknown spot, already stored
+    /// or already requested, or the worker queue is full (the caller retries
+    /// on a later pass).
+    pub(super) fn collect(
+        &mut self,
+        participant: u16,
+        key: u32,
+        collected: &BTreeSet<u32>,
+    ) -> Result<bool, replication::Error> {
+        let Some(progression) = self.progression.clone() else {
+            return Ok(false);
+        };
+        if !progression
+            .collectibles
+            .as_ref()
+            .is_some_and(|c| c.knows(key))
+            || collected.contains(&key)
+            || self.collectibles.requested.contains(&key)
+            || self.story_pending.len() >= MAX_PENDING
+        {
+            return Ok(false);
+        }
+        let player_index = self
+            .players
+            .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
+            .ok_or(replication::Error::UnknownObject)?;
+        self.story_pending.push_back(Request {
+            participant,
+            player_index: u32::from(player_index),
+            progression,
+            action: Action::Collect { key },
+        });
+        self.collectibles.requested.insert(key);
+        Ok(true)
+    }
+
+    /// A client prompt accept on a vista, donor-car or urbex spot: method 0
+    /// with 7 zero bits on the spot's `LocalParticipantEvent` serializer,
+    /// `[scene, participant]` (official E1285, all 24 accepts; the garage
+    /// request's form, E1026). Only an offered prompt can be accepted: the
+    /// client shows it from the offer notification. Other calls on the
+    /// serializer are logged and consumed without refusing the frame.
+    pub(super) fn collectible_prompt(
+        &self,
+        players: &Players,
+        body: nfs_protocol::world::BitSpan<'_>,
+    ) -> Result<Prompt, replication::Error> {
+        let Some(content) = self
+            .progression
+            .as_ref()
+            .and_then(|p| p.collectibles.clone())
+        else {
+            return Ok(Prompt::Other);
+        };
+        let Some((site, references, method)) = Self::client_site(players, body) else {
+            return Ok(Prompt::Other);
+        };
+        let Some(spot) = content.spot_at_prompt(site) else {
+            return Ok(Prompt::Other);
+        };
+        let owner = match references.as_slice() {
+            &[_, participant]
+                if players.owns_participant(HOST_SELECTOR as u8, self.persona, participant) =>
+            {
+                Some(participant)
+            }
+            _ => None,
+        };
+        match owner {
+            Some(participant)
+                if method == 0 && self.collectibles.offered.contains(&(participant, spot.key)) =>
+            {
+                tracing::info!(
+                    participant,
+                    spot = spot.id,
+                    key = spot.key,
+                    "collectible prompt accepted"
+                );
+                Ok(Prompt::Accepted(participant, spot.key))
+            }
+            _ => {
+                // Refusing the frame would drop the client's other input.
+                tracing::warn!(
+                    spot = spot.id,
+                    method,
+                    references = ?references,
+                    "collectible prompt call without an offer; dropped"
+                );
+                Ok(Prompt::Consumed)
+            }
+        }
+    }
+
+    /// The owned velocity of the participant's ready car, or `None` without
+    /// one.
+    fn owned_velocity(&self, participant: u16) -> Option<[f32; 3]> {
+        let (&car, _) = self
+            .world_cars
+            .iter()
+            .find(|(_, (owner, ready))| *owner == participant && *ready)?;
+        let physics = self
+            .players
+            .vehicle_physics(HOST_SELECTOR as u8, self.persona, car)
+            .ok()?;
+        nfs_world::scoring::interpreter::Vehicle::from_physics(u32::from(car), &physics)
+            .ok()
+            .map(|v| v.velocity)
+    }
+
+    /// Apply accepted prompts and due cinematic results. A donor car
+    /// completes at its accept; a vista or urbex spot after the cinematic's
+    /// result time.
+    pub(super) fn advance_cinematics(
+        &mut self,
+        content: &crate::collectibles::Content,
+        collected: &BTreeSet<u32>,
+        world_ms: u64,
+    ) -> Result<(), replication::Error> {
+        use nfs_content::collectibles::Family;
+        while let Some((participant, key)) = self.collectibles.accepts.pop_front() {
+            let Some(spot) = content.spot(key) else {
+                continue;
+            };
+            match spot.family {
+                Family::DonorCar => {
+                    // A replicated donor car's mode and message logic go out
+                    // before the commit (E1285).
+                    if !collected.contains(&key) && !self.collectibles.requested.contains(&key) {
+                        self.donor_launch(content, participant, key)?;
+                    }
+                    if self.collect(participant, key, collected)?
+                        && let Some(run) = self.collectibles.runs.get_mut(&(participant, key))
+                    {
+                        run.phase = modes::Phase::Crediting;
+                    }
+                }
+                Family::Vista | Family::Urbex => {
+                    let Some(seconds) = content.cinematic_seconds() else {
+                        continue;
+                    };
+                    self.cinematic_launch(content, participant, key)?;
+                    if self.collectibles.cinematics.len() >= crate::collectibles::MAX_TRACKED {
+                        tracing::warn!(
+                            participant,
+                            key,
+                            "collectible cinematics full; accept dropped"
+                        );
+                        continue;
+                    }
+                    let due = world_ms.saturating_add((f64::from(seconds) * 1000.).round() as u64);
+                    self.collectibles
+                        .cinematics
+                        .entry((participant, key))
+                        .or_insert(due);
+                }
+                Family::Donut => {}
+            }
+        }
+        let due: Vec<(u16, u32)> = self
+            .collectibles
+            .cinematics
+            .iter()
+            .filter(|&(_, &at)| at <= world_ms)
+            .map(|(&k, _)| k)
+            .collect();
+        for (participant, key) in due {
+            // A full worker queue keeps the result for a later pass.
+            if !collected.contains(&key)
+                && !self.collectibles.requested.contains(&key)
+                && self.story_pending.len() >= MAX_PENDING
+            {
+                continue;
+            }
+            self.collectibles.cinematics.remove(&(participant, key));
+            if self.collect(participant, key, collected)? {
+                tracing::info!(participant, key, "collectible cinematic result; collecting");
+            }
+        }
+        Ok(())
+    }
+
+    /// The offer changes toward who is offered now; the participant set is
+    /// the owned participants inside prompt spots.
+    pub(super) fn offer_calls(
+        &self,
+        content: &crate::collectibles::Content,
+        inside: &[(u16, Site)],
+        collected: &BTreeSet<u32>,
+        velocity: &dyn Fn(u16) -> Option<[f32; 3]>,
+    ) -> Result<OfferPass, replication::Error> {
+        let mut want = BTreeSet::new();
+        let mut checking = BTreeSet::new();
+        let mut slow = BTreeSet::new();
+        for &(participant, site) in inside {
+            let Some(spot) = content.spot_at_volume(site) else {
+                continue;
+            };
+            // No offer while a cinematic holds the participant: its result
+            // is due, or its replicated mode still runs (E1285: the prompt
+            // comes back only after the cinematic's rejoin).
+            if spot.offer.is_none()
+                || self
+                    .collectibles
+                    .cinematics
+                    .keys()
+                    .any(|(p, _)| *p == participant)
+                || self.collectibles.runs.iter().any(|(&(p, k), run)| {
+                    p == participant
+                        && run.game_mode.is_some()
+                        && content.spot(k).is_some_and(|s| {
+                            matches!(
+                                s.family,
+                                nfs_content::collectibles::Family::Vista
+                                    | nfs_content::collectibles::Family::Urbex
+                            )
+                        })
+                })
+            {
+                continue;
+            }
+            // Only the committed table withdraws a donor offer: the commit
+            // sends it after the collected notification (E1285 frame order).
+            let done = collected.contains(&spot.key);
+            let velocity = velocity(participant);
+            checking.insert((participant, spot.key));
+            if crate::collectibles::Content::offered(spot, velocity, false) {
+                slow.insert((participant, spot.key));
+            }
+            if crate::collectibles::Content::offered(spot, velocity, done) {
+                want.insert((participant, spot.key));
+            }
+        }
+        let world = self.players.objects();
+        let mut offered = self.collectibles.offered.clone();
+        let mut calls = vec![];
+        for &(participant, key) in self.collectibles.offered.difference(&want) {
+            offered.remove(&(participant, key));
+            // A departed participant's client keeps nothing to withdraw.
+            if world.get(participant).is_none() {
+                continue;
+            }
+            if let Some(spot) = content.spot(key)
+                && let Some(call) = content.offer_call(world, spot, false)?
+            {
+                calls.push(call);
+            }
+        }
+        for &(participant, key) in want.difference(&self.collectibles.offered) {
+            let Some(spot) = content.spot(key) else {
+                continue;
+            };
+            if let Some(call) = content.offer_call(world, spot, true)? {
+                calls.push(call);
+                offered.insert((participant, key));
+            }
+        }
+        // The speed check's first evaluation (E1285, 8/8 donor cars): its
+        // set starts from a zero speed, so a new check adds the participant
+        // and, on a car already at the check's speed, removes it in the same
+        // tick: offer m0 then m1.
+        for &(participant, key) in checking.difference(&self.collectibles.checked) {
+            if want.contains(&(participant, key))
+                || self.collectibles.offered.contains(&(participant, key))
+            {
+                continue;
+            }
+            let (Some(spot), Some(_)) = (content.spot(key), velocity(participant)) else {
+                continue;
+            };
+            if !crate::collectibles::Content::offered(spot, Some([0.; 3]), collected.contains(&key))
+            {
+                continue;
+            }
+            for on in [true, false] {
+                if let Some(call) = content.offer_call(world, spot, on)? {
+                    calls.push(call);
+                }
+            }
+        }
+        Ok(OfferPass {
+            calls,
+            offered,
+            checking,
+            slow,
+        })
+    }
+
+    /// A committed completion's calls in the official frame order (E1285:
+    /// the collected notification, the family counter, then the withdrawn
+    /// donor prompt; the donor message follows), and the state they leave.
+    pub(super) fn committed_collectibles(
+        &self,
+        after: &crate::persistent::Loaded,
+    ) -> Result<CommittedSpots, replication::Error> {
+        let Some(content) = self
+            .progression
+            .as_ref()
+            .and_then(|p| p.collectibles.clone())
+        else {
+            return Ok((
+                vec![],
+                self.collectibles.sent.clone(),
+                self.collectibles.offered.clone(),
+            ));
+        };
+        let collected = stored(after)?;
+        let world = self.players.objects();
+        let mut sent = self.collectibles.sent.clone();
+        let mut calls = content.update(world, &collected, &mut sent)?;
+        let mut offered = self.collectibles.offered.clone();
+        for &(participant, key) in &self.collectibles.offered {
+            let Some(spot) = content.spot(key) else {
+                continue;
+            };
+            if spot.offer.is_some_and(|o| o.until_collected) && collected.contains(&key) {
+                offered.remove(&(participant, key));
+                if let Some(call) = content.offer_call(world, spot, false)? {
+                    calls.push(call);
+                }
+            }
+        }
+        Ok((calls, sent, offered))
+    }
+
+    /// Adopt the state a committed completion's calls left.
+    pub(super) fn collectibles_committed(
+        &mut self,
+        sent: crate::collectibles::Sent,
+        offered: BTreeSet<(u16, u32)>,
+    ) {
+        self.collectibles.sent = sent;
+        self.collectibles.offered = offered;
+    }
+
+    /// The owned motion sample of the participant's ready car, or `None`
+    /// without one (no car, no physics yet, an invalid report).
+    fn donut_sample(&self, participant: u16) -> Option<nfs_world::scoring::donut::Sample> {
+        let (&car, _) = self
+            .world_cars
+            .iter()
+            .find(|(_, (owner, ready))| *owner == participant && *ready)?;
+        let physics = self
+            .players
+            .vehicle_physics(HOST_SELECTOR as u8, self.persona, car)
+            .ok()?;
+        let vehicle =
+            nfs_world::scoring::interpreter::Vehicle::from_physics(u32::from(car), &physics)
+                .ok()?;
+        Some(crate::collectibles::sample(&vehicle))
+    }
+
+    pub(super) fn advance_collectibles(&mut self, world_ms: u64) -> Result<(), replication::Error> {
+        let (Some(progression), Some(loaded)) = (self.progression.clone(), self.persistent.clone())
+        else {
+            return Ok(());
+        };
+        let Some(content) = progression.collectibles.clone() else {
+            return Ok(());
+        };
+        let collected = stored(&loaded)?;
+        self.collectibles
+            .requested
+            .retain(|key| !collected.contains(key));
+        let elapsed = self
+            .collectibles
+            .last_ms
+            .map_or(0., |last| world_ms.saturating_sub(last) as f32 / 1000.);
+        self.collectibles.last_ms = Some(world_ms);
+        // Donut queries run for participants inside a published membership.
+        let inside: Vec<(u16, Site)> = self
+            .activity_inside
+            .iter()
+            .filter(|&(&(participant, site), &inside)| {
+                inside && self.world_volumes.member(participant, site)
+            })
+            .map(|(&key, _)| key)
+            .collect();
+        self.collectibles
+            .donuts
+            .retain(|participant, site| inside.contains(&(participant, site)));
+        self.advance_spot_modes(&content, &collected, &inside, world_ms)?;
+        if let Some(configuration) = content.donut() {
+            for &(participant, site) in &inside {
+                let Some(spot) = content.spot_at_volume(site) else {
+                    continue;
+                };
+                // A replicated donut queries while its game mode runs, on a
+                // collected spot too (its revisit ends the mode, no credit).
+                let moded = content.modes().mode(spot.key).is_some();
+                let running = self
+                    .collectibles
+                    .runs
+                    .get(&(participant, spot.key))
+                    .is_some_and(|r| r.phase == modes::Phase::Running);
+                if spot.family != nfs_content::collectibles::Family::Donut
+                    || self.story_pending.len() >= MAX_PENDING
+                    || (moded && !running)
+                    || (!moded
+                        && (collected.contains(&spot.key)
+                            || self.collectibles.requested.contains(&spot.key)))
+                {
+                    continue;
+                }
+                let Some(sample) = self.donut_sample(participant) else {
+                    continue;
+                };
+                match self.collectibles.donuts.step(
+                    participant,
+                    spot,
+                    configuration,
+                    sample,
+                    elapsed,
+                ) {
+                    Ok(true)
+                        if moded
+                            && (collected.contains(&spot.key)
+                                || self.collectibles.requested.contains(&spot.key)) =>
+                    {
+                        tracing::info!(participant, spot = spot.id, "donut revisit completed");
+                        self.revisit_end(&content, &collected, participant, spot.key, world_ms)?;
+                    }
+                    Ok(true) => {
+                        tracing::info!(
+                            participant,
+                            spot = spot.id,
+                            key = spot.key,
+                            "donut spot completed; collecting"
+                        );
+                        if self.collect(participant, spot.key, &collected)?
+                            && let Some(run) =
+                                self.collectibles.runs.get_mut(&(participant, spot.key))
+                        {
+                            run.phase = modes::Phase::Crediting;
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(?error, participant, spot = spot.id, "donut query dropped");
+                    }
+                }
+            }
+        }
+        self.advance_cinematics(&content, &collected, world_ms)?;
+        // The client learns the committed state once a participant entered
+        // and every ordered creation went out.
+        let entered = self.players.player_participants().any(|p| {
+            self.players
+                .owns_participant(HOST_SELECTOR as u8, self.persona, p)
+                && self.entered(p)
+        });
+        if !entered
+            || !self.pending_entries.is_empty()
+            || !self.pending.is_empty()
+            || self.session_backlog >= MAX_PENDING
+        {
+            return Ok(());
+        }
+        let mut sent = self.collectibles.sent.clone();
+        let mut calls = content.update(self.players.objects(), &collected, &mut sent)?;
+        let velocity = |participant| self.owned_velocity(participant);
+        let pass = self.offer_calls(&content, &inside, &collected, &velocity)?;
+        calls.extend(pass.calls);
+        let offered = pass.offered;
+        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len()) {
+            return Ok(());
+        }
+        let mut players = self.players.clone();
+        let mut logics = self.collectibles.logics.clone();
+        let mut until = self.collectibles.message_until.clone();
+        let (records, deleted) = spot_logic_changes(
+            &content,
+            &mut players,
+            &mut logics,
+            &mut until,
+            [
+                (Logic::SpeedCheck, &pass.checking),
+                (Logic::Hud, &pass.slow),
+            ],
+            world_ms,
+        )?;
+        let mut sections = split_scenes(records, nfs_world::application::OUTBOUND_FRAME_BITS - 96)?;
+        if !deleted.is_empty() {
+            sections.push(Section {
+                float_bits: None,
+                flag: false,
+                setup: None,
+                records: vec![],
+                deleted,
+            });
+        }
+        if sections.len() > MAX_PENDING.saturating_sub(self.pending.len()) {
+            return Ok(());
+        }
+        for call in &calls {
+            call.encode()?;
+        }
+        self.pending_rpcs.extend(calls);
+        self.pending.extend(sections);
+        self.players = players;
+        self.collectibles.sent = sent;
+        self.collectibles.offered = offered;
+        self.collectibles.checked = pass.checking;
+        self.collectibles.logics = logics;
+        self.collectibles.message_until = until;
+        Ok(())
+    }
+
+    /// A committed completion's message logic, created with its notifications
+    /// for the completing participant (E1285: in the collected frame), when
+    /// the commit newly collected the spot.
+    pub(super) fn spawn_message_logic(
+        &self,
+        players: &mut Players,
+        request: &Request,
+        after: &crate::persistent::Loaded,
+    ) -> Result<Option<(u32, nfs_world::replication::Record)>, replication::Error> {
+        let crate::net::items::story::Action::Collect { key } = request.action else {
+            return Ok(None);
+        };
+        let (Some(content), Some(before)) = (
+            request.progression.collectibles.as_ref(),
+            self.persistent.as_deref(),
+        ) else {
+            return Ok(None);
+        };
+        if stored(before)?.contains(&key)
+            || !stored(after)?.contains(&key)
+            || self
+                .collectibles
+                .logics
+                .contains_key(&(request.participant, key, Logic::Message))
+        {
+            return Ok(None);
+        }
+        Ok(content
+            .spawn(players, key, Logic::Message, request.participant)?
+            .map(|record| (key, record)))
+    }
+
+    /// Track a created message logic until its lifetime has run.
+    pub(super) fn message_logic_created(&mut self, participant: u16, key: u32, ghost: u16) {
+        let seconds = self
+            .progression
+            .as_ref()
+            .and_then(|p| p.collectibles.as_ref())
+            .and_then(|c| c.message_seconds())
+            .unwrap_or(0.);
+        let until = self
+            .world_ms
+            .saturating_add((f64::from(seconds) * 1000.).round() as u64);
+        self.collectibles
+            .logics
+            .insert((participant, key, Logic::Message), ghost);
+        self.collectibles.message_until.insert(ghost, until);
+    }
+}
+
+use crate::collectibles::Logic;
+
+/// Bring the live spot logics to what is wanted: speed-check and HUD logics
+/// for the given (participant, spot) sets, message logics until their
+/// lifetime ran; a departed participant's logics go. Returns the creations
+/// and the deleted ghosts.
+fn spot_logic_changes(
+    content: &crate::collectibles::Content,
+    players: &mut Players,
+    logics: &mut BTreeMap<(u16, u32, Logic), u16>,
+    until: &mut BTreeMap<u16, u64>,
+    wanted: [(Logic, &BTreeSet<(u16, u32)>); 2],
+    world_ms: u64,
+) -> Result<(Vec<nfs_world::replication::Record>, Vec<u16>), replication::Error> {
+    let mut deleted = vec![];
+    let live: Vec<_> = logics.iter().map(|(&k, &g)| (k, g)).collect();
+    for ((participant, key, logic), ghost) in live {
+        let keep = players.objects().get(participant).is_some()
+            && match logic {
+                Logic::Message => until.get(&ghost).is_some_and(|&at| at > world_ms),
+                _ => wanted
+                    .iter()
+                    .any(|(l, set)| *l == logic && set.contains(&(participant, key))),
+            };
+        if !keep {
+            logics.remove(&(participant, key, logic));
+            until.remove(&ghost);
+            if players.objects().get(ghost).is_some() {
+                players.remove_entities(&[ghost])?;
+                deleted.push(ghost);
+            }
+        }
+    }
+    let mut records = vec![];
+    for (logic, set) in wanted {
+        for &(participant, key) in set {
+            if logics.contains_key(&(participant, key, logic))
+                || logics.len() >= 3 * crate::collectibles::MAX_TRACKED
+            {
+                continue;
+            }
+            if let Some(record) = content.spawn(players, key, logic, participant)? {
+                logics.insert((participant, key, logic), record.id);
+                records.push(record);
+            }
+        }
+    }
+    Ok((records, deleted))
+}
+
+impl PlayerListener {
+    /// The account after a committed parts-inbox claim: the claimed records
+    /// (state 8) are owned now; nothing else may differ.
+    pub(in crate::net) fn claimed_inventory(
+        &mut self,
+        garage: [Option<u64>; 5],
+        persistent: Option<std::sync::Arc<crate::persistent::Loaded>>,
+        items: std::sync::Arc<nfs_world::items::Collection>,
+    ) -> Result<(), replication::Error> {
+        use nfs_world::items::{CLAIMABLE, OWNED};
+        let old = self.inventory.as_ref().ok_or(replication::Error::Shape)?;
+        let before = self.persistent.as_ref().ok_or(replication::Error::Shape)?;
+        let after = persistent.as_ref().ok_or(replication::Error::Shape)?;
+        let slots = nfs_world::garage::Slots::new(garage)?;
+        let claimed_only = old.items.items.len() == items.items.len()
+            && items
+                .items
+                .iter()
+                .all(|(id, item)| match old.items.items.get(id) {
+                    Some(previous) if previous == item => true,
+                    Some(previous) => previous.state == CLAIMABLE && item.state == OWNED,
+                    None => false,
+                });
+        if slots != old.slots
+            || after.garage() != garage
+            || after.generation() < before.generation()
+            || after.tables() != before.tables()
+            || after.stores() != before.stores()
+            || !claimed_only
+        {
+            return Err(replication::Error::Shape);
+        }
+        let inventory = Inventory { slots, items };
+        if let Some(population) = &mut self.population {
+            population.refresh_inventory(
+                &self.players,
+                HOST_SELECTOR as u8,
+                self.persona,
+                old,
+                &inventory,
+            )?;
+        }
+        self.inventory = Some(inventory);
+        self.persistent = persistent;
+        Ok(())
+    }
+}
+
+mod modes;
+
+#[cfg(test)]
+mod tests;

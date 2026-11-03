@@ -113,3 +113,51 @@ impl Dispatch<'_> {
         result
     }
 }
+impl Dispatch<'_> {
+    /// Visit one pending entry as part of a walk merged across managers that
+    /// share a sequence: decrement it and fire it when due, as `update_delays`
+    /// does for each entry of one manager. A missing entry is a no-op.
+    pub fn step_delay<H: DelayHandler>(
+        &mut self,
+        state: &mut H,
+        entry: u64,
+        delta: f32,
+    ) -> Result<(), Error> {
+        if let Some(error) = self.fault {
+            return Err(error);
+        }
+        let result = (|| {
+            finite(delta)?;
+            if delta < 0.0 {
+                return Err(Error::InvalidGraph);
+            }
+            self.step()?;
+            if self.depth >= MAX_DEPTH {
+                return Err(Error::Bound);
+            }
+            if state.delays().nodes() != self.graph.nodes {
+                return Err(Error::InvalidGraph);
+            }
+            if !state.delays().begin_entry(entry)? {
+                return Ok(());
+            }
+            self.depth += 1;
+            let result = (|| {
+                if let Some(node) = state.delays().current_node()? {
+                    let scale = state.delay_scale(node)?;
+                    if let Some((node, context)) = state.delays().advance(delta, scale)? {
+                        state.delay_output(node, context, self)?;
+                    }
+                }
+                Ok(())
+            })();
+            self.depth -= 1;
+            state.delays().end_update();
+            result
+        })();
+        if let Err(error) = result {
+            self.fault = Some(error);
+        }
+        result
+    }
+}

@@ -157,6 +157,14 @@ pub fn compile(object: &Object) -> Result<Option<Realm>, Error> {
         | "RaceVehicleAnyCollisionEvaluatorEntityData"
         | "RaceVehicleGroupedCollisionEvaluatorEntityData"
         | "RaceVehicleIndividualPropCollisionEvaluatorEntityData" => Realm::Client,
+        // Activity classes (activities lane): the supported executable has
+        // only a client runtime entity for these four and only a server one
+        // for the speed-wall reader.
+        "SpeedWallOutputEntityData"
+        | "SpeedWallRowOutputEntityData"
+        | "LocalPlayerInfoEntityData"
+        | "HudExclusiveInputEntityData" => Realm::Client,
+        "ServerSpeedWallOutputEntityData" => Realm::Server,
         "EventSyncEntityData"
         | "ParticipantStateSequenceEntityData"
         | "AiParticipantFilterTransitionEntityData"
@@ -285,7 +293,8 @@ pub fn compile(object: &Object) -> Result<Option<Realm>, Error> {
         | "VehicleStatsProviderEntityData"
         | "ParticipantLogicControllableProviderEntityData"
         | "TelemetryHookEntityData"
-        | "DelayEntityData" => match object.fields.get("Realm") {
+        | "DelayEntityData"
+        | "VecNormEntityData" => match object.fields.get("Realm") {
             Some(Value::Enum {
                 value,
                 name: Some(name),

@@ -1,0 +1,513 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Installed-content checks of event preparation, per family. Gated on
+//! `AFTERHOURS_GAME_DIR`; without it every test prints "skipped" and passes
+//! without asserting anything about the installation. Prepared content is
+//! built from the installation into `AFTERHOURS_CONTENT_CACHE` (default: a
+//! directory under the system temporary directory) and reused by later runs.
+use super::catalog::prepare;
+use nfs_content::{Options, assets::AssetIndex, events::discovery::Entry};
+use nfs_world::scoring::interpreter::Category;
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard, OnceLock},
+};
+
+pub(crate) struct Installed {
+    pub index: AssetIndex,
+    pub generated: crate::install_content::Generated,
+    pub categories: BTreeMap<u32, Category>,
+    pub items: nfs_services::item_content::ItemContent,
+    pub vehicles: crate::vehicle_content::Content,
+    /// Every authored launcher (normal, narrative and prestige variants).
+    pub roster: Vec<Entry>,
+}
+
+static INSTALLED: OnceLock<Option<Mutex<Installed>>> = OnceLock::new();
+
+fn load(game: PathBuf) -> Installed {
+    let cache = std::env::var_os("AFTERHOURS_CONTENT_CACHE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("afterhours-installed-content"));
+    let generated = crate::install_content::resolve(
+        std::path::Path::new(""),
+        &game,
+        Some(&cache),
+        &Options::default(),
+    )
+    .unwrap();
+    let mut index = AssetIndex::open(&game, &Options::default()).unwrap();
+    let categories =
+        crate::prepared_content::scoring::prepare(&mut index, "levels/genesis01/gameplay", None)
+            .unwrap()
+            .categories;
+    let items = nfs_services::item_content::ItemContent::load(&generated.item_content).unwrap();
+    let vehicles = crate::vehicle_content::Content::load_with_parts(
+        &generated.vehicle_profiles,
+        items.inventory().unwrap().bindings(),
+        Some(&generated.vehicle_parts),
+    )
+    .unwrap();
+    let roster = index.event_availability().unwrap().entries;
+    Installed {
+        index,
+        generated,
+        categories,
+        items,
+        vehicles,
+        roster,
+    }
+}
+
+/// The shared installation, or None (test skipped) without a game directory.
+pub(crate) fn installed() -> Option<MutexGuard<'static, Installed>> {
+    INSTALLED
+        .get_or_init(|| {
+            let game = std::env::var_os("AFTERHOURS_GAME_DIR")?;
+            Some(Mutex::new(load(PathBuf::from(game))))
+        })
+        .as_ref()
+        .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()))
+        .or_else(|| {
+            eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+            None
+        })
+}
+
+impl Installed {
+    /// Prepare every listed variant; refusals are returned, never fatal.
+    pub fn prepare(&mut self, ids: &[&str]) -> prepare::Prepared {
+        let roster: Vec<_> = self
+            .roster
+            .iter()
+            .filter(|e| ids.contains(&e.id.as_str()))
+            .cloned()
+            .collect();
+        assert_eq!(roster.len(), ids.len(), "every requested id is authored");
+        prepare::roster_with_workers(
+            &mut self.index,
+            roster,
+            &self.categories,
+            Some(&self.vehicles),
+            Some(&self.items),
+            2,
+        )
+        .unwrap()
+    }
+    /// Every authored variant of one installed game mode.
+    pub fn family(&self, mode: &str) -> Vec<String> {
+        self.roster
+            .iter()
+            .filter(|e| e.game_mode == mode)
+            .map(|e| e.id.clone())
+            .collect()
+    }
+}
+
+#[test]
+fn every_sprint_variant_prepares_and_030_nar_records_under_its_standard_wall() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = installed.family(super::request::SPRINT_MODE);
+    assert_eq!(ids.len(), 65, "26 normal, 26 narrative, 13 prestige");
+    let started = std::time::Instant::now();
+    let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    eprintln!(
+        "prepared {} sprint variants in {:?}; refused {:?}",
+        prepared.contents().count(),
+        started.elapsed(),
+        prepared.refused()
+    );
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    assert_eq!(prepared.contents().count(), 65);
+    let category = |id: &str| {
+        prepared
+            .contents()
+            .find(|c| c.event().game_mode_id == id)
+            .map(|c| (c.category().to_owned(), c.speedwall_event()))
+            .unwrap()
+    };
+    let (narrative, key) = category("gameplay/gamemodes/sprint_race_030_nar");
+    let (standard, standard_key) = category("gameplay/gamemodes/sprint_race_030");
+    assert_eq!(narrative, standard);
+    assert_eq!(key, standard_key);
+}
+
+/// The structural state resolution reproduces the race family's former fixed
+/// table on every installed sprint and circuit (the circuit's secondary root
+/// state is its own mode's), and leaves the optional states out where the
+/// other families author none (E1284 selector tables).
+#[test]
+fn lifecycle_states_resolve_from_the_authored_graph_in_every_family() {
+    use super::{RACE_STATES, State};
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let mut ids = installed.family(super::request::SPRINT_MODE);
+    ids.extend(installed.family(super::request::CIRCUIT_MODE));
+    let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    for content in prepared.contents() {
+        let layout = content.game_mode_layout();
+        for (state, asset, class) in RACE_STATES {
+            let asset = if state == State::Main {
+                layout.blueprint.as_str()
+            } else {
+                asset
+            };
+            let field = &layout.fields[content.state(state)];
+            assert_eq!(
+                (field.asset.as_str(), field.class.as_str()),
+                (asset, class),
+                "{}: {state:?}",
+                content.event().game_mode_id
+            );
+        }
+    }
+}
+
+#[test]
+fn every_circuit_variant_prepares_with_placement_tiers_and_laps() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = installed.family(super::request::CIRCUIT_MODE);
+    assert_eq!(ids.len(), 24, "10 normal, 10 narrative, 4 prestige");
+    let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    for content in prepared.contents() {
+        let event = content.event();
+        let tiers = event.placement_rewards.unwrap();
+        assert_eq!(tiers[0], event.rewards, "{}", event.game_mode_id);
+        assert!(event.game_mode.laps >= 2, "{}", event.game_mode_id);
+        assert_eq!(content.family(), super::Family::Circuit);
+        assert_eq!(
+            content.record_completion(),
+            super::RecordCompletion::Constant(1)
+        );
+    }
+    let circuit = prepared
+        .contents()
+        .find(|c| c.event().game_mode_id == "gameplay/gamemodes/circuitrace_005")
+        .unwrap();
+    // E1284 manu-easy circuit_005: 20 points, 2 laps, word 2 on the goals.
+    assert_eq!(circuit.event().game_mode.checkpoints.len(), 20);
+    assert_eq!(circuit.event().game_mode.laps, 2);
+    let (nfs_world::replication::Initial::GotoWaypointGoal(goal), _) = circuit.race_goal().unwrap()
+    else {
+        panic!("route goal")
+    };
+    assert_eq!((goal.word, goal.flags), (2, [false, false]));
+}
+
+/// The installed time-trial mode family (it also launches `drifttrial_029`
+/// and `drag_time_trial_001`): every normal and narrative variant prepares
+/// with an authored target. The six prestige variants are refused (their
+/// target channel has several start-time sources, a prestige selection this
+/// reader does not resolve) without failing the batch.
+#[test]
+fn every_time_trial_variant_prepares_with_its_target_and_refusals_stay_local() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = installed.family(super::request::TIME_TRIAL_MODE);
+    assert_eq!(ids.len(), 42);
+    let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    let refused: Vec<_> = prepared.refused().iter().map(|r| r.id.as_str()).collect();
+    eprintln!("refused {:?}", prepared.refused());
+    assert_eq!(
+        refused,
+        ["020", "035", "038", "040", "041", "042"]
+            .map(|n| format!("gameplay/gamemodes/time_trial_{n}_pres"))
+    );
+    assert!(
+        prepared
+            .refused()
+            .iter()
+            .all(|r| r.reason.contains("channel"))
+    );
+    assert_eq!(prepared.contents().count(), 36);
+    for content in prepared.contents() {
+        let target = content.event().game_mode.target_time.unwrap();
+        assert!(target > 0., "{}", content.event().game_mode_id);
+        assert_eq!(content.family(), super::Family::TimeTrial);
+        assert_eq!(
+            content.record_completion(),
+            super::RecordCompletion::Constant(0)
+        );
+    }
+    let target = |id: &str| {
+        prepared
+            .contents()
+            .find(|c| c.event().game_mode_id == id)
+            .unwrap()
+            .event()
+            .game_mode
+            .target_time
+            .unwrap()
+    };
+    // E1284: the official 027_nar success took 70.926 s and beat its target.
+    eprintln!(
+        "time_trial_027 target {} s, _nar {} s",
+        target("gameplay/gamemodes/time_trial_027"),
+        target("gameplay/gamemodes/time_trial_027_nar")
+    );
+    assert!(target("gameplay/gamemodes/time_trial_027_nar") > 70.926);
+}
+
+/// The drift contest's timer (E1284: exactly 120 s in all five official
+/// attempts) is the event scene's authored `EventTime`, published to the
+/// timed-event state through the mode's channel. Untimed modes have none.
+#[test]
+fn drift_contest_event_time_is_the_scene_authored_duration() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    for (id, expected) in [
+        ("gameplay/gamemodes/driftcontest_027", Some(120.)),
+        ("gameplay/gamemodes/driftcontest_027_nar", Some(120.)),
+        ("gameplay/gamemodes/driftcontest_029", Some(120.)),
+        ("gameplay/gamemodes/driftcontest_029_nar", Some(120.)),
+        ("gameplay/gamemodes/sprint_race_007", None),
+        ("gameplay/gamemodes/circuitrace_005", None),
+    ] {
+        let entry = installed
+            .roster
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .clone();
+        let mut context = super::request::sprint_race_007();
+        context.scene.clone_from(&entry.scene);
+        context.game_mode_id.clone_from(&entry.id);
+        context.game_mode.clone_from(&entry.game_mode);
+        context.scene_notifications.clear();
+        let resolved = installed.index.event_request(&context).unwrap();
+        let event = installed.index.event(&resolved).unwrap();
+        assert_eq!(event.game_mode.event_time, expected, "{id}");
+        assert_eq!(event.game_mode.target_time, None, "{id}");
+    }
+}
+
+#[test]
+fn a_refused_event_does_not_fail_the_others() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&[
+        "gameplay/gamemodes/sprint_race_007",
+        "gameplay/gamemodes/time_trial_035_pres",
+    ]);
+    assert_eq!(prepared.contents().count(), 1);
+    assert_eq!(prepared.refused().len(), 1);
+    assert_eq!(
+        prepared.refused()[0].id,
+        "gameplay/gamemodes/time_trial_035_pres"
+    );
+}
+
+/// The installed build01 result contracts: Obj01 and Obj02 (the 007_nar and
+/// 034_nar sprints) complete on any reported finish, Obj04 (the
+/// driftcontest_029_nar drift contest) only through `messagefork_top2ornot`
+/// on position 1 or 2, Obj05 through `messagefork_wonornot` on a win.
+#[test]
+fn installed_story_results_complete_by_their_authored_result_paths() {
+    use nfs_content::progression::results::Compare;
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let rules = installed
+        .index
+        .objective_results(&std::collections::BTreeSet::from([
+            2_320_741_721_389_474_841,
+            2_879_990_053_341_782_397,
+            2_838_912_880_632_049_317,
+            2_727_428_630_761_356_406,
+        ]))
+        .unwrap();
+    let rule = |id| rules.iter().find(|r| r.objective == id).unwrap();
+    assert!(rule(2_320_741_721_389_474_841).requirement.is_none());
+    assert!(rule(2_879_990_053_341_782_397).requirement.is_none());
+    let top2 = rule(2_838_912_880_632_049_317)
+        .requirement
+        .as_ref()
+        .unwrap();
+    assert_eq!(top2.tag, crate::progression::results::POSITION_TAG);
+    assert_eq!(top2.any, [(Compare::Equal, 1), (Compare::Equal, 2)]);
+    let won = rule(2_727_428_630_761_356_406)
+        .requirement
+        .as_ref()
+        .unwrap();
+    assert_eq!(won.tag, crate::progression::results::POSITION_TAG);
+    assert_eq!(won.any, [(Compare::Equal, 1)]);
+}
+
+/// The drift families' score and result-analysis logics compile from the
+/// installation when their participant property accessors are bound to the
+/// participant-owned store (`AssetIndex::event_participant`); the refusal
+/// "integer participant property reads are not modeled" applies only to the
+/// store-less driving-style path. The drift score logics measure the car with
+/// the authored drift query (velocity and drift angle) and bank through a
+/// participant property, so their scores are host-computed from content.
+#[test]
+fn drift_score_logics_compile_against_the_owned_participant_store() {
+    use nfs_world::scoring::program::Behavior;
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    for (id, logics) in [
+        (
+            "gameplay/gamemodes/driftcontest_029_nar",
+            [
+                "gameplay/scoring/driftcontestscorelogic",
+                "gameplay/scoring/driftcontesteventresultanalysislogic",
+            ],
+        ),
+        (
+            "gameplay/gamemodes/drifttrial_023",
+            [
+                "gameplay/scoring/drifttrialscorelogic",
+                "gameplay/scoring/drifttrialeventresultanalysislogic",
+            ],
+        ),
+    ] {
+        let entry = installed
+            .roster
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .clone();
+        let mut context = super::request::sprint_race_007();
+        context.scene.clone_from(&entry.scene);
+        context.game_mode_id.clone_from(&entry.id);
+        context.game_mode.clone_from(&entry.game_mode);
+        context.scene_notifications.clear();
+        let resolved = installed.index.event_request(&context).unwrap();
+        let event = installed.index.event(&resolved).unwrap();
+        for name in logics {
+            let layout = event
+                .game_mode_logics
+                .iter()
+                .find(|l| l.blueprint == name)
+                .unwrap();
+            // The store-less compiler still refuses the participant reads.
+            assert!(installed.index.event_scoring(layout).is_err(), "{name}");
+            let compiled = installed.index.event_participant(layout).unwrap();
+            if name.ends_with("scorelogic") {
+                assert!(
+                    compiled.program.nodes.iter().any(|n| n.created
+                        && n.class == "RaceVehicleDriftQueryEntityData"
+                        && matches!(n.behavior, Behavior::VehicleQuery(_))),
+                    "{name} measures the drift"
+                );
+            }
+        }
+    }
+}
+
+/// The drift contest's score channel takes its two time-scaling curves from
+/// the event schematic and its participant set from the gameplay player-set
+/// adapter, through the start area; the score logic's timed channel is the
+/// one reference reading TotalTime and TimeLeft. Other families link none.
+#[test]
+fn drift_contest_score_links_resolve_the_scene_curves_and_player_set() {
+    use nfs_world::scoring::program::Behavior;
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    const CHANNEL: &str = "gameplay/scoring/driftcontestscorechannel";
+    for id in [
+        "gameplay/gamemodes/driftcontest_027",
+        "gameplay/gamemodes/driftcontest_029",
+        "gameplay/gamemodes/driftcontest_029_nar",
+        "gameplay/gamemodes/sprint_race_007",
+        "gameplay/gamemodes/drifttrial_023",
+    ] {
+        let entry = installed
+            .roster
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .clone();
+        let mut context = super::request::sprint_race_007();
+        context.scene.clone_from(&entry.scene);
+        context.game_mode_id.clone_from(&entry.id);
+        context.game_mode.clone_from(&entry.game_mode);
+        context.scene_notifications.clear();
+        let resolved = installed.index.event_request(&context).unwrap();
+        let event = installed.index.event(&resolved).unwrap();
+        let links = &event.game_mode.score_links;
+        if !id.contains("driftcontest") {
+            assert_eq!(links, &Default::default(), "{id}");
+            continue;
+        }
+        let ports: Vec<_> = links
+            .curves
+            .iter()
+            .map(|c| (c.property.channel.as_str(), c.property.port))
+            .collect();
+        assert_eq!(
+            ports,
+            [(CHANNEL, 668_429_175), (CHANNEL, 3_300_020_495)],
+            "{id}"
+        );
+        assert!(links.curves.iter().all(|c| c.apply), "{id}");
+        // Target: 9.2% of the event's full-time score at the start (12000 for
+        // 027, 13000 for 029). Scalar: 1.5 when far behind, 0.05 far ahead.
+        let (target, scalar) = (&links.curves[0].curve, &links.curves[1].curve);
+        let full = target.evaluate(1e9).unwrap();
+        assert!(full == 12_000. || full == 13_000., "{id} {full}");
+        assert!((target.evaluate(-1e9).unwrap() / full - 0.091_666_67).abs() < 1e-6);
+        assert_eq!(scalar.evaluate(-1e9).unwrap(), 1.5, "{id}");
+        assert!((scalar.evaluate(1e9).unwrap() - 0.05).abs() < 1e-6, "{id}");
+        assert_eq!(
+            links
+                .player_sets
+                .iter()
+                .map(|p| (p.channel.as_str(), p.port))
+                .collect::<Vec<_>>(),
+            [(CHANNEL, 1_425_239_207)],
+            "{id}"
+        );
+        let layout = event
+            .game_mode_logics
+            .iter()
+            .find(|l| l.blueprint == "gameplay/scoring/driftcontestscorelogic")
+            .unwrap();
+        let (compiled, timed) = installed
+            .index
+            .event_participant_timed(layout, event.game_mode.event_time.unwrap())
+            .unwrap();
+        let timed = timed.expect("timed channel");
+        let node = &compiled.program.nodes[usize::from(timed.node)];
+        assert_eq!(node.class, "LinkedSchematicChannelReferenceEntityData");
+        assert!(matches!(node.behavior, Behavior::Snapshot(_)));
+        let wrapped: Vec<_> = compiled
+            .program
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.behavior {
+                Behavior::LinkedCurve { source } => Some(source.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(wrapped.len(), 2, "{id}");
+        assert!(
+            wrapped
+                .iter()
+                .all(|s| links.curves.iter().any(|c| &c.property == s)),
+            "{id}"
+        );
+        assert!(
+            compiled.program.nodes.iter().any(|n| matches!(
+                &n.behavior,
+                Behavior::ParticipantSetAccessor { set: Some(set), .. } if links.player_sets.contains(set)
+            )),
+            "{id}"
+        );
+    }
+}

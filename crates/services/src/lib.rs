@@ -5,6 +5,7 @@
 //! State-owned account services built on protocol and storage libraries.
 //! Repository and file calls are synchronous; async edges must use blocking workers.
 pub mod account_state;
+pub mod activities;
 pub mod authentication;
 pub mod awards;
 pub mod bank;
@@ -12,7 +13,9 @@ pub mod batch_ids;
 pub mod bootstrap;
 pub mod category_unlocks;
 pub mod challenges;
+pub mod claim;
 pub mod client_state;
+pub mod collectibles;
 pub mod control_catalogs;
 pub mod departure;
 pub mod driving_distance;
