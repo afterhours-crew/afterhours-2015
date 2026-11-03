@@ -272,6 +272,8 @@ impl AssetIndex {
             laps,
             event_time: None,
             target_time: None,
+            // The drift trial's scene target; activities read no such channel.
+            target_score: None,
             score_links: score_links(&mut graph, &gm_nodes, &gm_root, &launcher, &rules)?,
         };
         // Spawned participant logics.
