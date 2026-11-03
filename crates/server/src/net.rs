@@ -268,6 +268,9 @@ pub trait FrameHandler: Send {
     fn pending_settings_change(&self) -> Option<crate::user_settings::Change> {
         None
     }
+    fn take_committed_screenshot(&mut self) -> Option<nfs_services::kickback::Committed> {
+        None
+    }
 }
 
 impl FrameHandler for ControlSession<'_> {
@@ -329,6 +332,9 @@ impl FrameHandler for ControlSession<'_> {
     }
     fn pending_settings_change(&self) -> Option<crate::user_settings::Change> {
         ControlSession::pending_settings_change(self)
+    }
+    fn take_committed_screenshot(&mut self) -> Option<nfs_services::kickback::Committed> {
+        ControlSession::take_committed_screenshot(self)
     }
 }
 
@@ -530,6 +536,41 @@ pub async fn run_control(
             loop {
                 match outcome {
                     Ok(Outcome::Reply(frames)) => {
+                        // A committed snapshot becomes the event row's SCID as
+                        // its own change, before the client's next menu read.
+                        // The commit reply stands either way.
+                        if let Some(shot) = handler.take_committed_screenshot() {
+                            match services.as_ref().and_then(|s| s.stats.as_ref()) {
+                                Some((profile, _)) => {
+                                    let now = nfs_storage::Timestamp(
+                                        u64::try_from(unix_micros() / 1000).unwrap_or(0),
+                                    );
+                                    match profile
+                                        .commit_screenshot(shot.name, shot.screenshot_id, now)
+                                        .await
+                                    {
+                                        Ok(true) => info!(
+                                            connection,
+                                            screenshot = shot.screenshot_id,
+                                            "event screenshot recorded"
+                                        ),
+                                        Ok(false) => info!(
+                                            connection,
+                                            "committed screenshot names no recorded event"
+                                        ),
+                                        Err(error) => warn!(
+                                            connection,
+                                            ?error,
+                                            "event screenshot not recorded"
+                                        ),
+                                    }
+                                }
+                                None => warn!(
+                                    connection,
+                                    "committed screenshot without account records"
+                                ),
+                            }
+                        }
                         if let Some(change) = handler.pending_settings_change() {
                             let Some(store) = services.as_ref().and_then(|s| s.settings.clone())
                             else {

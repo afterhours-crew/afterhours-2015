@@ -197,7 +197,7 @@ fn other_accounts_schema_versions_damage_and_oversized_files_are_refused() {
     std::fs::write(repo.path(account(4)), vec![0x5a; 8192]).unwrap();
     assert_eq!(reader.inspect(account(4)), Err(Error::Storage));
     let large = std::fs::File::create(repo.path(account(5))).unwrap();
-    large.set_len(64 * 1024 * 1024 + 1).unwrap();
+    large.set_len(128 * 1024 * 1024 + 1).unwrap();
     drop(large);
     assert_eq!(reader.inspect(account(5)), Err(Error::Config));
     assert_eq!(reader.inspect(a).unwrap().snapshot.generation, 1);

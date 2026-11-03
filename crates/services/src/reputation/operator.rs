@@ -71,7 +71,7 @@ fn set_total(
     expected_level: Option<u32>,
     now: Timestamp,
 ) -> Result<Snapshot, Error> {
-    const NAMESPACE: u64 = 1 << 59;
+    const NAMESPACE: u64 = crate::batch_ids::REPUTATION_OPERATOR;
     let mut snapshot = repository.snapshot(account)?;
     let loaded = catalog.view(&snapshot)?;
     Scores::load(&loaded).map_err(|_| Error::Config)?;

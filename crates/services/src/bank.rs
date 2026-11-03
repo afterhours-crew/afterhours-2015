@@ -68,7 +68,7 @@ pub fn set_for_operator(
     amount: Balance,
     now: nfs_storage::Timestamp,
 ) -> Result<Snapshot, Error> {
-    const NAMESPACE: u64 = 1 << 60;
+    const NAMESPACE: u64 = crate::batch_ids::BANK;
     let snapshot = repository.snapshot(account)?;
     Balance::from_snapshot(&snapshot)?;
     if snapshot.generation != expected || expected >= NAMESPACE {
