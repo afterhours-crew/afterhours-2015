@@ -37,9 +37,24 @@ pub const NAMES: [&str; 12] = [
     "game.stderr.log",
 ];
 
-/// Whether `name` is a file a session writes: one of [`NAMES`], or the
-/// logs of a later game in the same session (`game-2.stdout.log`...).
+/// Whether `name` is a file a session writes: one of [`NAMES`], the logs
+/// of a later game in the same session (`game-2.stdout.log`...), or what a
+/// log keeps beside itself: its saved head (`server.stderr.head.log`) and,
+/// for standard error, its warnings (`server.stderr.warn.log`). Rotated
+/// segments live in a folder and are not served.
 pub fn is_session_file(name: &str) -> bool {
+    for (suffix, extension) in [(".head.log", "log"), (".head.jsonl", "jsonl")] {
+        if let Some(stem) = name.strip_suffix(suffix) {
+            return is_primary_file(&format!("{stem}.{extension}"));
+        }
+    }
+    if let Some(stem) = name.strip_suffix(".warn.log") {
+        return stem.ends_with(".stderr") && is_primary_file(&format!("{stem}.log"));
+    }
+    is_primary_file(name)
+}
+
+fn is_primary_file(name: &str) -> bool {
     if NAMES.contains(&name) {
         return true;
     }
@@ -119,7 +134,21 @@ mod tests {
     fn only_session_files_are_read_whole_up_to_the_bound() {
         assert!(is_session_file("server.stderr.log"));
         assert!(is_session_file("game-2.stdout.log"));
+        for kept in [
+            "server.stderr.head.log",
+            "server.stderr.warn.log",
+            "server.stdout.head.jsonl",
+            "game-2.stderr.warn.log",
+            "game.stdout.head.log",
+        ] {
+            assert!(is_session_file(kept), "{kept}");
+        }
         for other in [
+            "server.stdout.warn.log",
+            "status.head.log",
+            "server.stderr.head.head.log",
+            "server.stderr.000001.log",
+            "server.stderr.segments",
             "../account.json",
             "api.json",
             "game-.stdout.log",
