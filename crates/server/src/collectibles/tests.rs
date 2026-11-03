@@ -203,7 +203,15 @@ fn a_stored_spot_that_disappears_is_reported_uncollected() {
 
 fn sideways(yaw_rate: f32) -> donut::Sample {
     donut::Sample {
-        basis: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        up: [0., 1., 0.],
+        forward: [0., 0., 1.],
+        // Full throttle, steering into the yaw.
+        controls: donut::Controls {
+            steering: 1.,
+            throttle: 1.,
+            brake: 0.,
+            handbrake: 0.,
+        },
         // 4 m/s, mostly lateral (about 9 mph), slightly forward.
         velocity: [3.9, 0., 0.8],
         angular_velocity: [0., yaw_rate, 0.],
@@ -227,8 +235,12 @@ fn a_donut_completes_the_spot_once_inside_and_driving_straight_does_not() {
         }
         elapsed += 0.1;
     }
-    assert!(done, "a full turn at 2 rad/s completes in about 3.1 s");
-    assert!((3.0..3.4).contains(&elapsed), "{elapsed}");
+    // The traced query first raises its scale (1.2 per second at full
+    // throttle and steering) past the 0.7 threshold, on the 6th update,
+    // then counts the yaw: 0.2 rad per update from there, a full turn on the
+    // 37th update (3.6 s).
+    assert!(done, "a full turn at 2 rad/s completes after 3.6 s");
+    assert!((3.5..3.7).contains(&elapsed), "{elapsed}");
     assert!(donuts.is_empty(), "the completed query stops");
     // Straight driving (no slip, no yaw) never completes.
     let straight = donut::Sample {
