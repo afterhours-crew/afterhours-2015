@@ -370,11 +370,15 @@ unsafe code.
 Each session gets a unique `artifacts/launcher/<session-id>/` containing
 `request.json`, `status.json` and bounded stdout/stderr logs. Default server
 recordings contain route metadata and lengths, not request payloads. Each log
-file holds at most 4 MiB. When one fills up, its oldest part is removed: it
-keeps the newest 3 MiB, starting at a line, behind one line saying how many
-bytes were removed. The end of a long session, where a crash shows, is
-therefore always in the log. The JSON results of preparation steps are kept
-from their start instead; one that would exceed 4 MiB fails the step. The
+file holds at most 4 MiB; when it fills up, its content moves to the next
+numbered segment in `<log>.segments/` and the log starts again behind one line
+naming the earlier segments. Segments and log keep at most 256 MiB per log
+(about nine hours of a busy session); past that the oldest segment is removed
+after its first 1 MiB is saved as `<log>.head.log`. Every WARN or ERROR line of
+standard error is also copied to `server.stderr.warn.log`, so warnings survive
+a removed segment. The crate README's "Session logs" section has the details.
+The JSON results of preparation steps are kept from their start instead; one
+that would exceed 4 MiB fails the step. The
 server recording has a 64 MiB, 100,000-event and 256-stream budget. It stops
 recording at the limit and continues serving.
 After the serving child reports readiness with its own process ID, the launcher
