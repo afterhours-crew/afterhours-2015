@@ -736,6 +736,25 @@ pub(super) fn drive_drift(
     drift.cash = Some(event_reward.cash);
     // The event's own REP for the result (the credit adds the award bonus).
     drift.rep = Some(h.content.rewards_for_finish(finish).unwrap().rep);
+    // The finish deletes the score logic with the event's other logics
+    // (official drift trial 023: both scoring logics at the finish line,
+    // 468.544 s); the scoring pass then retires its session without deleting
+    // the entity again (the story harness's first drift trial disabled
+    // scoring with UnknownObject here).
+    h.listener
+        .advance_scoring(now)
+        .unwrap_or_else(|error| panic!("{id}: scoring after the finish: {error:?}"));
+    assert!(
+        h.listener
+            .scoring_state
+            .live
+            .get(&h.participant)
+            .is_none_or(|l| l
+                .entities
+                .iter()
+                .all(|e| e.which != scoring.event_logic_kind(h.content.record_id()).unwrap())),
+        "{id}: the score logic's session is retired"
+    );
     step(&mut h, vec![], &mut run, &mut now);
     now += 200;
     step(&mut h, vec![], &mut run, &mut now);

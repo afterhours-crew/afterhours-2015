@@ -133,6 +133,8 @@ fn ai() -> nfs_content::scoring::ai_deployment::Deployment {
 fn ai_uses_its_own_program_binding_and_updates() {
     let content = content();
     assert!(!Which::Ai.is_event());
+    assert!(!Which::Ai.event_owned() && !Which::Scoring.event_owned());
+    assert!(Which::EventLogic(7).event_owned() && !Which::EventLogic(7).is_event());
     assert!(!Which::FREE_ROAM.contains(&Which::Ai));
     assert!(Arc::ptr_eq(
         content.program(Which::Ai).unwrap(),

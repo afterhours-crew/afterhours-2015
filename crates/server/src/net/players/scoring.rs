@@ -1192,7 +1192,8 @@ impl PlayerListener {
 
     /// Retire one participant kind with the root disable event, which banks
     /// every category. Free-roam kinds delete their entity; the event deletes
-    /// its own with its other logics, so only pending changes are dropped.
+    /// its own (the driving-style participant and a drift score logic) with
+    /// its other logics, so only pending changes are dropped.
     #[allow(clippy::too_many_arguments)]
     fn retire(
         &self,
@@ -1233,7 +1234,7 @@ impl PlayerListener {
             .awards
             .extend(output.awards.into_iter().map(|award| (participant, award)));
         state.dirty.remove(&entity.ghost);
-        if !which.is_event() {
+        if !which.event_owned() {
             players.remove_entities(&[entity.ghost])?;
             state.dirty_deleted.push(entity.ghost);
         }
