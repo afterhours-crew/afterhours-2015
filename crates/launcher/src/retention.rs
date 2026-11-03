@@ -10,7 +10,11 @@
 //! Sessions are ordered as the logs view lists them, newest first, and as
 //! many are kept as that view lists by default. The new session and the one
 //! `current-session.json` names are always kept. Only folders named by a
-//! session id are removed, never a link or what it points to; saves, the
+//! session id are removed, never a link or what it points to. A session
+//! folder holds every log the session wrote: each log, its saved head
+//! (`server.stderr.head.log`), its warnings (`server.stderr.warn.log`) and
+//! its rotated segments (`server.stderr.segments/`), so all of them go with
+//! it. Each log keeps at most 256 MiB in all. Saves, the
 //! account and settings live elsewhere in the data directory and are never
 //! touched. A folder that cannot be removed is reported and left in place
 //! for the next launch: retention never fails a launch.
@@ -78,7 +82,7 @@ fn remove_folder(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{session, testing::scratch};
+    use crate::{platform::child, session, testing::scratch};
     use std::{
         path::PathBuf,
         time::{Duration, UNIX_EPOCH},
@@ -103,6 +107,11 @@ mod tests {
             .set_modified(time)
             .unwrap();
         std::fs::write(dir.join("server.stderr.log"), b"a line\n").unwrap();
+        // What a long session keeps beside its log.
+        let log = dir.join("server.stderr.log");
+        std::fs::create_dir(child::segments_dir(&log)).unwrap();
+        std::fs::write(child::segment_path(&log, 1), b"older\n").unwrap();
+        std::fs::write(child::warn_log_path(&log), b"a warning\n").unwrap();
         let runs = runs(data, n);
         std::fs::create_dir_all(runs.join("world")).unwrap();
         std::fs::write(runs.join("world").join("frames.bin"), b"\0\x01").unwrap();
@@ -136,6 +145,10 @@ mod tests {
         assert_eq!(pruned.removed, [id(2), id(1)]);
         assert!(pruned.warnings.is_empty(), "{:?}", pruned.warnings);
         assert_eq!(remaining(&data), [id(3), id(4), id(5)]);
+        // A kept session keeps its segments; a removed one loses them.
+        let log = paths::session_dir(&data, &id(3)).join("server.stderr.log");
+        assert!(child::segment_path(&log, 1).is_file());
+        assert!(!paths::session_dir(&data, &id(1)).exists());
         assert!(!runs(&data, 1).exists() && !runs(&data, 2).exists());
         assert!(runs(&data, 3).join("world").join("frames.bin").is_file());
 
