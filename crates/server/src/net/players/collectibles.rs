@@ -307,8 +307,9 @@ impl PlayerListener {
             {
                 continue;
             }
-            let done =
-                collected.contains(&spot.key) || self.collectibles.requested.contains(&spot.key);
+            // Only the committed table withdraws a donor offer: the commit
+            // sends it after the collected notification (E1285 frame order).
+            let done = collected.contains(&spot.key);
             let velocity = velocity(participant);
             checking.insert((participant, spot.key));
             if crate::collectibles::Content::offered(spot, velocity, false) {

@@ -672,6 +672,9 @@ async fn a_donor_completion_awards_a_claimable_part_and_its_message_once() {
         .unwrap();
     listener.advance_cinematics(&content, &none, 1_000).unwrap();
     assert_eq!(listener.story_pending.len(), 1);
+    // Until the commit the offer stands: its withdrawal follows the
+    // collected notification in the commit's frame.
+    assert!(offer_pass(&mut listener, &[(participant, site(19))], &none, Some(2.)).is_empty());
     let request = listener.take_story().unwrap();
     let committed = profile
         .story_for_test(&request, Timestamp(10))
