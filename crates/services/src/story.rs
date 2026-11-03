@@ -29,8 +29,8 @@ const PLAYED: u32 = 0;
 const EDITED: u32 = 1;
 const CLAIMED: u32 = 2;
 const EXISTING: u32 = 3;
-const BATCH_NAMESPACE: u64 = 3 << 60;
-const OPERATION_MASK: u64 = (1 << 60) - 1;
+const BATCH_NAMESPACE: u64 = crate::batch_ids::STORY_OPERATIONS;
+const OPERATION_MASK: u64 = crate::batch_ids::STORY_OPERATION_LIMIT - 1;
 
 pub mod editing;
 pub mod rewards;

@@ -37,9 +37,10 @@ const APPLICATION_ID: i64 = 0x4e46_5344;
 /// Version 5 adds account-owned opaque livery records.
 pub const VERSION: i64 = 5;
 const TABLES: i64 = 10;
-/// 4096-byte pages: 64 MiB, above the worst-case item set.
-const MAX_PAGES: i64 = 16384;
-const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// 4096-byte pages: 128 MiB, above the worst-case item set plus the livery
+/// (16 MiB) and screenshot (48 MiB) record bounds.
+const MAX_PAGES: i64 = 32768;
+const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const JOURNAL_SIZE_LIMIT: i64 = 1024 * 1024;
 // A short filesystem stall must not discard concurrent livery uploads. Wait
 // within the socket adapter's 10-second deadline, on its bounded blocking
