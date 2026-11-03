@@ -42,6 +42,7 @@ fn rule() -> Completion {
         ])
         .unwrap(),
         requirement: None,
+        feedback: Vec::new(),
     }
 }
 fn content() -> crate::progression::Content {
@@ -317,6 +318,7 @@ async fn authored_reward_and_story_report_have_separate_retryable_commit_boundar
         race_ms: 123_000,
         position: 3,
         participants: 4,
+        score: None,
     };
     assert!(
         listener

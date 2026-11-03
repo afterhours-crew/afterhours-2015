@@ -165,6 +165,11 @@ pub struct GameMode {
     /// state prefab, from the event scene through `gameplay/timetrialtargets`.
     #[serde(default)]
     pub target_time: Option<f32>,
+    /// A drift trial's target score: the scene value the mode publishes as the
+    /// participant's `TargetDriftScore` (through `driftscoretargets`;
+    /// installed drift trial 023_nar: 15000, official result field 8).
+    #[serde(default)]
+    pub target_score: Option<f32>,
     /// Scene curves and sets the mode's score channels link to.
     #[serde(default)]
     pub score_links: ScoreLinks,
@@ -181,6 +186,32 @@ pub struct Sequence {
     pub goto: Option<Goto>,
     /// Authored post-race AI commands and the sequence's server timeout.
     pub wander: Option<Wander>,
+    /// The scripted inputs of a cinematic intro and when they switch.
+    #[serde(default)]
+    pub scripted: Option<Scripted>,
+}
+
+/// One ScriptedInputCommand's controls.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Controls {
+    pub throttle: f32,
+    pub steering: f32,
+    pub brake: f32,
+    pub handbrake: f32,
+    pub use_nos: bool,
+}
+
+/// A cinematic intro's scripted inputs: the controls of the state its
+/// participants enter at the start, those of the state one timeline event
+/// moves them to, that event's time after the start, and the two states'
+/// objects (installed `driftintrosequence`: objects 95 and 96, handbrake 1
+/// then 0 at 6000 ms).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Scripted {
+    pub first: Controls,
+    pub second: Controls,
+    pub switch_ms: u32,
+    pub states: [(String, usize); 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -232,6 +263,10 @@ pub struct Event {
     /// First, second, third and other payouts. The last finisher also selects
     /// "other", using the race's maximum participant count.
     pub placement_rewards: Option<[Rewards; 4]>,
+    /// A trial's cash for an attempt that misses its target (content: the
+    /// result analysis pays the cash channel's failed amount).
+    #[serde(default)]
+    pub failed_cash: Option<i32>,
     pub game_mode: GameMode,
     pub start_logics: Vec<Layout>,
     pub game_mode_logics: Vec<Layout>,
@@ -439,11 +474,37 @@ fn scene_input<S: Source>(
     rules: &Rules,
     field: &str,
 ) -> Result<Option<f32>, Error> {
+    scene_value(
+        graph,
+        nodes,
+        root,
+        launcher,
+        rules,
+        "LogicPrefabReferenceObjectData",
+        field,
+        3600.,
+    )
+}
+
+/// The value a mode-root node of `class` receives at input `field` from the
+/// event scene through one of the mode's channel references, positive and at
+/// most `bound`.
+#[allow(clippy::too_many_arguments)]
+fn scene_value<S: Source>(
+    graph: &mut Graph<S>,
+    nodes: &[Node],
+    root: &Site,
+    launcher: &Site,
+    rules: &Rules,
+    class: &str,
+    field: &str,
+    bound: f32,
+) -> Result<Option<f32>, Error> {
     let port = name(field);
     let mut found = None;
     for node in nodes
         .iter()
-        .filter(|n| n.site.parents.is_empty() && n.object.class == "LogicPrefabReferenceObjectData")
+        .filter(|n| n.site.parents.is_empty() && n.object.class == class)
     {
         let mut references = Vec::new();
         for source in graph.property_sources(&node.site, port)? {
@@ -466,8 +527,8 @@ fn scene_input<S: Source>(
             .collect();
         let value = Evaluator::with_channels(graph, &channels).input(&node.site, port)?;
         found = Some(match value {
-            Some(Number::Float(v)) if v.is_finite() && v > 0. && v <= 3600. => v,
-            Some(Number::Integer(v)) if v > 0 && v <= 3600 => v as f32,
+            Some(Number::Float(v)) if v.is_finite() && v > 0. && v <= bound => v,
+            Some(Number::Integer(v)) if v > 0 && v as f32 <= bound => v as f32,
             _ => return Err(bad(&format!("{field} value"))),
         });
     }
@@ -948,10 +1009,27 @@ impl AssetIndex {
         // families have no placement tiers.
         let placement_rewards = matches!(
             gm_name.as_str(),
-            "gameplay/gamemodes/racegamemode" | "gameplay/gamemodes/circuitracegamemode"
+            "gameplay/gamemodes/racegamemode"
+                | "gameplay/gamemodes/circuitracegamemode"
+                | "gameplay/gamemodes/driftcontestgamemode"
         )
-        .then(|| rewards::extract(&mut graph, &gm_binding, rewards))
+        .then(|| {
+            rewards::extract(
+                &mut graph,
+                &gm_binding,
+                rewards,
+                rewards::cash_channel(&gm_name),
+            )
+        })
         .transpose()?;
+        let trial = rewards::trial_cash_channel(&gm_name)
+            .map(|channel| rewards::trial_rewards(&mut graph, &gm_binding, channel, rewards))
+            .transpose()?;
+        let failed_cash = trial.map(|(failed, _)| failed);
+        // A trial whose start area shows its channels swapped pays the
+        // channels: one tier, which a solo finish selects.
+        let placement_rewards =
+            placement_rewards.or(trial.and_then(|(_, payout)| payout).map(|paid| [paid; 4]));
         let manager_root = scenes
             .roots
             .get(&request.manager_scene.to_lowercase())
@@ -1044,6 +1122,16 @@ impl AssetIndex {
                 &launcher,
                 &rules,
                 "TargetTime",
+            )?,
+            target_score: scene_value(
+                &mut graph,
+                &gm_nodes,
+                &gm_root,
+                &launcher,
+                &rules,
+                "LinkedSchematicChannelEntityData",
+                "TargetDriftScore",
+                10_000_000.,
             )?,
             score_links: score_links(&mut graph, &gm_nodes, &gm_root, &launcher, &rules)?,
         };
@@ -1327,6 +1415,7 @@ impl AssetIndex {
                 spawner,
                 goto,
                 wander: sequence::wander(&mut graph, &nodes)?,
+                scripted: sequence::scripted(&mut graph, &nodes)?,
             });
         }
         phase("sequences");
@@ -1488,6 +1577,7 @@ impl AssetIndex {
             start_volume,
             rewards,
             placement_rewards,
+            failed_cash,
             game_mode,
             start_logics,
             game_mode_logics,

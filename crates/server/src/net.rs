@@ -1713,7 +1713,12 @@ pub async fn run_world<I: WorldIo>(
                     if let Err(end) = world_ticks(&mut listener, &mut host, &mut timing, io.now_ms(), connection) {
                         return end;
                     }
-                    host.receive(&raw, io.now_ms(), &mut listener)
+                    // Frames of this datagram carry its receive time.
+                    let received_ms = io.now_ms();
+                    listener.received_ms = Some(received_ms);
+                    let output = host.receive(&raw, received_ms, &mut listener);
+                    listener.received_ms = None;
+                    output
                 }
                 (Admit::Process, WorldInput::Tick) => {
                     timing.record(loop_timing::Stage::Receive, Instant::now());

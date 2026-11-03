@@ -203,6 +203,7 @@ pub(crate) fn content(parent: Asset, manager: Component) -> (Mode, Mode) {
             speed_limit: 8.,
         }),
         wander: None,
+        scripted: None,
     };
     sequence.layout.fields[1].binding = Some(Binding::Participant { serializer: 1 });
     sequence.layout.fields[2].binding = Some(Binding::GameMode { serializer: 5 });
@@ -241,6 +242,7 @@ pub(crate) fn content(parent: Asset, manager: Component) -> (Mode, Mode) {
             recovery: None,
             event_time: None,
             target_time: None,
+            target_score: None,
             score_links: Default::default(),
         },
         launcher: 1,
