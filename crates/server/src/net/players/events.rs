@@ -45,6 +45,7 @@ mod ai;
 pub(super) mod discovery;
 mod drift;
 mod finish;
+mod packing;
 mod reporting;
 mod restart;
 mod speedwall;
@@ -981,7 +982,7 @@ impl PlayerListener {
             out.rpcs
                 .extend(world_volumes.reserve_normal(&content.volumes, &players)?);
         }
-        let mut sections = if out.registrations.is_some() {
+        let sections = if out.registrations.is_some() {
             split_scenes(
                 out.records,
                 nfs_world::application::OUTBOUND_FRAME_BITS - 104,
@@ -1000,9 +1001,8 @@ impl PlayerListener {
                 nfs_world::application::OUTBOUND_FRAME_BITS - 104,
             )?
         };
-        if !out.deleted.is_empty() {
-            sections.push(packed(Vec::new(), out.deleted));
-        }
+        // The step's deletions share its last frame when they fit (`packing`).
+        let sections = packing::pack_deletions(sections, out.deleted);
         if state.steps.len() > MAX_STEPS {
             return Err(replication::Error::Bound);
         }
