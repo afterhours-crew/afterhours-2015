@@ -799,7 +799,7 @@ pub(in crate::net::players) fn posed<'a>(
     // The host's rule (E914 host scan rows): velocity from the newest report
     // received by the tick, pose from the newest received a tick earlier.
     let latest = players.physics_at(car, tick_ms);
-    let pose = players.pose_at(car, tick_ms);
+    let pose = players.keyframed_pose_at(car, tick_ms);
     if latest.is_none() && pose.is_none() {
         return Ok(Cow::Borrowed(inputs));
     }
@@ -808,8 +808,10 @@ pub(in crate::net::players) fn posed<'a>(
         if let Some(latest) = latest {
             vehicle.set_motion(latest).map_err(fail("vehicle motion"))?;
         }
-        if let Some(pose) = pose {
-            vehicle.set_pose(pose).map_err(fail("vehicle pose"))?;
+        if let Some((pose, from)) = pose {
+            vehicle
+                .set_keyframed_pose(pose, from)
+                .map_err(fail("vehicle pose"))?;
         }
     }
     Ok(Cow::Owned(posed))

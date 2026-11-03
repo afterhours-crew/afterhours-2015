@@ -31,7 +31,9 @@
 //! Vehicle queries see the latest velocity with the pose of one world tick
 //! earlier, as the server does (`Players::pose_at`); `REPLAY_POSE=latest`
 //! pairs both from the same sample, `REPLAY_POSE=previous` takes the pose of
-//! the sample before the latest, and `REPLAY_POSE=interp` moves a keyframed
+//! the sample before the latest, `REPLAY_POSE=report` takes the report's own
+//! pose instead of the keyframed body's step towards it, and
+//! `REPLAY_POSE=interp` moves a keyframed
 //! pose from the previous sample to the next over their client-tick gap
 //! (comparison runs; samples may carry `"revision"`).
 use nfs_content::{
@@ -623,8 +625,27 @@ fn pose(samples: &[Sample], index: usize, at_ms: f64) -> Option<Pose> {
     let cutoff = at_ms - TICK_MS;
     let older = samples[..=index].partition_point(|s| s.t_ms as f64 <= cutoff);
     let n = older.checked_sub(1)?;
-    if mode.as_deref() != Some("interp") {
+    if mode.as_deref() == Some("report") {
         return Some(of(&samples[n]));
+    }
+    if mode.as_deref() != Some("interp") {
+        // The host's keyframed body steps from the pose it applied on the
+        // tick before this report's own (`Players::keyframed_pose_at`).
+        let applied = at_ms - ((at_ms - samples[n].t_ms as f64) / TICK_MS).floor() * TICK_MS;
+        let from = samples[..n]
+            .iter()
+            .rposition(|s| s.t_ms as f64 <= applied - TICK_MS);
+        let (quaternion, position) = of(&samples[n]);
+        return Some(match from {
+            Some(f) => (
+                nfs_world::replication::vehicle::orientation::keyframe_step(
+                    samples[f].quaternion,
+                    quaternion,
+                ),
+                position,
+            ),
+            None => (quaternion, position),
+        });
     }
     // Experiment: a keyframed body moving from the previous report's pose
     // to this one over the reports' client-tick gap, one host tick per step.

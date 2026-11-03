@@ -114,6 +114,31 @@ impl Vehicle {
         Ok(())
     }
 
+    /// Take the pose of a host keyframed body that steps from `from` towards
+    /// `pose` (see `orientation::keyframe_step`); without `from`, `pose`.
+    pub fn set_keyframed_pose(
+        &mut self,
+        pose: &crate::replication::vehicle::Physics,
+        from: Option<&crate::replication::vehicle::Physics>,
+    ) -> Result<(), Error> {
+        use crate::replication::vehicle::orientation;
+        let motion = pose.decode([0.; 3]).map_err(|_| Error::InvalidGraph)?;
+        let quaternion = match from {
+            Some(from) => {
+                let start = from.decode([0.; 3]).map_err(|_| Error::InvalidGraph)?;
+                orientation::keyframe_step(start.quaternion, motion.quaternion)
+            }
+            None => motion.quaternion,
+        };
+        let basis = orientation::basis_from_quaternion(quaternion).map_err(|_| Error::NonFinite)?;
+        let transform = [basis[0], basis[1], basis[2], motion.position];
+        for component in transform.iter().flatten() {
+            finite(*component)?;
+        }
+        self.transform = transform;
+        Ok(())
+    }
+
     /// Motion measurements from a decoded chassis report. Control state is
     /// supplied separately by the caller, including the airborne enum; fields
     /// not present in Motion remain absent until that input is supplied.

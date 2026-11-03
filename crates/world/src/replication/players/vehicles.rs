@@ -519,6 +519,35 @@ impl Players {
         self.physics_at(id, at_ms - 1000.0 / 30.0)
     }
 
+    /// The pose a host vehicle query reads at the grid tick `at_ms`: the
+    /// keyframed body's step towards the newest report received at or before
+    /// one tick earlier (`pose`), from the report the body had applied on
+    /// the tick before that report's own (`from`; `None` when no older report
+    /// is kept). Reports received within one tick are applied together, so
+    /// the body steps from the last one applied. See
+    /// `orientation::keyframe_step` (observed: E914 drift-angle field).
+    pub fn keyframed_pose_at(
+        &self,
+        id: u16,
+        at_ms: f64,
+    ) -> Option<(&vehicle::Physics, Option<&vehicle::Physics>)> {
+        const TICK: f64 = 1000.0 / 30.0;
+        let history = self.poses.get(&id)?;
+        let cutoff = at_ms - TICK;
+        let newest = history
+            .iter()
+            .rposition(|(received, _)| *received as f64 <= cutoff)?;
+        let (received, pose) = &history[newest];
+        // The grid tick that applied it: the first at or after its receipt.
+        let applied = at_ms - ((at_ms - *received as f64) / TICK).floor() * TICK;
+        let from = history
+            .range(..newest)
+            .rev()
+            .find(|(earlier, _)| *earlier as f64 <= applied - TICK)
+            .map(|(_, physics)| physics);
+        Some((pose, from))
+    }
+
     /// The chassis report the host holds at world time `at_ms`: the newest
     /// received at or before it. Its velocity, angular velocity and controls
     /// are what a host vehicle query reads on that tick; a tick without a new
