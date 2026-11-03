@@ -19,7 +19,7 @@ use std::{
     path::Path,
 };
 
-pub const INITIAL_BATCH: u64 = u64::MAX - 1;
+pub const INITIAL_BATCH: u64 = crate::batch_ids::PERSISTENT_INITIAL;
 const MAX_CONTENT_BYTES: u64 = 128 * 1024;
 const GARAGE: &str = "GarageItemsTable";
 const GARAGE_COLUMNS: [&str; 5] = [
