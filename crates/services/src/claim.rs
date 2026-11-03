@@ -20,7 +20,7 @@ use nfs_storage::{AccountId, Batch, InventoryRepository, ItemId, Op, Snapshot, T
 use nfs_world_core::items::{self, ClaimRequest, Collection, DefinitionClass, InventoryCatalog};
 use std::collections::{BTreeMap, BTreeSet};
 
-const BATCH_NAMESPACE: u64 = 1 << 49;
+const BATCH_NAMESPACE: u64 = crate::batch_ids::CLAIM;
 /// A claim names one inbox selection, never a bulk transfer.
 pub const MAX_CLAIMED: usize = 64;
 
