@@ -206,16 +206,8 @@ pub fn sprints_gated_cached(
             "available-sprints",
             &serde_json::to_vec(&(categories, &roster))
                 .map_err(|_| Error::Cache("selected sprint identity"))?,
-            |bytes| {
-                finish(
-                    serde_json::from_slice(bytes)
-                        .map_err(|_| Error::Cache("selected sprint snapshot"))?,
-                )
-            },
-            || {
-                serde_json::to_vec(&build_roster(index, workers, roster.clone())?)
-                    .map_err(|_| Error::Cache("selected sprint serialization"))
-            },
+            |bytes| finish(Snapshot::decode(bytes)?),
+            || build_roster(index, workers, roster.clone())?.encode(),
         ),
         None => finish(build_roster(index, workers, roster.clone())?),
     }
@@ -249,15 +241,8 @@ pub fn sprints_with_workers(
             "normal-sprints",
             &serde_json::to_vec(categories)
                 .map_err(|_| Error::Cache("sprint category identity"))?,
-            |bytes| {
-                let snapshot: Snapshot = serde_json::from_slice(bytes)
-                    .map_err(|_| Error::Cache("invalid prepared sprint snapshot"))?;
-                finish(snapshot)
-            },
-            || {
-                serde_json::to_vec(&build(index, workers)?)
-                    .map_err(|_| Error::Cache("sprint serialization"))
-            },
+            |bytes| finish(Snapshot::decode(bytes)?),
+            || build(index, workers)?.encode(),
         ),
         None => finish(build(index, workers)?),
     }
@@ -288,24 +273,124 @@ pub fn roster_with_workers(
     )
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Input {
     event: nfs_content::events::Event,
     awards: nfs_content::events::awards::Content,
     program: EventScoring,
     category: String,
     /// A drift family's score logic.
-    #[serde(default)]
     drift: Option<crate::scoring::DriftLogic>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Snapshot {
     entries: Vec<Input>,
     roster: Vec<Entry>,
     refused: Vec<Refusal>,
+}
+
+/// The cached form of a snapshot. Every event carries the same compiled
+/// driving-style program and one of a few award and drift programs, so the
+/// stored form keeps each distinct program once and the events refer to it
+/// by index (installed 2026-11-03: 173 playable events, 189,101,220 bytes as
+/// plain entries, of which 103,625,270 are 173 copies of one 598,990-byte
+/// program; deduplicated well under `MAX_PAYLOAD`).
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stored {
+    entries: Vec<StoredInput>,
+    programs: Vec<EventScoring>,
+    awards: Vec<nfs_content::events::awards::Content>,
+    drifts: Vec<crate::scoring::DriftLogic>,
+    roster: Vec<Entry>,
+    refused: Vec<Refusal>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredInput {
+    event: nfs_content::events::Event,
+    awards: usize,
+    program: usize,
+    category: String,
+    drift: Option<usize>,
+}
+
+/// Index of `value` in `table`, adding it once by its serialized form.
+fn intern<T: serde::Serialize>(
+    table: &mut Vec<T>,
+    seen: &mut BTreeMap<Vec<u8>, usize>,
+    value: T,
+) -> Result<usize, Error> {
+    let key = serde_json::to_vec(&value).map_err(|_| Error::Cache("sprint serialization"))?;
+    if let Some(&index) = seen.get(&key) {
+        return Ok(index);
+    }
+    table.push(value);
+    seen.insert(key, table.len() - 1);
+    Ok(table.len() - 1)
+}
+
+impl Snapshot {
+    fn encode(self) -> Result<Vec<u8>, Error> {
+        let mut stored = Stored {
+            entries: Vec::with_capacity(self.entries.len()),
+            programs: Vec::new(),
+            awards: Vec::new(),
+            drifts: Vec::new(),
+            roster: self.roster,
+            refused: self.refused,
+        };
+        let (mut programs, mut awards, mut drifts) =
+            (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        for input in self.entries {
+            let drift = match input.drift {
+                Some(logic) => Some(intern(&mut stored.drifts, &mut drifts, logic)?),
+                None => None,
+            };
+            stored.entries.push(StoredInput {
+                awards: intern(&mut stored.awards, &mut awards, input.awards)?,
+                program: intern(&mut stored.programs, &mut programs, input.program)?,
+                event: input.event,
+                category: input.category,
+                drift,
+            });
+        }
+        serde_json::to_vec(&stored).map_err(|_| Error::Cache("sprint serialization"))
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let invalid = || Error::Cache("invalid prepared sprint snapshot");
+        let stored: Stored = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+        let shared = stored.entries.len();
+        if stored.programs.len() > shared
+            || stored.awards.len() > shared
+            || stored.drifts.len() > shared
+        {
+            return Err(invalid());
+        }
+        let mut entries = Vec::with_capacity(shared);
+        for input in stored.entries {
+            entries.push(Input {
+                event: input.event,
+                awards: stored.awards.get(input.awards).ok_or_else(invalid)?.clone(),
+                program: stored
+                    .programs
+                    .get(input.program)
+                    .ok_or_else(invalid)?
+                    .clone(),
+                category: input.category,
+                drift: match input.drift {
+                    Some(i) => Some(stored.drifts.get(i).ok_or_else(invalid)?.clone()),
+                    None => None,
+                },
+            });
+        }
+        Ok(Self {
+            entries,
+            roster: stored.roster,
+            refused: stored.refused,
+        })
+    }
 }
 
 fn build(index: &mut AssetIndex, workers: usize) -> Result<Snapshot, Error> {
@@ -675,4 +760,50 @@ fn drift_logic(
             properties,
         },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every playable event's prepared snapshot fits the prepared-content
+    /// bound in its stored form and decodes back to the same inputs; a stored
+    /// index outside its table is refused.
+    #[test]
+    fn the_full_prepared_catalog_fits_its_bound_and_round_trips() {
+        let Some(mut installed) = crate::event_logic::installed_tests::installed() else {
+            return;
+        };
+        let roster = installed.roster.clone();
+        let snapshot = super::build_roster(&mut installed.index, 4, roster).unwrap();
+        let entries = snapshot.entries.len();
+        let plain: usize = snapshot
+            .entries
+            .iter()
+            .map(|e| {
+                serde_json::to_vec(&e.event).unwrap().len()
+                    + serde_json::to_vec(&e.program).unwrap().len()
+                    + serde_json::to_vec(&e.awards).unwrap().len()
+                    + serde_json::to_vec(&e.drift).unwrap().len()
+            })
+            .sum();
+        let programs: Vec<Vec<u8>> = snapshot
+            .entries
+            .iter()
+            .map(|e| serde_json::to_vec(&e.program).unwrap())
+            .collect();
+        let bytes = snapshot.encode().unwrap();
+        eprintln!(
+            "{entries} events: {plain} bytes as plain entries, {} stored",
+            bytes.len()
+        );
+        assert!(entries > 150, "{entries}");
+        assert!(bytes.len() <= nfs_content::prepared_cache::MAX_PAYLOAD);
+        let decoded = super::Snapshot::decode(&bytes).unwrap();
+        assert_eq!(decoded.entries.len(), entries);
+        for (input, program) in decoded.entries.iter().zip(&programs) {
+            assert_eq!(&serde_json::to_vec(&input.program).unwrap(), program);
+        }
+        let mut stored: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        stored["entries"][0]["program"] = serde_json::json!(999_999);
+        assert!(super::Snapshot::decode(&serde_json::to_vec(&stored).unwrap()).is_err());
+    }
 }
