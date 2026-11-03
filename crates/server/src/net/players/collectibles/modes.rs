@@ -42,8 +42,12 @@ const TUTORIAL_EVENT: [(Family, u32); 4] = [
 const TUTORIAL_ENTITY: u32 = 1;
 /// The frames from the creations to the launcher call (E1285: two).
 pub(in crate::net::players) const LAUNCH_DELAY_MS: u64 = 200;
-/// From the end frame to the mode's deletion (E1285: 0.10-0.20 s).
+/// From the end frame to the mode's deletion (E1285: 0.10-0.20 s, always
+/// after the client's acknowledgement, which comes 18-34 ms after the end).
 pub(in crate::net::players) const DELETE_DELAY_MS: u64 = 150;
+/// Without an acknowledgement the mode still goes this long after its end
+/// (a bound, not an official timing: the official client always answered).
+pub(in crate::net::players) const ACK_FALLBACK_MS: u64 = 1_000;
 /// From a leave to its spot logics' deletion (E1285: 0.10-0.16 s).
 pub(in crate::net::players) const LEAVE_DELAY_MS: u64 = 100;
 pub(in crate::net::players) const HUD: &str = "gameplay/collectibles/donuthudlogic";
@@ -87,6 +91,9 @@ pub(in crate::net::players) struct Run {
     /// A cinematic mode's end, until it is sent; a cinematic runs on while
     /// the participant is outside the spot's volume.
     pub end_at: Option<u64>,
+    /// The client acknowledged the mode (its end, or a donor mode's
+    /// creation).
+    pub acked: bool,
 }
 
 /// One end frame: calls (fires included) in their official order, the HUD
@@ -232,6 +239,7 @@ impl PlayerListener {
             }
             if let (Some(at), Some(gm)) = (run.delete_at, run.game_mode)
                 && world_ms >= at
+                && (run.acked || world_ms >= at + ACK_FALLBACK_MS)
             {
                 // A donor car's logic goes with its mode.
                 let deleted: Vec<u16> = run
@@ -320,6 +328,7 @@ impl PlayerListener {
             delete_at: None,
             left_at: None,
             end_at: None,
+            acked: false,
         };
         Ok((run, records))
     }
@@ -463,6 +472,7 @@ impl PlayerListener {
                 delete_at: None,
                 left_at: None,
                 end_at: None,
+                acked: false,
             },
         );
         if let Some(ghost) = message_ghost {
@@ -528,6 +538,7 @@ impl PlayerListener {
                 delete_at: None,
                 left_at: None,
                 end_at: Some(self.world_ms + CINEMATIC_END_MS),
+                acked: false,
             },
         );
         self.queue_entries([(section_of(records, vec![]), vec![])]);
@@ -672,13 +683,13 @@ impl PlayerListener {
         self.collectibles.runs.insert(id, run);
     }
 
-    /// A client call on a live spot game mode: its acknowledgement of the
-    /// end frame (method 0 on the root, `[mode, participant]`). Consumed.
+    /// A client call on a live spot game mode: its acknowledgement (method 0
+    /// on the root, `[mode, participant]`). Consumed; `Some` names the run.
     pub(in crate::net::players) fn spot_mode_input(
         &self,
         players: &Players,
         body: nfs_protocol::world::BitSpan<'_>,
-    ) -> bool {
+    ) -> Option<(u16, u32)> {
         use nfs_protocol::world::rpc::{Envelope, Limits};
         let Ok(envelope) = Envelope::decode(
             body,
@@ -688,20 +699,28 @@ impl PlayerListener {
                 max_payload_bytes: 256,
             },
         ) else {
-            return false;
+            return None;
         };
         let references = envelope.references();
-        let Some(&target) = references.first() else {
-            return false;
-        };
+        let &target = references.first()?;
         self.collectibles
             .runs
             .iter()
-            .any(|(&(participant, _), run)| {
+            .find(|&(&(participant, _), run)| {
                 run.game_mode == Some(target)
                     && references.last() == Some(&participant)
                     && players.owns_participant(HOST_SELECTOR as u8, self.persona, participant)
             })
+            .map(|(&id, _)| id)
+    }
+
+    /// Apply the acknowledgements the receive loop consumed.
+    pub(in crate::net::players) fn spot_modes_acked(&mut self, acked: Vec<(u16, u32)>) {
+        for id in acked {
+            if let Some(run) = self.collectibles.runs.get_mut(&id) {
+                run.acked = true;
+            }
+        }
     }
 }
 

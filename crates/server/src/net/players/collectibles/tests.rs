@@ -1160,7 +1160,8 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
     assert_eq!(updated, [run.hud.unwrap()], "the HUD shows (true, 1)");
     listener.pending.clear();
     let collected = BTreeSet::from([donut]);
-    // The mode goes 0.15 s after the end frame.
+    // The mode goes 0.15 s after the end frame, once the client acknowledged it.
+    listener.spot_modes_acked(vec![(participant, donut)]);
     listener
         .advance_spot_modes(&content, &collected, &inside, 5_149)
         .unwrap();
@@ -1210,6 +1211,7 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
             ]
         )]
     );
+    listener.spot_modes_acked(vec![(participant, donut)]);
     listener
         .advance_spot_modes(&content, &collected, &[], 10_000)
         .unwrap();
@@ -1331,6 +1333,8 @@ async fn a_donor_car_runs_its_game_mode_around_its_commit() {
     assert_eq!(launched[0].0, [(2, 3399), (1, 3404)]);
     let run = listener.collectibles.runs[&(participant, donor)].clone();
     let gm = run.game_mode.unwrap();
+    // The client acknowledges the donor mode's creation.
+    listener.spot_modes_acked(vec![(participant, donor)]);
     let request = listener.take_story().unwrap();
     let committed = profile
         .story_for_test(&request, Timestamp(10))
@@ -1474,8 +1478,13 @@ fn a_vista_runs_its_cinematic_game_mode() {
             ]
         )]
     );
+    // Without the client's acknowledgement the mode stays, up to a bound.
     listener
         .advance_spot_modes(&content, &none, &[], 7_150)
+        .unwrap();
+    assert!(entries(&mut listener).is_empty());
+    listener
+        .advance_spot_modes(&content, &none, &[], 8_150)
         .unwrap();
     assert_eq!(entries(&mut listener), [(vec![], vec![gm], vec![])]);
     assert!(listener.collectibles.runs.is_empty());

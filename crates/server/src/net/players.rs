@@ -1628,6 +1628,7 @@ impl Listener for PlayerListener {
         let mut unsupported_logic = 0;
         let mut event_inputs = Vec::new();
         let mut collectible_accepts = Vec::new();
+        let mut mode_acks = Vec::new();
         let mut activity_checkpoints = Vec::new();
         let mut activity_mode_inputs = Vec::new();
         let mut glass = self.glass.clone();
@@ -2749,7 +2750,8 @@ impl Listener for PlayerListener {
                 Err(error) => return self.refuse_rpc(error, body),
             }
             // A replicated spot game mode's acknowledgement (consumed).
-            if self.spot_mode_input(&players, body) {
+            if let Some(id) = self.spot_mode_input(&players, body) {
+                mode_acks.push(id);
                 continue;
             }
             match self.collectible_prompt(&players, body) {
@@ -3609,6 +3611,7 @@ impl Listener for PlayerListener {
         for (participant, key) in collectible_accepts {
             self.collectibles.accept(participant, key);
         }
+        self.spot_modes_acked(mode_acks);
         for (car, checkpoint, seconds) in activity_checkpoints {
             self.activity_runs
                 .queue_checkpoint(car, checkpoint, seconds);
