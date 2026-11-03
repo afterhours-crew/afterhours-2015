@@ -259,9 +259,11 @@ fn a_running_crash_finishes_before_outro_publication_without_delaying_finish_ran
     );
     assert!(h.world().get(crash).is_none());
     // No partial publication or lost snapshot when finish output cannot fit.
+    // (The step's deletions now share its last section, so its output takes
+    // one section: no free slot at all keeps it out.)
     h.listener
         .pending
-        .resize(MAX_PENDING - 1, packed(Vec::new(), Vec::new()));
+        .resize(MAX_PENDING, packed(Vec::new(), Vec::new()));
     h.run(11250, vec![]);
     assert!(h.race().pending_outro.is_some());
     assert!(h.race().sequence.is_none());
