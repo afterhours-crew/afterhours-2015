@@ -191,3 +191,158 @@ fn incomplete_ambiguous_and_stateful_result_contracts_are_rejected() {
     assert!(program(&mut foreign, selected).is_err());
     assert!(program(&mut fixture(), BTreeSet::from([101, 102])).is_err());
 }
+
+/// The installed build01 drift-contest objective completes through
+/// `messagefork_top2ornot`: two position filters (== 1, == 2) feed the
+/// completing output; a third (>= 3) feeds the other output only.
+fn filtered_fixture(operations: &[(&str, i32, u32)]) -> Memory {
+    const OUTPUT: u32 = 2_089_324_092;
+    const INPUT: u32 = 3_157_205_196;
+    let mut m = fixture();
+    field(
+        &mut m,
+        0,
+        "Objects",
+        Value::Array((1..=9).map(local).collect()),
+    );
+    field(
+        &mut m,
+        0,
+        "EventConnections",
+        Value::Array(vec![event(
+            9,
+            OUTPUT,
+            1,
+            COMPLETE,
+            "EventConnectionTargetType_Server",
+        )]),
+    );
+    field(
+        &mut m,
+        0,
+        "LinkConnections",
+        Value::Array(vec![
+            edge(local(1), STABLE, local(2), 0),
+            edge(local(3), DETAILS, local(4), 0),
+            edge(local(3), MANAGER, local(6), 0),
+            edge(local(3), PARTICIPANT, local(7), 0),
+            edge(local(3), RESULT, local(9), INPUT),
+        ]),
+    );
+    m.put(
+        "a",
+        9,
+        "LogicPrefabReferenceObjectData",
+        &[("Blueprint", crate::graph::tests::ptr("f", 0))],
+    );
+    let filters = 2..2 + operations.len();
+    m.put(
+        "f",
+        0,
+        "LogicPrefabBlueprint",
+        &[
+            ("Interface", local(1)),
+            (
+                "Objects",
+                Value::Array((1..2 + operations.len()).map(local).collect()),
+            ),
+            (
+                "EventConnections",
+                Value::Array(
+                    filters
+                        .clone()
+                        .zip(operations)
+                        .map(|(i, (_, _, output))| {
+                            event(i, PASSED, 1, *output, "EventConnectionTargetType_Server")
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "LinkConnections",
+                Value::Array(
+                    filters
+                        .clone()
+                        .map(|i| edge(local(1), INPUT, local(i), 0))
+                        .collect(),
+                ),
+            ),
+        ],
+    );
+    m.put("f", 1, "InterfaceDescriptorData", &[]);
+    for (i, (op, score, _)) in filters.zip(operations) {
+        m.put(
+            "f",
+            i,
+            "ScoreResultFilterEntityData",
+            &[
+                (
+                    "CompareOperation",
+                    Value::Enum {
+                        value: 0,
+                        name: Some((*op).into()),
+                    },
+                ),
+                ("Score", Value::Int32(*score)),
+                ("ScoreId", crate::graph::tests::ptr("t", 0)),
+            ],
+        );
+    }
+    m.put("t", 0, "ScoreTag", &[]);
+    m
+}
+
+#[test]
+fn filtered_completion_keeps_only_the_completing_position_filters() {
+    const OUTPUT: u32 = 2_089_324_092;
+    const OTHER: u32 = 3_089_582_000;
+    let mut m = filtered_fixture(&[
+        ("CompareOp_Equal", 1, OUTPUT),
+        ("CompareOp_Equal", 2, OUTPUT),
+        ("CompareOp_GreaterOrEqual", 3, OTHER),
+    ]);
+    let rules = program(&mut m, BTreeSet::from([101])).unwrap();
+    let requirement = rules[0].requirement.as_ref().unwrap();
+    assert_eq!(requirement.tag, "t");
+    assert_eq!(requirement.any, [(Compare::Equal, 1), (Compare::Equal, 2)]);
+    assert!(requirement.accepts(1) && requirement.accepts(2));
+    assert!(!requirement.accepts(3) && !requirement.accepts(4) && !requirement.accepts(0));
+    // A direct reporter keeps no requirement.
+    assert!(
+        program(&mut fixture(), BTreeSet::from([101])).unwrap()[0]
+            .requirement
+            .is_none()
+    );
+}
+
+#[test]
+fn unsupported_filter_wiring_is_refused() {
+    const OUTPUT: u32 = 2_089_324_092;
+    // An unknown comparison and an empty completing output.
+    for operations in [
+        vec![("CompareOp_Between", 1, OUTPUT)],
+        vec![("CompareOp_Equal", 1, 1)],
+    ] {
+        let mut m = filtered_fixture(&operations);
+        assert!(program(&mut m, BTreeSet::from([101])).is_err());
+    }
+    // A filter on another score tag.
+    let mut m = filtered_fixture(&[
+        ("CompareOp_Equal", 1, OUTPUT),
+        ("CompareOp_Equal", 2, OUTPUT),
+    ]);
+    m.put("u", 0, "ScoreTag", &[]);
+    field_in(&mut m, "f", 3, "ScoreId", crate::graph::tests::ptr("u", 0));
+    assert!(program(&mut m, BTreeSet::from([101])).is_err());
+}
+
+fn field_in(m: &mut Memory, asset: &str, node: usize, name: &str, value: Value) {
+    let object = m.0.get_mut(&(asset.into(), node)).unwrap();
+    object
+        .fields
+        .0
+        .iter_mut()
+        .find(|(k, _)| k == name)
+        .unwrap()
+        .1 = value;
+}
