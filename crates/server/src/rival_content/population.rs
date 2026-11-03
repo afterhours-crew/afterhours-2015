@@ -51,6 +51,9 @@ pub const HANDOVER_IN: f32 = 790.;
 /// player exceeds this (`04616330`: x, y and z differences squared and summed
 /// against 640,000; E987, E990).
 pub const HANDOVER_OUT: f32 = 800.;
+/// The world tick that selects the membership-query cohort: the host's 50 ms
+/// loop tick, on which the world loop advances roaming rivals.
+pub const COHORT_TICK_MS: u64 = 50;
 /// Official rival cars carry the WanderGoal flags (random offset only).
 const GOAL: [bool; 3] = [false, false, true];
 /// Official AI cars are created a quarter of the road width from the road's
@@ -128,6 +131,7 @@ pub struct Population {
     next: u64,
     /// Next slot key; slots and cars are separate world namespaces.
     slots: u64,
+    /// The membership-query cohort evaluated by the last advance.
     cohort: usize,
     clock: Option<u64>,
     owner: Option<(u8, u64)>,
@@ -457,6 +461,11 @@ impl Population {
                 next.retire(&mut world, connection, persona, ordinal, &mut changes)?;
             }
         }
+        // The native director queries one of ten cohorts per update. The
+        // cohort follows the world tick, not the number of advances, so the
+        // same world times query the same cohorts however often the host
+        // loop happens to run (a recorded session replays its activations).
+        next.cohort = (now / COHORT_TICK_MS % 10) as usize;
         for ordinal in 0..next.racers.len() {
             if let Some(active) = &mut next.racers[ordinal].active
                 && active.car.is_none()
@@ -575,7 +584,6 @@ impl Population {
             next.fill(&mut world, connection, persona, focus, random, &mut changes)?;
         }
         next.clock = Some(now);
-        next.cohort = (next.cohort + 1) % 10;
         next.owner = Some((connection, persona));
         *self = next;
         *players = world;
