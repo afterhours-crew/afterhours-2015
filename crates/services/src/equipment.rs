@@ -10,7 +10,7 @@ use nfs_storage::{AccountId, Batch, InventoryRepository, ItemId, Op, Snapshot, T
 use nfs_world_core::items::{Collection, Derived, InventoryCatalog, Item, OWNED};
 use std::collections::{BTreeMap, BTreeSet};
 
-const BATCH_NAMESPACE: u64 = 1 << 61;
+const BATCH_NAMESPACE: u64 = crate::batch_ids::EQUIPMENT;
 
 mod appearance;
 mod kits;

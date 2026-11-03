@@ -293,3 +293,27 @@ fn configuration_bounds_duplicate_keys_remote_endpoints_and_unknown_fields_fail(
         .is_ok()
     );
 }
+
+/// The Kickback and snapshot keys of the official 9/7 configuration (E1283,
+/// E1026 PreAuth reply). The local policy previously sent '0' for all five.
+#[test]
+fn local_deployment_sends_the_observed_kickback_and_snapshot_settings() {
+    let config = Config::from_json(&local_configuration()).unwrap();
+    let value = |name: &str| {
+        config
+            .settings
+            .iter()
+            .find(|(n, _)| n == name)
+            .and_then(|(_, v)| v.clone())
+            .unwrap()
+    };
+    for (name, expected) in [
+        ("kickbackRewardLevels", "5, 25, 100"),
+        ("kickbackRewardLevelRep", "1000, 2500, 5000"),
+        ("snapshotMostLikedREPAmount", "100"),
+        ("snapshotLoadTimeDelay", "500"),
+        ("minimalUploadStreamKBForSnapShotUpload", "512"),
+    ] {
+        assert_eq!(value(name), expected, "{name}");
+    }
+}
