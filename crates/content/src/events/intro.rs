@@ -842,6 +842,7 @@ fn extract_inner(
                 laps,
                 event_time: None,
                 target_time: None,
+                target_score: None,
                 score_links: Default::default(),
             },
         },

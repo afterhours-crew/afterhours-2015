@@ -34,6 +34,7 @@ use nfs_world::{
 };
 use std::sync::Arc;
 mod ai;
+pub(super) mod drift;
 
 /// The participant root's disable notification, which banks every category
 /// (installed topology: OnDisabled forwards into the scoring prefab's bank
@@ -61,10 +62,12 @@ pub(super) struct Entity {
     pub ghost: u16,
     pub session: Session,
     pub reports: Vec<(u16, ReportBinding)>,
+    /// The world time the entity started at.
+    pub started_ms: u64,
 }
 
 /// Driving participants running for one participant.
-const MAX_ENTITIES: usize = 2;
+const MAX_ENTITIES: usize = 3;
 
 #[derive(Clone, Debug)]
 pub(super) struct Live {
@@ -201,6 +204,8 @@ pub(super) struct State {
     /// delay trace).
     pub delays: nfs_world::scoring::delay::Sequence,
     pub clock: Clock,
+    /// Drift contest opponents' score logics, by AI participant.
+    pub drift_ai: BTreeMap<u16, drift::DriftAi>,
 }
 
 /// The world's fixed 30 Hz scoring tick (native host: delta 1/30 per tick,
@@ -559,6 +564,19 @@ fn kinds(in_event: bool, race: Option<u16>) -> Vec<(Which, Option<u16>)> {
     kinds
 }
 
+/// The kinds with a drift family's score logic on its event entity.
+fn kinds_with_logic(
+    in_event: bool,
+    race: Option<u16>,
+    logic: Option<(Which, u16)>,
+) -> Vec<(Which, Option<u16>)> {
+    let mut kinds = kinds(in_event, race);
+    if in_event && let Some((which, ghost)) = logic {
+        kinds.push((which, Some(ghost)));
+    }
+    kinds
+}
+
 /// Kinds to retire (running but not wanted, or on another entity) and kinds
 /// to start (wanted but not running), in participant and kind order.
 #[allow(clippy::type_complexity)]
@@ -746,6 +764,59 @@ fn remote_fires(
     (fires, skipped)
 }
 
+/// A walk's view of the inputs: the latest velocity with the pose of one
+/// world tick earlier (`Players::pose_at`), as the host's vehicle queries
+/// read the transform from the pose buffer.
+/// The road-driving query's measurements for one car: the server road
+/// query (NFS16 0x1446a0b10) reads position and orientation from the car's
+/// pose buffer and the velocity from its physics component.
+fn road_sample(
+    content: &Content,
+    vehicle: &Vehicle,
+) -> Result<Option<nfs_world::scoring::road::Sample>, replication::Error> {
+    let Some(network) = content.road() else {
+        return Ok(None);
+    };
+    let [side, _, forward, position] = vehicle.transform;
+    network
+        .sample(
+            position,
+            vehicle.velocity,
+            nfs_world::scoring::road_network::Heading { side, forward },
+        )
+        .map_err(fail("road sample"))
+}
+
+pub(in crate::net::players) fn posed<'a>(
+    players: &Players,
+    inputs: &'a Inputs,
+    tick_ms: f64,
+) -> Result<std::borrow::Cow<'a, Inputs>, replication::Error> {
+    use std::borrow::Cow;
+    let Some(car) = inputs.vehicle.and_then(|v| u16::try_from(v.identity).ok()) else {
+        return Ok(Cow::Borrowed(inputs));
+    };
+    // The host's rule (E914 host scan rows): velocity from the newest report
+    // received by the tick, pose from the newest received a tick earlier.
+    let latest = players.physics_at(car, tick_ms);
+    let pose = players.keyframed_pose_at(car, tick_ms);
+    if latest.is_none() && pose.is_none() {
+        return Ok(Cow::Borrowed(inputs));
+    }
+    let mut posed = inputs.clone();
+    if let Some(vehicle) = posed.vehicle.as_mut() {
+        if let Some(latest) = latest {
+            vehicle.set_motion(latest).map_err(fail("vehicle motion"))?;
+        }
+        if let Some((pose, from)) = pose {
+            vehicle
+                .set_keyframed_pose(pose, from)
+                .map_err(fail("vehicle pose"))?;
+        }
+    }
+    Ok(Cow::Owned(posed))
+}
+
 /// Every other replicated car with decodable chassis physics, for the draft
 /// query. Other participants' cars are replicated into this world, including
 /// client-simulated traffic. The proximity filters (drift train, speed match)
@@ -897,7 +968,6 @@ impl PlayerListener {
         let physics = players
             .vehicle_physics(HOST_SELECTOR as u8, self.persona, car)
             .map_err(fail("vehicle physics"))?;
-        let motion = physics.decode([0.; 3]).map_err(fail("physics decode"))?;
         let mut vehicle =
             Vehicle::from_physics(u32::from(car), &physics).map_err(fail("vehicle basis"))?;
         vehicle.nos = nitrous.map(Nitrous::sample);
@@ -905,12 +975,7 @@ impl PlayerListener {
             .map_err(fail("burnout controls"))?;
         // Road measurements from the installed network (E916); absent without
         // a network or off the network, which preserves the query state.
-        let road = match content.road() {
-            Some(network) => network
-                .sample(motion.position, motion.velocity)
-                .map_err(fail("road sample"))?,
-            None => None,
-        };
+        let road = road_sample(content, &vehicle)?;
         Ok(Inputs {
             vehicle: Some(vehicle),
             road,
@@ -1252,12 +1317,18 @@ impl PlayerListener {
             state.nitrous.get(&car),
             state,
         )?;
-        let (session, output) = content
-            .start(which, &inputs, &state.delays)
-            .map_err(fail("session start"))?;
+        let (session, output) = match which {
+            Which::EventLogic(_) => content.start_logic(which, &inputs, &state.delays, true),
+            _ => content.start(which, &inputs, &state.delays),
+        }
+        .map_err(fail("session start"))?;
         let (ghost, output) = match (which, event_ghost) {
-            (Which::Event | Which::EventFor(_), Some(ghost)) => (ghost, output),
-            (Which::Event | Which::EventFor(_), None) => return Err(replication::Error::Shape),
+            (Which::Event | Which::EventFor(_) | Which::EventLogic(_), Some(ghost)) => {
+                (ghost, output)
+            }
+            (Which::Event | Which::EventFor(_) | Which::EventLogic(_), None) => {
+                return Err(replication::Error::Shape);
+            }
             (_, _) => {
                 let creation = content
                     .creation(which, &session, participant, players)
@@ -1301,6 +1372,7 @@ impl PlayerListener {
             ghost,
             session,
             reports,
+            started_ms: now_ms,
         });
         tracing::info!(
             participant,
@@ -1448,9 +1520,18 @@ impl PlayerListener {
             let race = has_event
                 .then(|| self.event_driving_style(participant))
                 .flatten();
+            let logic = has_event
+                .then(|| self.event_score_logic(participant))
+                .flatten()
+                .and_then(|(id, ghost)| {
+                    self.scoring
+                        .as_deref()
+                        .and_then(|c| c.event_logic_kind(id))
+                        .map(|which| (which, ghost))
+                });
             desired.insert(
                 participant,
-                kinds(self.event_suspended.contains(&participant), race),
+                kinds_with_logic(self.event_suspended.contains(&participant), race, logic),
             );
         }
         // Prologue drives (official E1026 122.317, 572.121, 756.224 and
@@ -1737,6 +1818,8 @@ impl PlayerListener {
             }
             snapshots.insert(participant, inputs);
         }
+        let mut drift_inputs =
+            self.advance_drift_ai(&content, &players, &mut state, &reported, now_ms)?;
         let mut hosted_inputs: BTreeMap<u16, Inputs> = state
             .hosted
             .iter()
@@ -1755,11 +1838,114 @@ impl PlayerListener {
                 &mut state,
                 &mut snapshots,
                 &mut ai_inputs,
+                &mut drift_inputs,
                 &mut hosted_inputs,
                 tick_ms,
                 &mut collected,
             )?;
         }
+        self.finish_scoring(&content, players, state, collected, now_ms)
+    }
+
+    /// The event start retires the free-roam driving-style participant in
+    /// the game mode's own frame (official amy-full-r2: the participant's
+    /// `drivingstylescoringparticipantlogic` is deleted at 99,996 ms with the
+    /// mode's creation), not with the next world tick's scoring pass. Only
+    /// that retirement runs here, for the participants whose event started
+    /// in this step (`started`); starts and ticks stay with the pass. An
+    /// entity the pass started in this same tick is left to the next pass,
+    /// so its start never meets its deletion in one flush.
+    pub(super) fn retire_event_free_roam_scoring(
+        &mut self,
+        started: &BTreeSet<u16>,
+        now_ms: u64,
+    ) -> Result<(), replication::Error> {
+        let Some(content) = self.scoring.clone() else {
+            return Ok(());
+        };
+        let retiring: Vec<u16> = self
+            .scoring_state
+            .live
+            .iter()
+            .filter(|(participant, live)| {
+                started.contains(participant)
+                    && live
+                        .entities
+                        .iter()
+                        .any(|e| e.which == Which::Scoring && e.started_ms < now_ms)
+            })
+            .map(|(&participant, _)| participant)
+            .collect();
+        if retiring.is_empty() {
+            return Ok(());
+        }
+        let mut state = self.scoring_state.clone();
+        let mut players = self.players.clone();
+        let mut collected = Collected::default();
+        for participant in retiring {
+            self.retire(
+                &content,
+                &mut players,
+                &mut state,
+                participant,
+                Which::Scoring,
+                now_ms,
+                &mut collected,
+            )?;
+        }
+        self.finish_scoring(&content, players, state, collected, now_ms)
+    }
+
+    /// Tests: open the participant's free-roam scoring (acquisition and the
+    /// free-roam participant) on its ready car, as a free-roam pass would.
+    #[cfg(test)]
+    pub(in crate::net::players) fn open_free_roam_scoring(
+        &mut self,
+        participant: u16,
+        now_ms: u64,
+    ) -> Result<(), replication::Error> {
+        let content = self.scoring.clone().ok_or(replication::Error::Shape)?;
+        let car = self
+            .world_cars
+            .iter()
+            .find(|(_, (owner, ready))| *owner == participant && *ready)
+            .map(|(&car, _)| car)
+            .ok_or(replication::Error::Shape)?;
+        let mut state = self.scoring_state.clone();
+        let mut players = self.players.clone();
+        let mut collected = Collected::default();
+        self.open(
+            &content,
+            &players,
+            &mut state,
+            Target { participant, car },
+            now_ms,
+        )?;
+        for which in [Which::Acquisition, Which::Scoring] {
+            self.start(
+                &content,
+                &mut players,
+                &mut state,
+                participant,
+                which,
+                None,
+                now_ms,
+                &mut collected,
+            )?;
+        }
+        self.finish_scoring(&content, players, state, collected, now_ms)
+    }
+
+    /// Bank a pass's awards into durable credits, then commit its state
+    /// and world and flush the changes.
+    fn finish_scoring(
+        &mut self,
+        content: &Content,
+        players: Players,
+        mut state: State,
+        collected: Collected,
+        now_ms: u64,
+    ) -> Result<(), replication::Error> {
         // Bank awards into durable credits, one per participant.
         let thresholds = self
             .logic
@@ -1854,12 +2040,51 @@ impl PlayerListener {
         state: &mut State,
         snapshots: &mut BTreeMap<u16, Inputs>,
         ai_inputs: &mut BTreeMap<u16, Inputs>,
+        drift_inputs: &mut BTreeMap<u16, Inputs>,
         hosted_inputs: &mut BTreeMap<u16, Inputs>,
         tick_ms: f64,
         collected: &mut Collected,
     ) -> Result<(), replication::Error> {
         for (&participant, inputs) in snapshots.iter_mut() {
             inputs.now = tick_ms / 1000.0;
+            // A timed mode's score logic reads the event timer every tick.
+            let timed: Vec<(Which, u16, (u16, u32, u32))> = state
+                .live
+                .get(&participant)
+                .ok_or(replication::Error::Shape)?
+                .entities
+                .iter()
+                .filter_map(|e| content.timed(e.which).map(|t| (e.which, e.ghost, t)))
+                .collect();
+            for (which, ghost, (node, _, left)) in timed {
+                let Some(remaining) = self.event_time_left(participant, inputs.now) else {
+                    continue;
+                };
+                let output = state
+                    .live
+                    .get_mut(&participant)
+                    .and_then(|live| live.entity_mut(which))
+                    .ok_or(replication::Error::Shape)?
+                    .session
+                    .update_snapshot(
+                        node,
+                        &[(left, nfs_world::scoring::value::Value::Float(remaining))],
+                        inputs,
+                    )
+                    .map_err(fail("event timer"))?;
+                Self::collect_output(
+                    content,
+                    players,
+                    state,
+                    Scope {
+                        participant,
+                        which,
+                        ghost,
+                    },
+                    output,
+                    collected,
+                )?;
+            }
             let (car, last_ms) = {
                 let live = state
                     .live
@@ -1883,6 +2108,14 @@ impl PlayerListener {
                 .iter()
                 .map(|e| e.which)
                 .collect();
+            let mut walk = posed(players, inputs, tick_ms)?;
+            // The road query reads the walk's pose, like the other queries.
+            if let Some(vehicle) = walk.vehicle {
+                let road = road_sample(content, &vehicle)?;
+                if road != walk.road {
+                    walk.to_mut().road = road;
+                }
+            }
             for which in kinds {
                 let (output, ghost) = {
                     let entity = state
@@ -1892,7 +2125,7 @@ impl PlayerListener {
                         .ok_or(replication::Error::Shape)?;
                     let output = entity
                         .session
-                        .tick_queries(TICK_SECONDS, inputs)
+                        .tick_queries(TICK_SECONDS, &walk)
                         .map_err(fail("session tick"))?;
                     (output, entity.ghost)
                 };
@@ -1918,9 +2151,31 @@ impl PlayerListener {
                 .ok_or(replication::Error::Shape)?;
             let output = live
                 .session
-                .tick_queries(TICK_SECONDS, inputs)
+                .tick_queries(TICK_SECONDS, &*posed(players, inputs, tick_ms)?)
                 .map_err(fail("AI scoring tick"))?;
             ai::local_output(content, *participant, output, state.trace)?;
+        }
+        // Drift contest opponents: their timer, then their queries. Their
+        // outputs stay local (no entity); only their participant store counts.
+        for (participant, inputs) in drift_inputs.iter_mut() {
+            inputs.now = tick_ms / 1000.0;
+            let Some(ai) = state.drift_ai.get_mut(participant) else {
+                continue;
+            };
+            if let Some((node, _, left)) = content.timed(ai.which)
+                && let Some(remaining) = self.event_time_left(ai.owner, inputs.now)
+            {
+                ai.session
+                    .update_snapshot(
+                        node,
+                        &[(left, nfs_world::scoring::value::Value::Float(remaining))],
+                        inputs,
+                    )
+                    .map_err(fail("drift opponent timer"))?;
+            }
+            ai.session
+                .tick_queries(TICK_SECONDS, &*posed(players, inputs, tick_ms)?)
+                .map_err(fail("drift opponent tick"))?;
         }
         for (participant, inputs) in hosted_inputs.iter_mut() {
             inputs.now = tick_ms / 1000.0;
@@ -1930,13 +2185,14 @@ impl PlayerListener {
                 .ok_or(replication::Error::Shape)?;
             let output = hosted
                 .session
-                .tick_queries(TICK_SECONDS, inputs)
+                .tick_queries(TICK_SECONDS, &*posed(players, inputs, tick_ms)?)
                 .map_err(fail("hosted scoring tick"))?;
             hosted.push(tick_ms, output);
         }
         // Sessions of the walk: players' entities, then AI participants,
-        // then hosted sessions (`hosted_from` on).
-        let mut scopes: Vec<Result<Scope, u16>> = Vec::new();
+        // then contest opponents, then hosted sessions (indices from
+        // `scopes.len()` on).
+        let mut scopes: Vec<Option<Result<Scope, u16>>> = Vec::new();
         let mut hosted_scopes: Vec<u16> = Vec::new();
         let outputs = {
             let mut sessions: Vec<(&mut Session, &Inputs)> = Vec::new();
@@ -1945,11 +2201,11 @@ impl PlayerListener {
                     continue;
                 };
                 for entity in live.entities.iter_mut() {
-                    scopes.push(Ok(Scope {
+                    scopes.push(Some(Ok(Scope {
                         participant,
                         which: entity.which,
                         ghost: entity.ghost,
-                    }));
+                    })));
                     sessions.push((&mut entity.session, inputs));
                 }
             }
@@ -1957,8 +2213,15 @@ impl PlayerListener {
                 let Some(inputs) = ai_inputs.get(&participant) else {
                     continue;
                 };
-                scopes.push(Err(participant));
+                scopes.push(Some(Err(participant)));
                 sessions.push((&mut live.session, inputs));
+            }
+            for (&participant, ai) in state.drift_ai.iter_mut() {
+                let Some(inputs) = drift_inputs.get(&participant) else {
+                    continue;
+                };
+                scopes.push(None);
+                sessions.push((&mut ai.session, inputs));
             }
             for (&participant, hosted) in state.hosted.iter_mut() {
                 let Some(inputs) = hosted_inputs.get(&participant) else {
@@ -1985,10 +2248,13 @@ impl PlayerListener {
                 .copied()
                 .ok_or(replication::Error::Shape)?
             {
-                Ok(scope) => {
+                None => {}
+                Some(Ok(scope)) => {
                     Self::collect_output(content, players, state, scope, output, collected)?
                 }
-                Err(participant) => ai::local_output(content, participant, output, state.trace)?,
+                Some(Err(participant)) => {
+                    ai::local_output(content, participant, output, state.trace)?
+                }
             }
         }
         Ok(())

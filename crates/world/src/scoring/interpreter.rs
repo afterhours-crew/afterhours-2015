@@ -59,6 +59,9 @@ pub struct Vehicle {
     /// Owned nitrous measurement; absent keeps the nitrous query silent.
     pub nos: Option<nos::Sample>,
     pub burnout: Option<super::burnout::Controls>,
+    /// Steering, throttle, brake and handbrake; absent keeps the donut query
+    /// silent.
+    pub driver: Option<donut::Controls>,
 }
 
 impl Vehicle {
@@ -72,7 +75,68 @@ impl Vehicle {
         let mut vehicle = Self::from_motion(identity, &motion)?;
         vehicle.airborne = Some(physics.controls.is_airborne());
         vehicle.state_3c230e35 = Some(physics.controls.is_crashed());
+        vehicle.driver = Some(donut::Controls::from_wire(&physics.controls)?);
         Ok(vehicle)
+    }
+
+    /// Take the pose (orientation and translation) from `pose`, the chassis
+    /// state applied before the latest report. Every server vehicle query
+    /// (physics `0469f630`, drift `04735e30`, donut `047381f0`) reads the
+    /// linear and angular velocity from the physics component (`+0x3a0`,
+    /// `+0x3b0`) but the transform from the part pose buffer (`[+0x08]`,
+    /// selected by `+0x18`). Official drift chains match the previous
+    /// report's pose with the latest velocity exactly (dt023, 2026-11-03).
+    pub fn set_pose(&mut self, pose: &crate::replication::vehicle::Physics) -> Result<(), Error> {
+        let motion = pose.decode([0.; 3]).map_err(|_| Error::InvalidGraph)?;
+        let basis =
+            crate::replication::vehicle::orientation::basis_from_quaternion(motion.quaternion)
+                .map_err(|_| Error::NonFinite)?;
+        let transform = [basis[0], basis[1], basis[2], motion.position];
+        for component in transform.iter().flatten() {
+            finite(*component)?;
+        }
+        self.transform = transform;
+        Ok(())
+    }
+
+    /// Take the velocity, angular velocity and control state from `latest`,
+    /// the newest report the host holds at the tick (see `Players::physics_at`).
+    pub fn set_motion(
+        &mut self,
+        latest: &crate::replication::vehicle::Physics,
+    ) -> Result<(), Error> {
+        let measured = Self::from_physics(self.identity, latest)?;
+        self.velocity = measured.velocity;
+        self.angular_velocity = measured.angular_velocity;
+        self.airborne = measured.airborne;
+        self.state_3c230e35 = measured.state_3c230e35;
+        self.driver = measured.driver;
+        Ok(())
+    }
+
+    /// Take the pose of a host keyframed body that steps from `from` towards
+    /// `pose` (see `orientation::keyframe_step`); without `from`, `pose`.
+    pub fn set_keyframed_pose(
+        &mut self,
+        pose: &crate::replication::vehicle::Physics,
+        from: Option<&crate::replication::vehicle::Physics>,
+    ) -> Result<(), Error> {
+        use crate::replication::vehicle::orientation;
+        let motion = pose.decode([0.; 3]).map_err(|_| Error::InvalidGraph)?;
+        let quaternion = match from {
+            Some(from) => {
+                let start = from.decode([0.; 3]).map_err(|_| Error::InvalidGraph)?;
+                orientation::keyframe_step(start.quaternion, motion.quaternion)
+            }
+            None => motion.quaternion,
+        };
+        let basis = orientation::basis_from_quaternion(quaternion).map_err(|_| Error::NonFinite)?;
+        let transform = [basis[0], basis[1], basis[2], motion.position];
+        for component in transform.iter().flatten() {
+            finite(*component)?;
+        }
+        self.transform = transform;
+        Ok(())
     }
 
     /// Motion measurements from a decoded chassis report. Control state is
@@ -106,6 +170,7 @@ impl Vehicle {
             rpm: None,
             nos: None,
             burnout: None,
+            driver: None,
         })
     }
 }
@@ -2418,7 +2483,10 @@ impl Candidate<'_> {
         }
         Ok(())
     }
-    /// Doughnut detection from the owned motion over `elapsed` seconds.
+    /// One donut-query update over `elapsed` seconds (native `047381f0` and
+    /// its manager `047363f0`). Without a vehicle or driver controls the
+    /// query keeps its state, as the native update skips a car without
+    /// physics.
     fn donut(
         &mut self,
         node: u16,
@@ -2429,19 +2497,41 @@ impl Candidate<'_> {
         let Some(vehicle) = self.inputs.vehicle else {
             return Ok(());
         };
-        let [right, up, forward, _] = vehicle.transform;
+        let Some(controls) = vehicle.driver else {
+            return Ok(());
+        };
+        let [_, up, forward, _] = vehicle.transform;
         let sample = donut::Sample {
-            basis: [right, up, forward],
+            up,
+            forward,
             velocity: vehicle.velocity,
             angular_velocity: vehicle.angular_velocity,
+            controls,
         };
-        let completed = self
+        let step = self
             .state
             .donuts
             .get_mut(&node)
             .ok_or(Error::UnknownNode)?
             .step(configuration, sample, elapsed)?;
-        if completed {
+        // TimeInDonut: equal values are suppressed against the constructor's
+        // initial zero.
+        let port = Port {
+            node,
+            field: donut::TIME_IN_DONUT,
+        };
+        if self.bound(port) {
+            let previous = match self.state.store.read(port)? {
+                Some(Value::Float(value)) => value,
+                Some(_) => return Err(Error::InvalidGraph),
+                None => 0.0,
+            };
+            if previous != step.time_in_donut {
+                dispatch.publish(self, port, Value::Float(step.time_in_donut))?;
+            }
+        }
+        if let Some(count) = step.completed {
+            self.publish_bound(node, donut::COUNT, Value::Integer(count), dispatch)?;
             dispatch.emit(
                 self,
                 Endpoint {

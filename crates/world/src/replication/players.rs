@@ -71,7 +71,13 @@ pub struct Players {
     /// Explicit participant-owned children, deleted before their AI owner.
     ai_entities: BTreeMap<u16, u16>,
     pacing_groups: BTreeMap<u16, (u8, u64)>,
+    /// Per car, the newest client reports with their receipt time, for the
+    /// pose the host's vehicle queries read (`pose_at`).
+    poses: BTreeMap<u16, std::collections::VecDeque<(u64, vehicle::Physics)>>,
 }
+
+/// Client reports kept per car for `Players::pose_at`.
+pub const MAX_POSES: usize = 8;
 
 /// Native runtime index of the player on `connection` and local `slot`.
 /// Official hosts give a connection's player index `connection - 1`: the E742

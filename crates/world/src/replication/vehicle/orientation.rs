@@ -101,6 +101,43 @@ impl Quaternion25 {
     }
 }
 
+/// The orientation a host keyframed body reaches in one step towards
+/// `to` from `from` (unit quaternions, x y z w): the rotation between them as
+/// an angular velocity, integrated to first order and normalized,
+/// `normalize(from + 0.5 * theta * (axis, 0) * from)`. The host's drift
+/// angle field matches this pose, not the reported one, on 3096 of 3105 E914
+/// rows (2026-11-03); the reported pose is reached only for small rotations.
+pub fn keyframe_step(from: [f32; 4], to: [f32; 4]) -> [f32; 4] {
+    let mul = |a: [f32; 4], b: [f32; 4]| {
+        let [ax, ay, az, aw] = a;
+        let [bx, by, bz, bw] = b;
+        [
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz,
+        ]
+    };
+    // The world-frame rotation from `from` to `to`, on the shorter path.
+    let mut delta = mul(to, [-from[0], -from[1], -from[2], from[3]]);
+    if delta[3] < 0.0 {
+        delta = delta.map(|v| -v);
+    }
+    let sine = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    if sine.is_nan() || sine <= f32::EPSILON {
+        return from;
+    }
+    let angle = 2.0 * sine.atan2(delta[3]);
+    let half = angle / 2.0 / sine;
+    let increment = mul(
+        [delta[0] * half, delta[1] * half, delta[2] * half, 0.0],
+        from,
+    );
+    let stepped = [0, 1, 2, 3].map(|i| from[i] + increment[i]);
+    let length = stepped.iter().map(|v| v * v).sum::<f32>().sqrt();
+    stepped.map(|v| v / length)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +242,39 @@ mod decode_tests {
         );
         assert!(basis_from_quaternion([1.0, 1.0, 0.0, 0.0]).is_err());
         assert!(basis_from_quaternion([f32::NAN, 0.0, 0.0, 1.0]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod keyframe_tests {
+    use super::*;
+
+    fn yaw(angle: f32) -> [f32; 4] {
+        [0.0, (angle / 2.0).sin(), 0.0, (angle / 2.0).cos()]
+    }
+
+    #[test]
+    fn a_keyframe_step_integrates_the_rotation_to_first_order() {
+        // A 0.2 rad yaw from rest: normalize(1, 0.1 along y) is a yaw of
+        // 2 atan(0.1), short of the target.
+        let q = keyframe_step(yaw(0.0), yaw(0.2));
+        let reached = 2.0 * q[1].atan2(q[3]);
+        assert!((reached - 2.0 * 0.1f32.atan()).abs() < 1e-6, "{reached}");
+        assert!((reached - 0.2).abs() > 1e-4);
+        // From an arbitrary start the step is relative to it (world frame).
+        let q = keyframe_step(yaw(1.0), yaw(1.3));
+        let reached = 2.0 * q[1].atan2(q[3]);
+        assert!(
+            (reached - (1.0 + 2.0 * 0.15f32.atan())).abs() < 1e-5,
+            "{reached}"
+        );
+        // No rotation, or the opposite sign of the same rotation: the target.
+        assert_eq!(keyframe_step(yaw(0.5), yaw(0.5)), yaw(0.5));
+        let flipped = yaw(0.5).map(|v| -v);
+        let q = keyframe_step(yaw(0.5), flipped);
+        assert!((2.0 * q[1].atan2(q[3]) - 0.5).abs() < 1e-6);
+        // Unit length.
+        let q = keyframe_step([0.1, -0.2, 0.3, 0.927_362], yaw(-0.4));
+        assert!((q.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 1e-6);
     }
 }
