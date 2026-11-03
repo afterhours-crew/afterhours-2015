@@ -59,7 +59,8 @@ impl Modes {
                 continue;
             };
             let layouts = std::iter::once(&mode.game_mode.layout)
-                .chain(mode.logics.iter().map(|l| &l.layout));
+                .chain(mode.logics.iter().map(|l| &l.layout))
+                .chain(mode.sequences.iter().map(|s| &s.layout));
             for layout in layouts {
                 if let Some(old) = catalogs.insert(layout.asset.bundle, &layout.catalog)
                     && old != &layout.catalog
@@ -170,6 +171,66 @@ impl Modes {
             spawner,
             mode.game_mode.lifecycle.final_state,
         ))
+    }
+
+    pub fn held_goals(
+        &self,
+        key: u32,
+        states: &BTreeSet<usize>,
+    ) -> Result<Vec<nfs_world::replication::Initial>, Error> {
+        crate::event_logic::scripted_goals(&self.get(key)?.game_mode.lifecycle.bindings, states)
+    }
+
+    /// The sequence of the cinematic state, owned by the live sequence
+    /// manager and bound to this instance of the mode.
+    pub fn sequence_creation(
+        &self,
+        key: u32,
+        world: &World,
+        participant: u16,
+        game_mode: u16,
+    ) -> Result<Option<Creation>, Error> {
+        let mode = self.get(key)?;
+        let Some((_, spawner, _)) = self.cinematic_states(key) else {
+            return Ok(None);
+        };
+        let mut candidates = mode
+            .sequences
+            .iter()
+            .filter(|sequence| sequence.spawner == Some(spawner));
+        let Some(sequence) = candidates.next() else {
+            return Ok(None);
+        };
+        if candidates.next().is_some() {
+            return Err(Error::Shape);
+        }
+        let manager = world
+            .scene_endpoint(sequence.manager.0, sequence.manager.1)
+            .ok_or(Error::UnknownObject)?;
+        let layout = &sequence.layout;
+        let shape = nfs_world::sequences::authored::Blueprint::new(
+            layout.asset,
+            layout.sub_id,
+            layout.bus_count,
+            &layout.fields.iter().map(|f| f.kind).collect::<Vec<_>>(),
+        )?;
+        let creation = shape.creation(
+            nfs_world::sequences::authored::Instance {
+                manager,
+                number: nfs_world::sequences::authored::live_sequences(world, manager),
+                participant,
+            },
+            |index| {
+                Self::bound(
+                    mode,
+                    world,
+                    layout.fields[index].binding.ok_or(Error::Unsupported)?,
+                    Some(game_mode),
+                )
+            },
+        )?;
+        creation.encode(self.creation_content()?)?;
+        Ok(Some(creation))
     }
 
     /// The spot's game mode with the participant in `members`.

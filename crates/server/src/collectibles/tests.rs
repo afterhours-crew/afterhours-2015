@@ -15,6 +15,99 @@ pub(crate) const VISTAS: u32 = 3_320_483_873;
 pub(crate) const FAMILY_DONUTS: u32 = 1_008_781_942;
 pub(crate) const FAMILY_VISTAS: u32 = 1_871_381_291;
 
+/// Installed layouts, categories and controls are resolved from each exact
+/// launcher and scene spawner, including both cinematic families.
+#[test]
+fn installed_collectible_presentation_is_bound_to_its_authored_owners() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        return;
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let content = Content::prepare(&mut index).unwrap();
+    for (kind, scene) in [
+        (Presence::Sound, "levels/genesis01/donuts"),
+        (Presence::InMode, "levels/genesis01/events"),
+        (Presence::Cooldown, "levels/genesis01/events"),
+    ] {
+        let (layout, _) = &content.presence[&kind];
+        assert_eq!(layout.owner, nfs_content::participant_logic::Owner::Scene);
+        assert_eq!(
+            layout.scene_content_key,
+            nfs_content::assets::scene_key(scene)
+        );
+        assert_eq!(
+            layout.fields.iter().map(|f| f.kind).collect::<Vec<_>>(),
+            [
+                nfs_world::replication::entity::Kind::Root,
+                nfs_world::replication::entity::Kind::RpcReference
+            ]
+        );
+        assert!(
+            matches!(layout.fields[1].channel, Some(nfs_content::participant_logic::Channel::Scene { content_key, .. }) if content_key == layout.scene_content_key)
+        );
+    }
+    for spot in content.spots() {
+        let mode = content.modes().mode(spot.key).unwrap();
+        assert!(
+            mode.categories
+                .as_ref()
+                .is_some_and(|categories| !categories.is_empty()),
+            "{} categories",
+            spot.id
+        );
+        if !matches!(spot.family, Family::Vista | Family::Urbex) {
+            continue;
+        }
+        let [sequence] = mode.sequences.as_slice() else {
+            panic!("{} sequence", spot.id)
+        };
+        assert_eq!(
+            sequence.layout.blueprint,
+            "gameplay/tests/testparticipantstatesequence"
+        );
+        assert_eq!(sequence.layout.sub_id, 2);
+        let (members, spawner, _) = content.modes().cinematic_states(spot.key).unwrap();
+        assert_eq!(sequence.spawner, Some(spawner));
+        assert_eq!(
+            sequence
+                .layout
+                .fields
+                .iter()
+                .map(|f| f.kind)
+                .collect::<Vec<_>>(),
+            [
+                nfs_world::replication::entity::Kind::SequenceRoot,
+                nfs_world::replication::entity::Kind::RpcReference,
+                nfs_world::replication::entity::Kind::RpcOptionalReference
+            ]
+        );
+        let goals = content.modes().held_goals(spot.key, &members).unwrap();
+        let [Initial::ScriptedInputGoal(goal)] = goals.as_slice() else {
+            panic!("{} handbrake goal", spot.id)
+        };
+        assert_eq!(
+            (
+                goal.throttle,
+                goal.steering,
+                goal.brake,
+                goal.handbrake,
+                goal.use_nos
+            ),
+            (
+                0f32.to_bits(),
+                0f32.to_bits(),
+                0f32.to_bits(),
+                1f32.to_bits(),
+                false
+            )
+        );
+    }
+}
+
 pub(crate) fn configuration() -> donut::Configuration {
     donut::Configuration {
         min_linear_velocity: 5.,

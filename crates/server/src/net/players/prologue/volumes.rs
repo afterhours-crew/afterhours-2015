@@ -61,6 +61,9 @@ pub(in crate::net::players) struct State {
     // A driving transaction commits this together with its complete output.
     published: BTreeSet<(Option<u16>, Site)>,
     normal_spots: BTreeSet<(u16, Site)>,
+    /// Speed-run and drift-corner volumes withdrawn by the authored
+    /// activities gate. Narrative and mission volumes stay subscribed.
+    suppressed_activities: BTreeSet<(u16, Site)>,
 }
 
 impl State {
@@ -135,7 +138,8 @@ impl State {
             .into_iter()
             .filter(|c| {
                 c.participant.is_some_and(|p| {
-                    self.wanted.get(&p).is_some_and(|w| w.normal) && volumes.spots.contains(&c.site)
+                    self.wanted.get(&p).is_some_and(|w| w.normal)
+                        && (volumes.spots.contains(&c.site) || volumes.activities.contains(&c.site))
                 })
             })
             .collect();
@@ -409,7 +413,13 @@ impl State {
                 desired.extend(volumes.events.iter().map(|&s| (who, s)));
             }
             if wanted.activities {
-                desired.extend(volumes.activities.iter().map(|&s| (who, s)));
+                desired.extend(
+                    volumes
+                        .activities
+                        .iter()
+                        .filter(|&&s| !self.suppressed_activities.contains(&(participant, s)))
+                        .map(|&s| (who, s)),
+                );
             }
             if wanted.spots == Pulse::Joining {
                 desired.extend(volumes.spots.iter().map(|&s| (who, s)));
@@ -467,8 +477,10 @@ impl State {
             .collect();
         let mut joins: Vec<_> = desired.difference(&self.published).collect();
         joins.sort_by_key(|(_, site)| rank.get(site).copied().unwrap_or(usize::MAX));
-        self.published
-            .difference(&desired)
+        let mut leaves: Vec<_> = self.published.difference(&desired).collect();
+        leaves.sort_by_key(|(_, site)| rank.get(site).copied().unwrap_or(usize::MAX));
+        leaves
+            .into_iter()
             .map(|item| change(item, false))
             .chain(joins.into_iter().map(|item| change(item, true)))
             .take(budget)
@@ -540,9 +552,106 @@ impl PlayerListener {
         scene: Option<&crate::prologue::membership::Session>,
         events: &crate::net::players::events::State,
     ) -> Result<(), replication::Error> {
+        self.project_world_spots_with_collectibles(
+            state,
+            players,
+            scene,
+            events,
+            &self.collectibles,
+        )
+    }
+
+    pub(in crate::net::players) fn held_mode_matches(
+        &self,
+        events: &crate::net::players::events::State,
+        collectibles: &crate::net::players::collectibles::State,
+        participant: u16,
+        categories: &BTreeSet<u32>,
+        all: bool,
+    ) -> Option<bool> {
+        let event =
+            events.matches_held_mode(participant, self.events.as_deref(), categories, all)?;
+        let matches = |held: &BTreeSet<u32>| {
+            if all {
+                categories.is_subset(held)
+            } else {
+                !categories.is_disjoint(held)
+            }
+        };
+        let mut held = vec![];
+        if let Some(content) = self
+            .progression
+            .as_ref()
+            .and_then(|p| p.collectibles.as_ref())
+        {
+            held.extend(collectibles.held_categories(content, participant).ok()?);
+        }
+        if let Some(key) = self.activity_runs.running(participant) {
+            let content = self.progression.as_ref()?.activities.as_ref()?;
+            held.push(&content.activity(key)?.categories);
+        }
+        Some(event || held.into_iter().any(matches))
+    }
+
+    pub(in crate::net::players) fn project_world_spots_with_collectibles(
+        &self,
+        state: &mut State,
+        players: &Players,
+        scene: Option<&crate::prologue::membership::Session>,
+        events: &crate::net::players::events::State,
+        collectibles: &crate::net::players::collectibles::State,
+    ) -> Result<(), replication::Error> {
         let Some(content) = self.prologue.as_deref() else {
             return Ok(());
         };
+        let mut suppressed = BTreeSet::new();
+        if let Some(activities) = self
+            .progression
+            .as_ref()
+            .and_then(|p| p.activities.as_ref())
+        {
+            for (&participant, wanted) in &state.wanted {
+                if !wanted.normal {
+                    continue;
+                }
+                for (_, notification) in content.mode_notifications.iter().filter(|(key, _)| {
+                    *key == nfs_content::assets::scene_key("levels/genesis01/activities")
+                }) {
+                    // An activity's own launch subscription also supplies
+                    // its current occupancy to the activity model. Its
+                    // removal needs a separate in-mode exit-report owner;
+                    // do not turn a subscription change into a crossing.
+                    let event = events
+                        .matches_held_mode(
+                            participant,
+                            self.events.as_deref(),
+                            &notification.categories,
+                            notification.all,
+                        )
+                        .ok_or(replication::Error::Unsupported)?;
+                    let cinematic = match self
+                        .progression
+                        .as_ref()
+                        .and_then(|p| p.collectibles.as_ref())
+                    {
+                        Some(content) => collectibles
+                            .held_categories(content, participant)?
+                            .into_iter()
+                            .any(|categories| notification.matches(categories)),
+                        None => false,
+                    };
+                    if event || cinematic {
+                        suppressed.extend(
+                            activities
+                                .activities()
+                                .iter()
+                                .map(|a| (participant, a.volume)),
+                        );
+                    }
+                }
+            }
+        }
+        state.suppressed_activities = suppressed;
         state.project_normal(&content.volumes, |participant, fact| {
             use nfs_content::events::discovery::membership::Fact;
             match fact {
@@ -555,7 +664,7 @@ impl PlayerListener {
                     Some(scene?.contains_at(*site, participant).ok()? || any)
                 }),
                 Fact::GameMode { categories, all } => {
-                    events.matches_held_mode(participant, self.events.as_deref(), categories, *all)
+                    self.held_mode_matches(events, collectibles, participant, categories, *all)
                 }
                 _ => None,
             }

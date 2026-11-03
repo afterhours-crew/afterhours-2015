@@ -12,6 +12,7 @@
 //! activity sub-level (`D?_SpeedRuns`, `D?_DriftCorners`) registers the mode
 //! and all its logics.
 use super::*;
+mod sequence;
 
 /// `ParticipantSetStateAdapter` link to the state whose members it lists
 /// (`speedruncountdownstateprefab`: adapter 8 → state 3).
@@ -127,6 +128,13 @@ pub struct LaunchedMode {
     pub launcher: usize,
     pub game_mode: GameMode,
     pub logics: Vec<ModeLogic>,
+    /// Participant sequences bound through this launcher's state channel.
+    #[serde(default)]
+    pub sequences: Vec<Sequence>,
+    /// Categories of this exact launcher's event details. None only in
+    /// older prepared documents, which cannot answer held-mode predicates.
+    #[serde(default)]
+    pub categories: Option<BTreeSet<u32>>,
 }
 
 impl AssetIndex {
@@ -147,6 +155,7 @@ impl AssetIndex {
             launcher,
             game_mode,
             mut logics,
+            ..
         } = launched;
         let roles = roles(&game_mode)?;
         // The DNF transition's authored time-out, read as the event
@@ -198,6 +207,8 @@ impl AssetIndex {
         launcher_at: discovery::Endpoint,
     ) -> Result<(LaunchedMode, Vec<Site>), Error> {
         let rules = Rules::from_json(&self.identity.participant_logic.to_json())?;
+        let sequence_rules =
+            crate::sequences::Rules::from_json(&self.identity.sequences.to_json())?;
         let scene_rules = self.identity.scenes.clone();
         let startup = self.startup_entries(&scene_rules.level)?;
         let mut graph = Graph::new(&mut self.assets);
@@ -249,6 +260,28 @@ impl AssetIndex {
                 ),
             );
         }
+        let details_channels: Vec<_> = gm_fields
+            .iter()
+            .filter(|(_, class, _)| class == "EventDetailsChannelReferenceEntityData")
+            .filter_map(|(site, _, _)| gm_binding.get(site).map(|(target, _)| target.clone()))
+            .collect();
+        let [details_channel] = details_channels.as_slice() else {
+            return Err(bad("launched mode event details channel"));
+        };
+        let port = one_port(&mut graph, details_channel)?;
+        let details = graph
+            .links(details_channel, port)?
+            .into_iter()
+            .filter_map(|target| match graph.object(&target.site) {
+                Ok(object) if object.class == DETAILS => Some(Ok(target.site)),
+                Ok(_) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let [details] = details.as_slice() else {
+            return Err(bad("launched mode event details"));
+        };
+        let categories = intro::results::categories(&mut graph, details)?;
         let manager_root = scenes
             .roots
             .get(MANAGER_SCENE)
@@ -504,6 +537,15 @@ impl AssetIndex {
             logic.layout.occurrence = *n;
             *n += 1;
         }
+        let sequences = sequence::extract(
+            &mut graph,
+            &mut scenes,
+            &rules,
+            &sequence_rules,
+            &gm_fields,
+            &gm_binding,
+            &manager_nodes,
+        )?;
         let bundle = startup
             .iter()
             .position(|e| e.kind == StartupKind::SubLevel && e.name.eq_ignore_ascii_case(&scene))
@@ -516,9 +558,12 @@ impl AssetIndex {
             launcher: launcher_at.serializer,
             game_mode,
             logics,
+            sequences,
+            categories: Some(categories),
         };
         let layouts = std::iter::once(&mut mode.game_mode.layout)
-            .chain(mode.logics.iter_mut().map(|l| &mut l.layout));
+            .chain(mode.logics.iter_mut().map(|l| &mut l.layout))
+            .chain(mode.sequences.iter_mut().map(|s| &mut s.layout));
         for layout in layouts {
             let r = self.reference(&mode.scene, &layout.blueprint)?;
             layout.asset = Asset {

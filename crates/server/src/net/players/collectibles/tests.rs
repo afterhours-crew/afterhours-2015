@@ -1017,6 +1017,152 @@ fn donut_mode_content_source() -> nfs_content::collectibles::Content {
     source
 }
 
+fn prompt_mode_content(family: Family) -> (crate::collectibles::Content, u32) {
+    let mut source = donut_mode_content_source();
+    let mut mode = source.spots[0].mode.take().unwrap();
+    let (id, blueprint) = match family {
+        Family::Vista => ("Vista_101", "gameplay/collectibles/vistaparticipantlogic"),
+        Family::DonorCar => (
+            "DonorCar_101",
+            "gameplay/collectibles/donorcarparticipantlogic",
+        ),
+        _ => panic!("prompt fixture family"),
+    };
+    if family == Family::Vista {
+        for class in [
+            "ParticipantSequenceSpawnerGameModeStateEntityData",
+            "ParticipantStateEntityData",
+        ] {
+            let mut field = mode.game_mode.layout.fields[1].clone();
+            field.class = class.into();
+            field.kind = nfs_world::replication::entity::Kind::RpcReferences;
+            mode.game_mode.layout.fields.push(field);
+        }
+    }
+    for logic in &mut mode.logics {
+        if logic.layout.blueprint == crate::collectibles::modes::tests::LOGIC {
+            logic.layout.blueprint = blueprint.into();
+        }
+    }
+    let key = key(id);
+    source.spots.iter_mut().find(|s| s.key == key).unwrap().mode = Some(mode);
+    (crate::collectibles::Content::new(source).unwrap(), key)
+}
+
+/// Admission through the accept owner must be atomic too: the lower-level
+/// launch returning false cannot schedule a cinematic result or donor credit.
+#[test]
+fn prompt_accepts_retry_after_publication_pressure_without_early_results() {
+    for family in [Family::Vista, Family::DonorCar] {
+        let (_, _, empty) = crate::progression::tests::local();
+        let (mut listener, participant) = setup(&empty);
+        let (content, key) = prompt_mode_content(family);
+        Arc::make_mut(listener.progression.as_mut().unwrap()).collectibles =
+            Some(Arc::new(content.clone()));
+        let none = BTreeSet::new();
+        let before = listener.players.objects().snapshot();
+        listener.pending_entries =
+            std::iter::repeat_n((modes::section_of(vec![], vec![]), vec![]), MAX_PENDING).collect();
+        listener.collectibles.accept(participant, key);
+        for now in [1_000, 4_000] {
+            listener.world_ms = now;
+            listener.advance_cinematics(&content, &none, now).unwrap();
+            assert_eq!(
+                listener.collectibles.accepts,
+                VecDeque::from([(participant, key)])
+            );
+            assert!(listener.collectibles.runs.is_empty());
+            assert!(listener.collectibles.cinematics.is_empty());
+            assert!(listener.story_pending.is_empty());
+            assert_eq!(listener.players.objects().snapshot(), before);
+        }
+        listener.pending_entries.clear();
+        listener.world_ms = 5_000;
+        listener.advance_cinematics(&content, &none, 5_000).unwrap();
+        assert!(listener.collectibles.accepts.is_empty());
+        assert_eq!(listener.collectibles.runs.len(), 1);
+        assert!(!listener.pending_entries.is_empty());
+        if family == Family::Vista {
+            assert_eq!(listener.collectibles.cinematics[&(participant, key)], 7_000);
+            assert!(listener.story_pending.is_empty());
+            listener.advance_cinematics(&content, &none, 6_999).unwrap();
+            assert!(listener.story_pending.is_empty());
+            listener.advance_cinematics(&content, &none, 7_000).unwrap();
+        }
+        assert_eq!(listener.story_pending.len(), 1);
+        listener.advance_cinematics(&content, &none, 8_000).unwrap();
+        assert_eq!(
+            listener.story_pending.len(),
+            1,
+            "one result after admission"
+        );
+    }
+}
+
+#[test]
+fn cinematic_timer_capacity_is_reserved_before_launching_the_mode() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let (content, key) = prompt_mode_content(Family::Vista);
+    Arc::make_mut(listener.progression.as_mut().unwrap()).collectibles =
+        Some(Arc::new(content.clone()));
+    listener.collectibles.cinematics = (0..crate::collectibles::MAX_TRACKED)
+        .map(|index| ((participant, index as u32), u64::MAX))
+        .collect();
+    let before = listener.players.objects().snapshot();
+    let none = BTreeSet::new();
+    listener.collectibles.accept(participant, key);
+    listener.advance_cinematics(&content, &none, 1_000).unwrap();
+    assert_eq!(
+        listener.collectibles.accepts,
+        VecDeque::from([(participant, key)])
+    );
+    assert!(listener.collectibles.runs.is_empty());
+    assert!(listener.pending_entries.is_empty());
+    assert_eq!(listener.players.objects().snapshot(), before);
+    listener.collectibles.cinematics.clear();
+    listener.world_ms = 2_000;
+    listener.advance_cinematics(&content, &none, 2_000).unwrap();
+    assert!(listener.collectibles.accepts.is_empty());
+    assert_eq!(listener.collectibles.runs.len(), 1);
+    assert_eq!(listener.collectibles.cinematics[&(participant, key)], 4_000);
+}
+
+#[test]
+fn donor_worker_capacity_is_reserved_before_launching_the_mode() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let (content, key) = prompt_mode_content(Family::DonorCar);
+    Arc::make_mut(listener.progression.as_mut().unwrap()).collectibles =
+        Some(Arc::new(content.clone()));
+    let none = BTreeSet::new();
+    listener
+        .collect(
+            participant,
+            nfs_content::collectibles::key("Donut_101"),
+            &none,
+        )
+        .unwrap();
+    let request = listener.story_pending.pop_front().unwrap();
+    listener.story_pending = std::iter::repeat_n(request, MAX_PENDING).collect();
+    let before = listener.players.objects().snapshot();
+    listener.collectibles.accept(participant, key);
+    listener.advance_cinematics(&content, &none, 1_000).unwrap();
+    assert_eq!(
+        listener.collectibles.accepts,
+        VecDeque::from([(participant, key)])
+    );
+    assert!(listener.collectibles.runs.is_empty());
+    assert!(listener.pending_entries.is_empty());
+    assert_eq!(listener.players.objects().snapshot(), before);
+    listener.story_pending.clear();
+    listener.world_ms = 2_000;
+    listener.advance_cinematics(&content, &none, 2_000).unwrap();
+    assert!(listener.collectibles.accepts.is_empty());
+    assert_eq!(listener.collectibles.runs.len(), 1);
+    assert_eq!(listener.story_pending.len(), 1);
+}
+
 /// What one queued entry carries: its created blueprints' (sub-ID, kind),
 /// deleted ghosts and its calls as (target, selector, method, reference).
 type Entry = (Vec<(u32, u16)>, Vec<u16>, Vec<(u16, u16, u32, Option<u16>)>);
@@ -1064,7 +1210,9 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
     let repository = Arc::new(repository);
     let (mut listener, participant) = setup(&empty);
     let mut progression = (**listener.progression.as_ref().unwrap()).clone();
-    let content = donut_mode_content();
+    let content = donut_mode_content()
+        .with_sound(spot_logic(1, 0, 1).layout)
+        .unwrap();
     progression.collectibles = Some(Arc::new(content.clone()));
     listener.progression = Some(Arc::new(progression));
     let profile = service(repository.clone(), account);
@@ -1072,6 +1220,12 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
     let inside = [(participant, site(10))];
     let none = BTreeSet::new();
     let scene = listener.players.objects().scene(SCENE).unwrap();
+    listener
+        .reconcile_collectible_sounds(&content, &BTreeSet::from([participant]))
+        .unwrap();
+    let sound = listener.collectibles.sounds[&participant];
+    let sound_entry = listener.pending_entries.pop_front().unwrap();
+    assert_eq!(created(&sound_entry.0.records[0]), (scene, 1, participant));
     let selector = |l: &PlayerListener, s| l.players.objects().scene_endpoint(SCENE, s).unwrap().1;
     // Launch: four creations in one entry, in the official order.
     listener.world_ms = 1_000;
@@ -1120,15 +1274,31 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
     listener.world_ms = 5_000;
     listener.pending_rpcs.clear();
     listener.story_committed(&request, committed).unwrap();
+    let mut sounds = vec![];
     let calls: Vec<_> = listener
         .pending_rpcs
         .drain(..)
-        .map(|c| match c {
-            HostRpc::GameMode(c) => (c.target, c.selector, c.method, c.reference),
-            HostRpc::ModeNotification(n) => (n.endpoint.scene, n.endpoint.selector, 0, None),
+        .filter_map(|c| match c {
+            HostRpc::GameMode(c) => Some((c.target, c.selector, c.method, c.reference)),
+            HostRpc::ModeNotification(n) => Some((n.endpoint.scene, n.endpoint.selector, 0, None)),
+            HostRpc::Event(fire) => {
+                sounds.push(fire);
+                None
+            }
             other => panic!("call kind {other:?}"),
         })
         .collect();
+    assert_eq!(
+        sounds,
+        [nfs_world::logic::Fire {
+            event: 0,
+            player: None,
+            target: nfs_world::logic::EntityRef {
+                ghost: sound,
+                entity: 1
+            }
+        }]
+    );
     let collected_selector = selector(&listener, 11);
     let counter_selector = selector(&listener, 14);
     assert_eq!(
@@ -1162,7 +1332,7 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
     listener.pending.clear();
     let collected = BTreeSet::from([donut]);
     // The mode goes 0.15 s after the end frame, once the client acknowledged it.
-    listener.spot_modes_acked(vec![(participant, donut)]);
+    listener.spot_modes_acked(vec![modes::Acknowledgement::Mode((participant, donut))]);
     listener
         .advance_spot_modes(&content, &collected, &inside, 5_149)
         .unwrap();
@@ -1200,6 +1370,19 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
         .revisit_end(&content, &collected, participant, donut, 9_000)
         .unwrap();
     assert_eq!(
+        listener
+            .pending_entries
+            .iter()
+            .flat_map(|(_, calls)| calls)
+            .filter_map(|call| match call {
+                HostRpc::Event(fire) => Some(fire),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        sounds.iter().collect::<Vec<_>>(),
+        "a revisit repeats the result sound, without credit"
+    );
+    assert_eq!(
         entries(&mut listener),
         [(
             vec![],
@@ -1212,7 +1395,7 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
             ]
         )]
     );
-    listener.spot_modes_acked(vec![(participant, donut)]);
+    listener.spot_modes_acked(vec![modes::Acknowledgement::Mode((participant, donut))]);
     listener
         .advance_spot_modes(&content, &collected, &[], 10_000)
         .unwrap();
@@ -1231,6 +1414,14 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
     listener
         .advance_spot_modes(&content, &collected, &[], 11_500)
         .unwrap();
+    assert!(
+        listener
+            .pending_entries
+            .iter()
+            .flat_map(|(_, calls)| calls)
+            .all(|call| !matches!(call, HostRpc::Event(_))),
+        "leaving an unfinished donut does not play the success sound"
+    );
     let ended = entries(&mut listener);
     assert_eq!(
         ended[0].1,
@@ -1249,6 +1440,252 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
             (gm, 0, 7, None),
         ]
     );
+}
+
+/// An event removes the free-roam sound and departure creates a fresh,
+/// participant-bound one. Output backpressure must preserve both the owned
+/// object and its lifecycle until its deletion can be published.
+#[test]
+fn donut_sound_lifecycle_is_owned_and_atomic() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let content = content().with_sound(spot_logic(1, 0, 1).layout).unwrap();
+    let wanted = BTreeSet::from([participant]);
+    listener
+        .reconcile_collectible_sounds(&content, &wanted)
+        .unwrap();
+    let ghost = listener.collectibles.sounds[&participant];
+    let (created, _) = listener.pending_entries.pop_front().unwrap();
+    let Some(replication::Initial::Entity { prefix, fields }) = &created.records[0].initial else {
+        panic!("sound")
+    };
+    let (scene, selector) = listener.players.objects().scene_endpoint(SCENE, 1).unwrap();
+    assert_eq!(
+        (prefix.blueprint, prefix.sub_id, prefix.owner),
+        (scene, 1, None)
+    );
+    assert!(
+        matches!(fields[0], replication::entity::Initial::Root { reference, .. } if reference == participant)
+    );
+    assert!(
+        matches!(fields[1], replication::entity::Initial::RpcReference { reference, target_selector, .. } if reference == scene && target_selector == selector)
+    );
+    listener
+        .reconcile_collectible_sounds(&content, &wanted)
+        .unwrap();
+    assert!(
+        listener.pending_entries.is_empty(),
+        "one sound per participant"
+    );
+    listener
+        .pending_entries
+        .resize_with(MAX_PENDING, || (modes::section_of(vec![], vec![]), vec![]));
+    listener
+        .reconcile_collectible_sounds(&content, &BTreeSet::new())
+        .unwrap();
+    assert_eq!(listener.collectibles.sounds[&participant], ghost);
+    assert!(listener.players.objects().get(ghost).is_some());
+    listener.pending_entries.clear();
+    listener
+        .reconcile_collectible_sounds(&content, &BTreeSet::new())
+        .unwrap();
+    assert!(listener.collectibles.sounds.is_empty());
+    assert_eq!(
+        listener.pending_entries.pop_front().unwrap().0.deleted,
+        [ghost]
+    );
+    assert!(listener.players.objects().get(ghost).is_none());
+    listener
+        .reconcile_collectible_sounds(&content, &wanted)
+        .unwrap();
+    let recreated = listener.collectibles.sounds[&participant];
+    assert_ne!(recreated, ghost);
+    assert!(listener.players.objects().get(recreated).is_some());
+}
+
+#[test]
+fn cinematic_membership_uses_categories_and_preserves_narrative_and_event_volumes() {
+    use nfs_content::events::discovery::{membership, volumes::Binding};
+    use nfs_world::replication::sublevel;
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let (template, _, _) = super::super::prologue::tests::setup();
+    let mut prologue = (**template.prologue.as_ref().unwrap()).clone();
+    let identity = nfs_content::scoring::events::Identity {
+        asset: "constructed/manager".into(),
+        index: 0,
+        instances: vec![],
+    };
+    let program: membership::Program = serde_json::from_value(serde_json::json!({
+        "ops": [ {"Fact": {"Player": identity}}, {"Fact": {"GameMode": {"categories": [42], "all": false}}}, {"Combine": ["Difference", 0, 1]} ], "ranges": [], "empty_sets": []
+    })).unwrap();
+    prologue.volumes = crate::prologue::volumes::WorldVolumes {
+        spots: BTreeSet::from([site(10)]),
+        activities: BTreeSet::from([site(60), site(61), site(62)]),
+        events: BTreeSet::from([site(63)]),
+        spot_memberships: vec![Binding {
+            endpoint: site(10),
+            program,
+        }],
+        spot_player_manager: Some(identity),
+        driving_order: vec![site(10), site(60), site(61), site(62)],
+        ..Default::default()
+    };
+    let activity_scene = nfs_content::assets::scene_key("levels/genesis01/activities");
+    prologue.mode_notifications = vec![
+        (
+            SCENE,
+            nfs_content::events::intro::ModeNotification {
+                serializer: 50,
+                categories: BTreeSet::from([42]),
+                all: false,
+            },
+        ),
+        (
+            activity_scene,
+            nfs_content::events::intro::ModeNotification {
+                serializer: 1,
+                categories: BTreeSet::from([42]),
+                all: false,
+            },
+        ),
+    ];
+    let profiles = sublevel::Content::new(vec![(
+        activity_scene,
+        sublevel::Profile::new(false, &[sublevel::Kind::Noop, sublevel::Kind::RpcBool]).unwrap(),
+    )])
+    .unwrap();
+    let creation = sublevel::ordinary::creation(
+        2000,
+        activity_scene,
+        None,
+        nfs_protocol::world::rpc::Serial::new(0).unwrap(),
+        &sublevel::ordinary::unpopulated(profiles.profile(activity_scene).unwrap()).unwrap(),
+        &profiles,
+    )
+    .unwrap();
+    listener
+        .players
+        .create_scenes(&[2000], vec![creation], &profiles)
+        .unwrap();
+    let mut activities = crate::activities::tests::activities();
+    for (index, activity) in activities.activities.iter_mut().enumerate() {
+        activity.volume = site(60 + index);
+    }
+    let content = donut_mode_content();
+    let mut progression = (**listener.progression.as_ref().unwrap()).clone();
+    progression.collectibles = Some(Arc::new(content.clone()));
+    progression.activities = Some(Arc::new(
+        crate::activities::Content::new(activities).unwrap(),
+    ));
+    listener.progression = Some(Arc::new(progression));
+    listener.prologue = Some(Arc::new(prologue));
+    let mut volumes = super::super::prologue::volumes::State::normal_for_test(participant);
+    let mut state = listener.collectibles.clone();
+    listener
+        .stage_cinematic_membership(
+            &content,
+            &listener.players,
+            &mut state,
+            &mut volumes,
+            participant,
+        )
+        .unwrap();
+    volumes.commit(
+        &listener.prologue.as_ref().unwrap().volumes,
+        &[super::super::prologue::volumes::Change {
+            participant: Some(participant),
+            site: site(63),
+            join: true,
+        }],
+        |_| true,
+    );
+    listener.world_volumes = volumes.clone();
+    listener
+        .advance_spot_modes(
+            &content,
+            &BTreeSet::new(),
+            &[(participant, site(10))],
+            1_000,
+        )
+        .unwrap();
+    state = listener.collectibles.clone();
+    let calls = listener
+        .stage_cinematic_membership(
+            &content,
+            &listener.players,
+            &mut state,
+            &mut volumes,
+            participant,
+        )
+        .unwrap();
+    let scene = listener.players.objects().scene(SCENE).unwrap();
+    let selector = |index| {
+        listener
+            .players
+            .objects()
+            .scene_endpoint(SCENE, index)
+            .unwrap()
+            .1
+    };
+    let activity_ghost = listener.players.objects().scene(activity_scene).unwrap();
+    let describe = |calls: Vec<HostRpc>| {
+        calls
+            .into_iter()
+            .map(|call| match call {
+                HostRpc::GameMode(call) => {
+                    (call.target, call.selector, call.method, call.reference)
+                }
+                _ => panic!("mode call"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        describe(calls),
+        [
+            (scene, selector(50), 0, None),
+            (scene, selector(10), 1, Some(participant)),
+            (scene, selector(60), 1, Some(participant)),
+            (scene, selector(61), 1, Some(participant)),
+            (activity_ghost, 0, 0, None)
+        ]
+    );
+    assert!(
+        volumes.member(participant, site(62)),
+        "narrative volume remains"
+    );
+    assert!(
+        volumes.member(participant, site(63)),
+        "event volume remains"
+    );
+    assert!(!volumes.member(participant, site(10)));
+    state
+        .runs
+        .get_mut(&(participant, key("Donut_101")))
+        .unwrap()
+        .phase = modes::Phase::Ended;
+    let calls = listener
+        .stage_cinematic_membership(
+            &content,
+            &listener.players,
+            &mut state,
+            &mut volumes,
+            participant,
+        )
+        .unwrap();
+    assert_eq!(
+        describe(calls),
+        [
+            (scene, selector(50), 1, None),
+            (scene, selector(10), 0, Some(participant)),
+            (scene, selector(60), 0, Some(participant)),
+            (scene, selector(61), 0, Some(participant)),
+            (activity_ghost, 0, 1, None)
+        ]
+    );
+    for index in [10, 60, 61, 62, 63] {
+        assert!(volumes.member(participant, site(index)));
+    }
 }
 
 /// The speed check's first evaluation (E1285, all 8 donor cars): a car
@@ -1335,7 +1772,7 @@ async fn a_donor_car_runs_its_game_mode_around_its_commit() {
     let run = listener.collectibles.runs[&(participant, donor)].clone();
     let gm = run.game_mode.unwrap();
     // The client acknowledges the donor mode's creation.
-    listener.spot_modes_acked(vec![(participant, donor)]);
+    listener.spot_modes_acked(vec![modes::Acknowledgement::Mode((participant, donor))]);
     let request = listener.take_story().unwrap();
     let committed = profile
         .story_for_test(&request, Timestamp(10))
@@ -1400,6 +1837,62 @@ fn a_vista_runs_its_cinematic_game_mode() {
         field.kind = Kind::RpcReferences;
         mode.game_mode.layout.fields.push(field);
     }
+    let mut fixed = crate::activities::replication::tests::speed_run_mode(
+        1,
+        crate::activities::replication::tests::RACE_PLACE,
+    )
+    .game_mode
+    .lifecycle
+    .bindings;
+    for control in &mut fixed.ai_controls {
+        control.states = vec![nfs_content::events::lifecycle::Endpoint {
+            serializer: 8,
+            port: 0,
+        }];
+    }
+    for command in fixed.ai_commands.values_mut() {
+        if let nfs_content::events::lifecycle::bindings::ai::Command::ScriptedInput {
+            controls,
+            ..
+        } = command
+        {
+            *controls = [0f32, 0., 1., 0.].map(f32::to_bits);
+        }
+    }
+    mode.game_mode.lifecycle.bindings.ai_controls = fixed.ai_controls;
+    mode.game_mode.lifecycle.bindings.ai_commands = fixed.ai_commands;
+    let mut sequence_layout = mode.game_mode.layout.clone();
+    sequence_layout.blueprint = "gameplay/tests/testparticipantstatesequence".into();
+    sequence_layout.asset = replication::entity::creation::Asset {
+        bundle: 250,
+        type_id: 3424,
+        local_index: 0,
+    };
+    sequence_layout.catalog = vec![(3424, 1)];
+    sequence_layout.sub_id = 2;
+    sequence_layout.bus_count = 1;
+    sequence_layout.fields = [
+        (Kind::SequenceRoot, None),
+        (
+            Kind::RpcReference,
+            Some(nfs_content::events::Binding::GameMode { serializer: 9 }),
+        ),
+        (Kind::RpcOptionalReference, None),
+    ]
+    .map(|(kind, binding)| Field {
+        kind,
+        binding,
+        ..mode.game_mode.layout.fields[1].clone()
+    })
+    .into();
+    mode.sequences = vec![nfs_content::events::Sequence {
+        layout: sequence_layout,
+        manager: (SCENE, 35),
+        spawner: Some(8),
+        goto: None,
+        wander: None,
+        scripted: None,
+    }];
     for logic in &mut mode.logics {
         if logic.layout.blueprint == crate::collectibles::modes::tests::LOGIC {
             logic.layout.blueprint = "gameplay/collectibles/vistaparticipantlogic".into();
@@ -1412,19 +1905,82 @@ fn a_vista_runs_its_cinematic_game_mode() {
         .find(|s| s.key == vista)
         .unwrap()
         .mode = Some(mode);
-    let content = crate::collectibles::Content::new(source).unwrap();
+    let content = crate::collectibles::Content::new(source)
+        .unwrap()
+        .with_sound(spot_logic(1, 0, 1).layout)
+        .unwrap()
+        .with_presence(
+            crate::collectibles::Presence::InMode,
+            spot_logic(1, 1, 31).layout,
+        )
+        .unwrap()
+        .with_presence(
+            crate::collectibles::Presence::Cooldown,
+            spot_logic(1, 2, 32).layout,
+        )
+        .unwrap();
     let mut progression = (**listener.progression.as_ref().unwrap()).clone();
     progression.collectibles = Some(Arc::new(content.clone()));
     listener.progression = Some(Arc::new(progression));
     let none = BTreeSet::new();
     let scene = listener.players.objects().scene(SCENE).unwrap();
+    listener
+        .reconcile_collectible_sounds(&content, &BTreeSet::from([participant]))
+        .unwrap();
+    let old_sound = listener.collectibles.sounds[&participant];
+    entries(&mut listener);
     listener.world_ms = 1_000;
     listener.collectibles.accept(participant, vista);
     listener.advance_cinematics(&content, &none, 1_000).unwrap();
     let launched = entries(&mut listener);
-    assert_eq!(launched[0].0, [(2, 3399), (1, 3404)]);
+    assert_eq!(launched[0].0, [(2, 3399), (1, 3404), (1, 3404), (2, 3424)]);
+    assert_eq!(launched[0].1, [old_sound]);
     let run = listener.collectibles.runs[&(participant, vista)].clone();
     let gm = run.game_mode.unwrap();
+    let launcher = listener
+        .players
+        .objects()
+        .scene_endpoint(SCENE, 34)
+        .unwrap()
+        .1;
+    assert_eq!(
+        launched[1].2,
+        [(scene, launcher, 4, Some(gm))],
+        "launcher queued after creations and memberships; no fixed delay"
+    );
+    let sequence = run.sequence.unwrap();
+    let [goal] = run.goals.as_slice() else {
+        panic!("cinematic handbrake goal")
+    };
+    let goal = *goal;
+    let Some(replication::Initial::ScriptedInputGoal(input)) =
+        listener.players.objects().get(goal).map(|o| &o.initial)
+    else {
+        panic!("goal shape")
+    };
+    assert_eq!(
+        (
+            input.throttle,
+            input.brake,
+            input.handbrake,
+            input.steering,
+            input.use_nos
+        ),
+        (
+            0f32.to_bits(),
+            0f32.to_bits(),
+            1f32.to_bits(),
+            0f32.to_bits(),
+            false
+        )
+    );
+    let actor = listener
+        .players
+        .owned_actor(HOST_SELECTOR as u8, listener.persona, participant)
+        .unwrap();
+    assert!(
+        matches!(&listener.players.objects().get(actor).unwrap().current, replication::Update::Actor(a) if a.flag_a == Some(true) && a.references_a.as_deref() == Some(&[goal]))
+    );
     let Some(replication::Initial::Entity { fields, .. }) = listener
         .players
         .objects()
@@ -1452,26 +2008,36 @@ fn a_vista_runs_its_cinematic_game_mode() {
     listener
         .advance_spot_modes(&content, &none, &[], 1_800)
         .unwrap();
-    let launcher = listener
-        .players
-        .objects()
-        .scene_endpoint(SCENE, 34)
-        .unwrap()
-        .1;
-    assert_eq!(
-        entries(&mut listener),
-        [(vec![], vec![], vec![(scene, launcher, 4, Some(gm))])]
-    );
+    assert!(entries(&mut listener).is_empty());
     listener.advance_cinematics(&content, &none, 3_000).unwrap();
     assert_eq!(listener.story_pending.len(), 1, "the result after 2 s");
     listener
         .advance_spot_modes(&content, &none, &[], 7_000)
         .unwrap();
+    let stopped = listener.pending_entries.pop_front().unwrap();
+    assert!(stopped.0.deleted.is_empty());
+    assert!(
+        matches!(stopped.1.as_slice(), [HostRpc::SequenceStop(stop), HostRpc::Event(a), HostRpc::Event(b)] if stop.sequence == sequence && a.target.ghost == sequence && a.target.entity == 1 && a.event == 2 && b.target == a.target && b.event == 6)
+    );
+    let answer = nfs_world::sequences::Completed {
+        sequence,
+        participant,
+    }
+    .encode()
+    .unwrap();
+    let ack = listener
+        .spot_mode_input(&listener.players, answer.span())
+        .unwrap();
+    assert_eq!(ack, modes::Acknowledgement::Sequence((participant, vista)));
+    listener.spot_modes_acked(vec![ack]);
+    listener
+        .advance_spot_modes(&content, &none, &[], 7_100)
+        .unwrap();
     assert_eq!(
         entries(&mut listener),
         [(
-            vec![],
-            vec![run.logic.unwrap()],
+            vec![(1, 3404), (1, 3404)],
+            vec![run.logic.unwrap(), sequence, run.in_mode.unwrap()],
             vec![
                 (gm, 8, 1, Some(participant)),
                 (gm, 2, 0, Some(participant)),
@@ -1479,16 +2045,30 @@ fn a_vista_runs_its_cinematic_game_mode() {
             ]
         )]
     );
+    let cooldown = listener.collectibles.cooldowns[&participant].0;
+    assert_ne!(listener.collectibles.sounds[&participant], old_sound);
     // Without the client's acknowledgement the mode stays, up to a bound.
     listener
-        .advance_spot_modes(&content, &none, &[], 7_150)
+        .advance_spot_modes(&content, &none, &[], 7_250)
         .unwrap();
     assert!(entries(&mut listener).is_empty());
+    assert!(
+        listener.players.objects().get(goal).is_some(),
+        "hold remains until mode deletion"
+    );
     listener
-        .advance_spot_modes(&content, &none, &[], 8_150)
+        .advance_spot_modes(&content, &none, &[], 8_250)
         .unwrap();
-    assert_eq!(entries(&mut listener), [(vec![], vec![gm], vec![])]);
+    assert_eq!(entries(&mut listener), [(vec![], vec![goal, gm], vec![])]);
+    assert!(listener.players.objects().get(goal).is_none());
+    assert!(
+        matches!(&listener.players.objects().get(actor).unwrap().current, replication::Update::Actor(a) if a.flag_a == Some(false) && a.references_a.as_deref() == Some(&[]))
+    );
     assert!(listener.collectibles.runs.is_empty());
+    listener
+        .advance_spot_modes(&content, &none, &[], 17_100)
+        .unwrap();
+    assert_eq!(entries(&mut listener), [(vec![], vec![cooldown], vec![])]);
     assert_eq!(
         offer_pass(&mut listener, &[(participant, site(15))], &none, Some(1.)),
         [(VISTA_OFFER, true)],

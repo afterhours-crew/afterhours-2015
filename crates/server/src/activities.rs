@@ -1303,4 +1303,4 @@ impl DriftScorer {
 pub mod replication;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

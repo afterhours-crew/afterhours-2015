@@ -1923,6 +1923,48 @@ pub fn is_asset(world: &World, ghost: u16, asset: Asset) -> bool {
         Some(RecordInitial::Entity { prefix, .. }) if prefix.asset == asset)
 }
 
+/// Fixed controls authored by the AI controllers of the held states. Used
+/// by activity countdowns and collectible cinematics through the same Actor
+/// goal path; native control order is throttle, steering, brake, handbrake.
+pub(crate) fn scripted_goals(
+    bindings: &nfs_content::events::lifecycle::bindings::Bindings,
+    states: &std::collections::BTreeSet<usize>,
+) -> Result<Vec<RecordInitial>, Error> {
+    use nfs_content::events::lifecycle::bindings::ai::Command;
+    let serial = nfs_protocol::world::rpc::Serial::new(0)
+        .ok_or(Error::Shape)?
+        .next_initialization()
+        .value();
+    let mut goals = vec![];
+    for control in bindings.ai_controls.iter().filter(|control| {
+        control
+            .states
+            .iter()
+            .any(|state| state.port == 0 && states.contains(&state.serializer))
+    }) {
+        for identity in &control.commands {
+            if let Some(Command::ScriptedInput { controls, use_nos }) =
+                bindings.ai_commands.get(identity)
+            {
+                let [throttle, brake, handbrake, steering] = *controls;
+                goals.push(RecordInitial::ScriptedInputGoal(
+                    nfs_world::replication::scripted_input::Initial {
+                        selector: 0,
+                        serial,
+                        allocation_serial: 0,
+                        throttle,
+                        steering,
+                        brake,
+                        handbrake,
+                        use_nos: *use_nos,
+                    },
+                ));
+            }
+        }
+    }
+    Ok(goals)
+}
+
 #[cfg(test)]
 pub(crate) mod installed_tests;
 #[cfg(test)]

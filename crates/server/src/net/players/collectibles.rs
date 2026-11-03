@@ -18,11 +18,10 @@
 //! spot's game mode: a donor car completes at once (E1285: collected 0.3-0.5 s
 //! after the accept, its game mode lives 0.2 s), a vista or urbex spot when
 //! the cinematic's `vistaparticipantlogic` delay has run (2 s; E1285:
-//! 2.1-2.4 s). Every family's game mode is replicated (`modes`). Not yet
-//! replicated around the vista and urbex cinematic: the membership leave
-//! and rejoin with the events, collectibles and activities gates, the test
-//! sequence, the in-mode and cooldown logics, the scripted-input goal and
-//! the sound logic swap.
+//! 2.1-2.4 s). Every family's game mode is replicated (`modes`). Cinematics
+//! own their sequence handshake, Actor controls and in-mode/cooldown/sound
+//! presentation. Their membership and gates follow the shared authored
+//! mode-category projection (`presentation`).
 use super::*;
 use crate::net::items::story::{Action, Request};
 use nfs_content::events::discovery::Endpoint as Site;
@@ -50,9 +49,34 @@ pub(super) struct State {
     runs: BTreeMap<(u16, u32), modes::Run>,
     /// Who the last offer pass speed-checked: (participant, spot key).
     checked: BTreeSet<(u16, u32)>,
+    /// The scene-owned donut result sound of each free-roam participant.
+    sounds: BTreeMap<u16, u16>,
+    /// Cinematic departures' cooldown logic and its expiry.
+    cooldowns: BTreeMap<u16, (u16, u64)>,
+    /// Scene mode gates published by the cinematic owner.
+    mode_notified: BTreeMap<(u16, usize), bool>,
 }
 
 impl State {
+    /// Active spot modes contribute their authored categories to shared
+    /// mode predicates until release, independently of acknowledgement.
+    pub(super) fn held_categories<'a>(
+        &self,
+        content: &'a crate::collectibles::Content,
+        participant: u16,
+    ) -> Result<Vec<&'a BTreeSet<u32>>, replication::Error> {
+        self.runs
+            .iter()
+            .filter(|&(&(owner, _), run)| owner == participant && run.phase != modes::Phase::Ended)
+            .map(|(&(_, key), _)| {
+                content
+                    .modes()
+                    .mode(key)
+                    .and_then(|mode| mode.categories.as_ref())
+                    .ok_or(replication::Error::Unsupported)
+            })
+            .collect()
+    }
     pub(super) fn failed(&mut self, key: u32) {
         self.requested.remove(&key);
     }
@@ -123,6 +147,79 @@ pub(super) fn stored(
 }
 
 impl PlayerListener {
+    /// Free-roam result feedback leaves with the participant's event
+    /// presentation and returns on departure (official E1285 and E994).
+    fn advance_collectible_sounds(
+        &mut self,
+        content: &crate::collectibles::Content,
+    ) -> Result<(), replication::Error> {
+        let wanted = self
+            .participants
+            .in_free_roam()
+            .into_iter()
+            .filter(|participant| {
+                self.free_roam_presented.contains(participant)
+                    && !self.event_suspended.contains(participant)
+                    && !self.collectibles.runs.iter().any(|(&(owner, key), run)| {
+                        owner == *participant
+                            && run.phase == modes::Phase::Running
+                            && content.spot(key).is_some_and(|s| {
+                                matches!(
+                                    s.family,
+                                    nfs_content::collectibles::Family::Vista
+                                        | nfs_content::collectibles::Family::Urbex
+                                )
+                            })
+                    })
+            })
+            .collect();
+        self.reconcile_collectible_sounds(content, &wanted)
+    }
+
+    fn reconcile_collectible_sounds(
+        &mut self,
+        content: &crate::collectibles::Content,
+        wanted: &BTreeSet<u16>,
+    ) -> Result<(), replication::Error> {
+        let mut players = self.players.clone();
+        let mut sounds = self.collectibles.sounds.clone();
+        let mut entries = vec![];
+        sounds.retain(|participant, ghost| {
+            if wanted.contains(participant) && players.objects().get(*ghost).is_some() {
+                true
+            } else {
+                if players.objects().get(*ghost).is_some() {
+                    entries.push((modes::section_of(vec![], vec![*ghost]), vec![]));
+                }
+                false
+            }
+        });
+        let deleted: Vec<_> = entries
+            .iter()
+            .flat_map(|(section, _)| section.deleted.iter().copied())
+            .collect();
+        players.remove_entities(&deleted)?;
+        for &participant in wanted {
+            if sounds.contains_key(&participant) || players.objects().get(participant).is_none() {
+                continue;
+            }
+            if sounds.len() >= crate::collectibles::MAX_TRACKED {
+                break;
+            }
+            if let Some(record) = content.spawn_sound(&mut players, participant)? {
+                sounds.insert(participant, record.id);
+                entries.push((modes::section_of(vec![record], vec![]), vec![]));
+            }
+        }
+        if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len()) {
+            return Ok(());
+        }
+        self.players = players;
+        self.collectibles.sounds = sounds;
+        self.queue_entries(entries);
+        Ok(())
+    }
+
     /// Queue the durable completion of one installed spot for `participant`.
     /// `Ok(false)` when there is nothing to do: unknown spot, already stored
     /// or already requested, or the worker queue is full (the caller retries
@@ -243,8 +340,11 @@ impl PlayerListener {
         world_ms: u64,
     ) -> Result<(), replication::Error> {
         use nfs_content::collectibles::Family;
-        while let Some((participant, key)) = self.collectibles.accepts.pop_front() {
+        // Keep the accepted prompt queued until its complete launch can be
+        // admitted. A refused launch must not start a result timer or credit.
+        while let Some(&(participant, key)) = self.collectibles.accepts.front() {
             let Some(spot) = content.spot(key) else {
+                self.collectibles.accepts.pop_front();
                 continue;
             };
             match spot.family {
@@ -252,7 +352,15 @@ impl PlayerListener {
                     // A replicated donor car's mode and message logic go out
                     // before the commit (E1285).
                     if !collected.contains(&key) && !self.collectibles.requested.contains(&key) {
-                        self.donor_launch(content, participant, key)?;
+                        if self.story_pending.len() >= MAX_PENDING {
+                            break;
+                        }
+                        if content.modes().mode(key).is_some()
+                            && !self.collectibles.runs.contains_key(&(participant, key))
+                            && !self.donor_launch(content, participant, key)?
+                        {
+                            break;
+                        }
                     }
                     if self.collect(participant, key, collected)?
                         && let Some(run) = self.collectibles.runs.get_mut(&(participant, key))
@@ -262,16 +370,25 @@ impl PlayerListener {
                 }
                 Family::Vista | Family::Urbex => {
                     let Some(seconds) = content.cinematic_seconds() else {
+                        self.collectibles.accepts.pop_front();
                         continue;
                     };
-                    self.cinematic_launch(content, participant, key)?;
-                    if self.collectibles.cinematics.len() >= crate::collectibles::MAX_TRACKED {
-                        tracing::warn!(
-                            participant,
-                            key,
-                            "collectible cinematics full; accept dropped"
-                        );
+                    if self
+                        .collectibles
+                        .cinematics
+                        .contains_key(&(participant, key))
+                        || self.collectibles.runs.contains_key(&(participant, key))
+                    {
+                        self.collectibles.accepts.pop_front();
                         continue;
+                    }
+                    if self.collectibles.cinematics.len() >= crate::collectibles::MAX_TRACKED {
+                        break;
+                    }
+                    if content.modes().mode(key).is_some()
+                        && !self.cinematic_launch(content, participant, key)?
+                    {
+                        break;
                     }
                     let due = world_ms.saturating_add((f64::from(seconds) * 1000.).round() as u64);
                     self.collectibles
@@ -281,6 +398,7 @@ impl PlayerListener {
                 }
                 Family::Donut => {}
             }
+            self.collectibles.accepts.pop_front();
         }
         let due: Vec<(u16, u32)> = self
             .collectibles
@@ -483,6 +601,7 @@ impl PlayerListener {
         let Some(content) = progression.collectibles.clone() else {
             return Ok(());
         };
+        self.advance_collectible_sounds(&content)?;
         let collected = stored(&loaded)?;
         self.collectibles
             .requested
@@ -567,6 +686,7 @@ impl PlayerListener {
             }
         }
         self.advance_cinematics(&content, &collected, world_ms)?;
+        self.advance_collectible_sounds(&content)?;
         // The client learns the committed state once a participant entered
         // and every ordered creation went out.
         let entered = self.players.player_participants().any(|p| {
@@ -780,6 +900,7 @@ impl PlayerListener {
 }
 
 mod modes;
+mod presentation;
 
 #[cfg(test)]
 mod tests;

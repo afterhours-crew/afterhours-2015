@@ -583,6 +583,87 @@ impl Harness {
     }
 }
 
+/// A running activity's categories must not revoke the subscription that
+/// supplies its occupancy. Projection is real here; the overrides only supply
+/// motion/scoring and the constructed harness's starting memberships.
+#[test]
+fn activity_projection_keeps_running_corner_occupancy_and_done_latch() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::new(&empty);
+    let participant = h.participant;
+    let volumes = crate::prologue::volumes::WorldVolumes {
+        activities: BTreeSet::from([site(START), site(CORNER), site(GATE)]),
+        ..Default::default()
+    };
+    Arc::make_mut(h.listener.prologue.as_mut().unwrap()).volumes = volumes.clone();
+    h.listener.world_volumes = super::super::prologue::volumes::State::normal_for_test(participant);
+    let initial = h
+        .listener
+        .world_volumes
+        .plan(&volumes, usize::MAX, |_| true);
+    h.listener
+        .world_volumes
+        .commit(&volumes, &initial, |_| true);
+    h.advance(100);
+    assert_eq!(h.arm_and_enter(), [(GATE_FLAG, 1)]);
+
+    // The production projection identifies this authored gate by its scene.
+    // Add it after launch so the synthetic scene's notification assertions
+    // above remain independent of that real scene key.
+    Arc::make_mut(h.listener.prologue.as_mut().unwrap())
+        .mode_notifications
+        .push((
+            nfs_content::assets::scene_key("levels/genesis01/activities"),
+            ModeNotification {
+                serializer: GATE_FLAG,
+                categories: BTreeSet::from([BLOCKING]),
+                all: false,
+            },
+        ));
+    let now = h.listener.world_ms;
+    h.listener.advance_world_volumes(now).unwrap();
+    assert!(h.listener.world_volumes.member(participant, site(CORNER)));
+    assert_eq!(
+        h.listener.activity_inside.get(&(participant, site(CORNER))),
+        Some(&true)
+    );
+    h.advance(100);
+    assert_eq!(
+        h.listener.activity_runs.running(participant),
+        Some(corner_key())
+    );
+    let content = content();
+    assert!(matches!(
+        h.listener.activity_runs.runs.view(&content, participant),
+        Some(crate::activities::View::Main { key, .. }) if key == corner_key()
+    ));
+
+    // A real bank completes the run. Remaining physically inside must keep
+    // its done latch, so returning to free roam cannot relaunch the corner.
+    h.drift(0, 3_400);
+    h.advance(100);
+    h.advance(5_100);
+    assert_eq!(h.listener.activity_runs.running(participant), None);
+    assert!(
+        h.listener
+            .activity_runs
+            .runs
+            .sets(&content, participant, corner_key(), h.seconds())
+            .done
+    );
+    h.advance(200);
+    assert_eq!(h.listener.activity_runs.running(participant), None);
+    h.inside(CORNER, false);
+    h.advance(100);
+    assert!(
+        !h.listener
+            .activity_runs
+            .runs
+            .sets(&content, participant, corner_key(), h.seconds())
+            .done
+    );
+}
+
 /// A drift corner armed through its gate launches on corner entry, banks
 /// its chain from the drift core, and records its result only at or above
 /// the target; a score below it records nothing. The score values are
