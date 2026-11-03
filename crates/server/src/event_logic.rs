@@ -749,6 +749,14 @@ impl Content {
     pub fn speedwall_event(&self) -> u32 {
         self.speedwall_event
     }
+    /// The event ID the account records this event's completion under: the
+    /// same standard event as [`Self::speedwall_event`]. The official server
+    /// keeps the story and normal variants in one race-event row under it and
+    /// never lists a narrative ID (E1283: E1026 and two later recordings); the
+    /// client names it in its own `2053/8` after a narrative finish (E1282).
+    pub fn standard_event(&self) -> u32 {
+        self.speedwall_event
+    }
     /// Resolve the Speedwall key through the installed map at preparation time.
     /// Unmapped events keep their record ID, as the native lookup does.
     pub fn with_speedwall_event(

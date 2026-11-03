@@ -7,7 +7,7 @@ use nfs_protocol::users::*;
 use nfs_services::speedwall::{Current, Sprint, State, body_limits, walls_limits};
 use nfs_storage::{Batch, InventoryRepository, MemoryRepository, Timestamp};
 
-fn open_services(session: &mut ControlSession<'_>) {
+pub(super) fn open_services(session: &mut ControlSession<'_>) {
     let mut network = UpdateNetworkInfoRequest {
         network_info: Some(NetworkInfo {
             address: Some(NetworkAddress::IpPair(IpPairAddress {

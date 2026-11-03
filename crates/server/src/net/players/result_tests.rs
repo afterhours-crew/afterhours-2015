@@ -26,6 +26,7 @@ use nfs_storage::{AccountId, InventoryRepository, MemoryRepository, Timestamp};
 use nfs_world::participants::HostRpc;
 use std::sync::Arc;
 
+mod event_records;
 mod rep_stat;
 
 fn rule() -> Completion {
