@@ -323,7 +323,12 @@ fn every_authored_playable_event_prepares() {
     let all: Vec<String> = installed.roster.iter().map(|e| e.id.clone()).collect();
     let prepared = installed.prepare(&all.iter().map(String::as_str).collect::<Vec<_>>());
     assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
-    assert_eq!(prepared.contents().count(), 176, "of {} authored", all.len());
+    assert_eq!(
+        prepared.contents().count(),
+        176,
+        "of {} authored",
+        all.len()
+    );
 }
 
 /// The installed build01 result contracts: Obj01 and Obj02 (the 007_nar and
