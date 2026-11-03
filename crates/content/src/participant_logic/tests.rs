@@ -13,6 +13,82 @@ const CHILD: &str = "test/child";
 const PARENT: &str = "test/parent";
 
 #[test]
+fn invite_local_nodes_preserve_neighboring_serializer_indices() {
+    use crate::graph::tests::{Memory, local};
+    let mut memory = Memory::default();
+    let classes = [
+        "ParticipantLogicEntityData",
+        "SyncedFloatEntityData",
+        "SimpleGameModeLauncherProxyEntityData",
+        "GroupInvitePromptSenderEntityData",
+        "GameGroupPresentationDataCollectorEntityData",
+        "SyncedBoolEntityData",
+    ];
+    memory.put(
+        "invite",
+        0,
+        "ParticipantLogicBlueprint",
+        &[
+            ("Flags", Value::UInt32(1)),
+            (
+                "Objects",
+                Value::Array((1..=classes.len()).map(local).collect()),
+            ),
+        ],
+    );
+    for (ordinal, class) in classes.iter().enumerate() {
+        memory.put("invite", ordinal + 1, class, &[]);
+    }
+    let mut nodes = Graph::new(&mut memory).read(Site::root("invite")).unwrap();
+    let rules = crate::BuildIdentity::supported().participant_logic;
+    let (buses, fields) = shape(&nodes, &rules).unwrap();
+    assert_eq!(buses, 1);
+    assert_eq!(
+        fields
+            .iter()
+            .map(|(site, kind)| (site.key.1, *kind))
+            .collect::<Vec<_>>(),
+        [
+            (1, Kind::Root),
+            (2, Kind::FloatProperty),
+            (6, Kind::BoolProperty)
+        ]
+    );
+    // Explicit local classes must not become a blanket skip of unknown nodes.
+    for ordinal in 3..=5 {
+        let original = nodes[ordinal].object.class.clone();
+        nodes[ordinal].object.class = "UnverifiedInviteNodeEntityData".into();
+        assert!(shape(&nodes, &rules).is_err());
+        nodes[ordinal].object.class = original;
+    }
+}
+
+#[test]
+fn installed_invite_waiting_profile_preserves_its_channels() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    let mut index =
+        AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+    let profile = index
+        .serializer_profile("gameplay/invite/invitewaitingplb")
+        .unwrap();
+    assert_eq!(
+        profile.kinds(),
+        [Kind::Root, Kind::RpcReference, Kind::RpcReference]
+    );
+    // These separate compositions still require other explicit class rules.
+    // Print their current results for diagnostics without claiming support.
+    for name in [
+        "gameplay/invite/eventinvitegamemode",
+        "gameplay/invite/invitepromptplb",
+    ] {
+        eprintln!("{name}: {:?}", index.serializer_profile(name));
+    }
+}
+
+#[test]
 fn server_pacing_node_preserves_neighboring_replication_fields() {
     use crate::graph::tests::{Memory, local};
     let mut memory = Memory::default();
