@@ -83,6 +83,22 @@ pub const MAX_REPLICATION_FRAME_BITS: usize = {
     }
 };
 
+/// Whether a section carries only absolute motion and location snapshots:
+/// no creation, deletion or other state change. Such a section is no
+/// ordering barrier for a notification: a later notification can name only
+/// objects whose creation went earlier, and a newer snapshot replaces it.
+pub fn snapshots_only(section: &Section) -> bool {
+    motion::snapshots_only(section)
+}
+
+/// Coalesce two unsent snapshot sections the way the host coalesces its own
+/// queue tail: the newest sample per object, one frame. `None` when either is
+/// not a coalescible snapshot section or a membership change orders them.
+/// The caller checks the result against [`MAX_REPLICATION_FRAME_BITS`].
+pub fn combine_snapshots(previous: &Section, next: &Section) -> Option<Section> {
+    motion::combine(previous, next)
+}
+
 /// The host owns the timestamp of every queued section.
 fn stamp_queued(section: &mut Section) {
     section.float_bits = Some(0);
@@ -1417,5 +1433,7 @@ impl Host {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;
