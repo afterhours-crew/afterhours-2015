@@ -136,6 +136,13 @@ impl<'p> ControlSession<'p> {
             _ => Err(Failure::Reply),
         }
     }
+    /// The screenshot the last answered `2053/9` committed, once.
+    pub fn take_committed_screenshot(&mut self) -> Option<nfs_services::kickback::Committed> {
+        match &mut self.phase {
+            Phase::Startup { services, .. } => services.take_committed_screenshot(),
+            _ => None,
+        }
+    }
     pub fn pending_settings_change(&self) -> Option<user_settings::Change> {
         match &self.phase {
             Phase::Startup { services, .. } => services.pending_settings_change(),

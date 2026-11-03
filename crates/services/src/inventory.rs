@@ -15,9 +15,9 @@ use nfs_world_core::items::{
 
 /// Reserved per-account retry key for the one initial inventory transaction.
 /// Subsequent progression batches must use other keys.
-pub const INITIAL_BATCH: u64 = 1;
+pub const INITIAL_BATCH: u64 = crate::batch_ids::INVENTORY_INITIAL;
 /// Reserved one-time key for garage initialization on migrated profiles.
-pub const INITIAL_GARAGE_BATCH: u64 = u64::MAX;
+pub const INITIAL_GARAGE_BATCH: u64 = crate::batch_ids::INVENTORY_INITIAL_GARAGE;
 
 fn vehicle(record: &ItemRecord, catalog: &Catalog) -> Result<bool, Error> {
     Ok(record.owner.is_none()
