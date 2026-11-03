@@ -575,6 +575,12 @@ fn grid_and_human_have_independent_progress_and_teardown_preserves_ai_cars() {
             .is_none()
     );
     assert!(h.world().get(group).is_none());
+    // The racers outlive the game mode in their outros (official E1026, see
+    // `teardown`): the finished one keeps its own (due 34,200), the other
+    // starts one at the departure (due 35,200). Both stay delegated.
+    assert_eq!(h.listener.delegated_ai(&h.listener.players).len(), 2);
+    h.run(35_199, vec![]);
+    h.run(35_200, vec![]);
     let roaming = h.listener.rival_population.as_ref().unwrap().delegated(
         &h.listener.players,
         HOST_SELECTOR as u8,
@@ -850,4 +856,268 @@ fn a_full_rpc_queue_retries_grid_creation_without_consuming_keys_or_world_ids() 
             .iter()
             .any(|r| matches!(r, HostRpc::Participant(_)))
     );
+}
+
+/// The checkpoint enables of `delivered` (method 0) and disables (method 1)
+/// on the route's scene, in order.
+fn route_calls(h: &Harness, delivered: &Delivered) -> Vec<u32> {
+    let scene = h.scene();
+    let route: Vec<u16> = h
+        .content
+        .event()
+        .game_mode
+        .checkpoints
+        .iter()
+        .map(|&(_, serializer)| h.selector(serializer))
+        .collect();
+    delivered
+        .rpcs
+        .iter()
+        .chain(delivered.entries.iter().flat_map(|(_, calls)| calls))
+        .filter_map(|rpc| match rpc {
+            HostRpc::GameMode(c) if c.target == scene && route.contains(&c.selector) => {
+                Some(c.method)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Race-end lane (2026-11-03): official hosts send the route's checkpoint
+/// disables in the frames that delete the race's AI participants, after the
+/// last racer's outro (E1026 Amy race 1: departure 269.994 s, disables
+/// 305.796-305.991 s; circuit 005: 343.194 s, 440.986-441.083 s), never with
+/// the departure. Our departure sent them at once.
+#[test]
+fn the_route_disables_wait_for_the_racers_to_leave_the_world() {
+    let mut h = harness();
+    race(&mut h);
+    let members = h.race().ai.as_ref().unwrap().racers.members.clone();
+    let checkpoints = h.content.event().game_mode.checkpoints.len();
+    assert!(checkpoints > 0);
+    let leave = h.race().logics[&Logic::Leave];
+    h.run(5_000, vec![logic(LEAVE, leave)]);
+    h.run(5_100, vec![]);
+    let left = h.run(5_200, vec![h.leave()]);
+    assert!(
+        h.listener.event_state.entries[&h.participant]
+            .race
+            .is_none()
+    );
+    assert!(
+        route_calls(&h, &left).is_empty(),
+        "no disable at the departure"
+    );
+    // Abandon released the racers at the choice (unobserved officially): they
+    // roam, still in the world, and the disables wait for them.
+    for now in [6_000, 40_000] {
+        assert!(
+            {
+                let d = h.run(now, vec![]);
+                route_calls(&h, &d)
+            }
+            .is_empty()
+        );
+    }
+    for (i, member) in members.iter().enumerate() {
+        h.listener
+            .players
+            .remove_ai_slot(HOST_SELECTOR as u8, 100, member.selection.slot_key)
+            .unwrap();
+        let after = h.run(41_000 + i as u64 * 100, vec![]);
+        if i + 1 < members.len() {
+            assert!(
+                route_calls(&h, &after).is_empty(),
+                "racer {i} left, others remain"
+            );
+        } else {
+            assert_eq!(
+                route_calls(&h, &after),
+                vec![1; checkpoints],
+                "once, with the last racer"
+            );
+        }
+    }
+    for now in [42_000, 90_000] {
+        assert!(
+            {
+                let d = h.run(now, vec![]);
+                route_calls(&h, &d)
+            }
+            .is_empty(),
+            "exactly once"
+        );
+    }
+    assert!(h.listener.event_state.teardowns.is_empty());
+}
+
+/// A completed race: the finished racer keeps the outro of its own finish
+/// and the unfinished one starts its outro at the departure (official Amy
+/// race 1: 638 finished 267.993 s, actor gone 298.093 s; the others got
+/// their outro goals 1.9-5.7 s after the departure and left 30.0-30.1 s
+/// later; installed `wanderoutro` Delay 30.0 s). A new start on the same
+/// route sends the pending disables before its enables.
+#[test]
+fn outros_outlive_the_mode_and_a_new_start_disables_the_route_first() {
+    let mut h = harness();
+    race(&mut h);
+    let members = h.race().ai.as_ref().unwrap().racers.members.clone();
+    let checkpoints = h.content.event().game_mode.checkpoints.len();
+    let ai = members[0];
+    h.run(4_100, vec![checkpoint(&h, ai.ids.vehicle, 6, 4.1)]);
+    h.run(4_200, vec![checkpoint(&h, ai.ids.vehicle, 7, 4.2)]);
+    h.run(4_400, vec![h.checkpoint(6, 4.4)]);
+    h.run(4_500, vec![h.checkpoint(7, 4.5)]);
+    h.run(4_700, vec![]);
+    let outro = h.race().sequence.unwrap().1;
+    h.run(4_800, vec![logic(OUTRO_READY, outro)]);
+    h.run(4_900, vec![h.completed(outro)]);
+    h.run(5_100, vec![]);
+    let left = h.run(5_200, vec![h.leave()]);
+    assert!(route_calls(&h, &left).is_empty());
+    // The unfinished racer's outro goals go with the departure.
+    let other = members[1];
+    let Update::Actor(actor) = &h.world().get(other.ids.actor).unwrap().current else {
+        panic!()
+    };
+    let goals = actor.references_a.clone().unwrap();
+    assert!(
+        goals
+            .iter()
+            .any(|g| matches!(&h.world().get(*g).unwrap().initial,
+        Initial::WanderGoal(w) if w.flags == [false, true, true]))
+    );
+    let roaming = |h: &Harness| {
+        h.listener.rival_population.as_ref().unwrap().delegated(
+            &h.listener.players,
+            HOST_SELECTOR as u8,
+            100,
+        )
+    };
+    h.run(34_199, vec![]);
+    assert!(roaming(&h).is_empty(), "both still in their outros");
+    h.run(34_200, vec![]);
+    assert_eq!(roaming(&h).len(), 1, "the finished racer's own outro ended");
+    assert!(roaming(&h).contains_key(&ai.ids.vehicle));
+    h.run(35_199, vec![]);
+    assert_eq!(roaming(&h).len(), 1);
+    h.run(35_200, vec![]);
+    assert_eq!(roaming(&h).len(), 2, "30 s after the departure");
+    assert_eq!(h.listener.delegated_ai(&h.listener.players).len(), 2);
+    // The racers still roam: a new start on the same route disables first.
+    h.run(36_000, vec![h.start_crossing(2)]);
+    let prompt =
+        h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()].area[1];
+    h.run(37_000, vec![logic(START, prompt)]);
+    let started = h.run(37_100, vec![]);
+    let calls = route_calls(&h, &started);
+    assert_eq!(calls[..checkpoints], vec![1; checkpoints][..], "{calls:?}");
+    assert_eq!(calls[checkpoints..], vec![0; checkpoints][..], "{calls:?}");
+    // The old racers leaving later sends nothing more for that event.
+    for member in &members {
+        h.listener
+            .players
+            .remove_ai_slot(HOST_SELECTOR as u8, 100, member.selection.slot_key)
+            .unwrap();
+    }
+    assert!(
+        !{
+            let d = h.run(38_000, vec![]);
+            route_calls(&h, &d)
+        }
+        .contains(&1)
+    );
+}
+
+/// Race-end lane (2026-11-03): official E1026 creates the sprint's game mode
+/// and deletes the start area's objects in one frame (99,996 ms); our start
+/// queued the deletions as a section of their own, one frame later.
+#[test]
+fn the_start_deletes_its_area_in_the_frame_that_creates_the_mode() {
+    let mut h = harness();
+    h.run(1000, vec![h.start_crossing(2)]);
+    let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
+        .area
+        .clone();
+    assert!(!area.is_empty());
+    let started = h.run(2000, vec![logic(START, area[1])]);
+    let game_mode = h.race().game_mode;
+    let with_mode: Vec<_> = started
+        .sections
+        .iter()
+        .filter(|s| s.records.iter().any(|r| r.id == game_mode))
+        .collect();
+    assert_eq!(with_mode.len(), 1);
+    let last = started.sections.last().unwrap();
+    assert!(
+        area.iter().all(|g| last.deleted.contains(g)),
+        "the area goes with the step's creations: {:?}",
+        started
+            .sections
+            .iter()
+            .map(|s| (s.records.len(), s.deleted.clone()))
+            .collect::<Vec<_>>()
+    );
+    assert!(!last.records.is_empty(), "not a deletion-only section");
+    assert!(started.sections.iter().all(|s| !s.records.is_empty()));
+    for section in &started.sections {
+        assert!(
+            section.frame().unwrap().len() <= nfs_world::application::OUTBOUND_FRAME_BITS - 104
+        );
+    }
+}
+
+#[test]
+fn deletions_join_the_last_section_only_when_safe_and_within_the_frame() {
+    use super::super::packing::pack_deletions;
+    let mut h = harness();
+    let created = h.run(1000, vec![h.start_crossing(2)]);
+    let record = created
+        .sections
+        .iter()
+        .flat_map(|s| &s.records)
+        .next()
+        .unwrap()
+        .clone();
+    let ordinary = |records: Vec<replication::Record>| Section {
+        float_bits: Some(0),
+        flag: true,
+        deleted: Vec::new(),
+        setup: Some(Setup::Packed {
+            tag: None,
+            width: None,
+            axes: [None; 3],
+        }),
+        records,
+    };
+    // Joined: deletions in the last section, which keeps its records.
+    let packed = pack_deletions(vec![ordinary(vec![record.clone()])], vec![900, 901]);
+    assert_eq!(packed.len(), 1);
+    assert_eq!(packed[0].deleted, [900, 901]);
+    assert_eq!(packed[0].records, std::slice::from_ref(&record));
+    // Nothing to delete, or nothing to join: unchanged / a section of its own.
+    assert_eq!(
+        pack_deletions(vec![ordinary(vec![record.clone()])], vec![]).len(),
+        1
+    );
+    let alone = pack_deletions(vec![], vec![900]);
+    assert_eq!((alone.len(), alone[0].deleted.clone()), (1, vec![900]));
+    // A record of a deleted object keeps them apart (it was created or
+    // changed before its deletion).
+    let kept = pack_deletions(vec![ordinary(vec![record.clone()])], vec![record.id]);
+    assert_eq!(kept.len(), 2);
+    assert!(kept[0].deleted.is_empty() && kept[1].records.is_empty());
+    // An AI registration step's raw setup takes them too; a client-info
+    // (context-only) section never does.
+    let mut raw = ordinary(vec![record.clone()]);
+    raw.setup = Some(Setup::RawEscape([0; 3]));
+    assert_eq!(pack_deletions(vec![raw], vec![900]).len(), 1);
+    let mut context = ordinary(vec![record.clone()]);
+    context.setup = Some(Setup::ContextOnly);
+    assert_eq!(pack_deletions(vec![context], vec![900]).len(), 2);
+    // Not past the frame budget.
+    let many: Vec<u16> = (1000..3000).collect();
+    let split = pack_deletions(vec![ordinary(vec![record])], many.clone());
+    assert_eq!(split.len(), 2);
+    assert_eq!(split[1].deleted, many);
 }
