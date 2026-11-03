@@ -89,12 +89,23 @@ fn amount<S: Source>(graph: &mut Graph<S>, channel: &Site, port: u32) -> Result<
     }
 }
 
+/// The cash channel a placed mode binds: races `gameplay/racerewards`, drift
+/// contests `gameplay/driftcontestrewards` (the same four position ports).
+pub(super) fn cash_channel(game_mode: &str) -> &'static str {
+    if game_mode == "gameplay/gamemodes/driftcontestgamemode" {
+        "gameplay/driftcontestrewards"
+    } else {
+        CASH
+    }
+}
+
 pub(super) fn extract<S: Source>(
     graph: &mut Graph<S>,
     bindings: &BTreeMap<Site, (Site, Binding)>,
     first: Rewards,
+    cash: &str,
 ) -> Result<[Rewards; 4], Error> {
-    let cash = channel(graph, bindings, CASH)?;
+    let cash = channel(graph, bindings, cash)?;
     let rep = channel(graph, bindings, REP)?;
     let mut tiers = [first; 4];
     for (index, reward) in tiers.iter_mut().enumerate() {
@@ -103,13 +114,64 @@ pub(super) fn extract<S: Source>(
             rep: amount(graph, &rep, REP_PORTS[index])?,
         };
     }
-    if tiers[0] != first {
-        return Err(bad(
-            "first-place channel rewards disagree with the start area",
-        ));
+    // The start area's CashReward/RepReward only reach the map POI
+    // (`eventlogic(set)` -> `eventstartpoiprefab` -> MapGenericPoiEntityData),
+    // while the result analysis deposits from these channels (IntHub by
+    // position -> MathIntOp -> BankTransaction). The cross-check guards the
+    // channel reading; an exact cash/REP swap is an authored POI display swap
+    // (driftcontest_028_pres) and the payout stays the channels'.
+    let swapped = Rewards {
+        cash: first.rep,
+        rep: first.cash,
+    };
+    if tiers[0] != first && tiers[0] != swapped {
+        return Err(bad(&format!(
+            "first-place channel rewards {:?} disagree with the start area {first:?}",
+            tiers[0]
+        )));
     }
     Ok(tiers)
 }
 
 #[cfg(test)]
 mod tests;
+
+/// A trial's cash channel and its passed field. Both result analyses pay
+/// the passed amount when the attempt beats its target and the failed amount
+/// otherwise (ConditionalInt on the pass Bool), plus server bonus terms that
+/// are not modelled:
+/// - `drifttrialeventresultanalysislogic`: CompareInt score GreaterOrEqual
+///   `TargetDriftScore`;
+/// - `timetrialeventresultanalysislogic`: CompareInt race time LessOrEqual
+///   the target time x 1000.
+const FAILED_CASH: u32 = 459_957_192;
+pub(super) fn trial_cash_channel(game_mode: &str) -> Option<(&'static str, u32)> {
+    match game_mode {
+        "gameplay/gamemodes/drifttrialgamemode" => {
+            Some(("gameplay/scoring/drifttrialcashreward", 1_349_903_147))
+        }
+        "gameplay/gamemodes/timetrialgamemode" => {
+            Some(("gameplay/timetrialcashreward", 1_560_971_933))
+        }
+        _ => None,
+    }
+}
+
+/// The failed attempt's cash; the passed amount must agree with the start
+/// area, as the first placement tier does for races.
+pub(super) fn failed_cash<S: Source>(
+    graph: &mut Graph<S>,
+    bindings: &BTreeMap<Site, (Site, Binding)>,
+    (asset, passed_port): (&str, u32),
+    passed: i32,
+) -> Result<i32, Error> {
+    let cash = channel(graph, bindings, asset)?;
+    let paid = amount(graph, &cash, passed_port)?;
+    if paid != passed {
+        return Err(bad(&format!(
+            "passed trial cash {paid} disagrees with the start area {passed} (the start area only \
+             feeds the map POI; the trial's passed REP payout channel is not read)"
+        )));
+    }
+    amount(graph, &cash, FAILED_CASH)
+}
