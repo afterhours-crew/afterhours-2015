@@ -67,8 +67,9 @@ impl PlayerListener {
     /// Membership follows the current owned lifecycle. Keep it behind all
     /// completion creations/binding refreshes and retain it under backpressure.
     pub(super) fn advance_world_activation(&mut self) -> Result<(), replication::Error> {
+        // Plain motion and map snapshots are no barrier (see `flush_owned`).
         if !self.pending_entries.is_empty()
-            || !self.pending.is_empty()
+            || !self.pending.iter().all(nfs_world::session::snapshots_only)
             || !self.pending_binding_refreshes.is_empty()
         {
             return Ok(());
@@ -95,12 +96,24 @@ impl PlayerListener {
             // presentation is suspended until the driving context returns.
             let crashing = self.participants.stage(participant)
                 == Some(nfs_world::participants::Stage::Crashing);
+            // An in-world relocation (an event restart) keeps the world car,
+            // so it keeps the garage-zone subscription too: the official host
+            // neither clears nor assigns SpawnPoints again around a pause-menu
+            // Restart (E994: one assignment at the garage exit, none through
+            // the restart, the abandon and a repeat race). Clearing it here
+            // left the client without the zone and its Enter Garage prompt
+            // for the rest of the session (E1282).
+            let relocating = self.participants.stage(participant)
+                == Some(nfs_world::participants::Stage::Relocating);
+            // The garage-zone notification stays hidden while either owns the car.
+            let suspended = crashing || relocating;
             // The intro keeps its assignment through the return cinematic,
             // whose garage-zone report needs it; the garage entry clears it.
+            // A subscription that is already cleared is not cleared again.
             let clearing = !active.contains(&participant)
-                && !crashing
+                && !suspended
                 && self.participants.intro_chapter(participant).is_none()
-                && self.spawn_points.assigned(participant).is_some();
+                && self.spawn_points.subscribed(participant);
             let capacity = nfs_world::session::MAX_RPC_QUEUE
                 .saturating_sub(self.pending_rpcs.len())
                 .saturating_sub(if clearing { 2 } else { 0 });
@@ -116,8 +129,8 @@ impl PlayerListener {
             // Prepare this on a clone so queue pressure retains the gate.
             let mut spawn_points = self.spawn_points.clone();
             let spawn_presence =
-                if (presenting || crashing) && spawn_points.assigned(participant).is_some() {
-                    spawn_points.set_presentation_ready(participant, !crashing)?
+                if (presenting || suspended) && spawn_points.subscribed(participant) {
+                    spawn_points.set_presentation_ready(participant, !suspended)?
                 } else {
                     None
                 };
@@ -182,7 +195,7 @@ impl PlayerListener {
                 self.free_roam_presented.insert(participant);
                 self.alive_released_ms.remove(&participant);
             }
-            if presenting || crashing {
+            if presenting || suspended {
                 self.pending_rpcs
                     .extend(spawn_presence.map(nfs_world::participants::HostRpc::SpawnOccupied));
                 self.spawn_points = spawn_points;
@@ -198,7 +211,7 @@ impl PlayerListener {
         &mut self,
         participant: u16,
     ) -> Result<Vec<nfs_world::participants::HostRpc>, replication::Error> {
-        if self.spawn_points.assigned(participant).is_none() {
+        if !self.spawn_points.subscribed(participant) {
             return Ok(Vec::new());
         }
         let Some((notification, flag)) = self.spawn_points.clear(participant)? else {

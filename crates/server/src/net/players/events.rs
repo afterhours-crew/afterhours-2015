@@ -597,10 +597,11 @@ impl PlayerListener {
         let Some(catalog) = self.events.clone() else {
             return Ok(());
         };
-        if !self.pending_entries.is_empty()
-            || !self.pending_speedwalls.is_empty()
-            || self.pending.len() >= MAX_PENDING
-        {
+        // A full section queue alone does not stop the event step: its commit
+        // reserves room for its own sections and retries otherwise, while a
+        // step that only answers with notifications (checkpoint progress,
+        // positions, deadlines) still goes out under sustained motion (E1282).
+        if !self.pending_entries.is_empty() || !self.pending_speedwalls.is_empty() {
             return Ok(());
         }
         let Some(now) = self.event_seconds(now_ms) else {
