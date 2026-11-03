@@ -1345,6 +1345,16 @@ impl PlayerListener {
         let scenes = genesis::tree(rpc, &bindings, profiles, &roles.traffic)?;
         let mut players = self.players.clone();
         let mut records = players.create_scene_tree(scenes, profiles)?;
+        if let Some(spawners) = &content.garage_spawners {
+            if spawners.scene != roles.garage {
+                return Err(replication::Error::Shape);
+            }
+            records.extend(players.spawn_scene_spawners(
+                spawners.scene,
+                spawners.count,
+                &spawners.indices,
+            )?);
+        }
         records.extend(players.enable_player_manager()?);
         let mut launchers = self.launchers.clone();
         if let Some(catalog) = &content.launchers {

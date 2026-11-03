@@ -194,10 +194,11 @@ pub(crate) fn build(index: &mut AssetIndex, scenes: &scenes::Catalog) -> Result<
     if let Some(binding) = seen_points {
         roles["seen_points"] = binding;
     }
-    let value = json!({"format":"nfs-world-content","version":5,"build_sha256":nfs_services::SUPPORTED_BUILD_SHA256,
+    let garage_spawners = crate::garage::spawners::build(index, &garage.0)?;
+    let value = json!({"format":"nfs-world-content","version":6,"build_sha256":nfs_services::SUPPORTED_BUILD_SHA256,
         "level":{"level":level.level,"attributes":level.attributes,"word":level.word,"text":level.text,
             "flags":level.flags,"entries":level.entries,"final_word":level.final_word},
-        "batches":batches,"roles":roles});
+        "batches":batches,"roles":roles,"garage_spawners":garage_spawners});
     serde_json::to_vec(&value).map_err(|_| bad("JSON encoding"))
 }
 

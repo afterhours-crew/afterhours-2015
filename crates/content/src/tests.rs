@@ -721,7 +721,7 @@ fn startup_resolves_roles_by_name_and_traffic_by_construction_order() {
     let prepared = install.prepare().unwrap();
     let value: serde_json::Value =
         serde_json::from_slice(&std::fs::read(prepared.path(Kind::WorldContent)).unwrap()).unwrap();
-    assert_eq!(value["version"], 5);
+    assert_eq!(value["version"], 6);
     assert!(value.get("scene_profiles").is_none());
     assert!(value.get("launchers").is_none());
     assert_eq!(

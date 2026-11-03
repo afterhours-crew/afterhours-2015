@@ -898,6 +898,7 @@ fn content_with(spawn: Option<&[Kind]>) -> WorldContent {
     let profiles = Content::new(profiles).unwrap();
     let launchers = Some(nfs_world::launchers::Catalog::new(vec![], &profiles).unwrap());
     WorldContent {
+        garage_spawners: None,
         level: LoadLevel {
             level: roles.level.clone(),
             attributes: vec![],
@@ -975,6 +976,82 @@ fn explicit_scene_roles_bind_atomically_and_reject_incomplete_or_changed_content
     let mut other = PlayerListener::new(202);
     other.initialize_world(&content).unwrap();
     assert_eq!(other.players.objects().snapshot(), before);
+}
+
+#[test]
+fn garage_spawners_publish_after_their_owner_once_and_reject_foreign_or_invalid_catalogs() {
+    use nfs_world::replication::{Initial, Update};
+    let mut content = content();
+    let garage = content.roles.as_ref().unwrap().garage;
+    content.garage_spawners = Some(crate::content::GarageSpawners {
+        scene: garage,
+        count: 7,
+        indices: vec![0, 1, 2],
+    });
+    content.validate_runtime().unwrap();
+    assert_eq!(
+        WorldContent::from_json(&content.to_json()).unwrap(),
+        content
+    );
+    let mut listener = PlayerListener::new(101);
+    listener.initialize_world(&content).unwrap();
+    let owner = listener.players.objects().scene(garage).unwrap();
+    let children: Vec<_> = listener
+        .players
+        .objects()
+        .iter()
+        .filter_map(|(id, object)| {
+            let Initial::DirectEntity(prefix) = &object.initial else {
+                return None;
+            };
+            assert_eq!(prefix.blueprint, owner);
+            assert_eq!(prefix.sub_id, 1);
+            assert!(prefix.parent.is_none());
+            assert!(id > owner);
+            let Update::DirectEntity { fields, .. } = &object.current else {
+                panic!()
+            };
+            assert_eq!((fields.first, fields.second), (Some(0), Some(0)));
+            Some((id, prefix.asset.index))
+        })
+        .collect();
+    assert_eq!(
+        children.iter().map(|(_, index)| *index).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    let before = listener.players.objects().snapshot();
+    let queued = listener.pending.len();
+    assert!(listener.initialize_world(&content).is_err());
+    assert_eq!(listener.players.objects().snapshot(), before);
+    assert_eq!(listener.pending.len(), queued);
+    let mut other = PlayerListener::new(202);
+    other.initialize_world(&content).unwrap();
+    assert_eq!(other.players.objects().snapshot(), before);
+    for catalog in [
+        crate::content::GarageSpawners {
+            scene: garage + 1,
+            count: 7,
+            indices: vec![0],
+        },
+        crate::content::GarageSpawners {
+            scene: garage,
+            count: 1,
+            indices: vec![0, 1],
+        },
+        crate::content::GarageSpawners {
+            scene: garage,
+            count: 7,
+            indices: vec![0, 0],
+        },
+    ] {
+        let mut wrong = content.clone();
+        wrong.garage_spawners = Some(catalog);
+        assert!(wrong.validate_runtime().is_err());
+        let mut empty = PlayerListener::new(303);
+        assert!(empty.initialize_world(&wrong).is_err());
+        assert!(empty.players.objects().is_empty());
+        assert!(empty.pending.is_empty());
+    }
 }
 
 const SPAWN_LAYOUT: [Kind; 7] = [

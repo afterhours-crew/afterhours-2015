@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod actors;
 mod ai;
+mod direct_entities;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Object {
@@ -96,6 +97,9 @@ impl World {
             update: delta,
         };
         record.encode()?;
+        if matches!(record.update, Update::DirectEntity { .. }) {
+            return self.change_direct_entity(record);
+        }
         if let Update::Vehicle { binding, fields } = &record.update {
             let (creation, content) = vehicle(object)?;
             if object.current.entity_binding() != Some(binding) {
@@ -416,6 +420,10 @@ impl World {
     fn validate_entities(&self, removed: Option<u16>) -> Result<(), Error> {
         for (id, object) in &self.objects {
             if Some(*id) != removed && object.initial.kind() == Kind::Entity {
+                if matches!(object.initial, Initial::DirectEntity(_)) {
+                    self.validate_direct_entity_object(object, removed)?;
+                    continue;
+                }
                 if matches!(object.initial, Initial::Vehicle { .. }) {
                     let (creation, content) = vehicle(object)?;
                     let known = |id| removed != Some(id) && self.objects.contains_key(&id);

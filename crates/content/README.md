@@ -252,9 +252,11 @@ installed bundle targeting a RaceVehicleBlueprint are discovered from assets.
 The catalog includes launcher indexes derived from class roles and graph order.
 It contains no scene-specific index tables, player identities or captured values.
 
-The server accepts this catalog with version 5 world configuration, allowing
-scene_profiles and launchers to be omitted. The generated world document uses
-this form. Garage logic, sequence inputs and service policy
+The server accepts this catalog with version 5 or 6 world configuration, allowing
+scene_profiles and launchers to be omitted. The generated version 6 document also
+binds the garage's disabled Dummy spawners to their composed scene and direct
+registry indices. Unknown direct registry classes and unowned or enabled
+spawners fail preparation. Garage logic, sequence inputs and service policy
 remain separate. Generation and portable tests do not establish live game or
 offline-play acceptance.
 

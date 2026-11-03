@@ -13,6 +13,8 @@ pub use nfs_services::SUPPORTED_BUILD_SHA256 as BUILD;
 pub const FORMAT: &str = "nfs-world-content";
 pub const MAX_STORE_BYTES: u64 = 2 * 1024 * 1024;
 mod scenes;
+mod spawners;
+pub use spawners::GarageSpawners;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Batch {
@@ -29,6 +31,7 @@ pub struct WorldContent {
     pub batches: Vec<Batch>,
     pub scene_profiles: Option<nfs_world::replication::sublevel::Content>,
     pub launchers: Option<nfs_world::launchers::Catalog>,
+    pub garage_spawners: Option<GarageSpawners>,
 }
 
 fn array(v: &Value, max: usize) -> Result<&[Value], Failure> {
@@ -108,6 +111,12 @@ impl WorldContent {
         let messages = self.generate()?;
         let bindings = nfs_world::content::bindings::Bindings::from_messages(&messages)
             .map_err(|_| Failure::ProfileConfig)?;
+        if let Some(spawners) = &self.garage_spawners {
+            GarageSpawners::from_json(&spawners.to_json())?;
+            if spawners.scene != roles.garage {
+                return Err(Failure::ProfileConfig);
+            }
+        }
         for key in [
             roles.gameplay,
             roles.startup,
@@ -196,6 +205,27 @@ impl WorldContent {
         installed: Option<&nfs_content::scenes::Catalog>,
     ) -> Result<Self, Failure> {
         let version = uint::<u8>(&v["version"])?;
+        if version == 6 {
+            let mut expanded = v.clone();
+            let spawners = expanded
+                .as_object_mut()
+                .ok_or(Failure::ProfileConfig)?
+                .remove("garage_spawners")
+                .ok_or(Failure::ProfileConfig)?;
+            expanded["version"] = json!(5);
+            let mut result = Self::from_json_with_scenes(&expanded, installed)?;
+            result.garage_spawners = (!spawners.is_null())
+                .then(|| GarageSpawners::from_json(&spawners))
+                .transpose()?;
+            if result
+                .garage_spawners
+                .as_ref()
+                .is_some_and(|s| result.roles.as_ref().is_none_or(|r| r.garage != s.scene))
+            {
+                return Err(Failure::ProfileConfig);
+            }
+            return Ok(result);
+        }
         if version == 5 {
             let object = v.as_object().ok_or(Failure::ProfileConfig)?;
             let required = [
@@ -374,6 +404,7 @@ impl WorldContent {
             batches,
             scene_profiles,
             launchers,
+            garage_spawners: None,
         };
         result.generate()?;
         Ok(result)
@@ -404,6 +435,10 @@ impl WorldContent {
         if let Some(roles) = &self.roles {
             value["version"] = json!(4);
             value["roles"] = roles.to_json();
+        }
+        if let Some(spawners) = &self.garage_spawners {
+            value["version"] = json!(6);
+            value["garage_spawners"] = spawners.to_json();
         }
         value
     }
@@ -442,6 +477,7 @@ impl WorldContent {
             batches: Vec::new(),
             scene_profiles: None,
             launchers: None,
+            garage_spawners: None,
         };
         for m in &messages[1..] {
             result.batches.push(match m {

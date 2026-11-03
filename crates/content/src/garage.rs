@@ -8,6 +8,7 @@ use crate::{Error, assets::AssetIndex, scan::Assets, scenes};
 use nfs_frostbite::ebx::{Fields, Value};
 use serde_json::json;
 use std::collections::BTreeSet;
+pub(crate) mod spawners;
 pub mod starter;
 
 /// The level's shared garage streaming reporter, with its scene-owned channels.

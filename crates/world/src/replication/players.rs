@@ -11,6 +11,7 @@ mod goals;
 pub use goals::Completion as GoalCompletion;
 mod locations;
 mod manager;
+mod spawners;
 mod vehicles;
 mod views;
 
