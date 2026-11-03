@@ -22,7 +22,15 @@ fn invite_local_nodes_preserve_neighboring_serializer_indices() {
         "SimpleGameModeLauncherProxyEntityData",
         "GroupInvitePromptSenderEntityData",
         "GameGroupPresentationDataCollectorEntityData",
+        "ParticipantSetCopyEntityData",
+        "RequirementEntityData",
+        "RequirementsCollectionEntityData",
+        "SetInitialTeleportLocationEntityData",
+        "StringCacheEntityData",
         "SyncedBoolEntityData",
+        "GameGroupPlayerProviderEntityData",
+        "SetClientNotificationEntityData",
+        "ParticipantSetTransitionEntityData",
     ];
     memory.put(
         "invite",
@@ -51,11 +59,14 @@ fn invite_local_nodes_preserve_neighboring_serializer_indices() {
         [
             (1, Kind::Root),
             (2, Kind::FloatProperty),
-            (6, Kind::BoolProperty)
+            (11, Kind::BoolProperty),
+            (12, Kind::RpcSet64),
+            (13, Kind::RpcBool),
+            (14, Kind::Rpc)
         ]
     );
-    // Explicit local classes must not become a blanket skip of unknown nodes.
-    for ordinal in 3..=5 {
+    // Explicit class rules must not become a blanket skip of unknown nodes.
+    for ordinal in (3..=10).chain(12..=14) {
         let original = nodes[ordinal].object.class.clone();
         nodes[ordinal].object.class = "UnverifiedInviteNodeEntityData".into();
         assert!(shape(&nodes, &rules).is_err());
@@ -64,28 +75,41 @@ fn invite_local_nodes_preserve_neighboring_serializer_indices() {
 }
 
 #[test]
-fn installed_invite_waiting_profile_preserves_its_channels() {
+fn installed_invite_profiles_preserve_channels_and_rpc_order() {
     let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
         eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
         return;
     };
     let mut index =
         AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
-    let profile = index
-        .serializer_profile("gameplay/invite/invitewaitingplb")
-        .unwrap();
-    assert_eq!(
-        profile.kinds(),
-        [Kind::Root, Kind::RpcReference, Kind::RpcReference]
-    );
-    // These separate compositions still require other explicit class rules.
-    // Print their current results for diagnostics without claiming support.
     for name in [
-        "gameplay/invite/eventinvitegamemode",
+        "gameplay/invite/invitewaitingplb",
         "gameplay/invite/invitepromptplb",
     ] {
-        eprintln!("{name}: {:?}", index.serializer_profile(name));
+        let profile = index.serializer_profile(name).unwrap();
+        assert_eq!(
+            profile.kinds(),
+            [Kind::Root, Kind::RpcReference, Kind::RpcReference]
+        );
     }
+    let mode = index
+        .serializer_profile("gameplay/invite/eventinvitegamemode")
+        .unwrap();
+    let kinds = mode.kinds();
+    assert_eq!(kinds.len(), 23);
+    assert_eq!(kinds[0], Kind::GameModeRoot);
+    assert_eq!(
+        &kinds[14..21],
+        &[
+            Kind::RpcSet64,
+            Kind::RpcSet64,
+            Kind::RpcSet64,
+            Kind::Rpc,
+            Kind::RpcBool,
+            Kind::RpcBool,
+            Kind::RpcBool
+        ]
+    );
 }
 
 #[test]
