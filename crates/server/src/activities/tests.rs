@@ -350,13 +350,14 @@ fn checkpoints_out_of_order_or_outside_the_main_state_are_ignored() {
     driver.sample = Some(moving(30.));
     driver.run_for(4.1);
     assert!(driver.checkpoint(5).is_empty());
-    assert_eq!(
-        driver.checkpoint(4),
+    assert!(matches!(
+        driver.checkpoint(4).as_slice(),
         [Event::Checkpoint {
-            key: run_key(),
-            passed: 1
-        }]
-    );
+            key,
+            passed: 1,
+            time_ms,
+        }] if *key == run_key() && *time_ms > 0
+    ));
     assert!(driver.checkpoint(4).is_empty());
     // Another participant's crossing does not advance this run.
     assert!(
@@ -1190,5 +1191,83 @@ fn installed_every_drift_corner_runs_start_to_finish() {
         // Entering the gate facing away arms nothing.
         let (away, _) = drive(forward.map(|c| -c), 1.);
         assert!(!away.contains(&Event::Launched { key }), "{}", corner.id);
+    }
+}
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`): every activity's
+/// replicated composition is prepared, and the synchronized values with a
+/// host source land on the installed fields of the kind they present: the
+/// launch logic's flag, the main logics' target and collected flag (and
+/// the drift chain), all six outro values; the disqualified logic's reason
+/// and the drift core's own flag have none.
+#[test]
+fn installed_activity_modes_prepare_and_present_their_values() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    use nfs_content::events::activities::{
+        DISQUALIFIED, DRIFT_CORNER_MAIN, DRIFT_CORNER_OUTRO, SPEED_RUN_LAUNCH, SPEED_RUN_MAIN,
+        SPEED_RUN_OUTRO,
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let content = Content::prepare(&mut index).unwrap();
+    let modes = content.modes().expect("activity modes");
+    assert_eq!(modes.len(), content.activities().len());
+    for activity in content.activities() {
+        let mode = modes.mode(activity.key).unwrap();
+        let (record, target) = match activity.family {
+            Family::SpeedRun => (
+                Record::SpeedRun { time_ms: 20_000 },
+                Target::SpeedRun {
+                    seconds: 30.,
+                    ms: 30_000,
+                },
+            ),
+            Family::DriftCorner => (
+                Record::DriftCorner { score: 4_000 },
+                Target::DriftCorner { score: 3_000 },
+            ),
+        };
+        let facts = replication::Facts {
+            target: Some(target),
+            record: Some(record),
+            passed: Some(true),
+            new_best: Some(true),
+            event_rep: 500,
+            ..Default::default()
+        };
+        for (index, logic) in mode.logics.iter().enumerate() {
+            let expected = match logic.layout.blueprint.as_str() {
+                SPEED_RUN_LAUNCH => 1,
+                SPEED_RUN_MAIN => 2,
+                DRIFT_CORNER_MAIN => 3,
+                SPEED_RUN_OUTRO | DRIFT_CORNER_OUTRO => 6,
+                DISQUALIFIED => 0,
+                _ => 0,
+            };
+            assert_eq!(
+                modes.values(activity.key, index, &facts).len(),
+                expected,
+                "{} {}",
+                activity.id,
+                logic.layout.blueprint
+            );
+            let querying = matches!(
+                logic.layout.blueprint.as_str(),
+                SPEED_RUN_MAIN | DRIFT_CORNER_MAIN
+            );
+            assert_eq!(
+                modes.collision_query(activity.key, index).is_some(),
+                querying,
+                "{}",
+                logic.layout.blueprint
+            );
+        }
+        assert_eq!(mode.started.len(), 1, "{}", activity.id);
     }
 }

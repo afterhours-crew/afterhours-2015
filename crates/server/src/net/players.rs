@@ -21,6 +21,8 @@ mod activation;
 mod activities;
 // Free-roam activity runs (speed runs, drift corners): `crate::activities`.
 mod activity_runs;
+// The runs' replicated game modes and logics (`activity_runs`).
+mod activity_modes;
 mod challenges;
 mod client_info;
 mod collectibles;
@@ -1626,6 +1628,7 @@ impl Listener for PlayerListener {
         let mut unsupported_logic = 0;
         let mut event_inputs = Vec::new();
         let mut activity_checkpoints = Vec::new();
+        let mut activity_mode_inputs = Vec::new();
         let mut cinematic_prompts = Vec::new();
         let mut glass = self.glass.clone();
         let mut customization = self.customization.clone();
@@ -2754,6 +2757,15 @@ impl Listener for PlayerListener {
                 Ok(false) => {}
                 Err(error) => return self.refuse_rpc(error, body),
             }
+            // A replicated activity's leave request or collision report.
+            match self.activity_mode_input(&players, body) {
+                Ok(Some(input)) => {
+                    activity_mode_inputs.push(input);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => return self.refuse_rpc(error, body),
+            }
             // A speed run's checkpoint crossing (`activity_runs`).
             match self.activity_checkpoint(&players, body) {
                 Ok(Some(crossing)) => {
@@ -3596,6 +3608,9 @@ impl Listener for PlayerListener {
         }
         for (participant, key) in cinematic_prompts {
             self.activity_runs.queue_prompt(participant, key);
+        }
+        for input in activity_mode_inputs {
+            self.activity_runs.queue_mode_input(input);
         }
         for input in event_inputs {
             if self.event_state.inputs.len() >= events::MAX_INPUTS {

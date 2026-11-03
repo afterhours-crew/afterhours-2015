@@ -13,9 +13,9 @@
 //! notifications whose categories the activity's details satisfy are set
 //! (the Activities gate among them), and cleared at its final state.
 //!
-//! Not sent (no owned source yet): the activity game mode's and state
-//! logics' creations and state calls, the launch logic's wrong-direction
-//! SyncedBool, HUD and screenshot events.
+//! Each run is replicated by `activity_modes` from the host model's events:
+//! its game mode, state logics and calls, the instance's set-controlled
+//! logics, their synchronized values and the networked events.
 use super::*;
 use crate::net::items::story::{Action, Request};
 use nfs_content::events::{activities::Family, discovery::Endpoint as Site};
@@ -53,6 +53,8 @@ pub(super) struct State {
     /// Drift values of the sessions registered in the world's scoring walk
     /// (`scoring::Hosted`), by participant.
     hosted_drift: BTreeMap<u16, crate::activities::Drift>,
+    /// The runs' replicated objects (`activity_modes`).
+    replication: super::activity_modes::State,
     /// The last inside value seen per (participant, activity volume).
     seen: BTreeMap<(u16, Site), bool>,
     /// Checkpoint crossings from the receive loop: (car, checkpoint, seconds).
@@ -74,6 +76,12 @@ pub(super) struct State {
     pub(super) overrides: Option<Overrides>,
 }
 impl State {
+    pub(super) fn replication(&self) -> &super::activity_modes::State {
+        &self.replication
+    }
+    pub(super) fn queue_mode_input(&mut self, input: super::activity_modes::Input) {
+        self.replication.queue(input);
+    }
     pub(super) fn failed(&mut self, key: u32) {
         self.requested.remove(&key);
     }
@@ -487,6 +495,7 @@ impl PlayerListener {
                 best: best.ok().flatten(),
             }
         };
+        let mut drifts = BTreeMap::new();
         for (&participant, (inside_now, sample, blocked, _, car)) in inputs {
             let inside = |volume: Site| inside_now.contains(&volume);
             // The drift core runs only in a drift corner's main state.
@@ -498,6 +507,9 @@ impl PlayerListener {
                 self.scoring_state.hosted.remove(&participant);
                 None
             };
+            if let Some(drift) = drift {
+                drifts.insert(participant, drift);
+            }
             let tick = crate::activities::Tick {
                 now,
                 sample: *sample,
@@ -511,7 +523,50 @@ impl PlayerListener {
         }
         for (participant, event) in events {
             let vehicle = inputs.get(&participant).and_then(|i| i.3.clone());
-            self.activity_event(state, content, progression, participant, vehicle, event)?;
+            self.activity_event(
+                state,
+                content,
+                progression,
+                participant,
+                vehicle,
+                event,
+                now,
+            )?;
+        }
+        // The replicated side: the instances' set-controlled logics, the
+        // drift chain, the client's leave and collision reports.
+        let inside = |participant: u16, volume: Site| {
+            inputs
+                .get(&participant)
+                .is_some_and(|i| i.0.contains(&volume))
+        };
+        let blocked = |participant: u16| inputs.get(&participant).is_none_or(|i| i.2);
+        let reported = match self.advance_activity_replication(
+            &mut state.runs,
+            &mut state.replication,
+            content,
+            &inside,
+            &blocked,
+            &drifts,
+            now,
+        ) {
+            Ok(events) => events,
+            Err(error) => {
+                tracing::warn!(?error, "activity replication step failed");
+                vec![]
+            }
+        };
+        for (participant, event) in reported {
+            let vehicle = inputs.get(&participant).and_then(|i| i.3.clone());
+            self.activity_event(
+                state,
+                content,
+                progression,
+                participant,
+                vehicle,
+                event,
+                now,
+            )?;
         }
         // Completions wait for room in the worker queue.
         while self.story_pending.len() < MAX_PENDING {
@@ -526,6 +581,7 @@ impl PlayerListener {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn activity_event(
         &mut self,
         state: &mut State,
@@ -534,8 +590,19 @@ impl PlayerListener {
         participant: u16,
         vehicle: Option<String>,
         event: crate::activities::Event,
+        now: f64,
     ) -> Result<(), replication::Error> {
         use crate::activities::Event;
+        if let Err(error) = self.replicate_activity(
+            &state.runs,
+            &mut state.replication,
+            content,
+            participant,
+            event,
+            now,
+        ) {
+            tracing::warn!(?error, participant, ?event, "activity replication refused");
+        }
         let id = |key: u32| content.activity(key).map_or("", |a| a.id.as_str());
         match event {
             Event::WrongDirection { key, on } => {
@@ -559,7 +626,7 @@ impl PlayerListener {
                 );
                 self.queue_activity_calls(calls);
             }
-            Event::Checkpoint { key, passed } => {
+            Event::Checkpoint { key, passed, .. } => {
                 tracing::info!(
                     participant,
                     activity = id(key),

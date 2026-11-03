@@ -2141,7 +2141,7 @@ impl PlayerListener {
     }
 
     /// The participant's car ID: the hash of its equipped vehicle's blueprint path.
-    fn event_car_id(&self, car: u16) -> Option<u32> {
+    pub(super) fn event_car_id(&self, car: u16) -> Option<u32> {
         let item = self
             .players
             .vehicle_item_of(HOST_SELECTOR as u8, self.persona, car)?;

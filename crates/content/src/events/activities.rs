@@ -1115,7 +1115,9 @@ fn outro_stopwatch(nodes: &[Node]) -> Result<f32, Error> {
 }
 
 mod mode;
-pub use mode::{ActivityMode, LogicOwner, ModeLogic};
+pub use mode::{
+    ActivityMode, GAME_MODE_STARTED, LogicOwner, ModeLogic, RemoteEvent, Roles, TAKE_SCREENSHOT,
+};
 
 #[cfg(test)]
 mod tests;

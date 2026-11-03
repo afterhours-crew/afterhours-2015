@@ -43,11 +43,11 @@
 //!   (0.0001 > |v|²) or a collision disqualifies. The chain and bank values
 //!   come from the drift score core, which the caller runs.
 //!
-//! Not run here (no host source, or no owned replication yet): the game
-//! mode's and state logics' replicated creations and state calls, the
-//! wrong-direction SyncedBool and HUD notifications, the speed-wall and
-//! screenshot networked events, and the collision query (its reports come
-//! from the replicated main-state logic).
+//! Replication (`replication`, driven by the listener's `activity_modes`)
+//! follows this model's events: the game mode, its state logics and calls,
+//! the instance's set-controlled logics, their synchronized values and the
+//! networked events. The collision query's reports come back from the
+//! replicated main-state logic (`Runs::collision`).
 use nfs_content::events::{
     activities::{Activity, DriftCornerRules, Ending, Family, SpeedRunRules},
     discovery::Endpoint,
@@ -76,11 +76,15 @@ pub struct Content {
     /// The cinematic collectibles' result rules; None leaves their prompts
     /// without a result.
     cinematic: Option<nfs_content::events::activities::CinematicRules>,
+    /// The activities' replicated game modes and logics; None runs the host
+    /// model without replicating it.
+    modes: Option<std::sync::Arc<replication::Modes>>,
 }
 impl PartialEq for Content {
     fn eq(&self, other: &Self) -> bool {
         self.content == other.content
             && self.cinematic == other.cinematic
+            && self.modes == other.modes
             && match (&self.drift, &other.drift) {
                 (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -104,6 +108,30 @@ impl Content {
                 "drift-corner score logic unavailable; drift corners bank nothing"
             ),
         }
+        let mut modes = Vec::with_capacity(prepared.content.activities.len());
+        for activity in &prepared.content.activities {
+            match index.activity_mode(activity) {
+                Ok(mode) => modes.push(mode),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        activity = activity.id,
+                        "activity game mode unresolved; activities are not replicated"
+                    );
+                    modes.clear();
+                    break;
+                }
+            }
+        }
+        if !modes.is_empty() {
+            match replication::Modes::new(modes) {
+                Ok(modes) => prepared.modes = Some(std::sync::Arc::new(modes)),
+                Err(error) => tracing::warn!(
+                    ?error,
+                    "activity game modes refused; activities are not replicated"
+                ),
+            }
+        }
         match index.cinematic_rules() {
             Ok(rules) => prepared.cinematic = Some(rules),
             Err(error) => tracing::warn!(
@@ -121,6 +149,7 @@ impl Content {
             content,
             drift: None,
             cinematic: None,
+            modes: None,
         })
     }
     pub fn with_cinematic(
@@ -132,6 +161,13 @@ impl Content {
     }
     pub fn cinematic(&self) -> Option<nfs_content::events::activities::CinematicRules> {
         self.cinematic
+    }
+    pub fn with_modes(mut self, modes: replication::Modes) -> Self {
+        self.modes = Some(std::sync::Arc::new(modes));
+        self
+    }
+    pub fn modes(&self) -> Option<&replication::Modes> {
+        self.modes.as_deref()
     }
     pub fn drift_score(&self) -> Option<&nfs_content::events::activities::DriftScore> {
         self.drift.as_deref()
@@ -373,6 +409,9 @@ pub enum Event {
     Checkpoint {
         key: u32,
         passed: usize,
+        /// The crossing's time since the main state's init, in ms
+        /// (truncated like the run's time).
+        time_ms: u32,
     },
     /// The main state ended into the outro.
     Finished {
@@ -575,6 +614,29 @@ impl Runs {
             Phase::Disqualified { .. } => View::Disqualified { key },
         })
     }
+    /// The participant's membership of an activity instance's sets: the
+    /// done set (launched since it last left the volume), a gate set of a
+    /// drift corner, and the corner's armed set (a gate set, or left the
+    /// last one within the armed time).
+    pub fn sets(&self, content: &Content, participant: u16, key: u32, now: f64) -> Sets {
+        let Some(state) = self.participants.get(&participant) else {
+            return Sets::default();
+        };
+        let armed_seconds = content.drift_corner_rules().map_or(0., |r| r.armed_seconds);
+        let is_corner = content
+            .activity(key)
+            .is_some_and(|a| a.family == Family::DriftCorner);
+        Sets {
+            done: state.done.contains(&key),
+            gated: is_corner
+                && state
+                    .gates
+                    .range((key, 0)..=(key, usize::MAX))
+                    .next()
+                    .is_some(),
+            armed: is_corner && state.armed(key, now, armed_seconds),
+        }
+    }
     /// Whether the speed run's wrong-direction flag is on for `key`.
     pub fn wrong_direction(&self, participant: u16, key: u32) -> bool {
         self.participants
@@ -680,14 +742,15 @@ impl Runs {
             return Ok(vec![]);
         }
         *next += 1;
+        // The main state's timer: seconds since its init, times 1000.
+        let time_ms = ((seconds - *since).max(0.) * 1000.).min(f64::from(u32::MAX)) as u32;
         let mut out = vec![Event::Checkpoint {
             key: run.key,
             passed: *next,
+            time_ms,
         }];
         if *next == activity.checkpoints.len() {
             let rules = content.speed_run_rules().ok_or(Error::Shape)?;
-            // The main state's timer: seconds since its init, times 1000.
-            let time_ms = ((seconds - *since).max(0.) * 1000.).min(f64::from(u32::MAX)) as u32;
             let record = Record::SpeedRun { time_ms };
             run.phase = Phase::Outro {
                 clock: Clock::new(rules.outro_seconds),
@@ -896,6 +959,14 @@ pub fn passes(activity: &Activity, record: Record, standing: Standing) -> bool {
         (Record::DriftCorner { score }, Target::DriftCorner { score: target }) => score >= target,
         _ => false,
     }
+}
+
+/// A participant's membership of one activity instance's sets.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Sets {
+    pub done: bool,
+    pub gated: bool,
+    pub armed: bool,
 }
 
 /// What the replicated state logics present of a participant's run.
@@ -1211,6 +1282,8 @@ impl DriftScorer {
         self.sessions.is_empty()
     }
 }
+
+pub mod replication;
 
 #[cfg(test)]
 mod tests;
