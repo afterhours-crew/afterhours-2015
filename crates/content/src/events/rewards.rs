@@ -157,21 +157,37 @@ pub(super) fn trial_cash_channel(game_mode: &str) -> Option<(&'static str, u32)>
     }
 }
 
-/// The failed attempt's cash; the passed amount must agree with the start
-/// area, as the first placement tier does for races.
-pub(super) fn failed_cash<S: Source>(
+/// The failed attempt's cash, and the passed payout when it differs from the
+/// start area. The passed cash must agree with the start area, as the first
+/// placement tier does for races, or the start area must show the trial's
+/// cash and REP channels swapped. The REP channel is `eventreprewards` at
+/// the first-tier port, which `reprewarddrifttrial` and
+/// `reprewardtimetrial` feed. The start area only reaches the map POI, so the
+/// payout is the channels' (drifttrial_025_pres, as driftcontest_028_pres).
+pub(super) fn trial_rewards<S: Source>(
     graph: &mut Graph<S>,
     bindings: &BTreeMap<Site, (Site, Binding)>,
     (asset, passed_port): (&str, u32),
-    passed: i32,
-) -> Result<i32, Error> {
+    start_area: Rewards,
+) -> Result<(i32, Option<Rewards>), Error> {
     let cash = channel(graph, bindings, asset)?;
     let paid = amount(graph, &cash, passed_port)?;
-    if paid != passed {
+    let failed = amount(graph, &cash, FAILED_CASH)?;
+    if paid == start_area.cash {
+        return Ok((failed, None));
+    }
+    let rep = channel(graph, bindings, REP)?;
+    let paid_rep = amount(graph, &rep, REP_PORTS[0])?;
+    if (paid, paid_rep) != (start_area.rep, start_area.cash) {
         return Err(bad(&format!(
-            "passed trial cash {paid} disagrees with the start area {passed} (the start area only \
-             feeds the map POI; the trial's passed REP payout channel is not read)"
+            "passed trial cash {paid} and REP {paid_rep} disagree with the start area {start_area:?}"
         )));
     }
-    amount(graph, &cash, FAILED_CASH)
+    Ok((
+        failed,
+        Some(Rewards {
+            cash: paid,
+            rep: paid_rep,
+        }),
+    ))
 }

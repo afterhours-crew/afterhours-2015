@@ -311,21 +311,19 @@ fn drift_contest_event_time_is_the_scene_authored_duration() {
     }
 }
 
+/// Every authored event of the playable families prepares: the last
+/// refusal (drifttrial_025_pres) pays its channels now. Refusal isolation
+/// (an `Err` per event becomes a `Refusal`, the batch continues) has no
+/// installed case left to exercise.
 #[test]
-fn a_refused_event_does_not_fail_the_others() {
+fn every_authored_playable_event_prepares() {
     let Some(mut installed) = installed() else {
         return;
     };
-    let prepared = installed.prepare(&[
-        "gameplay/gamemodes/sprint_race_007",
-        "gameplay/gamemodes/drifttrial_025_pres",
-    ]);
-    assert_eq!(prepared.contents().count(), 1);
-    assert_eq!(prepared.refused().len(), 1);
-    assert_eq!(
-        prepared.refused()[0].id,
-        "gameplay/gamemodes/drifttrial_025_pres"
-    );
+    let all: Vec<String> = installed.roster.iter().map(|e| e.id.clone()).collect();
+    let prepared = installed.prepare(&all.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    assert_eq!(prepared.contents().count(), 176, "of {} authored", all.len());
 }
 
 /// The installed build01 result contracts: Obj01 and Obj02 (the 007_nar and

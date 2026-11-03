@@ -767,12 +767,11 @@ fn every_prepared_drift_event_runs_start_to_finish() {
     for refused in prepared.refused() {
         eprintln!("refused {} {}", refused.id, refused.reason);
     }
-    // Refused (deferred): 025_pres pays passed cash 8000 while its start
-    // area (map POI only) shows 19500, and the trial's passed REP payout
-    // channel is not read.
-    let refused: Vec<_> = prepared.refused().iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(refused, ["gameplay/gamemodes/drifttrial_025_pres"]);
-    assert!(prepared.refused()[0].reason.contains("map POI"));
+    // Every variant prepares: 025_pres pays its channels (passed cash 8000
+    // from `drifttrialcashreward`, REP 19500 from `reprewarddrifttrial` into
+    // `eventreprewards`) while its start area (map POI only) shows the pair
+    // swapped, as driftcontest_028_pres does.
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
     // The prestige variants now prepared: targets from the prestige config,
     // the 030_pres contest time from its Float entity, 028_pres paying its
     // channels (its map POI shows cash and REP swapped).
@@ -794,6 +793,10 @@ fn every_prepared_drift_event_runs_start_to_finish() {
     let pres = event("gameplay/gamemodes/driftcontest_028_pres");
     let first = pres.placement_rewards.unwrap()[0];
     assert_eq!((first.cash, first.rep), (8000, 19_500));
+    assert_eq!((pres.rewards.cash, pres.rewards.rep), (19_500, 8000));
+    let pres = event("gameplay/gamemodes/drifttrial_025_pres");
+    let paid = pres.placement_rewards.expect("the trial pays its channels")[3];
+    assert_eq!((paid.cash, paid.rep), (8000, 19_500));
     assert_eq!((pres.rewards.cash, pres.rewards.rep), (19_500, 8000));
     let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
     let world = world(&mut installed, &sprint);
