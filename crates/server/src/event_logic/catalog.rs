@@ -134,6 +134,15 @@ impl Catalog {
     pub fn at_start(&self, endpoint: Endpoint) -> Option<&Content> {
         self.get(*self.starts.get(&endpoint)?)
     }
+    /// Narrative record ID to standard event ID for every prepared story
+    /// variant, for correcting records an earlier build kept under the
+    /// narrative ID (see `nfs_services::event_rewards::fold_narrative`).
+    pub fn narrative_events(&self) -> BTreeMap<u32, u32> {
+        self.iter()
+            .filter(|c| c.record_id() != c.standard_event())
+            .map(|c| (c.record_id(), c.standard_event()))
+            .collect()
+    }
     pub fn discovery_notifications(&self) -> &BTreeSet<Endpoint> {
         &self.discovery
     }

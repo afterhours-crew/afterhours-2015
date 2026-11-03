@@ -196,7 +196,12 @@ fn narrative_progress_is_keyed_by_the_standard_event_the_client_holds() {
     assert_eq!(
         content.record_id(),
         3_196_290_035,
-        "statistics keep the record ID"
+        "the catalog keys the narrative record ID"
+    );
+    assert_eq!(
+        content.standard_event(),
+        1_761_118_161,
+        "completions record under the standard event (E1283)"
     );
     let (listener, car) = raced_listener();
     let properties = std::collections::BTreeMap::new();
