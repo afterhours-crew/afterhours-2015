@@ -28,6 +28,17 @@
 //!            "controls": [steering, throttle, brake, handbrake] (raw chassis
 //!            control values 7..=10, optional)}]
 //!
+//! Optional exact inputs: `tick_origin_ms` selects the world grid epoch;
+//! participant `starts_ms` maps each session name to its activation time.
+//! These times must be justified separately from replicated publication times.
+//! Participant `owned` supplies an UpdateItems `items` path, installed catalog
+//! `content` directory, `vehicle` item ID and optional `nitrous_start_ms`.
+//! `nitrous_requests` contain arrival `t_ms`, `active`, and `client_seconds`.
+//! Samples may supply `clock` and complete `wire_controls` using the canonical
+//! PhysicsControls field names. Partial wheel reports retain measured history.
+//! Owned inputs require the shared schedule without lag/lookahead overrides.
+//! Missing inputs remain absent; the tool does not infer them from awards.
+//!
 //! Vehicle queries see the latest velocity with the pose of one world tick
 //! earlier, as the server does (`Players::pose_at`); `REPLAY_POSE=latest`
 //! pairs both from the same sample, `REPLAY_POSE=previous` takes the pose of
@@ -46,7 +57,7 @@ use nfs_world::{
     scoring::{
         delay::Sequence,
         donut,
-        interpreter::{Category, Inputs, Output, Session, Vehicle, walk_delays},
+        interpreter::{Category, Inputs, Output, Session, walk_delays},
         participant_sets::Change,
         program::Program,
         road_network::Network,
@@ -54,6 +65,14 @@ use nfs_world::{
     },
 };
 use serde_json::json;
+#[path = "drift_score_replay/input.rs"]
+mod input;
+use input::{NitrousRequest, OwnedSpec, WireControls};
+use nfs_server::scoring::input::Nitrous;
+use nfs_world::scoring::stats::Stats;
+#[cfg(test)]
+#[path = "drift_score_replay/input_tests.rs"]
+mod input_tests;
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, sync::Arc};
 
 /// Replay settings; the binary takes them from the `REPLAY_*` variables.
@@ -92,7 +111,7 @@ fn emit(record: serde_json::Value) {
     });
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 struct Sample {
     t_ms: u64,
     position: [f32; 3],
@@ -105,6 +124,11 @@ struct Sample {
     controls: Option<[u16; 4]>,
     #[serde(default)]
     revision: Option<u32>,
+    /// Full decoded chassis controls. Never reconstructed from score outputs.
+    #[serde(default)]
+    wire_controls: Option<WireControls>,
+    #[serde(default)]
+    clock: Option<f64>,
 }
 
 /// A pose: orientation quaternion and position.
@@ -117,6 +141,9 @@ struct Spec {
     #[serde(default)]
     timer_start_ms: u64,
     participants: Vec<ParticipantSpec>,
+    /// Explicit world-grid epoch in the same time domain as samples.
+    #[serde(default)]
+    tick_origin_ms: f64,
     /// Client query reports, each to one session's serializer selector.
     #[serde(default)]
     reports: Vec<ReportSpec>,
@@ -140,6 +167,14 @@ struct ParticipantSpec {
     human: bool,
     samples: PathBuf,
     sessions: Vec<String>,
+    /// Omitted kinds start at the first sample, preserving legacy fixtures.
+    /// Creation publication alone does not establish this activation time.
+    #[serde(default)]
+    starts_ms: BTreeMap<String, u64>,
+    #[serde(default)]
+    owned: Option<OwnedSpec>,
+    #[serde(default)]
+    nitrous_requests: Vec<NitrousRequest>,
 }
 
 const TICK_SECONDS: f32 = 1.0 / 30.0;
@@ -157,6 +192,9 @@ struct Running {
     timed: Option<TimedChannel>,
     /// RPC selector of each serializer to its graph node.
     selectors: BTreeMap<u16, u16>,
+    start_ms: u64,
+    started: bool,
+    initial_sets: Vec<Change>,
 }
 
 struct Rider {
@@ -164,6 +202,11 @@ struct Rider {
     samples: Vec<Sample>,
     next: usize,
     last_ms: Option<u64>,
+    stats: Option<Stats>,
+    nitrous: Option<Nitrous>,
+    requests: Vec<NitrousRequest>,
+    next_request: usize,
+    reported: bool,
 }
 
 fn names(program: &Program) -> Arc<Vec<String>> {
@@ -211,20 +254,31 @@ fn inputs(
     road: &Network,
     now: f64,
 ) -> Result<Inputs, Failure> {
-    let mut vehicle = Vehicle::from_motion(
+    let mut vehicle = nfs_server::scoring::input::vehicle(
         1,
         &Motion {
             identity: 0,
-            revision: 0,
+            revision: sample.revision.unwrap_or(0),
             position: sample.position,
             quaternion: sample.quaternion,
             velocity: sample.velocity,
             angular_velocity: sample.angular_velocity,
         },
+        sample
+            .wire_controls
+            .as_ref()
+            .map(WireControls::wire)
+            .as_ref(),
+        None,
     )?;
-    vehicle.airborne = Some(sample.airborne);
-    vehicle.state_3c230e35 = Some(sample.crashed);
+    if sample.wire_controls.is_none() {
+        vehicle.airborne = Some(sample.airborne);
+        vehicle.state_3c230e35 = Some(sample.crashed);
+    }
     if let Some(raw) = sample.controls {
+        if sample.wire_controls.is_some() {
+            return Err("ambiguous chassis controls".into());
+        }
         let mut wire = PhysicsControls {
             value3: 0,
             value6: 0,
@@ -259,6 +313,119 @@ fn inputs(
         now,
         time_scale: 1.0,
     })
+}
+
+/// Add only owned inputs to the measured chassis snapshot.
+fn rider_inputs(
+    rider: &Rider,
+    index: usize,
+    road: &Network,
+    now_ms: f64,
+    posed: bool,
+) -> Result<Inputs, Failure> {
+    let sample = &rider.samples[index];
+    let mut result = inputs(
+        rider.id,
+        sample,
+        posed.then(|| pose(&rider.samples, index, now_ms)).flatten(),
+        road,
+        now_ms / 1000.,
+    )?;
+    result.stats = rider.stats;
+    if let Some(vehicle) = result.vehicle.as_mut() {
+        vehicle.nos = rider.nitrous.as_ref().map(Nitrous::sample);
+    }
+    Ok(result)
+}
+
+fn publish(t_ms: f64, run: &Running, out: &Output, riders: &mut [Rider]) -> Result<(), Failure> {
+    if let Some(nitrous) = riders
+        .iter_mut()
+        .find(|r| r.id == run.participant)
+        .and_then(|r| r.nitrous.as_mut())
+    {
+        nitrous.merge_buildup(out.buildup)?;
+    }
+    print(t_ms, run, out);
+    Ok(())
+}
+
+/// Activation is an explicit input, delivered at its exact time before the
+/// next fixed walk. This is not inferred from a replicated creation timestamp.
+fn activate_due(
+    running: &mut [Running],
+    riders: &mut [Rider],
+    road: &Network,
+    through_ms: f64,
+) -> Result<(), Failure> {
+    let mut due: Vec<_> = running
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !r.started && r.start_ms as f64 <= through_ms)
+        .map(|(i, r)| (r.start_ms, i))
+        .collect();
+    due.sort();
+    for (at, i) in due {
+        for rider in &mut *riders {
+            rider.reported |= rider.accept_until(at as f64)?;
+        }
+        let rider = riders
+            .iter()
+            .find(|r| r.id == running[i].participant)
+            .ok_or("activation participant")?;
+        let index = rider
+            .next
+            .checked_sub(1)
+            .ok_or("activation before first measured sample")?;
+        let inputs = rider_inputs(rider, index, road, at as f64, false)?;
+        let run = &mut running[i];
+        let out = run.session.start(&inputs)?;
+        run.started = true;
+        publish(at as f64, run, &out, riders)?;
+        if !run.initial_sets.is_empty() {
+            let out = run
+                .session
+                .import_participant_sets(&run.initial_sets, &inputs)?;
+            publish(at as f64, run, &out, riders)?;
+        }
+    }
+    Ok(())
+}
+
+/// Legacy fixtures activate at their first sample without accepting that
+/// sample into the arrival cursor. In particular, lag must not read ahead.
+fn activate_legacy(
+    running: &mut [Running],
+    riders: &mut [Rider],
+    road: &Network,
+) -> Result<(), Failure> {
+    for run in running {
+        let rider = riders
+            .iter()
+            .find(|r| r.id == run.participant)
+            .ok_or("activation participant")?;
+        let at = rider.samples[0].t_ms;
+        let inputs = rider_inputs(rider, 0, road, at as f64, false)?;
+        let out = run.session.start(&inputs)?;
+        run.started = true;
+        publish(at as f64, run, &out, riders)?;
+        if !run.initial_sets.is_empty() {
+            let out = run
+                .session
+                .import_participant_sets(&run.initial_sets, &inputs)?;
+            publish(at as f64, run, &out, riders)?;
+        }
+    }
+    Ok(())
+}
+
+fn previous_tick(begin: u64, origin_ms: f64) -> u64 {
+    if origin_ms == 0. {
+        // Preserve exact boundaries without floating division or overflow.
+        (begin / 1000) * 30 + (begin % 1000) * 30 / 1000
+    } else {
+        ((begin as f64 - origin_ms) * 30. / 1000.).floor() as u64
+    }
 }
 
 fn main() -> Result<(), Failure> {
@@ -301,14 +468,32 @@ fn replay(game_dir: &str, spec: &Spec) -> Result<(), Failure> {
         }
         None => None,
     };
+    let extended = spec
+        .participants
+        .iter()
+        .any(|p| p.owned.is_some() || !p.starts_ms.is_empty() || !p.nitrous_requests.is_empty());
+    if !spec.tick_origin_ms.is_finite()
+        || (extended && (settings.session_delays || settings.tick50 || settings.lag_ms != 0.))
+    {
+        return Err(
+            "owned/activation inputs require the shared arrival schedule without lag or lookahead"
+                .into(),
+        );
+    }
     let sequence = Sequence::new();
     let mut running: Vec<Running> = Vec::new();
     let mut riders: Vec<Rider> = Vec::new();
     for p in &spec.participants {
         let samples: Vec<Sample> = serde_json::from_slice(&std::fs::read(&p.samples)?)?;
-        if samples.is_empty() {
-            return Err("no samples".into());
+        if samples.is_empty() || samples.windows(2).any(|w| w[0].t_ms > w[1].t_ms) {
+            return Err("empty or unsorted samples".into());
         }
+        if p.starts_ms.keys().any(|kind| !p.sessions.contains(kind))
+            || p.nitrous_requests.windows(2).any(|w| w[0].t_ms > w[1].t_ms)
+        {
+            return Err("unknown activation kind or unsorted requests".into());
+        }
+        let (stats, nitrous) = input::owned(p.owned.as_ref(), &mut index)?;
         for kind in &p.sessions {
             let (program, categories, timed, bind, fields): (
                 Arc<Program>,
@@ -380,26 +565,8 @@ fn replay(game_dir: &str, spec: &Spec) -> Result<(), Failure> {
                     }
                 }
             }
-            let first = inputs(
-                p.id,
-                &samples[0],
-                None,
-                &road,
-                samples[0].t_ms as f64 / 1000.,
-            )?;
-            let start = session.start(&first)?;
-            let mut run = Running {
-                participant: p.id,
-                name: kind.clone(),
-                session,
-                names: names(&program),
-                categories,
-                timed,
-                selectors: selectors(&fields),
-            };
-            print(samples[0].t_ms as f64, &run, &start);
-            if let (Some(links), true) = (bind, p.human) {
-                let changes: Vec<Change> = links
+            let initial_sets = if let (Some(links), true) = (bind, p.human) {
+                links
                     .player_sets
                     .iter()
                     .map(|set| Change {
@@ -407,12 +574,22 @@ fn replay(game_dir: &str, spec: &Spec) -> Result<(), Failure> {
                         participant: p.id,
                         member: true,
                     })
-                    .collect();
-                if !changes.is_empty() {
-                    let out = run.session.import_participant_sets(&changes, &first)?;
-                    print(samples[0].t_ms as f64, &run, &out);
-                }
-            }
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let run = Running {
+                participant: p.id,
+                name: kind.clone(),
+                session,
+                names: names(&program),
+                categories,
+                timed,
+                selectors: selectors(&fields),
+                start_ms: p.starts_ms.get(kind).copied().unwrap_or(samples[0].t_ms),
+                started: false,
+                initial_sets,
+            };
             running.push(run);
         }
         riders.push(Rider {
@@ -420,6 +597,11 @@ fn replay(game_dir: &str, spec: &Spec) -> Result<(), Failure> {
             samples,
             next: 0,
             last_ms: None,
+            stats,
+            nitrous,
+            requests: p.nitrous_requests.clone(),
+            next_request: 0,
+            reported: false,
         });
     }
     let event_time = event.as_ref().and_then(|e| e.game_mode.event_time);
@@ -433,15 +615,23 @@ fn replay(game_dir: &str, spec: &Spec) -> Result<(), Failure> {
         .filter_map(|r| r.samples.last().map(|s| s.t_ms))
         .max()
         .ok_or("no participants")?;
+    if spec.tick_origin_ms > begin as f64 {
+        return Err("grid epoch after first sample".into());
+    }
+    if extended {
+        activate_due(&mut running, &mut riders, &road, begin as f64)?;
+    } else {
+        activate_legacy(&mut running, &mut riders, &road)?;
+    }
     if shared {
         let mut reports: Vec<&ReportSpec> = spec.reports.iter().collect();
         reports.sort_by_key(|r| r.t_ms);
         let mut next_report = 0;
         // Walk k at k/30 s on the absolute world grid.
-        let mut tick = begin * 30 / 1000;
+        let mut tick = previous_tick(begin, spec.tick_origin_ms);
         loop {
             tick += 1;
-            let now_ms = tick as f64 * TICK_MS;
+            let now_ms = spec.tick_origin_ms + tick as f64 * TICK_MS;
             if now_ms > end as f64 {
                 break;
             }
@@ -454,25 +644,31 @@ fn replay(game_dir: &str, spec: &Spec) -> Result<(), Failure> {
             } else {
                 now_ms
             } - lag_ms;
+            if extended {
+                activate_due(&mut running, &mut riders, &road, now_ms)?;
+            }
             let mut current: BTreeMap<u64, Inputs> = BTreeMap::new();
             for rider in &mut riders {
-                while rider.next < rider.samples.len()
-                    && rider.samples[rider.next].t_ms as f64 <= sample_ms
-                {
-                    rider.last_ms = Some(rider.samples[rider.next].t_ms);
-                    rider.next += 1;
-                }
+                rider.reported |= rider.accept_until(sample_ms)?;
                 if let Some(index) = rider.next.checked_sub(1) {
-                    current.insert(
-                        rider.id,
-                        inputs(
-                            rider.id,
-                            &rider.samples[index],
-                            pose(&rider.samples, index, sample_ms),
-                            &road,
-                            now_ms / 1000.,
-                        )?,
-                    );
+                    let mut value = rider_inputs(rider, index, &road, now_ms, false)?;
+                    // Preserve legacy pose lookup's independently configured sample time.
+                    if let Some((quaternion, position)) = pose(&rider.samples, index, sample_ms) {
+                        let basis = basis_from_quaternion(quaternion)
+                            .map_err(|e| format!("pose: {e:?}"))?;
+                        value.vehicle.as_mut().ok_or("vehicle input")?.transform =
+                            [basis[0], basis[1], basis[2], position];
+                        let v = value.vehicle.as_ref().unwrap();
+                        value.road = road.sample(
+                            position,
+                            v.velocity,
+                            nfs_world::scoring::road_network::Heading {
+                                side: basis[0],
+                                forward: basis[2],
+                            },
+                        )?;
+                    }
+                    current.insert(rider.id, value);
                 }
             }
             // Recorded client reports up to the sample time, before pass 0.
@@ -482,15 +678,57 @@ fn replay(game_dir: &str, spec: &Spec) -> Result<(), Failure> {
                 let Some(inputs) = current.get(&report.participant) else {
                     continue;
                 };
-                for run in running
-                    .iter_mut()
-                    .filter(|r| r.participant == report.participant && r.name == report.session)
-                {
+                for run in running.iter_mut().filter(|r| {
+                    r.started && r.participant == report.participant && r.name == report.session
+                }) {
                     let out = deliver(run, report, inputs)?;
-                    print(now_ms, run, &out);
+                    publish(now_ms, run, &out, &mut riders)?;
                 }
             }
-            for run in &mut running {
+            // Deliver every accepted start/release snapshot before any world
+            // query walk; these notifications do not advance unrelated delays.
+            for rider_index in 0..riders.len() {
+                let rider = &mut riders[rider_index];
+                let transitions = if std::mem::take(&mut rider.reported) {
+                    rider
+                        .nitrous
+                        .as_mut()
+                        .map(Nitrous::take_transitions)
+                        .unwrap_or_default()
+                } else {
+                    Default::default()
+                };
+                let id = rider.id;
+                for sample in transitions {
+                    let inputs = current
+                        .get_mut(&id)
+                        .ok_or("nitrous without chassis input")?;
+                    inputs
+                        .vehicle
+                        .as_mut()
+                        .ok_or("nitrous without vehicle")?
+                        .nos = Some(sample);
+                    for run in running
+                        .iter_mut()
+                        .filter(|r| r.started && r.participant == id)
+                    {
+                        let out = run.session.update_nitrous(inputs)?;
+                        publish(now_ms, run, &out, &mut riders)?;
+                    }
+                }
+                let rider = &mut riders[rider_index];
+                if rider
+                    .last_ms
+                    .is_some_and(|last| now_ms <= last as f64 + 500.)
+                    && let Some(nitrous) = &mut rider.nitrous
+                {
+                    nitrous.advance_to(now_ms)?;
+                    if let Some(vehicle) = current.get_mut(&id).and_then(|v| v.vehicle.as_mut()) {
+                        vehicle.nos = Some(nitrous.sample());
+                    }
+                }
+            }
+            for run in running.iter_mut().filter(|r| r.started) {
                 let Some(inputs) = current.get(&run.participant) else {
                     continue;
                 };
@@ -502,7 +740,7 @@ fn replay(game_dir: &str, spec: &Spec) -> Result<(), Failure> {
                         &[(timed.left, Value::Float(left))],
                         inputs,
                     )?;
-                    print(now_ms, run, &out);
+                    publish(now_ms, run, &out, &mut riders)?;
                 }
                 let fresh = riders
                     .iter()
@@ -513,7 +751,7 @@ fn replay(game_dir: &str, spec: &Spec) -> Result<(), Failure> {
                     });
                 if fresh {
                     let out = run.session.tick_queries(TICK_SECONDS, inputs)?;
-                    print(now_ms, run, &out);
+                    publish(now_ms, run, &out, &mut riders)?;
                 } else if stale_stop {
                     // REPLAY_STALE=stop: a car without a recent sample is held
                     // at rest, so its queries see no drift during the gap.
@@ -523,13 +761,13 @@ fn replay(game_dir: &str, spec: &Spec) -> Result<(), Failure> {
                         vehicle.angular_velocity = [0.; 3];
                     }
                     let out = run.session.tick_queries(TICK_SECONDS, &held)?;
-                    print(now_ms, run, &out);
+                    publish(now_ms, run, &out, &mut riders)?;
                 }
             }
             let outputs = {
                 let mut sessions: Vec<(&mut Session, &Inputs)> = Vec::new();
                 let mut owners = Vec::new();
-                for (i, run) in running.iter_mut().enumerate() {
+                for (i, run) in running.iter_mut().enumerate().filter(|(_, r)| r.started) {
                     if let Some(inputs) = current.get(&run.participant) {
                         owners.push(i);
                         sessions.push((&mut run.session, inputs));
@@ -541,7 +779,7 @@ fn replay(game_dir: &str, spec: &Spec) -> Result<(), Failure> {
                     .collect::<Vec<_>>()
             };
             for (i, out) in outputs {
-                print(now_ms, &running[i], &out);
+                publish(now_ms, &running[i], &out, &mut riders)?;
             }
         }
     } else {

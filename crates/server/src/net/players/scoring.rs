@@ -17,10 +17,12 @@
 //! entity and flushed as one section at a bounded rate when the queue has
 //! room, so the driving traffic and the send window are never starved.
 use super::*;
+use crate::scoring::input;
+pub(in crate::net) use crate::scoring::input::Nitrous;
 use crate::scoring::{Content, TIME_SCALE, Which};
-use nfs_world::items::Derived;
-use nfs_world::nitrous_fuel::{Buildup, Fuel};
-use nfs_world::scoring::nos::Sample as NitrousSample;
+#[cfg(test)]
+use nfs_world::nitrous_fuel::Buildup;
+use nfs_world::nitrous_fuel::Fuel;
 use nfs_world::{
     logic::{EntityRef, Fire},
     participants::HostRpc,
@@ -41,7 +43,7 @@ pub(super) mod drift;
 /// splitter; E887).
 pub const ROOT_DISABLED: u32 = 0xfc4b_bbb4;
 const MAX_LIVE: usize = 16;
-pub(super) const MAX_QUEUED_REPORTS: usize = 64;
+pub(super) const MAX_QUEUED_REPORTS: usize = input::MAX_TRANSITIONS;
 const MAX_PENDING_AWARDS: usize = 32;
 /// One engine update. Elapsed time is covered in steps of this size, like
 /// the client's fixed update, so short periodic delays fire once per step.
@@ -243,95 +245,6 @@ impl Clock {
 
 /// A commit that has not answered by then releases its held output.
 const HOLD_LIMIT_MS: u64 = 2_000;
-
-/// One car's nitrous fuel and the world time it was last advanced to.
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::net) struct Nitrous {
-    pub fuel: Fuel,
-    pub buildup: Buildup,
-    pub transitions: VecDeque<NitrousSample>,
-    pub last_ms: f64,
-    pub clock: Option<(f64, u64)>,
-}
-impl Nitrous {
-    pub fn sample(&self) -> NitrousSample {
-        NitrousSample {
-            engaged: self.fuel.engaged(),
-            level: self.fuel.fraction(),
-            capacity: self.fuel.capacity(),
-        }
-    }
-    pub fn observe_clock(&mut self, clock: f64, now_ms: u64) {
-        if clock.is_finite() && clock >= 0.0 {
-            self.clock = Some((clock, now_ms));
-        }
-    }
-    pub fn advance_to(&mut self, now_ms: f64) -> Result<(), nfs_world::scoring::Error> {
-        if !now_ms.is_finite() {
-            return Err(nfs_world::scoring::Error::NonFinite);
-        }
-        if now_ms <= self.last_ms {
-            return Ok(());
-        }
-        let mut remaining =
-            ((now_ms - self.last_ms) / 1000.0).min(f64::from(MAX_TICK_SECONDS)) as f32;
-        let mut fuel = self.fuel.clone();
-        let mut buildup = self.buildup;
-        while remaining > 0.0 {
-            let step = remaining.min(TICK_SECONDS);
-            fuel.tick(step, buildup)?;
-            if !fuel.engaged() {
-                buildup.near_misses = 0;
-                buildup.cop_slams = 0;
-            }
-            remaining -= step;
-        }
-        self.fuel = fuel;
-        self.last_ms = now_ms;
-        if !self.fuel.engaged() {
-            self.buildup = Buildup::default();
-        }
-        Ok(())
-    }
-    pub fn request(
-        &mut self,
-        active: bool,
-        client_seconds: f32,
-        now_ms: u64,
-    ) -> Result<(), nfs_world::scoring::Error> {
-        if !client_seconds.is_finite() || client_seconds < 0.0 {
-            return Err(nfs_world::scoring::Error::Bound);
-        }
-        if active == self.fuel.engaged() {
-            return Ok(());
-        }
-        if self.transitions.len() >= MAX_QUEUED_REPORTS {
-            return Err(nfs_world::scoring::Error::Bound);
-        }
-        let mut next = self.clone();
-        next.advance_to(now_ms as f64)?;
-        // Anchor the game clock to this car's last accepted chassis report.
-        // An old/missing anchor uses arrival time only. Compensation is bounded
-        // independently of arbitrary finite timestamps in a client request.
-        let late = next
-            .clock
-            .filter(|&(_, at)| now_ms >= at && now_ms - at <= 500)
-            .map(|(clock, at)| {
-                ((clock + (now_ms - at) as f64 / 1000.0) as f32 - client_seconds)
-                    .clamp(0.0, MAX_TICK_SECONDS)
-            })
-            .unwrap_or(0.0);
-        if let Some(level) = next.fuel.request_late(active, late)? {
-            next.transitions.push_back(NitrousSample {
-                engaged: active,
-                level,
-                capacity: next.fuel.capacity(),
-            });
-        }
-        *self = next;
-        Ok(())
-    }
-}
 
 #[cfg(test)]
 mod flush_tests {
@@ -968,11 +881,9 @@ impl PlayerListener {
         let physics = players
             .vehicle_physics(HOST_SELECTOR as u8, self.persona, car)
             .map_err(fail("vehicle physics"))?;
-        let mut vehicle =
-            Vehicle::from_physics(u32::from(car), &physics).map_err(fail("vehicle basis"))?;
-        vehicle.nos = nitrous.map(Nitrous::sample);
-        vehicle.burnout = nfs_world::scoring::burnout::Controls::from_wire(&physics.controls, None)
-            .map_err(fail("burnout controls"))?;
+        let motion = physics.decode([0.; 3]).map_err(fail("vehicle motion"))?;
+        let vehicle = input::vehicle(u32::from(car), &motion, Some(&physics.controls), nitrous)
+            .map_err(fail("vehicle inputs"))?;
         // Road measurements from the installed network (E916); absent without
         // a network or off the network, which preserves the query state.
         let road = road_sample(content, &vehicle)?;
@@ -1014,44 +925,11 @@ impl PlayerListener {
         players: &Players,
         car: u16,
     ) -> Option<Stats> {
-        let catalog = content.items()?;
-        let items = &self.inventory.as_ref()?.items;
-        let item =
-            items
-                .items
-                .get(&players.vehicle_item_of(HOST_SELECTOR as u8, self.persona, car)?)?;
-        let Derived::RaceVehicle {
-            max_hp,
-            zero_to_sixty,
-            top_speed_mph,
-            ..
-        } = &item.derived
-        else {
-            return None;
-        };
-        let Some(Derived::RaceVehicle {
-            max_hp: stock_max_hp,
-            zero_to_sixty: stock_zero_to_sixty,
-            top_speed_mph: stock_top_speed_mph,
-            ..
-        }) = catalog
-            .definition(&item.definition)
-            .ok()?
-            .default_derived
-            .as_ref()
-        else {
-            return None;
-        };
-        let stats = Stats {
-            max_hp: *max_hp,
-            stock_max_hp: *stock_max_hp,
-            top_speed_mph: *top_speed_mph,
-            stock_top_speed_mph: *stock_top_speed_mph,
-            zero_to_sixty: f32::from_bits(*zero_to_sixty),
-            stock_zero_to_sixty: f32::from_bits(*stock_zero_to_sixty),
-        };
-        stats.validate().ok()?;
-        Some(stats)
+        input::owned_stats(
+            &self.inventory.as_ref()?.items,
+            content.items()?,
+            players.vehicle_item_of(HOST_SELECTOR as u8, self.persona, car)?,
+        )
     }
 
     /// Decode one incoming RPC against the live query bindings. `Some` means
@@ -1119,8 +997,7 @@ impl PlayerListener {
             && let Some(nitrous) = state.nitrous.get_mut(&live.car)
         {
             nitrous
-                .buildup
-                .merge(output.buildup)
+                .merge_buildup(output.buildup)
                 .map_err(fail("nitrous buildup"))?;
         }
         // Boolean synchronized changes are the HUD flags (category and
@@ -1269,13 +1146,7 @@ impl PlayerListener {
             );
             state.nitrous.insert(
                 car,
-                Nitrous {
-                    fuel,
-                    buildup: Buildup::default(),
-                    transitions: VecDeque::new(),
-                    last_ms: now_ms as f64,
-                    clock: None,
-                },
+                Nitrous::new(fuel, now_ms as f64).map_err(fail("nitrous start"))?,
             );
         }
         state.live.insert(
@@ -1738,7 +1609,7 @@ impl PlayerListener {
                 let transitions = state
                     .nitrous
                     .get_mut(&car)
-                    .map(|n| std::mem::take(&mut n.transitions))
+                    .map(Nitrous::take_transitions)
                     .unwrap_or_default();
                 let kinds: Vec<Which> = state.live[&participant]
                     .entities

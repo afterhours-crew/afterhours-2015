@@ -62,10 +62,9 @@ fn merge(old: &mut Option<Update>, new: Option<Update>) {
                 // The optional tire block is a partial control update, not a
                 // reset. Native chassis reports leave those measurements alone
                 // when the block is absent (041c8b70/041cadd0).
-                if physics.controls.wheel_pairs.is_none() {
-                    physics.controls.wheel_pairs =
-                        a.physics.as_ref().and_then(|old| old.controls.wheel_pairs);
-                }
+                physics
+                    .controls
+                    .retain_wheels(a.physics.as_ref().map(|old| &old.controls));
                 a.physics = Some(physics);
             }
             field(&mut a.flag, b.flag);
