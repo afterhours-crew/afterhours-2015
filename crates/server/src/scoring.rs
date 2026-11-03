@@ -63,6 +63,12 @@ impl Which {
     pub fn is_event(self) -> bool {
         matches!(self, Self::Event | Self::EventFor(_))
     }
+    /// Whether the event creates and deletes this kind's entity with its
+    /// other logics (the driving-style participant and a drift family's
+    /// score logic), so retiring the kind must not delete it again.
+    pub fn event_owned(self) -> bool {
+        self.is_event() || matches!(self, Self::EventLogic(_))
+    }
 }
 
 /// The event driving-style participant and its update binding.
