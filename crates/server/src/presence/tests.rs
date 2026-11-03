@@ -387,3 +387,32 @@ fn content_must_report_every_bool_once() {
     assert!(Content::new(layout(), empty).is_err(), "no category");
     assert!(Content::new(layout(), vec![one(2), one(3), one(4)]).is_ok());
 }
+
+#[test]
+fn create_at_the_join_once_and_advance_keeps_that_logic() {
+    let content = content();
+    let mut players = Players::default();
+    let participant = join(&mut players, PERSONA, 0);
+    let mut state = State::default();
+    // Before its scene exists the join cannot create it; the tick does later.
+    assert_eq!(state.create(&content, &mut players, participant), Ok(None));
+    assert_eq!(state.ghost(participant), None);
+    scene(&mut players);
+    let record = state
+        .create(&content, &mut players, participant)
+        .unwrap()
+        .expect("created with the join");
+    assert!(record.initial.is_some());
+    assert_eq!(state.ghost(participant), Some(record.id));
+    // A repeated join and the next tick create nothing more.
+    assert_eq!(state.create(&content, &mut players, participant), Ok(None));
+    let records = state
+        .advance(&content, &mut players, &[participant], 0, holding(&[]))
+        .unwrap();
+    assert!(records.is_empty(), "{records:?}");
+    assert_eq!(state.ghost(participant), Some(record.id));
+    // Disabled reporting creates nothing for a later participant.
+    let other = join(&mut players, PERSONA + 1, 1);
+    state.disable();
+    assert_eq!(state.create(&content, &mut players, other), Ok(None));
+}
