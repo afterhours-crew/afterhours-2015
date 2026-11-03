@@ -179,7 +179,7 @@ struct Race {
     car: u16,
     phase: Phase,
     logics: BTreeMap<Logic, u16>,
-    /// Event-scene and Events-scene logics created with the game mode.
+    /// Events-scene logics owned by the held game mode.
     scene: Vec<u16>,
     sequence: Option<(Sequence, u16, bool)>,
     start: Option<f64>,
@@ -212,6 +212,10 @@ struct Race {
 struct Entry {
     areas: BTreeMap<u32, Area>,
     race: Option<Race>,
+    /// Starting and telemetry children of each event's selected participant
+    /// set. Selection replaces that event's set; leaving its mode does not.
+    /// Keys come from the bounded event catalog, independently per participant.
+    selected_children: BTreeMap<u32, [u16; 2]>,
     /// Retain the selection for delayed flag calls after race deletion.
     selected: Option<u32>,
 }
@@ -1221,6 +1225,11 @@ impl PlayerListener {
                 .values_mut()
                 .flat_map(|area| area.area.drain(..).chain(area.filters.drain(..)))
                 .collect();
+            gone.extend(
+                std::mem::take(&mut entry.selected_children)
+                    .into_values()
+                    .flatten(),
+            );
             if let Some(mut race) = entry.race.take() {
                 let content = catalog
                     .get(race.event_id)
@@ -1707,11 +1716,20 @@ impl PlayerListener {
             .entries
             .get_mut(&participant)
             .ok_or(replication::Error::Shape)?;
-        let gone: Vec<_> = entry
+        let mut gone: Vec<_> = entry
             .areas
             .values_mut()
             .flat_map(|a| a.area.drain(..))
             .collect();
+        // GetParticipantsForEvent clears its previous selection before adding
+        // the selected participants again. Other events keep their own sets.
+        gone.extend(
+            entry
+                .selected_children
+                .remove(&content.record_id())
+                .into_iter()
+                .flatten(),
+        );
         players.remove_entities(&gone)?;
         let logics: BTreeMap<_, _> = first
             .iter()
@@ -1796,11 +1814,10 @@ impl PlayerListener {
         if step == Step::Started {
             state.flush_teardown_disables(&event.game_mode.checkpoints, out);
         }
-        let Some(race) = state
-            .entries
-            .get_mut(&participant)
-            .and_then(|e| e.race.as_mut())
-        else {
+        let Some(entry) = state.entries.get_mut(&participant) else {
+            return Ok(());
+        };
+        let Some(race) = entry.race.as_mut() else {
             return Ok(());
         };
         let game_mode = race.game_mode;
@@ -1823,6 +1840,12 @@ impl PlayerListener {
         };
         match step {
             Step::Started => {
+                if !race.scene.is_empty() {
+                    return Ok(());
+                }
+                if entry.selected_children.len() >= nfs_content::events::discovery::MAX_EVENTS {
+                    return Err(replication::Error::Bound);
+                }
                 let mut creations = Vec::new();
                 for name in [names::STARTING, names::LOGIC_TELEMETRY] {
                     let layout = content.logic(Owner::Scene, name, 0)?;
@@ -1855,7 +1878,10 @@ impl PlayerListener {
                 {
                     race.logics.insert(logic, record.id);
                 }
-                race.scene = scene.iter().map(|r| r.id).collect();
+                entry
+                    .selected_children
+                    .insert(content.record_id(), [scene[0].id, scene[1].id]);
+                race.scene = vec![scene[2].id];
                 out.records.extend(scene);
                 out.records.extend(gm_logics);
                 // The launcher learns its game mode; the route's checkpoints enable.
@@ -3006,10 +3032,7 @@ impl PlayerListener {
         // racing logics deleted at the choice).
         let mut gone: Vec<u16> = race.logics.values().copied().collect();
         race.logics.clear();
-        if let Some(&in_game_mode) = race.scene.get(2) {
-            gone.push(in_game_mode);
-            race.scene.truncate(2);
-        }
+        gone.append(&mut race.scene);
         if let Some((_, ghost, _)) = race.sequence.take() {
             gone.push(ghost);
         }
@@ -3059,8 +3082,8 @@ impl PlayerListener {
         Ok(())
     }
 
-    /// The client left the game mode: delete the game mode with every
-    /// remaining event object in one frame. The
+    /// The client left the game mode: delete the game mode with its remaining
+    /// owned objects in one frame. Event selected sets keep their children. The
     /// checkpoint disables go with it when no AI racer is left; otherwise
     /// they wait for the racers (`teardown`).
     fn event_left(
