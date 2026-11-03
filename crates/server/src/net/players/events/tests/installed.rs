@@ -481,9 +481,9 @@ fn every_prepared_time_trial_runs_start_to_finish_in_the_official_order() {
         );
         checked += 1;
     }
-    // 36 normal and narrative variants and the four prestige variants whose
+    // 36 normal and narrative variants and the six prestige variants whose
     // targets come from the prestige config.
-    assert_eq!(checked, 40);
+    assert_eq!(checked, 42);
 }
 
 /// Drift scores the check gives the participants' score logics: the human

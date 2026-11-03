@@ -210,30 +210,20 @@ fn every_circuit_variant_prepares_with_placement_tiers_and_laps() {
 
 /// The installed time-trial mode family (it also launches `drifttrial_029`
 /// and `drag_time_trial_001`): every normal and narrative variant prepares
-/// with an authored target, and four prestige variants take theirs from the
-/// prestige config (`prestigebronzetargets` -> `PrestigeTimeTrials`). Two
-/// prestige variants are refused without failing the batch.
+/// with an authored target, and the prestige variants take theirs from the
+/// prestige config (`prestigebronzetargets` -> `PrestigeTimeTrials`).
+/// time_trial_035_pres and 038_pres leave their WYW-threshold tier unbound,
+/// so its range comparisons read their authored `Value` (0).
 #[test]
-fn every_time_trial_variant_prepares_with_its_target_and_refusals_stay_local() {
+fn every_time_trial_variant_prepares_with_its_target() {
     let Some(mut installed) = installed() else {
         return;
     };
     let ids = installed.family(super::request::TIME_TRIAL_MODE);
     assert_eq!(ids.len(), 42);
     let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
-    let refused: Vec<_> = prepared.refused().iter().map(|r| r.id.as_str()).collect();
-    eprintln!("refused {:?}", prepared.refused());
-    assert_eq!(
-        refused,
-        ["035", "038"].map(|n| format!("gameplay/gamemodes/time_trial_{n}_pres"))
-    );
-    assert!(
-        prepared
-            .refused()
-            .iter()
-            .all(|r| r.reason.contains("unconnected range comparison"))
-    );
-    assert_eq!(prepared.contents().count(), 40);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    assert_eq!(prepared.contents().count(), 42);
     for content in prepared.contents() {
         let target = content.event().game_mode.target_time.unwrap();
         assert!(target > 0., "{}", content.event().game_mode_id);
@@ -281,6 +271,10 @@ fn every_time_trial_variant_prepares_with_its_target_and_refusals_stay_local() {
         target("gameplay/gamemodes/time_trial_027_nar")
     );
     assert!(target("gameplay/gamemodes/time_trial_027_nar") > 70.926);
+    for id in ["035", "038"] {
+        let id = format!("gameplay/gamemodes/time_trial_{id}_pres");
+        eprintln!("{id} target {} s", target(&id));
+    }
 }
 
 /// The drift contest's timer (E1284: exactly 120 s in all five official
@@ -324,13 +318,13 @@ fn a_refused_event_does_not_fail_the_others() {
     };
     let prepared = installed.prepare(&[
         "gameplay/gamemodes/sprint_race_007",
-        "gameplay/gamemodes/time_trial_035_pres",
+        "gameplay/gamemodes/drifttrial_025_pres",
     ]);
     assert_eq!(prepared.contents().count(), 1);
     assert_eq!(prepared.refused().len(), 1);
     assert_eq!(
         prepared.refused()[0].id,
-        "gameplay/gamemodes/time_trial_035_pres"
+        "gameplay/gamemodes/drifttrial_025_pres"
     );
 }
 

@@ -599,7 +599,14 @@ impl<'g, 'a, S: Source> Evaluator<'g, 'a, S> {
             }
             outcome = Some(inside);
         }
-        outcome.ok_or_else(|| bad("unconnected range comparison"))
+        // An unconnected comparison keeps its authored `Value`: an empty
+        // interface declaration publishes nothing, so the receiving node keeps
+        // its own default (see `interface_default`). time_trial_035_pres and
+        // 038_pres leave their WYW-threshold prefab's tier unbound.
+        match outcome {
+            Some(inside) => Ok(inside),
+            None => Ok((min..=max).contains(&bound("Value")?)),
+        }
     }
 }
 
@@ -938,6 +945,103 @@ mod channel_tests {
             Evaluator::new(&mut Graph::new(&mut m))
                 .output(&site(1), 77)
                 .is_err()
+        );
+    }
+    #[test]
+    fn an_unconnected_range_comparison_keeps_its_authored_value() {
+        use nfs_frostbite::ebx::Fields;
+        let mut m = fixture();
+        let field = |id, text: &str| {
+            Value::Struct(Fields(vec![
+                ("Id".into(), Value::UInt32(id)),
+                ("Value".into(), Value::String(text.into())),
+            ]))
+        };
+        let event = |id| Value::Struct(Fields(vec![("Id".into(), Value::UInt32(id))]));
+        m.put(
+            "r",
+            0,
+            "Blueprint",
+            &[
+                (
+                    "LinkConnections",
+                    Value::Array(vec![edge(local(2), 0, local(1), 0)]),
+                ),
+                (
+                    "PropertyConnections",
+                    Value::Array(vec![
+                        edge(local(4), 7, local(5), name("In0")),
+                        edge(local(4), 8, local(2), 77),
+                        edge(local(5), OUT, local(2), 77),
+                    ]),
+                ),
+                (
+                    "EventConnections",
+                    Value::Array(vec![Value::Struct(Fields(vec![
+                        ("Source".into(), local(6)),
+                        ("Target".into(), local(5)),
+                        ("SourceEvent".into(), event(IN_RANGE)),
+                        ("TargetEvent".into(), event(name("SelectIn0"))),
+                    ]))]),
+                ),
+            ],
+        );
+        m.put(
+            "r",
+            3,
+            "IntEntityData",
+            &[("DefaultValue", Value::Int32(0))],
+        );
+        m.put(
+            "r",
+            4,
+            "InterfaceDescriptorData",
+            &[(
+                "Fields",
+                Value::Array(vec![field(7, "Float32 60"), field(8, "Float32 44")]),
+            )],
+        );
+        m.put(
+            "r",
+            5,
+            "FloatHubEntityData",
+            &[
+                ("InputCount", Value::UInt32(1)),
+                ("InputSelect", Value::UInt32(0)),
+            ],
+        );
+        // No source reaches Value: the authored Value (0 when absent) is
+        // compared, as an empty interface declaration publishes nothing.
+        let range = |m: &mut Memory, value: Option<i32>, min: i32| {
+            let mut fields = vec![
+                ("Min", Value::Int32(min)),
+                ("Max", Value::Int32(15)),
+                ("TriggerOnStart", Value::Bool(true)),
+            ];
+            if let Some(value) = value {
+                fields.push(("Value", Value::Int32(value)));
+            }
+            m.put("r", 6, "CompareIntRangeEntityData", &fields);
+        };
+        range(&mut m, None, 0);
+        assert_eq!(
+            Evaluator::new(&mut Graph::new(&mut m))
+                .output(&site(1), 77)
+                .unwrap(),
+            Number::Float(60.)
+        );
+        range(&mut m, Some(0), 1);
+        assert!(
+            Evaluator::new(&mut Graph::new(&mut m))
+                .output(&site(1), 77)
+                .is_err()
+        );
+        range(&mut m, Some(5), 1);
+        assert_eq!(
+            Evaluator::new(&mut Graph::new(&mut m))
+                .output(&site(1), 77)
+                .unwrap(),
+            Number::Float(60.)
         );
     }
 }
