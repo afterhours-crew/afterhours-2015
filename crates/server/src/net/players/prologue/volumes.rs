@@ -1232,6 +1232,19 @@ mod tests {
         let left = state.plan(&volumes, BATCH, |_| true);
         assert_eq!(left.len(), 2);
         assert!(left.iter().all(|c| !c.join));
+        // Every later free-roam stint joins the spots again (official Amy
+        // session: all 30 donut volumes joined and left on each of 12 stints).
+        state.commit(&volumes, &left, |_| true);
+        state.wanted.insert(5, alive(true));
+        state.project_normal(&volumes, |p, _| Some(p == 5)).unwrap();
+        let again = state.plan(&volumes, BATCH, |_| true);
+        assert_eq!(
+            again
+                .iter()
+                .map(|c| (c.participant, c.site, c.join))
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([(Some(5), site(70), true), (Some(5), site(71), true)])
+        );
     }
 
     #[test]
