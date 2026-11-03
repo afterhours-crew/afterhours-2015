@@ -3049,8 +3049,8 @@ impl PlayerListener {
         Ok(())
     }
 
-    /// The client left the game mode: its final calls and the deletion of the
-    /// game mode with every remaining event object, in one frame. The
+    /// The client left the game mode: delete the game mode with every
+    /// remaining event object in one frame. The
     /// checkpoint disables go with it when no AI racer is left; otherwise
     /// they wait for the racers (`teardown`).
     fn event_left(
@@ -3107,7 +3107,11 @@ impl PlayerListener {
         // departure calls: the official host only deletes its game mode.
         match race.exit {
             _ if !content.has_state(Gm::Main) => {}
-            Some(Exit::Completed) | None => {
+            // Completed modes are deleted on the client's acknowledgement.
+            // Late state exits seen after a deletion must not be moved before
+            // it, where they would act on a still-live game mode.
+            Some(Exit::Completed) => {}
+            None => {
                 calls.push(call(Gm::Root, 4, p)?);
                 calls.push(call(Gm::Main, 0, p)?);
                 calls.push(call(Gm::Final, 1, p)?);

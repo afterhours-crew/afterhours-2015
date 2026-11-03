@@ -530,7 +530,8 @@ fn a_win_runs_the_official_order_and_pays_once() {
         h.flags(1)[..3],
         "flags clear with it"
     );
-    // The client leaves: final calls precede the game mode's deletion.
+    // A completed mode is deleted when the client acknowledges its departure.
+    // Do not manufacture participant-state exits while it is still alive.
     let left = h.run(8_400, vec![h.leave()]);
     let (section, before) = &left.entries[0];
     assert!(section.deleted.contains(&gm));
@@ -539,7 +540,10 @@ fn a_win_runs_the_official_order_and_pays_once() {
         HostRpc::GameMode(c) => Some((c.target, c.selector, c.method, c.reference)),
         _ => None,
     }));
-    assert_eq!(calls[0], (gm, 0, 4, Some(h.participant)));
+    assert!(
+        calls.iter().all(|call| call.0 != gm),
+        "completed departure must not invoke the game mode: {calls:?}"
+    );
     assert!(
         calls.contains(&(h.scene(), h.selector(6), 1, None)),
         "checkpoints disabled"
