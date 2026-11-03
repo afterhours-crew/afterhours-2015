@@ -130,6 +130,7 @@ pub(super) fn extract(
             spawner: Some(state.serializer),
             goto,
             wander: sequence::wander(g, &nodes)?,
+            scripted: sequence::scripted(g, &nodes)?,
         });
     }
     let mut logics = vec![];

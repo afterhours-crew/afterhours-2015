@@ -77,7 +77,7 @@ fn chord_samples(a: [f32; 3], b: [f32; 3]) -> Vec<[f32; 3]> {
 /// straight-chord sample resolves to a road location; the distance to the next
 /// checkpoint and the measured remaining distance fall monotonically along the
 /// road path; `measure` reports no location miss anywhere on the course.
-fn cover(network: &Arc<Network>, course: &Course) {
+fn cover(network: &Arc<Network>, course: &Course) -> usize {
     let points = &course.mode.checkpoint_points;
     let nav = Navigation::new(
         network.clone(),
@@ -102,6 +102,8 @@ fn cover(network: &Arc<Network>, course: &Course) {
     let mut progress =
         race_progress::Race::new(points.len(), course.mode.laps, &[participant], 0.).unwrap();
     let (mut chord_misses, mut road_samples, mut chord_count) = (0usize, 0usize, 0usize);
+    let mut switches = 0usize;
+    let mut missed_legs = Vec::new();
     let mut last_remaining = i32::MAX;
     let mut legs = Vec::new();
     for i in 0..points.len() {
@@ -112,11 +114,20 @@ fn cover(network: &Arc<Network>, course: &Course) {
         };
         let target = network.prepare_target(locations[i]).unwrap();
         let samples = network
-            .path_samples(from, &target, STEP)
+            .path_locations(from, &target, STEP)
             .unwrap()
             .unwrap_or_else(|| panic!("{}: no road route into checkpoint {i}", course.id));
-        let mut last_distance = f32::INFINITY;
-        for (k, &sample) in samples.iter().enumerate() {
+        let (mut last_route, mut last_distance) = (f32::INFINITY, f32::INFINITY);
+        for (k, on_route) in samples.iter().enumerate() {
+            let sample = on_route.point();
+            // Along the route's own lanes the distance falls monotonically.
+            let route_distance = network.distance(*on_route, &target).unwrap().unwrap();
+            assert!(
+                route_distance <= last_route + 1.,
+                "{}: route distance to checkpoint {i} rose {last_route} -> {route_distance} at sample {k}",
+                course.id
+            );
+            last_route = route_distance;
             let location = network.locate(sample).unwrap().unwrap_or_else(|| {
                 panic!(
                     "{}: road sample {k} before checkpoint {i} off road",
@@ -124,8 +135,10 @@ fn cover(network: &Arc<Network>, course: &Course) {
                 )
             });
             let distance = network.distance(location, &target).unwrap().unwrap();
+            let switched = junction_switch(network, *on_route, location);
+            switches += usize::from(switched);
             assert!(
-                distance <= last_distance + 1.,
+                switched || distance <= last_distance + 1.,
                 "{}: distance to checkpoint {i} rose {last_distance} -> {distance} at sample {k}",
                 course.id
             );
@@ -150,7 +163,7 @@ fn cover(network: &Arc<Network>, course: &Course) {
                 );
                 let remaining = measured.remaining[0].1;
                 assert!(
-                    remaining <= last_remaining.saturating_add(1_000),
+                    switched || remaining <= last_remaining.saturating_add(1_000),
                     "{}: remaining rose {last_remaining} -> {remaining} mm at sample {k} before checkpoint {i}",
                     course.id
                 );
@@ -168,25 +181,69 @@ fn cover(network: &Arc<Network>, course: &Course) {
                 chord_count += 1;
                 if network.locate(sample).unwrap().is_none() {
                     chord_misses += 1;
+                    missed_legs.push(i);
                 }
             }
         }
         progress.cross(participant, i, i as f64 + 1.).unwrap();
     }
     eprintln!(
-        "{}: {} checkpoints, {} road samples, {} chord samples ({} chord misses), legs {:?}",
+        "{}: {} checkpoints, {} road samples ({} junction lane switches), {} chord samples ({} chord misses), legs {:?}",
         course.id,
         points.len(),
         road_samples,
+        switches,
         chord_count,
         chord_misses,
         legs
     );
+    let expected: &[usize] = KNOWN_CHORD_MISSES
+        .iter()
+        .find(|(id, _)| *id == course.id)
+        .map_or(&[], |(_, legs)| legs);
     assert_eq!(
-        chord_misses, 0,
-        "{}: straight-chord samples off road",
+        missed_legs, expected,
+        "{}: straight-chord samples off road (legs with a miss, one entry per sample)",
         course.id
     );
+    switches
+}
+
+/// Straight-chord samples that no road can locate, by course and leg (one
+/// entry per missed sample). sprint_race_029's last leg (checkpoint 25 to 26,
+/// 819 m straight, 900 m by road) passes 127 m from the nearest road at its
+/// 25th of 83 samples: no road lane (layer other than 0) is registered in the locate grid's
+/// neighbouring 100 m cells there, so the query has no candidate. No car on a
+/// road can be at that point. Found 2026-11-03, after the junction switches
+/// stopped hiding it; any other miss fails.
+const KNOWN_CHORD_MISSES: [(&str, &[usize]); 1] = [("gameplay/gamemodes/sprint_race_029", &[26])];
+
+/// The nearest-road query placed a sample of the route on another lane that
+/// leaves a junction node the route passes: the route location and the
+/// located point are both within two sample steps of the shared node (the two
+/// samples on either side of it). The road
+/// distance from there runs back through the node, so it can exceed the
+/// previous sample's (sprint_race_029 before checkpoint 8, 035 before 5, 043
+/// before 48; `cover-diag-r11.log`). Anywhere else a rise is a failure.
+fn junction_switch(network: &Network, on_route: Location, located: Location) -> bool {
+    let (Some(route_lane), Some(located_lane)) = (
+        network.lane(on_route.segment()),
+        network.lane(located.segment()),
+    ) else {
+        return false;
+    };
+    if route_lane == located_lane {
+        return false;
+    }
+    let route_nodes = network.endpoint_distances(on_route).unwrap();
+    let located_nodes = network.endpoint_distances(located).unwrap();
+    let near = 2. * STEP;
+    route_nodes.iter().any(|&(node, to_route)| {
+        to_route <= near
+            && located_nodes
+                .iter()
+                .any(|&(other, to_located)| other == node && to_located <= near)
+    })
 }
 
 #[test]
@@ -205,8 +262,7 @@ fn installed_sprint_007_and_prologue_routes_locate_every_sample_and_measure_mono
 /// Every authored sprint course (normal, narrative and prestige variants that
 /// share a route are covered once). Long and wide courses (sprint_race_039's
 /// 104 checkpoints, 024's 77) must locate and measure like the captured ones.
-/// A course that fails is reported by name; the known divergences are listed
-/// so that any new one fails the test.
+/// A course that fails is reported by name; none may fail.
 #[test]
 fn installed_every_sprint_route_locates_every_sample_and_measures_monotonically() {
     let Some(mut index) = index() else { return };
@@ -244,20 +300,32 @@ fn installed_every_sprint_route_locates_every_sample_and_measures_monotonically(
         "{} distinct sprint routes; failing: {failures:?}",
         routes.len()
     );
-    assert_eq!(failures, KNOWN_ROUTE_DIVERGENCES);
+    assert!(failures.is_empty(), "failing sprint routes: {failures:?}");
 }
 
-/// Courses whose road-path distance to the next checkpoint rises by more than
-/// the 1 m tolerance between samples (the panic message names the leg); the
-/// race navigation still measures them, but its monotonic premise does not
-/// hold there. Found by the installed check, 2026-11-02: 029 rises 3.6 m
-/// before checkpoint 8, 035 7.2 m before checkpoint 5, 043 2.2 m before
-/// checkpoint 48. 26 distinct routes were covered in about 25 minutes.
-const KNOWN_ROUTE_DIVERGENCES: [&str; 3] = [
-    "gameplay/gamemodes/sprint_race_029",
-    "gameplay/gamemodes/sprint_race_035",
-    "gameplay/gamemodes/sprint_race_043",
-];
+/// The three courses whose located road distance rose before 2026-11-03
+/// (sprint_race_029 3.6 m before checkpoint 8, 035 7.2 m before 5, 043 2.2 m
+/// before 48). Each rise is a junction lane switch: the sample lies on the
+/// route lane a few metres from a node, and the nearest-road query picks a
+/// lane leaving that node (029/043 node 936: route lane 1303, located lane
+/// 1296; 035 node 621: route lane 846, located lane 844). Along the route the
+/// distance falls monotonically on all three.
+#[test]
+fn installed_029_035_043_rises_are_junction_lane_switches() {
+    let Some(mut index) = index() else { return };
+    let network = Arc::new(index.road_distance().unwrap());
+    for id in [
+        "gameplay/gamemodes/sprint_race_029",
+        "gameplay/gamemodes/sprint_race_035",
+        "gameplay/gamemodes/sprint_race_043",
+    ] {
+        let course = sprint(&mut index, id);
+        assert!(
+            cover(&network, &course) > 0,
+            "{id}: no junction lane switch"
+        );
+    }
+}
 
 /// E1278 capture, first career race (mode 649 at 99996 ms): participant 636
 /// (26-byte name, Actor words [2, 8]) plus four 27-byte generic racers with

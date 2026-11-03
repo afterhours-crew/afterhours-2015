@@ -25,9 +25,11 @@ impl Content {
                     || !ids.insert(r.objective)
                     || r.categories.is_empty()
                     || r.categories.len() > 128
-                    || r.requirement.as_ref().is_some_and(|q| {
-                        q.tag != POSITION_TAG || q.any.is_empty() || q.any.len() > 8
-                    })
+                    || r.requirement
+                        .iter()
+                        .chain(r.feedback.iter().map(|f| &f.requirement))
+                        .any(|q| q.tag != POSITION_TAG || q.any.is_empty() || q.any.len() > 8)
+                    || r.feedback.len() > 8
                     || !r.enabled.facts().any(|f| f == Fact::Active(r.objective))
                     || r.enabled.facts().any(|f| match f {
                         Fact::Active(id) | Fact::Completed(id) => !all.contains(&id),
@@ -61,6 +63,44 @@ impl Content {
         position: i32,
         loaded: &Loaded,
     ) -> Result<Option<u64>, Failure> {
+        let Some(rule) = self.active_result_rule(categories, loaded)? else {
+            return Ok(None);
+        };
+        if rule
+            .requirement
+            .as_ref()
+            .is_some_and(|requirement| !requirement.accepts(position))
+        {
+            return Ok(None);
+        }
+        Ok(Some(rule.objective))
+    }
+
+    /// The result messages an owned completed event sends for its active
+    /// objective, won or lost: each authored feedback whose filters the
+    /// one-based `position` passes, as (message hash, manager serializer).
+    pub fn result_feedback(
+        &self,
+        categories: &BTreeSet<u32>,
+        position: i32,
+        loaded: &Loaded,
+    ) -> Result<Vec<(u32, usize)>, Failure> {
+        let Some(rule) = self.active_result_rule(categories, loaded)? else {
+            return Ok(Vec::new());
+        };
+        Ok(rule
+            .feedback
+            .iter()
+            .filter(|f| f.requirement.accepts(position))
+            .map(|f| (f.hash, f.manager))
+            .collect())
+    }
+
+    fn active_result_rule(
+        &self,
+        categories: &BTreeSet<u32>,
+        loaded: &Loaded,
+    ) -> Result<Option<&Completion>, Failure> {
         let selected: Vec<_> = self
             .objective_results
             .iter()
@@ -85,14 +125,7 @@ impl Content {
         {
             return Err(Failure::ProfileConfig);
         }
-        if rule
-            .requirement
-            .as_ref()
-            .is_some_and(|requirement| !requirement.accepts(position))
-        {
-            return Ok(None);
-        }
-        Ok(Some(rule.objective))
+        Ok(Some(rule))
     }
 }
 
@@ -111,6 +144,7 @@ mod tests {
                     categories: BTreeSet::from([71]),
                     enabled: Condition::all(&[Fact::Active(30), Fact::PositiveInt(id)]).unwrap(),
                     requirement: None,
+                    feedback: Vec::new(),
                 }])
         };
         assert!(make(99).is_err());
@@ -150,7 +184,7 @@ mod tests {
     /// available, the win completed it) and `messagefork_wonornot` on a win.
     #[test]
     fn story_attribution_follows_each_authored_result_path() {
-        use nfs_content::progression::results::{Compare, Requirement};
+        use nfs_content::progression::results::{Compare, Feedback, Requirement};
         let rule = |requirement: Option<Vec<(Compare, i32)>>| {
             Content::from_json(&combined())
                 .unwrap()
@@ -162,6 +196,25 @@ mod tests {
                         tag: POSITION_TAG.into(),
                         any,
                     }),
+                    // Obj04's two result messages: good for 1st or 2nd.
+                    feedback: vec![
+                        Feedback {
+                            hash: 0x135,
+                            manager: 4,
+                            requirement: Requirement {
+                                tag: POSITION_TAG.into(),
+                                any: vec![(Compare::Equal, 1), (Compare::Equal, 2)],
+                            },
+                        },
+                        Feedback {
+                            hash: 0x126,
+                            manager: 4,
+                            requirement: Requirement {
+                                tag: POSITION_TAG.into(),
+                                any: vec![(Compare::GreaterOrEqual, 3)],
+                            },
+                        },
+                    ],
                 }])
                 .unwrap()
         };
@@ -192,6 +245,29 @@ mod tests {
             outcomes(&rule(Some(vec![(Compare::Equal, 1), (Compare::Equal, 2)]))),
             [Some(30), Some(30), None, None]
         );
+        // Result messages follow the position on either path.
+        let messages: Vec<_> = (1..=4)
+            .map(|position| {
+                rule(None)
+                    .result_feedback(&BTreeSet::from([71]), position, &loaded)
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                vec![(0x135, 4)],
+                vec![(0x135, 4)],
+                vec![(0x126, 4)],
+                vec![(0x126, 4)]
+            ]
+        );
+        assert!(
+            rule(None)
+                .result_feedback(&BTreeSet::from([72]), 1, &loaded)
+                .unwrap()
+                .is_empty()
+        );
         // Won-or-not: only the win.
         assert_eq!(
             outcomes(&rule(Some(vec![(Compare::Equal, 1)]))),
@@ -209,6 +285,7 @@ mod tests {
                         tag: "gameplay/scoring/scoretags/driftscoretag".into(),
                         any: vec![(Compare::Greater, 1)],
                     }),
+                    feedback: Vec::new(),
                 }])
                 .is_err()
         );

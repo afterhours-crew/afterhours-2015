@@ -11,11 +11,16 @@
 //! needs: the signed lateral distance to the segment, the segment's speed
 //! limit and an owned wrong-direction classification.
 //!
-//! Classification (inferred, calibrated against the official E914 field
-//! timeline): a lane with an authored direction is driven the wrong way when
-//! the normalized velocity points against the lane tangent beyond the native
-//! -0.4 cosine threshold; lanes authored as `Any` direction are never wrong
-//! way. The native query reads these from its road manager; here they are
+//! Classification, traced in the server road query (NFS16 0x1446a10da to
+//! 0x1446a1227, lane direction at lane `+0xd0`, SDK `LaneDirection`
+//! Forward 1, Backward 2, Any 3), on the normalized velocity:
+//! - Forward: the lane tangent at the closest point against the velocity
+//!   below cosine -0.8; Backward: the reversed tangent;
+//! - Any (two-way): the closest lane point, seen from the car, against the
+//!   car's first transform row below cosine -0.4, while the velocity's
+//!   forward component (third row) is not negative.
+//!
+//! The native query reads the lane from its road manager; here they are
 //! server measurements, never a client assertion.
 use super::{Error, finite, road::Sample};
 
@@ -27,8 +32,12 @@ pub const MAX_POINTS: usize = 64;
 pub const SEARCH_RADIUS: f32 = 40.0;
 /// Uniform spatial grid cell edge in metres (segments are at most ~60 m).
 const CELL: f32 = 64.0;
-/// Native wrong-direction cosine threshold (E904: constant -0.4f).
-pub const WRONG_WAY_COSINE: f32 = -0.4;
+/// Native wrong-direction cosine against a directional lane's tangent
+/// (constant at 0x142033880).
+pub const WRONG_WAY_COSINE: f32 = -0.8;
+/// Native two-way side cosine: the lane point against the car's first
+/// transform row (constant at 0x141f7c81c).
+pub const TWO_WAY_SIDE_COSINE: f32 = -0.4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Direction {
@@ -64,6 +73,14 @@ impl Segment {
     }
 }
 
+/// The car's orientation as the server road query reads it from the car's
+/// pose: the first and third rows of its transform (`+0x00`, `+0x20`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heading {
+    pub side: [f32; 3],
+    pub forward: [f32; 3],
+}
+
 /// The nearest segment's measurements for one position.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Projection {
@@ -72,6 +89,8 @@ pub struct Projection {
     pub point: [f32; 3],
     /// Unit tangent of the polyline piece holding the closest point (XZ).
     pub tangent: [f32; 2],
+    /// Unit 3D tangent of that piece.
+    pub direction: [f32; 3],
     /// Signed lateral distance in the XZ plane: positive to the right of the
     /// tangent (Y up, right-handed), negative to the left.
     pub lateral: f32,
@@ -191,12 +210,15 @@ impl Network {
                 continue;
             }
             let tangent = [d[0] / flat, d[2] / flat];
+            let length = len2.sqrt();
+            let direction = [d[0] / length, d[1] / length, d[2] / length];
             // Right of the tangent in the XZ plane with Y up: cross(up, tangent).
             let lateral = e[0] * tangent[1] - e[2] * tangent[0];
             best = Some(Projection {
                 segment: 0,
                 point,
                 tangent,
+                direction,
                 lateral,
                 distance,
             });
@@ -235,7 +257,12 @@ impl Network {
     }
 
     /// Road-driving query sample for an owned car, or None off the network.
-    pub fn sample(&self, position: [f32; 3], velocity: [f32; 3]) -> Result<Option<Sample>, Error> {
+    pub fn sample(
+        &self,
+        position: [f32; 3],
+        velocity: [f32; 3],
+        heading: Heading,
+    ) -> Result<Option<Sample>, Error> {
         for c in position.iter().chain(&velocity) {
             finite(*c)?;
         }
@@ -247,22 +274,22 @@ impl Network {
             (velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2])
                 .sqrt(),
         )?;
-        let wrong_direction = match segment.direction {
-            Direction::Any => false,
-            Direction::Forward | Direction::Backward => {
-                let flat = (velocity[0] * velocity[0] + velocity[2] * velocity[2]).sqrt();
-                if flat <= f32::EPSILON {
-                    false
-                } else {
-                    let along = (velocity[0] * projection.tangent[0]
-                        + velocity[2] * projection.tangent[1])
-                        / flat;
-                    let along = if segment.direction == Direction::Backward {
-                        -along
-                    } else {
-                        along
-                    };
-                    along < WRONG_WAY_COSINE
+        let wrong_direction = if speed <= f32::EPSILON {
+            false
+        } else {
+            let unit = velocity.map(|v| v / speed);
+            let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            match segment.direction {
+                Direction::Forward => dot(projection.direction, unit) < WRONG_WAY_COSINE,
+                Direction::Backward => {
+                    dot(projection.direction.map(|v| -v), unit) < WRONG_WAY_COSINE
+                }
+                Direction::Any => {
+                    let to_lane = [0, 1, 2].map(|k| projection.point[k] - position[k]);
+                    let length = dot(to_lane, to_lane).sqrt();
+                    length > f32::EPSILON
+                        && dot(heading.side, to_lane.map(|v| v / length)) < TWO_WAY_SIDE_COSINE
+                        && dot(heading.forward, unit) >= 0.0
                 }
             }
         };

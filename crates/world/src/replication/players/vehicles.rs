@@ -486,6 +486,82 @@ impl Players {
         self.change_physics(id, physics)
     }
 
+    /// Note that the car's current chassis state was received from its client
+    /// at `received_ms`, for `pose_at`. Keeps the newest `MAX_POSES` per car
+    /// and forgets removed cars.
+    pub fn record_pose(&mut self, id: u16, received_ms: u64) -> Result<(), Error> {
+        let physics = self.physics_of(id)?;
+        let objects = &self.objects;
+        self.poses.retain(|car, _| objects.get(*car).is_some());
+        let history = self.poses.entry(id).or_default();
+        // A clock that went back invalidates the older receipts.
+        if history.back().is_some_and(|(at, _)| *at > received_ms) {
+            history.clear();
+        }
+        if history.len() == MAX_POSES {
+            history.pop_front();
+        }
+        history.push_back((received_ms, physics));
+        Ok(())
+    }
+
+    /// The chassis state a host vehicle query reads as the car's pose at
+    /// world time `at_ms`: the newest report received at or before one world
+    /// tick (1/30 s) earlier. Server vehicle queries (physics `0469f630`,
+    /// drift `04735e30`, donut `047381f0`) read the linear and angular
+    /// velocity from the physics component (`+0x3a0`, `+0x3b0`), which a
+    /// report sets at once, but the transform from the part pose buffer
+    /// (`[+0x08]`, selected by `+0x18`), which follows the physics step
+    /// (traced). That the buffer lags exactly one tick is inferred: official
+    /// drift chains reproduce to the point with it (dt023, dc029; 2026-11-03).
+    /// `None` when no recorded report is old enough.
+    pub fn pose_at(&self, id: u16, at_ms: f64) -> Option<&vehicle::Physics> {
+        self.physics_at(id, at_ms - 1000.0 / 30.0)
+    }
+
+    /// The pose a host vehicle query reads at the grid tick `at_ms`: the
+    /// keyframed body's step towards the newest report received at or before
+    /// one tick earlier (`pose`), from the report the body had applied on
+    /// the tick before that report's own (`from`; `None` when no older report
+    /// is kept). Reports received within one tick are applied together, so
+    /// the body steps from the last one applied. See
+    /// `orientation::keyframe_step` (observed: E914 drift-angle field).
+    pub fn keyframed_pose_at(
+        &self,
+        id: u16,
+        at_ms: f64,
+    ) -> Option<(&vehicle::Physics, Option<&vehicle::Physics>)> {
+        const TICK: f64 = 1000.0 / 30.0;
+        let history = self.poses.get(&id)?;
+        let cutoff = at_ms - TICK;
+        let newest = history
+            .iter()
+            .rposition(|(received, _)| *received as f64 <= cutoff)?;
+        let (received, pose) = &history[newest];
+        // The grid tick that applied it: the first at or after its receipt.
+        let applied = at_ms - ((at_ms - *received as f64) / TICK).floor() * TICK;
+        let from = history
+            .range(..newest)
+            .rev()
+            .find(|(earlier, _)| *earlier as f64 <= applied - TICK)
+            .map(|(_, physics)| physics);
+        Some((pose, from))
+    }
+
+    /// The chassis report the host holds at world time `at_ms`: the newest
+    /// received at or before it. Its velocity, angular velocity and controls
+    /// are what a host vehicle query reads on that tick; a tick without a new
+    /// report keeps the last one, neither extrapolated nor blended (observed:
+    /// E914 host scan rows, speed and drift-angle fields, 2026-11-03).
+    pub fn physics_at(&self, id: u16, at_ms: f64) -> Option<&vehicle::Physics> {
+        self.poses
+            .get(&id)?
+            .iter()
+            .rev()
+            .find(|(received, _)| *received as f64 <= at_ms)
+            .map(|(_, physics)| physics)
+    }
+
     fn change_physics(
         &mut self,
         id: u16,

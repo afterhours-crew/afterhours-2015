@@ -199,18 +199,11 @@ impl PlayerListener {
         let mut inputs = idle_inputs(u64::from(participant.participant), now_ms);
         if let Some((key, car)) = participant.car {
             let physics = players.ai_vehicle_physics(HOST_SELECTOR as u8, self.persona, key)?;
-            let motion = physics.decode([0.; 3])?;
-            inputs.vehicle = Some(
-                Vehicle::from_physics(u32::from(car), &physics)
-                    .map_err(fail("AI scoring physics"))?,
-            );
+            let vehicle = Vehicle::from_physics(u32::from(car), &physics)
+                .map_err(fail("AI scoring physics"))?;
+            inputs.road = super::road_sample(content, &vehicle)?;
+            inputs.vehicle = Some(vehicle);
             inputs.others = other_vehicles(players, car);
-            inputs.road = content
-                .road()
-                .map(|network| network.sample(motion.position, motion.velocity))
-                .transpose()
-                .map_err(fail("AI road sample"))?
-                .flatten();
         }
         Ok(inputs)
     }
