@@ -21,7 +21,33 @@ use tokio::{sync::Semaphore, task::JoinSet, time::timeout};
 use tracing::{info, warn};
 
 const WORKERS: usize = 4;
-const JOB_TIMEOUT: Duration = Duration::from_secs(5);
+/// An account job slower than this is logged, not abandoned. Its blocking
+/// write cannot be cancelled: reporting a failure while it may still commit
+/// ended the session over a write that landed (story persistence Deadline
+/// under CPU and disk contention, 2026-11-03).
+const SLOW_JOB: Duration = Duration::from_secs(5);
+/// A job still unfinished after this ends its session (stuck storage). The
+/// worker semaphore keeps the backpressure: later jobs wait for a permit.
+const JOB_CEILING: Duration = Duration::from_secs(120);
+
+/// The job outlived [`JOB_CEILING`].
+#[derive(Debug)]
+struct Ceiling;
+
+/// Wait for an account job, warning once it is slower than [`SLOW_JOB`].
+async fn patient<F: std::future::Future>(job: F) -> Result<F::Output, Ceiling> {
+    let mut job = std::pin::pin!(job);
+    if let Ok(output) = timeout(SLOW_JOB, &mut job).await {
+        return Ok(output);
+    }
+    warn!(
+        slow_ms = SLOW_JOB.as_millis() as u64,
+        "slow account job; waiting for its commit"
+    );
+    timeout(JOB_CEILING - SLOW_JOB, job)
+        .await
+        .map_err(|_| Ceiling)
+}
 const EXCHANGE_MS: u64 = 60_000;
 /// Separate notifications per kind and credit; more changes share them.
 const MAX_SEPARATE: usize = 16;
@@ -248,7 +274,7 @@ impl Profile {
         let service = self.service.clone();
         let account = self.account;
         let request = request.clone();
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .clone()
@@ -443,7 +469,7 @@ impl Profile {
     ) -> Result<bool, crate::Failure> {
         let service = self.service.clone();
         let account = self.account;
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .clone()
@@ -473,7 +499,7 @@ impl Profile {
     ) -> Result<nfs_services::challenges::Current, crate::Failure> {
         let service = self.service.clone();
         let account = self.account;
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .clone()
@@ -513,7 +539,7 @@ impl Profile {
     ) -> Result<(nfs_storage::Snapshot, crate::persistent::Loaded), crate::Failure> {
         let service = self.service.clone();
         let account = self.account;
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .clone()
@@ -585,7 +611,7 @@ impl Profile {
         {
             return Err(Error::Inventory(nfs_storage::Error::Invalid.into()));
         }
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .acquire_owned()
@@ -722,7 +748,7 @@ impl Profile {
         }
         let service = self.service.clone();
         let account = self.account;
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .acquire_owned()

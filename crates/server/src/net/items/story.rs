@@ -69,6 +69,21 @@ pub(in crate::net) enum Action {
         id: u32,
     },
 }
+/// Attempts of one story checkpoint, and the backoff step between them.
+const STORY_ATTEMPTS: u32 = 3;
+const STORY_BACKOFF: Duration = Duration::from_millis(200);
+
+/// A store failure that a later attempt can clear: a busy or failing write
+/// (its reply may have been lost after the commit) or exhausted conflicts.
+fn transient(error: Error) -> bool {
+    matches!(
+        error,
+        Error::Inventory(inventory::Error::Store(
+            nfs_storage::Error::Busy | nfs_storage::Error::Storage | nfs_storage::Error::Conflict
+        ))
+    )
+}
+
 #[derive(Clone, Debug)]
 pub(in crate::net) struct Request {
     pub participant: u16,
@@ -95,15 +110,33 @@ impl Profile {
             .await
             .map_err(|error| format!("{error:?}"))
     }
+    /// One story checkpoint, retried after a transient store failure. Every
+    /// action re-reads the account and applies only what it still lacks
+    /// (exact retries are inert), so a retry after a commit whose reply was
+    /// lost pays nothing twice. A failure that persists surfaces unchanged;
+    /// each batch is atomic, so the account holds no part of it.
     pub(super) async fn story(
         &self,
         request: &Request,
         now: Timestamp,
     ) -> Result<Committed, Error> {
+        let mut attempt = 1;
+        loop {
+            match self.story_once(request, now).await {
+                Err(error) if attempt < STORY_ATTEMPTS && transient(error) => {
+                    warn!(attempt, ?error, "story persistence retried");
+                    tokio::time::sleep(STORY_BACKOFF * attempt).await;
+                    attempt += 1;
+                }
+                result => return result,
+            }
+        }
+    }
+    async fn story_once(&self, request: &Request, now: Timestamp) -> Result<Committed, Error> {
         let service = self.service.clone();
         let account = self.account;
         let request = request.clone();
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .clone()
@@ -1179,5 +1212,188 @@ mod tests {
             );
         }
         assert_eq!(repository.snapshot(account).unwrap(), finished);
+    }
+
+    /// An account store whose writes can be slow, can commit and then lose
+    /// their reply, or can keep failing: the storage faults of a loaded PC
+    /// (`story persistence failed error=Deadline` under CPU and disk
+    /// contention, restart lane run-1, 2026-11-03).
+    struct Faulty {
+        inner: Arc<nfs_storage::MemoryRepository>,
+        delay: Duration,
+        /// Applies that commit and then report `Busy` (a lost reply).
+        lost_replies: std::sync::atomic::AtomicUsize,
+        /// Every apply fails with `Storage` before committing.
+        broken: bool,
+        applies: std::sync::atomic::AtomicUsize,
+    }
+    impl Faulty {
+        fn new(inner: Arc<nfs_storage::MemoryRepository>) -> Self {
+            Self {
+                inner,
+                delay: Duration::ZERO,
+                lost_replies: Default::default(),
+                broken: false,
+                applies: Default::default(),
+            }
+        }
+    }
+    impl InventoryRepository for Faulty {
+        fn open(&self, account: AccountId) -> Result<nfs_storage::Snapshot, nfs_storage::Error> {
+            self.inner.open(account)
+        }
+        fn snapshot(
+            &self,
+            account: AccountId,
+        ) -> Result<nfs_storage::Snapshot, nfs_storage::Error> {
+            self.inner.snapshot(account)
+        }
+        fn receipt(
+            &self,
+            account: AccountId,
+            batch_id: u64,
+        ) -> Result<Option<nfs_storage::Applied>, nfs_storage::Error> {
+            self.inner.receipt(account, batch_id)
+        }
+        fn apply(
+            &self,
+            account: AccountId,
+            batch: &nfs_storage::Batch,
+            now: Timestamp,
+        ) -> Result<nfs_storage::Applied, nfs_storage::Error> {
+            use std::sync::atomic::Ordering;
+            self.applies.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(self.delay);
+            if self.broken {
+                return Err(nfs_storage::Error::Storage);
+            }
+            let applied = self.inner.apply(account, batch, now)?;
+            if self
+                .lost_replies
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(nfs_storage::Error::Busy);
+            }
+            Ok(applied)
+        }
+    }
+    fn completion(objective: u64) -> Request {
+        Request {
+            participant: 19,
+            player_index: 4,
+            progression: progression(),
+            action: Action::Complete { objective },
+        }
+    }
+    /// A write slower than the old five-second job deadline commits and is
+    /// delivered: the session no longer ends over a write that lands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slow_account_write_commits_instead_of_ending_the_session() {
+        let (memory, account, before) = crate::progression::tests::local();
+        let memory = Arc::new(memory);
+        let slow = Faulty {
+            delay: Duration::from_millis(5_500),
+            ..Faulty::new(memory.clone())
+        };
+        let service = Service::new(
+            Arc::new(slow),
+            Arc::new(InventoryCatalog::new([], vec![]).unwrap()),
+        )
+        .with_persistent(Arc::new(crate::progression::tests::tables()));
+        let committed = service
+            .bind(account)
+            .story(&completion(10), Timestamp(9))
+            .await
+            .expect("a slow write is waited for, not abandoned");
+        assert!(committed.loaded.generation() > before.generation);
+        assert_eq!(
+            memory.snapshot(account).unwrap().generation,
+            committed.loaded.generation()
+        );
+    }
+    /// A commit whose reply was lost (the store reports `Busy` after the
+    /// write landed) is retried; the retry finds the reward already granted
+    /// and pays nothing twice.
+    #[tokio::test]
+    async fn a_lost_commit_reply_is_retried_without_a_second_reward() {
+        let (memory, account, _) = crate::progression::tests::local();
+        let memory = Arc::new(memory);
+        let faulty = Arc::new(Faulty::new(memory.clone()));
+        faulty
+            .lost_replies
+            .store(1, std::sync::atomic::Ordering::SeqCst);
+        let service = Service::new(faulty.clone(), car_catalog())
+            .with_persistent(Arc::new(crate::progression::tests::tables()));
+        let request = Request {
+            action: Action::Choose {
+                sequence: 50,
+                node: 7,
+                objective: 10,
+                definition: [9; 16],
+            },
+            ..completion(10)
+        };
+        let committed = service
+            .bind(account)
+            .story(&request, Timestamp(8))
+            .await
+            .expect("a lost reply is retried");
+        let reward = committed.reward.unwrap();
+        let saved = memory.snapshot(account).unwrap();
+        let cars = saved
+            .items
+            .values()
+            .filter(|r| r.definition.0 == [9; 16])
+            .count();
+        assert_eq!(cars, 1, "one starter car after the retry");
+        assert_eq!(committed.loaded.garage()[0], Some(reward.item.get()));
+        assert_eq!(committed.loaded.generation(), saved.generation);
+        // A later exact repeat stays inert.
+        let again = service
+            .bind(account)
+            .story(&request, Timestamp(9))
+            .await
+            .unwrap();
+        assert_eq!(again.reward, Some(reward));
+        assert_eq!(memory.snapshot(account).unwrap(), saved);
+    }
+    /// A store that keeps failing surfaces as an error after the bounded
+    /// retries, and the account holds nothing of the attempted write.
+    #[tokio::test]
+    async fn a_write_that_keeps_failing_surfaces_without_partial_state() {
+        let (memory, account, before) = crate::progression::tests::local();
+        let memory = Arc::new(memory);
+        let broken = Arc::new(Faulty {
+            broken: true,
+            ..Faulty::new(memory.clone())
+        });
+        let service = Service::new(broken.clone(), car_catalog())
+            .with_persistent(Arc::new(crate::progression::tests::tables()));
+        let request = Request {
+            action: Action::Choose {
+                sequence: 50,
+                node: 7,
+                objective: 10,
+                definition: [9; 16],
+            },
+            ..completion(10)
+        };
+        let error = service
+            .bind(account)
+            .story(&request, Timestamp(8))
+            .await
+            .err()
+            .expect("a broken store fails");
+        assert_eq!(
+            error,
+            Error::Inventory(nfs_storage::Error::Storage.into()),
+            "the store's own error, not a deadline"
+        );
+        assert!(
+            broken.applies.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+            "a transient-looking failure is retried before it surfaces"
+        );
+        assert_eq!(memory.snapshot(account).unwrap(), before);
     }
 }

@@ -20,7 +20,7 @@ impl Profile {
     ) -> Result<Option<LoadedReply>, Error> {
         let service = self.service.clone();
         let account = self.account;
-        timeout(JOB_TIMEOUT, async move {
+        patient(async move {
             let permit = service
                 .workers
                 .clone()
