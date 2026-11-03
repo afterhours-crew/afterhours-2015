@@ -2575,6 +2575,16 @@ impl PlayerListener {
             .get_mut(&participant)
             .and_then(|e| e.race.as_mut())
             .ok_or(replication::Error::Shape)?;
+        // A timer finish enters the outro without crossing the final route
+        // checkpoint. It must not accept later human progress or restart a
+        // DNF deadline. Unfinished rivals in ordinary races keep racing
+        // during the human's outro; a contest timer finishes everyone.
+        if race.phase == Phase::Outro
+            && (crossing.vehicle == race.car
+                || content.family() == event_logic::Family::DriftContest)
+        {
+            return Ok(());
+        }
         let racer = if crossing.vehicle == race.car {
             participant
         } else {
