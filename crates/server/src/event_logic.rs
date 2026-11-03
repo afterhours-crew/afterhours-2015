@@ -28,6 +28,11 @@ use nfs_world::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The race intro's played event (`gotowaypointraceintrosequence`, E995).
+pub const RACE_INTRO_READY: u32 = 14_506_768;
+/// The drift intro's played event (`driftintrosequence`, E1026/E1284).
+pub const DRIFT_INTRO_READY: u32 = 26_372_973;
+
 pub mod availability;
 pub mod catalog;
 pub mod lifecycle;
@@ -147,6 +152,17 @@ impl Family {
         match self {
             Self::Sprint | Self::Circuit | Self::TimeTrial => request::INTRO_SEQUENCE,
             Self::DriftTrial | Self::DriftContest => "gameplay/sequences/driftintrosequence",
+        }
+    }
+    /// The client logic event on the intro sequence's entity 1 that reports
+    /// the intro played, after which the host stops it. The drift intro has
+    /// its own: every official drift intro (E1026 drift contest D1, E1284
+    /// drift trial 023 twice and drift contest 027) reports 26372973 10.35-10.39 s
+    /// after the creation and the host's Stop follows 0.1-0.4 s later.
+    pub fn intro_ready(self) -> u32 {
+        match self {
+            Self::Sprint | Self::Circuit | Self::TimeTrial => RACE_INTRO_READY,
+            Self::DriftTrial | Self::DriftContest => DRIFT_INTRO_READY,
         }
     }
     /// Whether the host plays the countdown sequence. The time trial's
@@ -1171,6 +1187,10 @@ impl Content {
     /// This family's intro sequence blueprint.
     pub fn intro_sequence(&self) -> &'static str {
         self.family.intro_sequence()
+    }
+    /// The client event that reports this event's intro played.
+    pub fn intro_ready(&self) -> u32 {
+        self.family.intro_ready()
     }
     /// The account record's `COMP` rule for this event's family (E1284).
     pub fn record_completion(&self) -> RecordCompletion {
