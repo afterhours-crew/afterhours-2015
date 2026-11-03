@@ -180,3 +180,43 @@ fn the_screenshot_survives_a_restart() {
     }
     std::fs::remove_dir_all(path).unwrap();
 }
+
+/// E1285: every collected spot's menu record (`COLE`) and every completed
+/// activity's (`ACTI`) carries the ID of the snapshot the client committed
+/// under its key (`2053/8` NAME = the collectible key, ST 2/3/4/6); the
+/// commit sets it on the record the completion created, once, and leaves
+/// race events alone.
+#[test]
+fn a_collected_spots_record_takes_the_snapshot_committed_under_its_key() {
+    const SPOT: u32 = 3_037_363_975;
+    let fixture = Fixture::new();
+    let repo = MemoryRepository::default();
+    let who = account(56);
+    fixture.initialize(&repo, who);
+    let snapshot = repo.snapshot(who).unwrap();
+    // No record yet: an unknown name changes nothing.
+    assert_eq!(
+        record_screenshot(&snapshot, u64::from(SPOT), 249_035_078).unwrap(),
+        None
+    );
+    let catalog = InventoryCatalog::new([], vec![]).unwrap();
+    let collected = crate::collectibles::collect(&snapshot, &catalog, SPOT, Default::default())
+        .unwrap()
+        .unwrap();
+    repo.apply(who, &collected, Timestamp(2)).unwrap();
+    assert!(commit_screenshot(&repo, who, u64::from(SPOT), 249_035_078, Timestamp(3)).unwrap());
+    let after = repo.snapshot(who).unwrap();
+    let state = awards::State::load(&after).unwrap();
+    assert_eq!(
+        state.collectibles[&SPOT],
+        awards::Record {
+            name: SPOT.to_string(),
+            screenshot: 249_035_078,
+            modified: 0
+        }
+    );
+    assert!(state.events.is_empty());
+    // The same commit again needs no change.
+    assert!(commit_screenshot(&repo, who, u64::from(SPOT), 249_035_078, Timestamp(4)).unwrap());
+    assert_eq!(repo.snapshot(who).unwrap(), after);
+}
