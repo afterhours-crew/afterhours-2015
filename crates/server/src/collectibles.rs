@@ -223,10 +223,14 @@ impl Donuts {
         }
         let tracker = self.trackers.entry(key).or_default();
         let elapsed = elapsed.clamp(0., MAX_STEP_SECONDS);
+        // The traced donut query (`nfs_world::scoring::donut`) counts a
+        // completed turn when its scale has held above the threshold.
         if tracker
             .node
             .step(configuration, sample, elapsed)
             .map_err(|_| Error::Shape)?
+            .completed
+            .is_some()
         {
             tracker.donuts = tracker.donuts.saturating_add(1);
         }
@@ -248,14 +252,18 @@ impl Donuts {
     }
 }
 
-/// A sample from the owned vehicle measurement.
-pub fn sample(vehicle: &nfs_world::scoring::interpreter::Vehicle) -> donut::Sample {
-    let [right, up, forward, _] = vehicle.transform;
-    donut::Sample {
-        basis: [right, up, forward],
+/// A sample from the owned vehicle measurement: its pose rows, motion and the
+/// driver's controls; `None` without controls (the native query skips a car
+/// without physics input).
+pub fn sample(vehicle: &nfs_world::scoring::interpreter::Vehicle) -> Option<donut::Sample> {
+    let [_, up, forward, _] = vehicle.transform;
+    Some(donut::Sample {
+        up,
+        forward,
         velocity: vehicle.velocity,
         angular_velocity: vehicle.angular_velocity,
-    }
+        controls: vehicle.driver?,
+    })
 }
 
 #[cfg(test)]
