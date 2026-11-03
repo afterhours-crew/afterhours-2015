@@ -224,3 +224,229 @@ fn a_repeated_start_keeps_one_logic_and_sets_the_bool_again() {
         assert_eq!(presence_ghosts(&h, asset), [ghost], "attempt {attempt}");
     }
 }
+
+/// F1 (findings lane, 2026-11-03): official E1026 sends the race bool in the
+/// frame that creates the event's starting logics (100,088 ms: ghost 369's
+/// update with eventstartinglogic and its telemetry), one ghost frame after
+/// the game mode. The event step's follow-up and the bool fall due in the
+/// same tick (one host frame later); the bool joins that step's last section
+/// instead of queueing a section of its own behind it (story-base-r3: 50 ms
+/// later on the wire).
+#[test]
+fn the_race_bool_leaves_with_the_event_step_of_its_tick() {
+    let mut h = harness();
+    let asset = presence_content().asset();
+    tick(&mut h, 0, vec![]);
+    let ghost = presence_ghosts(&h, asset)[0];
+    let crossing = h.start_crossing(2);
+    tick(&mut h, 1_000, vec![crossing]);
+    let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
+        .area
+        .clone();
+    assert!(bools(&tick(&mut h, 2_000, vec![logic(START, area[1])]), ghost).is_empty());
+    assert!(bools(&tick(&mut h, 2_050, vec![]), ghost).is_empty());
+    h.listener.advance_events(2_100).unwrap();
+    let sections = h.listener.pending.len();
+    assert!(sections > 0, "the event step's follow-up at +100 ms");
+    let followed: Vec<u16> = h
+        .listener
+        .pending
+        .back()
+        .unwrap()
+        .records
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    h.listener.advance_presence(2_100).unwrap();
+    assert_eq!(h.listener.pending.len(), sections, "no section of its own");
+    let last = h.listener.pending.back().unwrap();
+    assert_eq!(bools(&last.records, ghost), [(RACE_FIELD, true)]);
+    assert_eq!(
+        &last.records.iter().map(|r| r.id).collect::<Vec<_>>()[..followed.len()],
+        &followed[..],
+        "behind the step's records, in order"
+    );
+    for section in &h.listener.pending {
+        assert!(
+            nfs_world::session::queued_replication_bits(section, &[]).unwrap()
+                <= nfs_world::session::MAX_REPLICATION_FRAME_BITS
+        );
+    }
+    // With nothing queued in its tick (the release after a leave) the bool
+    // still goes, in a section of its own.
+    h.listener.pending.clear();
+    let target = h.race().logics[&Logic::Leave];
+    let mut inputs = vec![logic(LEAVE, target)];
+    let mut sent = Vec::new();
+    for now in [5_000, 5_100, 5_200, 5_300] {
+        // The event step's own output leaves first (drained here).
+        h.run(now, std::mem::take(&mut inputs));
+        h.listener.advance_presence(now).unwrap();
+        for section in h.listener.pending.drain(..) {
+            let values = bools(&section.records, ghost);
+            if !values.is_empty() {
+                assert_eq!(section.records.len(), 1, "a section of its own");
+            }
+            sent.extend(values);
+        }
+    }
+    assert_eq!(sent, [(RACE_FIELD, false)]);
+}
+
+#[test]
+fn a_presence_record_joins_only_an_ordinary_section_with_room() {
+    use crate::net::players::presence::join_section;
+    let mut h = harness();
+    let asset = presence_content().asset();
+    let created = tick(&mut h, 0, vec![]);
+    let ghost = presence_ghosts(&h, asset)[0];
+    let logic_record = created.iter().find(|r| r.id == ghost).unwrap().clone();
+    let other = created.iter().find(|r| r.id != ghost).cloned();
+    let ordinary = |records: Vec<replication::Record>, deleted: Vec<u16>| Section {
+        float_bits: Some(0),
+        flag: true,
+        deleted,
+        setup: (!records.is_empty()).then_some(Setup::Packed {
+            tag: None,
+            width: None,
+            axes: [None; 3],
+        }),
+        records,
+    };
+    // Deletions only: the records join behind them.
+    let merged = join_section(
+        &ordinary(vec![], vec![999]),
+        std::slice::from_ref(&logic_record),
+    )
+    .unwrap();
+    assert_eq!(merged.deleted, [999]);
+    assert_eq!(merged.records, std::slice::from_ref(&logic_record));
+    // Never next to a deletion or another record of the same object.
+    assert!(
+        join_section(
+            &ordinary(vec![], vec![ghost]),
+            std::slice::from_ref(&logic_record)
+        )
+        .is_none()
+    );
+    assert!(
+        join_section(
+            &ordinary(vec![logic_record.clone()], vec![]),
+            std::slice::from_ref(&logic_record)
+        )
+        .is_none()
+    );
+    // Not into a raw-escape (registration) section, and nothing to add.
+    let mut raw = ordinary(vec![logic_record.clone()], vec![]);
+    raw.setup = Some(Setup::RawEscape([0; 3]));
+    assert!(join_section(&raw, std::slice::from_ref(&logic_record)).is_none());
+    assert!(join_section(&ordinary(vec![], vec![999]), &[]).is_none());
+    // Not past one stamped frame.
+    if let Some(other) = other {
+        let mut full = ordinary(vec![], vec![]);
+        loop {
+            full.deleted.push(1_000 + full.deleted.len() as u16);
+            let fits = nfs_world::session::queued_replication_bits(&full, &[])
+                .is_ok_and(|bits| bits <= nfs_world::session::MAX_REPLICATION_FRAME_BITS);
+            if !fits {
+                full.deleted.pop();
+                break;
+            }
+        }
+        assert!(!full.deleted.is_empty());
+        assert!(join_section(&full, &[other]).is_none());
+    }
+}
+
+/// F1 (findings lane, 2026-11-03): official E1026 creates participant 362
+/// and its presence logic 369 in one frame (31,935 ms); story-base-r3 sent
+/// the logic 100 ms after the participant (the next world tick, then the
+/// next pass). The join now creates it in the participant's own section.
+#[test]
+fn the_join_creates_the_presence_logic_in_the_participants_section() {
+    let world = crate::net::players::deployment_tests::content();
+    let gameplay = world.roles.as_ref().unwrap().gameplay;
+    let mut layout_content = presence_content().as_ref().clone();
+    // The same synthetic layout, in the constructed world's gameplay scene.
+    let mut fields = vec![LayoutField {
+        kind: entity::Kind::Root,
+        channel: None,
+    }];
+    fields.extend((0..2).map(|_| LayoutField {
+        kind: entity::Kind::BoolProperty,
+        channel: None,
+    }));
+    let layout = Layout {
+        asset: layout_content.asset(),
+        catalog: vec![(10, 6)],
+        scene_content_key: gameplay,
+        owner: Owner::Scene,
+        bus_count: 1,
+        fields,
+    };
+    layout_content = presence::Content::new(layout, layout_content.fields().to_vec()).unwrap();
+    let asset = layout_content.asset();
+    let mut listener = PlayerListener::new(101);
+    listener.initialize_world(&world).unwrap();
+    listener.presence.content = Some(Arc::new(layout_content));
+    listener.pending.clear();
+    let wire = frame::Builder::new()
+        .messages(
+            None,
+            vec![frame::Group {
+                channel: 0,
+                sequence: Some(0),
+                messages: vec![frame::Message::CreatePlayer {
+                    name: b"Driver".to_vec(),
+                    flag: false,
+                    slot: 0,
+                }],
+            }],
+        )
+        .build()
+        .unwrap();
+    let deliver = |listener: &mut PlayerListener| {
+        listener.frame(Queued {
+            advertised: None,
+            frame: 0,
+            data: wire.span(),
+        })
+    };
+    assert!(deliver(&mut listener));
+    let first = listener.pending.front().unwrap();
+    let participant = first
+        .records
+        .iter()
+        .find(|r| matches!(r.initial, Some(Initial::Participant(_))))
+        .expect("the participant in the join section")
+        .id;
+    let logic: Vec<u16> = first
+        .records
+        .iter()
+        .filter(
+            |r| matches!(&r.initial, Some(Initial::Entity { prefix, .. }) if prefix.asset == asset),
+        )
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(logic.len(), 1, "one logic, in the participant's section");
+    assert_eq!(listener.presence.state.ghost(participant), Some(logic[0]));
+    for section in &listener.pending {
+        assert!(
+            nfs_world::session::queued_replication_bits(section, &[]).unwrap()
+                <= nfs_world::session::MAX_REPLICATION_FRAME_BITS
+        );
+    }
+    // The world tick and a repeated join create no second logic.
+    listener.pending.clear();
+    listener.advance_presence(50).unwrap();
+    assert!(deliver(&mut listener));
+    let again: Vec<_> = listener
+        .pending
+        .iter()
+        .flat_map(|s| &s.records)
+        .filter(|r| r.initial.is_some())
+        .map(|r| r.id)
+        .collect();
+    assert!(again.is_empty(), "{again:?}");
+    assert_eq!(listener.presence.state.ghost(participant), Some(logic[0]));
+}
