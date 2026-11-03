@@ -70,6 +70,7 @@ fn messages() -> crate::messages::Content {
         power: vec![],
         result: vec![],
         unlocks: None,
+        unrestored: Default::default(),
     }
     .with_active(vec![Invitation {
         objective: 30,

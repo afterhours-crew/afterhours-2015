@@ -7,12 +7,14 @@
 //! bounded Tokio socket edge. Static content is explicit configuration; account
 //! state is durable and session/world state is isolated per connection.
 extern crate self as nfs_server;
+pub mod activities;
 pub mod ai_settings;
 pub mod auxiliary;
 pub mod bank_account;
 pub mod chapter_notifications;
 pub mod cli;
 pub mod client_state;
+pub mod collectibles;
 pub mod content;
 pub mod control;
 pub mod customization_timer;

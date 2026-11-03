@@ -323,7 +323,8 @@ pub(super) fn extract<S: Source>(
             }
             "WaypointChannelGotoWaypointCommandEntityData"
             | "WaypointSeriesPacingGroupCommandEntityData"
-            | "WanderCommandEntityData" => {
+            | "WanderCommandEntityData"
+            | "ScriptedInputCommandEntityData" => {
                 if result.ai_commands.len() >= LIMIT {
                     return Err(bad("event AI command bound"));
                 }

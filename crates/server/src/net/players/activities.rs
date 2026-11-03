@@ -66,7 +66,10 @@ impl PlayerListener {
 
     /// The installed scene serializer of a client call on `[scene, ...]`,
     /// with its references and method.
-    fn client_site(players: &Players, body: BitSpan<'_>) -> Option<(Site, Vec<u16>, u32)> {
+    pub(super) fn client_site(
+        players: &Players,
+        body: BitSpan<'_>,
+    ) -> Option<(Site, Vec<u16>, u32)> {
         let envelope = Envelope::decode(
             body,
             Limits {

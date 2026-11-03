@@ -10,7 +10,7 @@
 use super::{
     events::Composition,
     participant_properties::Property,
-    program::{Sources, compile, compile_with_properties},
+    program::{Sources, compile, compile_with_properties, compile_with_properties_and_snapshots},
 };
 use crate::{
     Error,
@@ -22,7 +22,17 @@ use nfs_world::replication::entity::Kind;
 use nfs_world::scoring::{
     interpreter::Category,
     program::{Behavior, Program},
+    value::Value,
 };
+
+/// The host-held timed-event channel of a participant logic: the compiled
+/// snapshot node and its TotalTime and TimeLeft output fields.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TimedChannel {
+    pub node: u16,
+    pub total: u32,
+    pub left: u32,
+}
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -302,12 +312,24 @@ impl AssetIndex {
         owned_properties: bool,
     ) -> Result<(EventParticipant, Composition), Error> {
         let sources: Sources = self.scoring_sources(&layout.blueprint)?;
+        self.compile_event_sources(layout, sources, owned_properties, &BTreeMap::new())
+    }
+
+    fn compile_event_sources(
+        &mut self,
+        layout: &crate::events::Layout,
+        sources: Sources,
+        owned_properties: bool,
+        snapshots: &BTreeMap<super::events::Identity, Vec<(u32, Value)>>,
+    ) -> Result<(EventParticipant, Composition), Error> {
         let program = if owned_properties {
             let properties = self
                 .owned_participant_properties(&layout.blueprint)?
                 .into_iter()
                 .collect();
-            compile_with_properties(&sources, &properties)?
+            compile_with_properties_and_snapshots(&sources, &properties, snapshots)?
+        } else if !snapshots.is_empty() {
+            return Err(bad("host channel values need owned participant properties"));
         } else {
             compile(&sources)?
         };
@@ -341,6 +363,65 @@ impl AssetIndex {
         layout: &crate::events::Layout,
     ) -> Result<EventParticipant, Error> {
         self.compile_event_participant(layout, true).map(|(p, _)| p)
+    }
+
+    /// Compile a participant logic of a timed mode with its timed-event channel
+    /// held by the host. That channel is the one reference whose `TotalTime`
+    /// and `TimeLeft` outputs the logic reads (installed: object 32 of
+    /// `driftcontestscorelogic` on `driftcontestscorechannel`; the drift
+    /// contest mode feeds TotalTime from the scene's EventTime and TimeLeft
+    /// from its state's timer). Both start at `event_time`; the host publishes
+    /// later TimeLeft values with `Session::update_snapshot`. Logics without
+    /// that channel compile as `event_participant` does.
+    pub fn event_participant_timed(
+        &mut self,
+        layout: &crate::events::Layout,
+        event_time: f32,
+    ) -> Result<(EventParticipant, Option<TimedChannel>), Error> {
+        if !event_time.is_finite() || event_time <= 0. {
+            return Err(bad("timed event duration"));
+        }
+        let sources: Sources = self.scoring_sources(&layout.blueprint)?;
+        let (total, left) = (
+            crate::events::values::name("TotalTime"),
+            crate::events::values::name("TimeLeft"),
+        );
+        let composition = &sources.composition;
+        let readers: Vec<usize> = composition
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(i, n)| {
+                n.class == "LinkedSchematicChannelReferenceEntityData"
+                    && [total, left].iter().all(|field| {
+                        composition
+                            .properties
+                            .iter()
+                            .any(|c| usize::from(c.source.node) == *i && c.source.field == *field)
+                    })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let (snapshots, timed) = match readers.as_slice() {
+            [] => (BTreeMap::new(), None),
+            [index] => (
+                BTreeMap::from([(
+                    composition.nodes[*index].identity.clone(),
+                    vec![
+                        (total, Value::Float(event_time)),
+                        (left, Value::Float(event_time)),
+                    ],
+                )]),
+                Some(TimedChannel {
+                    node: u16::try_from(*index).map_err(|_| bad("timed channel node"))?,
+                    total,
+                    left,
+                }),
+            ),
+            _ => return Err(bad("several timed event channels")),
+        };
+        let (participant, _) = self.compile_event_sources(layout, sources, true, &snapshots)?;
+        Ok((participant, timed))
     }
 
     /// Compile the event driving-style participant for its event layout.

@@ -1,0 +1,1479 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+use super::*;
+use nfs_content::collectibles::{Counter, Endpoint, Family, Spot, key};
+use nfs_storage::{InventoryRepository, Timestamp};
+use nfs_world::{bits::BitWriter, game_mode::Arguments, participants::HostRpc};
+use std::sync::Arc;
+
+const SCENE: u32 = 909;
+const PROMPT: usize = 17;
+const PART: [u8; 16] = [7; 16];
+const DONOR_MESSAGE: u32 = 0x22f6_5a11;
+
+fn spot(id: &str, volume: usize, collected: usize) -> Spot {
+    Spot {
+        family: Family::Donut,
+        id: id.into(),
+        key: key(id),
+        required: 1,
+        volume: Endpoint {
+            scene_key: SCENE,
+            serializer: volume,
+        },
+        collected: Endpoint {
+            scene_key: SCENE,
+            serializer: collected,
+        },
+        prompt: None,
+        reward: None,
+        offer: None,
+        logics: Default::default(),
+        launcher: None,
+        mode: None,
+    }
+}
+
+const VISTA_OFFER: usize = 18;
+const DONOR_OFFER: usize = 22;
+
+fn offer(serializer: usize, until_collected: bool) -> Option<nfs_content::collectibles::Offer> {
+    Some(nfs_content::collectibles::Offer {
+        notification: Endpoint {
+            scene_key: SCENE,
+            serializer,
+        },
+        speed: 15.,
+        until_collected,
+    })
+}
+
+/// Two donut spots and the donut counter on the test world's scene.
+fn content() -> crate::collectibles::Content {
+    crate::collectibles::Content::new(content_source()).unwrap()
+}
+
+fn content_source() -> nfs_content::collectibles::Content {
+    nfs_content::collectibles::Content {
+        spots: vec![
+            spot("Donut_101", 10, 11),
+            spot("Donut_102", 12, 13),
+            Spot {
+                family: Family::Vista,
+                prompt: Some(Endpoint {
+                    scene_key: SCENE,
+                    serializer: PROMPT,
+                }),
+                offer: offer(VISTA_OFFER, false),
+                ..spot("Vista_101", 15, 16)
+            },
+            Spot {
+                family: Family::DonorCar,
+                prompt: Some(Endpoint {
+                    scene_key: SCENE,
+                    serializer: 21,
+                }),
+                reward: Some(nfs_content::collectibles::Reward {
+                    item: PART,
+                    message: DONOR_MESSAGE,
+                }),
+                offer: offer(DONOR_OFFER, true),
+                ..spot("DonorCar_101", 19, 20)
+            },
+        ],
+        counters: vec![Counter {
+            family: Family::Donut,
+            endpoint: Endpoint {
+                scene_key: SCENE,
+                serializer: 14,
+            },
+        }],
+        donut: Some(nfs_world::scoring::donut::Configuration {
+            min_linear_velocity: 5.,
+            max_linear_velocity: 35.,
+            donut_scale_threshold: 0.7,
+            time_in_donut_threshold: 0.,
+            allow_donuts_in_reverse: false,
+        }),
+        cinematic_seconds: Some(2.),
+        message_seconds: None,
+    }
+}
+
+/// The schema's `CollectiblesTable` column (`Collected`, int, default 0).
+fn tables() -> crate::persistent::Catalog {
+    let mut definition = crate::progression::tests::table_definition();
+    for table in definition["tables"].as_array_mut().unwrap() {
+        if table["name"] == nfs_services::collectibles::TABLE {
+            table["columns"] = serde_json::json!([{"name":"Collected","key":crate::persistent::key("Collected"),"value_type":"int","default":"0"}]);
+        }
+        if table["name"] == nfs_services::messages::UNDERGROUND {
+            table["columns"] = serde_json::json!(["MessageHash", "Read"].map(|name| serde_json::json!({"name":name,"key":crate::persistent::key(name),"value_type":"int","default":"0"})));
+        }
+    }
+    crate::persistent::Catalog::from_json(&definition).unwrap()
+}
+
+fn setup(snapshot: &nfs_storage::Snapshot) -> (PlayerListener, u16) {
+    let (mut listener, participant, _) = super::super::prologue::tests::setup();
+    listener.prologue = None;
+    listener.population = None;
+    listener.inventory = None;
+    listener.roles = Some(
+        crate::scene_roles::SceneRoles::from_json(&serde_json::json!({
+            "level":"test/world","gameplay":101,"startup":909,"garage":103,"progression":104,
+            "traffic":[11,12,13,14,15,16,17,18,19,20],
+            "customization_timer":{"bundle":2,"type_id":3,"local_index":4},
+            "streaming_gate":{"bundle":5,"type_id":6,"local_index":7}
+        }))
+        .unwrap(),
+    );
+    let progression = Arc::new(
+        crate::progression::Content::from_json(&crate::progression::tests::combined())
+            .unwrap()
+            .with_collectibles(content()),
+    );
+    let loaded = Arc::new(tables().view(snapshot).unwrap());
+    // The progression roots the committed-progression diff looks up.
+    let restored = progression
+        .catalog
+        .restore(&loaded, progression.settings)
+        .unwrap();
+    let scene = listener.players.objects().scene(SCENE).unwrap();
+    for branch in [
+        crate::progression::Branch::Intro,
+        crate::progression::Branch::Main,
+    ] {
+        let creation = progression
+            .construction
+            .build(
+                branch,
+                restored.branch(branch),
+                participant,
+                scene,
+                |_, _| {
+                    Some(crate::progression::entities::SceneEndpoint {
+                        ghost: scene,
+                        selector: 1,
+                    })
+                },
+            )
+            .unwrap();
+        listener
+            .players
+            .spawn_entities(vec![creation], progression.construction.content())
+            .unwrap();
+    }
+    listener.progression = Some(progression);
+    listener.persistent = Some(loaded);
+    (listener, participant)
+}
+
+/// (serializer, value) of each queued notification on the test scene.
+fn values(listener: &mut PlayerListener) -> Vec<(usize, u32)> {
+    let world = listener.players.objects();
+    let scene = world.scene(SCENE).unwrap();
+    let Some(replication::Initial::SubLevel { fields, .. }) = world.get(scene).map(|o| &o.initial)
+    else {
+        panic!("scene")
+    };
+    let serializer = |selector: u16| {
+        fields
+            .iter()
+            .position(|f| f.rpc().is_some_and(|r| r.selector == selector))
+            .unwrap()
+    };
+    let calls: Vec<_> = listener.pending_rpcs.drain(..).collect();
+    calls
+        .into_iter()
+        .map(|call| match call {
+            HostRpc::ModeNotification(n) => (serializer(n.endpoint.selector), u32::from(n.enabled)),
+            HostRpc::GameMode(c) => match c.arguments {
+                Arguments::Word(v) => (serializer(c.selector), v),
+                _ => panic!("counter shape"),
+            },
+            _ => panic!("notification kind"),
+        })
+        .collect()
+}
+
+fn service<R: InventoryRepository + 'static>(
+    repository: Arc<R>,
+    account: nfs_storage::AccountId,
+) -> crate::net::items::Profile {
+    crate::net::items::Service::new(
+        repository,
+        Arc::new(nfs_world::items::InventoryCatalog::new([], vec![]).unwrap()),
+    )
+    .with_persistent(Arc::new(tables()))
+    .bind(account)
+}
+
+/// A completed spot is written once, survives a server restart on a SQLite
+/// save, is announced on commit and restored on load, and a second visit or
+/// a replayed request adds nothing.
+#[tokio::test]
+async fn a_collected_spot_is_durable_once_and_restored_after_a_restart() {
+    let root = std::env::temp_dir().join(format!(
+        "afterhours-collectibles-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let (repository, account, empty) = crate::progression::tests::local_sqlite(&root);
+    let repository = Arc::new(repository);
+    let profile = service(repository.clone(), account);
+    let (mut listener, participant) = setup(&empty);
+    let donut = key("Donut_101");
+    // Fresh account: the family counter, value 0, and no spot.
+    listener.advance_collectibles(1_000).unwrap();
+    assert_eq!(values(&mut listener), [(14, 0)]);
+    listener.advance_collectibles(1_100).unwrap();
+    assert!(values(&mut listener).is_empty());
+    // The completion queues one durable request; a repeat while it is in
+    // flight and an unknown spot queue nothing.
+    let none = BTreeSet::new();
+    assert!(listener.collect(participant, donut, &none).unwrap());
+    assert!(!listener.collect(participant, donut, &none).unwrap());
+    assert!(!listener.collect(participant, 12345, &none).unwrap());
+    assert_eq!(listener.story_pending.len(), 1);
+    let request = listener.take_story().unwrap();
+    let committed = profile
+        .story_for_test(&request, Timestamp(10))
+        .await
+        .unwrap();
+    let saved = repository.snapshot(account).unwrap();
+    assert_eq!(stored(&committed.loaded).unwrap(), BTreeSet::from([donut]));
+    let mut expected = empty.tables.clone();
+    let table = crate::persistent::key(nfs_services::collectibles::TABLE);
+    expected.insert(table, saved.tables[&table].clone());
+    assert_eq!(
+        saved.tables, expected,
+        "only the collectibles table changed"
+    );
+    assert_eq!(saved.items, empty.items);
+    listener.story_committed(&request, committed).unwrap();
+    listener.advance_collectibles(1_200).unwrap();
+    assert_eq!(values(&mut listener), [(11, 1), (14, 1)]);
+    assert!(listener.collectibles.requested().is_empty());
+    // A replayed request (a retry after a lost reply) changes nothing.
+    let repeated = profile
+        .story_for_test(&request, Timestamp(11))
+        .await
+        .unwrap();
+    assert_eq!(repository.snapshot(account).unwrap(), saved);
+    listener.story_committed(&request, repeated).unwrap();
+    listener.advance_collectibles(1_300).unwrap();
+    assert!(values(&mut listener).is_empty());
+    // A second visit to the collected spot queues nothing.
+    let stored_now = stored(listener.persistent.as_ref().unwrap()).unwrap();
+    assert!(!listener.collect(participant, donut, &stored_now).unwrap());
+    // Restart: a new repository on the same directory and a new session.
+    drop(profile);
+    drop(repository);
+    let reopened = Arc::new(nfs_storage::SqliteRepository::open_owned_directory(&root).unwrap());
+    let restored = reopened.snapshot(account).unwrap();
+    assert_eq!(restored.tables, saved.tables);
+    let (mut restarted, participant) = setup(&restored);
+    restarted.advance_collectibles(5_000).unwrap();
+    assert_eq!(values(&mut restarted), [(11, 1), (14, 1)]);
+    let loaded = stored(restarted.persistent.as_ref().unwrap()).unwrap();
+    assert!(!restarted.collect(participant, donut, &loaded).unwrap());
+    // The other spot is still collectable, and its row joins the first.
+    assert!(
+        restarted
+            .collect(participant, key("Donut_102"), &loaded)
+            .unwrap()
+    );
+    let request = restarted.take_story().unwrap();
+    let again = service(reopened.clone(), account)
+        .story_for_test(&request, Timestamp(20))
+        .await
+        .unwrap();
+    assert_eq!(
+        stored(&again.loaded).unwrap(),
+        BTreeSet::from([donut, key("Donut_102")])
+    );
+    restarted.story_committed(&request, again).unwrap();
+    restarted.advance_collectibles(5_100).unwrap();
+    assert_eq!(values(&mut restarted), [(13, 1), (14, 2)]);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A worker failure releases the spot for a later completion; a request for
+/// a key the installation does not author is refused by the worker.
+#[tokio::test]
+async fn a_failed_commit_can_be_retried_and_an_unknown_key_is_refused() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let repository = Arc::new(repository);
+    let (mut listener, participant) = setup(&empty);
+    let donut = key("Donut_102");
+    let none = BTreeSet::new();
+    assert!(listener.collect(participant, donut, &none).unwrap());
+    let request = listener.take_story().unwrap();
+    listener.story_failed(&request);
+    assert!(listener.collectibles.requested().is_empty());
+    assert!(listener.collect(participant, donut, &none).unwrap());
+    let mut forged = listener.take_story().unwrap();
+    forged.action = crate::net::items::story::Action::Collect { key: 12345 };
+    assert!(
+        service(repository.clone(), account)
+            .story_for_test(&forged, Timestamp(3))
+            .await
+            .is_err()
+    );
+    assert_eq!(repository.snapshot(account).unwrap(), empty);
+}
+
+/// Another account's save is not this listener's: two accounts collect
+/// independently.
+#[tokio::test]
+async fn accounts_are_isolated() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let repository = Arc::new(repository);
+    let other = nfs_storage::AccountId::from_owned_config([42; 16]).unwrap();
+    repository.open(other).unwrap();
+    let (mut listener, participant) = setup(&empty);
+    listener
+        .collect(participant, key("Donut_101"), &BTreeSet::new())
+        .unwrap();
+    let request = listener.take_story().unwrap();
+    service(repository.clone(), account)
+        .story_for_test(&request, Timestamp(4))
+        .await
+        .unwrap();
+    let theirs = repository.snapshot(other).unwrap();
+    assert!(
+        nfs_services::collectibles::collected(
+            theirs
+                .tables
+                .get(&crate::persistent::key(nfs_services::collectibles::TABLE))
+        )
+        .unwrap()
+        .is_empty()
+    );
+}
+
+/// A client call on a spot's prompt serializer, in the garage request's form
+/// (selector, 32-bit method, 7 padding bits; references scene, participant).
+fn prompt_call(scene: u16, selector: u16, participant: u16, method: u32) -> BitWriter {
+    let mut payload = BitWriter::new();
+    payload
+        .put(selector.into(), 9)
+        .put(method.into(), 32)
+        .put(0, 7);
+    let mut body = BitWriter::new();
+    body.put(0, 32)
+        .put(0, 32)
+        .put(2, 8)
+        .put(scene.into(), 13)
+        .put(participant.into(), 13)
+        .put(payload.bytes().len() as u64, 9)
+        .put_span(payload.span());
+    body
+}
+
+/// The serializer of a test-scene selector.
+fn serializer_of(listener: &PlayerListener, selector: u16) -> usize {
+    let world = listener.players.objects();
+    let scene = world.scene(SCENE).unwrap();
+    let Some(replication::Initial::SubLevel { fields, .. }) = world.get(scene).map(|o| &o.initial)
+    else {
+        panic!("scene")
+    };
+    fields
+        .iter()
+        .position(|f| f.rpc().is_some_and(|r| r.selector == selector))
+        .unwrap()
+}
+
+fn selector_of(listener: &PlayerListener, serializer: usize) -> u16 {
+    let world = listener.players.objects();
+    let scene = world.scene(SCENE).unwrap();
+    let Some(replication::Initial::SubLevel { fields, .. }) = world.get(scene).map(|o| &o.initial)
+    else {
+        panic!("scene")
+    };
+    fields[serializer].rpc().unwrap().selector
+}
+
+/// (serializer, enabled) of offer notifications.
+fn offers(listener: &PlayerListener, calls: &[HostRpc]) -> Vec<(usize, bool)> {
+    calls
+        .iter()
+        .map(|call| match call {
+            HostRpc::ModeNotification(n) => {
+                (serializer_of(listener, n.endpoint.selector), n.enabled)
+            }
+            _ => panic!("offer shape"),
+        })
+        .collect()
+}
+
+fn site(serializer: usize) -> nfs_content::events::discovery::Endpoint {
+    nfs_content::events::discovery::Endpoint {
+        scene_key: SCENE,
+        serializer,
+    }
+}
+
+/// One offer pass: the calls, adopted as sent.
+fn offer_pass(
+    listener: &mut PlayerListener,
+    inside: &[(u16, nfs_content::events::discovery::Endpoint)],
+    collected: &BTreeSet<u32>,
+    speed: Option<f32>,
+) -> Vec<(usize, bool)> {
+    let content = listener
+        .progression
+        .as_ref()
+        .unwrap()
+        .collectibles
+        .clone()
+        .unwrap();
+    let velocity = |_: u16| speed.map(|s| [s, 0., 0.]);
+    let pass = listener
+        .offer_calls(&content, inside, collected, &velocity)
+        .unwrap();
+    for call in &pass.calls {
+        call.encode().unwrap();
+    }
+    listener.collectibles.offered = pass.offered;
+    listener.collectibles.checked = pass.checking;
+    offers(listener, &pass.calls)
+}
+
+/// A participant inside a prompt spot is offered its prompt (`m0` on the
+/// spot's offer notification) while slower than the speed check (15 m/s),
+/// once; speeding up, leaving or having no owned motion withdraws it (`m1`).
+/// A donut spot offers nothing.
+#[test]
+fn a_slow_participant_inside_a_prompt_spot_is_offered_once() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let none = BTreeSet::new();
+    let vista = [(participant, site(15))];
+    assert_eq!(
+        offer_pass(&mut listener, &vista, &none, Some(3.)),
+        [(VISTA_OFFER, true)]
+    );
+    assert!(offer_pass(&mut listener, &vista, &none, Some(14.9)).is_empty());
+    assert_eq!(
+        offer_pass(&mut listener, &vista, &none, Some(15.)),
+        [(VISTA_OFFER, false)],
+        "the speed check adds only below its speed"
+    );
+    assert_eq!(
+        offer_pass(&mut listener, &vista, &none, Some(1.)),
+        [(VISTA_OFFER, true)]
+    );
+    assert_eq!(
+        offer_pass(&mut listener, &[], &none, Some(1.)),
+        [(VISTA_OFFER, false)],
+        "leaving the volume"
+    );
+    assert!(offer_pass(&mut listener, &vista, &none, None).is_empty());
+    assert!(offer_pass(&mut listener, &[(participant, site(10))], &none, Some(0.)).is_empty());
+}
+
+/// E1285: a collected donor car no longer offers its prompt (`DIF` with the
+/// collected predicate); a collected vista offers it again.
+#[test]
+fn only_a_collected_donor_car_stops_offering() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let collected = BTreeSet::from([key("Vista_101"), key("DonorCar_101")]);
+    assert_eq!(
+        offer_pass(
+            &mut listener,
+            &[(participant, site(15))],
+            &collected,
+            Some(0.)
+        ),
+        [(VISTA_OFFER, true)]
+    );
+    listener.collectibles.offered.clear();
+    assert!(
+        offer_pass(
+            &mut listener,
+            &[(participant, site(19))],
+            &collected,
+            Some(0.)
+        )
+        .is_empty()
+    );
+}
+
+/// The accept is method 0 on the prompt serializer from the owner while
+/// offered; any other call on it is consumed without an accept, and other
+/// serializers are not prompts.
+#[test]
+fn only_an_offered_prompt_is_accepted() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let scene = listener.players.objects().scene(SCENE).unwrap();
+    let call = |listener: &PlayerListener, serializer: usize, method: u32| {
+        let call = prompt_call(
+            scene,
+            selector_of(listener, serializer),
+            participant,
+            method,
+        );
+        listener
+            .collectible_prompt(&listener.players, call.span())
+            .unwrap()
+    };
+    assert_eq!(call(&listener, PROMPT, 0), Prompt::Consumed, "not offered");
+    offer_pass(
+        &mut listener,
+        &[(participant, site(15))],
+        &BTreeSet::new(),
+        Some(0.),
+    );
+    assert_eq!(
+        call(&listener, PROMPT, 0),
+        Prompt::Accepted(participant, key("Vista_101"))
+    );
+    assert_eq!(call(&listener, PROMPT, 1), Prompt::Consumed);
+    assert_eq!(call(&listener, VISTA_OFFER, 0), Prompt::Other);
+    assert_eq!(call(&listener, 23, 0), Prompt::Other);
+    assert!(listener.story_pending.is_empty());
+}
+
+/// A vista's accept withdraws its offer and completes the spot when the
+/// cinematic's result time (2 s) has run, once; a repeated accept while the
+/// cinematic runs adds nothing.
+#[test]
+fn a_vista_completes_after_its_cinematic_result_time() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let none = BTreeSet::new();
+    let content = listener
+        .progression
+        .as_ref()
+        .unwrap()
+        .collectibles
+        .clone()
+        .unwrap();
+    let vista = [(participant, site(15))];
+    offer_pass(&mut listener, &vista, &none, Some(0.));
+    listener.collectibles.accept(participant, key("Vista_101"));
+    listener
+        .advance_cinematics(&content, &none, 10_000)
+        .unwrap();
+    assert_eq!(
+        offer_pass(&mut listener, &vista, &none, Some(0.)),
+        [(VISTA_OFFER, false)],
+        "the cinematic holds the participant's offers"
+    );
+    listener.collectibles.accept(participant, key("Vista_101"));
+    listener
+        .advance_cinematics(&content, &none, 11_999)
+        .unwrap();
+    assert!(listener.story_pending.is_empty());
+    listener
+        .advance_cinematics(&content, &none, 12_000)
+        .unwrap();
+    assert_eq!(listener.story_pending.len(), 1);
+    assert!(matches!(
+        listener.story_pending[0].action,
+        crate::net::items::story::Action::Collect { key: k } if k == key("Vista_101")
+    ));
+    listener
+        .advance_cinematics(&content, &none, 13_000)
+        .unwrap();
+    assert_eq!(listener.story_pending.len(), 1, "one result");
+    // After the result the spot is offered again (a collected vista prompts).
+    let collected = BTreeSet::from([key("Vista_101")]);
+    assert_eq!(
+        offer_pass(&mut listener, &vista, &collected, Some(0.)),
+        [(VISTA_OFFER, true)]
+    );
+}
+
+fn donor_messages() -> crate::messages::Content {
+    use nfs_content::messages::{Catalog, Managers, Message};
+    crate::messages::Content {
+        catalog: Catalog::new(
+            3,
+            vec![(
+                ("constructed/donor".to_owned(), 0),
+                Message {
+                    name: "constructed/donor".into(),
+                    hash: DONOR_MESSAGE,
+                    flat: 10,
+                    persisted: true,
+                },
+            )],
+        )
+        .unwrap(),
+        managers: Managers {
+            scene_key: SCENE,
+            normal: 3,
+            underground: 4,
+        },
+        licensed: vec![],
+        active: vec![],
+        power: vec![],
+        result: vec![],
+        unlocks: None,
+        unrestored: Default::default(),
+    }
+}
+
+/// A donor car's completion (here called directly; its trigger is the
+/// cinematic game mode's result) commits its row, a claimable part (state 8,
+/// no owner, the award's definition) and its underground message in one
+/// transaction; the commit sends the part as an added-record change
+/// notification and announces the message on the underground manager. A
+/// replay adds nothing, and a restart does not restore the donor message.
+#[tokio::test]
+async fn a_donor_completion_awards_a_claimable_part_and_its_message_once() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let repository = Arc::new(repository);
+    let (mut listener, participant) = setup(&empty);
+    let messages = donor_messages();
+    let mut progression = (**listener.progression.as_ref().unwrap()).clone();
+    progression.messages = Some(Arc::new(messages.clone()));
+    let progression = Arc::new(progression);
+    listener.progression = Some(progression);
+    let part = nfs_world::items::Definition {
+        class: nfs_world::items::DefinitionClass::CurrencyItemData,
+        buy_price: 5,
+        sell_price: 2,
+        quantity: 1,
+        ownership_level: nfs_world::items::OwnershipLevel::Claimable,
+        flags: Default::default(),
+        sub_items: vec![],
+        additional_items: vec![],
+        default_derived: Some(nfs_world::items::Derived::Empty),
+    };
+    let catalog =
+        Arc::new(nfs_world::items::InventoryCatalog::new([(PART, part)], vec![]).unwrap());
+    let profile = crate::net::items::Service::new(repository.clone(), catalog.clone())
+        .with_persistent(Arc::new(tables()))
+        .bind(account);
+    let donor = key("DonorCar_101");
+    // The offered prompt's accept completes a donor car at once (E1285:
+    // collected 0.3-0.5 s after the accept).
+    let none = BTreeSet::new();
+    assert_eq!(
+        offer_pass(&mut listener, &[(participant, site(19))], &none, Some(2.)),
+        [(DONOR_OFFER, true)]
+    );
+    listener.collectibles.accept(participant, donor);
+    let content = listener
+        .progression
+        .as_ref()
+        .unwrap()
+        .collectibles
+        .clone()
+        .unwrap();
+    listener.advance_cinematics(&content, &none, 1_000).unwrap();
+    assert_eq!(listener.story_pending.len(), 1);
+    // Until the commit the offer stands: its withdrawal follows the
+    // collected notification in the commit's frame.
+    assert!(offer_pass(&mut listener, &[(participant, site(19))], &none, Some(2.)).is_empty());
+    let request = listener.take_story().unwrap();
+    let committed = profile
+        .story_for_test(&request, Timestamp(10))
+        .await
+        .unwrap();
+    let awarded: Vec<_> = committed
+        .items
+        .items
+        .values()
+        .filter(|i| i.definition == PART)
+        .collect();
+    let [record] = awarded.as_slice() else {
+        panic!("one awarded part")
+    };
+    assert_eq!(
+        (record.state, record.owner),
+        (nfs_world::items::CLAIMABLE, 0)
+    );
+    let [notification] = committed.notifications.as_slice() else {
+        panic!("one change notification")
+    };
+    let change =
+        nfs_world::items::ChangeNotification::decode(notification, catalog.bindings()).unwrap();
+    assert_eq!(change.player_index, request.player_index);
+    assert_eq!(change.added.roots, [record.id]);
+    assert!(change.removed.items.is_empty());
+    let rows = nfs_services::messages::rows(
+        committed.loaded.tables(),
+        nfs_services::messages::UNDERGROUND,
+    )
+    .unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.index, r.hash, r.read))
+            .collect::<Vec<_>>(),
+        [(0, DONOR_MESSAGE, false)]
+    );
+    assert_eq!(stored(&committed.loaded).unwrap(), BTreeSet::from([donor]));
+    let saved = repository.snapshot(account).unwrap();
+    listener.story_committed(&request, committed).unwrap();
+    // E1285 frame order: the collected notification, the family counter
+    // (here the donut family, first sent), the withdrawn prompt, then the
+    // underground message (method 2).
+    let order: Vec<_> = listener
+        .pending_rpcs
+        .iter()
+        .map(|call| match call {
+            HostRpc::ModeNotification(n) => {
+                format!(
+                    "{}:{}",
+                    serializer_of(&listener, n.endpoint.selector),
+                    n.enabled
+                )
+            }
+            HostRpc::GameMode(c) => format!("call m{}", c.method),
+            _ => "other".into(),
+        })
+        .collect();
+    assert_eq!(order, ["20:true", "call m0", "22:false", "call m2"]);
+    assert!(listener.collectibles.offered.is_empty());
+    let announced: Vec<_> = listener
+        .pending_rpcs
+        .drain(..)
+        .filter(|call| matches!(call, HostRpc::GameMode(c) if c.method == 2))
+        .collect();
+    let [HostRpc::GameMode(call)] = announced.as_slice() else {
+        panic!("one message announcement")
+    };
+    assert!(matches!(
+        call.arguments,
+        Arguments::Message {
+            bundle: 3,
+            flat: 10,
+            flag: false
+        }
+    ));
+    // A replay commits nothing new and notifies nothing.
+    let replay = profile
+        .story_for_test(&request, Timestamp(11))
+        .await
+        .unwrap();
+    assert!(replay.notifications.is_empty());
+    assert_eq!(repository.snapshot(account).unwrap(), saved);
+    // A restart restores no donor message; without the exclusion it would.
+    let world = listener.players.objects();
+    let restores = |content: &crate::messages::Content| {
+        content
+            .session_start(world, &[], &rows, &[])
+            .unwrap()
+            .into_iter()
+            .filter(|c| matches!(c, HostRpc::GameMode(c) if c.method == 0))
+            .count()
+    };
+    assert_eq!(restores(&messages), 1);
+    assert_eq!(
+        restores(&messages.with_unrestored(BTreeSet::from([DONOR_MESSAGE]))),
+        0
+    );
+}
+
+/// A constructed spot logic on the test scene: root plus one channel
+/// reference to `channel`, spawned with sub-ID `sub_id`.
+fn spot_logic(
+    sub_id: u32,
+    local_index: u16,
+    channel: usize,
+) -> nfs_content::collectibles::SpotLogic {
+    use nfs_content::participant_logic::{Channel, Field, Layout, Owner};
+    use nfs_world::replication::entity::{Kind, creation::Asset};
+    nfs_content::collectibles::SpotLogic {
+        layout: Layout {
+            asset: Asset {
+                bundle: 7,
+                type_id: 3404,
+                local_index,
+            },
+            catalog: vec![(3404, 3)],
+            scene_content_key: SCENE,
+            owner: Owner::Scene,
+            bus_count: 1,
+            fields: vec![
+                Field {
+                    kind: Kind::Root,
+                    channel: None,
+                },
+                Field {
+                    kind: Kind::RpcReference,
+                    channel: Some(Channel::Scene {
+                        content_key: SCENE,
+                        serializer: channel,
+                    }),
+                },
+            ],
+        },
+        sub_id,
+    }
+}
+
+/// The vista of `content()` with its three spot logics (E1285 Vista_021:
+/// message 4, speed check 2, HUD 3).
+fn logic_content() -> crate::collectibles::Content {
+    let mut content = content_source();
+    let vista = content
+        .spots
+        .iter_mut()
+        .find(|s| s.id == "Vista_101")
+        .unwrap();
+    vista.logics = nfs_content::collectibles::SpotLogics {
+        message: Some(spot_logic(4, 2, 30)),
+        speed_check: Some(spot_logic(2, 1, 31)),
+        hud: Some(spot_logic(3, 0, 32)),
+    };
+    content.message_seconds = Some(0.5);
+    crate::collectibles::Content::new(content).unwrap()
+}
+
+/// (blueprint, sub-ID, participant) of an entity creation.
+fn created(record: &nfs_world::replication::Record) -> (u16, u32, u16) {
+    let Some(replication::Initial::Entity { prefix, fields }) = &record.initial else {
+        panic!("entity creation")
+    };
+    let Some(nfs_world::replication::entity::Initial::Root { reference, .. }) = fields.first()
+    else {
+        panic!("root field")
+    };
+    (prefix.blueprint, prefix.sub_id, *reference)
+}
+
+/// The speed-check logic lives while the participant is inside a prompt
+/// spot and the HUD logic while it is in the checked set, each created once
+/// with the spot scene as blueprint and its spawner's sub-ID (E1285:
+/// created at entry and at the speed check, deleted on leaving); a departed
+/// participant's logics go.
+#[test]
+fn prompt_spot_logics_follow_the_participant() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (listener, participant) = setup(&empty);
+    let content = logic_content();
+    let scene = listener.players.objects().scene(SCENE).unwrap();
+    let mut players = listener.players.clone();
+    let mut logics = BTreeMap::new();
+    let mut until = BTreeMap::new();
+    let vista = key("Vista_101");
+    let inside = BTreeSet::from([(participant, vista)]);
+    let none = BTreeSet::new();
+    let mut step =
+        |checking: &BTreeSet<(u16, u32)>, slow: &BTreeSet<(u16, u32)>, players: &mut _| {
+            spot_logic_changes(
+                &content,
+                players,
+                &mut logics,
+                &mut until,
+                [(Logic::SpeedCheck, checking), (Logic::Hud, slow)],
+                1_000,
+            )
+            .unwrap()
+        };
+    let (records, deleted) = step(&inside, &none, &mut players);
+    assert!(deleted.is_empty());
+    assert_eq!(
+        records.iter().map(created).collect::<Vec<_>>(),
+        [(scene, 2, participant)]
+    );
+    let speed_check = records[0].id;
+    let (records, _) = step(&inside, &inside, &mut players);
+    assert_eq!(
+        records.iter().map(created).collect::<Vec<_>>(),
+        [(scene, 3, participant)]
+    );
+    let hud = records[0].id;
+    let (records, deleted) = step(&inside, &inside, &mut players);
+    assert!(records.is_empty() && deleted.is_empty(), "created once");
+    let (records, deleted) = step(&inside, &none, &mut players);
+    assert!(records.is_empty());
+    assert_eq!(deleted, [hud], "faster than the speed check");
+    let (_, deleted) = step(&none, &none, &mut players);
+    assert_eq!(deleted, [speed_check], "left the volume");
+    assert!(players.objects().get(speed_check).is_none());
+    // A departed participant's logics go without a wanted change.
+    step(&inside, &inside, &mut players);
+    assert_eq!(logics.len(), 2);
+    let gone = spot_logic_changes(
+        &content,
+        &mut players,
+        &mut logics,
+        &mut until,
+        [(Logic::SpeedCheck, &none), (Logic::Hud, &none)],
+        1_000,
+    )
+    .unwrap();
+    assert_eq!(gone.1.len(), 2);
+    assert!(logics.is_empty());
+}
+
+/// A completion creates the spot's message logic for the completing
+/// participant with the collected notifications and deletes it after its
+/// lifetime (0.5 s); a replayed commit creates none.
+#[tokio::test]
+async fn a_completion_creates_its_message_logic_for_half_a_second() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let repository = Arc::new(repository);
+    let (mut listener, participant) = setup(&empty);
+    let mut progression = (**listener.progression.as_ref().unwrap()).clone();
+    progression.collectibles = Some(Arc::new(logic_content()));
+    listener.progression = Some(Arc::new(progression));
+    let profile = service(repository.clone(), account);
+    let vista = key("Vista_101");
+    let scene = listener.players.objects().scene(SCENE).unwrap();
+    assert!(
+        listener
+            .collect(participant, vista, &BTreeSet::new())
+            .unwrap()
+    );
+    let request = listener.take_story().unwrap();
+    let committed = profile
+        .story_for_test(&request, Timestamp(10))
+        .await
+        .unwrap();
+    listener.world_ms = 20_000;
+    listener.story_committed(&request, committed).unwrap();
+    let created_now: Vec<_> = listener
+        .pending
+        .iter()
+        .flat_map(|s| s.records.iter().map(created))
+        .collect();
+    assert_eq!(created_now, [(scene, 4, participant)]);
+    let ghost = listener.pending[0].records[0].id;
+    assert_eq!(listener.collectibles.message_until[&ghost], 20_500);
+    // A replayed commit (no change) creates none.
+    listener.pending.clear();
+    let replay = profile
+        .story_for_test(&request, Timestamp(11))
+        .await
+        .unwrap();
+    listener.story_committed(&request, replay).unwrap();
+    assert!(listener.pending.iter().all(|s| s.records.is_empty()));
+    // The lifetime runs out.
+    let content = logic_content();
+    let none = BTreeSet::new();
+    let mut players = listener.players.clone();
+    let (_, deleted) = spot_logic_changes(
+        &content,
+        &mut players,
+        &mut listener.collectibles.logics,
+        &mut listener.collectibles.message_until,
+        [(Logic::SpeedCheck, &none), (Logic::Hud, &none)],
+        20_499,
+    )
+    .unwrap();
+    assert!(deleted.is_empty());
+    let (_, deleted) = spot_logic_changes(
+        &content,
+        &mut players,
+        &mut listener.collectibles.logics,
+        &mut listener.collectibles.message_until,
+        [(Logic::SpeedCheck, &none), (Logic::Hud, &none)],
+        20_500,
+    )
+    .unwrap();
+    assert_eq!(deleted, [ghost]);
+}
+
+/// `content()` with Donut_101's replicated game mode (the constructed
+/// `donutgamemode` shape) on the test scene: launcher 34, mode channels
+/// 35-37, HUD channel 38, add-to-set channel 39, Gameplay bindings 40-42.
+fn donut_mode_content() -> crate::collectibles::Content {
+    crate::collectibles::Content::new(donut_mode_content_source()).unwrap()
+}
+
+fn donut_mode_content_source() -> nfs_content::collectibles::Content {
+    use nfs_content::events::Binding;
+    let mut mode = crate::collectibles::modes::tests::donut_mode();
+    mode.scene_content_key = SCENE;
+    mode.launcher = 34;
+    mode.game_mode.root_bindings = [(SCENE, 40), (SCENE, 41), (SCENE, 42)];
+    let rebind = |b: &mut Option<Binding>| {
+        if let Some(Binding::Scene {
+            content_key,
+            serializer,
+        }) = b
+        {
+            *content_key = SCENE;
+            *serializer += 30;
+        }
+    };
+    for f in &mut mode.game_mode.layout.fields {
+        rebind(&mut f.binding);
+    }
+    for l in &mut mode.logics {
+        for f in &mut l.layout.fields {
+            rebind(&mut f.binding);
+        }
+    }
+    let mut source = content_source();
+    source.spots[0].mode = Some(mode);
+    source
+}
+
+/// What one queued entry carries: its created blueprints' (sub-ID, kind),
+/// deleted ghosts and its calls as (target, selector, method, reference).
+type Entry = (Vec<(u32, u16)>, Vec<u16>, Vec<(u16, u16, u32, Option<u16>)>);
+fn entries(listener: &mut PlayerListener) -> Vec<Entry> {
+    listener
+        .pending_entries
+        .drain(..)
+        .map(|(section, calls)| {
+            (
+                section
+                    .records
+                    .iter()
+                    .filter_map(|r| match &r.initial {
+                        Some(replication::Initial::Entity { prefix, .. }) => {
+                            Some((prefix.sub_id, prefix.asset.type_id))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                section.deleted.clone(),
+                calls
+                    .iter()
+                    .filter_map(|c| match c {
+                        HostRpc::GameMode(c) => Some((c.target, c.selector, c.method, c.reference)),
+                        _ => None,
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// The donut spot's game mode follows the official E1285 cycle: the launch
+/// creations (HUD, add-to-set, mode, participant logic) the frame after the
+/// entry, the launcher call two frames later; a credited completion's end
+/// frame rides its commit around the collected notification and counter
+/// (state A leave, collected, counter, state B join, root methods 1 and 7),
+/// deletes the participant logic and updates the HUD, and the mode goes
+/// 0.15 s later; the HUD and add-to-set logics go after the leave. A
+/// revisit runs the same cycle without credit; a leave ends a running mode
+/// and deletes every logic in its end frame.
+#[tokio::test]
+async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let repository = Arc::new(repository);
+    let (mut listener, participant) = setup(&empty);
+    let mut progression = (**listener.progression.as_ref().unwrap()).clone();
+    let content = donut_mode_content();
+    progression.collectibles = Some(Arc::new(content.clone()));
+    listener.progression = Some(Arc::new(progression));
+    let profile = service(repository.clone(), account);
+    let donut = key("Donut_101");
+    let inside = [(participant, site(10))];
+    let none = BTreeSet::new();
+    let scene = listener.players.objects().scene(SCENE).unwrap();
+    let selector = |l: &PlayerListener, s| l.players.objects().scene_endpoint(SCENE, s).unwrap().1;
+    // Launch: four creations in one entry, in the official order.
+    listener.world_ms = 1_000;
+    listener
+        .advance_spot_modes(&content, &none, &inside, 1_000)
+        .unwrap();
+    let launched = entries(&mut listener);
+    assert_eq!(launched.len(), 1);
+    assert_eq!(
+        launched[0].0,
+        [(15, 3404), (14, 3404), (2, 3399), (1, 3404)]
+    );
+    let run = listener.collectibles.runs[&(participant, donut)].clone();
+    let gm = run.game_mode.unwrap();
+    // Created once while inside; the launcher learns the mode 0.2 s later.
+    listener.world_ms = 1_100;
+    listener
+        .advance_spot_modes(&content, &none, &inside, 1_100)
+        .unwrap();
+    assert!(entries(&mut listener).is_empty());
+    listener.world_ms = 1_200;
+    listener
+        .advance_spot_modes(&content, &none, &inside, 1_200)
+        .unwrap();
+    assert_eq!(
+        entries(&mut listener),
+        [(
+            vec![],
+            vec![],
+            vec![(scene, selector(&listener, 34), 4, Some(gm))]
+        )]
+    );
+    // A credited completion: the end frame rides the commit.
+    assert!(listener.collect(participant, donut, &none).unwrap());
+    listener
+        .collectibles
+        .runs
+        .get_mut(&(participant, donut))
+        .unwrap()
+        .phase = modes::Phase::Crediting;
+    let request = listener.take_story().unwrap();
+    let committed = profile
+        .story_for_test(&request, Timestamp(10))
+        .await
+        .unwrap();
+    listener.world_ms = 5_000;
+    listener.pending_rpcs.clear();
+    listener.story_committed(&request, committed).unwrap();
+    let calls: Vec<_> = listener
+        .pending_rpcs
+        .drain(..)
+        .map(|c| match c {
+            HostRpc::GameMode(c) => (c.target, c.selector, c.method, c.reference),
+            HostRpc::ModeNotification(n) => (n.endpoint.scene, n.endpoint.selector, 0, None),
+            other => panic!("call kind {other:?}"),
+        })
+        .collect();
+    let collected_selector = selector(&listener, 11);
+    let counter_selector = selector(&listener, 14);
+    assert_eq!(
+        calls,
+        [
+            (gm, 1, 1, Some(participant)),
+            (scene, collected_selector, 0, None),
+            (scene, counter_selector, 0, None),
+            (gm, 2, 0, Some(participant)),
+            (gm, 0, 1, None),
+            (gm, 0, 7, None),
+        ]
+    );
+    let deleted: Vec<u16> = listener
+        .pending
+        .iter()
+        .flat_map(|s| s.deleted.clone())
+        .collect();
+    assert_eq!(deleted, [run.logic.unwrap()]);
+    let updated: Vec<u16> = listener
+        .pending
+        .iter()
+        .flat_map(|s| {
+            s.records
+                .iter()
+                .filter(|r| r.initial.is_none())
+                .map(|r| r.id)
+        })
+        .collect();
+    assert_eq!(updated, [run.hud.unwrap()], "the HUD shows (true, 1)");
+    listener.pending.clear();
+    let collected = BTreeSet::from([donut]);
+    // The mode goes 0.15 s after the end frame.
+    listener
+        .advance_spot_modes(&content, &collected, &inside, 5_149)
+        .unwrap();
+    assert!(entries(&mut listener).is_empty());
+    listener
+        .advance_spot_modes(&content, &collected, &inside, 5_150)
+        .unwrap();
+    assert_eq!(entries(&mut listener), [(vec![], vec![gm], vec![])]);
+    // The leave: the HUD and add-to-set logics go 0.1 s later.
+    listener
+        .advance_spot_modes(&content, &collected, &[], 6_000)
+        .unwrap();
+    assert!(entries(&mut listener).is_empty());
+    listener
+        .advance_spot_modes(&content, &collected, &[], 6_100)
+        .unwrap();
+    assert_eq!(
+        entries(&mut listener),
+        [(
+            vec![],
+            vec![run.hud.unwrap(), run.add_to_set.unwrap()],
+            vec![]
+        )]
+    );
+    assert!(listener.collectibles.runs.is_empty());
+    // A revisit: the same launch, the end frame without credit.
+    listener.world_ms = 7_000;
+    listener
+        .advance_spot_modes(&content, &collected, &inside, 7_000)
+        .unwrap();
+    assert_eq!(entries(&mut listener)[0].0.len(), 4);
+    let revisit = listener.collectibles.runs[&(participant, donut)].clone();
+    let gm = revisit.game_mode.unwrap();
+    listener
+        .revisit_end(&content, &collected, participant, donut, 9_000)
+        .unwrap();
+    assert_eq!(
+        entries(&mut listener),
+        [(
+            vec![],
+            vec![revisit.logic.unwrap()],
+            vec![
+                (gm, 1, 1, Some(participant)),
+                (gm, 2, 0, Some(participant)),
+                (gm, 0, 1, None),
+                (gm, 0, 7, None),
+            ]
+        )]
+    );
+    listener
+        .advance_spot_modes(&content, &collected, &[], 10_000)
+        .unwrap();
+    listener
+        .advance_spot_modes(&content, &collected, &[], 10_100)
+        .unwrap();
+    entries(&mut listener);
+    // A leave while the mode runs ends it and deletes every logic at once.
+    listener.world_ms = 11_000;
+    listener
+        .advance_spot_modes(&content, &collected, &inside, 11_000)
+        .unwrap();
+    entries(&mut listener);
+    let aborted = listener.collectibles.runs[&(participant, donut)].clone();
+    let gm = aborted.game_mode.unwrap();
+    listener
+        .advance_spot_modes(&content, &collected, &[], 11_500)
+        .unwrap();
+    let ended = entries(&mut listener);
+    assert_eq!(
+        ended[0].1,
+        [
+            aborted.logic.unwrap(),
+            aborted.hud.unwrap(),
+            aborted.add_to_set.unwrap()
+        ]
+    );
+    assert_eq!(
+        ended[0].2,
+        [
+            (gm, 1, 1, Some(participant)),
+            (gm, 2, 0, Some(participant)),
+            (gm, 0, 1, None),
+            (gm, 0, 7, None),
+        ]
+    );
+}
+
+/// The speed check's first evaluation (E1285, all 8 donor cars): a car
+/// entering at the check's speed or faster is offered and withdrawn in the
+/// creation tick (m0 then m1); a slower one is offered once; a later pass
+/// repeats nothing, and a collected donor car offers nothing even then.
+#[test]
+fn a_fast_entry_offers_and_withdraws_in_the_speed_checks_first_tick() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let none = BTreeSet::new();
+    let donor = [(participant, site(19))];
+    assert_eq!(
+        offer_pass(&mut listener, &donor, &none, Some(20.)),
+        [(DONOR_OFFER, true), (DONOR_OFFER, false)]
+    );
+    assert!(offer_pass(&mut listener, &donor, &none, Some(20.)).is_empty());
+    assert_eq!(
+        offer_pass(&mut listener, &donor, &none, Some(3.)),
+        [(DONOR_OFFER, true)],
+        "slowing below the speed check offers"
+    );
+    offer_pass(&mut listener, &[], &none, Some(3.));
+    assert_eq!(
+        offer_pass(&mut listener, &donor, &none, Some(3.)),
+        [(DONOR_OFFER, true)],
+        "a slow entry offers once"
+    );
+    offer_pass(&mut listener, &[], &none, Some(3.));
+    let collected = BTreeSet::from([key("DonorCar_101")]);
+    assert!(offer_pass(&mut listener, &donor, &collected, Some(20.)).is_empty());
+}
+
+/// A donor car's accepted prompt replicates its game mode (E1285, 8/8): the
+/// mode and its participant logic in the frame after the accept, the
+/// launcher call first in the commit's frame, which deletes both.
+#[tokio::test]
+async fn a_donor_car_runs_its_game_mode_around_its_commit() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let repository = Arc::new(repository);
+    let (mut listener, participant) = setup(&empty);
+    let mut source = donut_mode_content_source();
+    let mut mode = source.spots[0].mode.take().unwrap();
+    for logic in &mut mode.logics {
+        if logic.layout.blueprint == crate::collectibles::modes::tests::LOGIC {
+            logic.layout.blueprint = "gameplay/collectibles/donorcarparticipantlogic".into();
+        }
+    }
+    let donor = key("DonorCar_101");
+    source
+        .spots
+        .iter_mut()
+        .find(|s| s.key == donor)
+        .unwrap()
+        .mode = Some(mode);
+    let content = crate::collectibles::Content::new(source).unwrap();
+    let mut progression = (**listener.progression.as_ref().unwrap()).clone();
+    progression.collectibles = Some(Arc::new(content.clone()));
+    progression.messages = Some(Arc::new(donor_messages()));
+    let part = nfs_world::items::Definition {
+        class: nfs_world::items::DefinitionClass::CurrencyItemData,
+        buy_price: 5,
+        sell_price: 2,
+        quantity: 1,
+        ownership_level: nfs_world::items::OwnershipLevel::Claimable,
+        flags: Default::default(),
+        sub_items: vec![],
+        additional_items: vec![],
+        default_derived: Some(nfs_world::items::Derived::Empty),
+    };
+    let catalog =
+        Arc::new(nfs_world::items::InventoryCatalog::new([(PART, part)], vec![]).unwrap());
+    let profile = crate::net::items::Service::new(repository.clone(), catalog)
+        .with_persistent(Arc::new(tables()))
+        .bind(account);
+    listener.progression = Some(Arc::new(progression));
+    let none = BTreeSet::new();
+    listener.world_ms = 1_000;
+    listener.collectibles.accept(participant, donor);
+    listener.advance_cinematics(&content, &none, 1_000).unwrap();
+    let launched = entries(&mut listener);
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].0, [(2, 3399), (1, 3404)]);
+    let run = listener.collectibles.runs[&(participant, donor)].clone();
+    let gm = run.game_mode.unwrap();
+    let request = listener.take_story().unwrap();
+    let committed = profile
+        .story_for_test(&request, Timestamp(10))
+        .await
+        .unwrap();
+    listener.pending_rpcs.clear();
+    listener.story_committed(&request, committed).unwrap();
+    let scene = listener.players.objects().scene(SCENE).unwrap();
+    let launcher = listener
+        .players
+        .objects()
+        .scene_endpoint(SCENE, 34)
+        .unwrap()
+        .1;
+    match listener.pending_rpcs.front() {
+        Some(HostRpc::GameMode(c)) => {
+            assert_eq!(
+                (c.target, c.selector, c.method, c.reference),
+                (scene, launcher, 4, Some(gm))
+            );
+        }
+        other => panic!("first commit call {other:?}"),
+    }
+    let deleted: Vec<u16> = listener
+        .pending
+        .iter()
+        .flat_map(|s| s.deleted.clone())
+        .collect();
+    assert_eq!(deleted, [run.logic.unwrap(), gm]);
+    assert!(listener.players.objects().get(gm).is_none());
+}
+
+/// A vista's accepted prompt replicates its cinematic game mode (E1285,
+/// 16/16): the mode holding the participant in its sequence-spawner and
+/// participant states with its vista logic in the frame after the accept,
+/// the launcher call 0.8 s later, the result after the vista logic's 2 s,
+/// and at +6 s the end (spawner state leave, final state join, root
+/// method one) with the vista logic's deletion; the mode goes 0.15 s later.
+/// No offer while the mode lives.
+#[test]
+fn a_vista_runs_its_cinematic_game_mode() {
+    use nfs_content::events::Field;
+    use nfs_world::replication::entity::Kind;
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let mut source = donut_mode_content_source();
+    let mut mode = source.spots[0].mode.take().unwrap();
+    for class in [
+        "ParticipantSequenceSpawnerGameModeStateEntityData",
+        "ParticipantStateEntityData",
+    ] {
+        let mut field: Field = mode.game_mode.layout.fields[1].clone();
+        field.class = class.into();
+        field.kind = Kind::RpcReferences;
+        mode.game_mode.layout.fields.push(field);
+    }
+    for logic in &mut mode.logics {
+        if logic.layout.blueprint == crate::collectibles::modes::tests::LOGIC {
+            logic.layout.blueprint = "gameplay/collectibles/vistaparticipantlogic".into();
+        }
+    }
+    let vista = key("Vista_101");
+    source
+        .spots
+        .iter_mut()
+        .find(|s| s.key == vista)
+        .unwrap()
+        .mode = Some(mode);
+    let content = crate::collectibles::Content::new(source).unwrap();
+    let mut progression = (**listener.progression.as_ref().unwrap()).clone();
+    progression.collectibles = Some(Arc::new(content.clone()));
+    listener.progression = Some(Arc::new(progression));
+    let none = BTreeSet::new();
+    let scene = listener.players.objects().scene(SCENE).unwrap();
+    listener.world_ms = 1_000;
+    listener.collectibles.accept(participant, vista);
+    listener.advance_cinematics(&content, &none, 1_000).unwrap();
+    let launched = entries(&mut listener);
+    assert_eq!(launched[0].0, [(2, 3399), (1, 3404)]);
+    let run = listener.collectibles.runs[&(participant, vista)].clone();
+    let gm = run.game_mode.unwrap();
+    let Some(replication::Initial::Entity { fields, .. }) = listener
+        .players
+        .objects()
+        .get(gm)
+        .map(|o| o.initial.clone())
+    else {
+        panic!("mode")
+    };
+    let held: Vec<usize> = fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            matches!(f, nfs_world::replication::entity::Initial::RpcReferences { references, .. }
+                if references == &vec![participant])
+        })
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(held, [8, 9], "the spawner and participant states hold it");
+    // No offer while the mode lives.
+    assert!(offer_pass(&mut listener, &[(participant, site(15))], &none, Some(1.)).is_empty());
+    listener
+        .advance_spot_modes(&content, &none, &[], 1_799)
+        .unwrap();
+    assert!(entries(&mut listener).is_empty());
+    listener
+        .advance_spot_modes(&content, &none, &[], 1_800)
+        .unwrap();
+    let launcher = listener
+        .players
+        .objects()
+        .scene_endpoint(SCENE, 34)
+        .unwrap()
+        .1;
+    assert_eq!(
+        entries(&mut listener),
+        [(vec![], vec![], vec![(scene, launcher, 4, Some(gm))])]
+    );
+    listener.advance_cinematics(&content, &none, 3_000).unwrap();
+    assert_eq!(listener.story_pending.len(), 1, "the result after 2 s");
+    listener
+        .advance_spot_modes(&content, &none, &[], 7_000)
+        .unwrap();
+    assert_eq!(
+        entries(&mut listener),
+        [(
+            vec![],
+            vec![run.logic.unwrap()],
+            vec![
+                (gm, 8, 1, Some(participant)),
+                (gm, 2, 0, Some(participant)),
+                (gm, 0, 1, None)
+            ]
+        )]
+    );
+    listener
+        .advance_spot_modes(&content, &none, &[], 7_150)
+        .unwrap();
+    assert_eq!(entries(&mut listener), [(vec![], vec![gm], vec![])]);
+    assert!(listener.collectibles.runs.is_empty());
+    assert_eq!(
+        offer_pass(&mut listener, &[(participant, site(15))], &none, Some(1.)),
+        [(VISTA_OFFER, true)],
+        "offered again once the mode is gone"
+    );
+}
