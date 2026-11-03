@@ -644,6 +644,64 @@ fn service_binds_after_map_creation_and_rebinds_across_garage_lifetimes() {
 }
 
 #[test]
+fn paced_human_map_publishes_moves_once_a_period_and_membership_at_once() {
+    let mut world = Players::default();
+    let (_, participant) = player(&mut world, 1, 101);
+    let (site, scene) = service(&mut world, 501);
+    let car_id = car(&mut world, 1, 101, participant, 10);
+    let cars = BTreeMap::from([(participant, car_id)]);
+    let move_to = |world: &mut Players, x: f32| {
+        let mut physics = world.vehicle_physics(1, 101, car_id).unwrap();
+        physics.position = vehicle::Vector::from_position([x, 2., -200.], [0.; 3], 7).unwrap();
+        world.set_vehicle_physics(1, 101, car_id, physics).unwrap();
+    };
+    // Creation and binding go at once.
+    let created = world
+        .sync_location_service_paced(1, 101, &cars, [0.; 3], site, 10_000)
+        .unwrap();
+    assert_eq!(created.len(), 2);
+    let map = created[0].id;
+    assert_eq!(service_refs(&world, scene)[3], Some(map));
+    // A car moving every client frame (30 Hz) publishes once a period, with
+    // the newest position.
+    let mut published = Vec::new();
+    for frame in 1..=90u64 {
+        let now = 10_000 + frame * 33;
+        move_to(&mut world, 100. + frame as f32 * 2.);
+        let batch = world
+            .sync_location_service_paced(1, 101, &cars, [0.; 3], site, now)
+            .unwrap();
+        if !batch.is_empty() {
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0].id, map);
+            assert_eq!(
+                entries(&batch[0])[0].x,
+                Coordinate::from_world(100. + frame as f32 * 2.).unwrap()
+            );
+            published.push(now);
+        }
+    }
+    assert_eq!(published, [11_023, 12_046]);
+    assert!(
+        published
+            .windows(2)
+            .all(|w| w[1] - w[0] >= HUMAN_MAP_PERIOD_MS - 33)
+    );
+    // Leaving the world (garage return) clears at once, inside the period.
+    let cleared = world
+        .sync_location_service_paced(1, 101, &BTreeMap::new(), [0.; 3], site, 13_000)
+        .unwrap();
+    assert_eq!(cleared.len(), 2);
+    assert!(entries(&cleared[0]).is_empty());
+    // A new world car (membership) publishes and rebinds at once.
+    let again = world
+        .sync_location_service_paced(1, 101, &cars, [0.; 3], site, 13_010)
+        .unwrap();
+    assert_eq!(again.len(), 2);
+    assert_eq!(service_refs(&world, scene)[3], Some(map));
+}
+
+#[test]
 fn service_rejects_foreign_binding_and_bad_sites_without_partial_map_mutation() {
     let mut world = Players::default();
     let (_, a) = player(&mut world, 1, 101);
