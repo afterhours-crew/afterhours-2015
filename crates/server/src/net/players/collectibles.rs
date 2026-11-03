@@ -145,7 +145,7 @@ impl PlayerListener {
         let vehicle =
             nfs_world::scoring::interpreter::Vehicle::from_physics(u32::from(car), &physics)
                 .ok()?;
-        Some(crate::collectibles::sample(&vehicle))
+        crate::collectibles::sample(&vehicle)
     }
 
     pub(super) fn advance_collectibles(&mut self, world_ms: u64) -> Result<(), replication::Error> {
