@@ -754,21 +754,19 @@ fn notifications_send_counters_once_and_each_completed_activity_as_its_scene_exi
         .checkpoint_calls(all.objects(), run_key(), 0)
         .unwrap();
     assert_eq!(enables.len(), 3);
+    let launches = BTreeSet::from([at(RUNS, 1), at(CORNERS, 1)]);
+    let gates = BTreeSet::from([at(CORNERS, 4), at(CORNERS, 5)]);
     assert!(
         content
-            .check_volumes(&BTreeSet::from([at(RUNS, 1)]))
+            .check_volumes(&BTreeSet::from([at(RUNS, 1)]), &gates)
             .is_err()
     );
     assert!(
         content
-            .check_volumes(&BTreeSet::from([
-                at(RUNS, 1),
-                at(CORNERS, 1),
-                at(CORNERS, 4),
-                at(CORNERS, 5)
-            ]))
-            .is_ok()
+            .check_volumes(&launches, &BTreeSet::from([at(CORNERS, 4)]))
+            .is_err()
     );
+    assert!(content.check_volumes(&launches, &gates).is_ok());
 }
 
 /// Installed content (gated on `AFTERHOURS_GAME_DIR`): every installed
@@ -1427,5 +1425,41 @@ fn installed_drift_corner_chain_shares_the_world_walk_with_free_roam_scoring() {
     assert!(
         periods(&shared).iter().skip(1).all(|&p| p == 2),
         "{shared:?}"
+    );
+}
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`): the host assigns
+/// every installed activity's volumes, launch volumes among the activity
+/// memberships and drift-corner gates among the spot memberships. With the
+/// gates required among the activity memberships (the earlier check) the
+/// server left every activity inert on the installed game ("activity
+/// volumes are not assigned", restart lane 2026-11-03).
+#[test]
+fn installed_activity_volumes_are_all_assigned() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let content = Content::prepare(&mut index).unwrap();
+    let volumes = crate::prologue::volumes::WorldVolumes::prepare(&mut index).unwrap();
+    content
+        .check_volumes(&volumes.activities, &volumes.spots)
+        .unwrap();
+    let gates: BTreeSet<_> = content
+        .activities()
+        .iter()
+        .flat_map(|a| a.gates.iter().map(|g| g.volume))
+        .collect();
+    assert!(!gates.is_empty());
+    assert!(gates.iter().all(|g| !volumes.activities.contains(g)));
+    assert!(
+        content
+            .check_volumes(&volumes.activities, &volumes.activities)
+            .is_err()
     );
 }

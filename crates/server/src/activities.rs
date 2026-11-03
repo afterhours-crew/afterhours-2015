@@ -173,10 +173,17 @@ impl Content {
         self.drift.as_deref()
     }
     /// Refuse an activity whose launch or gate volume is not one the host
-    /// assigns: its crossings would never arrive.
-    pub fn check_volumes(&self, volumes: &BTreeSet<Endpoint>) -> Result<(), crate::Failure> {
+    /// assigns: its crossings would never arrive. Launch volumes
+    /// (`speedrunprefab`, `driftcornerprefab`) are activity memberships;
+    /// drift-corner gates (`activitynotificationarea`) are spot memberships
+    /// (`prologue::volumes`), so `gates` is the spot set.
+    pub fn check_volumes(
+        &self,
+        launches: &BTreeSet<Endpoint>,
+        gates: &BTreeSet<Endpoint>,
+    ) -> Result<(), crate::Failure> {
         let assigned = self.content.activities.iter().all(|a| {
-            volumes.contains(&a.volume) && a.gates.iter().all(|g| volumes.contains(&g.volume))
+            launches.contains(&a.volume) && a.gates.iter().all(|g| gates.contains(&g.volume))
         });
         if assigned {
             Ok(())
