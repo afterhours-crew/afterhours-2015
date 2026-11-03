@@ -16,7 +16,7 @@ const NAMES: [&str; 6] = [
     "AfterhoursObjectiveTimes",
     "AfterhoursAwardEntitlements",
 ];
-const INITIAL_BATCH: u64 = u64::MAX - 2;
+const INITIAL_BATCH: u64 = crate::batch_ids::AWARDS_INITIAL;
 fn fields<'a>(value: &'a Json, names: &[&str]) -> Result<&'a Json, Error> {
     let object = value.as_object().ok_or(Error::State)?;
     if object.len() != names.len() || !names.iter().all(|k| object.contains_key(*k)) {
@@ -203,6 +203,14 @@ impl State {
             .map(|(id, table)| Op::SetTable(id, table))
             .collect())
     }
+}
+
+/// Whether the account holds the awards document (initialized or partial).
+/// Readers that only correct existing records skip uninitialized accounts.
+pub fn present(snapshot: &Snapshot) -> bool {
+    NAMES
+        .iter()
+        .any(|name| snapshot.tables.contains_key(&key(name)))
 }
 
 /// Explicit local initialization: no records/social history/entitlement grants.

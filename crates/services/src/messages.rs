@@ -18,7 +18,7 @@ pub mod unlocks;
 
 pub const STATIC: &str = "StaticMessage";
 pub const UNDERGROUND: &str = "UgStaticMessages";
-const NAMESPACE: u64 = 1 << 53;
+const NAMESPACE: u64 = crate::batch_ids::MESSAGES;
 const MAX_ROWS: usize = 512;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -21,7 +21,7 @@ use std::{collections::BTreeSet, fs::File, io::Read, path::Path};
 pub const SEED_BYTES: usize = 40;
 pub const MAX_POLICY_BYTES: usize = 512 * 1024;
 // Garage, persistent tables, awards and challenges reserve MAX through MAX-3.
-pub const INITIAL_BATCH: u64 = u64::MAX - 4;
+pub const INITIAL_BATCH: u64 = crate::batch_ids::FRESH_ACCOUNT_INITIAL;
 /// The objective state table and its two saved cells (E470: the client's
 /// native restore applies a saved objective only when both cells exist).
 pub const OBJECTIVES_TABLE: &str = "ProgressionObjective";
