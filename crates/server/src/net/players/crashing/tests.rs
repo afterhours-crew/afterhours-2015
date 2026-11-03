@@ -1327,3 +1327,94 @@ fn crash_without_history_uses_installed_road_spawn_and_rejects_invalid_clock() {
         );
     });
 }
+
+/// Reports keep their socket receive time between world ticks. The host
+/// pairs, at each 1/30 s tick, the velocity of the newest report it has
+/// received with the pose of the newest one received a tick earlier; a tick
+/// without a new report keeps the last one (observed on 3042 E914 host scan
+/// rows). Within one 50 ms batch, a sub-tick must not read a report that
+/// arrived after it.
+#[test]
+fn reports_arriving_between_sub_ticks_keep_their_receive_time() {
+    crate::net::players::test_wire::with_native_padding(|| {
+        use nfs_world::replication::vehicle::{Physics, SparseVector};
+        use nfs_world::scoring::interpreter::{Inputs, Vehicle};
+
+        let (mut listener, owner) = setup();
+        let id = car(&mut listener, owner);
+        listener.world_cars.insert(id, (owner.participant, true));
+        let initial = listener
+            .players
+            .vehicle_physics(owner.connection, owner.persona, id)
+            .unwrap();
+        let wire = |revision: u32, seconds: f64, speed: f32| {
+            let mut sample = Sample {
+                physics: initial.clone(),
+                flag: true,
+            };
+            let clock = seconds.to_bits();
+            sample.physics.identity_words = [(clock >> 32) as u32, clock as u32, revision];
+            sample.physics.velocity = SparseVector::from_vector([speed, 0., 0.], 5).unwrap();
+            let (header, body) = sample.encode().unwrap();
+            let mut frame = BitWriter::new();
+            frame
+                .put(1 << frame::MOVEMENT, 6)
+                .put_span(header.span())
+                .put(1, 6)
+                .put(id.into(), 16)
+                .put(0, 4)
+                .put(body.len() as u64, 16)
+                .put_span(body.span())
+                .align();
+            frame
+        };
+        // The last world tick ran at 1000 ms; the next runs at 1050 ms. One
+        // report came before it, two between it and the next.
+        listener.world_ms = 1_000;
+        for (revision, seconds, speed, received) in [
+            (1, 5.0, 10.0, 990),
+            (2, 5.033, 20.0, 1_010),
+            (3, 5.066, 30.0, 1_045),
+        ] {
+            listener.received_ms = Some(received);
+            let packet = wire(revision, seconds, speed);
+            assert!(listener.frame(Queued {
+                advertised: None,
+                frame: received as u16,
+                data: packet.span(),
+            }));
+            listener.received_ms = None;
+            listener.pending.clear();
+        }
+        let revision = |p: Option<&Physics>| p.map(|p| p.identity_words[2]);
+        let tick = 1_000.0 + 1_000.0 / 30.0;
+        // The sub-tick at 1033.3 ms: velocity from the report received at
+        // 1010 ms, pose from the one received by 1000 ms. Revision 3 (1045)
+        // is not yet the host's.
+        assert_eq!(revision(listener.players.physics_at(id, tick)), Some(2));
+        assert_eq!(revision(listener.players.pose_at(id, tick)), Some(1));
+        assert_eq!(revision(listener.players.physics_at(id, 1_050.0)), Some(3));
+        // The scoring snapshot is built from the newest report (30 m/s); the
+        // walk at the sub-tick reads 20 m/s and the 10 m/s report's pose.
+        let latest = listener
+            .players
+            .vehicle_physics(owner.connection, owner.persona, id)
+            .unwrap();
+        let inputs = Inputs {
+            participant: u64::from(owner.participant),
+            vehicle: Some(Vehicle::from_physics(u32::from(id), &latest).unwrap()),
+            others: vec![],
+            participants: vec![],
+            road: None,
+            stats: None,
+            now: tick / 1000.0,
+            time_scale: 1.0,
+        };
+        let walk = crate::net::players::scoring::posed(&listener.players, &inputs, tick).unwrap();
+        let vehicle = walk.vehicle.unwrap();
+        assert_eq!(vehicle.velocity, [20.0, 0.0, 0.0]);
+        // Before any report is old enough the snapshot stays as it is.
+        let early = crate::net::players::scoring::posed(&listener.players, &inputs, 980.0).unwrap();
+        assert_eq!(early.vehicle.unwrap().velocity, [30.0, 0.0, 0.0]);
+    });
+}

@@ -516,12 +516,20 @@ impl Players {
     /// drift chains reproduce to the point with it (dt023, dc029; 2026-11-03).
     /// `None` when no recorded report is old enough.
     pub fn pose_at(&self, id: u16, at_ms: f64) -> Option<&vehicle::Physics> {
-        let cutoff = at_ms - 1000.0 / 30.0;
+        self.physics_at(id, at_ms - 1000.0 / 30.0)
+    }
+
+    /// The chassis report the host holds at world time `at_ms`: the newest
+    /// received at or before it. Its velocity, angular velocity and controls
+    /// are what a host vehicle query reads on that tick; a tick without a new
+    /// report keeps the last one, neither extrapolated nor blended (observed:
+    /// E914 host scan rows, speed and drift-angle fields, 2026-11-03).
+    pub fn physics_at(&self, id: u16, at_ms: f64) -> Option<&vehicle::Physics> {
         self.poses
             .get(&id)?
             .iter()
             .rev()
-            .find(|(received, _)| *received as f64 <= cutoff)
+            .find(|(received, _)| *received as f64 <= at_ms)
             .map(|(_, physics)| physics)
     }
 
