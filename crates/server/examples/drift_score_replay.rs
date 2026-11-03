@@ -31,7 +31,9 @@
 //! Vehicle queries see the latest velocity with the pose of one world tick
 //! earlier, as the server does (`Players::pose_at`); `REPLAY_POSE=latest`
 //! pairs both from the same sample, `REPLAY_POSE=previous` takes the pose of
-//! the sample before the latest (comparison runs).
+//! the sample before the latest, and `REPLAY_POSE=interp` moves a keyframed
+//! pose from the previous sample to the next over their client-tick gap
+//! (comparison runs; samples may carry `"revision"`).
 use nfs_content::{
     Options,
     assets::AssetIndex,
@@ -63,7 +65,12 @@ struct Sample {
     crashed: bool,
     #[serde(default)]
     controls: Option<[u16; 4]>,
+    #[serde(default)]
+    revision: Option<u32>,
 }
+
+/// A pose: orientation quaternion and position.
+type Pose = ([f32; 4], [f32; 3]);
 
 #[derive(serde::Deserialize)]
 struct Spec {
@@ -165,7 +172,7 @@ fn print(t_ms: f64, run: &Running, out: &Output) {
 fn inputs(
     participant: u64,
     sample: &Sample,
-    pose: Option<&Sample>,
+    pose: Option<Pose>,
     road: &Network,
     now: f64,
 ) -> Result<Inputs, Failure> {
@@ -195,9 +202,9 @@ fn inputs(
         wire.values[7..].copy_from_slice(&raw);
         vehicle.driver = Some(donut::Controls::from_wire(&wire)?);
     }
-    if let Some(pose) = pose {
-        let basis = basis_from_quaternion(pose.quaternion).map_err(|e| format!("pose: {e:?}"))?;
-        vehicle.transform = [basis[0], basis[1], basis[2], pose.position];
+    if let Some((quaternion, position)) = pose {
+        let basis = basis_from_quaternion(quaternion).map_err(|e| format!("pose: {e:?}"))?;
+        vehicle.transform = [basis[0], basis[1], basis[2], position];
     }
     Ok(Inputs {
         participant,
@@ -597,13 +604,51 @@ fn deliver(run: &mut Running, report: &ReportSpec, inputs: &Inputs) -> Result<Ou
 /// The pose the vehicle queries read at `at_ms` (sample `index` being the
 /// latest): the newest sample at or before one world tick earlier, as
 /// `Players::pose_at`; see the module notes for `REPLAY_POSE`.
-fn pose(samples: &[Sample], index: usize, at_ms: f64) -> Option<&Sample> {
-    match std::env::var("REPLAY_POSE").as_deref() {
-        Ok("latest") => return None,
-        Ok("previous") => return index.checked_sub(1).map(|i| &samples[i]),
+fn pose(samples: &[Sample], index: usize, at_ms: f64) -> Option<Pose> {
+    let of = |s: &Sample| (s.quaternion, s.position);
+    let mode = std::env::var("REPLAY_POSE").ok();
+    match mode.as_deref() {
+        Some("latest") => return None,
+        Some("previous") => return index.checked_sub(1).map(|i| of(&samples[i])),
         _ => {}
     }
     let cutoff = at_ms - TICK_MS;
     let older = samples[..=index].partition_point(|s| s.t_ms as f64 <= cutoff);
-    older.checked_sub(1).map(|i| &samples[i])
+    let n = older.checked_sub(1)?;
+    if mode.as_deref() != Some("interp") {
+        return Some(of(&samples[n]));
+    }
+    // Experiment: a keyframed body moving from the previous report's pose
+    // to this one over the reports' client-tick gap, one host tick per step.
+    let Some(p) = n.checked_sub(1) else {
+        return Some(of(&samples[n]));
+    };
+    let (Some(a), Some(b)) = (samples[p].revision, samples[n].revision) else {
+        return Some(of(&samples[n]));
+    };
+    let steps = f64::from(b.saturating_sub(a).clamp(1, 8));
+    let ticks = ((at_ms - samples[n].t_ms as f64) / TICK_MS).floor().max(1.);
+    let f = (ticks / steps).min(1.) as f32;
+    let (qa, pa) = of(&samples[p]);
+    let (qb, pb) = of(&samples[n]);
+    let mut dot: f32 = qa.iter().zip(&qb).map(|(x, y)| x * y).sum();
+    let sign = if dot < 0. { -1. } else { 1. };
+    dot = dot.abs().min(1.);
+    let (wa, wb) = if dot > 0.9995 {
+        (1. - f, f)
+    } else {
+        let theta = dot.acos();
+        (
+            (((1. - f) * theta).sin()) / theta.sin(),
+            (f * theta).sin() / theta.sin(),
+        )
+    };
+    let mut q = [0f32; 4];
+    for i in 0..4 {
+        q[i] = wa * qa[i] + wb * sign * qb[i];
+    }
+    let norm = q.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let q = q.map(|v| v / norm);
+    let position = [0, 1, 2].map(|i| pa[i] + (pb[i] - pa[i]) * f);
+    Some((q, position))
 }
