@@ -23,9 +23,17 @@ pub fn sprint(entry: &nfs_content::events::discovery::Entry) -> Option<Request> 
 
 /// The installed game modes this server prepares and offers. Every other
 /// family stays visible on the map without a start prompt.
-pub const PLAYABLE_MODES: [&str; 3] = [SPRINT_MODE, CIRCUIT_MODE, TIME_TRIAL_MODE];
+pub const PLAYABLE_MODES: [&str; 5] = [
+    SPRINT_MODE,
+    CIRCUIT_MODE,
+    TIME_TRIAL_MODE,
+    DRIFT_TRIAL_MODE,
+    DRIFT_CONTEST_MODE,
+];
 pub const CIRCUIT_MODE: &str = "gameplay/gamemodes/circuitracegamemode";
 pub const TIME_TRIAL_MODE: &str = "gameplay/gamemodes/timetrialgamemode";
+pub const DRIFT_TRIAL_MODE: &str = "gameplay/gamemodes/drifttrialgamemode";
+pub const DRIFT_CONTEST_MODE: &str = "gameplay/gamemodes/driftcontestgamemode";
 
 /// Select any event of a playable family. The template's start-area,
 /// game-mode and sequence lists are replaced by the installed composition

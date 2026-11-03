@@ -495,6 +495,7 @@ fn burnout_tick_missing_sample_reset_and_vehicle_change_follow_native_outputs() 
             throttle: 1.,
             slip: [0., 0., 2., 2.],
         }),
+        driver: None,
     });
     s.tick(0.6, &input).unwrap();
     assert_eq!(s.read(port(0, ACTIVE)).unwrap(), Some(Value::Boolean(true)));
@@ -552,6 +553,7 @@ fn burnout_binding_replacement_and_retirement_keep_sessions_isolated() {
         rpm: None,
         nos: None,
         burnout: None,
+        driver: None,
     });
     assert_eq!(
         b.start(&input).unwrap().burnout_overrides,
@@ -2183,6 +2185,7 @@ fn transform_splitter_waits_for_a_ready_input_and_updates_the_four_vectors() {
         rpm: None,
         nos: None,
         burnout: None,
+        driver: None,
         transform: [
             [2.0, 3.0, 4.0],
             [5.0, 6.0, 7.0],
@@ -2566,6 +2569,7 @@ fn vector_dot_recomputes_from_owned_velocity_and_rolls_back_invalid_samples() {
         rpm: None,
         nos: None,
         burnout: None,
+        driver: None,
     });
     session.tick(0.1, &input).unwrap();
     assert_eq!(
@@ -2755,6 +2759,7 @@ fn buildup_uses_ready_inputs_merges_observers_and_consumes_event_counts_once() {
         max_rpm: None,
         rpm: None,
         burnout: None,
+        driver: None,
         nos: Some(nos::Sample {
             engaged: false,
             level: 1.0,
@@ -3034,6 +3039,7 @@ fn proximity_counts_members_of_its_set_and_ignores_other_cars() {
         rpm: None,
         nos: None,
         burnout: None,
+        driver: None,
     });
     // Traffic and rival cars alongside: replicated, but in no set.
     owned.others = vec![car(2, 5.0), car(3, 12.0)];
@@ -3070,4 +3076,73 @@ fn proximity_counts_members_of_its_set_and_ignores_other_cars() {
         session.read(port(0, COUNT)).unwrap(),
         Some(Value::Integer(1))
     );
+}
+
+#[test]
+fn donut_query_publishes_time_in_donut_without_repeats_then_counts_turns() {
+    use crate::scoring::donut::{COUNT, Configuration, Controls, TIME_IN_DONUT};
+    let config = Configuration {
+        min_linear_velocity: 5.,
+        max_linear_velocity: 35.,
+        donut_scale_threshold: 0.5,
+        time_in_donut_threshold: 0.,
+        allow_donuts_in_reverse: true,
+    };
+    let program = Arc::new(Program {
+        nodes: vec![node(0, Behavior::Donut(config))],
+        cells: vec![
+            cell(Kind::Float, &[port(0, TIME_IN_DONUT)]),
+            cell(Kind::Integer, &[port(0, COUNT)]),
+        ],
+        connections: vec![],
+        startup: vec![Step::Bind(0), Step::Activate(0)],
+        unmodeled: vec![],
+    });
+    let mut s = Session::new(program).unwrap();
+    let mut input = inputs();
+    s.start(&input).unwrap();
+    // No driver controls: the query keeps its state and publishes nothing.
+    let mut vehicle = Vehicle {
+        identity: 9,
+        transform: vehicle_query::IDENTITY,
+        velocity: [0., 0., 4.4704],
+        angular_velocity: [0., 3., 0.],
+        airborne: None,
+        state_3c230e35: None,
+        state_cd5ae2f0: None,
+        max_rpm: None,
+        rpm: None,
+        nos: None,
+        burnout: None,
+        driver: None,
+    };
+    input.vehicle = Some(vehicle);
+    s.tick(1. / 30., &input).unwrap();
+    assert_eq!(s.read(port(0, TIME_IN_DONUT)).unwrap(), None);
+    // Steering into the yaw at full throttle and 10 mph: the scale passes
+    // 0.5 on the 13th update; an equal zero is never published.
+    vehicle.driver = Some(Controls {
+        steering: 1.,
+        throttle: 1.,
+        brake: 0.,
+        handbrake: 0.,
+    });
+    input.vehicle = Some(vehicle);
+    for _ in 0..12 {
+        s.tick(1. / 30., &input).unwrap();
+        assert_eq!(s.read(port(0, TIME_IN_DONUT)).unwrap(), None);
+    }
+    s.tick(1. / 30., &input).unwrap();
+    let Some(Value::Float(time)) = s.read(port(0, TIME_IN_DONUT)).unwrap() else {
+        panic!("time in donut published");
+    };
+    assert!((time - 1. / 30.).abs() < 1e-6);
+    // 0.1 rad per update: the first full turn completes 62 updates later and
+    // publishes the count (with `OnDonutCompleted`).
+    for _ in 0..61 {
+        s.tick(1. / 30., &input).unwrap();
+    }
+    assert_eq!(s.read(port(0, COUNT)).unwrap(), None);
+    s.tick(1. / 30., &input).unwrap();
+    assert_eq!(s.read(port(0, COUNT)).unwrap(), Some(Value::Integer(1)));
 }

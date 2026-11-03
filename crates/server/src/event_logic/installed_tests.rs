@@ -20,6 +20,8 @@ pub(crate) struct Installed {
     pub index: AssetIndex,
     pub generated: crate::install_content::Generated,
     pub categories: BTreeMap<u32, Category>,
+    /// The free-roam scoring participants (the base of event scoring content).
+    pub scoring: std::sync::Arc<nfs_content::scoring::content::ScoringContent>,
     pub items: nfs_services::item_content::ItemContent,
     pub vehicles: crate::vehicle_content::Content,
     /// Every authored launcher (normal, narrative and prestige variants).
@@ -40,10 +42,11 @@ fn load(game: PathBuf) -> Installed {
     )
     .unwrap();
     let mut index = AssetIndex::open(&game, &Options::default()).unwrap();
-    let categories =
+    let scoring = std::sync::Arc::new(
         crate::prepared_content::scoring::prepare(&mut index, "levels/genesis01/gameplay", None)
-            .unwrap()
-            .categories;
+            .unwrap(),
+    );
+    let categories = scoring.categories.clone();
     let items = nfs_services::item_content::ItemContent::load(&generated.item_content).unwrap();
     let vehicles = crate::vehicle_content::Content::load_with_parts(
         &generated.vehicle_profiles,
@@ -56,6 +59,7 @@ fn load(game: PathBuf) -> Installed {
         index,
         generated,
         categories,
+        scoring,
         items,
         vehicles,
         roster,
@@ -206,31 +210,20 @@ fn every_circuit_variant_prepares_with_placement_tiers_and_laps() {
 
 /// The installed time-trial mode family (it also launches `drifttrial_029`
 /// and `drag_time_trial_001`): every normal and narrative variant prepares
-/// with an authored target. The six prestige variants are refused (their
-/// target channel has several start-time sources, a prestige selection this
-/// reader does not resolve) without failing the batch.
+/// with an authored target, and the prestige variants take theirs from the
+/// prestige config (`prestigebronzetargets` -> `PrestigeTimeTrials`).
+/// time_trial_035_pres and 038_pres leave their WYW-threshold tier unbound,
+/// so its range comparisons read their authored `Value` (0).
 #[test]
-fn every_time_trial_variant_prepares_with_its_target_and_refusals_stay_local() {
+fn every_time_trial_variant_prepares_with_its_target() {
     let Some(mut installed) = installed() else {
         return;
     };
     let ids = installed.family(super::request::TIME_TRIAL_MODE);
     assert_eq!(ids.len(), 42);
     let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
-    let refused: Vec<_> = prepared.refused().iter().map(|r| r.id.as_str()).collect();
-    eprintln!("refused {:?}", prepared.refused());
-    assert_eq!(
-        refused,
-        ["020", "035", "038", "040", "041", "042"]
-            .map(|n| format!("gameplay/gamemodes/time_trial_{n}_pres"))
-    );
-    assert!(
-        prepared
-            .refused()
-            .iter()
-            .all(|r| r.reason.contains("channel"))
-    );
-    assert_eq!(prepared.contents().count(), 36);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    assert_eq!(prepared.contents().count(), 42);
     for content in prepared.contents() {
         let target = content.event().game_mode.target_time.unwrap();
         assert!(target > 0., "{}", content.event().game_mode_id);
@@ -238,6 +231,27 @@ fn every_time_trial_variant_prepares_with_its_target_and_refusals_stay_local() {
         assert_eq!(
             content.record_completion(),
             super::RecordCompletion::Constant(0)
+        );
+        // A missed target pays the time-trial cash channel's failed amount.
+        let failed = content.event().failed_cash.unwrap();
+        eprintln!("{} failed cash {failed}", content.event().game_mode_id);
+        assert!(
+            (0..content.event().rewards.cash).contains(&failed),
+            "{}",
+            content.event().game_mode_id
+        );
+        let late = super::Finish {
+            race_ms: (target * 1000.) as i32 + 1,
+            position: 1,
+            participants: 1,
+            score: None,
+        };
+        assert_eq!(
+            content.rewards_for_finish(late).unwrap(),
+            super::Rewards {
+                cash: failed,
+                rep: 0
+            }
         );
     }
     let target = |id: &str| {
@@ -257,6 +271,10 @@ fn every_time_trial_variant_prepares_with_its_target_and_refusals_stay_local() {
         target("gameplay/gamemodes/time_trial_027_nar")
     );
     assert!(target("gameplay/gamemodes/time_trial_027_nar") > 70.926);
+    for id in ["035", "038"] {
+        let id = format!("gameplay/gamemodes/time_trial_{id}_pres");
+        eprintln!("{id} target {} s", target(&id));
+    }
 }
 
 /// The drift contest's timer (E1284: exactly 120 s in all five official
@@ -293,20 +311,23 @@ fn drift_contest_event_time_is_the_scene_authored_duration() {
     }
 }
 
+/// Every authored event of the playable families prepares: the last
+/// refusal (drifttrial_025_pres) pays its channels now. Refusal isolation
+/// (an `Err` per event becomes a `Refusal`, the batch continues) has no
+/// installed case left to exercise.
 #[test]
-fn a_refused_event_does_not_fail_the_others() {
+fn every_authored_playable_event_prepares() {
     let Some(mut installed) = installed() else {
         return;
     };
-    let prepared = installed.prepare(&[
-        "gameplay/gamemodes/sprint_race_007",
-        "gameplay/gamemodes/time_trial_035_pres",
-    ]);
-    assert_eq!(prepared.contents().count(), 1);
-    assert_eq!(prepared.refused().len(), 1);
+    let all: Vec<String> = installed.roster.iter().map(|e| e.id.clone()).collect();
+    let prepared = installed.prepare(&all.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
     assert_eq!(
-        prepared.refused()[0].id,
-        "gameplay/gamemodes/time_trial_035_pres"
+        prepared.contents().count(),
+        176,
+        "of {} authored",
+        all.len()
     );
 }
 
@@ -338,6 +359,29 @@ fn installed_story_results_complete_by_their_authored_result_paths() {
         .unwrap();
     assert_eq!(top2.tag, crate::progression::results::POSITION_TAG);
     assert_eq!(top2.any, [(Compare::Equal, 1), (Compare::Equal, 2)]);
+    // Obj04 sends its good result message for 1st or 2nd and its bad one
+    // for 3rd or worse; the other objectives send none here.
+    let feedback = &rule(2_838_912_880_632_049_317).feedback;
+    assert_eq!(
+        feedback
+            .iter()
+            .map(|f| f.requirement.any.clone())
+            .collect::<Vec<_>>(),
+        [
+            vec![(Compare::Equal, 1), (Compare::Equal, 2)],
+            vec![(Compare::GreaterOrEqual, 3)],
+        ]
+    );
+    assert!(
+        feedback
+            .iter()
+            .all(|f| f.requirement.tag == crate::progression::results::POSITION_TAG)
+    );
+    assert_ne!(feedback[0].hash, feedback[1].hash);
+    assert_eq!(feedback[0].manager, feedback[1].manager);
+    for id in [2_320_741_721_389_474_841, 2_879_990_053_341_782_397] {
+        assert!(rule(id).feedback.is_empty());
+    }
     let won = rule(2_727_428_630_761_356_406)
         .requirement
         .as_ref()
@@ -509,5 +553,87 @@ fn drift_contest_score_links_resolve_the_scene_curves_and_player_set() {
             )),
             "{id}"
         );
+    }
+}
+
+/// The drift intro holds the car with handbrake, throttle and brake, then
+/// releases the handbrake when its timeline reaches 6.0 s (official drift
+/// trial 023 and contest 029: the switch 5.99-6.0 s after the intro's
+/// creation). The race intro drives to its waypoint instead.
+#[test]
+fn the_drift_intro_switches_its_scripted_inputs_on_its_timeline() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    for (id, intro) in [
+        (
+            "gameplay/gamemodes/drifttrial_023",
+            "gameplay/sequences/driftintrosequence",
+        ),
+        (
+            "gameplay/gamemodes/driftcontest_029_nar",
+            "gameplay/sequences/driftintrosequence",
+        ),
+        (
+            "gameplay/gamemodes/sprint_race_007",
+            super::request::INTRO_SEQUENCE,
+        ),
+    ] {
+        let entry = installed
+            .roster
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .clone();
+        let mut context = super::request::sprint_race_007();
+        context.scene.clone_from(&entry.scene);
+        context.game_mode_id.clone_from(&entry.id);
+        context.game_mode.clone_from(&entry.game_mode);
+        context.scene_notifications.clear();
+        let resolved = installed.index.event_request(&context).unwrap();
+        let event = installed.index.event(&resolved).unwrap();
+        let sequence = event
+            .sequences
+            .iter()
+            .find(|s| s.layout.blueprint == intro)
+            .unwrap();
+        let Some(scripted) = &sequence.scripted else {
+            assert!(!intro.contains("drift"), "{id}");
+            assert!(sequence.goto.is_some(), "{id}");
+            continue;
+        };
+        let held = nfs_content::events::Controls {
+            throttle: 1.,
+            steering: 0.,
+            brake: 1.,
+            handbrake: 1.,
+            use_nos: false,
+        };
+        assert_eq!(scripted.first, held, "{id}");
+        assert_eq!(
+            scripted.second,
+            nfs_content::events::Controls {
+                handbrake: 0.,
+                ..held
+            },
+            "{id}"
+        );
+        assert_eq!(scripted.switch_ms, 6_000, "{id}");
+        assert_eq!(
+            scripted.states,
+            [(intro.to_owned(), 95), (intro.to_owned(), 96)],
+            "{id}"
+        );
+        // Both states are serializers of the sequence the host calls.
+        for (asset, object) in &scripted.states {
+            assert!(
+                sequence
+                    .layout
+                    .fields
+                    .iter()
+                    .any(|f| f.asset.eq_ignore_ascii_case(asset) && f.object == *object),
+                "{id}"
+            );
+        }
     }
 }

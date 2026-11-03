@@ -27,6 +27,7 @@ fn story_finish() -> (
                 ])
                 .unwrap(),
                 requirement: None,
+                feedback: Vec::new(),
             }])
             .unwrap(),
     );

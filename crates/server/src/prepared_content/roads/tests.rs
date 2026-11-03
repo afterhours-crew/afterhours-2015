@@ -109,10 +109,14 @@ fn persisted_roads_keep_direction_routes_and_scoring_without_recompilation() {
             panic!("warm network compiled")
         })
         .unwrap();
+    let heading = nfs_world::scoring::road_network::Heading {
+        side: [0.0, 0.0, 1.0],
+        forward: [1.0, 0.0, 0.0],
+    };
     for velocity in [[10.0, 0.0, 0.0], [-10.0, 0.0, 0.0]] {
         assert_eq!(
-            warm.sample([5.0, 0.0, 1.0], velocity).unwrap(),
-            expected.sample([5.0, 0.0, 1.0], velocity).unwrap()
+            warm.sample([5.0, 0.0, 1.0], velocity, heading).unwrap(),
+            expected.sample([5.0, 0.0, 1.0], velocity, heading).unwrap()
         );
     }
 }
