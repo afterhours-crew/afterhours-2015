@@ -1190,6 +1190,13 @@
   "participant_logic": {
     "classes": {
       "ParticipantEventEntityData": null,
+      "SpeedWallOutputEntityData": null,
+      "SpeedWallRowOutputEntityData": null,
+      "ServerSpeedWallOutputEntityData": null,
+      "LocalPlayerInfoEntityData": null,
+      "HudExclusiveInputEntityData": null,
+      "VecNormEntityData": null,
+      "SelectEventEntityData": null,
       "RaceVehicleRoadblockCollisionEntityData": null,
       "EscapeGameModeStateEntityData": "rpc_references",
       "CooldownGameModeStateEntityData": "rpc_references",
