@@ -104,6 +104,17 @@ impl Candidate<'_> {
         delta: f32,
         dispatch: &mut Dispatch<'_>,
     ) -> Result<(), Error> {
+        self.tick_pass(delta, true, dispatch)
+    }
+
+    /// Pass 0 of an update: active queries, then stopwatches; with `delays`
+    /// also this session's own delay walk.
+    pub(super) fn tick_pass(
+        &mut self,
+        delta: f32,
+        delays: bool,
+        dispatch: &mut Dispatch<'_>,
+    ) -> Result<(), Error> {
         for node in self.state.scheduled.clone() {
             if self.state.retired {
                 break;
@@ -152,7 +163,10 @@ impl Candidate<'_> {
             }
         }
         dispatch.update_stopwatches(self, delta)?;
-        dispatch.update_delays(self, delta)
+        if delays {
+            dispatch.update_delays(self, delta)?;
+        }
+        Ok(())
     }
 
     pub(super) fn report_owned(

@@ -17,12 +17,85 @@ const DETAILS: u32 = 109_263_670;
 const MANAGER: u32 = (-1_713_696_348i32) as u32;
 const PARTICIPANT: u32 = (-1_232_400_965i32) as u32;
 const GAMEPLAY: &str = "levels/genesis01/gameplay";
+/// The reporter's result link into a filter prefab (installed build01).
+const RESULT: u32 = 1_108_556_351;
+/// ScoreResultFilterEntityData's event when the result's score passes.
+const PASSED: u32 = 519_031_723;
+const MAX_FILTERS: usize = 8;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Completion {
     pub objective: u64,
     pub categories: BTreeSet<u32>,
     pub enabled: Condition,
+    /// None: every reported result completes the objective. Some: only a
+    /// result whose score passes one of the authored filters does.
+    pub requirement: Option<Requirement>,
+    /// Messages the result-filter prefab sends for a result whose score
+    /// passes their own filters, good or bad (installed Obj04: position 1 or
+    /// 2 sends `build_01_obj03_pho_feedback02_goodresult_01`, 3 or worse
+    /// `build_02_obj06_pho_feedback03_badresult_01`).
+    pub feedback: Vec<Feedback>,
+}
+
+/// One result message: its persisted hash, its manager serializer and the
+/// filters whose pass sends it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Feedback {
+    pub hash: u32,
+    pub manager: usize,
+    pub requirement: Requirement,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Compare {
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+}
+impl Compare {
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "CompareOp_Equal" => Self::Equal,
+            "CompareOp_NotEqual" => Self::NotEqual,
+            "CompareOp_Less" => Self::Less,
+            "CompareOp_LessOrEqual" => Self::LessOrEqual,
+            "CompareOp_Greater" => Self::Greater,
+            "CompareOp_GreaterOrEqual" => Self::GreaterOrEqual,
+            _ => return None,
+        })
+    }
+    pub fn holds(self, value: i32, against: i32) -> bool {
+        match self {
+            Self::Equal => value == against,
+            Self::NotEqual => value != against,
+            Self::Less => value < against,
+            Self::LessOrEqual => value <= against,
+            Self::Greater => value > against,
+            Self::GreaterOrEqual => value >= against,
+        }
+    }
+}
+
+/// An objective completed through a result filter prefab (installed build01:
+/// `missionprefabs/messagefork_top2ornot` fires its completing output when the
+/// position score equals 1 or 2; `messagefork_wonornot` when it equals 1).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Requirement {
+    /// The lower-case score-tag asset every filter compares.
+    pub tag: String,
+    /// The result passes when any (operation, score) holds.
+    pub any: Vec<(Compare, i32)>,
+}
+impl Requirement {
+    pub fn accepts(&self, score: i32) -> bool {
+        self.any
+            .iter()
+            .any(|&(op, against)| op.holds(score, against))
+    }
 }
 
 impl AssetIndex {
@@ -86,6 +159,203 @@ fn direct<S: Source>(
     }
 }
 
+/// A completion through a result-filter prefab instance: every server source
+/// of the prefab output that completes the objective must be a
+/// ScoreResultFilter on one score tag, and every filter must read the same
+/// reporter's result link. Any other node or wiring is refused.
+fn filtered<S: Source>(
+    graph: &mut Graph<S>,
+    reference: &Site,
+    output: u32,
+) -> Result<(Site, Requirement), Error> {
+    let interface = instance_interface(graph, reference)?;
+    let sources = graph.event_sources(&interface, output)?;
+    if sources.is_empty() || sources.len() > MAX_FILTERS {
+        return Err(bad("objective result filter count"));
+    }
+    let mut tag = None;
+    let mut reporter = None;
+    let mut any = Vec::new();
+    for (site, event) in sources {
+        let object = graph.object(&site)?;
+        if object.class != "ScoreResultFilterEntityData" || event != PASSED {
+            return Err(bad("unsupported objective result filter"));
+        }
+        let op = object
+            .fields
+            .get("CompareOperation")
+            .and_then(Value::as_enum_name)
+            .and_then(Compare::from_name)
+            .ok_or_else(|| bad("objective result filter operation"))?;
+        let score = match object.fields.get("Score") {
+            Some(Value::Int32(v)) => *v,
+            Some(Value::UInt32(v)) => {
+                i32::try_from(*v).map_err(|_| bad("objective result filter score"))?
+            }
+            _ => return Err(bad("objective result filter score")),
+        };
+        let scored = graph.target_field(&site, "ScoreId")?.0;
+        if *tag.get_or_insert_with(|| scored.clone()) != scored {
+            return Err(bad("objective result filters compare different scores"));
+        }
+        let source = graph.linked_source(&site, 0)?;
+        if source.port != RESULT
+            || graph.object(&source.site)?.class != "ParticipantResultReporterEntityData"
+        {
+            return Err(bad("objective result filter input"));
+        }
+        if *reporter.get_or_insert_with(|| source.site.clone()) != source.site {
+            return Err(bad("objective result filters read different reporters"));
+        }
+        any.push((op, score));
+    }
+    let (Some(tag), Some(reporter)) = (tag, reporter) else {
+        return Err(bad("objective result filter count"));
+    };
+    Ok((reporter, Requirement { tag, any }))
+}
+
+const SEND: u32 = 1_037_321_618;
+const VALUE: u32 = 225_375_086;
+const SET_TRUE: u32 = (-1_541_066_415i32) as u32;
+const OR_OUT: u32 = 193_453_899;
+const OR_INPUTS: [u32; 2] = [193_450_867, 193_450_864];
+
+/// The interface of a filter prefab instance, in the instance's context.
+fn instance_interface<S: Source>(graph: &mut Graph<S>, reference: &Site) -> Result<Site, Error> {
+    let child = graph.target_field(reference, "Blueprint")?;
+    let mut interface = reference.clone();
+    interface.parents.push(Frame {
+        bus: reference.bus.clone(),
+        reference: reference.key.clone(),
+    });
+    interface.key = child.clone();
+    interface.bus = child;
+    interface.key = graph.target_field(&interface, "Interface")?;
+    Ok(interface)
+}
+
+/// The result messages a filter prefab instance sends: each unique sender
+/// whose SendMessage property is one of the instance's outputs, where that
+/// output is a Bool, or an Or of Bools, that ScoreResultFilters set on pass.
+/// The senders hold no restrictor and no objective attachment; their
+/// messages persist.
+fn feedbacks<S: Source>(
+    graph: &mut Graph<S>,
+    nodes: &[Node],
+    world: &[Node],
+    managers: &BTreeMap<Key, usize>,
+    reference: &Site,
+) -> Result<Vec<Feedback>, Error> {
+    let mut out = Vec::new();
+    let mut interface = None;
+    for sender in nodes
+        .iter()
+        .filter(|n| n.object.class == "UniqueMessageSenderEntityData")
+    {
+        let sources = graph.property_sources(&sender.site, SEND)?;
+        let [source] = sources.as_slice() else {
+            continue;
+        };
+        if source.site != *reference {
+            continue;
+        }
+        let fields = &sender.object.fields;
+        if fields.get("HasMessageRestrictor").and_then(Value::as_bool) != Some(false)
+            || fields.get("SendMessage").and_then(Value::as_bool) != Some(false)
+        {
+            return Err(bad("unsupported result feedback sender"));
+        }
+        let asset = graph.target_field(&sender.site, "MessageAsset")?;
+        let message = graph.source.object(&asset)?;
+        if message.class != "MessageAsset"
+            || message.fields.get("Persisted").and_then(Value::as_bool) != Some(true)
+        {
+            return Err(bad("result feedback message"));
+        }
+        let hash = message
+            .fields
+            .get("HashId")
+            .and_then(Value::bits32)
+            .ok_or_else(|| bad("result feedback hash"))?;
+        let manager = crate::messages::sender_manager(graph, &sender.site, world, managers)?;
+        let interface = match &interface {
+            Some(site) => site,
+            None => interface.insert(instance_interface(graph, reference)?),
+        };
+        // The output's value: one Bool, or an Or over Bools.
+        let values = graph.property_sources(interface, source.port)?;
+        let [value] = values.as_slice() else {
+            return Err(bad("result feedback output"));
+        };
+        let mut bools = Vec::new();
+        match (graph.object(&value.site)?.class.as_str(), value.port) {
+            ("BoolEntityData", VALUE) => bools.push(value.site.clone()),
+            ("OrEntityData", OR_OUT) => {
+                for input in OR_INPUTS {
+                    let inputs = graph.property_sources(&value.site, input)?;
+                    let [input] = inputs.as_slice() else {
+                        return Err(bad("result feedback alternative"));
+                    };
+                    if graph.object(&input.site)?.class != "BoolEntityData" || input.port != VALUE {
+                        return Err(bad("result feedback alternative"));
+                    }
+                    bools.push(input.site.clone());
+                }
+            }
+            _ => return Err(bad("unsupported result feedback output")),
+        }
+        let mut tag = None;
+        let mut any = Vec::new();
+        for flag in bools {
+            if graph
+                .object(&flag)?
+                .fields
+                .get("DefaultValue")
+                .and_then(Value::as_bool)
+                != Some(false)
+            {
+                return Err(bad("result feedback latch default"));
+            }
+            let setters = graph.event_sources(&flag, SET_TRUE)?;
+            if setters.is_empty() || setters.len() > MAX_FILTERS {
+                return Err(bad("result feedback filter count"));
+            }
+            for (filter, event) in setters {
+                let object = graph.object(&filter)?;
+                if object.class != "ScoreResultFilterEntityData" || event != PASSED {
+                    return Err(bad("unsupported result feedback filter"));
+                }
+                let op = object
+                    .fields
+                    .get("CompareOperation")
+                    .and_then(Value::as_enum_name)
+                    .and_then(Compare::from_name)
+                    .ok_or_else(|| bad("result feedback filter operation"))?;
+                let score = match object.fields.get("Score") {
+                    Some(Value::Int32(v)) => *v,
+                    Some(Value::UInt32(v)) => {
+                        i32::try_from(*v).map_err(|_| bad("result feedback filter score"))?
+                    }
+                    _ => return Err(bad("result feedback filter score")),
+                };
+                let scored = graph.target_field(&filter, "ScoreId")?.0;
+                if *tag.get_or_insert_with(|| scored.clone()) != scored {
+                    return Err(bad("result feedback filters compare different scores"));
+                }
+                any.push((op, score));
+            }
+        }
+        let tag = tag.ok_or_else(|| bad("result feedback filter count"))?;
+        out.push(Feedback {
+            hash,
+            manager,
+            requirement: Requirement { tag, any },
+        });
+    }
+    Ok(out)
+}
+
 fn read<S: Source>(
     graph: &mut Graph<S>,
     nodes: &[Node],
@@ -108,7 +378,19 @@ fn read<S: Source>(
         if !found.insert(objective) {
             return Err(bad("duplicate result objective"));
         }
-        let (reporter, port) = super::delays::server_source(graph, &node.site, COMPLETE)?;
+        let (source, port) = super::delays::server_source(graph, &node.site, COMPLETE)?;
+        let mut feedback = Vec::new();
+        let (reporter, port, requirement) = if graph
+            .object(&source)?
+            .class
+            .ends_with("ReferenceObjectData")
+        {
+            let (reporter, requirement) = filtered(graph, &source, port)?;
+            feedback = feedbacks(graph, nodes, world, managers, &source)?;
+            (reporter, REPORTED, Some(requirement))
+        } else {
+            (source, port, None)
+        };
         let object = graph.object(&reporter)?;
         if port != REPORTED
             || object.class != "ParticipantResultReporterEntityData"
@@ -193,6 +475,8 @@ fn read<S: Source>(
             objective,
             categories,
             enabled,
+            requirement,
+            feedback,
         });
     }
     if &found != objectives {

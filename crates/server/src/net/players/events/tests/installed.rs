@@ -1,0 +1,1067 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Start-to-finish check of every prepared installed event through the
+//! listener's event path, in the installed world tree. Crossings are
+//! synthesised from the authored checkpoint points at a fixed speed; the
+//! client's sequence reports are constructed. Gated on `AFTERHOURS_GAME_DIR`
+//! (see `event_logic::installed_tests`). This drives the server alone: it is
+//! not a client conformance run and proves nothing about the game.
+use super::*;
+use crate::event_logic::installed_tests::{Installed, installed};
+use nfs_world::replication::players::Request;
+
+/// Synthetic driving speed between authored checkpoint points (m/s).
+const SPEED: f64 = 30.;
+
+pub(super) struct World {
+    players: Players,
+    participant: u16,
+    car: u16,
+    population: crate::vehicle_content::population::Population,
+    rivals: crate::rival_content::population::Population,
+}
+
+/// The installed genesis scene tree with one human participant and Actor.
+pub(super) fn world(
+    installed: &mut Installed,
+    prepared: &event_logic::catalog::prepare::Prepared,
+) -> World {
+    use nfs_world::{
+        content::bindings::Bindings,
+        replication::sublevel::{Rpc, genesis},
+    };
+    let generated = &installed.generated;
+    let scenes = nfs_content::scenes::Catalog::load(&generated.scene_catalog).unwrap();
+    let content =
+        crate::content::WorldContent::load_with_scenes(&generated.world_content, Some(&scenes))
+            .unwrap();
+    let messages = content.generate().unwrap();
+    let bindings = Bindings::from_messages(&messages).unwrap();
+    let profiles = content.scene_profiles.as_ref().unwrap();
+    let roles = content.roles.as_ref().unwrap();
+    let mut players = Players::default();
+    let tree = genesis::tree(
+        Rpc {
+            selector: 0,
+            serial: Serial::new(0).unwrap(),
+        },
+        &bindings,
+        profiles,
+        &roles.traffic,
+    )
+    .unwrap();
+    players.create_scene_tree(tree, profiles).unwrap();
+    players.enable_player_manager().unwrap();
+    let player = players
+        .create(
+            HOST_SELECTOR as u8,
+            fixture::PERSONA,
+            Request {
+                name: b"Driver".to_vec(),
+                flag: false,
+                slot: 0,
+            },
+        )
+        .unwrap()
+        .unwrap()
+        .id;
+    let participant = players
+        .join(HOST_SELECTOR as u8, fixture::PERSONA, player)
+        .unwrap()
+        .unwrap()
+        .id;
+    players
+        .create_actor(HOST_SELECTOR as u8, fixture::PERSONA, participant)
+        .unwrap();
+    let mut population = crate::vehicle_content::population::Population::new(&messages).unwrap();
+    // A real chassis for the human: the schema of the first authored opponent.
+    let ai = prepared
+        .contents()
+        .find_map(|c| c.ai())
+        .expect("a prepared event with opponents");
+    let before = population.registrations().clone();
+    let mut registry = before.clone();
+    let car = crate::event_ai::tests::human_car(
+        ai,
+        &mut players,
+        &mut registry,
+        HOST_SELECTOR as u8,
+        fixture::PERSONA,
+        participant,
+    );
+    population.update_registrations(&before, registry).unwrap();
+    let rival_data = nfs_content::rivals::Content::load(&generated.rival_content).unwrap();
+    let graph = Arc::new(installed.index.road_graph().unwrap());
+    let rivals = crate::rival_content::population::Population::new(
+        &bindings,
+        Arc::new(
+            crate::rival_content::Content::new(
+                rival_data,
+                installed.vehicles.clone(),
+                &installed.items,
+            )
+            .unwrap()
+            .with_graph(graph),
+        ),
+    )
+    .unwrap()
+    .with_limit(Some(0));
+    World {
+        players,
+        participant,
+        car,
+        population,
+        rivals,
+    }
+}
+
+/// What one run observed, for the report and the family assertions.
+#[derive(Debug, Default)]
+pub(super) struct Run {
+    pub opponents: usize,
+    pub crossings: usize,
+    pub position: Option<i32>,
+    pub race_ms: Option<i32>,
+    pub credits: usize,
+    /// Game-mode calls on the human participant, by (selector, method), in order.
+    pub calls: Vec<(u16, u32)>,
+}
+
+pub(super) fn harness(world: &World, content: Arc<event_logic::Content>) -> Harness {
+    let mut listener = PlayerListener::new(fixture::PERSONA);
+    listener.players = world.players.clone();
+    listener.population = Some(world.population.clone());
+    listener.rival_population = Some(world.rivals.clone());
+    listener.events = Some(Arc::new(content.as_ref().clone().into()));
+    listener.replication_origin_ms = Some(0);
+    let car = world.car;
+    listener.world_cars.insert(car, (world.participant, true));
+    // The car waits where the intro would leave it: the intro's waypoint, or
+    // the first authored grid slot, or the first checkpoint.
+    let event = content.event();
+    let place = content
+        .sequence(content.intro_sequence())
+        .ok()
+        .and_then(|s| s.goto)
+        .map(|g| g.point)
+        .or_else(|| event.ai.spawns.first().map(|s| s.position))
+        .unwrap_or(event.game_mode.checkpoint_points[0]);
+    let mut physics = listener
+        .players
+        .vehicle_physics(HOST_SELECTOR as u8, fixture::PERSONA, car)
+        .unwrap();
+    physics.position =
+        nfs_world::replication::vehicle::Vector::from_position(place, [0.; 3], 7).unwrap();
+    listener
+        .players
+        .set_vehicle_physics(HOST_SELECTOR as u8, fixture::PERSONA, car, physics)
+        .unwrap();
+    let thresholds = nfs_services::reputation::Thresholds::new(vec![0, 5000]).unwrap();
+    listener.logic = Some(Arc::new(
+        crate::garage_logic::GarageLogic::from_json_with_reputation(
+            &crate::garage_logic::tests::presentation_json(),
+            Some(thresholds),
+        )
+        .unwrap(),
+    ));
+    let humans = listener.players.player_participants().count();
+    content
+        .invitation_update(&mut listener.players, humans)
+        .unwrap();
+    let mut state = listener.event_state.clone();
+    let mut out = Out::default();
+    listener
+        .event_join(
+            &content,
+            &listener.players,
+            &mut state,
+            world.participant,
+            &mut out,
+        )
+        .unwrap();
+    listener.event_state = state;
+    listener.pending_rpcs.extend(out.rpcs);
+    Harness {
+        listener,
+        participant: world.participant,
+        car,
+        content,
+    }
+}
+
+fn endpoint(h: &Harness, key: u32, serializer: usize) -> (u16, u16) {
+    h.world()
+        .scene_endpoint(key, serializer)
+        .unwrap_or_else(|| panic!("scene {key} serializer {serializer} is not in the world"))
+}
+
+fn start_crossing(h: &Harness) -> Input {
+    let event = h.content.event();
+    let (scene, selector) = endpoint(h, event.scene_content_key, event.start_volume);
+    let t = 12.5f64.to_bits();
+    rpc(
+        &[scene, h.participant],
+        selector,
+        2,
+        &[(t >> 32, 32), (t & 0xffff_ffff, 32), (0, 32), (0, 7)],
+    )
+}
+
+fn crossing(h: &Harness, checkpoint: usize, seconds: f64) -> Input {
+    let (key, serializer) = h.content.event().game_mode.checkpoints[checkpoint];
+    let (scene, selector) = endpoint(h, key, serializer);
+    let t = seconds.to_bits();
+    rpc(
+        &[scene, h.car],
+        selector,
+        2,
+        &[(t >> 32, 32), (t & 0xffff_ffff, 32), (0, 7)],
+    )
+}
+
+/// The human participant's game-mode calls in a delivery.
+fn own_calls(h: &Harness, delivered: &Delivered) -> Vec<(u16, u32)> {
+    let gm = h.listener.event_state.entries[&h.participant]
+        .race
+        .as_ref()
+        .map(|r| r.game_mode);
+    delivered
+        .calls()
+        .into_iter()
+        .filter(|(target, _, _, reference)| {
+            Some(*target) == gm && *reference == Some(h.participant)
+        })
+        .map(|(_, selector, method, _)| (selector, method))
+        .collect()
+}
+
+fn selector(h: &Harness, state: Gm) -> u16 {
+    event_logic::selector(h.content.game_mode_layout(), h.content.state(state)).unwrap()
+}
+fn spawner(h: &Harness, name: &str) -> u16 {
+    event_logic::selector(
+        h.content.game_mode_layout(),
+        h.content.spawner(name).unwrap(),
+    )
+    .unwrap()
+}
+
+fn step(h: &mut Harness, inputs: Vec<Input>, run: &mut Run, now: &mut u64) -> Delivered {
+    *now += 100;
+    let delivered = h.run(*now, inputs);
+    run.calls.extend(own_calls(h, &delivered));
+    delivered
+}
+
+/// Drive one prepared event from the start volume to the departure and
+/// assert the official order of the human's state calls (E994/E1284).
+pub(super) fn drive(world: &World, content: Arc<event_logic::Content>) -> Run {
+    let id = content.event().game_mode_id.clone();
+    let mut h = harness(world, content);
+    let mut run = Run::default();
+    let mut now = 1_000;
+    let input = start_crossing(&h);
+    step(&mut h, vec![input], &mut run, &mut now);
+    let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
+        .area
+        .clone();
+    assert_eq!(area.len(), 3, "{id}: start-area logics");
+    step(&mut h, vec![logic(START, area[1])], &mut run, &mut now);
+    assert!(h.race().phase == Phase::Intro, "{id}: started");
+    run.opponents = h.race().ai.as_ref().map_or(0, |g| g.racers.members.len());
+    assert_eq!(
+        run.opponents,
+        h.content.event().ai.spawns.len(),
+        "{id}: the authored grid"
+    );
+    step(&mut h, vec![], &mut run, &mut now);
+    let intro = h.race().sequence.unwrap().1;
+    step(&mut h, vec![logic(INTRO_READY, intro)], &mut run, &mut now);
+    let input = h.completed(intro);
+    step(&mut h, vec![input], &mut run, &mut now);
+    assert_eq!(h.race().phase, Phase::Countdown, "{id}: countdown");
+    step(&mut h, vec![], &mut run, &mut now);
+    if h.content.family().countdown_sequence() {
+        let countdown = h.race().sequence.unwrap().1;
+        let input = h.completed(countdown);
+        step(&mut h, vec![input], &mut run, &mut now);
+        step(&mut h, vec![], &mut run, &mut now);
+    } else {
+        assert!(h.race().sequence.is_none(), "{id}: no countdown sequence");
+    }
+    assert_eq!(h.race().phase, Phase::Racing, "{id}: racing");
+    let start = h.race().start.unwrap();
+    let event = h.content.event().clone();
+    let points = &event.game_mode.checkpoint_points;
+    let n = points.len();
+    let laps = usize::from(event.game_mode.laps);
+    let mut seconds = start;
+    let mut position = points[0];
+    for i in 0..n * laps {
+        let target = points[i % n];
+        let d: f32 = (0..3)
+            .map(|k| (target[k] - position[k]).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        seconds += (f64::from(d) / SPEED).max(1.);
+        position = target;
+        // A DNF deadline must never pass between synthetic crossings.
+        assert!(
+            h.race().deadline.is_some_and(|d| seconds < d),
+            "{id}: crossing {i} at {seconds} after the DNF deadline"
+        );
+        now = (seconds * 1000.) as u64;
+        let input = crossing(&h, i % n, seconds);
+        let delivered = step(&mut h, vec![input], &mut run, &mut now);
+        let progress = delivered.rpcs.iter().find_map(|r| match r {
+            HostRpc::GameMode(c) => match c.arguments {
+                Arguments::Progress {
+                    passed, next, lap, ..
+                } if c.reference == Some(h.participant) => Some((passed, next, lap)),
+                _ => None,
+            },
+            _ => None,
+        });
+        let expected = (
+            (i % n) as u32,
+            ((i + 1) % n) as u32,
+            ((i + 1) / n + 1) as u32,
+        );
+        assert_eq!(progress, Some(expected), "{id}: crossing {i} progress");
+        run.crossings += 1;
+    }
+    let finish = h.race().finish.unwrap_or_else(|| panic!("{id}: finished"));
+    run.position = Some(finish.position);
+    run.race_ms = Some(finish.race_ms);
+    assert_eq!(finish.position, 1, "{id}: opponents never crossed");
+    run.credits = h.listener.scoring_state.pending_awards.len();
+    assert_eq!(run.credits, 1, "{id}: one durable credit");
+    step(&mut h, vec![], &mut run, &mut now);
+    now += 200;
+    step(&mut h, vec![], &mut run, &mut now);
+    let outro = h.race().sequence.unwrap().1;
+    step(&mut h, vec![logic(OUTRO_READY, outro)], &mut run, &mut now);
+    let input = h.completed(outro);
+    step(&mut h, vec![input], &mut run, &mut now);
+    now += 200;
+    // A configured storage worker commits the credit; mark it as it would.
+    let batch = h.race().credit_batch.unwrap();
+    h.listener.event_credit_committed(h.participant, batch);
+    step(&mut h, vec![], &mut run, &mut now);
+    assert!(h.race().awaiting_leave, "{id}: departure requested");
+    let leave = h.leave();
+    let gm = h.race().game_mode;
+    let left = step(&mut h, vec![leave], &mut run, &mut now);
+    assert!(left.deleted().contains(&gm), "{id}: game mode deleted");
+    assert!(
+        h.listener.event_state.entries[&h.participant]
+            .race
+            .is_none(),
+        "{id}: race released"
+    );
+    // Opponents are handed to the director at completion (authored
+    // GiveIndividualToDirectorAtCompletion), never more than the grid.
+    assert!(
+        h.listener.players.ai_count() <= run.opponents,
+        "{id}: opponents after departure"
+    );
+    // The official order of the human's state calls.
+    let order = [
+        (spawner(&h, h.content.intro_sequence()), 1),
+        (selector(&h, Gm::Countdown), 0),
+        (selector(&h, Gm::Countdown), 1),
+        (selector(&h, Gm::Waypoints), 0),
+        (selector(&h, Gm::Waypoints), 1),
+        (spawner(&h, names::OUTRO_SEQUENCE), 0),
+        (spawner(&h, names::OUTRO_SEQUENCE), 1),
+        (selector(&h, Gm::Final), 0),
+    ];
+    let mut cursor = run.calls.iter();
+    for wanted in order {
+        assert!(
+            cursor.any(|c| *c == wanted),
+            "{id}: {wanted:?} missing or out of order in {:?}",
+            run.calls
+        );
+    }
+    run
+}
+
+#[test]
+fn every_prepared_sprint_runs_start_to_finish_in_the_official_order() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = installed.family(event_logic::request::SPRINT_MODE);
+    let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    let world = world(&mut installed, &prepared);
+    let mut checked = 0;
+    for content in prepared.contents() {
+        let run = drive(&world, Arc::new(content.clone()));
+        eprintln!(
+            "{}: {} opponents, {} crossings, {} ms, calls {}",
+            content.event().game_mode_id,
+            run.opponents,
+            run.crossings,
+            run.race_ms.unwrap_or(0),
+            run.calls.len()
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 65);
+}
+
+#[test]
+fn every_prepared_circuit_runs_its_laps_start_to_finish_in_the_official_order() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = installed.family(event_logic::request::CIRCUIT_MODE);
+    let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    let world = world(&mut installed, &prepared);
+    let mut checked = 0;
+    for content in prepared.contents() {
+        let run = drive(&world, Arc::new(content.clone()));
+        let event = content.event();
+        assert_eq!(
+            run.crossings,
+            event.game_mode.checkpoints.len() * usize::from(event.game_mode.laps),
+            "{}: every lap's crossings",
+            event.game_mode_id
+        );
+        eprintln!(
+            "{}: {} opponents, {} laps, {} crossings, {} ms",
+            event.game_mode_id,
+            run.opponents,
+            event.game_mode.laps,
+            run.crossings,
+            run.race_ms.unwrap_or(0)
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 24);
+}
+
+/// Every prepared time-trial-mode event: no countdown sequence, no standings
+/// or finish state, no departure calls after the leave; judged against its
+/// target (the synthetic drive beats or misses it, both are credited once).
+#[test]
+fn every_prepared_time_trial_runs_start_to_finish_in_the_official_order() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = installed.family(event_logic::request::TIME_TRIAL_MODE);
+    let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let mut checked = 0;
+    for content in prepared.contents() {
+        let run = drive(&world, Arc::new(content.clone()));
+        let event = content.event();
+        let target = event.game_mode.target_time.unwrap();
+        eprintln!(
+            "{}: {} opponents, {} crossings, {} ms against {} s",
+            event.game_mode_id,
+            run.opponents,
+            run.crossings,
+            run.race_ms.unwrap_or(0),
+            target
+        );
+        // E1284 time_trial_027: result reporting s24, no finish state, no
+        // standings, no root secondary state.
+        assert!(
+            content.has_state(Gm::ResultReporting)
+                && !content.has_state(Gm::Finish)
+                && !content.has_state(Gm::Positions)
+                && !content.has_state(Gm::Main),
+            "{}",
+            event.game_mode_id
+        );
+        checked += 1;
+    }
+    // 36 normal and narrative variants and the six prestige variants whose
+    // targets come from the prestige config.
+    assert_eq!(checked, 42);
+}
+
+/// Drift scores the check gives the participants' score logics: the human
+/// and each opponent in grid order. Synthetic crossings cannot drift, so the
+/// scores are set in the sessions' participant store, where the score logic
+/// banks them (`driftscoreresult`); the finish reads them from there.
+pub(super) struct DriftScores {
+    pub human: i32,
+    pub opponents: Vec<i32>,
+}
+
+/// What a drift run observed.
+#[derive(Debug, Default)]
+pub(super) struct DriftRun {
+    pub opponents: usize,
+    pub position: Option<i32>,
+    pub score: Option<i32>,
+    pub cash: Option<u32>,
+    pub rep: Option<i32>,
+    /// The intro's scripted-input goals: initial and after the switch.
+    pub switched: bool,
+    pub story: Vec<crate::net::items::story::Action>,
+    pub calls: Vec<(u16, u32)>,
+    /// The score logic's standings slots at its creation (contests).
+    pub holders: Vec<Option<(u16, i32)>>,
+    /// Standings slot calls in the timer's tick: (selector, holder).
+    pub slots: Vec<(u16, u16)>,
+    /// The human and the opponents in spawn order.
+    pub human: u16,
+    pub members: Vec<u16>,
+}
+
+/// Start the human's and every opponent's score logic on the race's score
+/// entity and put the given scores in their participant store.
+fn install_scores(h: &mut Harness, scoring: &Arc<crate::scoring::Content>, scores: &DriftScores) {
+    use crate::net::players::scoring::{Entity, Live};
+    let which = scoring
+        .event_logic_kind(h.content.record_id())
+        .expect("drift score logic attached");
+    let result = scoring.drift_result(which).unwrap().clone();
+    let delays = nfs_world::scoring::delay::Sequence::new();
+    let inputs = |participant: u16| nfs_world::scoring::interpreter::Inputs {
+        participant: u64::from(participant),
+        vehicle: None,
+        others: vec![],
+        participants: vec![],
+        road: None,
+        stats: None,
+        now: 0.,
+        time_scale: 1.,
+    };
+    let ghost = h.race().logics[&Logic::Score];
+    let (mut session, _) = scoring
+        .start_logic(which, &inputs(h.participant), &delays, true)
+        .unwrap();
+    session
+        .set_participant_properties(&[(result.clone(), scores.human)], &inputs(h.participant))
+        .unwrap();
+    h.listener.scoring_state.live.insert(
+        h.participant,
+        Live {
+            car: h.car,
+            entities: vec![Entity {
+                which,
+                ghost,
+                session,
+                reports: vec![],
+            }],
+            last_ms: 0,
+        },
+    );
+    let members: Vec<u16> = h
+        .race()
+        .ai
+        .iter()
+        .flat_map(|g| g.racers.members.iter().map(|m| m.ids.participant))
+        .collect();
+    for (member, &score) in members.iter().zip(&scores.opponents) {
+        let (mut session, _) = scoring
+            .start_logic(which, &inputs(*member), &delays, false)
+            .unwrap();
+        session
+            .set_participant_properties(&[(result.clone(), score)], &inputs(*member))
+            .unwrap();
+        h.listener.scoring_state.drift_ai.insert(
+            *member,
+            crate::net::players::scoring::drift::DriftAi {
+                owner: h.participant,
+                which,
+                session,
+                last_ms: 0,
+            },
+        );
+    }
+}
+
+/// Drive one prepared drift event from the start volume to its result
+/// report: the drift intro's scripted inputs and their switch, the score
+/// logic, the trial's route or the contest's timer, the score-ranked finish,
+/// the results and the story's result requests.
+pub(super) fn drive_drift(
+    world: &World,
+    content: Arc<event_logic::Content>,
+    scoring: Arc<crate::scoring::Content>,
+    scores: &DriftScores,
+    progression: Option<Arc<crate::progression::Content>>,
+    persistent: Option<Arc<crate::persistent::Loaded>>,
+) -> DriftRun {
+    let id = content.event().game_mode_id.clone();
+    let mut h = harness(world, content);
+    h.listener.scoring = Some(scoring.clone());
+    h.listener.progression = progression;
+    h.listener.persistent = persistent;
+    let mut run = Run::default();
+    let mut drift = DriftRun::default();
+    let mut now = 1_000;
+    let input = start_crossing(&h);
+    step(&mut h, vec![input], &mut run, &mut now);
+    let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
+        .area
+        .clone();
+    step(&mut h, vec![logic(START, area[1])], &mut run, &mut now);
+    assert!(h.race().phase == Phase::Intro, "{id}: started");
+    drift.opponents = h.race().ai.as_ref().map_or(0, |g| g.racers.members.len());
+    drift.human = h.participant;
+    drift.members = h
+        .race()
+        .ai
+        .iter()
+        .flat_map(|g| g.racers.members.iter().map(|m| m.ids.participant))
+        .collect();
+    step(&mut h, vec![], &mut run, &mut now);
+    // The intro holds the car with its first scripted input.
+    let first = h.race().goals.clone();
+    assert_eq!(first.len(), 1, "{id}: one scripted input goal");
+    let intro = h.race().sequence.unwrap().1;
+    step(&mut h, vec![logic(INTRO_READY, intro)], &mut run, &mut now);
+    // Its timeline releases the handbrake at 6.0 s.
+    now += 6_000;
+    step(&mut h, vec![], &mut run, &mut now);
+    let second = h.race().goals.clone();
+    drift.switched = second.len() == 1 && second != first;
+    assert!(drift.switched, "{id}: the scripted input switched");
+    let input = h.completed(intro);
+    step(&mut h, vec![input], &mut run, &mut now);
+    assert_eq!(h.race().phase, Phase::Countdown, "{id}: countdown");
+    step(&mut h, vec![], &mut run, &mut now);
+    assert!(
+        h.race().logics.contains_key(&Logic::Score),
+        "{id}: the score logic is created with the countdown"
+    );
+    let score_ghost = h.race().logics[&Logic::Score];
+    if let Some(nfs_world::replication::Initial::Entity { fields, .. }) = h
+        .listener
+        .players
+        .objects()
+        .get(score_ghost)
+        .map(|o| &o.initial)
+    {
+        drift.holders = fields
+            .iter()
+            .filter_map(|f| match f {
+                nfs_world::replication::entity::Initial::RpcOptionalReferenceI32 {
+                    value, ..
+                } => Some(*value),
+                _ => None,
+            })
+            .collect();
+    }
+    let countdown = h.race().sequence.unwrap().1;
+    let input = h.completed(countdown);
+    step(&mut h, vec![input], &mut run, &mut now);
+    step(&mut h, vec![], &mut run, &mut now);
+    assert_eq!(h.race().phase, Phase::Racing, "{id}: racing");
+    install_scores(&mut h, &scoring, scores);
+    let start = h.race().start.unwrap();
+    let event = h.content.event().clone();
+    match event.game_mode.event_time {
+        // The contest ends on its timer, wherever the car is.
+        Some(time) => {
+            now = ((start + f64::from(time)) * 1000.) as u64 + 50;
+            let delivered = step(&mut h, vec![], &mut run, &mut now);
+            drift.slots = delivered
+                .calls()
+                .into_iter()
+                .filter(|(target, _, method, _)| *target == score_ghost && *method == 0)
+                .map(|(_, selector, _, holder)| (selector, holder.unwrap_or(0)))
+                .collect();
+        }
+        // The trial ends on its route.
+        None => {
+            let points = &event.game_mode.checkpoint_points;
+            let mut seconds = start;
+            let mut position = points[0];
+            for (i, &target) in points.iter().enumerate() {
+                let d: f32 = (0..3)
+                    .map(|k| (target[k] - position[k]).powi(2))
+                    .sum::<f32>()
+                    .sqrt();
+                seconds += (f64::from(d) / SPEED).max(1.);
+                position = target;
+                now = (seconds * 1000.) as u64;
+                let input = crossing(&h, i, seconds);
+                step(&mut h, vec![input], &mut run, &mut now);
+            }
+        }
+    }
+    let finish = h.race().finish.unwrap_or_else(|| panic!("{id}: finished"));
+    drift.position = Some(finish.position);
+    drift.score = finish.score;
+    let award = h
+        .listener
+        .scoring_state
+        .pending_awards
+        .back()
+        .unwrap_or_else(|| panic!("{id}: one durable credit"))
+        .clone();
+    let event_reward = award.event.as_ref().unwrap();
+    drift.cash = Some(event_reward.cash);
+    // The event's own REP for the result (the credit adds the award bonus).
+    drift.rep = Some(h.content.rewards_for_finish(finish).unwrap().rep);
+    step(&mut h, vec![], &mut run, &mut now);
+    now += 200;
+    step(&mut h, vec![], &mut run, &mut now);
+    let outro = h.race().sequence.unwrap().1;
+    step(&mut h, vec![logic(OUTRO_READY, outro)], &mut run, &mut now);
+    let input = h.completed(outro);
+    step(&mut h, vec![input], &mut run, &mut now);
+    now += 200;
+    let batch = h.race().credit_batch.unwrap();
+    h.listener.event_credit_committed(h.participant, batch);
+    step(&mut h, vec![], &mut run, &mut now);
+    assert!(h.race().reporting_started, "{id}: result reporting");
+    drift.story = h
+        .listener
+        .story_pending
+        .iter()
+        .map(|r| r.action.clone())
+        .collect();
+    drift.calls = run.calls;
+    drift
+}
+
+/// The scoring content of a prepared batch on the installed free-roam base.
+fn scoring_for(
+    installed: &Installed,
+    prepared: &event_logic::catalog::prepare::Prepared,
+) -> Arc<crate::scoring::Content> {
+    Arc::new(
+        prepared
+            .scoring(crate::scoring::Content::new(installed.scoring.clone()).unwrap())
+            .unwrap(),
+    )
+}
+
+/// Every prepared drift trial and drift contest runs start to finish: the
+/// drift intro switches its scripted input, the score logic is created with
+/// the countdown, the trial finishes on its route and passes at its target,
+/// the contest finishes on its timer ranked by score, and the credit pays
+/// the authored rewards for the result.
+#[test]
+fn every_prepared_drift_event_runs_start_to_finish() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let mut ids = installed.family(event_logic::request::DRIFT_TRIAL_MODE);
+    ids.extend(installed.family(event_logic::request::DRIFT_CONTEST_MODE));
+    let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    for refused in prepared.refused() {
+        eprintln!("refused {} {}", refused.id, refused.reason);
+    }
+    // Refused (deferred): 025_pres pays passed cash 8000 while its start
+    // area (map POI only) shows 19500, and the trial's passed REP payout
+    // channel is not read.
+    let refused: Vec<_> = prepared.refused().iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(refused, ["gameplay/gamemodes/drifttrial_025_pres"]);
+    assert!(prepared.refused()[0].reason.contains("map POI"));
+    // The prestige variants now prepared: targets from the prestige config,
+    // the 030_pres contest time from its Float entity, 028_pres paying its
+    // channels (its map POI shows cash and REP swapped).
+    let event = |id: &str| {
+        prepared
+            .contents()
+            .find(|c| c.event().game_mode_id == id)
+            .unwrap_or_else(|| panic!("{id} prepared"))
+            .event()
+            .clone()
+    };
+    for (id, target) in [("007", 65_000.), ("026", 100_000.), ("027", 100_000.)] {
+        let e = event(&format!("gameplay/gamemodes/drifttrial_{id}_pres"));
+        assert_eq!(e.game_mode.target_score, Some(target), "{id}");
+    }
+    let pres = event("gameplay/gamemodes/driftcontest_030_pres");
+    eprintln!("030_pres event time {:?}", pres.game_mode.event_time);
+    assert_eq!(pres.game_mode.event_time, Some(200.));
+    let pres = event("gameplay/gamemodes/driftcontest_028_pres");
+    let first = pres.placement_rewards.unwrap()[0];
+    assert_eq!((first.cash, first.rep), (8000, 19_500));
+    assert_eq!((pres.rewards.cash, pres.rewards.rep), (19_500, 8000));
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = scoring_for(&installed, &prepared);
+    let mut checked = 0;
+    for content in prepared.contents() {
+        let event = content.event();
+        let opponents = event.ai.spawns.len();
+        // The human leads: a trial at its target, a contest above everyone.
+        let human = event.game_mode.target_score.map_or(50_000, |t| t as i32);
+        let scores = DriftScores {
+            human,
+            opponents: (0..opponents).map(|i| 1_000 * i as i32).collect(),
+        };
+        let run = drive_drift(
+            &world,
+            Arc::new(content.clone()),
+            scoring.clone(),
+            &scores,
+            None,
+            None,
+        );
+        // The payout: a contest's first tier, a trial's passed reward.
+        let rewards = content
+            .event()
+            .placement_rewards
+            .map_or(content.event().rewards, |tiers| tiers[0]);
+        assert_eq!(run.position, Some(1), "{}", event.game_mode_id);
+        assert_eq!(run.score, Some(human), "{}", event.game_mode_id);
+        assert_eq!(
+            run.cash,
+            Some(rewards.cash as u32),
+            "{}",
+            event.game_mode_id
+        );
+        eprintln!(
+            "{}: {} opponents, position {:?}, score {:?}, cash {:?}",
+            event.game_mode_id, run.opponents, run.position, run.score, run.cash
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, prepared.contents().count());
+    assert!(checked >= 39, "{checked}");
+    // A trial below its target pays its cash channel's failed amount
+    // (content); its REP stays inferred at 0. Every prepared trial reads it.
+    for content in prepared.contents() {
+        if content.family() == event_logic::Family::DriftTrial {
+            eprintln!(
+                "{} failed cash {:?}",
+                content.event().game_mode_id,
+                content.event().failed_cash
+            );
+            assert!(content.event().failed_cash.is_some_and(|c| c >= 0));
+        }
+    }
+    let trial = prepared
+        .contents()
+        .find(|c| c.event().game_mode_id == "gameplay/gamemodes/drifttrial_023_nar")
+        .unwrap();
+    let run = drive_drift(
+        &world,
+        Arc::new(trial.clone()),
+        scoring.clone(),
+        &DriftScores {
+            human: 14_999,
+            opponents: vec![0; trial.event().ai.spawns.len()],
+        },
+        None,
+        None,
+    );
+    assert_eq!(
+        (run.position, run.cash, run.rep),
+        (
+            Some(1),
+            Some(u32::try_from(trial.event().failed_cash.unwrap()).unwrap()),
+            Some(0)
+        )
+    );
+}
+
+/// The 029_nar story contest: lost 4th of 4 (official E1026: score 107, cash
+/// 500, REP 1500; the objective stays) sends the bad result message; won
+/// (official: 1st, cash 4000, REP 13500) sends the good one and completes
+/// Obj04 through its top-2 filter.
+#[test]
+fn the_029_nar_contest_story_paths_follow_the_score_rank() {
+    use crate::net::items::story::Action;
+    use nfs_content::progression::{
+        conditions::{Condition, Fact},
+        results::Completion,
+    };
+    use nfs_storage::{InventoryRepository, Timestamp};
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let id = "gameplay/gamemodes/driftcontest_029_nar";
+    let prepared = installed.prepare(&[id]);
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = scoring_for(&installed, &prepared);
+    let content = prepared.contents().next().unwrap().clone();
+    // The installed Obj04 rule, on the test catalog's objective 30.
+    let obj04 = installed
+        .index
+        .objective_results(&std::collections::BTreeSet::from([
+            2_838_912_880_632_049_317,
+        ]))
+        .unwrap()
+        .remove(0);
+    let messages = crate::messages::Content::prepare(&mut installed.index).unwrap();
+    let mut progression =
+        crate::progression::Content::from_json(&crate::progression::tests::combined())
+            .unwrap()
+            .with_objective_results(vec![Completion {
+                objective: 30,
+                categories: content.event().categories.clone(),
+                enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
+                requirement: obj04.requirement.clone(),
+                feedback: obj04.feedback.clone(),
+            }])
+            .unwrap();
+    progression.messages = Some(Arc::new(messages));
+    let progression = Arc::new(progression);
+    let (repository, account, _) = crate::progression::tests::local();
+    let policy = progression.catalog.story_policy(progression.settings);
+    for objective in [10, 20] {
+        let before = repository.snapshot(account).unwrap();
+        let nfs_services::story::Prepared::Mutation(batch) = policy
+            .complete(
+                &before,
+                before.generation,
+                policy.next_operation(&before).unwrap(),
+                objective,
+                vec![],
+            )
+            .unwrap()
+        else {
+            panic!("new completion");
+        };
+        repository.apply(account, &batch, Timestamp(3)).unwrap();
+    }
+    let loaded = Arc::new(
+        crate::progression::tests::tables()
+            .view(&repository.snapshot(account).unwrap())
+            .unwrap(),
+    );
+    let opponents = content.event().ai.spawns.len();
+    assert_eq!(opponents, 3, "the 029_nar grid");
+    let good = obj04.feedback[0].hash;
+    let bad = obj04.feedback[1].hash;
+    // Lost: the official 4th-of-4 attempt.
+    let lost = drive_drift(
+        &world,
+        Arc::new(content.clone()),
+        scoring.clone(),
+        &DriftScores {
+            human: 107,
+            opponents: vec![17_848, 16_822, 9_000],
+        },
+        Some(progression.clone()),
+        Some(loaded.clone()),
+    );
+    assert_eq!(
+        (lost.position, lost.cash, lost.rep),
+        (Some(4), Some(500), Some(1500))
+    );
+    // The standings slots start with the opponents at 0 in spawn order and
+    // follow the banked scores; the human's 107 stays fourth.
+    let m = &lost.members;
+    let opening: Vec<_> = m.iter().map(|&p| Some((p, 0))).collect();
+    assert_eq!(lost.holders, opening);
+    assert_eq!(lost.slots, vec![(4, m[0]), (5, m[1]), (6, m[2])]);
+    assert!(
+        lost.story
+            .iter()
+            .any(|a| matches!(a, Action::Message { hash, .. } if *hash == bad)),
+        "{:?}",
+        lost.story
+    );
+    assert!(
+        !lost
+            .story
+            .iter()
+            .any(|a| matches!(a, Action::Complete { .. }))
+    );
+    // Won: the official winning attempt.
+    let won = drive_drift(
+        &world,
+        Arc::new(content),
+        scoring,
+        &DriftScores {
+            human: 52_970,
+            opponents: vec![17_848, 16_822, 9_000],
+        },
+        Some(progression),
+        Some(loaded),
+    );
+    assert_eq!(
+        (won.position, won.cash, won.rep),
+        (Some(1), Some(4000), Some(13_500))
+    );
+    // The human's 52970 takes the top slot and pushes everyone down.
+    assert_eq!(won.holders, opening);
+    assert_eq!(
+        won.slots,
+        vec![
+            (4, m[0]),
+            (5, m[1]),
+            (6, m[2]),
+            (4, won.human),
+            (5, m[0]),
+            (6, m[1])
+        ]
+    );
+    assert!(
+        won.story
+            .iter()
+            .any(|a| matches!(a, Action::Complete { objective: 30 }))
+    );
+    assert!(
+        won.story
+            .iter()
+            .any(|a| matches!(a, Action::Message { hash, .. } if *hash == good)),
+        "{:?}",
+        won.story
+    );
+}
+
+/// The event start retires the free-roam driving-style participant in the
+/// game mode's frame (official amy-full-r2: deleted at 99,996 ms with the
+/// mode's creation), while data acquisition keeps running.
+#[test]
+fn the_event_start_retires_the_free_roam_scoring_participant_in_the_mode_frame() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &prepared);
+    let scoring = scoring_for(&installed, &prepared);
+    let content = prepared.contents().next().unwrap().clone();
+    let mut h = harness(&world, Arc::new(content));
+    h.listener.scoring = Some(scoring);
+    let mut run = Run::default();
+    let mut now = 1_000;
+    // Free roam: acquisition and the free-roam participant on the ready car.
+    h.listener
+        .open_free_roam_scoring(h.participant, now)
+        .unwrap();
+    let free = |h: &Harness, which: crate::scoring::Which| {
+        h.listener.scoring_state.live[&h.participant]
+            .entities
+            .iter()
+            .find(|e| e.which == which)
+            .map(|e| e.ghost)
+    };
+    let driving = free(&h, crate::scoring::Which::Scoring).expect("free-roam participant");
+    let acquisition = free(&h, crate::scoring::Which::Acquisition).expect("acquisition");
+    assert!(h.listener.players.objects().get(driving).is_some());
+    let input = start_crossing(&h);
+    step(&mut h, vec![input], &mut run, &mut now);
+    let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
+        .area
+        .clone();
+    let started = step(&mut h, vec![logic(START, area[1])], &mut run, &mut now);
+    assert!(h.race().phase == Phase::Intro, "started");
+    // In the start's own step: the participant is gone, its deletion leaves
+    // with the mode, and acquisition stays.
+    assert!(
+        h.listener.players.objects().get(driving).is_none(),
+        "the free-roam participant outlived the game mode's frame"
+    );
+    assert!(h.listener.players.objects().get(acquisition).is_some());
+    assert_eq!(free(&h, crate::scoring::Which::Scoring), None);
+    assert!(
+        started.deleted().contains(&driving),
+        "{:?}",
+        started.deleted()
+    );
+    assert!(
+        !started.created().is_empty(),
+        "the mode is created in this step"
+    );
+}
