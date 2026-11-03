@@ -2078,6 +2078,9 @@ impl Listener for PlayerListener {
                 }
             }
         }
+        // Rich Presence logics created with their participants' joins.
+        let mut presence = self.presence.state.clone();
+        let mut presence_records = Vec::new();
         if participants.available() {
             let player_ids = records.iter().map(|r| r.id).collect::<Vec<_>>();
             for player in player_ids {
@@ -2086,12 +2089,18 @@ impl Listener for PlayerListener {
                     .and_then(|record| {
                         if let Some(record) = record {
                             let replies = participants.begin(record.id)?;
+                            let participant = record.id;
                             records.push(record);
                             responses.extend(
                                 replies
                                     .into_iter()
                                     .map(nfs_world::participants::HostRpc::Participant),
                             );
+                            presence_records.extend(self.presence_join(
+                                &mut presence,
+                                &mut players,
+                                participant,
+                            ));
                         }
                         Ok(())
                     });
@@ -3519,20 +3528,36 @@ impl Listener for PlayerListener {
         }
         deferred_sections = output::pack_motion(deferred_sections);
         if !records.is_empty() {
-            sections.insert(
-                0,
-                Section {
-                    float_bits: None,
-                    flag: false,
-                    deleted: Vec::new(),
-                    setup: Some(Setup::Packed {
-                        tag: None,
-                        width: None,
-                        axes: [None; 3],
-                    }),
-                    records,
-                },
-            );
+            let joined = Section {
+                float_bits: None,
+                flag: false,
+                deleted: Vec::new(),
+                setup: Some(Setup::Packed {
+                    tag: None,
+                    width: None,
+                    axes: [None; 3],
+                }),
+                records,
+            };
+            // The presence logics leave in their participants' section when
+            // they fit (official E1026: one frame), else right after it.
+            if presence_records.is_empty() {
+                sections.insert(0, joined);
+            } else if let Some(merged) = presence::join_section(&joined, &presence_records) {
+                sections.insert(0, merged);
+            } else {
+                let batch = match split_scenes(
+                    presence_records,
+                    nfs_world::application::OUTBOUND_FRAME_BITS - 96,
+                ) {
+                    Ok(batch) => batch,
+                    Err(error) => return self.refuse(error),
+                };
+                sections.insert(0, joined);
+                for (i, section) in batch.into_iter().enumerate() {
+                    sections.insert(1 + i, section);
+                }
+            }
         }
         if let Some(crashes) = &crashes {
             responses.retain(|rpc| !matches!(
@@ -3661,6 +3686,7 @@ impl Listener for PlayerListener {
             }
         }
         self.players = players;
+        self.presence.state = presence;
         self.launchers = launchers;
         self.scene_membership = scene_membership.session;
         self.participants = participants;
