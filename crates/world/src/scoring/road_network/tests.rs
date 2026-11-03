@@ -3,6 +3,17 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 use super::*;
 
+/// A car facing +Z: transform rows 0 and 2 of the identity quaternion.
+const AHEAD: Heading = Heading {
+    side: [1.0, 0.0, 0.0],
+    forward: [0.0, 0.0, 1.0],
+};
+/// The same car turned round (facing -Z).
+const BEHIND: Heading = Heading {
+    side: [-1.0, 0.0, 0.0],
+    forward: [0.0, 0.0, -1.0],
+};
+
 fn straight(direction: Direction, limit: u16, z0: f32, z1: f32, x: f32) -> Segment {
     Segment {
         speed_limit_mph: limit,
@@ -22,7 +33,7 @@ fn nearest_segment_lateral_sign_and_limits() {
     .unwrap();
     // Right of the +Z tangent (Y up) is +X: cross(up, tangent) = (+1, 0, 0).
     let sample = network
-        .sample([2.0, 100.0, 40.0], [0.0, 0.0, 20.0])
+        .sample([2.0, 100.0, 40.0], [0.0, 0.0, 20.0], AHEAD)
         .unwrap()
         .unwrap();
     assert_eq!(sample.speed_limit, 55.0);
@@ -30,13 +41,13 @@ fn nearest_segment_lateral_sign_and_limits() {
     assert!((sample.speed_metres_per_second - 20.0).abs() < 1e-5);
     assert!(!sample.wrong_direction);
     let left = network
-        .sample([-3.0, 100.0, 40.0], [0.0, 0.0, 20.0])
+        .sample([-3.0, 100.0, 40.0], [0.0, 0.0, 20.0], AHEAD)
         .unwrap()
         .unwrap();
     assert!((left.distance_to_segment + 3.0).abs() < 1e-4);
     // Nearer to the second lane: its limit, never wrong way on an Any lane.
     let any = network
-        .sample([47.0, 100.0, 10.0], [0.0, 0.0, -20.0])
+        .sample([47.0, 100.0, 10.0], [0.0, 0.0, -20.0], AHEAD)
         .unwrap()
         .unwrap();
     assert_eq!(any.speed_limit, 35.0);
@@ -44,11 +55,15 @@ fn nearest_segment_lateral_sign_and_limits() {
     // Beyond the search radius there is no road.
     assert!(
         network
-            .sample([400.0, 100.0, 400.0], [0.0; 3])
+            .sample([400.0, 100.0, 400.0], [0.0; 3], AHEAD)
             .unwrap()
             .is_none()
     );
-    assert!(network.sample([f32::NAN, 0.0, 0.0], [0.0; 3]).is_err());
+    assert!(
+        network
+            .sample([f32::NAN, 0.0, 0.0], [0.0; 3], AHEAD)
+            .is_err()
+    );
 }
 
 #[test]
@@ -59,43 +74,52 @@ fn wrong_direction_follows_the_lane_direction_and_the_native_cosine() {
     let with = [0.0, 0.0, 20.0];
     assert!(
         forward
-            .sample([0.0, 100.0, 50.0], against)
+            .sample([0.0, 100.0, 50.0], against, AHEAD)
             .unwrap()
             .unwrap()
             .wrong_direction
     );
     assert!(
         !forward
-            .sample([0.0, 100.0, 50.0], with)
+            .sample([0.0, 100.0, 50.0], with, AHEAD)
             .unwrap()
             .unwrap()
             .wrong_direction
     );
     assert!(
         backward
-            .sample([0.0, 100.0, 50.0], with)
+            .sample([0.0, 100.0, 50.0], with, AHEAD)
             .unwrap()
             .unwrap()
             .wrong_direction
     );
     assert!(
         !backward
-            .sample([0.0, 100.0, 50.0], against)
+            .sample([0.0, 100.0, 50.0], against, AHEAD)
             .unwrap()
             .unwrap()
             .wrong_direction
     );
-    // A crossing at 90 degrees (cosine 0) is not wrong way; -0.5 is.
+    // Native directional threshold -0.8 (NFS16 0x1446a1202, 0x1446a11b9):
+    // a crossing at 90 degrees (cosine 0) and cosine -0.5 are not wrong
+    // way; cosine -0.92 is.
     assert!(
         !forward
-            .sample([0.0, 100.0, 50.0], [20.0, 0.0, 0.0])
+            .sample([0.0, 100.0, 50.0], [20.0, 0.0, 0.0], AHEAD)
+            .unwrap()
+            .unwrap()
+            .wrong_direction
+    );
+    assert!(
+        !forward
+            .sample([0.0, 100.0, 50.0], [17.3, 0.0, -10.0], AHEAD)
             .unwrap()
             .unwrap()
             .wrong_direction
     );
     assert!(
         forward
-            .sample([0.0, 100.0, 50.0], [17.3, 0.0, -10.0])
+            .sample([0.0, 100.0, 50.0], [8.0, 0.0, -18.33], AHEAD)
             .unwrap()
             .unwrap()
             .wrong_direction
@@ -103,7 +127,7 @@ fn wrong_direction_follows_the_lane_direction_and_the_native_cosine() {
     // Standing still is never wrong way.
     assert!(
         !forward
-            .sample([0.0, 100.0, 50.0], [0.0; 3])
+            .sample([0.0, 100.0, 50.0], [0.0; 3], AHEAD)
             .unwrap()
             .unwrap()
             .wrong_direction
@@ -143,4 +167,35 @@ fn bounds_and_invalid_geometry_are_rejected() {
     let mut long = straight(Direction::Any, 35, 0.0, 10.0, 0.0);
     long.points = vec![[0.0; 3]; MAX_POINTS + 1];
     assert!(Network::new(vec![long]).is_err());
+}
+
+/// Two-way (`LaneDirection_Any`) lanes, traced in the server road query
+/// (NFS16 0x1446a113c): wrong way when the lane's closest point lies against
+/// the car's first transform row beyond cosine -0.4 and the velocity has a
+/// non-negative forward component; the lane direction itself is not read.
+#[test]
+fn two_way_lanes_are_wrong_way_on_the_far_side_of_the_lane_moving_forward() {
+    let network = Network::new(vec![straight(Direction::Any, 35, 0.0, 100.0, 50.0)]).unwrap();
+    let wrong = |position: [f32; 3], velocity: [f32; 3], heading: Heading| {
+        network
+            .sample(position, velocity, heading)
+            .unwrap()
+            .unwrap()
+            .wrong_direction
+    };
+    // The lane is 3 m along -side: wrong way driving forward, either way.
+    assert!(wrong([53.0, 100.0, 40.0], [0.0, 0.0, 20.0], AHEAD));
+    // Reversing on that side is not (forward component negative).
+    assert!(!wrong([53.0, 100.0, 40.0], [0.0, 0.0, -20.0], AHEAD));
+    // The other side of the lane, or turned round on this side: not.
+    assert!(!wrong([47.0, 100.0, 40.0], [0.0, 0.0, 20.0], AHEAD));
+    assert!(!wrong([53.0, 100.0, 40.0], [0.0, 0.0, -20.0], BEHIND));
+    // Turned round on the other side: wrong way again.
+    assert!(wrong([47.0, 100.0, 40.0], [0.0, 0.0, -20.0], BEHIND));
+    // Past the lane end the closest point is mostly behind (cosine -0.32
+    // against side): not.
+    assert!(!wrong([51.0, 100.0, 103.0], [0.0, 0.0, 20.0], AHEAD));
+    // On the lane itself (no direction to it) and standing still: not.
+    assert!(!wrong([50.0, 100.0, 40.0], [0.0, 0.0, 20.0], AHEAD));
+    assert!(!wrong([53.0, 100.0, 40.0], [0.0; 3], AHEAD));
 }

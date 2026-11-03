@@ -211,7 +211,15 @@ fn inputs(
         vehicle: Some(vehicle),
         others: vec![],
         participants: vec![],
-        road: road.sample(sample.position, sample.velocity)?,
+        // The road query reads the pose (position and orientation rows).
+        road: road.sample(
+            vehicle.transform[3],
+            sample.velocity,
+            nfs_world::scoring::road_network::Heading {
+                side: vehicle.transform[0],
+                forward: vehicle.transform[2],
+            },
+        )?,
         stats: None,
         now,
         time_scale: 1.0,

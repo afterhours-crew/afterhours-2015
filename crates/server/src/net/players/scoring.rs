@@ -767,6 +767,26 @@ fn remote_fires(
 /// A walk's view of the inputs: the latest velocity with the pose of one
 /// world tick earlier (`Players::pose_at`), as the host's vehicle queries
 /// read the transform from the pose buffer.
+/// The road-driving query's measurements for one car: the server road
+/// query (NFS16 0x1446a0b10) reads position and orientation from the car's
+/// pose buffer and the velocity from its physics component.
+fn road_sample(
+    content: &Content,
+    vehicle: &Vehicle,
+) -> Result<Option<nfs_world::scoring::road::Sample>, replication::Error> {
+    let Some(network) = content.road() else {
+        return Ok(None);
+    };
+    let [side, _, forward, position] = vehicle.transform;
+    network
+        .sample(
+            position,
+            vehicle.velocity,
+            nfs_world::scoring::road_network::Heading { side, forward },
+        )
+        .map_err(fail("road sample"))
+}
+
 pub(in crate::net::players) fn posed<'a>(
     players: &Players,
     inputs: &'a Inputs,
@@ -946,7 +966,6 @@ impl PlayerListener {
         let physics = players
             .vehicle_physics(HOST_SELECTOR as u8, self.persona, car)
             .map_err(fail("vehicle physics"))?;
-        let motion = physics.decode([0.; 3]).map_err(fail("physics decode"))?;
         let mut vehicle =
             Vehicle::from_physics(u32::from(car), &physics).map_err(fail("vehicle basis"))?;
         vehicle.nos = nitrous.map(Nitrous::sample);
@@ -954,12 +973,7 @@ impl PlayerListener {
             .map_err(fail("burnout controls"))?;
         // Road measurements from the installed network (E916); absent without
         // a network or off the network, which preserves the query state.
-        let road = match content.road() {
-            Some(network) => network
-                .sample(motion.position, motion.velocity)
-                .map_err(fail("road sample"))?,
-            None => None,
-        };
+        let road = road_sample(content, &vehicle)?;
         Ok(Inputs {
             vehicle: Some(vehicle),
             road,
@@ -2092,7 +2106,14 @@ impl PlayerListener {
                 .iter()
                 .map(|e| e.which)
                 .collect();
-            let walk = posed(players, inputs, tick_ms)?;
+            let mut walk = posed(players, inputs, tick_ms)?;
+            // The road query reads the walk's pose, like the other queries.
+            if let Some(vehicle) = walk.vehicle {
+                let road = road_sample(content, &vehicle)?;
+                if road != walk.road {
+                    walk.to_mut().road = road;
+                }
+            }
             for which in kinds {
                 let (output, ghost) = {
                     let entity = state
