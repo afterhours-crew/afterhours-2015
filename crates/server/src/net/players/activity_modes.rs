@@ -295,6 +295,29 @@ impl PlayerListener {
 
     /// Queue `entries` when they fit; false (logged) when they do not.
     fn queue_activity_entries(&mut self, entries: Vec<(Section, Vec<HostRpc>)>) -> bool {
+        // An entry's calls go on the wire ahead of its section, so a call
+        // naming an object its own entry creates (the launcher call and the
+        // started event on a new game mode, a logic's collision query) moves
+        // to an entry of its own right after the creation.
+        let mut ordered = Vec::with_capacity(entries.len());
+        for (section, calls) in entries {
+            let created: BTreeSet<u16> = section
+                .records
+                .iter()
+                .filter(|r| r.initial.is_some())
+                .map(|r| r.id)
+                .collect();
+            if calls
+                .iter()
+                .any(|c| c.objects().iter().any(|id| created.contains(id)))
+            {
+                ordered.push((section, vec![]));
+                ordered.push((self::section(vec![], vec![]), calls));
+            } else {
+                ordered.push((section, calls));
+            }
+        }
+        let entries = ordered;
         if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len()) {
             tracing::warn!(
                 entries = entries.len(),

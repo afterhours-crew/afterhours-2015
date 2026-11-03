@@ -1449,3 +1449,70 @@ async fn a_committed_completion_spawns_the_screenshot_logic_for_half_a_second() 
     assert!(h.listener.players.objects().get(ghost).is_none());
     assert_eq!(screenshot(&h), None);
 }
+
+/// Each replicated entry's calls go on the wire ahead of its section
+/// (`Host::queue_replication_after`), so a call may only name objects created
+/// by an earlier entry. The launch's launcher call and started event name
+/// the new game mode, and a logic's collision query names the logic: the
+/// session refused them ("entry transition", UnknownObject) and stopped the
+/// world on the installed game (restart lane, 2026-11-03).
+#[tokio::test]
+async fn a_launched_speed_run_is_admitted_by_the_session() {
+    fn flush(h: &mut Harness, host: &mut nfs_world::session::Host) {
+        let mut early = vec![];
+        for (section, calls) in &h.listener.pending_entries {
+            let created: BTreeSet<u16> = section
+                .records
+                .iter()
+                .filter(|r| r.initial.is_some())
+                .map(|r| r.id)
+                .collect();
+            early.extend(
+                calls
+                    .iter()
+                    .filter(|c| c.objects().iter().any(|id| created.contains(id)))
+                    .copied(),
+            );
+        }
+        let admitted = crate::net::players::test_wire::flush(&mut h.listener, host).map_err(
+            |(queue, error, entry)| format!("{queue}: {error:?} {:?}", entry.map(|e| e.1)),
+        );
+        assert_eq!(admitted, Ok(()), "calls ahead of their creation: {early:?}");
+        assert!(early.is_empty());
+        assert!(
+            h.listener.pending_entries.is_empty(),
+            "every entry admitted"
+        );
+    }
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::with(&empty, replicated());
+    let mut host = crate::net::players::test_wire::session_host();
+    h.advance(100);
+    // The session holds the world as the client was given it.
+    for section in super::super::split_scenes(
+        h.listener.players.objects().snapshot(),
+        nfs_world::application::OUTBOUND_FRAME_BITS,
+    )
+    .unwrap()
+    {
+        host.queue_replication(section).unwrap();
+    }
+    h.listener.pending.clear();
+    h.listener.pending_entries.clear();
+    h.listener.pending_rpcs.clear();
+    h.sample(still());
+    h.inside(START, true);
+    for _ in 0..3 {
+        h.advance(100);
+        flush(&mut h, &mut host);
+    }
+    assert!(h.game_mode().is_some(), "launched");
+    // The countdown's end: the main logic and its collision query.
+    h.sample(Sample {
+        forward: [0., 0., 1.],
+        velocity: [0., 0., 30.],
+        crashed: false,
+    });
+    h.advance(4_100);
+    flush(&mut h, &mut host);
+}
