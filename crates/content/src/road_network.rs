@@ -287,7 +287,14 @@ mod tests {
         assert_eq!(network.segments()[0].speed_limit_mph, 55);
         assert_eq!(network.segments()[1].direction, Direction::Any);
         let sample = network
-            .sample([1.0, 1.0, 15.0], [0.0, 0.0, 10.0])
+            .sample(
+                [1.0, 1.0, 15.0],
+                [0.0, 0.0, 10.0],
+                nfs_world::scoring::road_network::Heading {
+                    side: [1.0, 0.0, 0.0],
+                    forward: [0.0, 0.0, 1.0],
+                },
+            )
             .unwrap()
             .unwrap();
         assert_eq!(sample.speed_limit, 55.0);
