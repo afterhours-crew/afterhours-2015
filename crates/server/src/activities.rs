@@ -1,0 +1,1299 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Free-roam activities on the host (`nfs_content::events::activities`):
+//! speed runs and drift corners. Every family is host-authoritative: the
+//! client reports volume and checkpoint crossings and its vehicle state, and
+//! shows "collected" only from the host's notifications. Pure: the listener
+//! owns delivery, persistence and timing.
+//!
+//! What runs here, each rule with its authored source:
+//! - Launch (`speedrunprefab`/`driftcornerprefab`): the launch set is
+//!   (volume \ blocked \ done), for drift corners intersected with the armed
+//!   set; `blocked` is the Activities gate's set (participants in a mode of
+//!   category isblockingauthoredevents, groupinvites, isinintro or
+//!   pursuits); `done` is filled at launch and emptied when the participant
+//!   leaves the volume (`removeparticipantwhenexitingvolumelogic`).
+//! - Speed-run launch (`speedrunlaunchlogic`, checked every 0.01 s): stopped
+//!   (0.001 > |v|²) and facing (the normalized forwards' dot ≥ cos(45°·π/180)
+//!   of the trial area's `StartAreaDirection`) launches on the first check
+//!   both hold; stopped and not facing sets the wrong-direction SyncedBool.
+//! - Speed run: countdown (4 s stopwatch) → main: the minimum speed (27)
+//!   must be reached within 10 s, and the car may not stay below it for 6 s
+//!   (both stopwatches of `speedrunmainstateplb`); a solid-world collision
+//!   disqualifies; the route's last checkpoint ends the main state, whose
+//!   timer is the run's time.
+//! - Outro (5 s stopwatch, paused by a crash for the 4 s restart delay):
+//!   a speed run reports its result when its time ≤ the target (Math 32:
+//!   the authored time while uncollected, else the speed-wall best, else
+//!   never); a drift corner when its banked score ≥ the target (Math 41,
+//!   the same rule on the score). Otherwise the outro goes to the final
+//!   state without a result.
+//! - Disqualified (2 s stopwatch, same crash pause) → final, no result.
+//! - Drift-corner arming (`activitynotificationplb` per gate): a participant
+//!   entering a gate while facing within its angle of the gate direction
+//!   joins that gate's set; the corner stays armed while in a gate set and
+//!   for 10 s after leaving the last one
+//!   (`removeparticipantfromsetaftertimeoutlogic`). Entering the corner while
+//!   armed launches after the launch delay (`driftcornerlaunchlogic`).
+//! - Drift corner main (`driftcornermainstateplb`): the first banked chain
+//!   ends it into the outro; leaving the corner volume banks a running chain
+//!   (outro) or, with no chain, ends it without a result; stopped
+//!   (0.0001 > |v|²) or a collision disqualifies. The chain and bank values
+//!   come from the drift score core, which the caller runs.
+//!
+//! Replication (`replication`, driven by the listener's `activity_modes`)
+//! follows this model's events: the game mode, its state logics and calls,
+//! the instance's set-controlled logics, their synchronized values and the
+//! networked events. The collision query's reports come back from the
+//! replicated main-state logic (`Runs::collision`).
+use nfs_content::events::{
+    activities::{Activity, DriftCornerRules, Ending, Family, SpeedRunRules},
+    discovery::Endpoint,
+};
+use nfs_world::{
+    game_mode::Arguments,
+    participants::{self, HostRpc},
+    replication::{Error, Initial, state::World},
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Bound on participants with activity state.
+pub const MAX_PARTICIPANTS: usize = 64;
+/// Longest step one tick may integrate.
+pub const MAX_STEP_SECONDS: f64 = 0.25;
+/// `ActivitiesTable` speed-run targets clamp the wall value like Math 30
+/// (`Clamp` 0..214748368 before the division by 1000).
+const WALL_CLAMP: f32 = 214_748_368.;
+
+#[derive(Clone, Debug)]
+pub struct Content {
+    content: nfs_content::events::activities::Content,
+    /// The drift corners' score source (`driftcornermainstateplb` on the
+    /// scoring interpreter); None leaves every drift chain at zero.
+    drift: Option<std::sync::Arc<nfs_content::events::activities::DriftScore>>,
+    /// The cinematic collectibles' result rules; None leaves their prompts
+    /// without a result.
+    cinematic: Option<nfs_content::events::activities::CinematicRules>,
+    /// The activities' replicated game modes and logics; None runs the host
+    /// model without replicating it.
+    modes: Option<std::sync::Arc<replication::Modes>>,
+}
+impl PartialEq for Content {
+    fn eq(&self, other: &Self) -> bool {
+        self.content == other.content
+            && self.cinematic == other.cinematic
+            && self.modes == other.modes
+            && match (&self.drift, &other.drift) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+// Every float is validated finite, so equality is an equivalence.
+impl Eq for Content {}
+
+impl Content {
+    pub fn prepare(index: &mut nfs_content::assets::AssetIndex) -> Result<Self, crate::Failure> {
+        let content = index
+            .activities()
+            .map_err(|_| crate::Failure::ProfileConfig)?;
+        let mut prepared = Self::new(content)?;
+        match index.drift_corner_score() {
+            Ok(score) => prepared.drift = Some(std::sync::Arc::new(score)),
+            Err(error) => tracing::warn!(
+                %error,
+                "drift-corner score logic unavailable; drift corners bank nothing"
+            ),
+        }
+        let mut modes = Vec::with_capacity(prepared.content.activities.len());
+        for activity in &prepared.content.activities {
+            match index.activity_mode(activity) {
+                Ok(mode) => modes.push(mode),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        activity = activity.id,
+                        "activity game mode unresolved; activities are not replicated"
+                    );
+                    modes.clear();
+                    break;
+                }
+            }
+        }
+        if !modes.is_empty() {
+            match replication::Modes::new(modes) {
+                Ok(modes) => prepared.modes = Some(std::sync::Arc::new(modes)),
+                Err(error) => tracing::warn!(
+                    ?error,
+                    "activity game modes refused; activities are not replicated"
+                ),
+            }
+        }
+        match index.cinematic_rules() {
+            Ok(rules) => prepared.cinematic = Some(rules),
+            Err(error) => tracing::warn!(
+                %error,
+                "cinematic collectible rules unavailable; prompts complete nothing"
+            ),
+        }
+        Ok(prepared)
+    }
+    pub fn new(content: nfs_content::events::activities::Content) -> Result<Self, crate::Failure> {
+        content
+            .validate()
+            .map_err(|_| crate::Failure::ProfileConfig)?;
+        Ok(Self {
+            content,
+            drift: None,
+            cinematic: None,
+            modes: None,
+        })
+    }
+    pub fn with_cinematic(
+        mut self,
+        rules: nfs_content::events::activities::CinematicRules,
+    ) -> Self {
+        self.cinematic = Some(rules);
+        self
+    }
+    pub fn cinematic(&self) -> Option<nfs_content::events::activities::CinematicRules> {
+        self.cinematic
+    }
+    pub fn with_modes(mut self, modes: replication::Modes) -> Self {
+        self.modes = Some(std::sync::Arc::new(modes));
+        self
+    }
+    pub fn modes(&self) -> Option<&replication::Modes> {
+        self.modes.as_deref()
+    }
+    pub fn drift_score(&self) -> Option<&nfs_content::events::activities::DriftScore> {
+        self.drift.as_deref()
+    }
+    /// Refuse an activity whose launch or gate volume is not one the host
+    /// assigns: its crossings would never arrive.
+    pub fn check_volumes(&self, volumes: &BTreeSet<Endpoint>) -> Result<(), crate::Failure> {
+        let assigned = self.content.activities.iter().all(|a| {
+            volumes.contains(&a.volume) && a.gates.iter().all(|g| volumes.contains(&g.volume))
+        });
+        if assigned {
+            Ok(())
+        } else {
+            Err(crate::Failure::ProfileConfig)
+        }
+    }
+    pub fn activities(&self) -> &[Activity] {
+        &self.content.activities
+    }
+    pub fn activity(&self, key: u32) -> Option<&Activity> {
+        self.content.activity(key)
+    }
+    pub fn knows(&self, key: u32) -> bool {
+        self.activity(key).is_some()
+    }
+    pub fn speed_run_rules(&self) -> Option<SpeedRunRules> {
+        self.content.speed_run
+    }
+    pub fn drift_corner_rules(&self) -> Option<DriftCornerRules> {
+        self.content.drift_corner
+    }
+    /// The activity whose launch volume, gate or checkpoint is `endpoint`.
+    pub fn at_volume(&self, endpoint: Endpoint) -> Option<&Activity> {
+        self.content.at_volume(endpoint)
+    }
+    pub fn gate_at(&self, endpoint: Endpoint) -> Option<(&Activity, usize)> {
+        self.content.activities.iter().find_map(|a| {
+            a.gates
+                .iter()
+                .position(|g| g.volume == endpoint)
+                .map(|i| (a, i))
+        })
+    }
+    pub fn checkpoint_at(&self, endpoint: Endpoint) -> Option<(&Activity, usize)> {
+        self.content.activities.iter().find_map(|a| {
+            a.checkpoints
+                .iter()
+                .position(|&c| c == endpoint)
+                .map(|i| (a, i))
+        })
+    }
+
+    fn endpoint(
+        world: &World,
+        endpoint: Endpoint,
+    ) -> Result<Option<participants::Endpoint>, Error> {
+        let Some(scene) = world.scene(endpoint.scene_key) else {
+            return Ok(None);
+        };
+        let Some(Initial::SubLevel { fields, .. }) = world.get(scene).map(|o| &o.initial) else {
+            return Err(Error::TypeMismatch);
+        };
+        let rpc = fields
+            .get(endpoint.serializer)
+            .and_then(nfs_world::replication::sublevel::Initial::rpc)
+            .ok_or(Error::TypeMismatch)?;
+        Ok(Some(participants::Endpoint {
+            scene,
+            selector: rpc.selector,
+            serial: rpc.serial,
+        }))
+    }
+
+    /// The calls that bring the client to `completed`: each completed
+    /// activity's "collected" notification once (false again if a sent one
+    /// is no longer stored), then each family counter whose value changed,
+    /// the first time always (official startup: SpeedRuns s1 and DriftCorners
+    /// s1 a37 Word 0 on a fresh account, E1026 career start). Endpoints whose
+    /// scene does not exist yet wait for a later pass.
+    pub fn update(
+        &self,
+        world: &World,
+        completed: &BTreeSet<u32>,
+        sent: &mut Sent,
+    ) -> Result<Vec<HostRpc>, Error> {
+        let mut out = vec![];
+        for activity in &self.content.activities {
+            let stored = completed.contains(&activity.key);
+            if stored == sent.activities.contains(&activity.key) {
+                continue;
+            }
+            let Some(endpoint) = Self::endpoint(world, activity.collected)? else {
+                continue;
+            };
+            out.push(HostRpc::ModeNotification(
+                nfs_world::garage::presence::Notification {
+                    endpoint,
+                    enabled: stored,
+                },
+            ));
+            if stored {
+                sent.activities.insert(activity.key);
+            } else {
+                sent.activities.remove(&activity.key);
+            }
+        }
+        for counter in &self.content.counters {
+            let value = self
+                .content
+                .activities
+                .iter()
+                .filter(|a| a.family == counter.family && completed.contains(&a.key))
+                .count() as u32;
+            if sent.counters.get(&counter.family) == Some(&value) {
+                continue;
+            }
+            let Some(endpoint) = Self::endpoint(world, counter.endpoint)? else {
+                continue;
+            };
+            out.push(HostRpc::GameMode(crate::event_logic::call(
+                world,
+                endpoint.scene,
+                endpoint.selector,
+                0,
+                None,
+                Arguments::Word(value),
+            )?));
+            sent.counters.insert(counter.family, value);
+        }
+        Ok(out)
+    }
+
+    /// The calls that enable (method 0) or disable (method 1) a speed run's
+    /// route checkpoints, as an owned race does for its route (E994).
+    pub fn checkpoint_calls(
+        &self,
+        world: &World,
+        key: u32,
+        method: u32,
+    ) -> Result<Vec<HostRpc>, Error> {
+        let activity = self.activity(key).ok_or(Error::UnknownObject)?;
+        let mut out = vec![];
+        for &checkpoint in &activity.checkpoints {
+            let (scene, selector) = world
+                .scene_endpoint(checkpoint.scene_key, checkpoint.serializer)
+                .ok_or(Error::UnknownObject)?;
+            out.push(HostRpc::GameMode(crate::event_logic::call(
+                world,
+                scene,
+                selector,
+                method,
+                None,
+                Arguments::None,
+            )?));
+        }
+        Ok(out)
+    }
+}
+
+/// What this connection's client was told.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Sent {
+    pub activities: BTreeSet<u32>,
+    pub counters: BTreeMap<Family, u32>,
+}
+
+/// The participant's car as the launch, speed and stop rules read it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sample {
+    pub forward: [f32; 3],
+    pub velocity: [f32; 3],
+    /// The vehicle physics `IsCrashed` flag.
+    pub crashed: bool,
+}
+impl Sample {
+    pub fn from_vehicle(vehicle: &nfs_world::scoring::interpreter::Vehicle) -> Self {
+        Self {
+            forward: vehicle.transform[2],
+            velocity: vehicle.velocity,
+            crashed: vehicle.state_3c230e35.unwrap_or(false),
+        }
+    }
+    fn speed_squared(&self) -> f32 {
+        dot(self.velocity, self.velocity)
+    }
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn normalized(v: [f32; 3]) -> Option<[f32; 3]> {
+    let length = dot(v, v).sqrt();
+    (length.is_finite() && length > 0.).then(|| v.map(|c| c / length))
+}
+/// The launch and notification logics' facing test: the dot of the
+/// normalized forwards against cos(angle·π/180), GREATER_EQUAL.
+pub fn facing(reference: [f32; 3], forward: [f32; 3], degrees: f32) -> bool {
+    let (Some(a), Some(b)) = (normalized(reference), normalized(forward)) else {
+        return false;
+    };
+    dot(a, b) >= (degrees * std::f32::consts::PI / 180.).cos()
+}
+
+/// Why a run was disqualified.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Reason {
+    /// The minimum speed was not reached within the reach time.
+    TooSlowToStart,
+    /// The car stayed below the minimum speed for the allowed time.
+    BelowMinimumSpeed,
+    /// A solid-world collision (the collision query's report).
+    Collision,
+    /// The car stopped in a drift corner.
+    Stopped,
+}
+
+/// A run's reported result: what persistence records.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Record {
+    SpeedRun { time_ms: u32 },
+    DriftCorner { score: i32 },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Event {
+    /// The speed-run launch logic's wrong-direction flag changed.
+    WrongDirection {
+        key: u32,
+        on: bool,
+    },
+    /// The launcher started the game mode for the participant.
+    Launched {
+        key: u32,
+    },
+    /// A speed run's main state began: its route's checkpoints enable.
+    Started {
+        key: u32,
+    },
+    Checkpoint {
+        key: u32,
+        passed: usize,
+        /// The crossing's time since the main state's init, in ms
+        /// (truncated like the run's time).
+        time_ms: u32,
+    },
+    /// The main state ended into the outro.
+    Finished {
+        key: u32,
+        record: Record,
+    },
+    Disqualified {
+        key: u32,
+        reason: Reason,
+    },
+    /// The outro passed its target: the result is reported.
+    Completed {
+        key: u32,
+        record: Record,
+    },
+    /// The outro ended below its target: no result.
+    Missed {
+        key: u32,
+    },
+    /// The final state: the game mode ended for the participant.
+    Ended {
+        key: u32,
+    },
+}
+
+/// The account's state the targets read at the main state's start: whether
+/// the activity is collected and its own speed-wall best (time in ms for a
+/// speed run, the score for a drift corner).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Standing {
+    pub collected: bool,
+    pub best: Option<i64>,
+}
+
+/// The drift score core's values for the participant this tick.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Drift {
+    /// The running, unbanked chain.
+    pub chain: i32,
+    /// The banked total (the main state's banked-score property).
+    pub banked: i32,
+}
+
+/// One participant's inputs for a tick.
+#[derive(Clone, Copy)]
+pub struct Tick<'a> {
+    pub now: f64,
+    pub sample: Option<Sample>,
+    /// In a blocking game mode (the Activities gate's set).
+    pub blocked: bool,
+    /// Launch volumes the participant is inside (client crossings on its
+    /// published memberships).
+    pub inside: &'a dyn Fn(Endpoint) -> bool,
+    pub standing: &'a dyn Fn(u32) -> Standing,
+    /// The drift core's values while a drift corner runs.
+    pub drift: Option<Drift>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Clock {
+    remaining: f64,
+    /// A crash stopped the stopwatch until this time.
+    resume: Option<f64>,
+}
+impl Clock {
+    fn new(seconds: f32) -> Self {
+        Self {
+            remaining: f64::from(seconds),
+            resume: None,
+        }
+    }
+    /// Advance by the tick ending at `now`; true when the stopwatch fired.
+    fn step(&mut self, now: f64, elapsed: f64, crash: bool, pause: f32) -> bool {
+        if crash {
+            self.resume = Some(now + f64::from(pause));
+            return false;
+        }
+        let counted = match self.resume {
+            Some(resume) if now < resume => 0.,
+            Some(resume) => {
+                self.resume = None;
+                (now - resume).min(elapsed)
+            }
+            None => elapsed,
+        };
+        self.remaining -= counted;
+        self.remaining <= 0.
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    /// A drift corner's launch delay.
+    Launching {
+        at: f64,
+    },
+    Countdown {
+        until: f64,
+    },
+    SpeedRun {
+        since: f64,
+        standing: Standing,
+        reached: bool,
+        below: Option<f64>,
+        next: usize,
+    },
+    DriftCorner {
+        since: f64,
+        standing: Standing,
+    },
+    Outro {
+        clock: Clock,
+        record: Record,
+        standing: Standing,
+    },
+    Disqualified {
+        clock: Clock,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Run {
+    key: u32,
+    phase: Phase,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Participant {
+    run: Option<Run>,
+    /// Activities launched since the participant last left their volume.
+    done: BTreeSet<u32>,
+    /// Speed runs whose wrong-direction flag is on.
+    wrong: BTreeSet<u32>,
+    /// Drift-corner gate sets the participant is in: (corner, gate).
+    gates: BTreeSet<(u32, usize)>,
+    /// When the participant left a corner's last gate set.
+    left: BTreeMap<u32, f64>,
+    last: Option<f64>,
+    crashed: bool,
+}
+impl Participant {
+    fn armed(&self, key: u32, now: f64, armed_seconds: f32) -> bool {
+        self.gates
+            .range((key, 0)..=(key, usize::MAX))
+            .next()
+            .is_some()
+            || self
+                .left
+                .get(&key)
+                .is_some_and(|&left| now - left < f64::from(armed_seconds))
+    }
+}
+
+/// The owned activity state of this connection's participants.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Runs {
+    participants: BTreeMap<u16, Participant>,
+}
+
+impl Runs {
+    fn participant(&mut self, participant: u16) -> Result<&mut Participant, Error> {
+        if !self.participants.contains_key(&participant)
+            && self.participants.len() >= MAX_PARTICIPANTS
+        {
+            return Err(Error::Bound);
+        }
+        Ok(self.participants.entry(participant).or_default())
+    }
+    /// Whether `participant` is in a drift corner's main state (its drift
+    /// core runs).
+    pub fn drifting(&self, participant: u16) -> bool {
+        self.participants
+            .get(&participant)
+            .and_then(|p| p.run)
+            .is_some_and(|r| matches!(r.phase, Phase::DriftCorner { .. }))
+    }
+    /// The participant's run as its replicated state logics present it.
+    pub fn view(&self, content: &Content, participant: u16) -> Option<View> {
+        let run = self.participants.get(&participant)?.run?;
+        let key = run.key;
+        Some(match run.phase {
+            Phase::Launching { .. } => View::Launching { key },
+            Phase::Countdown { .. } => View::Countdown { key },
+            Phase::SpeedRun {
+                since, standing, ..
+            }
+            | Phase::DriftCorner { since, standing } => View::Main {
+                key,
+                since,
+                standing,
+            },
+            Phase::Outro {
+                record, standing, ..
+            } => View::Outro {
+                key,
+                record,
+                standing,
+                passed: passes(content.activity(key)?, record, standing),
+            },
+            Phase::Disqualified { .. } => View::Disqualified { key },
+        })
+    }
+    /// The participant's membership of an activity instance's sets: the
+    /// done set (launched since it last left the volume), a gate set of a
+    /// drift corner, and the corner's armed set (a gate set, or left the
+    /// last one within the armed time).
+    pub fn sets(&self, content: &Content, participant: u16, key: u32, now: f64) -> Sets {
+        let Some(state) = self.participants.get(&participant) else {
+            return Sets::default();
+        };
+        let armed_seconds = content.drift_corner_rules().map_or(0., |r| r.armed_seconds);
+        let is_corner = content
+            .activity(key)
+            .is_some_and(|a| a.family == Family::DriftCorner);
+        Sets {
+            done: state.done.contains(&key),
+            gated: is_corner
+                && state
+                    .gates
+                    .range((key, 0)..=(key, usize::MAX))
+                    .next()
+                    .is_some(),
+            armed: is_corner && state.armed(key, now, armed_seconds),
+        }
+    }
+    /// End the participant's run without a result, the way the mode's
+    /// DNF and DNF-triggered transitions lead to its final state (a leave
+    /// or restart choice, or the DNF time-out). The activity it ran.
+    pub fn abort(&mut self, participant: u16) -> Option<u32> {
+        self.participants
+            .get_mut(&participant)?
+            .run
+            .take()
+            .map(|r| r.key)
+    }
+    /// Whether the speed run's wrong-direction flag is on for `key`.
+    pub fn wrong_direction(&self, participant: u16, key: u32) -> bool {
+        self.participants
+            .get(&participant)
+            .is_some_and(|p| p.wrong.contains(&key))
+    }
+    /// The activity `participant` runs, if any.
+    pub fn running(&self, participant: u16) -> Option<u32> {
+        self.participants
+            .get(&participant)
+            .and_then(|p| p.run)
+            .filter(|r| !matches!(r.phase, Phase::Launching { .. }))
+            .map(|r| r.key)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.participants.is_empty()
+    }
+    /// Drop the state of participants that no longer exist.
+    pub fn retain(&mut self, mut alive: impl FnMut(u16) -> bool) {
+        self.participants.retain(|&p, _| alive(p));
+    }
+
+    /// A crossing report on an activity volume: a launch volume's exit
+    /// empties the done set; a drift-corner gate's entry joins the gate's
+    /// set when the car faces the gate direction, its exit leaves it.
+    pub fn crossing(
+        &mut self,
+        content: &Content,
+        participant: u16,
+        volume: Endpoint,
+        inside: bool,
+        now: f64,
+        sample: Option<Sample>,
+    ) -> Result<Vec<Event>, Error> {
+        let mut out = vec![];
+        if let Some(activity) = content.at_volume(volume) {
+            let key = activity.key;
+            let state = self.participant(participant)?;
+            if !inside {
+                state.done.remove(&key);
+                if activity.family == Family::SpeedRun && state.wrong.remove(&key) {
+                    out.push(Event::WrongDirection { key, on: false });
+                }
+            }
+        }
+        if let Some((activity, gate)) = content.gate_at(volume) {
+            let key = activity.key;
+            let definition = &activity.gates[gate];
+            let state = self.participant(participant)?;
+            if inside {
+                if sample.is_some_and(|s| {
+                    facing(
+                        definition.direction[2],
+                        s.forward,
+                        definition.facing_degrees,
+                    )
+                }) {
+                    state.gates.insert((key, gate));
+                    state.left.remove(&key);
+                }
+            } else if state.gates.remove(&(key, gate))
+                && state
+                    .gates
+                    .range((key, 0)..=(key, usize::MAX))
+                    .next()
+                    .is_none()
+            {
+                state.left.insert(key, now);
+            }
+        }
+        Ok(out)
+    }
+
+    /// A crossing report on a checkpoint: the speed run's next checkpoint
+    /// advances it; the last one ends the main state (`seconds` is the
+    /// crossing's time on the replication clock).
+    pub fn checkpoint(
+        &mut self,
+        content: &Content,
+        participant: u16,
+        checkpoint: Endpoint,
+        seconds: f64,
+    ) -> Result<Vec<Event>, Error> {
+        let Some((activity, index)) = content.checkpoint_at(checkpoint) else {
+            return Ok(vec![]);
+        };
+        let Some(state) = self.participants.get_mut(&participant) else {
+            return Ok(vec![]);
+        };
+        let Some(run) = state.run.as_mut().filter(|r| r.key == activity.key) else {
+            return Ok(vec![]);
+        };
+        let Phase::SpeedRun {
+            since,
+            standing,
+            next,
+            ..
+        } = &mut run.phase
+        else {
+            return Ok(vec![]);
+        };
+        if *next != index {
+            return Ok(vec![]);
+        }
+        *next += 1;
+        // The main state's timer: seconds since its init, times 1000.
+        let time_ms = ((seconds - *since).max(0.) * 1000.).min(f64::from(u32::MAX)) as u32;
+        let mut out = vec![Event::Checkpoint {
+            key: run.key,
+            passed: *next,
+            time_ms,
+        }];
+        if *next == activity.checkpoints.len() {
+            let rules = content.speed_run_rules().ok_or(Error::Shape)?;
+            let record = Record::SpeedRun { time_ms };
+            run.phase = Phase::Outro {
+                clock: Clock::new(rules.outro_seconds),
+                record,
+                standing: *standing,
+            };
+            out.push(Event::Finished {
+                key: run.key,
+                record,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The collision query's report for the participant's running main
+    /// state (no host source is wired: the query belongs to the replicated
+    /// main-state logic).
+    pub fn collision(&mut self, content: &Content, participant: u16) -> Vec<Event> {
+        let Some(run) = self
+            .participants
+            .get_mut(&participant)
+            .and_then(|p| p.run.as_mut())
+        else {
+            return vec![];
+        };
+        if !matches!(
+            run.phase,
+            Phase::SpeedRun { .. } | Phase::DriftCorner { .. }
+        ) {
+            return vec![];
+        }
+        disqualify(content, run, Reason::Collision)
+    }
+
+    /// Advance one participant by one tick.
+    pub fn tick(
+        &mut self,
+        content: &Content,
+        participant: u16,
+        tick: Tick<'_>,
+    ) -> Result<Vec<Event>, Error> {
+        if !tick.now.is_finite() {
+            return Err(Error::Shape);
+        }
+        let state = self.participant(participant)?;
+        let elapsed = state
+            .last
+            .map_or(0., |last| (tick.now - last).clamp(0., MAX_STEP_SECONDS));
+        state.last = Some(tick.now);
+        let crashed = tick.sample.is_some_and(|s| s.crashed);
+        let crash = crashed && !state.crashed;
+        state.crashed = crashed;
+        // Drift-corner arming times out.
+        if let Some(rules) = content.drift_corner_rules() {
+            let now = tick.now;
+            state
+                .left
+                .retain(|_, &mut left| now - left < f64::from(rules.armed_seconds));
+        }
+        let mut out = vec![];
+        match state.run {
+            None => launch(content, state, &tick, &mut out),
+            Some(mut run) => {
+                advance(content, &mut run, &tick, elapsed, crash, &mut out)?;
+                // The drift corner's main state adds the participant to the
+                // done set at its init (`driftcornermainstateplb` accessor 49).
+                if out.contains(&Event::Launched { key: run.key }) {
+                    state.done.insert(run.key);
+                }
+                state.run = (!out.iter().any(|e| matches!(e, Event::Ended { .. }))).then_some(run);
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn launch(content: &Content, state: &mut Participant, tick: &Tick<'_>, out: &mut Vec<Event>) {
+    for activity in content.activities() {
+        let key = activity.key;
+        if !(tick.inside)(activity.volume) {
+            continue;
+        }
+        match activity.family {
+            Family::SpeedRun => {
+                let (Some(rules), Some(start), Some(sample)) =
+                    (content.speed_run_rules(), activity.start, tick.sample)
+                else {
+                    continue;
+                };
+                if tick.blocked || state.done.contains(&key) {
+                    continue;
+                }
+                let stopped = rules.stopped_speed_squared > sample.speed_squared();
+                let facing = facing(
+                    start[2],
+                    sample.forward,
+                    activity.facing_degrees.unwrap_or(0.),
+                );
+                let wrong = stopped && !facing;
+                if wrong != state.wrong.contains(&key) {
+                    if wrong {
+                        state.wrong.insert(key);
+                    } else {
+                        state.wrong.remove(&key);
+                    }
+                    out.push(Event::WrongDirection { key, on: wrong });
+                }
+                if stopped && facing {
+                    if state.wrong.remove(&key) {
+                        out.push(Event::WrongDirection { key, on: false });
+                    }
+                    state.done.insert(key);
+                    state.run = Some(Run {
+                        key,
+                        phase: Phase::Countdown {
+                            until: tick.now + f64::from(rules.countdown_seconds),
+                        },
+                    });
+                    out.push(Event::Launched { key });
+                    return;
+                }
+            }
+            Family::DriftCorner => {
+                let Some(rules) = content.drift_corner_rules() else {
+                    continue;
+                };
+                if tick.blocked
+                    || state.done.contains(&key)
+                    || !state.armed(key, tick.now, rules.armed_seconds)
+                {
+                    continue;
+                }
+                state.run = Some(Run {
+                    key,
+                    phase: Phase::Launching {
+                        at: tick.now + f64::from(rules.launch_seconds),
+                    },
+                });
+                return;
+            }
+        }
+    }
+}
+
+fn disqualify(content: &Content, run: &mut Run, reason: Reason) -> Vec<Event> {
+    let seconds = ending(content, run.key).map_or(0., |e| e.disqualified_seconds);
+    run.phase = Phase::Disqualified {
+        clock: Clock::new(seconds),
+    };
+    vec![Event::Disqualified {
+        key: run.key,
+        reason,
+    }]
+}
+
+fn ending(content: &Content, key: u32) -> Option<Ending> {
+    match content.activity(key)?.family {
+        Family::SpeedRun => content.speed_run_rules().map(|r| r.ending),
+        Family::DriftCorner => content.drift_corner_rules().map(|r| r.ending),
+    }
+}
+
+/// A run's target as the main state computes it at its init.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Target {
+    /// Math 32 (seconds: the authored time while uncollected, else the wall
+    /// best, else -1) and Math 31 (`intf` of the seconds times 1000, the
+    /// main state's target property in ms).
+    SpeedRun { seconds: f32, ms: i32 },
+    /// Math 41: the authored score while uncollected, else the wall best,
+    /// else -1.
+    DriftCorner { score: i32 },
+}
+pub fn target(activity: &Activity, standing: Standing) -> Target {
+    match activity.family {
+        Family::SpeedRun => {
+            let seconds = match (standing.collected, standing.best) {
+                (false, _) => activity.target_seconds.unwrap_or(0.),
+                (true, Some(best)) => (best as f32).clamp(0., WALL_CLAMP) / 1000.,
+                (true, None) => -1.,
+            };
+            Target::SpeedRun {
+                seconds,
+                ms: (seconds * 1000.) as i32,
+            }
+        }
+        Family::DriftCorner => Target::DriftCorner {
+            score: match (standing.collected, standing.best) {
+                (false, _) => activity.target_score.unwrap_or(i32::MAX),
+                // `intf` of the wall's float value.
+                (true, Some(best)) => i32::try_from(best).unwrap_or(i32::MAX),
+                (true, None) => -1,
+            },
+        },
+    }
+}
+
+/// The outro's rule: CompareInt 28 (speed runs, LESS_EQUAL: time against
+/// the target in ms) and CompareInt 27 (drift corners, GREATER_EQUAL: the
+/// banked score against the target).
+pub fn passes(activity: &Activity, record: Record, standing: Standing) -> bool {
+    match (record, target(activity, standing)) {
+        (Record::SpeedRun { time_ms }, Target::SpeedRun { ms, .. }) => {
+            i64::from(time_ms) <= i64::from(ms)
+        }
+        (Record::DriftCorner { score }, Target::DriftCorner { score: target }) => score >= target,
+        _ => false,
+    }
+}
+
+/// A participant's membership of one activity instance's sets.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Sets {
+    pub done: bool,
+    pub gated: bool,
+    pub armed: bool,
+}
+
+/// What the replicated state logics present of a participant's run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum View {
+    /// A drift corner's launch delay: no game mode yet.
+    Launching {
+        key: u32,
+    },
+    Countdown {
+        key: u32,
+    },
+    /// The main state, since its init on the replication clock.
+    Main {
+        key: u32,
+        since: f64,
+        standing: Standing,
+    },
+    Outro {
+        key: u32,
+        record: Record,
+        standing: Standing,
+        passed: bool,
+    },
+    Disqualified {
+        key: u32,
+    },
+}
+
+fn advance(
+    content: &Content,
+    run: &mut Run,
+    tick: &Tick<'_>,
+    elapsed: f64,
+    crash: bool,
+    out: &mut Vec<Event>,
+) -> Result<(), Error> {
+    let activity = content.activity(run.key).ok_or(Error::UnknownObject)?;
+    let key = run.key;
+    let mut reason = None;
+    match run.phase {
+        Phase::Launching { at } => {
+            if tick.now >= at {
+                run.phase = Phase::DriftCorner {
+                    since: tick.now,
+                    standing: (tick.standing)(key),
+                };
+                out.push(Event::Launched { key });
+            }
+        }
+        Phase::Countdown { until } => {
+            if tick.now >= until {
+                run.phase = Phase::SpeedRun {
+                    since: until,
+                    standing: (tick.standing)(key),
+                    reached: false,
+                    below: None,
+                    next: 0,
+                };
+                out.push(Event::Started { key });
+            }
+        }
+        Phase::SpeedRun {
+            since,
+            standing,
+            reached,
+            below,
+            next,
+        } => {
+            let rules = content.speed_run_rules().ok_or(Error::Shape)?;
+            let Some(sample) = tick.sample else {
+                return Ok(());
+            };
+            let fast = sample.speed_squared().sqrt() >= rules.minimum_speed;
+            let (mut reached, mut below) = (reached, below);
+            if !reached {
+                if fast {
+                    reached = true;
+                } else if tick.now - since >= f64::from(rules.reach_seconds) {
+                    reason = Some(Reason::TooSlowToStart);
+                }
+            } else if fast {
+                below = None;
+            } else {
+                let start = *below.get_or_insert(tick.now);
+                if tick.now - start >= f64::from(rules.below_seconds) {
+                    reason = Some(Reason::BelowMinimumSpeed);
+                }
+            }
+            run.phase = Phase::SpeedRun {
+                since,
+                standing,
+                reached,
+                below,
+                next,
+            };
+        }
+        Phase::DriftCorner { standing, .. } => {
+            let rules = content.drift_corner_rules().ok_or(Error::Shape)?;
+            let drift = tick.drift.unwrap_or_default();
+            if tick
+                .sample
+                .is_some_and(|s| rules.stopped_speed_squared > s.speed_squared())
+            {
+                reason = Some(Reason::Stopped);
+            } else if drift.banked > 0 || (!(tick.inside)(activity.volume) && drift.chain > 0) {
+                // The first banked chain ends the main state; leaving while
+                // drifting banks the running chain first.
+                let score = if drift.banked > 0 {
+                    drift.banked
+                } else {
+                    drift.banked.saturating_add(drift.chain)
+                };
+                let record = Record::DriftCorner { score };
+                run.phase = Phase::Outro {
+                    clock: Clock::new(rules.outro_seconds),
+                    record,
+                    standing,
+                };
+                out.push(Event::Finished { key, record });
+            } else if !(tick.inside)(activity.volume) {
+                out.push(Event::Ended { key });
+            }
+        }
+        Phase::Outro {
+            mut clock,
+            record,
+            standing,
+        } => {
+            let pause = ending(content, key)
+                .ok_or(Error::Shape)?
+                .crash_pause_seconds;
+            if clock.step(tick.now, elapsed, crash, pause) {
+                if passes(activity, record, standing) {
+                    out.push(Event::Completed { key, record });
+                } else {
+                    out.push(Event::Missed { key });
+                }
+                out.push(Event::Ended { key });
+            }
+            run.phase = Phase::Outro {
+                clock,
+                record,
+                standing,
+            };
+        }
+        Phase::Disqualified { mut clock } => {
+            let pause = ending(content, key)
+                .ok_or(Error::Shape)?
+                .crash_pause_seconds;
+            if clock.step(tick.now, elapsed, crash, pause) {
+                out.push(Event::Ended { key });
+            }
+            run.phase = Phase::Disqualified { clock };
+        }
+    }
+    if let Some(reason) = reason {
+        out.extend(disqualify(content, run, reason));
+    }
+    Ok(())
+}
+
+/// Bound on concurrent drift-core sessions.
+pub const MAX_DRIFT_SESSIONS: usize = 16;
+/// The native fixed tick: tick k at k/30 s on an absolute grid of world
+/// time, so ticks do not depend on how often the world loop advances; at
+/// most `DRIFT_CATCHUP_TICKS` behind are caught up (the families lane's
+/// scoring clock, e7b5502). Here each tick runs the session's queries and
+/// its own delay walk: the fallback when the world has no scoring content.
+/// With it, the listener registers the session in the world's merged walk
+/// with the participant's other scoring sessions (`net::players::scoring`
+/// `Hosted`), where a 0.1 s loop fires every second tick when another entry
+/// follows it, as on the native host.
+const DRIFT_TICKS_PER_SECOND: f64 = 30.;
+const DRIFT_CATCHUP_TICKS: u64 = 15;
+
+/// The drift core sessions of participants in a drift corner's main state:
+/// each runs the compiled `driftcornermainstateplb` on the participant's
+/// own car and reports its running chain (the core's chain output) and its
+/// banked total (the banked-score participant property).
+#[derive(Default)]
+pub struct DriftScorer {
+    /// Session, values and the last grid tick run.
+    sessions: BTreeMap<u16, (nfs_world::scoring::interpreter::Session, Drift, u64)>,
+}
+impl std::fmt::Debug for DriftScorer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DriftScorer")
+            .field("sessions", &self.sessions.len())
+            .finish()
+    }
+}
+impl Clone for DriftScorer {
+    fn clone(&self) -> Self {
+        Self {
+            sessions: self.sessions.clone(),
+        }
+    }
+}
+impl DriftScorer {
+    /// The core's chain output; a bank is the chain dropping to zero. The
+    /// core's bank splitter (`driftscorecorelogicprefab` objects 26, 12, 27,
+    /// 28) passes the chain through its gate into the bank accumulator and
+    /// resets the chain accumulator in one event, so the dropped chain is
+    /// the banked amount. The interpreter's banked property is not read: it
+    /// shows a first value before any bank (the accumulator semantics are
+    /// open in the families lane). A collision cancel also drops the chain;
+    /// its reports come from the replicated main-state logic, which this
+    /// host does not run.
+    fn apply(
+        score: &nfs_content::events::activities::DriftScore,
+        drift: &mut Drift,
+        output: &nfs_world::scoring::interpreter::Output,
+    ) {
+        if let Some(chain) = Self::chain(score, [output]) {
+            Self::observe(drift, chain);
+        }
+    }
+    /// The chain's last value in one tick's outputs, if it changed. A tick
+    /// run as separate passes (the shared walk) reports a value its pass 0
+    /// set and its walk reset again; only the tick's final value counts,
+    /// as in a tick run as one transaction.
+    pub fn chain<'a>(
+        score: &nfs_content::events::activities::DriftScore,
+        outputs: impl IntoIterator<Item = &'a nfs_world::scoring::interpreter::Output>,
+    ) -> Option<i32> {
+        use nfs_world::scoring::value::Value;
+        outputs
+            .into_iter()
+            .flat_map(|o| &o.synced)
+            .filter(|(node, _)| *node == score.chain)
+            .filter_map(|(_, value)| match value {
+                Value::Integer(chain) => Some(*chain),
+                _ => None,
+            })
+            .last()
+    }
+    /// A new chain value: its drop to zero banks the previous chain.
+    pub fn observe(drift: &mut Drift, chain: i32) {
+        if chain == 0 && drift.chain > 0 {
+            drift.banked = drift.banked.saturating_add(drift.chain);
+        }
+        drift.chain = chain;
+    }
+    /// Advance the participant's session to `now` on its car; started on
+    /// the first call.
+    pub fn step(
+        &mut self,
+        score: &nfs_content::events::activities::DriftScore,
+        participant: u16,
+        vehicle: Option<nfs_world::scoring::interpreter::Vehicle>,
+        now: f64,
+    ) -> Result<Drift, Error> {
+        use nfs_world::scoring::interpreter::{Inputs, Session};
+        let inputs = |now: f64| Inputs {
+            participant: u64::from(participant),
+            vehicle,
+            others: vec![],
+            participants: vec![],
+            road: None,
+            stats: None,
+            now,
+            time_scale: 1.,
+        };
+        if !self.sessions.contains_key(&participant) {
+            if self.sessions.len() >= MAX_DRIFT_SESSIONS {
+                return Err(Error::Bound);
+            }
+            let mut session =
+                Session::new(std::sync::Arc::clone(&score.program)).map_err(|_| Error::Shape)?;
+            let mut drift = Drift::default();
+            let output = session.start(&inputs(now)).map_err(|_| Error::Shape)?;
+            Self::apply(score, &mut drift, &output);
+            self.sessions
+                .insert(participant, (session, drift, Self::grid(now)));
+            return Ok(drift);
+        }
+        let (session, drift, last) = self
+            .sessions
+            .get_mut(&participant)
+            .ok_or(Error::UnknownObject)?;
+        let target = Self::grid(now);
+        let first = (*last + 1).max(target.saturating_sub(DRIFT_CATCHUP_TICKS - 1));
+        for tick in first..=target {
+            let at = tick as f64 / DRIFT_TICKS_PER_SECOND;
+            let output = session
+                .tick((1. / DRIFT_TICKS_PER_SECOND) as f32, &inputs(at))
+                .map_err(|_| Error::Shape)?;
+            Self::apply(score, drift, &output);
+        }
+        *last = (*last).max(target);
+        Ok(*drift)
+    }
+    /// The grid tick at or before `now` (seconds of world time).
+    fn grid(now: f64) -> u64 {
+        if now.is_finite() && now > 0. {
+            (now * DRIFT_TICKS_PER_SECOND).floor() as u64
+        } else {
+            0
+        }
+    }
+    /// End the participant's session (its main state ended).
+    pub fn stop(&mut self, participant: u16) {
+        self.sessions.remove(&participant);
+    }
+    pub fn retain(&mut self, mut keep: impl FnMut(u16) -> bool) {
+        self.sessions.retain(|&p, _| keep(p));
+    }
+    pub fn len(&self) -> usize {
+        self.sessions.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
+}
+
+pub mod replication;
+
+#[cfg(test)]
+mod tests;
