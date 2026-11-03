@@ -27,8 +27,10 @@ pub enum Keep {
     /// reports its output truncated. For a result such as a JSON document,
     /// which is useless without its start.
     Start,
-    /// Its newest output: the oldest part is removed, so the end of a long
-    /// session, where a crash shows, is always there. For logs.
+    /// Its newest output: a full log rotates into numbered segments beside
+    /// it, up to a total past which the oldest segment is removed, so the
+    /// end of a long session, where a crash shows, is always there and a
+    /// session of several hours keeps all of it. For logs.
     End,
 }
 
@@ -43,7 +45,8 @@ pub struct SpawnSpec {
     /// What the standard output log keeps when full. The standard error log
     /// always keeps its newest output.
     pub stdout_keeps: Keep,
-    /// Bounded log file for standard error.
+    /// Bounded log file for standard error, rotating like [`Keep::End`],
+    /// with its warning lines also kept in a `.warn` sibling.
     pub stderr_log: PathBuf,
     /// Extra environment variables, such as the launch marker.
     pub environment: Vec<(String, String)>,
