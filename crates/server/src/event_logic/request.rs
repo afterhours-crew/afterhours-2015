@@ -18,6 +18,26 @@ pub fn sprint(entry: &nfs_content::events::discovery::Entry) -> Option<Request> 
     if entry.game_mode != SPRINT_MODE {
         return None;
     }
+    template(entry)
+}
+
+/// The installed game modes this server prepares and offers. Every other
+/// family stays visible on the map without a start prompt.
+pub const PLAYABLE_MODES: [&str; 3] = [SPRINT_MODE, CIRCUIT_MODE, TIME_TRIAL_MODE];
+pub const CIRCUIT_MODE: &str = "gameplay/gamemodes/circuitracegamemode";
+pub const TIME_TRIAL_MODE: &str = "gameplay/gamemodes/timetrialgamemode";
+
+/// Select any event of a playable family. The template's start-area,
+/// game-mode and sequence lists are replaced by the installed composition
+/// (`event_request`); only the shared scene services and notifications stay.
+pub fn event(entry: &nfs_content::events::discovery::Entry) -> Option<Request> {
+    if !PLAYABLE_MODES.contains(&entry.game_mode.as_str()) {
+        return None;
+    }
+    template(entry)
+}
+
+fn template(entry: &nfs_content::events::discovery::Entry) -> Option<Request> {
     let mut context = sprint_race_007();
     context.scene.clone_from(&entry.scene);
     context.game_mode_id.clone_from(&entry.id);
