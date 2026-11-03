@@ -30,7 +30,7 @@ use nfs_protocol::kickback::{
 };
 use nfs_storage::AccountId;
 use serde_json::Value as Json;
-use std::{collections::BTreeSet, fs::File, io::Read, path::Path};
+use std::{fs::File, io::Read, path::Path};
 
 pub const MAX_STATE_BYTES: usize = 64 * 1024;
 pub const MAX_TITLE_BYTES: usize = 256;
@@ -81,11 +81,20 @@ pub fn owns_screenshots(component: u16, command: u16) -> bool {
 /// kept strictly increasing within the session, so a replay with the same
 /// clock reproduces them. The official ids were a server-wide increasing
 /// counter (249017865, 249017895, ... in E1026); only their uniqueness and
-/// round trip through `2053/9` are modeled.
+/// round trip through `2053/9` are modeled. Each id keeps the request `NAME`
+/// it was allocated for, the event whose record the commit updates.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PendingScreenshots {
-    ids: BTreeSet<u64>,
+    ids: std::collections::BTreeMap<u64, u64>,
     last: u64,
+    committed: Option<Committed>,
+}
+/// A committed screenshot: its record id and the `NAME` it was allocated for
+/// (E1283: the official event row's `SCID` becomes this id).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Committed {
+    pub screenshot_id: u64,
+    pub name: u64,
 }
 impl PendingScreenshots {
     pub fn len(&self) -> usize {
@@ -95,20 +104,31 @@ impl PendingScreenshots {
         self.ids.is_empty()
     }
     pub fn contains(&self, id: u64) -> bool {
-        self.ids.contains(&id)
+        self.ids.contains_key(&id)
     }
-    fn allocate(&mut self, unix_micros: i64) -> u64 {
+    /// The screenshot the last answered `2053/9` committed, once.
+    pub fn take_committed(&mut self) -> Option<Committed> {
+        self.committed.take()
+    }
+    fn allocate(&mut self, unix_micros: i64, name: u64) -> u64 {
         let seconds = u64::try_from(unix_micros / 1_000_000).unwrap_or(0).max(1);
         let id = seconds.max(self.last.saturating_add(1));
         self.last = id;
         while self.ids.len() >= MAX_PENDING_SCREENSHOTS {
             self.ids.pop_first();
         }
-        self.ids.insert(id);
+        self.ids.insert(id, name);
         id
     }
     fn commit(&mut self, id: u64) -> bool {
-        self.ids.remove(&id)
+        let Some(name) = self.ids.remove(&id) else {
+            return false;
+        };
+        self.committed = Some(Committed {
+            screenshot_id: id,
+            name,
+        });
+        true
     }
 }
 
@@ -391,7 +411,7 @@ impl State {
                     .map_err(|_| Error::Ineligible)?;
                 let name = request.name.ok_or(Error::Ineligible)?;
                 let record_name = name.to_string();
-                let id = pending.allocate(unix_micros);
+                let id = pending.allocate(unix_micros, name);
                 AddPendingScreenshotResponse {
                     screenshot_id: Some(id),
                     record_name: Some(record_name.as_bytes()),

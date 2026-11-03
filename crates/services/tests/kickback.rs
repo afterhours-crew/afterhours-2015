@@ -322,6 +322,48 @@ mod screenshots {
         }
     }
 
+    /// The commit hands its screenshot ID and the allocation's NAME over
+    /// once, for the event row's SCID (E1283); refused commits hand nothing.
+    #[test]
+    fn kickback_screenshot_commit_hands_over_its_event_name_once() {
+        use nfs_services::kickback::Committed;
+        let a = account(1);
+        let s = state(a);
+        let mut pending = PendingScreenshots::default();
+        let mut ids = Vec::new();
+        for (name, corr) in [(1_761_118_161, 50), (1_761_118_193, 51)] {
+            let r = s
+                .reply_screenshot(&mut pending, &add_with_name(name, corr), a, 42, 2_000_000)
+                .unwrap();
+            ids.push(
+                AddPendingScreenshotResponse::decode(frame(&r).body, body_limits())
+                    .unwrap()
+                    .screenshot_id
+                    .unwrap(),
+            );
+        }
+        assert_eq!(pending.take_committed(), None);
+        s.reply_screenshot(&mut pending, &commit(ids[1], 52), a, 42, 3_000_000)
+            .unwrap();
+        assert_eq!(
+            pending.take_committed(),
+            Some(Committed {
+                screenshot_id: ids[1],
+                name: 1_761_118_193
+            })
+        );
+        assert_eq!(pending.take_committed(), None);
+        s.reply_screenshot(&mut pending, &commit(ids[1], 53), a, 42, 3_000_000)
+            .unwrap();
+        assert_eq!(pending.take_committed(), None, "a refused commit");
+        s.reply_screenshot(&mut pending, &commit(ids[0], 54), a, 42, 3_000_000)
+            .unwrap();
+        assert_eq!(
+            pending.take_committed().map(|c| (c.screenshot_id, c.name)),
+            Some((ids[0], 1_761_118_161))
+        );
+    }
+
     #[test]
     fn kickback_screenshot_pending_set_is_bounded_and_foreign_requests_do_not_answer() {
         let a = account(1);
