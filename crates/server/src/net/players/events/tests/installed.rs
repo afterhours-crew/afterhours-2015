@@ -632,13 +632,32 @@ pub(super) fn drive_drift(
     let first = h.race().goals.clone();
     assert_eq!(first.len(), 1, "{id}: one scripted input goal");
     let intro = h.race().sequence.unwrap().1;
-    step(&mut h, vec![logic(INTRO_READY, intro)], &mut run, &mut now);
     // Its timeline releases the handbrake at 6.0 s.
     now += 6_000;
     step(&mut h, vec![], &mut run, &mut now);
     let second = h.race().goals.clone();
     drift.switched = second.len() == 1 && second != first;
     assert!(drift.switched, "{id}: the scripted input switched");
+    // The drift intro then reports its end with its own event (E1026 D1 and
+    // the E1284 drift trial and contest intros: Reached 26372973 on entity 1,
+    // 10.35-10.39 s after the creation, the host's Stop 0.1-0.4 s later); the
+    // race intro's event is not it.
+    now += 4_400;
+    step(&mut h, vec![logic(INTRO_READY, intro)], &mut run, &mut now);
+    assert!(
+        !h.race().sequence.unwrap().2,
+        "{id}: the race intro's ready event does not stop the drift intro"
+    );
+    step(
+        &mut h,
+        vec![logic(DRIFT_INTRO_READY, intro)],
+        &mut run,
+        &mut now,
+    );
+    assert!(
+        h.race().sequence.unwrap().2,
+        "{id}: the drift intro's ready event stops it"
+    );
     let input = h.completed(intro);
     step(&mut h, vec![input], &mut run, &mut now);
     assert_eq!(h.race().phase, Phase::Countdown, "{id}: countdown");
@@ -717,6 +736,25 @@ pub(super) fn drive_drift(
     drift.cash = Some(event_reward.cash);
     // The event's own REP for the result (the credit adds the award bonus).
     drift.rep = Some(h.content.rewards_for_finish(finish).unwrap().rep);
+    // The finish deletes the score logic with the event's other logics
+    // (official drift trial 023: both scoring logics at the finish line,
+    // 468.544 s); the scoring pass then retires its session without deleting
+    // the entity again (the story harness's first drift trial disabled
+    // scoring with UnknownObject here).
+    h.listener
+        .advance_scoring(now)
+        .unwrap_or_else(|error| panic!("{id}: scoring after the finish: {error:?}"));
+    assert!(
+        h.listener
+            .scoring_state
+            .live
+            .get(&h.participant)
+            .is_none_or(|l| l
+                .entities
+                .iter()
+                .all(|e| e.which != scoring.event_logic_kind(h.content.record_id()).unwrap())),
+        "{id}: the score logic's session is retired"
+    );
     step(&mut h, vec![], &mut run, &mut now);
     now += 200;
     step(&mut h, vec![], &mut run, &mut now);
