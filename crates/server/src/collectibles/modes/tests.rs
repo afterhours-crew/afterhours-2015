@@ -120,6 +120,8 @@ pub(crate) fn donut_mode() -> LaunchedMode {
     )
     .game_mode;
     LaunchedMode {
+        sequences: vec![],
+        categories: Some(BTreeSet::from([42])),
         scene: "constructed/d2_donuts".into(),
         scene_content_key: RACE,
         launcher: LAUNCHER,

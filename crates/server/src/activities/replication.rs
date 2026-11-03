@@ -510,41 +510,11 @@ impl Modes {
         key: u32,
         state: usize,
     ) -> Result<Vec<nfs_world::replication::Initial>, Error> {
-        use nfs_content::events::lifecycle::{Endpoint, bindings::ai::Command};
         let mode = self.get(key)?;
-        let bindings = &mode.game_mode.lifecycle.bindings;
-        let serial = nfs_protocol::world::rpc::Serial::new(0)
-            .ok_or(Error::Shape)?
-            .next_initialization()
-            .value();
-        let mut goals = vec![];
-        for control in bindings.ai_controls.iter().filter(|c| {
-            c.states.contains(&Endpoint {
-                serializer: state,
-                port: 0,
-            })
-        }) {
-            for identity in &control.commands {
-                if let Some(Command::ScriptedInput { controls, use_nos }) =
-                    bindings.ai_commands.get(identity)
-                {
-                    let [throttle, brake, handbrake, steering] = *controls;
-                    goals.push(nfs_world::replication::Initial::ScriptedInputGoal(
-                        nfs_world::replication::scripted_input::Initial {
-                            selector: 0,
-                            serial,
-                            allocation_serial: 0,
-                            throttle,
-                            steering,
-                            brake,
-                            handbrake,
-                            use_nos: *use_nos,
-                        },
-                    ));
-                }
-            }
-        }
-        Ok(goals)
+        crate::event_logic::scripted_goals(
+            &mode.game_mode.lifecycle.bindings,
+            &BTreeSet::from([state]),
+        )
     }
 
     pub fn dnf_timeout(&self, key: u32) -> Option<f32> {

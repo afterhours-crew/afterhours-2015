@@ -92,7 +92,6 @@ impl State {
     pub(super) fn requested(&self) -> &BTreeMap<u32, u64> {
         &self.requested
     }
-    #[cfg(test)]
     pub(super) fn running(&self, participant: u16) -> Option<u32> {
         self.runs.running(participant)
     }

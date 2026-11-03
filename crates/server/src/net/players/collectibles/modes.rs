@@ -21,8 +21,8 @@
 //! - a leave after the end deletes the HUD and add-to-set logics 0.10-0.16 s
 //!   after the client's leave report.
 //!
-//! `donutsoundlogic`'s sound row (fired on every donut result) needs that
-//! logic, which this host does not create.
+//! `donutsoundlogic` fires for every successful donut result, including a
+//! revisit; its free-roam lifecycle is owned by the collectible listener.
 use super::*;
 use crate::collectibles::modes::Modes;
 use nfs_content::collectibles::Family;
@@ -57,12 +57,11 @@ pub(in crate::net::players) const PARTICIPANT_LOGIC: &str =
     "gameplay/collectibles/donutparticipantlogic";
 const DONOR_LOGIC: &str = "gameplay/collectibles/donorcarparticipantlogic";
 const CINEMATIC_LOGIC: &str = "gameplay/collectibles/vistaparticipantlogic";
-/// From the cinematic mode's creation to the launcher call (E1285: the
-/// call lands at the tail of the membership leaves, +0.8 s).
-const CINEMATIC_LAUNCH_MS: u64 = 800;
 /// From the creation to the mode's end (E1285 16/16: the test sequence's
 /// end at +6.0 s, content `testparticipantstatesequence` Delay 6.0).
 const CINEMATIC_END_MS: u64 = 6_000;
+/// Resource bound when a client never acknowledges the stopped sequence.
+const SEQUENCE_ACK_FALLBACK_MS: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::net::players) enum Phase {
@@ -94,6 +93,13 @@ pub(in crate::net::players) struct Run {
     /// The client acknowledged the mode (its end, or a donor mode's
     /// creation).
     pub acked: bool,
+    /// Fixed controls on the participant's Actor until the cinematic mode
+    /// is acknowledged and deleted.
+    pub goals: Vec<u16>,
+    pub sequence: Option<u16>,
+    pub sequence_stopped: Option<u64>,
+    pub sequence_acked: bool,
+    pub in_mode: Option<u16>,
 }
 
 /// One end frame: calls (fires included) in their official order, the HUD
@@ -135,6 +141,35 @@ impl PlayerListener {
         let mut entries = vec![];
         let mut players = self.players.clone();
         let mut runs = self.collectibles.runs.clone();
+        let mut cooldowns = self.collectibles.cooldowns.clone();
+        let mut sounds = self.collectibles.sounds.clone();
+        let mut volumes = self.world_volumes.clone();
+        let mut mode_notified = self.collectibles.mode_notified.clone();
+        let retired: Vec<_> = cooldowns
+            .iter()
+            .filter(|(participant, (_, due))| {
+                world_ms >= *due
+                    || self.event_suspended.contains(participant)
+                    || runs.iter().any(|(&(p, _), run)| {
+                        p == **participant && run.phase == Phase::Running && run.end_at.is_some()
+                    })
+            })
+            .map(|(&p, &(ghost, _))| (p, ghost))
+            .collect();
+        let mut deleted = vec![];
+        for (participant, ghost) in retired {
+            cooldowns.remove(&participant);
+            if players.objects().get(ghost).is_some() {
+                deleted.push(ghost);
+            }
+        }
+        if !deleted.is_empty() {
+            players.remove_entities(&deleted)?;
+            entries.push(EndFrame {
+                deleted,
+                ..EndFrame::default()
+            });
+        }
         // Leaves: a running mode ends without credit; logics of an ended run
         // go a moment after the leave.
         for (&(participant, key), run) in runs.iter_mut() {
@@ -211,6 +246,7 @@ impl PlayerListener {
         // Launcher calls and mode deletions that are due.
         let mut calls = vec![];
         let mut gone = vec![];
+        let mut changed = vec![];
         let due: Vec<(u16, u32)> = runs
             .iter()
             .filter(|(_, r)| r.end_at.is_some_and(|at| world_ms >= at))
@@ -220,13 +256,75 @@ impl PlayerListener {
             let Some(run) = runs.get_mut(&id) else {
                 continue;
             };
-            let frame = self.cinematic_end(modes, &mut players, run, id)?;
+            if let Some(ghost) = run.sequence {
+                if run.sequence_stopped.is_none() {
+                    let Some(replication::Initial::Entity { fields, .. }) =
+                        players.objects().get(ghost).map(|o| &o.initial)
+                    else {
+                        return Err(replication::Error::UnknownObject);
+                    };
+                    let rpc = fields
+                        .first()
+                        .and_then(replication::entity::Initial::rpc)
+                        .ok_or(replication::Error::TypeMismatch)?;
+                    let mut calls = vec![HostRpc::SequenceStop(nfs_world::sequences::Stop {
+                        sequence: ghost,
+                        serial: rpc.serial,
+                    })];
+                    calls.extend([2, 6].map(|event| {
+                        HostRpc::Event(nfs_world::logic::Fire {
+                            event,
+                            player: None,
+                            target: nfs_world::logic::EntityRef { ghost, entity: 1 },
+                        })
+                    }));
+                    entries.push(EndFrame {
+                        before: calls,
+                        ..EndFrame::default()
+                    });
+                    run.sequence_stopped = Some(world_ms);
+                    continue;
+                }
+                if !run.sequence_acked
+                    && run
+                        .sequence_stopped
+                        .is_some_and(|at| world_ms < at + SEQUENCE_ACK_FALLBACK_MS)
+                {
+                    continue;
+                }
+            }
+            let mut frame = self.cinematic_end(modes, &mut players, run, id)?;
+            if let Some(record) = content.spawn_presence(
+                &mut players,
+                crate::collectibles::Presence::Cooldown,
+                id.0,
+            )? {
+                cooldowns.insert(id.0, (record.id, world_ms.saturating_add(10_000)));
+                frame.records.push(record);
+            }
             run.end_at = None;
             run.phase = Phase::Ended;
             run.delete_at = Some(world_ms + DELETE_DELAY_MS);
+            if !sounds.contains_key(&id.0)
+                && let Some(record) = content.spawn_sound(&mut players, id.0)?
+            {
+                sounds.insert(id.0, record.id);
+                frame.records.push(record);
+            }
+            let mut candidate = self.collectibles.clone();
+            candidate.runs = runs.clone();
+            candidate.mode_notified = mode_notified;
+            frame.after.extend(self.stage_cinematic_membership(
+                content,
+                &players,
+                &mut candidate,
+                &mut volumes,
+                id.0,
+            )?);
+            mode_notified = candidate.mode_notified;
             entries.push(frame);
         }
-        for (&(_, key), run) in runs.iter_mut() {
+        for (&(participant, key), run) in runs.iter_mut() {
             if let (Some(at), Some(gm)) = (run.launch_at, run.game_mode)
                 && world_ms >= at
             {
@@ -241,6 +339,15 @@ impl PlayerListener {
                 && world_ms >= at
                 && (run.acked || world_ms >= at + ACK_FALLBACK_MS)
             {
+                if !run.goals.is_empty() {
+                    changed.push(players.release_controlled_goals(
+                        HOST_SELECTOR as u8,
+                        self.persona,
+                        participant,
+                        &run.goals,
+                    )?);
+                    gone.append(&mut run.goals);
+                }
                 // A donor car's logic goes with its mode.
                 let deleted: Vec<u16> = run
                     .logic
@@ -258,20 +365,36 @@ impl PlayerListener {
         if !calls.is_empty() || !gone.is_empty() {
             entries.push(EndFrame {
                 before: calls,
+                records: changed,
                 deleted: gone,
                 ..EndFrame::default()
             });
         }
         runs.retain(|_, r| r.game_mode.is_some() || r.hud.is_some() || r.add_to_set.is_some());
+        let entries = entries
+            .into_iter()
+            .map(|frame| {
+                admitted_entries(
+                    section_of(frame.records, frame.deleted),
+                    frame.before.into_iter().chain(frame.after).collect(),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
         if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len()) {
             return Ok(());
         }
         self.players = players;
         self.collectibles.runs = runs;
-        self.queue_entries(entries.into_iter().map(|f| {
-            let calls = f.before.into_iter().chain(f.after).collect();
-            (section_of(f.records, f.deleted), calls)
-        }));
+        self.collectibles.cooldowns = cooldowns;
+        self.collectibles.sounds = sounds;
+        self.collectibles.mode_notified = mode_notified;
+        self.world_volumes = volumes;
+        self.activity_inside
+            .retain(|(p, site), _| self.world_volumes.member(*p, *site));
+        self.queue_entries(entries);
         Ok(())
     }
 
@@ -329,6 +452,11 @@ impl PlayerListener {
             left_at: None,
             end_at: None,
             acked: false,
+            goals: vec![],
+            sequence: None,
+            sequence_stopped: None,
+            sequence_acked: false,
+            in_mode: None,
         };
         Ok((run, records))
     }
@@ -404,6 +532,17 @@ impl PlayerListener {
                 }
             }
         }
+        if family == Family::Donut
+            && end != End::Leave
+            && let Some(&ghost) = self.collectibles.sounds.get(&participant)
+            && players.objects().get(ghost).is_some()
+        {
+            frame.after.push(HostRpc::Event(nfs_world::logic::Fire {
+                event: 0,
+                player: None,
+                target: nfs_world::logic::EntityRef { ghost, entity: 1 },
+            }));
+        }
         let mut deleted = vec![];
         deleted.extend(run.logic.take());
         if end == End::Leave {
@@ -473,6 +612,11 @@ impl PlayerListener {
                 left_at: None,
                 end_at: None,
                 acked: false,
+                goals: vec![],
+                sequence: None,
+                sequence_stopped: None,
+                sequence_acked: false,
+                in_mode: None,
             },
         );
         if let Some(ghost) = message_ghost {
@@ -513,9 +657,17 @@ impl PlayerListener {
         }
         let mut players = self.players.clone();
         let start = self.event_seconds(self.world_ms).unwrap_or_default();
+        let goals = modes.held_goals(key, &members)?;
         let gm = modes.game_mode_holding(key, players.objects(), participant, start, members)?;
         let mut records = players.spawn_entities(vec![gm], modes.creation_content()?)?;
         let gm = records[0].id;
+        let in_mode = content.spawn_presence(
+            &mut players,
+            crate::collectibles::Presence::InMode,
+            participant,
+        )?;
+        let in_mode_id = in_mode.as_ref().map(|record| record.id);
+        records.extend(in_mode);
         let pl = modes.logic(
             key,
             logic,
@@ -524,24 +676,96 @@ impl PlayerListener {
             Some(gm),
             &|_, _| None,
         )?;
-        records.extend(players.spawn_entities(vec![pl], modes.creation_content()?)?);
-        self.players = players;
-        self.collectibles.runs.insert(
+        let participant_logic = players.spawn_entities(vec![pl], modes.creation_content()?)?;
+        let participant_logic_id = participant_logic[0].id;
+        records.extend(participant_logic);
+        let sequence = if let Some(creation) =
+            modes.sequence_creation(key, players.objects(), participant, gm)?
+        {
+            let mut created = players.spawn_entities(vec![creation], modes.creation_content()?)?;
+            let ghost = created[0].id;
+            records.append(&mut created);
+            Some(ghost)
+        } else {
+            None
+        };
+        let mut goal_ids = vec![];
+        if !goals.is_empty() {
+            let held = players.start_controlled_goals(
+                HOST_SELECTOR as u8,
+                self.persona,
+                participant,
+                goals,
+            )?;
+            goal_ids.extend(
+                held[..held.len().saturating_sub(1)]
+                    .iter()
+                    .map(|record| record.id),
+            );
+            records.extend(held);
+        }
+        let mut candidate = self.collectibles.clone();
+        candidate.runs.insert(
             (participant, key),
             Run {
                 game_mode: Some(gm),
                 hud: None,
                 add_to_set: None,
-                logic: Some(records[1].id),
-                launch_at: Some(self.world_ms + CINEMATIC_LAUNCH_MS),
+                logic: Some(participant_logic_id),
+                launch_at: None,
                 phase: Phase::Running,
                 delete_at: None,
                 left_at: None,
                 end_at: Some(self.world_ms + CINEMATIC_END_MS),
                 acked: false,
+                goals: goal_ids,
+                sequence,
+                sequence_stopped: None,
+                sequence_acked: false,
+                in_mode: in_mode_id,
             },
         );
-        self.queue_entries([(section_of(records, vec![]), vec![])]);
+        let mut deleted = vec![];
+        if let Some(sound) = candidate.sounds.remove(&participant)
+            && players.objects().get(sound).is_some()
+        {
+            deleted.push(sound);
+        }
+        if let Some((cooldown, _)) = candidate.cooldowns.remove(&participant)
+            && players.objects().get(cooldown).is_some()
+        {
+            deleted.push(cooldown);
+        }
+        players.remove_entities(&deleted)?;
+        let mut volumes = self.world_volumes.clone();
+        let mut calls = self.stage_cinematic_membership(
+            content,
+            &players,
+            &mut candidate,
+            &mut volumes,
+            participant,
+        )?;
+        calls.push(HostRpc::GameMode(modes.launcher_call(
+            key,
+            players.objects(),
+            gm,
+        )?));
+        let mut entries = vec![(section_of(records, deleted), vec![])];
+        for chunk in calls.chunks(15) {
+            entries.extend(admitted_entries(
+                section_of(vec![], vec![]),
+                chunk.to_vec(),
+            )?);
+        }
+        if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len()) {
+            return Ok(false);
+        }
+        self.players = players;
+        self.collectibles = candidate;
+        self.world_volumes = volumes;
+        self.activity_inside
+            .retain(|(p, site), _| self.world_volumes.member(*p, *site));
+        self.queue_entries(entries);
         Ok(true)
     }
 
@@ -573,6 +797,8 @@ impl PlayerListener {
             .logic
             .take()
             .into_iter()
+            .chain(run.sequence.take())
+            .chain(run.in_mode.take())
             .filter(|g| players.objects().get(*g).is_some())
             .collect();
         players.remove_entities(&deleted)?;
@@ -689,39 +915,55 @@ impl PlayerListener {
         &self,
         players: &Players,
         body: nfs_protocol::world::BitSpan<'_>,
-    ) -> Option<(u16, u32)> {
-        use nfs_protocol::world::rpc::{Envelope, Limits};
-        let Ok(envelope) = Envelope::decode(
-            body,
-            Limits {
-                max_input_bits: 8192,
-                max_references: 255,
-                max_payload_bytes: 256,
-            },
-        ) else {
-            return None;
-        };
-        let references = envelope.references();
-        let &target = references.first()?;
+    ) -> Option<Acknowledgement> {
+        if let Ok(completed) = nfs_world::sequences::Completed::decode(body) {
+            return self
+                .collectibles
+                .runs
+                .iter()
+                .find(|&(&(participant, _), run)| {
+                    run.sequence == Some(completed.sequence)
+                        && run.sequence_stopped.is_some()
+                        && participant == completed.participant
+                        && players.owns_participant(HOST_SELECTOR as u8, self.persona, participant)
+                })
+                .map(|(&id, _)| Acknowledgement::Sequence(id));
+        }
+        let leave = nfs_world::game_mode::Leave::decode(body).ok()??;
         self.collectibles
             .runs
             .iter()
             .find(|&(&(participant, _), run)| {
-                run.game_mode == Some(target)
-                    && references.last() == Some(&participant)
+                run.game_mode == Some(leave.game_mode)
+                    && participant == leave.participant
                     && players.owns_participant(HOST_SELECTOR as u8, self.persona, participant)
             })
-            .map(|(&id, _)| id)
+            .map(|(&id, _)| Acknowledgement::Mode(id))
     }
 
     /// Apply the acknowledgements the receive loop consumed.
-    pub(in crate::net::players) fn spot_modes_acked(&mut self, acked: Vec<(u16, u32)>) {
-        for id in acked {
-            if let Some(run) = self.collectibles.runs.get_mut(&id) {
-                run.acked = true;
+    pub(in crate::net::players) fn spot_modes_acked(&mut self, acked: Vec<Acknowledgement>) {
+        for ack in acked {
+            match ack {
+                Acknowledgement::Mode(id) => {
+                    if let Some(run) = self.collectibles.runs.get_mut(&id) {
+                        run.acked = true;
+                    }
+                }
+                Acknowledgement::Sequence(id) => {
+                    if let Some(run) = self.collectibles.runs.get_mut(&id) {
+                        run.sequence_acked = true;
+                    }
+                }
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::net::players) enum Acknowledgement {
+    Mode((u16, u32)),
+    Sequence((u16, u32)),
 }
 
 /// A credited run: its (participant, spot key), its state after the end
@@ -766,7 +1008,7 @@ fn hud_update(
     players.change(ghost, replication::Update::Entity { binding, fields })
 }
 
-fn section_of(records: Vec<replication::Record>, deleted: Vec<u16>) -> Section {
+pub(super) fn section_of(records: Vec<replication::Record>, deleted: Vec<u16>) -> Section {
     Section {
         float_bits: None,
         flag: false,

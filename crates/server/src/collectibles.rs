@@ -23,9 +23,8 @@
 //! counters once per session, in startup scene order, as their scenes exist
 //! (E1026/E1145: DonorCar, Vistas, Donuts, UrbexSpots at 36.5-38.0 s, value 0
 //! on accounts with nothing collected; the five bits after the word are
-//! alignment padding). No official capture shows a collection, so the order
-//! of the notifications after a completion and a non-zero counter value are
-//! inferred from the authored wiring.
+//! alignment padding). Official E1285 records completions of every family;
+//! completion notifications and counters follow that ordering.
 use nfs_content::collectibles::{Endpoint, Family, Spot};
 use nfs_world::{
     game_mode::Arguments,
@@ -52,6 +51,18 @@ pub enum Logic {
     Hud,
 }
 
+/// Scene-owned presentation shared by free roam and launched cinematics.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Presence {
+    Sound,
+    InMode,
+    Cooldown,
+}
+type PresenceLayout = (
+    nfs_content::participant_logic::Layout,
+    nfs_world::replication::entity::creation::Content,
+);
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Content {
     content: nfs_content::collectibles::Content,
@@ -59,6 +70,8 @@ pub struct Content {
     codecs: BTreeMap<(u32, Logic), nfs_world::replication::entity::creation::Content>,
     /// Each spot's launched game mode and logics.
     modes: modes::Modes,
+    /// Free-roam donut result feedback, owned by the donuts scene.
+    presence: BTreeMap<Presence, PresenceLayout>,
 }
 // The donut thresholds are validated finite, so equality is an equivalence.
 impl Eq for Content {}
@@ -68,7 +81,34 @@ impl Content {
         let content = index
             .collectibles()
             .map_err(|_| crate::Failure::ProfileConfig)?;
-        Self::new(content)
+        let sound = index
+            .participant_layout(
+                "levels/genesis01/donuts",
+                "gameplay/collectibles/donutsoundlogic",
+                nfs_content::participant_logic::Owner::Scene,
+            )
+            .map_err(|_| crate::Failure::ProfileConfig)?;
+        let mut content = Self::new(content)?.with_sound(sound)?;
+        for (kind, blueprint) in [
+            (
+                Presence::InMode,
+                "gameplay/gamemodes/participantingamemodelogic",
+            ),
+            (
+                Presence::Cooldown,
+                "gameplay/gamemodes/participantincooldownlogic",
+            ),
+        ] {
+            let layout = index
+                .participant_layout(
+                    "levels/genesis01/events",
+                    blueprint,
+                    nfs_content::participant_logic::Owner::Scene,
+                )
+                .map_err(|_| crate::Failure::ProfileConfig)?;
+            content = content.with_presence(kind, layout)?;
+        }
+        Ok(content)
     }
     pub fn new(content: nfs_content::collectibles::Content) -> Result<Self, crate::Failure> {
         content
@@ -93,7 +133,46 @@ impl Content {
             content,
             codecs,
             modes,
+            presence: BTreeMap::new(),
         })
+    }
+    /// Install the scene-owned result sound layout. The participant owns its
+    /// root; the scene supplies its result channel (official E1285).
+    pub fn with_sound(
+        self,
+        layout: nfs_content::participant_logic::Layout,
+    ) -> Result<Self, crate::Failure> {
+        self.with_presence(Presence::Sound, layout)
+    }
+
+    pub fn with_presence(
+        mut self,
+        kind: Presence,
+        layout: nfs_content::participant_logic::Layout,
+    ) -> Result<Self, crate::Failure> {
+        let codec = codec(&layout).map_err(|_| crate::Failure::ProfileConfig)?;
+        self.presence.insert(kind, (layout, codec));
+        Ok(self)
+    }
+
+    pub fn spawn_sound(
+        &self,
+        players: &mut nfs_world::replication::players::Players,
+        participant: u16,
+    ) -> Result<Option<nfs_world::replication::Record>, Error> {
+        self.spawn_presence(players, Presence::Sound, participant)
+    }
+
+    pub fn spawn_presence(
+        &self,
+        players: &mut nfs_world::replication::players::Players,
+        kind: Presence,
+        participant: u16,
+    ) -> Result<Option<nfs_world::replication::Record>, Error> {
+        let Some((layout, codec)) = self.presence.get(&kind) else {
+            return Ok(None);
+        };
+        spawn_logic(players, layout, codec, 1, participant)
     }
     /// Each spot's launched game mode and logics.
     pub fn modes(&self) -> &modes::Modes {
@@ -303,8 +382,6 @@ impl Content {
         logic: Logic,
         participant: u16,
     ) -> Result<Option<nfs_world::replication::Record>, Error> {
-        use nfs_content::events::Binding;
-        use nfs_content::participant_logic::Channel;
         let (Some(spot), Some(codec)) = (self.spot(key), self.codecs.get(&(key, logic))) else {
             return Ok(None);
         };
@@ -316,42 +393,53 @@ impl Content {
         let Some(logic) = layout else {
             return Ok(None);
         };
-        let world = players.objects();
-        let Some(scene) = world.scene(logic.layout.scene_content_key) else {
-            return Ok(None);
-        };
-        let sub_id = logic.sub_id;
-        let fields = logic.layout.fields.iter().map(|f| {
-            let binding = f.channel.as_ref().map(|channel| match *channel {
-                Channel::Scene {
-                    content_key,
-                    serializer,
-                } => Binding::Scene {
-                    content_key,
-                    serializer,
-                },
-                Channel::Participant { serializer } => Binding::Participant { serializer },
-            });
-            (f.kind, binding, None)
-        });
-        let creation = crate::event_logic::logic_creation_fields(
-            logic.layout.asset,
-            (sub_id, logic.layout.bus_count),
-            scene,
-            participant,
-            fields,
-            |binding| match binding {
-                Binding::Scene {
-                    content_key,
-                    serializer,
-                } => world
-                    .scene_endpoint(content_key, serializer)
-                    .ok_or(Error::UnknownObject),
-                _ => Err(Error::Unsupported),
-            },
-        )?;
-        Ok(players.spawn_entities(vec![creation], codec)?.pop())
+        spawn_logic(players, &logic.layout, codec, logic.sub_id, participant)
     }
+}
+
+fn spawn_logic(
+    players: &mut nfs_world::replication::players::Players,
+    layout: &nfs_content::participant_logic::Layout,
+    codec: &nfs_world::replication::entity::creation::Content,
+    sub_id: u32,
+    participant: u16,
+) -> Result<Option<nfs_world::replication::Record>, Error> {
+    use nfs_content::events::Binding;
+    use nfs_content::participant_logic::Channel;
+    let world = players.objects();
+    let Some(scene) = world.scene(layout.scene_content_key) else {
+        return Ok(None);
+    };
+    let fields = layout.fields.iter().map(|f| {
+        let binding = f.channel.as_ref().map(|channel| match *channel {
+            Channel::Scene {
+                content_key,
+                serializer,
+            } => Binding::Scene {
+                content_key,
+                serializer,
+            },
+            Channel::Participant { serializer } => Binding::Participant { serializer },
+        });
+        (f.kind, binding, None)
+    });
+    let creation = crate::event_logic::logic_creation_fields(
+        layout.asset,
+        (sub_id, layout.bus_count),
+        scene,
+        participant,
+        fields,
+        |binding| match binding {
+            Binding::Scene {
+                content_key,
+                serializer,
+            } => world
+                .scene_endpoint(content_key, serializer)
+                .ok_or(Error::UnknownObject),
+            _ => Err(Error::Unsupported),
+        },
+    )?;
+    Ok(players.spawn_entities(vec![creation], codec)?.pop())
 }
 
 /// What this connection's client was told.
