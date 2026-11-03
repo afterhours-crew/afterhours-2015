@@ -661,6 +661,21 @@ struct Prepared {
 
 /// Prepare a server start: open the account, load policy and content, and
 /// settle an unfinished intro. Shared by the server and [`prepare_world`].
+/// Account reads fold race-event and sprint rows that earlier builds kept under
+/// a narrative event ID into the standard rows of the prepared events (E1282
+/// saves; the official server records only standard IDs, E1283).
+pub(crate) fn attach_event_records(
+    inventory: Option<net::InventoryProfile>,
+    events: Option<&nfs_server::event_logic::catalog::Catalog>,
+) -> Option<net::InventoryProfile> {
+    match (inventory, events) {
+        (Some(profile), Some(catalog)) => {
+            Some(profile.with_narrative_events(catalog.narrative_events()))
+        }
+        (inventory, _) => inventory,
+    }
+}
+
 async fn prepare(args: &Args) -> Result<Prepared, Failure> {
     let (mut inventory, account_lease) = inventory_config(args)?;
     let account = args.local_account.ok_or(Failure::ProfileConfig)?;
@@ -1305,6 +1320,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
     {
         inventory = Some(profile.with_unlock_notifications(policy)?);
     }
+    inventory = attach_event_records(inventory, events.as_deref());
     let resume = match (&inventory, &progression) {
         (Some(profile), Some(progression)) => {
             let now = std::time::SystemTime::now()
