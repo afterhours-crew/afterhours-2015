@@ -25,7 +25,7 @@ pub(in crate::net::players) struct Live {
 /// The AI graph owns its Boolean participant properties. Proximity queries read
 /// those values from the session below. Its synchronized/client-bus outputs have
 /// no recipient; other side effects require an explicit host implementation.
-fn local_output(
+pub(super) fn local_output(
     content: &Content,
     participant: u16,
     mut output: Output,
@@ -199,18 +199,11 @@ impl PlayerListener {
         let mut inputs = idle_inputs(u64::from(participant.participant), now_ms);
         if let Some((key, car)) = participant.car {
             let physics = players.ai_vehicle_physics(HOST_SELECTOR as u8, self.persona, key)?;
-            let motion = physics.decode([0.; 3])?;
-            inputs.vehicle = Some(
-                Vehicle::from_physics(u32::from(car), &physics)
-                    .map_err(fail("AI scoring physics"))?,
-            );
+            let vehicle = Vehicle::from_physics(u32::from(car), &physics)
+                .map_err(fail("AI scoring physics"))?;
+            inputs.road = super::road_sample(content, &vehicle)?;
+            inputs.vehicle = Some(vehicle);
             inputs.others = other_vehicles(players, car);
-            inputs.road = content
-                .road()
-                .map(|network| network.sample(motion.position, motion.velocity))
-                .transpose()
-                .map_err(fail("AI road sample"))?
-                .flatten();
         }
         Ok(inputs)
     }
@@ -222,7 +215,7 @@ impl PlayerListener {
         state: &mut State,
         desired: &BTreeMap<u16, Participant>,
         now_ms: u64,
-    ) -> Result<(), replication::Error> {
+    ) -> Result<BTreeMap<u16, Inputs>, replication::Error> {
         if state.reports.iter().any(|report| report.which == Which::Ai) {
             return Err(replication::Error::Unsupported);
         }
@@ -244,6 +237,7 @@ impl PlayerListener {
             local_output(content, participant, output, state.trace)?;
             tracing::debug!(participant, "AI scoring participant retired");
         }
+        let mut ticking = BTreeMap::new();
         for (&participant, &owned) in desired {
             let inputs = self.ai_scoring_inputs(content, players, owned, now_ms)?;
             if !state.ai.contains_key(&participant) {
@@ -251,7 +245,7 @@ impl PlayerListener {
                     return Err(replication::Error::Bound);
                 }
                 let (session, output) = content
-                    .start(Which::Ai, &inputs)
+                    .start(Which::Ai, &inputs, &state.delays)
                     .map_err(fail("AI scoring start"))?;
                 local_output(content, participant, output, state.trace)?;
                 state.ai.insert(
@@ -286,39 +280,13 @@ impl PlayerListener {
                     .set_pacing_sample(&binding.sources, u64::from(participant), value)
                     .map_err(fail("AI scoring pacing sample"))?;
             }
-            let last_ms = live.last_ms;
-            if now_ms <= last_ms && !changed_car {
-                continue;
+            live.last_ms = now_ms;
+            if changed_car {
+                tracing::debug!(participant, car = ?owned.car, "AI scoring participant changed car");
             }
-            let mut remaining =
-                ((now_ms.saturating_sub(last_ms)) as f32 / 1000.).min(MAX_TICK_SECONDS);
-            let mut step_inputs = inputs;
-            step_inputs.now -= f64::from(remaining);
-            loop {
-                let step = remaining.min(TICK_SECONDS);
-                step_inputs.now += f64::from(step);
-                let output = {
-                    let live = state
-                        .ai
-                        .get_mut(&participant)
-                        .ok_or(replication::Error::Shape)?;
-                    live.session
-                        .tick(step, &step_inputs)
-                        .map_err(fail("AI scoring tick"))?
-                };
-                local_output(content, participant, output, state.trace)?;
-                remaining -= step;
-                if remaining <= 0. {
-                    break;
-                }
-            }
-            state
-                .ai
-                .get_mut(&participant)
-                .ok_or(replication::Error::Shape)?
-                .last_ms = now_ms;
+            ticking.insert(participant, inputs);
         }
-        Ok(())
+        Ok(ticking)
     }
 }
 

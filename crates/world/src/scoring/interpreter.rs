@@ -59,6 +59,9 @@ pub struct Vehicle {
     /// Owned nitrous measurement; absent keeps the nitrous query silent.
     pub nos: Option<nos::Sample>,
     pub burnout: Option<super::burnout::Controls>,
+    /// Steering, throttle, brake and handbrake; absent keeps the donut query
+    /// silent.
+    pub driver: Option<donut::Controls>,
 }
 
 impl Vehicle {
@@ -72,7 +75,43 @@ impl Vehicle {
         let mut vehicle = Self::from_motion(identity, &motion)?;
         vehicle.airborne = Some(physics.controls.is_airborne());
         vehicle.state_3c230e35 = Some(physics.controls.is_crashed());
+        vehicle.driver = Some(donut::Controls::from_wire(&physics.controls)?);
         Ok(vehicle)
+    }
+
+    /// Take the pose (orientation and translation) from `pose`, the chassis
+    /// state applied before the latest report. Every server vehicle query
+    /// (physics `0469f630`, drift `04735e30`, donut `047381f0`) reads the
+    /// linear and angular velocity from the physics component (`+0x3a0`,
+    /// `+0x3b0`) but the transform from the part pose buffer (`[+0x08]`,
+    /// selected by `+0x18`). Official drift chains match the previous
+    /// report's pose with the latest velocity exactly (dt023, 2026-11-03).
+    pub fn set_pose(&mut self, pose: &crate::replication::vehicle::Physics) -> Result<(), Error> {
+        let motion = pose.decode([0.; 3]).map_err(|_| Error::InvalidGraph)?;
+        let basis =
+            crate::replication::vehicle::orientation::basis_from_quaternion(motion.quaternion)
+                .map_err(|_| Error::NonFinite)?;
+        let transform = [basis[0], basis[1], basis[2], motion.position];
+        for component in transform.iter().flatten() {
+            finite(*component)?;
+        }
+        self.transform = transform;
+        Ok(())
+    }
+
+    /// Take the velocity, angular velocity and control state from `latest`,
+    /// the newest report the host holds at the tick (see `Players::physics_at`).
+    pub fn set_motion(
+        &mut self,
+        latest: &crate::replication::vehicle::Physics,
+    ) -> Result<(), Error> {
+        let measured = Self::from_physics(self.identity, latest)?;
+        self.velocity = measured.velocity;
+        self.angular_velocity = measured.angular_velocity;
+        self.airborne = measured.airborne;
+        self.state_3c230e35 = measured.state_3c230e35;
+        self.driver = measured.driver;
+        Ok(())
     }
 
     /// Motion measurements from a decoded chassis report. Control state is
@@ -106,6 +145,7 @@ impl Vehicle {
             rpm: None,
             nos: None,
             burnout: None,
+            driver: None,
         })
     }
 }
@@ -462,6 +502,43 @@ impl Session {
 
     pub fn started(&self) -> bool {
         self.started
+    }
+
+    /// Publish new host-owned values on a snapshot node, such as the timed
+    /// event channel a game mode feeds from its own timer. Only the fields the
+    /// snapshot declared may change, each keeping its declared value type.
+    pub fn update_snapshot(
+        &mut self,
+        node: u16,
+        values: &[(u32, Value)],
+        inputs: &Inputs,
+    ) -> Result<Output, Error> {
+        if !self.started || values.len() > MAX_OUTPUT {
+            return Err(Error::InvalidGraph);
+        }
+        let Behavior::Snapshot(declared) = &self.program.node(node)?.behavior else {
+            return Err(Error::InvalidGraph);
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for (field, value) in values {
+            let Some((_, authored)) = declared.iter().find(|(f, _)| f == field) else {
+                return Err(Error::InvalidGraph);
+            };
+            if std::mem::discriminant(authored) != std::mem::discriminant(value)
+                || !seen.insert(*field)
+            {
+                return Err(Error::InvalidGraph);
+            }
+            if let Value::Float(v) = value {
+                finite(*v)?;
+            }
+        }
+        self.transaction(inputs, |candidate, dispatch| {
+            for (field, value) in values {
+                candidate.publish_bound(node, *field, value.clone(), dispatch)?;
+            }
+            Ok(())
+        })
     }
 
     fn transaction(
@@ -1052,6 +1129,49 @@ impl Session {
         }
         self.transaction(inputs, |candidate, dispatch| {
             candidate.tick_owned(delta, dispatch)
+        })
+    }
+
+    /// The update before the delay pass: active queries, then stopwatches. A
+    /// host that walks delays across sessions (`walk_delays`) calls this for
+    /// every session, then walks once.
+    pub fn tick_queries(&mut self, delta: f32, inputs: &Inputs) -> Result<Output, Error> {
+        if !self.started {
+            return Err(Error::InvalidGraph);
+        }
+        self.transaction(inputs, |candidate, dispatch| {
+            candidate.tick_pass(delta, false, dispatch)
+        })
+    }
+
+    /// Number this session's delay entries from a sequence shared by the
+    /// other sessions of the same host realm. Before startup only.
+    pub fn share_delay_sequence(&mut self, sequence: &delay::Sequence) -> Result<(), Error> {
+        if self.started {
+            return Err(Error::InvalidGraph);
+        }
+        self.state.delays.share(sequence)
+    }
+
+    /// The first pending delay entry after `after` in the shared order.
+    pub fn next_delay(&self, after: Option<u64>) -> Option<u64> {
+        self.state.delays.next_after(after)
+    }
+
+    /// The most recently appended pending delay entry.
+    pub fn last_delay(&self) -> Option<u64> {
+        self.state.delays.last()
+    }
+
+    /// Visit one delay entry of a merged realm walk: decrement it by the
+    /// scaled `delta` and fire it when due. Its Out runs synchronously; any
+    /// entry it appends joins the tail of the shared order.
+    pub fn step_delay(&mut self, entry: u64, delta: f32, inputs: &Inputs) -> Result<Output, Error> {
+        if !self.started {
+            return Err(Error::InvalidGraph);
+        }
+        self.transaction(inputs, |candidate, dispatch| {
+            dispatch.step_delay(candidate, entry, delta)
         })
     }
 
@@ -2338,7 +2458,10 @@ impl Candidate<'_> {
         }
         Ok(())
     }
-    /// Doughnut detection from the owned motion over `elapsed` seconds.
+    /// One donut-query update over `elapsed` seconds (native `047381f0` and
+    /// its manager `047363f0`). Without a vehicle or driver controls the
+    /// query keeps its state, as the native update skips a car without
+    /// physics.
     fn donut(
         &mut self,
         node: u16,
@@ -2349,19 +2472,41 @@ impl Candidate<'_> {
         let Some(vehicle) = self.inputs.vehicle else {
             return Ok(());
         };
-        let [right, up, forward, _] = vehicle.transform;
+        let Some(controls) = vehicle.driver else {
+            return Ok(());
+        };
+        let [_, up, forward, _] = vehicle.transform;
         let sample = donut::Sample {
-            basis: [right, up, forward],
+            up,
+            forward,
             velocity: vehicle.velocity,
             angular_velocity: vehicle.angular_velocity,
+            controls,
         };
-        let completed = self
+        let step = self
             .state
             .donuts
             .get_mut(&node)
             .ok_or(Error::UnknownNode)?
             .step(configuration, sample, elapsed)?;
-        if completed {
+        // TimeInDonut: equal values are suppressed against the constructor's
+        // initial zero.
+        let port = Port {
+            node,
+            field: donut::TIME_IN_DONUT,
+        };
+        if self.bound(port) {
+            let previous = match self.state.store.read(port)? {
+                Some(Value::Float(value)) => value,
+                Some(_) => return Err(Error::InvalidGraph),
+                None => 0.0,
+            };
+            if previous != step.time_in_donut {
+                dispatch.publish(self, port, Value::Float(step.time_in_donut))?;
+            }
+        }
+        if let Some(count) = step.completed {
+            self.publish_bound(node, donut::COUNT, Value::Integer(count), dispatch)?;
             dispatch.emit(
                 self,
                 Endpoint {
@@ -3440,3 +3585,59 @@ impl vehicle_query::Handler for Candidate<'_> {
 
 #[cfg(test)]
 mod tests;
+
+/// Upper bound on the visits of one merged delay walk.
+pub const MAX_WALK_VISITS: usize = 4 * delay::MAX_PENDING;
+
+/// One delay pass over every scoring session of a host realm, in the shared
+/// append order of their delay entries. The native host keeps one delay list
+/// per realm and walks it once per update (update pass 1, NFS16 0x376eb30):
+/// each entry is decremented and fired in list order, a fired entry's Out
+/// runs before the walk moves on, and entries appended during the walk are
+/// visited in the same walk unless the visited entry was the list's tail
+/// (2026-11-02 delay trace). A 0.1 s self-retriggering loop therefore fires
+/// every 3 ticks at 30 Hz when alone and every 2 ticks when any other entry
+/// follows it. Each visit commits in its own session; graphs stay
+/// independent, so the cross-session order decides only timing. Sessions with
+/// pending entries must share one `delay::Sequence`. Returns each session's
+/// non-empty outputs in visit order.
+pub fn walk_delays(
+    sessions: &mut [(&mut Session, &Inputs)],
+    delta: f32,
+) -> Result<Vec<(usize, Output)>, Error> {
+    finite(delta)?;
+    let mut shared: Option<&delay::Sequence> = None;
+    for (session, _) in sessions.iter() {
+        if session.last_delay().is_none() {
+            continue;
+        }
+        let sequence = session.state.delays.sequence();
+        match shared {
+            Some(s) if !s.same(sequence) => return Err(Error::InvalidGraph),
+            _ => shared = Some(sequence),
+        }
+    }
+    let mut outputs = Vec::new();
+    let mut after = None;
+    for _ in 0..MAX_WALK_VISITS {
+        let next = sessions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (s, _))| s.next_delay(after).map(|entry| (entry, i)))
+            .min();
+        let Some((entry, index)) = next else {
+            return Ok(outputs);
+        };
+        let tail = sessions.iter().filter_map(|(s, _)| s.last_delay()).max() == Some(entry);
+        let (session, inputs) = &mut sessions[index];
+        let output = session.step_delay(entry, delta, inputs)?;
+        if output != Output::default() {
+            outputs.push((index, output));
+        }
+        if tail {
+            return Ok(outputs);
+        }
+        after = Some(entry);
+    }
+    Err(Error::Bound)
+}

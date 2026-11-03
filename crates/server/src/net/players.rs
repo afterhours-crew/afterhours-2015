@@ -199,6 +199,9 @@ pub(super) struct PlayerListener {
     customization: crate::customization_timer::Timers,
     driving_time: crate::driving_timer::Timers,
     world_ms: u64,
+    /// Socket receive time of the datagram whose frames are being handled,
+    /// set by the world loop around `Host::receive`; `None` between datagrams.
+    pub(in crate::net) received_ms: Option<u64>,
     vehicle_reports: nfs_world::vehicle_reports::Reports,
     traffic_reports: nfs_world::vehicle_reports::Reports,
     trigger_volumes: nfs_world::trigger_volumes::Volumes,
@@ -1119,6 +1122,7 @@ impl PlayerListener {
             customization: crate::customization_timer::Timers::default(),
             driving_time: crate::driving_timer::Timers::default(),
             world_ms: 0,
+            received_ms: None,
             vehicle_reports: nfs_world::vehicle_reports::Reports::default(),
             traffic_reports: nfs_world::vehicle_reports::Reports::default(),
             trigger_volumes: nfs_world::trigger_volumes::Volumes::default(),
@@ -1552,6 +1556,9 @@ impl Listener for PlayerListener {
         let mut trigger_volumes = self.trigger_volumes.clone();
         let mut world_activation = self.world_activation.clone();
         let mut crashes = self.crashes.clone();
+        // Reports carry their socket receive time, so a scoring sub-tick of
+        // a later world tick never reads one that arrived after it.
+        let received_ms = self.received_ms.unwrap_or(self.world_ms);
         if let Some(movement) = &parsed.movement {
             let cars = world_cars.keys().copied().collect();
             match vehicle_reports.receive_with_accepted(
@@ -1560,7 +1567,7 @@ impl Listener for PlayerListener {
                 self.persona,
                 movement,
                 &cars,
-                self.world_ms,
+                received_ms,
             ) {
                 Ok(received) => {
                     scoring_reported.extend(received.accepted.iter().copied());
@@ -1621,7 +1628,7 @@ impl Listener for PlayerListener {
                     self.persona,
                     movement,
                     &delegated,
-                    self.world_ms,
+                    received_ms,
                 ) {
                     Ok(received) => {
                         scoring_reported.extend(received.accepted);
