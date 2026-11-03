@@ -280,6 +280,12 @@ impl State {
                 })
     }
 
+    /// Whether the participant has a running event (its game mode exists).
+    pub(super) fn in_race(&self, participant: u16) -> bool {
+        self.entries
+            .get(&participant)
+            .is_some_and(|e| e.race.is_some())
+    }
     pub(super) fn event_id(&self, participant: u16) -> Option<u32> {
         self.entries
             .get(&participant)
@@ -1076,6 +1082,16 @@ impl PlayerListener {
         for participant in released {
             self.held_alive.remove(&participant);
             self.alive_released_ms.insert(participant, now_ms);
+        }
+        // A started game mode retires the free-roam scoring participant in
+        // its own frame (official amy-full-r2: 99,996 ms). Scoring stays best
+        // effort: a fault disables scoring, never the event.
+        if let Err(error) = self.retire_event_free_roam_scoring(now_ms) {
+            tracing::warn!(
+                ?error,
+                "owned scoring rejected; scoring disabled for this session"
+            );
+            self.disable_scoring();
         }
         Ok(())
     }

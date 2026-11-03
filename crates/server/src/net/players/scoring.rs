@@ -1770,6 +1770,101 @@ impl PlayerListener {
                 &mut collected,
             )?;
         }
+        self.finish_scoring(&content, players, state, collected, now_ms)
+    }
+
+    /// The event start retires the free-roam driving-style participant in
+    /// the game mode's own frame (official amy-full-r2: the participant's
+    /// `drivingstylescoringparticipantlogic` is deleted at 99,996 ms with the
+    /// mode's creation), not with the next world tick's scoring pass. Only
+    /// that retirement runs here; starts and ticks stay with the pass.
+    pub(super) fn retire_event_free_roam_scoring(
+        &mut self,
+        now_ms: u64,
+    ) -> Result<(), replication::Error> {
+        let Some(content) = self.scoring.clone() else {
+            return Ok(());
+        };
+        let retiring: Vec<u16> = self
+            .scoring_state
+            .live
+            .iter()
+            .filter(|(participant, live)| {
+                live.entities.iter().any(|e| e.which == Which::Scoring)
+                    && self.event_state.in_race(**participant)
+            })
+            .map(|(&participant, _)| participant)
+            .collect();
+        if retiring.is_empty() {
+            return Ok(());
+        }
+        let mut state = self.scoring_state.clone();
+        let mut players = self.players.clone();
+        let mut collected = Collected::default();
+        for participant in retiring {
+            self.retire(
+                &content,
+                &mut players,
+                &mut state,
+                participant,
+                Which::Scoring,
+                now_ms,
+                &mut collected,
+            )?;
+        }
+        self.finish_scoring(&content, players, state, collected, now_ms)
+    }
+
+    /// Tests: open the participant's free-roam scoring (acquisition and the
+    /// free-roam participant) on its ready car, as a free-roam pass would.
+    #[cfg(test)]
+    pub(in crate::net::players) fn open_free_roam_scoring(
+        &mut self,
+        participant: u16,
+        now_ms: u64,
+    ) -> Result<(), replication::Error> {
+        let content = self.scoring.clone().ok_or(replication::Error::Shape)?;
+        let car = self
+            .world_cars
+            .iter()
+            .find(|(_, (owner, ready))| *owner == participant && *ready)
+            .map(|(&car, _)| car)
+            .ok_or(replication::Error::Shape)?;
+        let mut state = self.scoring_state.clone();
+        let mut players = self.players.clone();
+        let mut collected = Collected::default();
+        self.open(
+            &content,
+            &players,
+            &mut state,
+            Target { participant, car },
+            now_ms,
+        )?;
+        for which in [Which::Acquisition, Which::Scoring] {
+            self.start(
+                &content,
+                &mut players,
+                &mut state,
+                participant,
+                which,
+                None,
+                now_ms,
+                &mut collected,
+            )?;
+        }
+        self.finish_scoring(&content, players, state, collected, now_ms)
+    }
+
+    /// Bank a pass's awards into durable credits, then commit its state
+    /// and world and flush the changes.
+    fn finish_scoring(
+        &mut self,
+        content: &Content,
+        players: Players,
+        mut state: State,
+        collected: Collected,
+        now_ms: u64,
+    ) -> Result<(), replication::Error> {
         // Bank awards into durable credits, one per participant.
         let thresholds = self
             .logic

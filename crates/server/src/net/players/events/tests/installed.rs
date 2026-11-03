@@ -1009,3 +1009,59 @@ fn the_029_nar_contest_story_paths_follow_the_score_rank() {
         won.story
     );
 }
+
+/// The event start retires the free-roam driving-style participant in the
+/// game mode's frame (official amy-full-r2: deleted at 99,996 ms with the
+/// mode's creation), while data acquisition keeps running.
+#[test]
+fn the_event_start_retires_the_free_roam_scoring_participant_in_the_mode_frame() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &prepared);
+    let scoring = scoring_for(&installed, &prepared);
+    let content = prepared.contents().next().unwrap().clone();
+    let mut h = harness(&world, Arc::new(content));
+    h.listener.scoring = Some(scoring);
+    let mut run = Run::default();
+    let mut now = 1_000;
+    // Free roam: acquisition and the free-roam participant on the ready car.
+    h.listener
+        .open_free_roam_scoring(h.participant, now)
+        .unwrap();
+    let free = |h: &Harness, which: crate::scoring::Which| {
+        h.listener.scoring_state.live[&h.participant]
+            .entities
+            .iter()
+            .find(|e| e.which == which)
+            .map(|e| e.ghost)
+    };
+    let driving = free(&h, crate::scoring::Which::Scoring).expect("free-roam participant");
+    let acquisition = free(&h, crate::scoring::Which::Acquisition).expect("acquisition");
+    assert!(h.listener.players.objects().get(driving).is_some());
+    let input = start_crossing(&h);
+    step(&mut h, vec![input], &mut run, &mut now);
+    let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
+        .area
+        .clone();
+    let started = step(&mut h, vec![logic(START, area[1])], &mut run, &mut now);
+    assert!(h.race().phase == Phase::Intro, "started");
+    // In the start's own step: the participant is gone, its deletion leaves
+    // with the mode, and acquisition stays.
+    assert!(
+        h.listener.players.objects().get(driving).is_none(),
+        "the free-roam participant outlived the game mode's frame"
+    );
+    assert!(h.listener.players.objects().get(acquisition).is_some());
+    assert_eq!(free(&h, crate::scoring::Which::Scoring), None);
+    assert!(
+        started.deleted().contains(&driving),
+        "{:?}",
+        started.deleted()
+    );
+    assert!(
+        !started.created().is_empty(),
+        "the mode is created in this step"
+    );
+}
