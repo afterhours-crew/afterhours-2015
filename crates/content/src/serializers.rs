@@ -96,6 +96,92 @@ mod tests {
     }
 
     #[test]
+    fn nocops_state_fields_preserve_neighbors_and_reject_unknown_classes() {
+        use crate::graph::{
+            Graph, Site,
+            tests::{Memory, local},
+        };
+        use nfs_frostbite::ebx::Value;
+        let mut memory = Memory::default();
+        let classes = [
+            "GameModeEntityData",
+            "SyncedFloatEntityData",
+            "BlockIfInExternalGameModeStateEntityData",
+            "InstanceGameModeResolverEntityData",
+            "BlockIfInPursuitGameModeStateEntityData",
+            "SyncedBoolEntityData",
+        ];
+        memory.put(
+            "mode",
+            0,
+            "GameModeBlueprint",
+            &[
+                ("Flags", Value::UInt32(1)),
+                (
+                    "Objects",
+                    Value::Array((1..=classes.len()).map(local).collect()),
+                ),
+            ],
+        );
+        for (ordinal, class) in classes.iter().enumerate() {
+            memory.put("mode", ordinal + 1, class, &[]);
+        }
+        let mut nodes = Graph::new(&mut memory).read(Site::root("mode")).unwrap();
+        let rules = crate::BuildIdentity::supported().participant_logic;
+        let (buses, fields) = crate::events::fields(&nodes, &rules, "GameModeEntityData").unwrap();
+        assert_eq!(buses, 1);
+        assert_eq!(
+            fields
+                .iter()
+                .map(|(site, _, kind)| (site.key.1, *kind))
+                .collect::<Vec<_>>(),
+            [
+                (1, Kind::GameModeRoot),
+                (2, Kind::FloatProperty),
+                (3, Kind::RpcReferences),
+                (5, Kind::RpcReferences),
+                (6, Kind::BoolProperty),
+            ]
+        );
+        for ordinal in 3..=5 {
+            let original = nodes[ordinal].object.class.clone();
+            nodes[ordinal].object.class = "UnverifiedBlockingStateEntityData".into();
+            assert!(crate::events::fields(&nodes, &rules, "GameModeEntityData").is_err());
+            nodes[ordinal].object.class = original;
+        }
+    }
+
+    #[test]
+    fn installed_nocops_profile_preserves_rpc_fields_and_channels() {
+        let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+            eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+            return;
+        };
+        let mut index =
+            AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+        let profile = index
+            .serializer_profile("gameplay/gamemodes/nocopsinstancegamemode")
+            .unwrap();
+        assert_eq!(
+            profile.kinds(),
+            [
+                Kind::GameModeRoot,
+                Kind::RpcReference,
+                Kind::RpcReference,
+                Kind::Rpc,
+                Kind::Rpc,
+                Kind::RpcReferences,
+                Kind::RpcReferences,
+                Kind::RpcReference,
+                Kind::RpcReference,
+                Kind::RpcReferences,
+                Kind::RpcReference,
+                Kind::RpcReferences,
+            ]
+        );
+    }
+
+    #[test]
     fn each_family_uses_its_own_rules_and_unknown_compositions_fail() {
         let assets = vec![
             blueprint(
