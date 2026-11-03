@@ -122,8 +122,32 @@ pub fn collect(
     {
         batch.ops.extend(message.ops);
     }
+    batch.ops.extend(record(snapshot, spot)?);
     batch.validate()?;
     Ok(Some(batch))
+}
+
+/// The menu record of a collected spot (E1285: every official `COLE` row has
+/// `RECN` = the decimal key and `TIME` 0; its `SCID` is the spot's committed
+/// snapshot). An account without the owned awards document has no records to
+/// add; a partial or malformed one is refused.
+fn record(snapshot: &Snapshot, spot: u32) -> Result<Vec<Op>, crate::inventory::Error> {
+    if !snapshot.tables.contains_key(&key("AfterhoursAwardsMeta")) {
+        return Ok(vec![]);
+    }
+    let mut state = crate::awards::State::load(snapshot).map_err(|_| nfs_storage::Error::Config)?;
+    if state.collectibles.contains_key(&spot) {
+        return Ok(vec![]);
+    }
+    state.collectibles.insert(
+        spot,
+        crate::awards::Record {
+            name: spot.to_string(),
+            screenshot: 0,
+            modified: 0,
+        },
+    );
+    Ok(state.operations().map_err(|_| nfs_storage::Error::Bounds)?)
 }
 
 #[cfg(test)]
@@ -272,6 +296,63 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(plain.ops.len(), 1);
+    }
+
+    /// With the owned awards document, a completion also records the spot's
+    /// menu record (E1285 `COLE`: `RECN` = decimal key, no screenshot yet,
+    /// `TIME` 0) in the same batch; other records are kept and a partial
+    /// document is refused.
+    #[test]
+    fn a_completion_records_its_menu_record_under_the_decimal_key() {
+        let mut empty = snapshot(&[]);
+        let mut state = crate::awards::State::default();
+        state.collectibles.insert(
+            5,
+            crate::awards::Record {
+                name: "5".into(),
+                screenshot: 77,
+                modified: 0,
+            },
+        );
+        for op in state.operations().unwrap() {
+            let Op::SetTable(id, table) = op else {
+                panic!("table writes")
+            };
+            empty.tables.insert(id, table);
+        }
+        let batch = collect(&empty, &part_catalog(), 3_037_363_975, Reward::default())
+            .unwrap()
+            .unwrap();
+        let mut after = empty.clone();
+        for op in &batch.ops {
+            if let Op::SetTable(id, table) = op {
+                after.tables.insert(*id, table.clone());
+            }
+        }
+        let records = crate::awards::State::load(&after).unwrap().collectibles;
+        assert_eq!(
+            records[&3_037_363_975],
+            crate::awards::Record {
+                name: "3037363975".into(),
+                screenshot: 0,
+                modified: 0
+            }
+        );
+        assert_eq!(records[&5].screenshot, 77, "other records are kept");
+        assert!(
+            collected(after.tables.get(&key(TABLE)))
+                .unwrap()
+                .contains(&3_037_363_975)
+        );
+        // Without the document only the row is written.
+        let plain = collect(&snapshot(&[]), &part_catalog(), 1, Reward::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(plain.ops.len(), 1);
+        // A partial document fails the completion.
+        let mut partial = empty.clone();
+        partial.tables.remove(&key("AfterhoursCollectibleRecords"));
+        assert!(collect(&partial, &part_catalog(), 2, Reward::default()).is_err());
     }
 
     /// Two accounts are separate. A write prepared from a stale snapshot never
