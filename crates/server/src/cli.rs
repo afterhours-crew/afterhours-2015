@@ -1248,7 +1248,9 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     match activities {
                         Ok(activities) => {
                             let assigned = prologue.as_ref().is_some_and(|p| {
-                                activities.check_volumes(&p.volumes.activities).is_ok()
+                                activities
+                                    .check_volumes(&p.volumes.activities, &p.volumes.spots)
+                                    .is_ok()
                             });
                             match progression.take() {
                                 Some(current) if assigned => {
