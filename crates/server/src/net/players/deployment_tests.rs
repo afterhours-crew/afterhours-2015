@@ -14,7 +14,7 @@ use nfs_world::{
     },
 };
 
-fn content() -> WorldContent {
+pub(super) fn content() -> WorldContent {
     content_with(None)
 }
 
@@ -551,7 +551,9 @@ fn sustained_driving_keeps_physics_and_minimap_in_one_bounded_frame() {
     listener.world_cars.insert(car, (participant, false));
     // At ten accepted reports per second, a second frame for the minimap
     // would grow the queue even with a conservative ten-frame/second drain.
-    let mut previous = None;
+    // The map follows the official cadence: moves publish once a second.
+    let mut previous: Option<Section> = None;
+    let mut map_published: Option<u64> = None;
     for step in 0..600u32 {
         // A missing optional map binding must neither reject valid movement
         // nor partially change the map. Repeated failure stays diagnosable;
@@ -582,11 +584,16 @@ fn sustained_driving_keeps_physics_and_minimap_in_one_bounded_frame() {
             .put_span(body.span());
         wire.align();
         if step == 300 {
-            // A full queue must roll back both position and echo admission;
-            // retrying the same sample after capacity returns publishes it.
-            listener
-                .pending
-                .resize(MAX_PENDING, previous.clone().unwrap());
+            // A queue full of ordering barriers must roll back both position
+            // and echo admission; retrying the same sample after capacity
+            // returns publishes it.
+            let mut barrier = previous.clone().unwrap();
+            barrier.setup = Some(Setup::Packed {
+                tag: None,
+                width: None,
+                axes: [None; 3],
+            });
+            listener.pending.resize(MAX_PENDING, barrier);
             let before = listener.players.objects().snapshot();
             assert!(!listener.frame(Queued {
                 advertised: None,
@@ -597,11 +604,25 @@ fn sustained_driving_keeps_physics_and_minimap_in_one_bounded_frame() {
             assert_eq!(listener.pending.len(), MAX_PENDING);
             listener.pending.clear();
         }
+        // A queue full of snapshots takes the next one into its tail instead
+        // of refusing the client frame (E1282).
+        let full_of_snapshots = step == 400;
+        if full_of_snapshots {
+            listener
+                .pending
+                .resize(MAX_PENDING, previous.clone().unwrap());
+        }
         assert!(listener.frame(Queued {
             advertised: None,
             frame: step as u16,
             data: wire.span()
         }));
+        if full_of_snapshots {
+            assert_eq!(listener.pending.len(), MAX_PENDING);
+            let tail = listener.pending.pop_back().unwrap();
+            listener.pending.clear();
+            listener.pending.push_back(tail);
+        }
         assert_eq!(
             listener.pending.len(),
             1,
@@ -621,8 +642,9 @@ fn sustained_driving_keeps_physics_and_minimap_in_one_bounded_frame() {
                 listener.players.objects().get(map).unwrap().current,
                 map_before
             );
-        } else if step > 0 {
-            assert!(section.records.iter().any(|r| r.id == map));
+        } else if map_published.is_none_or(|last| listener.world_ms - last >= 1000) {
+            assert!(section.records.iter().any(|r| r.id == map), "step {step}");
+            map_published = Some(listener.world_ms);
             let Update::ParticipantLocationMap(location) =
                 &listener.players.objects().get(map).unwrap().current
             else {
@@ -632,6 +654,8 @@ fn sustained_driving_keeps_physics_and_minimap_in_one_bounded_frame() {
                 location.groups.as_ref().unwrap()[0].entries[0].x,
                 nfs_world::replication::location_map::Coordinate::from_world(x).unwrap()
             );
+        } else if !full_of_snapshots {
+            assert!(!section.records.iter().any(|r| r.id == map), "step {step}");
         }
         assert_eq!(listener.refused, usize::from(step >= 300));
         previous = Some(section);
