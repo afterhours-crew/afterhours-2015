@@ -9,6 +9,9 @@ use nfs_world::replication::{Initial, Update, players::ai::GoalChanges};
 pub(super) struct Grid {
     pub racers: Racers,
     participants: Vec<u16>,
+    /// Every racer participant of the grid, released or not (the left
+    /// event's teardown waits for all of them).
+    pub(super) all: Vec<u16>,
     pub commands: Option<Commands>,
     route: Option<nfs_world::race_pacing::Route>,
     next_pacing: u64,
@@ -53,6 +56,7 @@ impl State {
             .values()
             .filter_map(|e| e.race.as_ref()?.ai.as_ref())
             .flat_map(|grid| &grid.racers.members)
+            .chain(self.teardown_members())
             .map(|member| {
                 let key = member.selection.car_key;
                 if players.ai_ids(HOST_SELECTOR as u8, persona, key) != Some(member.ids) {
@@ -86,6 +90,7 @@ impl State {
             .values()
             .filter_map(|e| e.race.as_ref()?.ai.as_ref())
             .flat_map(|grid| &grid.racers.members)
+            .chain(self.teardown_members())
             .filter_map(|member| {
                 let key = member.selection.car_key;
                 (players.ai_ids(HOST_SELECTOR as u8, persona, key) == Some(member.ids))
@@ -135,13 +140,15 @@ impl PlayerListener {
         out.messages.extend(created.messages);
         // These calls must follow every creation section, including the cars.
         out.rpcs.extend(created.calls);
+        let participants: Vec<u16> = created
+            .racers
+            .members
+            .iter()
+            .map(|m| m.ids.participant)
+            .collect();
         Ok(Some(Grid {
-            participants: created
-                .racers
-                .members
-                .iter()
-                .map(|m| m.ids.participant)
-                .collect(),
+            all: participants.clone(),
+            participants,
             racers: created.racers,
             commands: None,
             route: None,
@@ -696,7 +703,7 @@ impl PlayerListener {
         Ok(())
     }
 
-    fn event_ai_adopt(
+    pub(super) fn event_ai_adopt(
         &self,
         players: &mut Players,
         racers: &mut Racers,
