@@ -414,3 +414,61 @@ fn native_intf_truncates_toward_zero_and_refuses_out_of_range_values() {
         Err(Error::UninitializedRegister)
     );
 }
+
+/// The activity targets' Math 41 shape (activities lane): a Boolean input,
+/// its negation, `intb`, an integer product and difference; and the launch
+/// logics' `cos` and `floatb`.
+#[test]
+fn boolean_inputs_conversions_products_and_cosine_evaluate() {
+    let target = Program::new(vec![
+        i(0, Operation::InputInteger(10)),
+        i(0, Operation::InputBoolean(11)),
+        i(1, Operation::NotBoolean(0)),
+        i(1, Operation::IntegerFromBoolean(1)),
+        i(0, Operation::BinaryInteger(IntegerOp::Multiply, 0, 1)),
+        i(2, Operation::IntegerFromBoolean(0)),
+        i(0, Operation::BinaryInteger(IntegerOp::Subtract, 0, 2)),
+        ret(Register::Integer(0)),
+    ])
+    .unwrap();
+    assert_eq!(
+        target.inputs().collect::<Vec<_>>(),
+        [(10, Type::Integer), (11, Type::Boolean)]
+    );
+    let run = |collected: bool| {
+        target.evaluate(|port, _| match port {
+            10 => Some(Value::Integer(3000)),
+            11 => Some(Value::Boolean(collected)),
+            _ => None,
+        })
+    };
+    assert_eq!(run(false), Ok(Some(Value::Integer(3000))));
+    assert_eq!(run(true), Ok(Some(Value::Integer(-1))));
+    assert_eq!(
+        target.evaluate(|_, _| None),
+        Err(Error::MissingInput),
+        "a missing Boolean input aborts"
+    );
+    let angle = Program::new(vec![
+        i(0, Operation::Float(std::f32::consts::FRAC_PI_4)),
+        i(0, Operation::Cosine(0)),
+        i(0, Operation::Boolean(true)),
+        i(1, Operation::FloatFromBoolean(0)),
+        i(0, Operation::BinaryFloat(FloatOp::Add, 0, 1)),
+        ret(Register::Float(0)),
+    ])
+    .unwrap();
+    let Ok(Some(Value::Float(value))) = angle.evaluate(|_, _| None) else {
+        panic!("float")
+    };
+    assert!((value - (1. + std::f32::consts::FRAC_1_SQRT_2)).abs() < 1e-6);
+    // Type errors are refused when the program is built.
+    assert!(
+        Program::new(vec![
+            i(0, Operation::Integer(1)),
+            i(0, Operation::NotBoolean(0)),
+            ret(Register::Boolean(0)),
+        ])
+        .is_err()
+    );
+}

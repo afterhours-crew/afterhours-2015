@@ -392,6 +392,9 @@ impl PlayerListener {
         if let crate::net::items::story::Action::Collect { key } = request.action {
             self.collectibles.failed(key);
         }
+        if let crate::net::items::story::Action::Activity { key, .. } = request.action {
+            self.activity_runs.failed(key);
+        }
         if let crate::net::items::story::Action::UnlockMessage { hash, signal } = request.action {
             self.unlock_notifications.failed(hash, signal);
         }
