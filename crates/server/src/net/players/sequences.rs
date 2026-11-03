@@ -50,6 +50,9 @@ impl PlayerListener {
         self.advance_collectibles(world_ms).inspect_err(|error| {
             tracing::warn!(?error, world_ms, "collectible update rejected");
         })?;
+        self.advance_activities(world_ms).inspect_err(|error| {
+            tracing::warn!(?error, world_ms, "activity update rejected");
+        })?;
         self.advance_crashes(world_ms).inspect_err(|error| {
             tracing::warn!(?error, world_ms, "crash recovery update rejected");
         })?;

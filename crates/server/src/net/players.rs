@@ -19,6 +19,10 @@ use nfs_world::{
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 mod activation;
 mod activities;
+// Free-roam activity runs (speed runs, drift corners): `crate::activities`.
+mod activity_runs;
+// The runs' replicated game modes and logics (`activity_runs`).
+mod activity_modes;
 mod challenges;
 mod client_info;
 mod collectibles;
@@ -135,6 +139,7 @@ pub(super) struct PlayerListener {
     distance: driving_distance::State,
     seen_points: map_points::State,
     collectibles: collectibles::State,
+    activity_runs: activity_runs::State,
     objective_timers: BTreeMap<u16, crate::progression::timers::State>,
     active_invitations: active_invitations::State,
     unlock_notifications: unlock_notifications::State,
@@ -1075,6 +1080,7 @@ impl PlayerListener {
             distance: driving_distance::State::default(),
             seen_points: map_points::State::default(),
             collectibles: collectibles::State::default(),
+            activity_runs: activity_runs::State::default(),
             objective_timers: BTreeMap::new(),
             active_invitations: active_invitations::State::default(),
             unlock_notifications: unlock_notifications::State::default(),
@@ -1670,6 +1676,9 @@ impl Listener for PlayerListener {
         let mut intro_composites = self.intro_composites.clone();
         let mut unsupported_logic = 0;
         let mut event_inputs = Vec::new();
+        let mut activity_checkpoints = Vec::new();
+        let mut activity_mode_inputs = Vec::new();
+        let mut cinematic_prompts = Vec::new();
         let mut glass = self.glass.clone();
         let mut customization = self.customization.clone();
         customization.retain_ghosts(|id| players.objects().get(id).is_some());
@@ -1787,6 +1796,11 @@ impl Listener for PlayerListener {
                         &mut responses,
                     )?
                 {
+                    continue;
+                }
+                // An activity run's in-run leave or restart choice.
+                if let Some(choice) = self.activity_mode_choice(&message) {
+                    activity_mode_inputs.push(choice);
                     continue;
                 }
                 if self.event_claims_logic(&message) {
@@ -2783,9 +2797,36 @@ impl Listener for PlayerListener {
                 Ok(false) => {}
                 Err(error) => return self.refuse_rpc(error, body),
             }
+            // A cinematic collectible's accepted prompt (`activity_runs`).
+            match self.cinematic_prompt(&players, body) {
+                Ok(Some(accept)) => {
+                    cinematic_prompts.push(accept);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => return self.refuse_rpc(error, body),
+            }
             match self.collectible_prompt(&players, body) {
                 Ok(true) => continue,
                 Ok(false) => {}
+                Err(error) => return self.refuse_rpc(error, body),
+            }
+            // A replicated activity's leave request or collision report.
+            match self.activity_mode_input(&players, body) {
+                Ok(Some(input)) => {
+                    activity_mode_inputs.push(input);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => return self.refuse_rpc(error, body),
+            }
+            // A speed run's checkpoint crossing (`activity_runs`).
+            match self.activity_checkpoint(&players, body) {
+                Ok(Some(crossing)) => {
+                    activity_checkpoints.push(crossing);
+                    continue;
+                }
+                Ok(None) => {}
                 Err(error) => return self.refuse_rpc(error, body),
             }
             if let Some(activation) = &mut world_activation {
@@ -3662,6 +3703,16 @@ impl Listener for PlayerListener {
         self.pending_rpcs.extend(responses);
         self.pending_intro_presentation
             .extend(deferred_presentation);
+        for (car, checkpoint, seconds) in activity_checkpoints {
+            self.activity_runs
+                .queue_checkpoint(car, checkpoint, seconds);
+        }
+        for (participant, key) in cinematic_prompts {
+            self.activity_runs.queue_prompt(participant, key);
+        }
+        for input in activity_mode_inputs {
+            self.activity_runs.queue_mode_input(input);
+        }
         for input in event_inputs {
             if self.event_state.inputs.len() >= events::MAX_INPUTS {
                 tracing::warn!("owned event input queue full; input dropped");
