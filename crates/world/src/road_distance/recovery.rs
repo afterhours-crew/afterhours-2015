@@ -158,6 +158,20 @@ impl Network {
         target: &Target,
         step: f32,
     ) -> Result<Option<Vec<[f32; 3]>>, Error> {
+        Ok(self
+            .path_locations(from, target, step)?
+            .map(|locations| locations.iter().map(Location::point).collect()))
+    }
+
+    /// The route locations behind `path_samples`: each sample keeps the
+    /// segment and offset of the route lane that produced it, which the
+    /// nearest-road query can resolve to another lane near a junction.
+    pub fn path_locations(
+        &self,
+        from: Location,
+        target: &Target,
+        step: f32,
+    ) -> Result<Option<Vec<Location>>, Error> {
         if !(1.0..=1_000.).contains(&finite(step)?) {
             return Err(Error::Bound);
         }
@@ -179,17 +193,32 @@ impl Network {
                 } else {
                     piece.from - along
                 };
-                out.push(spline.at(offset));
+                out.push(Location {
+                    segment: piece.segment,
+                    offset,
+                    point: spline.at(offset),
+                });
                 along += step;
             }
             carry = along - length;
         }
-        out.push(
-            self.segments[target.location.segment]
-                .spline
-                .at(target.location.offset),
-        );
+        let end = target.location;
+        out.push(Location {
+            point: self.segments[end.segment].spline.at(end.offset),
+            ..end
+        });
         Ok(Some(out))
+    }
+
+    /// The lane that holds a segment, or None for an unknown segment.
+    pub fn lane(&self, segment: usize) -> Option<usize> {
+        self.segments.get(segment).map(|s| s.lane)
+    }
+
+    /// The location's lane end nodes with the road distance to each, as the
+    /// distance query uses them (lane start first).
+    pub fn endpoint_distances(&self, location: Location) -> Result<[(usize, f32); 2], Error> {
+        self.endpoints(location)
     }
 
     pub fn recovery(

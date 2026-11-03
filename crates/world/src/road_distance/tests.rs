@@ -250,3 +250,55 @@ fn candidate_bounds_precede_weighted_nearest_comparison() {
     .unwrap();
     assert_eq!(network.locate(position).unwrap().unwrap().segment(), 0);
 }
+
+/// A route through a junction where a second lane leaves the shared node:
+/// near the node the leaving lane can be the nearest road, so a position on
+/// the route locates onto it and its road distance is measured through the
+/// node from there. The route locations keep the lane that produced each
+/// sample, and the endpoint distances name the shared node.
+#[test]
+fn path_locations_keep_the_route_lane_through_a_junction() {
+    let network = Network::new(
+        4,
+        vec![
+            lane(0, 1, vec![0]),
+            lane(1, 2, vec![1]),
+            lane(1, 3, vec![2]),
+        ],
+        vec![
+            straight([0.; 3], [50., 0., 0.], 50.),
+            straight([50., 0., 0.], [100., 0., 0.], 50.),
+            straight([50., 0., 0.], [100., 0., 5.], 50.),
+        ],
+        grid(3),
+    )
+    .unwrap();
+    let from = network.locate([10., 0., 0.]).unwrap().unwrap();
+    let to = network.locate([90., 0., 0.]).unwrap().unwrap();
+    let target = network.prepare_target(to).unwrap();
+    let locations = network.path_locations(from, &target, 10.).unwrap().unwrap();
+    let samples = network.path_samples(from, &target, 10.).unwrap().unwrap();
+    assert_eq!(locations.len(), samples.len());
+    for (location, sample) in locations.iter().zip(&samples) {
+        assert_eq!(location.point(), *sample);
+        assert_ne!(
+            location.segment(),
+            2,
+            "the route never uses the leaving lane"
+        );
+    }
+    let segments: Vec<_> = locations.iter().map(|l| l.segment()).collect();
+    assert_eq!(segments, [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]);
+    assert_eq!(locations.last().unwrap().offset(), 40.);
+    assert_eq!(network.lane(0), Some(0));
+    assert_eq!(network.lane(2), Some(2));
+    assert_eq!(network.lane(3), None);
+    let leaving = network.locate([53., 0., 0.2]).unwrap().unwrap();
+    assert_eq!(leaving.segment(), 2);
+    let [(start, before), (end, after)] = network.endpoint_distances(leaving).unwrap();
+    assert_eq!((start, end), (1, 3));
+    assert!((before - 3.).abs() < 0.05 && (after - 47.).abs() < 0.05);
+    // Measured from the leaving lane, the distance runs back through node 1.
+    let distance = network.distance(leaving, &target).unwrap().unwrap();
+    assert!((distance - (before + 40.)).abs() < 0.01);
+}
