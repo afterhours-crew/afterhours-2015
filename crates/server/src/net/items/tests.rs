@@ -169,6 +169,11 @@ fn unsupported_file_and_items_warn_without_payloads_or_storage_access() {
         transfer(&mut listener, 1, b"Items", vec![0; 5]);
         exchanges.start(&mut listener, 0, Timestamp(0));
         assert!(!exchanges.working());
+        // An unknown operation completes as a rejected transaction (E1130).
+        assert_eq!(
+            exchanges.pending[1].as_ref().unwrap().bytes,
+            [0, 0, 0, 0, 3]
+        );
         assert_eq!(repo.snapshot(account(3)), Err(nfs_storage::Error::Absent));
     });
     assert_eq!(output.matches("WARN").count(), 2, "{output}");
@@ -733,4 +738,226 @@ async fn queued_notifications_go_out_one_at_a_time_ahead_of_requests() {
     assert_eq!(exchanges.pending[0].take().unwrap().bytes, [2]);
     exchanges.start(&mut listener, 0, Timestamp(0));
     assert!(exchanges.working());
+}
+
+/// Take the reply a request left for the client and free its handler.
+fn take_reply(exchanges: &mut Exchanges, index: usize) -> Option<Vec<u8>> {
+    let reply = exchanges.pending[index].take().map(|c| c.bytes);
+    exchanges.started[index] = None;
+    reply
+}
+
+/// E1130 regression: the parts-inbox claim (operation 0x20, one part: 25
+/// bytes) and every other operation the server did not model got no reply,
+/// which left the client's File and the game's loading screen waiting. The
+/// claim is now answered by the account worker (see the claim tests); every
+/// other unmodeled or malformed request gets the rejected transaction at once
+/// and nothing touches the account.
+#[test]
+fn every_unmodeled_items_operation_gets_the_rejected_transaction() {
+    let repo = Arc::new(MemoryRepository::default());
+    let service = Service::new(repo.clone(), catalog());
+    let mut exchanges = Exchanges::new(Some(service.bind(account(5))), 3);
+    let mut listener = PlayerListener::new(999);
+    let claim = items::ClaimRequest {
+        sequence: 0x0102_0304,
+        items: vec![95],
+        owner: 12,
+    }
+    .encode()
+    .unwrap();
+    assert_eq!(claim.len(), 25);
+    // Award: sequence, 1, a counted GUID list, the owner and the item state.
+    let mut award = vec![7, 0, 0, 0, items::AWARD_ITEMS, 1, 0, 0, 0];
+    award.extend([0xab; 16]);
+    award.extend(12u64.to_le_bytes());
+    award.push(items::OWNED);
+    // Update carries a reflected object that is not decoded.
+    let update = vec![8, 0, 0, 0, items::UPDATE_ITEMS, 1, 2, 3, 4, 5, 6];
+    let unknown = vec![9, 0, 0, 0, 0x40, 0xff];
+    let mut truncated_claim = claim.clone();
+    truncated_claim[0] = 10;
+    truncated_claim.truncate(20);
+    for (bytes, sequence) in [
+        (award, [7, 0, 0, 0]),
+        (update, [8, 0, 0, 0]),
+        (unknown, [9, 0, 0, 0]),
+        (truncated_claim, [10, 3, 2, 1]),
+        // A load with a trailing byte is malformed, not silent.
+        (vec![11, 0, 0, 0, items::LOAD_INVENTORY, 0], [11, 0, 0, 0]),
+    ] {
+        transfer(&mut listener, 0, b"Items", bytes);
+        exchanges.start(&mut listener, 0, Timestamp(0));
+        assert!(!exchanges.working());
+        let reply = take_reply(&mut exchanges, 0).expect("a reply");
+        assert_eq!(reply, [sequence.as_slice(), &[items::REJECTED]].concat());
+    }
+    // A request without a sequence cannot be answered; it is consumed.
+    transfer(&mut listener, 0, b"Items", vec![1, 2, 3]);
+    exchanges.start(&mut listener, 0, Timestamp(0));
+    assert!(take_reply(&mut exchanges, 0).is_none());
+    assert!(listener.take_file(0).is_none());
+    assert_eq!(repo.snapshot(account(5)), Err(nfs_storage::Error::Absent));
+}
+
+/// A purchase the session cannot serve yet (owned inventory not loaded, or no
+/// offers configured) is refused with a reply instead of left waiting.
+#[tokio::test]
+async fn an_unservable_purchase_is_rejected_not_left_waiting() {
+    let repo = Arc::new(MemoryRepository::default());
+    let service = Service::new(repo.clone(), catalog());
+    let purchase = items::PurchaseRequest {
+        sequence: 31,
+        owner: 5,
+        selection: items::PurchaseSelection::Items(vec![1]),
+    }
+    .encode()
+    .unwrap();
+    let mut exchanges = Exchanges::new(Some(service.bind(account(6))), 3);
+    let mut listener = PlayerListener::new(999);
+    assert!(!listener.purchase_ready());
+    transfer(&mut listener, 1, b"Items", purchase.clone());
+    exchanges.start(&mut listener, 0, Timestamp(0));
+    assert!(!exchanges.working());
+    assert_eq!(take_reply(&mut exchanges, 1).unwrap(), [31, 0, 0, 0, 3]);
+    // Without offers the worker answers nothing; the File still completes.
+    let profile = service.bind(account(6));
+    assert!(
+        profile
+            .answer(purchase, Timestamp(0))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    exchanges
+        .jobs
+        .spawn(async { (1, items::PURCHASE_ITEMS, Some([32, 0, 0, 0, 3]), Ok(None)) });
+    exchanges.started[1] = Some(0);
+    assert!(exchanges.completed(&mut listener).await);
+    assert_eq!(take_reply(&mut exchanges, 1).unwrap(), [32, 0, 0, 0, 3]);
+    assert_eq!(repo.snapshot(account(6)), Err(nfs_storage::Error::Absent));
+}
+
+/// Without an Items service the request still completes.
+#[test]
+fn an_unconfigured_items_service_rejects_instead_of_hanging() {
+    let mut exchanges = Exchanges::new(None, 3);
+    let mut listener = PlayerListener::new(999);
+    transfer(&mut listener, 0, b"Items", request(44));
+    exchanges.start(&mut listener, 0, Timestamp(0));
+    assert_eq!(take_reply(&mut exchanges, 0).unwrap(), [44, 0, 0, 0, 3]);
+}
+
+fn claim_catalog() -> Arc<InventoryCatalog> {
+    let car = Definition {
+        class: DefinitionClass::RaceVehicleItemData,
+        buy_price: 100,
+        sell_price: 50,
+        quantity: 1,
+        ownership_level: OwnershipLevel::Owned,
+        flags: DefinitionFlags::default(),
+        sub_items: vec![],
+        additional_items: vec![],
+        default_derived: Some(Derived::decode(items::Layout::RaceVehicle, &[0; 68]).unwrap()),
+    };
+    let part = Definition {
+        class: DefinitionClass::CurrencyItemData,
+        buy_price: 5,
+        sell_price: 2,
+        quantity: 1,
+        ownership_level: OwnershipLevel::Claimable,
+        flags: DefinitionFlags::default(),
+        sub_items: vec![],
+        additional_items: vec![],
+        default_derived: Some(Derived::Empty),
+    };
+    Arc::new(InventoryCatalog::new([([1; 16], car), ([7; 16], part)], vec![[1; 16]]).unwrap())
+}
+
+/// A claim of a claimable part into the account's car commits, then replies
+/// `seq | 2 | len | collection` with the part alone (owned, owner = the car);
+/// a repeat, a foreign owner or an unknown id gets `seq | 3` and changes
+/// nothing (E1130's claim no longer hangs or shows "claim failed").
+#[tokio::test]
+async fn a_parts_inbox_claim_commits_then_replies_with_the_owned_part() {
+    let repo = Arc::new(MemoryRepository::default());
+    let catalog = claim_catalog();
+    let service = Service::new(repo.clone(), catalog.clone());
+    let profile = service.bind(account(8));
+    profile
+        .answer(request(1), Timestamp(0))
+        .await
+        .unwrap()
+        .unwrap();
+    let loaded = repo.snapshot(account(8)).unwrap();
+    let car = loaded.items.keys().next().unwrap().get();
+    let d = catalog.definition(&[7; 16]).unwrap();
+    repo.apply(
+        account(8),
+        &Batch {
+            id: 9,
+            expected_generation: loaded.generation,
+            ops: vec![Op::Insert(nfs_storage::ItemRecord {
+                id: nfs_storage::ItemId::new(95).unwrap(),
+                definition: nfs_storage::DefinitionGuid([7; 16]),
+                owner: None,
+                state: items::CLAIMABLE,
+                buy_price: d.buy_price,
+                sell_price: d.sell_price,
+                default_items: vec![],
+                sub_items: vec![],
+                derived: vec![],
+            })],
+        },
+        Timestamp(1),
+    )
+    .unwrap();
+    let claim = |sequence, owner| {
+        items::ClaimRequest {
+            sequence,
+            items: vec![95],
+            owner,
+        }
+        .encode()
+        .unwrap()
+    };
+    for (sequence, owner) in [(20, 95), (21, 0), (22, 777)] {
+        let refused = profile
+            .answer(claim(sequence, owner), Timestamp(2))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(refused.kind, ReplyKind::Rejected);
+        assert_eq!(refused.reply.bytes, [sequence as u8, 0, 0, 0, 3]);
+    }
+    let before = repo.snapshot(account(8)).unwrap();
+    let done = profile
+        .answer(claim(23, car), Timestamp(3))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.kind, ReplyKind::Claim);
+    assert_eq!(&done.reply.bytes[..5], &[23, 0, 0, 0, 2]);
+    let reply = items::PurchaseReply::decode(&done.reply.bytes, catalog.bindings()).unwrap();
+    let claimed = reply.purchased.unwrap();
+    assert_eq!(claimed.roots, [95]);
+    assert_eq!(claimed.items.len(), 1, "the vehicle record is not included");
+    assert_eq!(
+        (claimed.items[&95].state, claimed.items[&95].owner),
+        (items::OWNED, car)
+    );
+    let after = repo.snapshot(account(8)).unwrap();
+    assert_eq!(
+        after.generation,
+        before.generation + 1,
+        "committed before the reply"
+    );
+    assert_eq!(done.items.items[&95].state, items::OWNED);
+    let repeat = profile
+        .answer(claim(24, car), Timestamp(4))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(repeat.reply.bytes, [24, 0, 0, 0, 3]);
+    assert_eq!(repo.snapshot(account(8)).unwrap(), after);
 }

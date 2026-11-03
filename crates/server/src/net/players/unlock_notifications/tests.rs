@@ -227,6 +227,7 @@ async fn worker_delivery_waits_for_commit_and_capacity_then_restores_and_reads_t
         power: vec![],
         result: vec![],
         unlocks: None,
+        unrestored: Default::default(),
     }
     .with_unlocks(plan)
     .unwrap();
