@@ -1362,3 +1362,118 @@ async fn a_donor_car_runs_its_game_mode_around_its_commit() {
     assert_eq!(deleted, [run.logic.unwrap(), gm]);
     assert!(listener.players.objects().get(gm).is_none());
 }
+
+/// A vista's accepted prompt replicates its cinematic game mode (E1285,
+/// 16/16): the mode holding the participant in its sequence-spawner and
+/// participant states with its vista logic in the frame after the accept,
+/// the launcher call 0.8 s later, the result after the vista logic's 2 s,
+/// and at +6 s the end (spawner state leave, final state join, root
+/// method one) with the vista logic's deletion; the mode goes 0.15 s later.
+/// No offer while the mode lives.
+#[test]
+fn a_vista_runs_its_cinematic_game_mode() {
+    use nfs_content::events::Field;
+    use nfs_world::replication::entity::Kind;
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let mut source = donut_mode_content_source();
+    let mut mode = source.spots[0].mode.take().unwrap();
+    for class in [
+        "ParticipantSequenceSpawnerGameModeStateEntityData",
+        "ParticipantStateEntityData",
+    ] {
+        let mut field: Field = mode.game_mode.layout.fields[1].clone();
+        field.class = class.into();
+        field.kind = Kind::RpcReferences;
+        mode.game_mode.layout.fields.push(field);
+    }
+    for logic in &mut mode.logics {
+        if logic.layout.blueprint == crate::collectibles::modes::tests::LOGIC {
+            logic.layout.blueprint = "gameplay/collectibles/vistaparticipantlogic".into();
+        }
+    }
+    let vista = key("Vista_101");
+    source
+        .spots
+        .iter_mut()
+        .find(|s| s.key == vista)
+        .unwrap()
+        .mode = Some(mode);
+    let content = crate::collectibles::Content::new(source).unwrap();
+    let mut progression = (**listener.progression.as_ref().unwrap()).clone();
+    progression.collectibles = Some(Arc::new(content.clone()));
+    listener.progression = Some(Arc::new(progression));
+    let none = BTreeSet::new();
+    let scene = listener.players.objects().scene(SCENE).unwrap();
+    listener.world_ms = 1_000;
+    listener.collectibles.accept(participant, vista);
+    listener.advance_cinematics(&content, &none, 1_000).unwrap();
+    let launched = entries(&mut listener);
+    assert_eq!(launched[0].0, [(2, 3399), (1, 3404)]);
+    let run = listener.collectibles.runs[&(participant, vista)].clone();
+    let gm = run.game_mode.unwrap();
+    let Some(replication::Initial::Entity { fields, .. }) = listener
+        .players
+        .objects()
+        .get(gm)
+        .map(|o| o.initial.clone())
+    else {
+        panic!("mode")
+    };
+    let held: Vec<usize> = fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            matches!(f, nfs_world::replication::entity::Initial::RpcReferences { references, .. }
+                if references == &vec![participant])
+        })
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(held, [8, 9], "the spawner and participant states hold it");
+    // No offer while the mode lives.
+    assert!(offer_pass(&mut listener, &[(participant, site(15))], &none, Some(1.)).is_empty());
+    listener
+        .advance_spot_modes(&content, &none, &[], 1_799)
+        .unwrap();
+    assert!(entries(&mut listener).is_empty());
+    listener
+        .advance_spot_modes(&content, &none, &[], 1_800)
+        .unwrap();
+    let launcher = listener
+        .players
+        .objects()
+        .scene_endpoint(SCENE, 34)
+        .unwrap()
+        .1;
+    assert_eq!(
+        entries(&mut listener),
+        [(vec![], vec![], vec![(scene, launcher, 4, Some(gm))])]
+    );
+    listener.advance_cinematics(&content, &none, 3_000).unwrap();
+    assert_eq!(listener.story_pending.len(), 1, "the result after 2 s");
+    listener
+        .advance_spot_modes(&content, &none, &[], 7_000)
+        .unwrap();
+    assert_eq!(
+        entries(&mut listener),
+        [(
+            vec![],
+            vec![run.logic.unwrap()],
+            vec![
+                (gm, 8, 1, Some(participant)),
+                (gm, 2, 0, Some(participant)),
+                (gm, 0, 1, None)
+            ]
+        )]
+    );
+    listener
+        .advance_spot_modes(&content, &none, &[], 7_150)
+        .unwrap();
+    assert_eq!(entries(&mut listener), [(vec![], vec![gm], vec![])]);
+    assert!(listener.collectibles.runs.is_empty());
+    assert_eq!(
+        offer_pass(&mut listener, &[(participant, site(15))], &none, Some(1.)),
+        [(VISTA_OFFER, true)],
+        "offered again once the mode is gone"
+    );
+}

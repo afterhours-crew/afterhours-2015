@@ -18,8 +18,11 @@
 //! spot's game mode: a donor car completes at once (E1285: collected 0.3-0.5 s
 //! after the accept, its game mode lives 0.2 s), a vista or urbex spot when
 //! the cinematic's `vistaparticipantlogic` delay has run (2 s; E1285:
-//! 2.1-2.4 s). The donut game mode is replicated (`modes`); the donor-car,
-//! vista and urbex game modes are not yet.
+//! 2.1-2.4 s). Every family's game mode is replicated (`modes`). Not yet
+//! replicated around the vista and urbex cinematic: the membership leave
+//! and rejoin with the events, collectibles and activities gates, the test
+//! sequence, the in-mode and cooldown logics, the scripted-input goal and
+//! the sound logic swap.
 use super::*;
 use crate::net::items::story::{Action, Request};
 use nfs_content::events::discovery::Endpoint as Site;
@@ -261,6 +264,7 @@ impl PlayerListener {
                     let Some(seconds) = content.cinematic_seconds() else {
                         continue;
                     };
+                    self.cinematic_launch(content, participant, key)?;
                     if self.collectibles.cinematics.len() >= crate::collectibles::MAX_TRACKED {
                         tracing::warn!(
                             participant,
@@ -317,12 +321,26 @@ impl PlayerListener {
             let Some(spot) = content.spot_at_volume(site) else {
                 continue;
             };
+            // No offer while a cinematic holds the participant: its result
+            // is due, or its replicated mode still runs (E1285: the prompt
+            // comes back only after the cinematic's rejoin).
             if spot.offer.is_none()
                 || self
                     .collectibles
                     .cinematics
                     .keys()
                     .any(|(p, _)| *p == participant)
+                || self.collectibles.runs.iter().any(|(&(p, k), run)| {
+                    p == participant
+                        && run.game_mode.is_some()
+                        && content.spot(k).is_some_and(|s| {
+                            matches!(
+                                s.family,
+                                nfs_content::collectibles::Family::Vista
+                                    | nfs_content::collectibles::Family::Urbex
+                            )
+                        })
+                })
             {
                 continue;
             }

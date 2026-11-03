@@ -52,6 +52,13 @@ pub(in crate::net::players) const ADD_TO_SET: &str =
 pub(in crate::net::players) const PARTICIPANT_LOGIC: &str =
     "gameplay/collectibles/donutparticipantlogic";
 const DONOR_LOGIC: &str = "gameplay/collectibles/donorcarparticipantlogic";
+const CINEMATIC_LOGIC: &str = "gameplay/collectibles/vistaparticipantlogic";
+/// From the cinematic mode's creation to the launcher call (E1285: the
+/// call lands at the tail of the membership leaves, +0.8 s).
+const CINEMATIC_LAUNCH_MS: u64 = 800;
+/// From the creation to the mode's end (E1285 16/16: the test sequence's
+/// end at +6.0 s, content `testparticipantstatesequence` Delay 6.0).
+const CINEMATIC_END_MS: u64 = 6_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::net::players) enum Phase {
@@ -77,6 +84,9 @@ pub(in crate::net::players) struct Run {
     pub delete_at: Option<u64>,
     /// The participant's leave was seen at this time.
     pub left_at: Option<u64>,
+    /// A cinematic mode's end, until it is sent; a cinematic runs on while
+    /// the participant is outside the spot's volume.
+    pub end_at: Option<u64>,
 }
 
 /// One end frame: calls (fires included) in their official order, the HUD
@@ -126,7 +136,7 @@ impl PlayerListener {
             };
             let still = inside.contains(&(participant, spot.volume))
                 && players.objects().get(participant).is_some();
-            if still {
+            if still || run.end_at.is_some() || spot.family != Family::Donut {
                 continue;
             }
             match run.phase {
@@ -194,6 +204,21 @@ impl PlayerListener {
         // Launcher calls and mode deletions that are due.
         let mut calls = vec![];
         let mut gone = vec![];
+        let due: Vec<(u16, u32)> = runs
+            .iter()
+            .filter(|(_, r)| r.end_at.is_some_and(|at| world_ms >= at))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in due {
+            let Some(run) = runs.get_mut(&id) else {
+                continue;
+            };
+            let frame = self.cinematic_end(modes, &mut players, run, id)?;
+            run.end_at = None;
+            run.phase = Phase::Ended;
+            run.delete_at = Some(world_ms + DELETE_DELAY_MS);
+            entries.push(frame);
+        }
         for (&(_, key), run) in runs.iter_mut() {
             if let (Some(at), Some(gm)) = (run.launch_at, run.game_mode)
                 && world_ms >= at
@@ -286,6 +311,7 @@ impl PlayerListener {
             phase: Phase::Running,
             delete_at: None,
             left_at: None,
+            end_at: None,
         };
         Ok((run, records))
     }
@@ -428,6 +454,7 @@ impl PlayerListener {
                 phase: Phase::Crediting,
                 delete_at: None,
                 left_at: None,
+                end_at: None,
             },
         );
         if let Some(ghost) = message_ghost {
@@ -435,6 +462,103 @@ impl PlayerListener {
         }
         self.queue_entries([(section_of(records, vec![]), vec![])]);
         Ok(true)
+    }
+
+    /// A vista or urbex spot's accepted prompt (E1285, 16/16): in the next
+    /// frame the host creates the cinematic game mode (the participant in
+    /// its sequence-spawner and participant states) and the mode's
+    /// `vistaparticipantlogic`; the launcher learns the mode after the
+    /// membership leaves (+0.8 s); the result (collected notification,
+    /// counter, message logic) follows the vista logic's 2 s delay through
+    /// `advance_cinematics`; at the test sequence's end (+6.0 s) the vista
+    /// logic goes and the mode ends (sequence-spawner state leave, final
+    /// state join, root method 1), and the mode goes 0.15 s later.
+    /// `Ok(false)` without the spot's mode.
+    pub(in crate::net::players) fn cinematic_launch(
+        &mut self,
+        content: &crate::collectibles::Content,
+        participant: u16,
+        key: u32,
+    ) -> Result<bool, replication::Error> {
+        let modes = content.modes();
+        let (Some(logic), Some((members, _, _))) = (
+            modes.logic_index(key, CINEMATIC_LOGIC),
+            modes.cinematic_states(key),
+        ) else {
+            return Ok(false);
+        };
+        if self.collectibles.runs.contains_key(&(participant, key))
+            || self.collectibles.runs.len() >= crate::collectibles::MAX_TRACKED
+            || self.pending_entries.len() >= MAX_PENDING
+        {
+            return Ok(false);
+        }
+        let mut players = self.players.clone();
+        let start = self.event_seconds(self.world_ms).unwrap_or_default();
+        let gm = modes.game_mode_holding(key, players.objects(), participant, start, members)?;
+        let mut records = players.spawn_entities(vec![gm], modes.creation_content()?)?;
+        let gm = records[0].id;
+        let pl = modes.logic(
+            key,
+            logic,
+            players.objects(),
+            participant,
+            Some(gm),
+            &|_, _| None,
+        )?;
+        records.extend(players.spawn_entities(vec![pl], modes.creation_content()?)?);
+        self.players = players;
+        self.collectibles.runs.insert(
+            (participant, key),
+            Run {
+                game_mode: Some(gm),
+                hud: None,
+                add_to_set: None,
+                logic: Some(records[1].id),
+                launch_at: Some(self.world_ms + CINEMATIC_LAUNCH_MS),
+                phase: Phase::Running,
+                delete_at: None,
+                left_at: None,
+                end_at: Some(self.world_ms + CINEMATIC_END_MS),
+            },
+        );
+        self.queue_entries([(section_of(records, vec![]), vec![])]);
+        Ok(true)
+    }
+
+    /// The cinematic's end frame: the vista logic goes; the sequence-spawner
+    /// state's leave and the final state's join, then the root's method 1.
+    fn cinematic_end(
+        &self,
+        modes: &Modes,
+        players: &mut Players,
+        run: &mut Run,
+        (participant, key): (u16, u32),
+    ) -> Result<EndFrame, replication::Error> {
+        let mut frame = EndFrame::default();
+        let (Some(gm), Some((_, spawner, last))) = (run.game_mode, modes.cinematic_states(key))
+        else {
+            return Ok(frame);
+        };
+        let world = players.objects();
+        for (index, method, reference) in [
+            (spawner, 1, Some(participant)),
+            (last, 0, Some(participant)),
+            (0, 1, None),
+        ] {
+            frame.after.push(HostRpc::GameMode(
+                modes.mode_call(key, world, gm, index, method, reference)?,
+            ));
+        }
+        let deleted: Vec<u16> = run
+            .logic
+            .take()
+            .into_iter()
+            .filter(|g| players.objects().get(*g).is_some())
+            .collect();
+        players.remove_entities(&deleted)?;
+        frame.deleted = deleted;
+        Ok(frame)
     }
 
     /// A collected spot's revisit completed: its end frame now, no credit.

@@ -145,6 +145,42 @@ impl Modes {
         participant: u16,
         start_seconds: f64,
     ) -> Result<Creation, Error> {
+        let initial = self.get(key)?.game_mode.lifecycle.initial;
+        self.game_mode_holding(
+            key,
+            world,
+            participant,
+            start_seconds,
+            BTreeSet::from([initial]),
+        )
+    }
+
+    /// The states that hold the participant when a cinematic mode is
+    /// created (E1285, 16/16 vista and urbex creations: the
+    /// `ParticipantSequenceSpawnerGameModeState` and the
+    /// `ParticipantState`), and the final state its end enters.
+    pub fn cinematic_states(&self, key: u32) -> Option<(BTreeSet<usize>, usize, usize)> {
+        let mode = self.modes.get(&key)?;
+        let fields = &mode.game_mode.layout.fields;
+        let index = |class: &str| fields.iter().position(|f| f.class == class);
+        let spawner = index("ParticipantSequenceSpawnerGameModeStateEntityData")?;
+        let held = index("ParticipantStateEntityData")?;
+        Some((
+            BTreeSet::from([spawner, held]),
+            spawner,
+            mode.game_mode.lifecycle.final_state,
+        ))
+    }
+
+    /// The spot's game mode with the participant in `members`.
+    pub fn game_mode_holding(
+        &self,
+        key: u32,
+        world: &World,
+        participant: u16,
+        start_seconds: f64,
+        members: BTreeSet<usize>,
+    ) -> Result<Creation, Error> {
         let mode = self.get(key)?;
         let layout = &mode.game_mode.layout;
         let mut bindings = [(0, 0); 3];
@@ -165,7 +201,7 @@ impl Modes {
                 participant,
                 start_seconds,
                 age_seconds: 0.,
-                members: BTreeSet::from([mode.game_mode.lifecycle.initial]),
+                members,
                 laps: 1,
                 waypoints: vec![],
             },
