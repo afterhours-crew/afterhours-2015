@@ -152,6 +152,28 @@ mod tests {
     }
 
     #[test]
+    fn installed_pursuit_sequence_profile_is_derived_without_hypotheses() {
+        let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+            eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+            return;
+        };
+        let mut index =
+            AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+        let profile = index
+            .serializer_profile("gameplay/tests/bustedtestsequence")
+            .unwrap();
+        assert_eq!(profile.kinds()[0], Kind::SequenceRoot);
+        assert_eq!(
+            profile
+                .kinds()
+                .iter()
+                .filter(|&&kind| kind == Kind::RpcPursuitResult)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn installed_nocops_profile_preserves_rpc_fields_and_channels() {
         let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
             eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");

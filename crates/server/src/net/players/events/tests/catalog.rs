@@ -235,6 +235,95 @@ fn finish_inside_another_start_area_restores_its_prompt_then_switches_identity()
 }
 
 #[test]
+fn neighboring_filters_follow_owned_crossings_without_disturbing_the_race() {
+    let mut h = started();
+    let first = h.content.record_id();
+    let second = add_second(&mut h);
+    let first_filters = h.listener.event_state.entries[&h.participant].areas[&first]
+        .filters
+        .clone();
+    assert_eq!(first_filters.len(), 2);
+    let mode = h.race().game_mode;
+    let progress = h.race().progress.clone();
+    let deadline = h.race().deadline;
+
+    // A separate client world has the same constructed event identities. Its
+    // neighboring membership must not be changed by this client's reports.
+    let mut other = started();
+    let other_second = add_second(&mut other);
+    other.run(5000, vec![crossing(&other, 12, true)]);
+    let other_filters = other.listener.event_state.entries[&other.participant].areas
+        [&other_second.record_id()]
+        .filters
+        .clone();
+    assert_eq!(other_filters.len(), 2);
+
+    // The in-race neighbor creates only its filters, without a start prompt.
+    let entered = h.run(5000, vec![crossing(&h, 12, true)]);
+    let neighbor = &h.listener.event_state.entries[&h.participant].areas[&second.record_id()];
+    let filters = neighbor.filters.clone();
+    assert!(neighbor.inside && neighbor.area.is_empty());
+    assert_eq!(filters.len(), 2);
+    assert_eq!(entered.created(), filters);
+    let population = h.world().len();
+    let repeated = h.run(5100, vec![crossing(&h, 12, true)]);
+    assert!(repeated.created().is_empty() && repeated.deleted().is_empty());
+    assert_eq!(h.world().len(), population);
+
+    // Reject a correctly sized report that names a different participant.
+    let foreign = rpc(
+        &[h.scene(), 7000],
+        h.selector(12),
+        3,
+        &[(0, 32), (0, 32), (0, 32), (0, 7)],
+    );
+    assert!(h.run(5200, vec![foreign]).deleted().is_empty());
+    assert_eq!(
+        h.listener.event_state.entries[&h.participant].areas[&second.record_id()].filters,
+        filters
+    );
+    let left = h.run(5300, vec![crossing(&h, 12, false)]);
+    assert_eq!(left.deleted(), filters);
+    assert!(left.created().is_empty());
+    let neighbor = &h.listener.event_state.entries[&h.participant].areas[&second.record_id()];
+    assert!(!neighbor.inside && neighbor.area.is_empty() && neighbor.filters.is_empty());
+    assert!(filters.iter().all(|&id| h.world().get(id).is_none()));
+    let repeated = h.run(5400, vec![crossing(&h, 12, false)]);
+    assert!(repeated.created().is_empty() && repeated.deleted().is_empty());
+
+    assert_eq!(h.race().game_mode, mode);
+    assert_eq!(h.race().event_id, first);
+    assert_eq!(h.race().phase, Phase::Racing);
+    assert_eq!(h.race().progress, progress);
+    assert_eq!(h.race().deadline, deadline);
+    assert!(h.race().finish.is_none());
+    assert_eq!(
+        h.listener.event_state.entries[&h.participant].areas[&first].filters,
+        first_filters
+    );
+    assert!(first_filters.iter().all(|&id| h.world().get(id).is_some()));
+    assert!(
+        other_filters
+            .iter()
+            .all(|&id| other.world().get(id).is_some())
+    );
+    assert!(
+        other.listener.event_state.entries[&other.participant].areas[&other_second.record_id()]
+            .inside
+    );
+
+    // A later genuine entry creates a new lifetime; it cannot resurrect the
+    // removed IDs or consume the active race's own start-area membership.
+    let reentered = h.run(5500, vec![crossing(&h, 12, true)]);
+    let replacement = &h.listener.event_state.entries[&h.participant].areas[&second.record_id()];
+    assert_eq!(reentered.created(), replacement.filters);
+    assert_eq!(replacement.filters.len(), 2);
+    assert!(replacement.filters.iter().all(|id| !filters.contains(id)));
+    assert!(replacement.area.is_empty());
+    assert_eq!(h.race().game_mode, mode);
+}
+
+#[test]
 fn selection_and_both_prompts_roll_back_together_under_queue_pressure() {
     let mut h = Harness::new();
     let second = add_second(&mut h);

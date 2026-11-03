@@ -67,10 +67,14 @@ pub enum Kind {
     RpcCopMapUpdate,
     /// RPC initialization; optional participant and 16-bit-count reference list.
     RpcTargetVisibilityUpdate,
+    /// Inspection-only RPC, two opaque 32-bit words and a three-bit tag.
+    RpcPursuitResult,
 }
 
 mod pursuit;
-pub use pursuit::{ChaseUpdate, FineSnapshot, TargetVisibilityUpdate};
+pub use pursuit::{
+    ChaseUpdate, FineSnapshot, PursuitResultSnapshot, PursuitResultUpdate, TargetVisibilityUpdate,
+};
 
 impl Kind {
     /// These layouts can be inspected, but their gameplay/state semantics are
@@ -83,6 +87,7 @@ impl Kind {
                 | Self::RpcCopFineTracker
                 | Self::RpcCopMapUpdate
                 | Self::RpcTargetVisibilityUpdate
+                | Self::RpcPursuitResult
         )
     }
 }
@@ -230,6 +235,10 @@ pub enum Initial {
     },
     RpcCopMapUpdate(Rpc),
     RpcTargetVisibilityUpdate(Rpc),
+    RpcPursuitResult {
+        rpc: Rpc,
+        snapshot: PursuitResultSnapshot,
+    },
 }
 impl Initial {
     pub fn kind(&self) -> Kind {
@@ -262,6 +271,7 @@ impl Initial {
             Self::RpcCopFineTracker { .. } => Kind::RpcCopFineTracker,
             Self::RpcCopMapUpdate(_) => Kind::RpcCopMapUpdate,
             Self::RpcTargetVisibilityUpdate(_) => Kind::RpcTargetVisibilityUpdate,
+            Self::RpcPursuitResult { .. } => Kind::RpcPursuitResult,
         }
     }
     /// The RPC identity, when this initial value carries one.
@@ -288,6 +298,7 @@ impl Initial {
             | Self::RpcBoolUpdate(rpc)
             | Self::RpcChaseUpdate(rpc)
             | Self::RpcCopFineTracker { rpc, .. }
+            | Self::RpcPursuitResult { rpc, .. }
             | Self::RpcCopMapUpdate(rpc)
             | Self::RpcTargetVisibilityUpdate(rpc) => Some(rpc),
             Self::GameModeRoot(root) => Some(&root.rpc),
@@ -314,6 +325,7 @@ pub enum Update {
     CopFineTracker(Option<i8>),
     CopMap(Option<Vec<u16>>),
     TargetVisibility(TargetVisibilityUpdate),
+    PursuitResult(PursuitResultUpdate),
 }
 
 /// Two independently replaced lists. Each list carries an 8-bit count; a slot
@@ -395,6 +407,7 @@ impl Update {
                 | (Self::CopFineTracker(_), Kind::RpcCopFineTracker)
                 | (Self::CopMap(_), Kind::RpcCopMapUpdate)
                 | (Self::TargetVisibility(_), Kind::RpcTargetVisibilityUpdate)
+                | (Self::PursuitResult(_), Kind::RpcPursuitResult)
         )
     }
 }
@@ -655,6 +668,10 @@ impl Body {
                     Kind::RpcTargetVisibilityUpdate => {
                         Initial::RpcTargetVisibilityUpdate(read_rpc(&mut r)?)
                     }
+                    Kind::RpcPursuitResult => Initial::RpcPursuitResult {
+                        rpc: read_rpc(&mut r)?,
+                        snapshot: PursuitResultSnapshot::read(&mut r)?,
+                    },
                 });
             }
             Some(values)
@@ -702,6 +719,9 @@ impl Body {
                     }
                     Kind::RpcTargetVisibilityUpdate => {
                         Update::TargetVisibility(TargetVisibilityUpdate::read(&mut r)?)
+                    }
+                    Kind::RpcPursuitResult => {
+                        Update::PursuitResult(PursuitResultUpdate::read(&mut r)?)
                     }
                     Kind::FloatProperty => Update::FloatProperty(r.optional(|r| r.take(32))?),
                     Kind::I32Property => {
@@ -923,6 +943,10 @@ impl Body {
                         write_rpc(&mut w, rpc)?;
                         snapshot.write(&mut w)?;
                     }
+                    Initial::RpcPursuitResult { rpc, snapshot } => {
+                        write_rpc(&mut w, rpc)?;
+                        snapshot.write(&mut w)?;
+                    }
                 }
             }
         }
@@ -957,6 +981,7 @@ impl Body {
                         w.optional(value, |w, v| pursuit::write_references(w, v, 6))?
                     }
                     Update::TargetVisibility(value) => value.write(&mut w)?,
+                    Update::PursuitResult(value) => value.write(&mut w)?,
                 }
             }
         }
@@ -968,6 +993,8 @@ impl Body {
 mod float_tests;
 #[cfg(test)]
 mod game_mode_tests;
+#[cfg(test)]
+mod pursuit_result_tests;
 #[cfg(test)]
 mod pursuit_tests;
 #[cfg(test)]

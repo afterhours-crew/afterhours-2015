@@ -46,6 +46,7 @@ pub(crate) fn shape(nodes: &[Node], rules: &Rules) -> Result<(u16, Vec<Field>), 
             Some("event") => Kind::Rpc,
             Some("channel") => Kind::RpcReference,
             Some("participants") => Kind::RpcReferences,
+            Some("pursuit_result") => Kind::RpcPursuitResult,
             Some(_) => return Err(bad("sequence role")),
         };
         fields.push((node.site.clone(), node.object.class.clone(), kind));
@@ -69,6 +70,54 @@ mod tests {
         Graph,
         tests::{Memory, local},
     };
+
+    #[test]
+    fn pursuit_sequence_roles_preserve_neighbors_and_unknown_classes_fail() {
+        let rules = crate::builds::profiles().unwrap().remove(0).sequences;
+        let roundtrip = Rules::from_json(&rules.to_json()).unwrap();
+        assert_eq!(rules, roundtrip);
+        let mut source = Memory::default();
+        source.put(
+            "a",
+            0,
+            "ParticipantStateSequenceBlueprint",
+            &[
+                ("Flags", Value::UInt16(1)),
+                ("Objects", Value::Array((1..=6).map(local).collect())),
+            ],
+        );
+        for (ordinal, class) in [
+            "ParticipantStateSequenceEntityData",
+            "LinkedSchematicChannelReferenceEntityData",
+            "PursuitCameraManagerEntityData",
+            "PropertyChangedEntityData",
+            "PursuitResultControllerEntityData",
+            "StateSequenceParticipantProviderEntityData",
+        ]
+        .iter()
+        .enumerate()
+        {
+            source.put("a", ordinal + 1, class, &[]);
+        }
+        let mut nodes = Graph::new(&mut source).read(Site::root("a")).unwrap();
+        let (buses, fields) = shape(&nodes, &rules).unwrap();
+        assert_eq!(buses, 1);
+        assert_eq!(
+            fields.iter().map(|(_, _, kind)| *kind).collect::<Vec<_>>(),
+            [
+                Kind::SequenceRoot,
+                Kind::RpcReference,
+                Kind::RpcPursuitResult,
+                Kind::RpcOptionalReference
+            ]
+        );
+        for ordinal in [3, 4, 5] {
+            let original = nodes[ordinal].object.class.clone();
+            nodes[ordinal].object.class = "UnverifiedPursuitEntityData".into();
+            assert!(shape(&nodes, &rules).is_err());
+            nodes[ordinal].object.class = original;
+        }
+    }
 
     #[test]
     fn participant_and_vehicle_sequences_keep_distinct_updates_and_unknown_roots_fail() {

@@ -197,7 +197,8 @@ impl State {
                     | Kind::RpcChaseUpdate
                     | Kind::RpcCopFineTracker
                     | Kind::RpcCopMapUpdate
-                    | Kind::RpcTargetVisibilityUpdate => {
+                    | Kind::RpcTargetVisibilityUpdate
+                    | Kind::RpcPursuitResult => {
                         unreachable!("inspection-only profile rejected at construction")
                     }
                 })
