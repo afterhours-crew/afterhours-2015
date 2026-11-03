@@ -212,6 +212,15 @@ impl PlayerListener {
                     }
                 }
                 Action::Message { hash, manager } => Some((manager, vec![hash])),
+                // A donor car's message, committed with its part: the donor
+                // senders use the underground manager (channel link 0xf54f2db0).
+                Action::Collect { key } => request
+                    .progression
+                    .collectibles
+                    .as_ref()
+                    .and_then(|c| c.spot(key))
+                    .and_then(|s| s.reward)
+                    .map(|r| (crate::messages::Manager::Underground, vec![r.message])),
                 Action::ConditionalMessage {
                     objective, manager, ..
                 } => {
