@@ -35,6 +35,14 @@ pub enum Command {
         urgent: bool,
         prefer_straight: bool,
     },
+    /// Fixed controls for the controlled participants. The speed-run
+    /// countdown (`speedruncountdownstateprefab` object 10) authors throttle,
+    /// brake and handbrake 1 and steering 0: the car is held on the line.
+    ScriptedInput {
+        /// Throttle, brake, handbrake and steering, as `f32` bits.
+        controls: [u32; 4],
+        use_nos: bool,
+    },
 }
 
 pub(super) fn control<S: Source>(
@@ -68,6 +76,7 @@ pub(super) fn control<S: Source>(
                     "WaypointChannelGotoWaypointCommandEntityData"
                         | "WaypointSeriesPacingGroupCommandEntityData"
                         | "WanderCommandEntityData"
+                        | "ScriptedInputCommandEntityData"
                 )
             {
                 return Err(bad("event AI command class"));
@@ -109,6 +118,19 @@ pub(super) fn command<S: Source>(
         return Ok(Command::Wander {
             urgent: boolean(&node.object, "IsUrgent")?,
             prefer_straight: boolean(&node.object, "PreferDriveStraightAtIntersection")?,
+        });
+    }
+    if node.object.class == "ScriptedInputCommandEntityData" {
+        let mut controls = [0; 4];
+        for (slot, field) in controls
+            .iter_mut()
+            .zip(["Throttle", "Brake", "HandBrake", "Steering"])
+        {
+            *slot = crate::events::finite(node.object.fields.get(field), field)?.to_bits();
+        }
+        return Ok(Command::ScriptedInput {
+            controls,
+            use_nos: boolean(&node.object, "UseNos")?,
         });
     }
     let states = endpoints(graph, &node.site, 0xbdb1_8947, index, fields)?;

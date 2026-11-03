@@ -48,6 +48,8 @@ pub enum IntegerOp {
     Subtract,
     Min,
     Max,
+    /// `MathOpCode_MulI` (37), wrapping like the other integer ops.
+    Multiply,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Comparison {
@@ -63,6 +65,18 @@ pub enum Operation {
     InputInteger(u32),
     InputFloat(u32),
     InputVec3(u32),
+    /// `MathOpCode_InputB` (3).
+    InputBoolean(u32),
+    /// `MathOpCode_NotB` (59).
+    NotBoolean(u8),
+    /// Native `intb` and `floatb` (name hashes 2087826868, 1358875319): the
+    /// Boolean as 0 or 1 (activities lane; inferred from the names, the
+    /// conversions' callbacks are not traced).
+    IntegerFromBoolean(u8),
+    FloatFromBoolean(u8),
+    /// Native `cos` (name hash 193416314) of radians (inferred from the name;
+    /// the launch logics feed it degrees·π/180).
+    Cosine(u8),
     AddInteger(u8, u8),
     BinaryInteger(IntegerOp, u8, u8),
     ClampInteger {
@@ -126,6 +140,7 @@ impl Program {
             Operation::InputInteger(port) => Some((port, Type::Integer)),
             Operation::InputFloat(port) => Some((port, Type::Float)),
             Operation::InputVec3(port) => Some((port, Type::Vec3)),
+            Operation::InputBoolean(port) => Some((port, Type::Boolean)),
             _ => None,
         })
     }
@@ -220,6 +235,23 @@ impl Program {
                     read(Register::Integer(a))?;
                     Type::Float
                 }
+                Operation::InputBoolean(_) => Type::Boolean,
+                Operation::NotBoolean(a) => {
+                    read(Register::Boolean(a))?;
+                    Type::Boolean
+                }
+                Operation::IntegerFromBoolean(a) => {
+                    read(Register::Boolean(a))?;
+                    Type::Integer
+                }
+                Operation::FloatFromBoolean(a) => {
+                    read(Register::Boolean(a))?;
+                    Type::Float
+                }
+                Operation::Cosine(a) => {
+                    read(Register::Float(a))?;
+                    Type::Float
+                }
                 Operation::SelectFloat { condition, yes, no } => {
                     read(Register::Boolean(condition))?;
                     read(Register::Float(yes))?;
@@ -309,6 +341,7 @@ impl Program {
                         IntegerOp::Subtract => a.wrapping_sub(b),
                         IntegerOp::Min => a.min(b),
                         IntegerOp::Max => a.max(b),
+                        IntegerOp::Multiply => a.wrapping_mul(b),
                     };
                 }
                 Operation::ClampInteger { value, min, max } => {
@@ -369,6 +402,20 @@ impl Program {
                     floats[result] = norm([a[0] - b[0], a[1] - b[1], a[2] - b[2]])?;
                 }
                 Operation::FloatFromInteger(a) => floats[result] = integers[usize::from(a)] as f32,
+                Operation::InputBoolean(port) => {
+                    let Some(Value::Boolean(value)) = input(port, Type::Boolean) else {
+                        return Err(Error::MissingInput);
+                    };
+                    booleans[result] = value;
+                }
+                Operation::NotBoolean(a) => booleans[result] = !booleans[usize::from(a)],
+                Operation::IntegerFromBoolean(a) => {
+                    integers[result] = i32::from(booleans[usize::from(a)])
+                }
+                Operation::FloatFromBoolean(a) => {
+                    floats[result] = if booleans[usize::from(a)] { 1. } else { 0. }
+                }
+                Operation::Cosine(a) => floats[result] = finite(floats[usize::from(a)].cos())?,
                 Operation::SelectFloat { condition, yes, no } => {
                     floats[result] = floats[usize::from(if booleans[usize::from(condition)] {
                         yes
