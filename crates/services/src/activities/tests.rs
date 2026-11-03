@@ -299,3 +299,78 @@ fn a_completion_is_durable_on_sqlite() {
     drop(reopened);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// The client's speed-wall query after a speed run's `OnStarted`
+/// (`getInGameSpeedWalls`, `2050/20`; `ClientSpeedWallOutputEntity`'s
+/// `Update` asks the speed-wall manager for the activity's wall, inferred
+/// from the client trace) reads a speed run's wall row through the sprint
+/// table it shares; a drift corner's wall, in its own table, answers as a
+/// wall without rows.
+#[test]
+fn the_in_game_speed_wall_query_answers_a_speed_runs_own_row() {
+    use nfs_fire2::{Fields, Frame};
+    use nfs_protocol::autolog::{InGameSpeedWallResponse, InGameSpeedWallsRequest, SpeedWallIds};
+    let account = AccountId::from_owned_config([1; 16]).unwrap();
+    let batch = complete(&empty(), &speed_run(1, 22_600)).unwrap().unwrap();
+    let mut snapshot = applied(&empty(), &batch);
+    let batch = complete(&snapshot, &drift_corner(2, 3_400, "car_b"))
+        .unwrap()
+        .unwrap();
+    snapshot = applied(&snapshot, &batch);
+    let current = crate::speedwall::Current::from_snapshot(account, &snapshot).unwrap();
+    let state = crate::speedwall::State::new(account, vec![])
+        .unwrap()
+        .with_current(&current)
+        .unwrap();
+    let body = InGameSpeedWallsRequest {
+        blaze_id: Some(42),
+        speed_wall_ids: Some(SpeedWallIds(vec![RUN_WALL, CORNER_WALL])),
+        usge: Some(0),
+        uspg: Some(0),
+        ..Default::default()
+    }
+    .encode(crate::speedwall::walls_limits())
+    .unwrap();
+    let request = nfs_fire2::encode(
+        Frame {
+            fields: Fields {
+                routing_a: 2050,
+                routing_b: 20,
+                correlation: 9,
+                ..Default::default()
+            },
+            metadata: &[],
+            body: &body,
+        },
+        crate::speedwall::frame_limits(),
+    )
+    .unwrap();
+    let reply = state
+        .reply_walls(&request, account, 42, b"Local Driver")
+        .unwrap();
+    let frame = nfs_fire2::decode(&reply, crate::speedwall::walls_frame_limits())
+        .unwrap()
+        .unwrap()
+        .frame;
+    let reply =
+        InGameSpeedWallResponse::decode(frame.body, crate::speedwall::walls_limits()).unwrap();
+    for (_, walls) in reply.speed_walls.unwrap().0 {
+        let [run, corner] = walls.as_slice() else {
+            panic!("both walls")
+        };
+        assert_eq!(run.speed_wall_id, Some(RUN_WALL));
+        let rows = &run.rows.as_ref().unwrap().0;
+        let time = rows[0]
+            .stats_flt
+            .as_ref()
+            .unwrap()
+            .0
+            .iter()
+            .find(|(k, _)| *k == b"Time".as_slice())
+            .unwrap()
+            .1;
+        assert_eq!(f32::from_bits(time), 22_600.);
+        assert_eq!(corner.speed_wall_id, Some(CORNER_WALL));
+        assert!(corner.rows.is_none());
+    }
+}
