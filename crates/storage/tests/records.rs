@@ -5,7 +5,8 @@
 use nfs_storage::{
     AccountId, Error, InventoryRepository, SqliteRepository,
     records::{
-        MAX_ACCOUNT_BYTES, MAX_RECORD_BYTES, MAX_RECORDS, Repository, SqliteRecords, UnixMicros,
+        Category, MAX_ACCOUNT_BYTES, MAX_RECORD_BYTES, MAX_RECORDS, MAX_SCREENSHOT_BYTES,
+        MAX_SCREENSHOT_RECORDS, Repository, SqliteRecords, UnixMicros,
     },
 };
 use std::{
@@ -303,4 +304,115 @@ fn persistent_lock_returns_busy_preserving_record_and_retry_identity() {
     );
     assert_eq!(saved.created, UnixMicros(1));
     assert_eq!(saved.updated, UnixMicros(2));
+}
+
+/// Post-race screenshots (E1283: a picture and its `p` thumbnail per event,
+/// overwritten on each repeat) have their own bounds beside the liveries.
+#[test]
+fn screenshots_are_a_separate_bounded_category() {
+    let (temp, r) = setup();
+    let a = account(1);
+    let s = Category::Screenshots;
+    // 128 events, two records each, still leave every livery slot free.
+    const { assert!(MAX_SCREENSHOT_RECORDS >= 2 * 128) };
+    for i in 0..MAX_SCREENSHOT_RECORDS / 2 {
+        let event = 1_761_118_000 + i;
+        let new = r
+            .put_in(
+                a,
+                s,
+                &event.to_string(),
+                "image/jpeg",
+                b"pic",
+                UnixMicros(5),
+            )
+            .unwrap();
+        assert!(new.created);
+        r.put_in(
+            a,
+            s,
+            &format!("{event}p"),
+            "image/jpeg",
+            b"thumb",
+            UnixMicros(5),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        r.put_in(a, s, "overflow", "image/jpeg", b"x", UnixMicros(6)),
+        Err(Error::Bounds)
+    );
+    // An overwrite of an existing record is still accepted and reports so.
+    let overwrite = r
+        .put_in(a, s, "1761118000", "image/jpeg", b"repeat", UnixMicros(7))
+        .unwrap();
+    assert!(!overwrite.created);
+    assert_eq!(overwrite.record.created, UnixMicros(5));
+    assert_eq!(overwrite.record.updated, UnixMicros(7));
+    let retry = r
+        .put_in(a, s, "1761118000", "image/jpeg", b"repeat", UnixMicros(8))
+        .unwrap();
+    assert_eq!(retry, overwrite);
+    for i in 0..MAX_RECORDS {
+        r.put(a, &format!("L{i}"), "image/jpeg", &[], UnixMicros(9))
+            .unwrap();
+    }
+    // Names never alias across categories; deletion stays per category.
+    r.put(a, "1761118000", "image/jpeg", b"livery", UnixMicros(10))
+        .unwrap_err();
+    r.delete(a, "L0").unwrap();
+    r.put(a, "1761118000", "image/jpeg", b"livery", UnixMicros(10))
+        .unwrap();
+    assert_eq!(r.get(a, "1761118000").unwrap().unwrap().bytes, b"livery");
+    assert_eq!(
+        r.get_in(a, s, "1761118000").unwrap().unwrap().bytes,
+        b"repeat"
+    );
+    r.delete_in(a, s, "1761118000").unwrap();
+    assert_eq!(r.get_in(a, s, "1761118000").unwrap(), None);
+    assert_eq!(r.get(a, "1761118000").unwrap().unwrap().bytes, b"livery");
+    let max = s.max_name_bytes();
+    assert_eq!(
+        r.put_in(
+            a,
+            s,
+            &"1".repeat(max + 1),
+            "image/jpeg",
+            b"x",
+            UnixMicros(11)
+        ),
+        Err(Error::Invalid)
+    );
+    r.put_in(a, s, "bad.name", "image/jpeg", b"x", UnixMicros(11))
+        .unwrap_err();
+    // Inspection reports both categories apart, after a reopen.
+    let reopened = SqliteRepository::open_owned_directory(&temp.0).unwrap();
+    let view = reopened.inspect(a).unwrap();
+    assert_eq!(view.livery.records, MAX_RECORDS);
+    assert_eq!(view.screenshots.records, MAX_SCREENSHOT_RECORDS - 1);
+    // The byte bound: full-size pictures up to the category's bytes.
+    let b = account(2);
+    let payload = vec![9; MAX_RECORD_BYTES];
+    for i in 0..MAX_SCREENSHOT_BYTES / MAX_RECORD_BYTES {
+        r.put_in(
+            b,
+            s,
+            &format!("S{i}"),
+            "image/jpeg",
+            &payload,
+            UnixMicros(1),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        r.put_in(b, s, "overflow", "image/jpeg", b"x", UnixMicros(1)),
+        Err(Error::Bounds)
+    );
+    // Liveries keep their own byte budget beside full screenshots.
+    r.put(b, "Livery", "image/jpeg", &payload, UnixMicros(2))
+        .unwrap();
+    assert_eq!(
+        reopened.inspect(b).unwrap().screenshots.bytes,
+        MAX_SCREENSHOT_BYTES
+    );
 }
