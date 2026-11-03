@@ -38,7 +38,7 @@ pub const SPRINT_WALLS: &str = "AfterhoursSprintSpeedwalls";
 /// is not on this branch; `3 << 47` covers `[3·2^47, 2^49)`, which no
 /// registered generation-keyed namespace, story operation or session credit
 /// uses. Register it there at integration.
-pub const NAMESPACE: u64 = 3 << 47;
+pub const NAMESPACE: u64 = crate::batch_ids::ACTIVITIES;
 /// The registry's generation bound (`batch_ids::GENERATION_LIMIT`): an ID
 /// carries the generation in the bits below the namespace.
 const GENERATION_LIMIT: u64 = 1 << 47;
