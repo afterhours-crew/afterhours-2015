@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 
 pub const TABLE: &str = "AfterhoursTutorials";
 const COLUMN: &str = "Seen";
-const NAMESPACE: u64 = 1 << 56;
+const NAMESPACE: u64 = crate::batch_ids::TUTORIALS;
 const MAX_ROWS: usize = 64;
 
 /// The seen keys (an unwritten table is empty).

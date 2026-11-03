@@ -33,6 +33,8 @@ pub struct Inspection {
     /// Present account domains only; an absent domain has no entry.
     pub documents: BTreeMap<Kind, Document>,
     pub livery: records::Summary,
+    /// Post-race screenshot records, counted apart from liveries.
+    pub screenshots: records::Summary,
 }
 
 impl SqliteRepository {
@@ -48,6 +50,7 @@ impl SqliteRepository {
             }
         }
         let livery = records::summary(&tx)?;
+        let screenshots = records::summary_of(&tx, records::Category::Screenshots)?;
         tx.commit()?;
         Ok(Inspection {
             schema_version: crate::sqlite::VERSION,
@@ -55,6 +58,7 @@ impl SqliteRepository {
             snapshot,
             documents,
             livery,
+            screenshots,
         })
     }
 }
