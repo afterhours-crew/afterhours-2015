@@ -89,12 +89,23 @@ fn amount<S: Source>(graph: &mut Graph<S>, channel: &Site, port: u32) -> Result<
     }
 }
 
+/// The cash channel a placed mode binds: races `gameplay/racerewards`, drift
+/// contests `gameplay/driftcontestrewards` (the same four position ports).
+pub(super) fn cash_channel(game_mode: &str) -> &'static str {
+    if game_mode == "gameplay/gamemodes/driftcontestgamemode" {
+        "gameplay/driftcontestrewards"
+    } else {
+        CASH
+    }
+}
+
 pub(super) fn extract<S: Source>(
     graph: &mut Graph<S>,
     bindings: &BTreeMap<Site, (Site, Binding)>,
     first: Rewards,
+    cash: &str,
 ) -> Result<[Rewards; 4], Error> {
-    let cash = channel(graph, bindings, CASH)?;
+    let cash = channel(graph, bindings, cash)?;
     let rep = channel(graph, bindings, REP)?;
     let mut tiers = [first; 4];
     for (index, reward) in tiers.iter_mut().enumerate() {
