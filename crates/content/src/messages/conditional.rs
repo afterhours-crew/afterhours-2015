@@ -186,20 +186,22 @@ pub(super) fn delayed<S: Source>(
     }
 }
 
-pub(super) struct Group {
+pub(super) struct Group<const N: usize = 3> {
     pub senders: Vec<Site>,
     pub objective: Site,
     pub contexts: Vec<Endpoint>,
     pub manager: usize,
-    pub hashes: [u32; 3],
+    pub hashes: [u32; N],
 }
-pub(super) fn group<S: Source>(
+/// One restrictor group of exactly `N` selected senders sharing their
+/// objective attachment, participant and manager.
+pub(super) fn group<S: Source, const N: usize>(
     g: &mut Graph<S>,
     nodes: &[Node],
     world: &[Node],
     bindings: &BTreeMap<Key, usize>,
-    selected: [&str; 3],
-) -> Result<Group, Error> {
+    selected: [&str; N],
+) -> Result<Group<N>, Error> {
     let mut senders = Vec::new();
     let mut hashes = Vec::new();
     for name in selected {
@@ -278,7 +280,7 @@ pub(super) fn group<S: Source>(
             continue;
         }
         check(
-            links.len() == 3 && links.into_iter().collect::<BTreeSet<_>>() == expected,
+            links.len() == N && links.into_iter().collect::<BTreeSet<_>>() == expected,
             "conditional invitation restrictor membership",
         )?;
         ports(g, &n.site, &[])?;
