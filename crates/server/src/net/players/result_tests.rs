@@ -477,3 +477,6 @@ fn objective_result_catalog_rejects_ambiguous_and_foreign_definitions() {
     empty.categories.clear();
     assert!(content().with_objective_results(vec![empty]).is_err());
 }
+
+// Kept apart from the module list above so lane merges do not touch it.
+mod event_unlocks;
