@@ -1021,9 +1021,14 @@ impl AssetIndex {
             )
         })
         .transpose()?;
-        let failed_cash = rewards::trial_cash_channel(&gm_name)
-            .map(|channel| rewards::failed_cash(&mut graph, &gm_binding, channel, rewards.cash))
+        let trial = rewards::trial_cash_channel(&gm_name)
+            .map(|channel| rewards::trial_rewards(&mut graph, &gm_binding, channel, rewards))
             .transpose()?;
+        let failed_cash = trial.map(|(failed, _)| failed);
+        // A trial whose start area shows its channels swapped pays the
+        // channels: one tier, which a solo finish selects.
+        let placement_rewards =
+            placement_rewards.or(trial.and_then(|(_, payout)| payout).map(|paid| [paid; 4]));
         let manager_root = scenes
             .roots
             .get(&request.manager_scene.to_lowercase())
