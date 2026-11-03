@@ -352,6 +352,7 @@ pub(crate) fn speed_run_mode(key: u32, at: Place) -> ActivityMode {
             laps: 1,
             event_time: None,
             target_time: None,
+            target_score: None,
             score_links: Default::default(),
         },
         roles: Roles {
@@ -518,6 +519,7 @@ pub(crate) fn drift_corner_mode(key: u32, at: Place) -> ActivityMode {
             laps: 1,
             event_time: None,
             target_time: None,
+            target_score: None,
             score_links: Default::default(),
         },
         roles: Roles {
