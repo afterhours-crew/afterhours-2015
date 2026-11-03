@@ -958,6 +958,8 @@ fn queue_owned(
             connection,
             queue = refused.queue,
             error = ?refused.error,
+            records = ?refused.entry.as_ref().map(|e| e.0.records.iter().map(|r| r.id).collect::<Vec<_>>()),
+            calls = ?refused.entry.as_ref().map(|e| e.1.iter().map(players::describe_host_rpc).collect::<Vec<_>>()),
             "owned output rejected; world host stopped, the client will lose its connection"
         );
         return Err(WorldEnd::Refused {
