@@ -278,6 +278,36 @@ fn output_produced_after_following_entries_waits_for_an_entry_of_the_same_epoch(
     assert_eq!(outbound.barrier(), barrier);
 }
 
+#[test]
+fn records_join_a_tail_only_when_nothing_they_follow_stands_between() {
+    let tail = || section(vec![changed(1)], vec![]);
+    // Nothing in between, or only output of the current epoch (a section
+    // produced now sorts before it anyway).
+    let mut outbound = Outbound::default();
+    outbound.push_section(tail());
+    outbound.push_entry((section(vec![changed(9)], vec![]), vec![]));
+    outbound.push_rpc(fire(5, 1));
+    assert_eq!(outbound.joinable_tail(&[5]), Some(&tail()));
+    // An entry of an earlier epoch than now, after the tail.
+    let mut outbound = Outbound::default();
+    outbound.push_section(tail());
+    outbound.seal();
+    outbound.push_entry((section(vec![changed(9)], vec![]), vec![]));
+    outbound.seal();
+    assert_eq!(outbound.joinable_tail(&[5]), None);
+    assert_eq!(outbound.joinable_tail(&[]), None);
+    // A call of an earlier epoch naming one of the objects; one naming
+    // others does not matter, and neither does any call for a snapshot.
+    let mut outbound = Outbound::default();
+    outbound.push_section(tail());
+    outbound.seal();
+    outbound.push_rpc(fire(5, 1));
+    outbound.seal();
+    assert_eq!(outbound.joinable_tail(&[5]), None);
+    assert_eq!(outbound.joinable_tail(&[6]), Some(&tail()));
+    assert_eq!(outbound.joinable_tail(&[]), Some(&tail()));
+}
+
 /// A deterministic generator for the seeded cases (no new dependency).
 struct Seeded(u64);
 impl Seeded {

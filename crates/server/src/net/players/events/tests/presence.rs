@@ -299,6 +299,60 @@ fn the_race_bool_leaves_with_the_event_step_of_its_tick() {
     assert_eq!(sent, [(RACE_FIELD, false)]);
 }
 
+/// The bool joins the event step's section only while nothing produced after
+/// that section waits: the merged section keeps the step's production stamp,
+/// so joining across a later entry would send the bool ahead of the entry.
+#[test]
+fn the_race_bool_does_not_join_a_section_across_a_later_entry() {
+    let mut h = harness();
+    let asset = presence_content().asset();
+    tick(&mut h, 0, vec![]);
+    let ghost = presence_ghosts(&h, asset)[0];
+    let crossing = h.start_crossing(2);
+    tick(&mut h, 1_000, vec![crossing]);
+    let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
+        .area
+        .clone();
+    tick(&mut h, 2_000, vec![logic(START, area[1])]);
+    tick(&mut h, 2_050, vec![]);
+    h.listener.advance_events(2_100).unwrap();
+    let step = h.listener.outbound.sections.clone();
+    assert!(!step.is_empty(), "the event step's follow-up at +100 ms");
+    // A flush pass that could not take them, an unrelated entry, another
+    // pass; then presence falls due.
+    h.listener.outbound.seal();
+    h.listener
+        .queue_entries([(packed(Vec::new(), Vec::new()), Vec::new())]);
+    h.listener.outbound.seal();
+    h.listener.advance_presence(2_100).unwrap();
+    assert_eq!(
+        h.listener
+            .outbound
+            .sections
+            .iter()
+            .take(step.len())
+            .collect::<Vec<_>>(),
+        step.iter().collect::<Vec<_>>(),
+        "the step's sections are unchanged"
+    );
+    use crate::net::players::outbound::LaneHead;
+    let mut lane = Vec::new();
+    while let Some(head) = h.listener.outbound.lane_head() {
+        lane.push(match head {
+            LaneHead::Entry(_) => "entry",
+            LaneHead::Section(section) if bools(&section.records, ghost).is_empty() => "step",
+            LaneHead::Section(section) => {
+                assert_eq!(bools(&section.records, ghost), [(RACE_FIELD, true)]);
+                "bool"
+            }
+        });
+        h.listener.outbound.pop_lane();
+    }
+    let mut expected = vec!["step"; step.len()];
+    expected.extend(["entry", "bool"]);
+    assert_eq!(lane, expected);
+}
+
 #[test]
 fn a_presence_record_joins_only_an_ordinary_section_with_room() {
     use crate::net::players::presence::join_section;

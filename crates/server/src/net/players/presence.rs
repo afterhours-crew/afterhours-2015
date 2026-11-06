@@ -120,11 +120,14 @@ impl PlayerListener {
         }
         // The last queued section is the latest output (this tick's event
         // step, when it had any): the records leave in its frame when they
-        // fit, which keeps their order behind it.
+        // fit, which keeps their order behind it. The merged section keeps
+        // that section's production stamp, so it may not be joined across a
+        // later entry, or a later call naming one of the records' objects:
+        // the records would leave ahead of it.
+        let objects: Vec<u16> = records.iter().map(|record| record.id).collect();
         let merged = self
             .outbound
-            .sections
-            .back()
+            .joinable_tail(&objects)
             .and_then(|back| join_section(back, &records));
         let sections = if merged.is_some() {
             Vec::new()

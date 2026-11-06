@@ -336,21 +336,33 @@ impl Outbound {
             self.push_section(section);
         }
     }
-    /// The section tail a new section may join: the last section, unless an
-    /// entry stands between it and a section produced now (joining would
-    /// move the new section ahead of that entry).
+    /// The section tail a new snapshot section may join: the last section,
+    /// unless an entry stands between it and a section produced now (joining
+    /// would move the new section ahead of that entry). Snapshots never wait
+    /// for calls, so calls in between do not matter.
     fn snapshot_tail(&self) -> Option<&Section> {
+        self.joinable_tail(&[])
+    }
+    /// The section tail that records touching `objects`, produced now, may
+    /// join while it keeps its stamp: the last section, unless an entry or a
+    /// call naming one of `objects` stands between it and a section produced
+    /// now (joining would move the records ahead of that item).
+    pub(in crate::net) fn joinable_tail(&self, objects: &[u16]) -> Option<&Section> {
         let tail = self.sections.back_stamp()?;
         let next = Stamp {
             epoch: self.epoch,
             rank: SECTION,
             seq: self.seq,
         };
-        let entry_between = self
-            .entries
-            .stamped()
-            .any(|(entry, _)| entry > tail && entry < next);
-        (!entry_between).then(|| self.sections.back()).flatten()
+        let between = |at: Stamp| at > tail && at < next;
+        let entry_between = self.entries.stamped().any(|(at, _)| between(at));
+        let call_between = !objects.is_empty()
+            && self.rpcs.stamped().any(|(at, rpc)| {
+                between(at) && rpc.objects().iter().any(|id| objects.contains(id))
+            });
+        (!entry_between && !call_between)
+            .then(|| self.sections.back())
+            .flatten()
     }
     /// Queue a frame's sections. A snapshot section joins a snapshot tail
     /// instead of taking its own slot and keeps the tail's stamp: while the
