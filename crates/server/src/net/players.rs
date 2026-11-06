@@ -324,6 +324,10 @@ pub(super) struct PlayerListener {
     refusals: BTreeMap<RefusalSite, RefusalCount>,
     /// Story presentation waiting for its triggering state output to publish.
     pending_intro_presentation: VecDeque<nfs_world::participants::HostRpc>,
+    /// How long the prologue's movie step and its presentation release have
+    /// been held (reported once per wait past one second).
+    movie_hold: prologue::presentation::Hold,
+    presentation_hold: prologue::presentation::Hold,
     unsupported_rpcs: usize,
     unsupported_logic: usize,
     unsupported: crate::diagnostics::Unsupported<diagnostics::Route>,
@@ -1299,6 +1303,8 @@ impl PlayerListener {
             long_wait: (None, 0),
             refusals: BTreeMap::new(),
             pending_intro_presentation: VecDeque::new(),
+            movie_hold: prologue::presentation::Hold::default(),
+            presentation_hold: prologue::presentation::Hold::default(),
             unsupported_rpcs: 0,
             unsupported_logic: 0,
             unsupported: crate::diagnostics::Unsupported::new("world", 0),

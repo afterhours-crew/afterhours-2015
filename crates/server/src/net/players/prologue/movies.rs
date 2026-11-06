@@ -50,12 +50,36 @@ impl PlayerListener {
         let Some(content) = self.prologue.as_deref() else {
             return Ok(());
         };
-        if self.session_backlog >= MAX_PENDING
+        // Not converted to a listener barrier; a long hold is logged instead
+        // (see `presentation::Hold`).
+        let closed = self.session_backlog >= MAX_PENDING
             || !self.pending_intro_presentation.is_empty()
             || !self.outbound.entries.is_empty()
             || !self.outbound.sections.is_empty()
-            || !self.outbound.rpcs.is_empty()
-        {
+            || !self.outbound.rpcs.is_empty();
+        // Held only while the step has work: a due movie timer or a movie
+        // to start. An error here is the open step's to report.
+        let holding = closed && {
+            let seconds = self.world_ms as f64 / 1000.;
+            self.intro_movies.values().any(|active| active.due(seconds))
+                || matches!(self.startable_story_movie(content), Ok(Some(_)))
+        };
+        if let Some(waited_ms) = self.movie_hold.observe(holding, self.world_ms) {
+            let (sections, entries, rpcs) = self.outbound.len();
+            tracing::warn!(
+                producer = "intro movie step",
+                reason = "earlier output still queued",
+                waited_ms,
+                sections,
+                entries,
+                rpcs,
+                presentation = self.pending_intro_presentation.len(),
+                session_backlog = self.session_backlog,
+                reported = self.movie_hold.reports,
+                "prologue gate held its step"
+            );
+        }
+        if closed {
             return Ok(());
         }
         // Timer changes share the same backpressure/commit boundary as input.
@@ -100,33 +124,7 @@ impl PlayerListener {
             self.outbound.extend_rpcs(calls);
             return Ok(());
         }
-        let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {
-            return Ok(());
-        };
-        let restored = progression
-            .catalog
-            .restore(loaded, progression.settings)
-            .map_err(|_| replication::Error::Shape)?;
-        let selected = self.participants.intro_participants().find_map(|p| {
-            let movie = match self.participants.intro_chapter(p)? {
-                Chapter::FirstRace => content.manu_movie.as_ref()?,
-                Chapter::SecondRace => content.diner_movie.as_ref()?,
-                Chapter::FirstDrive | Chapter::ReturnDrive => return None,
-            };
-            let available = self.intro_movies.get(&p).is_none_or(|old| {
-                old.phase() == nfs_world::fmv::Phase::Finished
-                    && old.objective() != movie.data.objective
-            });
-            (self.participants.stage(p) == Some(Stage::FreeRoam)
-                && available
-                && restored
-                    .branch(crate::progression::Branch::Intro)
-                    .objectives()
-                    .get(&movie.data.objective)
-                    .is_some_and(|o| o.active && !o.completed))
-            .then_some((p, movie))
-        });
-        let Some((participant, movie)) = selected else {
+        let Some((participant, movie)) = self.startable_story_movie(content)? else {
             return Ok(());
         };
         if !self.intro_movies.contains_key(&participant)
@@ -189,6 +187,40 @@ impl PlayerListener {
         self.outbound.extend_sections(sections);
         self.outbound.extend_rpcs(calls);
         Ok(())
+    }
+
+    /// The participant whose chapter movie starts next, from the committed,
+    /// restored story state, if any.
+    fn startable_story_movie<'a>(
+        &self,
+        content: &'a crate::prologue::Content,
+    ) -> Result<Option<(u16, &'a crate::prologue::movies::Content)>, replication::Error> {
+        let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {
+            return Ok(None);
+        };
+        let restored = progression
+            .catalog
+            .restore(loaded, progression.settings)
+            .map_err(|_| replication::Error::Shape)?;
+        Ok(self.participants.intro_participants().find_map(|p| {
+            let movie = match self.participants.intro_chapter(p)? {
+                Chapter::FirstRace => content.manu_movie.as_ref()?,
+                Chapter::SecondRace => content.diner_movie.as_ref()?,
+                Chapter::FirstDrive | Chapter::ReturnDrive => return None,
+            };
+            let available = self.intro_movies.get(&p).is_none_or(|old| {
+                old.phase() == nfs_world::fmv::Phase::Finished
+                    && old.objective() != movie.data.objective
+            });
+            (self.participants.stage(p) == Some(Stage::FreeRoam)
+                && available
+                && restored
+                    .branch(crate::progression::Branch::Intro)
+                    .objectives()
+                    .get(&movie.data.objective)
+                    .is_some_and(|o| o.active && !o.completed))
+            .then_some((p, movie))
+        }))
     }
 }
 

@@ -15,11 +15,29 @@ const PRESENTATION_LIMIT_MS: u64 = 3_000;
 fn held_alive_due(lane: bool, held_ms: u64, now_ms: u64) -> bool {
     !lane || now_ms >= held_ms.saturating_add(HELD_ALIVE_LIMIT_MS)
 }
-/// Whether a participant's free-roam presentation goes now: at once unless
-/// its Alive was held, then once its memberships are out or after
+/// Why a participant's free-roam presentation goes now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Release {
+    /// Its Alive was not held.
+    AtOnce,
+    /// Its world memberships are out.
+    Settled,
+    /// [`PRESENTATION_LIMIT_MS`] passed first; `waited_ms` since Alive.
+    Limit { waited_ms: u64 },
+}
+
+/// Whether a participant's free-roam presentation goes now, and why: at once
+/// unless its Alive was held, then once its memberships are out or after
 /// [`PRESENTATION_LIMIT_MS`].
-fn presentation_ready(released_ms: Option<u64>, settled: bool, now_ms: u64) -> bool {
-    released_ms.is_none_or(|t| settled || now_ms >= t.saturating_add(PRESENTATION_LIMIT_MS))
+fn presentation_release(released_ms: Option<u64>, settled: bool, now_ms: u64) -> Option<Release> {
+    match released_ms {
+        None => Some(Release::AtOnce),
+        Some(_) if settled => Some(Release::Settled),
+        Some(t) if now_ms >= t.saturating_add(PRESENTATION_LIMIT_MS) => Some(Release::Limit {
+            waited_ms: now_ms - t,
+        }),
+        Some(_) => None,
+    }
 }
 
 impl PlayerListener {
@@ -48,10 +66,10 @@ impl PlayerListener {
     /// A released participant presents once its world memberships are out
     /// (official E912: last membership 77.537 s, presentation 78.037 s), or
     /// after [`PRESENTATION_LIMIT_MS`]; any other entry presents at once.
-    fn presentation_due(&self, participant: u16) -> bool {
+    fn presentation_due(&self, participant: u16) -> Option<Release> {
         let released = self.alive_released_ms.get(&participant).copied();
         if released.is_none() {
-            return true;
+            return Some(Release::AtOnce);
         }
         let world = self.players.objects();
         let settled = self.prologue.as_ref().is_none_or(|content| {
@@ -62,7 +80,7 @@ impl PlayerListener {
                         .is_some()
                 })
         });
-        presentation_ready(released, settled, self.world_ms)
+        presentation_release(released, settled, self.world_ms)
     }
     /// Membership follows the current owned lifecycle. Keep it behind all
     /// completion creations/binding refreshes and retain it under backpressure.
@@ -125,10 +143,12 @@ impl PlayerListener {
             // Scripted intro driving shares world membership, but owns its
             // presentation through the authored story sequences. Its objects
             // are not the ordinary garage-exit presentation retained here.
-            let presenting = active.contains(&participant)
+            let release = (active.contains(&participant)
                 && self.participants.intro_chapter(participant).is_none()
-                && !self.free_roam_presented.contains(&participant)
-                && self.presentation_due(participant);
+                && !self.free_roam_presented.contains(&participant))
+            .then(|| self.presentation_due(participant))
+            .flatten();
+            let presenting = release.is_some();
             // AliveState and the driving context must have reached the client
             // before the garage-zone notification can trigger its prompt.
             // Prepare this on a clone so queue pressure retains the gate.
@@ -191,6 +211,19 @@ impl PlayerListener {
                 );
             }
             if presenting {
+                // A release by the limit is an emergency path: the presentation
+                // and its garage-zone flag answer went out before the world
+                // memberships did (official 0.2-2.1 s, E912 and E1026).
+                if let Some(Release::Limit { waited_ms }) = release {
+                    tracing::warn!(
+                        participant,
+                        waited_ms,
+                        limit_ms = PRESENTATION_LIMIT_MS,
+                        producer = "world activation",
+                        reason = "world memberships not settled",
+                        "free-roam presentation released by its time limit"
+                    );
+                }
                 self.outbound.extend_rpcs(events);
                 self.free_roam_presented.insert(participant);
                 self.alive_released_ms.remove(&participant);
@@ -281,19 +314,31 @@ mod timing_tests {
 
     #[test]
     fn a_released_participant_presents_after_its_memberships_or_the_bound() {
-        assert!(presentation_ready(None, false, 0), "not held: at once");
-        assert!(!presentation_ready(Some(1_000), false, 1_000));
-        assert!(presentation_ready(Some(1_000), true, 1_000));
-        assert!(!presentation_ready(
-            Some(1_000),
-            false,
-            1_000 + PRESENTATION_LIMIT_MS - 1
-        ));
-        assert!(presentation_ready(
-            Some(1_000),
-            false,
-            1_000 + PRESENTATION_LIMIT_MS
-        ));
+        assert_eq!(
+            presentation_release(None, false, 0),
+            Some(Release::AtOnce),
+            "not held: at once"
+        );
+        assert_eq!(presentation_release(Some(1_000), false, 1_000), None);
+        assert_eq!(
+            presentation_release(Some(1_000), true, 1_000),
+            Some(Release::Settled)
+        );
+        assert_eq!(
+            presentation_release(Some(1_000), false, 1_000 + PRESENTATION_LIMIT_MS - 1),
+            None
+        );
+        assert_eq!(
+            presentation_release(Some(1_000), false, 1_000 + PRESENTATION_LIMIT_MS),
+            Some(Release::Limit {
+                waited_ms: PRESENTATION_LIMIT_MS
+            })
+        );
+        // Settling wins over the limit once both hold.
+        assert_eq!(
+            presentation_release(Some(1_000), true, 1_000 + 2 * PRESENTATION_LIMIT_MS),
+            Some(Release::Settled)
+        );
     }
 }
 
@@ -838,6 +883,64 @@ mod tests {
         assert!(
             !listener.outbound.sections.is_empty(),
             "later inflow still waits"
+        );
+    }
+
+    const LIMIT_RELEASE: &str = "free-roam presentation released by its time limit";
+
+    /// Whether the free-roam presentation (event 17) went out.
+    fn presented(listener: &PlayerListener) -> bool {
+        listener
+            .outbound
+            .rpcs
+            .iter()
+            .any(|r| matches!(r, nfs_world::participants::HostRpc::Event(e) if e.event() == 17))
+    }
+
+    /// A presentation whose memberships are out goes without a warning; one
+    /// released by [`PRESENTATION_LIMIT_MS`] logs it once, with the same
+    /// output as before.
+    #[test]
+    fn a_presentation_released_by_its_limit_is_logged_and_a_settled_one_is_not() {
+        let mut listener = arrived_in_free_roam();
+        let participant = listener.players.player_participants().next().unwrap();
+        // No prologue content: no memberships to wait for.
+        listener.alive_released_ms.insert(participant, 1_000);
+        listener.world_ms = 1_100;
+        let ((), settled) = crate::net::players::test_wire::warnings(|| {
+            listener.advance_world_activation().unwrap();
+        });
+        assert!(presented(&listener));
+        assert!(!settled.contains(LIMIT_RELEASE), "{settled}");
+
+        let mut listener = arrived_in_free_roam();
+        // Prologue content whose memberships were never published.
+        listener.prologue = crate::net::players::prologue::tests::setup()
+            .0
+            .prologue
+            .clone();
+        assert!(listener.prologue.is_some());
+        listener.alive_released_ms.insert(participant, 1_000);
+        let ((), log) = crate::net::players::test_wire::warnings(|| {
+            listener.world_ms = 1_000 + PRESENTATION_LIMIT_MS - 1;
+            listener.advance_world_activation().unwrap();
+            assert!(!presented(&listener));
+            listener.outbound.rpcs.clear();
+            listener.world_ms = 1_000 + PRESENTATION_LIMIT_MS;
+            listener.advance_world_activation().unwrap();
+            assert!(presented(&listener));
+            assert!(
+                matches!(listener.outbound.rpcs.back(), Some(nfs_world::participants::HostRpc::SpawnOccupied(f)) if f.enabled)
+            );
+            listener.outbound.rpcs.clear();
+            listener.world_ms += 1_000;
+            listener.advance_world_activation().unwrap();
+            assert!(!presented(&listener), "once");
+        });
+        assert_eq!(log.matches(LIMIT_RELEASE).count(), 1, "{log}");
+        assert!(
+            log.contains(&format!("waited_ms={PRESENTATION_LIMIT_MS}")),
+            "{log}"
         );
     }
 }

@@ -104,6 +104,10 @@ impl Active {
         self.seconds = seconds;
         Ok(())
     }
+    /// Whether [`Self::advance`] at `seconds` stops a waiting sequence.
+    pub fn due(&self, seconds: f64) -> bool {
+        self.deadline.is_some_and(|at| seconds >= at)
+    }
     pub fn advance(
         &mut self,
         content: &Content,
@@ -116,7 +120,7 @@ impl Active {
         let mut staged = self.clone();
         staged.clock(seconds)?;
         let mut out = Output::default();
-        if staged.deadline.is_some_and(|at| seconds >= at) {
+        if staged.due(seconds) {
             let sequence = match staged.phase() {
                 fmv::Phase::Before => &content.before,
                 fmv::Phase::After => &content.after,

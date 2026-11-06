@@ -253,22 +253,83 @@ pub(super) fn present_with_driving_tail(
     Ok(out)
 }
 
+/// How long a prologue gate has held a step that has work: the start of the
+/// current wait and whether it was reported.
+///
+/// The prologue's movie step and its presentation release still wait for
+/// every queue to be empty. They are not converted to listener barriers as
+/// the race path was (E1282): they also wait for the session's own queues,
+/// which a barrier in the listener's output order does not express; the
+/// prologue runs before any other participant's output exists for this
+/// listener; and its order is a live-validated path of its own. A starved
+/// prologue is made visible instead: one WARN per wait longer than
+/// [`LONG_WAIT_MS`](crate::net::players::outbound::LONG_WAIT_MS), the
+/// threshold of the held-notification report.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(in crate::net::players) struct Hold {
+    since_ms: Option<u64>,
+    reported: bool,
+    /// Waits reported so far, for the log sampling.
+    pub(in crate::net::players) reports: usize,
+}
+
+impl Hold {
+    /// Record one evaluation of the gate at `now_ms`. Returns the time held
+    /// the first time the current wait exceeds the threshold.
+    pub(in crate::net::players) fn observe(&mut self, holding: bool, now_ms: u64) -> Option<u64> {
+        if !holding {
+            self.since_ms = None;
+            self.reported = false;
+            return None;
+        }
+        let since = *self.since_ms.get_or_insert(now_ms);
+        let waited_ms = now_ms.saturating_sub(since);
+        if self.reported || waited_ms <= crate::net::players::outbound::LONG_WAIT_MS {
+            return None;
+        }
+        self.reported = true;
+        self.reports = self.reports.saturating_add(1);
+        super::super::refusal::logged(self.reports).then_some(waited_ms)
+    }
+}
+
 impl PlayerListener {
     /// Evaluate the held presentation effects only after earlier state output
     /// and teleport commands have left both producer and session queues. This
     /// is a publication dependency, with no elapsed-time substitute. It does
-    /// not claim receipt or acceptance by the game.
+    /// not claim receipt or acceptance by the game. A wait longer than the
+    /// held-notification threshold is logged once (see [`Hold`]).
     pub(in crate::net) fn release_intro_presentation(&mut self, host: &nfs_world::session::Host) {
-        if self.pending_intro_presentation.is_empty()
-            || !self.outbound.sections.is_empty()
+        let session = (
+            host.replication_progress().1,
+            host.rpc_progress().1,
+            host.content_progress().1,
+        );
+        let closed = !self.outbound.sections.is_empty()
             || !self.outbound.entries.is_empty()
             || !self.outbound.rpcs.is_empty()
             || !self.pending_content.is_empty()
             || !self.pending_teleports.is_empty()
-            || host.replication_progress().1 != 0
-            || host.rpc_progress().1 != 0
-            || host.content_progress().1 != 0
-        {
+            || session != (0, 0, 0);
+        let holding = closed && !self.pending_intro_presentation.is_empty();
+        if let Some(waited_ms) = self.presentation_hold.observe(holding, self.world_ms) {
+            let (sections, entries, rpcs) = self.outbound.len();
+            tracing::warn!(
+                producer = "intro presentation",
+                reason = "earlier output still queued",
+                waited_ms,
+                held = self.pending_intro_presentation.len(),
+                sections,
+                entries,
+                rpcs,
+                content = self.pending_content.len(),
+                teleports = self.pending_teleports.len(),
+                session = ?session,
+                reported = self.presentation_hold.reports,
+                "prologue gate held its step"
+            );
+        }
+        if self.pending_intro_presentation.is_empty() || closed {
             return;
         }
         self.outbound
@@ -637,5 +698,79 @@ mod tests {
             ),
             vec!["Enter"]
         );
+    }
+
+    const HELD: &str = "prologue gate held its step";
+
+    fn fade(event: u32) -> HostRpc {
+        HostRpc::Event(nfs_world::logic::Fire {
+            target: nfs_world::logic::EntityRef {
+                ghost: 40,
+                entity: 1,
+            },
+            events: nfs_world::logic::Events::one(event),
+            player: None,
+        })
+    }
+
+    fn release_at(listener: &mut PlayerListener, host: &nfs_world::session::Host, ms: u64) {
+        listener.world_ms = ms;
+        listener.release_intro_presentation(host);
+    }
+
+    /// A presentation held for at most a second is not reported, and the
+    /// release is unchanged: everything held goes once the queues are empty.
+    #[test]
+    fn a_short_presentation_hold_is_not_reported() {
+        let host = crate::net::players::test_wire::session_host();
+        let mut listener = PlayerListener::new(101);
+        let ((), log) = crate::net::players::test_wire::warnings(|| {
+            listener.pending_intro_presentation.push_back(fade(1));
+            listener.outbound.push_rpc(fade(0));
+            for ms in [0, 500, 1_000] {
+                release_at(&mut listener, &host, ms);
+            }
+            assert_eq!(listener.pending_intro_presentation.len(), 1);
+            listener.outbound.rpcs.pop_front();
+            release_at(&mut listener, &host, 1_050);
+            assert!(listener.pending_intro_presentation.is_empty());
+            assert_eq!(
+                listener.outbound.rpcs.iter().copied().collect::<Vec<_>>(),
+                [fade(1)]
+            );
+            // Closed with nothing held is no hold.
+            for ms in (1_100..=4_000).step_by(100) {
+                release_at(&mut listener, &host, ms);
+            }
+        });
+        assert!(!log.contains(HELD), "{log}");
+    }
+
+    /// A presentation held for more than a second is reported once per wait,
+    /// naming its producer; the gate itself is unchanged.
+    #[test]
+    fn a_long_presentation_hold_is_reported_once_per_wait() {
+        let host = crate::net::players::test_wire::session_host();
+        let mut listener = PlayerListener::new(101);
+        let ((), log) = crate::net::players::test_wire::warnings(|| {
+            listener.pending_intro_presentation.push_back(fade(1));
+            listener.outbound.push_section(returning::empty_section());
+            for ms in (0..=3_000).step_by(50) {
+                release_at(&mut listener, &host, ms);
+            }
+            assert_eq!(listener.pending_intro_presentation.len(), 1);
+            listener.outbound.sections.clear();
+            release_at(&mut listener, &host, 3_050);
+            assert!(listener.pending_intro_presentation.is_empty());
+            // A second wait is reported again.
+            listener.pending_intro_presentation.push_back(fade(2));
+            for ms in (3_100..=5_000).step_by(50) {
+                release_at(&mut listener, &host, ms);
+            }
+        });
+        assert_eq!(log.matches(HELD).count(), 2, "{log}");
+        assert!(log.contains("intro presentation"));
+        assert!(log.contains("waited_ms=1050"), "{log}");
+        assert_eq!(listener.presentation_hold.reports, 2);
     }
 }

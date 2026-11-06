@@ -1073,3 +1073,76 @@ fn movie_start_leaves_the_activity_volumes_once_sent() {
         assert_eq!(memberships(&send_all(&mut listener), 1), 3);
     });
 }
+
+const HELD: &str = "prologue gate held its step";
+
+/// The fixture with committed story state that starts the manu movie.
+fn startable() -> (PlayerListener, u16) {
+    let (mut listener, participant, _) = fixture();
+    let (_, _, snapshot) = crate::progression::tests::local();
+    listener.persistent = Some(Arc::new(
+        crate::progression::tests::tables().view(&snapshot).unwrap(),
+    ));
+    (listener, participant)
+}
+
+fn movie_step_at(listener: &mut PlayerListener, ms: u64) {
+    listener.world_ms = ms;
+    listener.advance_story_movies().unwrap();
+}
+
+/// A movie start held for at most a second is not reported, nor is a closed
+/// gate while the step has nothing to do.
+#[test]
+fn a_short_movie_hold_and_an_idle_step_are_not_reported() {
+    let (mut listener, participant) = startable();
+    let start = listener.world_ms;
+    let ((), log) = crate::net::players::test_wire::warnings(|| {
+        listener
+            .outbound
+            .push_section(super::super::super::returning::empty_section());
+        for ms in [0, 500, 1_000] {
+            movie_step_at(&mut listener, start + ms);
+        }
+        assert!(listener.intro_movies.is_empty());
+        listener.outbound.sections.clear();
+        movie_step_at(&mut listener, start + 1_050);
+        assert!(listener.intro_movies.contains_key(&participant));
+    });
+    assert!(!log.contains(HELD), "{log}");
+    // The selected fixture has completed objective 10: nothing to start.
+    let (mut idle, _, _) = fixture();
+    let start = idle.world_ms;
+    let ((), log) = crate::net::players::test_wire::warnings(|| {
+        idle.outbound
+            .push_section(super::super::super::returning::empty_section());
+        for ms in (0..=3_000).step_by(100) {
+            movie_step_at(&mut idle, start + ms);
+        }
+    });
+    assert!(idle.intro_movies.is_empty());
+    assert!(!log.contains(HELD), "{log}");
+}
+
+/// A movie start held for more than a second is reported once for the wait;
+/// the gate itself is unchanged and the movie starts once it opens.
+#[test]
+fn a_long_movie_hold_is_reported_once() {
+    let (mut listener, participant) = startable();
+    let start = listener.world_ms;
+    let ((), log) = crate::net::players::test_wire::warnings(|| {
+        listener
+            .outbound
+            .push_section(super::super::super::returning::empty_section());
+        for ms in (0..=3_000).step_by(50) {
+            movie_step_at(&mut listener, start + ms);
+        }
+        assert!(listener.intro_movies.is_empty(), "the gate still holds");
+        listener.outbound.sections.clear();
+        movie_step_at(&mut listener, start + 3_050);
+        assert!(listener.intro_movies.contains_key(&participant));
+    });
+    assert_eq!(log.matches(HELD).count(), 1, "{log}");
+    assert!(log.contains("intro movie step"));
+    assert_eq!(listener.movie_hold.reports, 1);
+}
