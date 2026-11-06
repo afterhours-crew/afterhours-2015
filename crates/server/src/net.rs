@@ -956,6 +956,9 @@ fn queue_owned(
     now: u64,
     connection: u32,
 ) -> Result<(), WorldEnd> {
+    // Spawn assignments whose car teleport the session has sent join this
+    // flush, so they follow the teleport's frame (SpawnPoints, E1288).
+    listener.release_teleported_spawns(host.content_progress().0);
     if let Err(refused) = flush_owned(listener, host, connection) {
         // Loud on purpose: the client never receives the refused output
         // and loses its connection without a reason (E1188).
@@ -990,7 +993,8 @@ fn queue_owned(
                     vehicle = command.vehicle,
                     "owned car teleport queued"
                 );
-                listener.teleport_sent();
+                let (sent, queued) = host.content_progress();
+                listener.teleport_queued(sent + queued);
             }
             Err(nfs_world::session::Error::Application(application::Error::Window)) => break,
             Err(error) => {

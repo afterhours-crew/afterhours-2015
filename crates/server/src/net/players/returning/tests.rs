@@ -113,12 +113,20 @@ fn return_handlers_publish_valid_frames_restore_loading_and_allow_three_exits() 
         let mut garage = vec![sublevel::Kind::Rpc; 28];
         garage[0] = sublevel::Kind::Noop;
         garage[24] = sublevel::Kind::RpcBool;
+        // The garage-zone (SpawnPoints) scene: field 1 the assignment, field 2
+        // the occupied flag.
+        let spawn_profile = [
+            sublevel::Kind::Noop,
+            sublevel::Kind::Rpc,
+            sublevel::Kind::RpcBool,
+        ];
         let scenes = sublevel::Content::new(vec![
             (5001, sublevel::Profile::new(false, &startup).unwrap()),
             (5002, sublevel::Profile::new(false, &garage).unwrap()),
+            (5004, sublevel::Profile::new(false, &spawn_profile).unwrap()),
         ])
         .unwrap();
-        let creations = [5001, 5002]
+        let creations = [5001, 5002, 5004]
             .into_iter()
             .enumerate()
             .map(|(i, key)| {
@@ -134,9 +142,12 @@ fn return_handlers_publish_valid_frames_restore_loading_and_allow_three_exits() 
             })
             .collect();
         players
-            .create_scenes(&[70, 71], creations, &scenes)
+            .create_scenes(&[70, 71, 72], creations, &scenes)
             .unwrap();
         let records = players.objects().snapshot();
+        let mut spawn_points = nfs_world::spawn_points::SpawnPoints::default();
+        assert!(spawn_points.bind(&records, 5004).unwrap());
+        let zone = spawn_points.bindings().unwrap();
         let mut lifecycle = Lifecycle::default();
         lifecycle
             .bind(&records, content.layout.item_scene_key, 5001)
@@ -270,6 +281,14 @@ fn return_handlers_publish_valid_frames_restore_loading_and_allow_three_exits() 
             players
                 .bind_player_vehicle(owner.connection, persona, participant, Some(car))
                 .unwrap();
+            // The world car's assignment: one per exit, token + 1.
+            let token = spawn_points.next_value(participant);
+            assert_eq!(token, cycle as u32 + 1);
+            spawn_points.assign(participant, token).unwrap();
+            spawn_points
+                .set_presentation_ready(participant, true)
+                .unwrap();
+            let world_cars = BTreeMap::from([(car, (participant, true))]);
             lifecycle
                 .receive(request(scene, participant, 76, 3).span(), |_| true)
                 .unwrap();
@@ -411,6 +430,18 @@ fn return_handlers_publish_valid_frames_restore_loading_and_allow_three_exits() 
             assert!(listener.pending_content.is_empty());
             let entries: Vec<_> = listener.outbound.entries.drain(..).collect();
             assert!(entries.len() >= 3, "{}", entries.len());
+            // Nothing of the return before the car's deletion touches the
+            // garage zone (C1: no revoke at the request, teardown or staging).
+            assert!(
+                !entries
+                    .iter()
+                    .flat_map(|(_, rpcs)| rpcs)
+                    .any(|rpc| matches!(
+                        rpc,
+                        HostRpc::Participant(n) if n.endpoint == zone.assign
+                    ) || matches!(rpc, HostRpc::SpawnOccupied(_)))
+            );
+            assert!(spawn_points.subscribed(participant));
             players = listener.players.clone();
             population = listener.population.clone().unwrap();
             returns = listener.returns.clone().unwrap();
@@ -439,12 +470,75 @@ fn return_handlers_publish_valid_frames_restore_loading_and_allow_three_exits() 
                     .queue_replication_after(empty_section(), vec![HostRpc::SequenceStop(*stop)])
                     .unwrap();
             }
+            let entry_sequence = returns.ghost(participant).unwrap();
             let completion = Completed {
-                sequence: returns.ghost(participant).unwrap(),
+                sequence: entry_sequence,
                 participant,
             }
             .encode()
             .unwrap();
+            // The same completion through the listener's frame handler, on
+            // the same state: its entry is the completed return's entry with
+            // the garage-zone revoke (checked against the direct call below).
+            listener.players = players.clone();
+            listener.population = Some(population.clone());
+            listener.returns = Some(returns.clone());
+            listener.sequences = Some(sequences.clone());
+            listener.participants = lifecycle.clone();
+            listener.logic_ghosts = ghosts.clone();
+            listener.garage_presence = presence.clone();
+            listener.roles = Some(roles.clone());
+            listener.world_cars = world_cars.clone();
+            listener.spawn_points = spawn_points.clone();
+            listener.outbound.entries.clear();
+            listener.outbound.rpcs.clear();
+            listener.outbound.sections.clear();
+            let wire = frame::Builder::new()
+                .messages(
+                    None,
+                    vec![frame::Group {
+                        channel: 0,
+                        sequence: Some(2),
+                        messages: vec![frame::Message::Opaque {
+                            index: 47,
+                            body: completion.span(),
+                        }],
+                    }],
+                )
+                .build()
+                .unwrap();
+            assert!(listener.frame(Queued {
+                advertised: None,
+                frame: 2,
+                data: wire.span()
+            }));
+            let handled: Vec<_> = listener
+                .outbound
+                .entries
+                .iter()
+                .filter(|(section, _)| section.deleted.contains(&car))
+                .cloned()
+                .collect();
+            let [handled] = handled.as_slice() else {
+                panic!("one entry deletes the world car");
+            };
+            let handled = handled.clone();
+            // The garage loading that follows carries no garage-zone call.
+            assert_eq!(
+                listener
+                    .outbound
+                    .entries
+                    .iter()
+                    .flat_map(|(_, rpcs)| rpcs)
+                    .filter(
+                        |rpc| matches!(rpc, HostRpc::Participant(n) if n.endpoint == zone.assign)
+                            || matches!(rpc, HostRpc::SpawnOccupied(_))
+                    )
+                    .count(),
+                1
+            );
+            assert!(listener.world_cars.is_empty());
+            assert!(!listener.spawn_points.subscribed(participant));
             let ((section, rpcs), removed) = PlayerListener::finish_return_call(
                 completion.span(),
                 &mut returns,
@@ -465,6 +559,58 @@ fn return_handlers_publish_valid_frames_restore_loading_and_allow_three_exits() 
             .unwrap()
             .unwrap();
             assert_eq!(removed, car);
+            // Guard: a revoke while the car is still the participant's world
+            // car sends nothing and keeps the assignment.
+            let before = spawn_points.clone();
+            let unchanged = PlayerListener::with_garage_entry_revoke(
+                (section.clone(), rpcs.clone()),
+                &mut spawn_points,
+                &world_cars,
+                participant,
+            )
+            .unwrap();
+            assert_eq!(unchanged, (section.clone(), rpcs.clone()));
+            assert_eq!(spawn_points, before);
+            // With the car removed, the revoke closes the entry that deletes
+            // the car and the entry sequence (the official world car deletion
+            // frame), after every other call, with no flag change.
+            let mut remaining = world_cars.clone();
+            remaining.remove(&removed);
+            let (section, rpcs) = PlayerListener::with_garage_entry_revoke(
+                (section, rpcs),
+                &mut spawn_points,
+                &remaining,
+                participant,
+            )
+            .unwrap();
+            assert!(section.deleted.contains(&car));
+            assert!(section.deleted.contains(&entry_sequence));
+            assert_eq!(
+                rpcs.last(),
+                Some(&HostRpc::Participant(
+                    nfs_world::participants::Notification {
+                        endpoint: zone.assign,
+                        participant,
+                        call: Call::Leave,
+                    }
+                ))
+            );
+            assert_eq!(
+                rpcs.iter()
+                    .filter(
+                        |rpc| matches!(rpc, HostRpc::Participant(n) if n.endpoint == zone.assign)
+                    )
+                    .count(),
+                1
+            );
+            assert!(
+                !rpcs
+                    .iter()
+                    .any(|rpc| matches!(rpc, HostRpc::SpawnOccupied(_)))
+            );
+            assert!(!spawn_points.subscribed(participant));
+            assert_eq!(spawn_points.assigned(participant), Some(token));
+            assert_eq!(handled, (section.clone(), rpcs.clone()));
             transport
                 .queue_replication_after(section.clone(), rpcs.clone())
                 .unwrap();

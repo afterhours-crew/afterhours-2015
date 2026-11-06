@@ -70,17 +70,31 @@ mod vehicles;
 
 const MAX_PENDING: usize = 32;
 const MAX_WORLD_CARS: usize = 128;
-/// Delay from a world car's first glass report to its spawn assignment; the
-/// assignment then rides the next level poll (official 777-970 ms).
-const SPAWN_DELAY_MS: u64 = 750;
-/// Delay from the first glass report to the host teleport; official hosts
-/// send it about 100 ms before the assignment (E101 676 ms, E742 870 ms).
+/// Delay from the first glass report to the host teleport (E101 676 ms,
+/// E742 870 ms). The spawn assignment follows the teleport (`PendingSpawn`).
 const TELEPORT_DELAY_MS: u64 = 650;
 const BINDING_REFRESH_DELAY_MS: u64 = 100;
 /// One host frame between the first spawn-zone report and held glass replies.
 const SETTLE_DELAY_MS: u64 = 100;
 /// Glass replies held per world car (three reports per car).
 const MAX_HELD_GLASS: usize = 8;
+
+/// A world car's spawn assignment (SpawnPoints field 1, method 0), reserved
+/// when the car first reports and sent once the session has sent the car's
+/// garage-exit teleport: the official host sends it in the teleport's host
+/// frame or the next one, never before (E1288, seven official decodes: 8 of
+/// 11 exits in the teleport frame, 3 in the next, e.g. E1285 2,459.326 s ->
+/// 2,459.427 s). Its level-poll frame is not required (E1285 3,910.137 s,
+/// E912 58.840 s, E994 55.279 s and MRO 656.547 s have no poll).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct PendingSpawn {
+    pub notification: nfs_world::participants::Notification,
+    /// The world car whose teleport the assignment follows.
+    pub vehicle: u16,
+    /// The session content count once that teleport has been sent; `None`
+    /// until the teleport is queued.
+    pub sent_through: Option<usize>,
+}
 
 /// A short label of a host notification for the outbound diagnostics log.
 pub(super) fn describe_host_rpc(rpc: &nfs_world::participants::HostRpc) -> String {
@@ -200,8 +214,8 @@ pub(super) struct PlayerListener {
     world_cars: BTreeMap<u16, (u16, bool)>,
     /// World car ghost -> garage car deletions sent once the client reports it.
     deferred_deletions: BTreeMap<u16, Vec<u16>>,
-    /// Spawn assignments held until due (world ms), sent with a level poll.
-    pending_spawns: VecDeque<(u64, nfs_world::participants::Notification)>,
+    /// Spawn assignments held until their car's teleport has left.
+    pending_spawns: VecDeque<PendingSpawn>,
     /// Participant -> glass replies of its world car, held until the
     /// participant reports the spawn zone.
     held_glass: BTreeMap<u16, Vec<nfs_world::logic::Fire>>,
@@ -219,12 +233,6 @@ pub(super) struct PlayerListener {
     /// waits in the session behind earlier notifications (E1288: official
     /// registry 93 in the outro-end frame, before the mode deletion, 7 of 7).
     pub(super) speedwall_unsent: Option<usize>,
-    /// World clock at which each participant's spawn assignment was queued.
-    /// The teleport waits for it: the client adopts the assigned spawn id
-    /// only when the assignment precedes its spawn-zone report, and the
-    /// car reports the zone within tens of milliseconds of the teleport
-    /// (E844b: a later assignment left the client on id 1 with no prompt).
-    spawn_released: BTreeMap<u16, u64>,
     /// Completion handoffs awaiting a current owned binding snapshot.
     pending_binding_refreshes: VecDeque<(u64, u16)>,
     /// Garage returns whose teardown and staging wait for their world time.
@@ -1001,13 +1009,14 @@ impl PlayerListener {
     pub(super) fn files_alive(&mut self, now: u64) -> bool {
         self.stats.files_alive(now) && self.messages.alive(now)
     }
-    /// The next host teleport due by `world_ms`, oldest first, once the
-    /// participant's spawn assignment has left in an earlier tick (official
-    /// E742: assignment, then the client's zone report; the teleport may not
-    /// overtake the assignment). A participant without a scheduled
-    /// assignment (no SpawnPoints scene) teleports when due. It follows the
-    /// output produced before it was scheduled, not output produced since:
-    /// waiting for empty queues let later inflow hold it (E1282).
+    /// The next host teleport due by `world_ms`, oldest first. A world car's
+    /// spawn assignment follows its teleport (`PendingSpawn`), so the
+    /// teleport does not wait for it: the official host never assigns before
+    /// the exit teleport's frame (E1288, seven decodes), and E845 disproved
+    /// assignment-first ordering as the cause of the missing prompt. It
+    /// follows the output produced before it was scheduled, not output
+    /// produced since: waiting for empty queues let later inflow hold it
+    /// (E1282).
     pub(super) fn due_teleport(&self, world_ms: u64) -> Option<nfs_world::teleport::Command> {
         let (at, command, barrier) = self.pending_teleports.front()?;
         if *at > world_ms
@@ -1018,14 +1027,6 @@ impl PlayerListener {
                 .as_ref()
                 .is_some_and(|c| c.relocating(command.participant))
                 && self.session_backlog != 0)
-            || self
-                .pending_spawns
-                .iter()
-                .any(|(_, n)| n.participant == command.participant)
-            || self
-                .spawn_released
-                .get(&command.participant)
-                .is_some_and(|released| *released >= world_ms)
         {
             return None;
         }
@@ -1056,11 +1057,60 @@ impl PlayerListener {
         let barrier = self.outbound.barrier();
         self.pending_teleports.push_back((at, command, barrier));
     }
+    /// The due teleport, treated as sent at once (tests without a session).
+    #[cfg(test)]
     pub(super) fn teleport_sent(&mut self) {
-        if let Some((_, command, _)) = self.pending_teleports.pop_front()
-            && let Some(crashes) = &mut self.crashes
-        {
+        self.teleport_queued(0);
+    }
+    /// The due teleport was queued in the session; it has been sent once the
+    /// session's content count reaches `sent_through`. A spawn assignment
+    /// waiting for this car's teleport is released then
+    /// (`release_teleported_spawns`).
+    pub(super) fn teleport_queued(&mut self, sent_through: usize) {
+        let Some((_, command, _)) = self.pending_teleports.pop_front() else {
+            return;
+        };
+        if let Some(spawn) = self.pending_spawns.iter_mut().find(|s| {
+            s.sent_through.is_none()
+                && s.vehicle == command.vehicle
+                && s.notification.participant == command.participant
+        }) {
+            spawn.sent_through = Some(sent_through);
+        }
+        if let Some(crashes) = &mut self.crashes {
             crashes.relocation_sent(command.participant, command.vehicle);
+        }
+    }
+    /// Queue the spawn assignments whose car teleport the session has sent
+    /// (`content_sent`, the session's sent content count), oldest first, so
+    /// they reach the session in the next pass and leave in the teleport's
+    /// host frame or a later one, never before it. Runs before the pass's
+    /// flush. Another car's unsent teleport holds back only its own
+    /// assignment; a full notification queue retries on the next pass.
+    pub(super) fn release_teleported_spawns(&mut self, content_sent: usize) {
+        let mut index = 0;
+        while let Some(&spawn) = self.pending_spawns.get(index) {
+            if spawn
+                .sent_through
+                .is_none_or(|through| through > content_sent)
+            {
+                index += 1;
+                continue;
+            }
+            if self.outbound.rpcs.len() >= nfs_world::session::MAX_RPC_QUEUE {
+                break;
+            }
+            self.pending_spawns.remove(index);
+            tracing::info!(
+                participant = spawn.notification.participant,
+                vehicle = spawn.vehicle,
+                call = ?spawn.notification.call,
+                "owned spawn point assigned after the car's teleport"
+            );
+            self.outbound
+                .push_rpc(nfs_world::participants::HostRpc::Participant(
+                    spawn.notification,
+                ));
         }
     }
     /// Cars this connection's client simulates and reports movement for: the
@@ -1147,7 +1197,6 @@ impl PlayerListener {
             pending_teleports: VecDeque::new(),
             pending_speedwalls: VecDeque::new(),
             speedwall_unsent: None,
-            spawn_released: BTreeMap::new(),
             pending_binding_refreshes: VecDeque::new(),
             pending_returns: VecDeque::new(),
             return_trace_until: 0,
@@ -2033,15 +2082,19 @@ impl Listener for PlayerListener {
                             world_cars.insert(target.ghost, (owner.participant, true));
                             // The official host assigns the intro car its spawn
                             // point once per assignment lifetime (career start
-                            // 38618 and 563021 ms); its garage-zone report
+                            // 38618 and 563021 ms), after the car's teleport
+                            // (38317 and 563021 ms); its garage-zone report
                             // during the return cinematic needs it (E1183).
                             if spawn_points.bindings().is_some()
                                 && !spawn_points.subscribed(owner.participant)
                             {
                                 let value = spawn_points.next_value(owner.participant);
                                 let notification = spawn_points.assign(owner.participant, value)?;
-                                scheduled_spawns
-                                    .push((self.world_ms + SPAWN_DELAY_MS, notification));
+                                scheduled_spawns.push(PendingSpawn {
+                                    notification,
+                                    vehicle: command.vehicle,
+                                    sent_through: None,
+                                });
                             }
                         }
                         continue;
@@ -2060,7 +2113,7 @@ impl Listener for PlayerListener {
                     }
                     // A world car's first glass report also shows that the
                     // client has the car: assign its spawn point (E751), sent
-                    // with a level poll once due (`release_spawns`).
+                    // once the car's exit teleport has left (`PendingSpawn`).
                     if let Some(notification) =
                         Self::world_car_ready(&message, &mut world_cars, &mut spawn_points)?
                             .flatten()
@@ -2095,16 +2148,31 @@ impl Listener for PlayerListener {
                             self.persona,
                             notification.participant,
                         )?);
-                        if let Some(command) = Self::exit_teleport(
+                        let teleport = Self::exit_teleport(
                             self.participants.exit_bindings(),
                             self.vehicles.as_deref().map(|c| &c.layout),
                             notification.participant,
                             target.ghost,
                             selected_destinations.position(notification.participant),
-                        ) {
+                        );
+                        if teleport.is_none() {
+                            // No teleport to follow: the assignment goes in
+                            // the next pass instead of waiting forever.
+                            tracing::warn!(
+                                participant = notification.participant,
+                                vehicle = target.ghost,
+                                producer = "world car ready",
+                                "no garage-exit teleport for the world car (no exit binding or destination); its spawn assignment goes without one"
+                            );
+                        }
+                        scheduled_spawns.push(PendingSpawn {
+                            notification,
+                            vehicle: target.ghost,
+                            sent_through: teleport.is_none().then_some(0),
+                        });
+                        if let Some(command) = teleport {
                             scheduled_teleports.push((self.world_ms + TELEPORT_DELAY_MS, command));
                         }
-                        scheduled_spawns.push((self.world_ms + SPAWN_DELAY_MS, notification));
                     }
                     if let Some(section) =
                         Self::garage_car_deletion(&message, &mut deferred_deletions)
@@ -2606,25 +2674,17 @@ impl Listener for PlayerListener {
                                 return self.refuse_rpc(replication::Error::UnknownObject, body);
                             }
                             // The intro keeps its spawn assignment through the
-                            // return cinematic; the garage entry clears it
-                            // (career start 298117 and 1127014 ms).
-                            if spawn_points.assigned(participant).is_some() {
-                                match spawn_points.clear(participant) {
-                                    Ok(Some((notification, flag))) => {
-                                        out.output.calls.push(
-                                            nfs_world::participants::HostRpc::Participant(
-                                                notification,
-                                            ),
-                                        );
-                                        out.output.calls.extend(
-                                            flag.map(
-                                                nfs_world::participants::HostRpc::SpawnOccupied,
-                                            ),
-                                        );
-                                    }
-                                    Ok(None) => {}
-                                    Err(error) => return self.refuse_rpc(error, body),
-                                }
+                            // return cinematic; the garage entry revokes it with
+                            // the car (career start 298117 and 1127014 ms),
+                            // without a flag change (C2).
+                            match Self::garage_entry_revoke(
+                                &mut spawn_points,
+                                &world_cars,
+                                participant,
+                                "intro garage entry",
+                            ) {
+                                Ok(revoke) => out.output.calls.extend(revoke),
+                                Err(error) => return self.refuse_rpc(error, body),
                             }
                             if let Some(crashes) = &mut crashes {
                                 crashes.discard_pending(participant);
@@ -2819,6 +2879,17 @@ impl Listener for PlayerListener {
                     Ok(Some(Some((entry, removed)))) => {
                         let Some((participant, _)) = world_cars.remove(&removed) else {
                             return self.refuse_rpc(replication::Error::UnknownObject, body);
+                        };
+                        // The drive-in revoke goes in this entry, which
+                        // deletes the world car, not at the client's request.
+                        let entry = match Self::with_garage_entry_revoke(
+                            entry,
+                            &mut spawn_points,
+                            &world_cars,
+                            participant,
+                        ) {
+                            Ok(entry) => entry,
+                            Err(error) => return self.refuse_rpc(error, body),
                         };
                         if let Some(crashes) = &mut crashes {
                             crashes.discard_pending(participant);
@@ -3836,11 +3907,10 @@ impl Listener for PlayerListener {
         }
         for (participant, removed) in completed_returns {
             self.pending_spawns
-                .retain(|(_, n)| n.participant != participant);
+                .retain(|s| s.notification.participant != participant);
             self.pending_settled.retain(|(_, p)| *p != participant);
             self.held_glass.remove(&participant);
             self.spawn_settled.remove(&participant);
-            self.spawn_released.remove(&participant);
             self.pending_teleports
                 .retain(|(_, n, _)| n.vehicle != removed);
             self.pending_binding_refreshes

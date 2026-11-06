@@ -697,7 +697,7 @@ fn sustained_driving_keeps_physics_and_minimap_in_one_bounded_frame() {
 }
 
 #[test]
-fn spawn_presentation_waits_for_capacity_with_poll_and_rejects_foreign_owner() {
+fn spawn_assignment_follows_the_sent_teleport_not_the_poll_and_rejects_foreign_owner() {
     use nfs_world::participants::{Call, HostRpc, Notification};
     let content = content_with(Some(&SPAWN_LAYOUT));
     let key = content.roles.as_ref().unwrap().gameplay;
@@ -744,9 +744,11 @@ fn spawn_presentation_waits_for_capacity_with_poll_and_rejects_foreign_owner() {
         participant,
         call: Call::Assign(1),
     };
-    listener.pending_spawns.push_back((100, notification));
-    // The teleport waits for the assignment to leave in an earlier tick; a
-    // participant with no scheduled assignment teleports when due.
+    listener.pending_spawns.push_back(PendingSpawn {
+        notification,
+        vehicle: 300,
+        sent_through: None,
+    });
     let assign = listener.spawn_points.bindings().unwrap().assign;
     let teleport = move |participant: u16, vehicle: u16| nfs_world::teleport::Command {
         endpoint: assign,
@@ -757,53 +759,71 @@ fn spawn_presentation_waits_for_capacity_with_poll_and_rejects_foreign_owner() {
         basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
     };
     listener.push_teleport(50, teleport(participant, 300));
-    assert_eq!(listener.due_teleport(100), None);
+    // The level poll no longer carries the assignment (official assignment
+    // frames without a poll, E1288): a due poll goes alone.
     let filler = HostRpc::Participant(notification);
     listener
         .outbound
-        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE - 1, filler);
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, filler);
     let before = listener.level_poll.clone();
     listener.advance_level_poll(100).unwrap();
-    assert_eq!(listener.level_poll, before);
-    assert_eq!(listener.pending_spawns.len(), 1);
-    assert_eq!(
-        listener.outbound.rpcs.len(),
-        nfs_world::session::MAX_RPC_QUEUE - 1
-    );
+    assert_eq!(listener.level_poll, before, "a full queue retries the poll");
     listener.outbound.rpcs.clear();
     listener.advance_level_poll(100).unwrap();
+    assert_eq!(listener.outbound.rpcs.len(), 1);
     assert!(matches!(listener.outbound.rpcs[0], HostRpc::LevelPoll(_)));
-    assert_eq!(listener.outbound.rpcs[1], filler);
-    // Spawn presentation waits for the zone report.
-    assert_eq!(listener.outbound.rpcs.len(), 2);
-    assert!(listener.pending_spawns.is_empty());
-    assert_eq!(listener.due_teleport(100), None);
+    assert_eq!(listener.pending_spawns.len(), 1);
+    // However long it waits, the assignment never leaves before its car's
+    // teleport has been sent (E765 regression: an assignment 145 ms after
+    // the exit was never requested).
+    listener.release_teleported_spawns(usize::MAX);
+    assert_eq!(listener.outbound.rpcs.len(), 1);
+    assert_eq!(listener.pending_spawns.len(), 1);
+    // The teleport does not wait for the assignment (E845 disproved
+    // assignment-first ordering; officially it leads, E1288) but for the
+    // output produced before it.
     assert_eq!(
         listener.due_teleport(101),
         None,
-        "pending assignment must reach the host queue first"
+        "bootstrap content and scenes precede the command"
     );
     listener.outbound.rpcs.clear();
-    assert_eq!(
-        listener.due_teleport(101),
-        None,
-        "bootstrap content and scenes also precede the command"
-    );
     listener.pending_content.clear();
     listener.outbound.sections.clear();
     listener.outbound.entries.clear();
+    assert_eq!(listener.due_teleport(49), None);
     assert_eq!(listener.due_teleport(101), Some(teleport(participant, 300)));
-    listener.teleport_sent();
+    // Queued in the session as content up to 7; the assignment follows only
+    // once the session has sent all of it.
+    listener.teleport_queued(7);
+    assert_eq!(listener.pending_spawns[0].sent_through, Some(7));
+    listener.release_teleported_spawns(6);
+    assert!(listener.outbound.rpcs.is_empty());
+    // A full notification queue retries on the next pass.
+    listener
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, filler);
+    listener.release_teleported_spawns(7);
+    assert_eq!(listener.pending_spawns.len(), 1);
+    listener.outbound.rpcs.clear();
+    listener.release_teleported_spawns(7);
+    assert!(listener.pending_spawns.is_empty());
+    assert_eq!(
+        listener.outbound.rpcs.iter().collect::<Vec<_>>(),
+        [&HostRpc::Participant(notification)]
+    );
+    listener.outbound.rpcs.clear();
+    // Another car's teleport releases nothing.
     listener.push_teleport(200, teleport(participant + 1, 301));
     assert_eq!(listener.due_teleport(199), None);
     assert_eq!(
         listener.due_teleport(200),
         Some(teleport(participant + 1, 301))
     );
-    listener.teleport_sent();
-    listener.outbound.rpcs.clear();
-    listener.advance_level_poll(101).unwrap();
+    listener.teleport_queued(9);
+    listener.release_teleported_spawns(9);
     assert!(listener.outbound.rpcs.is_empty());
+    assert!(listener.pending_teleports.is_empty());
 }
 
 #[test]
@@ -1133,20 +1153,6 @@ fn glass_reports_on_a_world_car_assign_one_spawn() {
         (40, nfs_world::participants::Call::Assign(1))
     );
     assert_eq!(first.endpoint, spawn.bindings().unwrap().assign);
-    // The assignment waits until due, then leaves in order (E765 regression:
-    // an assignment 145 ms after exit was never requested).
-    let mut pending = std::collections::VecDeque::from([(1_000, first), (1_500, first)]);
-    assert!(PlayerListener::release_spawns(&mut pending, 999).is_empty());
-    assert_eq!(
-        PlayerListener::release_spawns(&mut pending, 1_200),
-        vec![first]
-    );
-    assert_eq!(pending.len(), 1);
-    assert_eq!(
-        PlayerListener::release_spawns(&mut pending, 2_000),
-        vec![first]
-    );
-    assert!(pending.is_empty());
     // The three reports are glass signals, which the glass model answers
     // before the assignment (regression: E751 never reached the assignment).
     for report in [28_404_286, 14_703_462, 21_578_436] {
@@ -1161,33 +1167,194 @@ fn glass_reports_on_a_world_car_assign_one_spawn() {
     assert_eq!(spawn.assigned(40), Some(1));
 }
 
+/// The world loop's own pass (`queue_owned` on a real session): the pass
+/// that queues a car's exit teleport does not hand its spawn assignment to
+/// the session, and no later pass does while the session has not sent the
+/// teleport (E1288: never an Assign before the teleport's frame).
 #[test]
-fn leaving_free_roam_clears_the_spawn_assignment_once() {
+fn the_world_loop_holds_a_spawn_assignment_until_the_session_sent_its_teleport() {
+    use nfs_world::participants::{Call, Notification};
+    let mut listener = PlayerListener::new(101);
+    listener
+        .initialize_world(&content_with(Some(&SPAWN_LAYOUT)))
+        .unwrap();
+    listener.pending_content.clear();
+    listener.outbound.sections.clear();
+    listener.outbound.entries.clear();
+    listener.outbound.rpcs.clear();
+    let assign = listener.spawn_points.bindings().unwrap().assign;
+    let notification = Notification {
+        endpoint: assign,
+        participant: 40,
+        call: Call::Assign(1),
+    };
+    listener.pending_spawns.push_back(PendingSpawn {
+        notification,
+        vehicle: 300,
+        sent_through: None,
+    });
+    listener.push_teleport(
+        50,
+        nfs_world::teleport::Command {
+            endpoint: assign,
+            participant: 40,
+            vehicle: 300,
+            position: [1.0, 2.0, 3.0],
+            speed: 0.,
+            basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        },
+    );
+    let mut host = crate::net::players::test_wire::session_host();
+    assert!(crate::net::queue_owned(&mut listener, &mut host, 100, 1).is_ok());
+    assert!(listener.pending_teleports.is_empty());
+    let (sent, queued) = host.content_progress();
+    assert_eq!(sent, 0);
+    assert!(queued > 0, "the teleport waits in the session");
+    assert_eq!(listener.pending_spawns[0].sent_through, Some(queued));
+    for now in [150, 200, 5_000] {
+        assert!(crate::net::queue_owned(&mut listener, &mut host, now, 1).is_ok());
+        assert_eq!(host.rpc_progress(), (0, 0), "no assignment in the session");
+        assert_eq!(listener.pending_spawns.len(), 1);
+        assert!(listener.outbound.rpcs.is_empty());
+    }
+}
+
+/// Two participants' assignments follow their own cars' teleports; a second
+/// session numbers its first assignment 1 again (assignment state belongs to
+/// the session and goes with it).
+#[test]
+fn spawn_assignments_follow_their_own_cars_and_restart_with_a_new_session() {
     use nfs_world::participants::{Call, HostRpc};
     let mut listener = PlayerListener::new(101);
     listener
         .initialize_world(&content_with(Some(&SPAWN_LAYOUT)))
         .unwrap();
-    // No assignment: nothing to clear (and no reserve needed).
-    assert!(listener.spawn_clear(40).unwrap().is_empty());
-    let assign = listener.spawn_points.assign(40, 1).unwrap();
-    let rpcs = listener.spawn_clear(40).unwrap();
-    assert_eq!(rpcs.len(), 1);
-    let HostRpc::Participant(n) = rpcs[0] else {
-        panic!("participant notification expected");
+    listener.outbound.rpcs.clear();
+    let mut spawn = listener.spawn_points.clone();
+    let mut cars = BTreeMap::from([(300, (40, false)), (310, (41, false))]);
+    let glass = |ghost| nfs_world::logic::Message::Reached {
+        event: 21_578_436,
+        target: nfs_world::logic::EntityRef { ghost, entity: 2 },
+        player: 0,
+    };
+    // Participant 40's car reports first, but 41's teleport is due first.
+    for (participant, ghost, due) in [(41, 310, 0), (40, 300, 500)] {
+        let Ok(Some(Some(notification))) =
+            PlayerListener::world_car_ready(&glass(ghost), &mut cars, &mut spawn)
+        else {
+            panic!("assignment expected");
+        };
+        assert_eq!(notification.call, Call::Assign(1));
+        listener.push_teleport(
+            due,
+            nfs_world::teleport::Command {
+                endpoint: notification.endpoint,
+                participant,
+                vehicle: ghost,
+                position: [0.; 3],
+                speed: 0.,
+                basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            },
+        );
+        listener.pending_spawns.push_front(PendingSpawn {
+            notification,
+            vehicle: ghost,
+            sent_through: None,
+        });
+    }
+    assert_eq!(listener.pending_spawns[0].notification.participant, 40);
+    listener.pending_content.clear();
+    listener.outbound.sections.clear();
+    listener.outbound.entries.clear();
+    let assigned = |listener: &mut PlayerListener| -> Vec<(u16, Call)> {
+        listener
+            .outbound
+            .rpcs
+            .drain(..)
+            .map(|rpc| match rpc {
+                HostRpc::Participant(n) => (n.participant, n.call),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(listener.due_teleport(0).unwrap().participant, 41);
+    listener.teleport_queued(20);
+    listener.release_teleported_spawns(19);
+    assert_eq!(assigned(&mut listener), []);
+    // 41's sent teleport releases 41 although 40 waits ahead of it.
+    listener.release_teleported_spawns(20);
+    assert_eq!(assigned(&mut listener), [(41, Call::Assign(1))]);
+    assert_eq!(listener.pending_spawns.len(), 1);
+    assert_eq!(listener.due_teleport(499), None);
+    assert_eq!(listener.due_teleport(500).unwrap().participant, 40);
+    listener.teleport_queued(25);
+    listener.release_teleported_spawns(24);
+    assert_eq!(assigned(&mut listener), []);
+    listener.release_teleported_spawns(25);
+    assert_eq!(assigned(&mut listener), [(40, Call::Assign(1))]);
+    assert!(listener.pending_spawns.is_empty());
+    // A second session starts its own count.
+    let mut next = PlayerListener::new(101);
+    next.initialize_world(&content_with(Some(&SPAWN_LAYOUT)))
+        .unwrap();
+    assert_eq!(next.spawn_points.next_value(40), 1);
+    assert!(next.pending_spawns.is_empty());
+}
+
+#[test]
+fn the_garage_entry_revoke_needs_the_world_car_gone_and_changes_no_flag() {
+    use nfs_world::participants::{Call, HostRpc};
+    let mut listener = PlayerListener::new(101);
+    listener
+        .initialize_world(&content_with(Some(&SPAWN_LAYOUT)))
+        .unwrap();
+    let mut spawn = listener.spawn_points.clone();
+    let no_cars = BTreeMap::new();
+    // No assignment: nothing to revoke.
+    assert_eq!(
+        PlayerListener::garage_entry_revoke(&mut spawn, &no_cars, 40, "test"),
+        Ok(None)
+    );
+    let assign = spawn.assign(40, 1).unwrap();
+    // The car occupies the zone: the client's flag is on.
+    spawn.set_presentation_ready(40, true).unwrap();
+    // Guard: while the participant still has its world car (an event, a
+    // Restart, an abandon, fast travel) nothing is revoked.
+    let cars = BTreeMap::from([(300, (40, true)), (301, (41, true))]);
+    let before = spawn.clone();
+    assert_eq!(
+        PlayerListener::garage_entry_revoke(&mut spawn, &cars, 40, "test"),
+        Ok(None)
+    );
+    assert_eq!(spawn, before);
+    // Another participant's car does not hold this one's revoke, which is
+    // one notification and no flag change.
+    let others = BTreeMap::from([(301, (41, true))]);
+    let Ok(Some(HostRpc::Participant(n))) =
+        PlayerListener::garage_entry_revoke(&mut spawn, &others, 40, "test")
+    else {
+        panic!("one participant notification expected");
     };
     assert_eq!(
         (n.endpoint, n.participant, n.call),
         (assign.endpoint, 40, Call::Leave)
     );
-    // The clear is idempotent at the model level and the counter continues.
-    assert_eq!(listener.spawn_points.next_value(40), 2);
+    // One revoke per lifetime; the counter continues.
+    assert_eq!(
+        PlayerListener::garage_entry_revoke(&mut spawn, &others, 40, "test"),
+        Ok(None)
+    );
+    assert_eq!(spawn.next_value(40), 2);
     // The lifetime ended: the intro transfer car is assigned again (career
-    // start: 1 at 38618, Leave at 298117, 2 at 563021 ms).
-    assert!(!listener.spawn_points.subscribed(40));
+    // start: 1 at 38618, revoke at 298117, 2 at 563021 ms).
+    assert!(!spawn.subscribed(40));
     let mut unbound = PlayerListener::new(101);
     unbound.initialize_world(&content_with(None)).unwrap();
-    assert!(unbound.spawn_clear(40).unwrap().is_empty());
+    let mut unbound_spawn = unbound.spawn_points.clone();
+    assert_eq!(
+        PlayerListener::garage_entry_revoke(&mut unbound_spawn, &no_cars, 40, "test"),
+        Ok(None)
+    );
 }
 
 #[test]

@@ -165,43 +165,16 @@ impl PlayerListener {
         {
             return Ok(());
         }
+        // Spawn assignments no longer ride the poll: four official assignment
+        // frames carry none (E1288: E1285 3,910.137 s, E912 58.840 s, E994
+        // 55.279 s, MRO 656.547 s); they follow their car's teleport
+        // (`release_teleported_spawns`).
         let mut level_poll = self.level_poll.clone();
-        let poll = level_poll.due(world_ms)?;
-        let polled = poll.is_some();
-        let mut replies = Vec::new();
-        if let Some(poll) = poll {
-            replies.push(nfs_world::participants::HostRpc::LevelPoll(poll));
-        }
-        // Official spawn assignments share a frame with a level poll (E755).
-        if polled || level_poll.endpoint().is_none() {
-            for &(_, notification) in self
-                .pending_spawns
-                .iter()
-                .take_while(|(due, _)| *due <= world_ms)
-            {
-                // The spawn presentation follows the client's zone report, not
-                // the assignment; see the spawn report handling.
-                if replies.len() + 1
-                    > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
-                {
-                    // Keep the due poll and assignment together for the retry.
-                    return Ok(());
-                }
-                tracing::info!(
-                    participant = notification.participant,
-                    call = ?notification.call,
-                    "owned spawn point assigned"
-                );
-                replies.push(nfs_world::participants::HostRpc::Participant(notification));
-                self.spawn_released
-                    .insert(notification.participant, world_ms);
-            }
+        if let Some(poll) = level_poll.due(world_ms)? {
+            self.outbound
+                .push_rpc(nfs_world::participants::HostRpc::LevelPoll(poll));
         }
         self.level_poll = level_poll;
-        if polled || self.level_poll.endpoint().is_none() {
-            let _ = Self::release_spawns(&mut self.pending_spawns, world_ms);
-        }
-        self.outbound.extend_rpcs(replies);
         Ok(())
     }
     /// Release the glass replies held for a world car one host frame after

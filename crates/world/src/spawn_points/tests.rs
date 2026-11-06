@@ -196,10 +196,8 @@ fn arrival_gates_the_prompt_but_preserves_crossings_and_three_lifetimes() {
             model.receive(enter.span(), |_| true),
             Ok(Some(Some(Flag { enabled: true, .. })))
         ));
-        assert!(matches!(
-            model.clear(PLAYER).unwrap().unwrap().1,
-            Some(Flag { enabled: false, .. })
-        ));
+        // The revoke drops the occupancy in the model only.
+        assert!(model.revoke(PLAYER).unwrap().unwrap().flag_left_on);
     }
 }
 
@@ -223,7 +221,7 @@ fn readiness_uses_current_occupancy_and_does_not_hide_another_ready_player() {
     assert_eq!(model.receive(enter(41).span(), |_| true), Ok(Some(None)));
     assert_eq!(model.set_presentation_ready(41, true), Ok(None));
     assert_eq!(model.set_presentation_ready(PLAYER, false), Ok(None));
-    assert_eq!(model.clear(PLAYER).unwrap().unwrap().1, None);
+    assert!(!model.revoke(PLAYER).unwrap().unwrap().flag_left_on);
     assert!(matches!(
         model.receive(leave(41).span(), |_| true),
         Ok(Some(Some(Flag { enabled: false, .. })))
@@ -405,18 +403,20 @@ fn participants_are_isolated_and_assignments_are_bounded() {
 }
 
 #[test]
-fn the_garage_clear_calls_method_one_and_drops_the_occupant() {
+fn the_garage_revoke_calls_method_one_and_never_changes_the_flag() {
     let mut model = bound();
     let owns = |_| true;
     assert_eq!(
-        SpawnPoints::default().clear(PLAYER),
+        SpawnPoints::default().revoke(PLAYER),
         Err(Error::Unsupported)
     );
-    assert_eq!(model.clear(PLAYER), Ok(None));
+    assert_eq!(model.revoke(PLAYER), Ok(None));
     model.assign(PLAYER, 1).unwrap();
-    // Released before the clear (official order): no flag change.
-    let (n, flag) = model.clear(PLAYER).unwrap().unwrap();
-    assert_eq!((n.participant, n.call, flag), (PLAYER, Call::Leave, None));
+    // Released before the revoke (official drive-in order).
+    let revoked = model.revoke(PLAYER).unwrap().unwrap();
+    let n = revoked.notification;
+    assert_eq!((n.participant, n.call), (PLAYER, Call::Leave));
+    assert!(!revoked.flag_left_on);
     assert_eq!(n.endpoint, model.bindings().unwrap().assign);
     host_route(
         &n.encode().unwrap(),
@@ -427,21 +427,28 @@ fn the_garage_clear_calls_method_one_and_drops_the_occupant() {
             assert_eq!(bits, "00000");
         },
     );
-    // The counter and currency continue from the cleared value.
+    // One revoke per lifetime: a repeat sends nothing.
+    assert_eq!(model.revoke(PLAYER), Ok(None));
+    // The counter continues from the revoked value.
     assert_eq!(model.assigned(PLAYER), Some(1));
     assert_eq!(model.next_value(PLAYER), 2);
-    // Still occupying at the clear (no release reported): the flag drops.
+    // Still occupying at the revoke (no release reported): the revoke still
+    // carries no flag change (no official revoke frame does); the model
+    // reports that the client's flag was left on.
     model.assign(PLAYER, 2).unwrap();
     assert!(matches!(
         model.receive(client(SCENE, PLAYER, 0, REQUEST, &with_id(2)).span(), owns),
         Ok(Some(Some(Flag { enabled: true, .. })))
     ));
-    let (n, flag) = model.clear(PLAYER).unwrap().unwrap();
-    assert_eq!(n.call, Call::Leave);
-    assert!(matches!(flag, Some(Flag { enabled: false, .. })));
-    assert_eq!(flag.unwrap().endpoint, model.bindings().unwrap().occupied);
-    // The next visit's enter raises the flag again.
+    let revoked = model.revoke(PLAYER).unwrap().unwrap();
+    assert_eq!(revoked.notification.call, Call::Leave);
+    assert!(revoked.flag_left_on);
+    assert!(!model.occupants.contains(&PLAYER));
+    // The next lifetime starts outside the zone: its gate changes nothing
+    // and its enter raises the flag.
     model.assign(PLAYER, 3).unwrap();
+    assert_eq!(model.set_presentation_ready(PLAYER, false), Ok(None));
+    assert_eq!(model.set_presentation_ready(PLAYER, true), Ok(None));
     assert!(matches!(
         model.receive(client(SCENE, PLAYER, 0, REQUEST, &with_id(3)).span(), owns),
         Ok(Some(Some(Flag { enabled: true, .. })))
@@ -452,8 +459,7 @@ fn the_garage_clear_calls_method_one_and_drops_the_occupant() {
 fn three_lifetimes_clear_and_reassign_with_delayed_callbacks_and_isolation() {
     let mut model = bound();
     let owns = |id| id == PLAYER || id == 41;
-    let occupied = model.bindings().unwrap().occupied;
-    // Another participant's assignment is untouched by the player's clears.
+    // Another participant's assignment is untouched by the player's revokes.
     model.assign(41, 5).unwrap();
     for value in 1..=3u32 {
         assert_eq!(model.next_value(PLAYER), value);
@@ -483,22 +489,17 @@ fn three_lifetimes_clear_and_reassign_with_delayed_callbacks_and_isolation() {
         assert!(matches!(off.flag, Some(Flag { enabled: false, .. })));
         let on = model.report(request.span(), owns).unwrap().unwrap();
         assert!(matches!(on.flag, Some(Flag { enabled: true, .. })));
-        // Entering the garage clears the assignment while the car still
-        // occupies the zone: method 1 and the flag drop.
-        let (clear, flag) = model.clear(PLAYER).unwrap().unwrap();
+        // Entering the garage revokes the assignment while the car still
+        // occupies the zone: method 1 alone, the flag is the client's.
+        let revoked = model.revoke(PLAYER).unwrap().unwrap();
+        let clear = revoked.notification;
         assert_eq!((clear.participant, clear.call), (PLAYER, Call::Leave));
-        assert_eq!(
-            flag,
-            Some(Flag {
-                endpoint: occupied,
-                enabled: false
-            })
-        );
-        // A repeated clear changes no occupancy; the counter continues.
-        assert_eq!(model.clear(PLAYER), Ok(Some((clear, None))));
+        assert!(revoked.flag_left_on);
+        // A repeated revoke sends nothing; the counter continues.
+        assert_eq!(model.revoke(PLAYER), Ok(None));
         assert_eq!(model.assigned(PLAYER), Some(value));
         assert_eq!(model.next_value(PLAYER), value + 1);
-        // The cleared id stays current for late callbacks of this lifetime
+        // The revoked id stays current for late callbacks of this lifetime
         // until the next assignment.
         assert_eq!(
             model.report(release.span(), owns).unwrap().unwrap().flag,
@@ -511,14 +512,15 @@ fn three_lifetimes_clear_and_reassign_with_delayed_callbacks_and_isolation() {
     let on = model.report(other.span(), owns).unwrap().unwrap();
     assert_eq!((on.participant, on.current), (41, true));
     assert!(matches!(on.flag, Some(Flag { enabled: true, .. })));
-    // The player's clear does not drop a flag the other participant holds.
+    // The player's revoke does not drop a flag the other participant holds.
     model.assign(PLAYER, 4).unwrap();
     let request = client(SCENE, PLAYER, 0, REQUEST, &with_id(4));
     assert_eq!(
         model.report(request.span(), owns).unwrap().unwrap().flag,
         None
     );
-    assert_eq!(model.clear(PLAYER).unwrap().unwrap().1, None);
+    assert!(!model.revoke(PLAYER).unwrap().unwrap().flag_left_on);
+    assert!(model.presented());
     assert_eq!(model.assigned(41), Some(5));
 }
 
@@ -530,13 +532,13 @@ fn a_cleared_subscription_is_not_live_and_the_next_assignment_continues_the_coun
     assert!(points.subscribed(PLAYER));
     // Career start: the club garage ends the first lifetime (298117 ms) and
     // the transfer car is assigned 2 (563021 ms).
-    assert!(points.clear(PLAYER).unwrap().is_some());
+    assert!(points.revoke(PLAYER).unwrap().is_some());
     assert!(!points.subscribed(PLAYER));
     assert_eq!(points.assigned(PLAYER), Some(1));
     assert_eq!(points.next_value(PLAYER), 2);
     points.assign(PLAYER, 2).unwrap();
     assert!(points.subscribed(PLAYER));
-    // A participant never assigned has nothing to clear.
-    assert!(points.clear(PLAYER + 1).unwrap().is_none());
+    // A participant never assigned has nothing to revoke.
+    assert!(points.revoke(PLAYER + 1).unwrap().is_none());
     assert!(!points.subscribed(PLAYER + 1));
 }

@@ -46,8 +46,8 @@ pub struct Bindings {
 pub struct SpawnPoints {
     bindings: Option<Bindings>,
     assigned: BTreeMap<u16, u32>,
-    /// Assigned participants whose subscription a garage entry ended; their
-    /// session counter continues.
+    /// Assigned participants whose subscription a garage entry revoked;
+    /// their session counter continues.
     cleared: BTreeSet<u16>,
     occupants: BTreeSet<u16>,
     presentation_blocked: BTreeSet<u16>,
@@ -97,7 +97,7 @@ impl SpawnPoints {
     pub fn assigned(&self, participant: u16) -> Option<u32> {
         self.assigned.get(&participant).copied()
     }
-    /// An assignment is live: assigned and not cleared since. The intro's
+    /// An assignment is live: assigned and not revoked since. The intro's
     /// transfer car is assigned again after the club garage ended the first
     /// lifetime (career start: 1 at 38618, Leave at 298117, 2 at 563021 ms).
     pub fn subscribed(&self, participant: u16) -> bool {
@@ -160,17 +160,22 @@ impl SpawnPoints {
         self.cleared.remove(&participant);
         Ok(notification)
     }
-    /// Clear the subscription when the car enters the garage, allowing the
-    /// next lifetime to subscribe with a fresh token. A plain drive-away only
-    /// changes occupancy. The participant leaves the occupants here while
-    /// its session counter continues.
-    /// `Ok(None)` for a participant without an assignment.
-    pub fn clear(
-        &mut self,
-        participant: u16,
-    ) -> Result<Option<(Notification, Option<Flag>)>, Error> {
+    /// Revoke the live subscription when the garage entry takes the world car
+    /// away, allowing the next lifetime to subscribe with a fresh token; the
+    /// session counter continues. A plain drive-away only changes occupancy.
+    ///
+    /// The revoke carries no occupied-flag change: no official revoke frame
+    /// does (seven decodes, E1288; career 298.117 s and 1127.014 s, E1285
+    /// 2355.126 s). The client's own leave report turns the flag off before a
+    /// drive-in revoke (career: release 294.597 s, flag off 294.818 s). The
+    /// participant's occupancy is dropped here only, so the next lifetime
+    /// starts outside the zone; [`Revoked::flag_left_on`] says whether that
+    /// left the client's last flag on.
+    /// `Ok(None)` without a live subscription (never assigned, or revoked
+    /// since the last assignment).
+    pub fn revoke(&mut self, participant: u16) -> Result<Option<Revoked>, Error> {
         let b = self.bindings.ok_or(Error::Unsupported)?;
-        if !self.assigned.contains_key(&participant) {
+        if !self.subscribed(participant) {
             return Ok(None);
         }
         let notification = Notification {
@@ -183,12 +188,10 @@ impl SpawnPoints {
         self.occupants.remove(&participant);
         self.presentation_blocked.remove(&participant);
         self.cleared.insert(participant);
-        let now = self.presented();
-        let flag = (now != was).then_some(Flag {
-            endpoint: b.occupied,
-            enabled: now,
-        });
-        Ok(Some((notification, flag)))
+        Ok(Some(Revoked {
+            notification,
+            flag_left_on: was && !self.presented(),
+        }))
     }
     /// A client request or release on the assignment endpoint. `Ok(None)` is
     /// "not this endpoint"; `Ok(Some(None))` an accepted call that leaves the
@@ -277,6 +280,14 @@ impl SpawnPoints {
             }),
         }))
     }
+}
+/// A garage-entry revoke: the method-1 call and nothing else for the wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Revoked {
+    pub notification: Notification,
+    /// The scene's occupied flag was on through this participant's
+    /// occupancy and is now off in the model only; no flag change is sent.
+    pub flag_left_on: bool,
 }
 /// An accepted client call on the assignment endpoint.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

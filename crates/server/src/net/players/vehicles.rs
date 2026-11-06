@@ -169,8 +169,8 @@ impl PlayerListener {
     /// sends three on every new player car; E748/E750/E751). The first one
     /// assigns the participant its next spawn value; `Some(None)` is a
     /// recognized report that needs no assignment (repeat, or no SpawnPoints
-    /// scene bound). The glass reply and the assignment's delivery (see
-    /// `release_spawns`) are the caller's.
+    /// scene bound). The glass reply and the assignment's delivery (after the
+    /// car's teleport, see `PendingSpawn`) are the caller's.
     pub(super) fn world_car_ready(
         message: &nfs_world::logic::Message,
         world_cars: &mut BTreeMap<u16, (u16, bool)>,
@@ -218,24 +218,6 @@ impl PlayerListener {
             basis,
             speed: 0.,
         })
-    }
-    /// Assignments due by `world_ms`, oldest first. Official hosts send the
-    /// spawn assignment 0.8-1 s after the world car's glass reports, in a frame
-    /// with a level poll (E101: 777 ms, E742: 970 ms); E765's assignment 145 ms
-    /// after exit was never requested.
-    pub(super) fn release_spawns(
-        pending: &mut VecDeque<(u64, nfs_world::participants::Notification)>,
-        world_ms: u64,
-    ) -> Vec<nfs_world::participants::Notification> {
-        let mut due = Vec::new();
-        while let Some(&(at, notification)) = pending.front() {
-            if at > world_ms {
-                break;
-            }
-            due.push(notification);
-            pending.pop_front();
-        }
-        due
     }
     /// Garage exit: swap the participant's garage car for its world car in one
     /// section (deletion and creation, absolute origin as for garage cars).

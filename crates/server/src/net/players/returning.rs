@@ -409,6 +409,27 @@ impl PlayerListener {
         );
         Ok(true)
     }
+    /// The completed return's entry, which deletes the world car and the
+    /// entry sequence, with the participant's garage-zone (SpawnPoints)
+    /// revoke after its calls. The official host revokes in the world car's
+    /// deletion frame, 99-187 ms after the entry sequence's deletion (E1288:
+    /// career 298.117 s and 1,127.014 s, E1285 2,355.126 s); this entry
+    /// deletes both, so the revoke follows the sequence's deletion by 0 ms.
+    /// `world_cars` is the map after the car's removal.
+    pub(super) fn with_garage_entry_revoke(
+        mut entry: Entry,
+        spawn_points: &mut nfs_world::spawn_points::SpawnPoints,
+        world_cars: &BTreeMap<u16, (u16, bool)>,
+        participant: u16,
+    ) -> Result<Entry, replication::Error> {
+        entry.1.extend(Self::garage_entry_revoke(
+            spawn_points,
+            world_cars,
+            participant,
+            "garage return completed",
+        )?);
+        Ok(entry)
+    }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_return_call(
         body: BitSpan<'_>,

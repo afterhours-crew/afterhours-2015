@@ -948,6 +948,44 @@ fn restart_then_abandon_keeps_the_zone_and_sends_local_root_3() {
     assert!(zone_flag(&mut h, assign, REQUEST).enabled);
 }
 
+/// SpawnPoints SPEC rule 3 and C4 (E1288: none of 116 official event game
+/// modes calls SpawnPoints): a won race's finish, outro, departure and
+/// cooldown leave the garage-zone assignment alone, with no flag change,
+/// and the zone still drives the prompt afterwards.
+#[test]
+fn an_event_finish_keeps_the_garage_zone_assignment() {
+    let mut h = started();
+    configure(&mut h);
+    let p = h.participant;
+    let assign = garage_zone(&mut h);
+    let mut sent = Vec::new();
+    for (now, serializer, seconds) in [(6_000, 6, 30.), (7_000, 7, 60.)] {
+        let crossing = h.checkpoint(serializer, seconds);
+        zone_pass(&mut h, now, vec![crossing], &mut sent);
+    }
+    assert!(h.race().finish.is_some());
+    zone_pass(&mut h, 7_200, vec![], &mut sent);
+    let outro = h.race().sequence.unwrap().1;
+    zone_pass(&mut h, 8_000, vec![logic(OUTRO_READY, outro)], &mut sent);
+    let completed = h.completed(outro);
+    zone_pass(&mut h, 8_100, vec![completed], &mut sent);
+    zone_pass(&mut h, 8_300, vec![], &mut sent);
+    let leave = h.leave();
+    zone_pass(&mut h, 8_400, vec![leave], &mut sent);
+    zone_pass(&mut h, 9_200, vec![], &mut sent);
+    zone_pass(&mut h, 8_100 + COOLDOWN_MS, vec![], &mut sent);
+    assert!(h.listener.event_state.entries[&p].race.is_none());
+    assert_eq!(spawn_points_calls(&sent, assign), vec![]);
+    assert!(
+        !sent
+            .iter()
+            .any(|rpc| matches!(rpc, HostRpc::SpawnOccupied(_)))
+    );
+    assert!(h.listener.spawn_points.subscribed(p));
+    assert_eq!(h.listener.spawn_points.assigned(p), Some(1));
+    assert!(zone_flag(&mut h, assign, REQUEST).enabled);
+}
+
 /// What the world loop's flush hands the session, in its order.
 #[derive(Debug)]
 enum Sent {

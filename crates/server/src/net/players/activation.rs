@@ -113,16 +113,15 @@ impl PlayerListener {
                 == Some(nfs_world::participants::Stage::Relocating);
             // The garage-zone notification stays hidden while either owns the car.
             let suspended = crashing || relocating;
-            // The intro keeps its assignment through the return cinematic,
-            // whose garage-zone report needs it; the garage entry clears it.
-            // A subscription that is already cleared is not cleared again.
-            let clearing = !active.contains(&participant)
-                && !suspended
-                && self.participants.intro_chapter(participant).is_none()
-                && self.spawn_points.subscribed(participant);
-            let capacity = nfs_world::session::MAX_RPC_QUEUE
-                .saturating_sub(self.outbound.rpcs.len())
-                .saturating_sub(if clearing { 2 } else { 0 });
+            // Leaving free roam never revokes the garage-zone assignment: the
+            // official host revokes it only in the frame that deletes the
+            // world car at the garage entry (`garage_entry_revoke`), 7.4-7.7 s
+            // after a drive-in's request, not at it (E1288; career 298.117 s,
+            // E1285 2,355.126 s). Revoking here at the request ended it about
+            // 7.9 s early (owned restart-007: 1,300.0 s against the car's
+            // deletion at 1,307.9 s).
+            let capacity =
+                nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len());
             // Scripted intro driving shares world membership, but owns its
             // presentation through the authored story sequences. Its objects
             // are not the ordinary garage-exit presentation retained here.
@@ -185,11 +184,6 @@ impl PlayerListener {
                     notifications = replies.len(),
                     "owned world participant activation queued"
                 );
-                if clearing {
-                    // Clear the spawn subscription before the leave batch.
-                    let clear = self.spawn_clear(participant)?;
-                    self.outbound.extend_rpcs(clear);
-                }
                 self.outbound.extend_rpcs(
                     replies
                         .into_iter()
@@ -212,26 +206,48 @@ impl PlayerListener {
         self.alive_released_ms.retain(|p, _| active.contains(p));
         Ok(())
     }
-    /// The spawn-assignment clear for a participant leaving free roam, with
-    /// the occupied-flag change it implies; empty without an assignment.
-    pub(super) fn spawn_clear(
-        &mut self,
+    /// The garage-entry revoke of `participant`'s garage-zone (SpawnPoints)
+    /// assignment, for the output that deletes its world car: the official
+    /// host revokes in that frame (career 298.117 s and 1,127.014 s, E1285
+    /// 2,355.126 s, 99-187 ms after the entry sequence's deletion) and at no
+    /// other time (E1288: 116 event game modes, a Restart, five abandons and
+    /// fast travel in seven decodes; SpawnPoints SPEC rules 2 and 3).
+    ///
+    /// Guard: while the participant still has a world car (`world_cars`
+    /// after the caller's removal) nothing is revoked and the attempt is
+    /// logged with its `producer`. The revoke carries no occupied-flag
+    /// change; the client's leave report owns the flag (no official revoke
+    /// frame changes it). `None` without a live assignment.
+    pub(super) fn garage_entry_revoke(
+        spawn_points: &mut nfs_world::spawn_points::SpawnPoints,
+        world_cars: &BTreeMap<u16, (u16, bool)>,
         participant: u16,
-    ) -> Result<Vec<nfs_world::participants::HostRpc>, replication::Error> {
-        if !self.spawn_points.subscribed(participant) {
-            return Ok(Vec::new());
+        producer: &'static str,
+    ) -> Result<Option<nfs_world::participants::HostRpc>, replication::Error> {
+        if spawn_points.bindings().is_none() || !spawn_points.subscribed(participant) {
+            return Ok(None);
         }
-        let Some((notification, flag)) = self.spawn_points.clear(participant)? else {
-            return Ok(Vec::new());
+        if let Some((&car, _)) = world_cars.iter().find(|(_, (p, _))| *p == participant) {
+            tracing::warn!(
+                participant,
+                world_car = car,
+                producer,
+                "garage-zone revoke refused: the participant still has its world car; the assignment is kept until the garage entry deletes it"
+            );
+            return Ok(None);
+        }
+        let Some(revoked) = spawn_points.revoke(participant)? else {
+            return Ok(None);
         };
         tracing::info!(
             participant,
-            flag = ?flag,
-            "owned spawn assignment cleared for the garage"
+            producer,
+            flag_left_on = revoked.flag_left_on,
+            "owned garage-zone assignment revoked with the world car's deletion"
         );
-        let mut rpcs = vec![nfs_world::participants::HostRpc::Participant(notification)];
-        rpcs.extend(flag.map(nfs_world::participants::HostRpc::SpawnOccupied));
-        Ok(rpcs)
+        Ok(Some(nfs_world::participants::HostRpc::Participant(
+            revoked.notification,
+        )))
     }
 }
 
@@ -584,11 +600,26 @@ mod tests {
                 Ok(Outcome::Advanced(_))
             ));
         }
+        // The confirmed return leaves free roam (the world deactivation goes)
+        // but keeps the garage-zone assignment: its revoke waits for the
+        // world car's deletion at the end of the entry sequence (E1288,
+        // career 298.117 s; it went at the request before).
         listener.advance_world_activation().unwrap();
-        assert!(listener.outbound.rpcs.iter().any(|r| matches!(
-            r, nfs_world::participants::HostRpc::Participant(n)
-                if n.call == nfs_world::participants::Call::Leave && n.endpoint == assign.endpoint
+        assert!(
+            listener
+                .outbound
+                .rpcs
+                .iter()
+                .any(|r| matches!(r, nfs_world::participants::HostRpc::WorldActivation(_)))
+        );
+        assert!(!listener.outbound.rpcs.iter().any(|r| matches!(
+            r,
+            nfs_world::participants::HostRpc::Participant(n) if n.endpoint == assign.endpoint
+        ) || matches!(
+            r,
+            nfs_world::participants::HostRpc::SpawnOccupied(_)
         )));
+        assert!(listener.spawn_points.subscribed(participant));
         listener.outbound.rpcs.clear();
         listener.advance_world_activation().unwrap();
         assert!(listener.outbound.rpcs.is_empty());
