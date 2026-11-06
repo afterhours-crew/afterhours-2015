@@ -97,6 +97,10 @@ pub(in crate::net) struct Stamped<T> {
     stamp: Stamp,
     /// The listener clock when the item was produced.
     at_ms: u64,
+    /// The objects a call names (`HostRpc::objects`), worked out once when
+    /// it is queued; empty for sections and entries. Items are never changed
+    /// in place except sections (`Lane::back_mut`), so it stays current.
+    objects: Box<[u16]>,
     item: T,
 }
 
@@ -134,10 +138,6 @@ impl<T> Lane<T> {
     }
     pub(in crate::net) fn back(&self) -> Option<&T> {
         self.items.back().map(|stamped| &stamped.item)
-    }
-    /// The last item, changed in place; it keeps its stamp.
-    pub(in crate::net) fn back_mut(&mut self) -> Option<&mut T> {
-        self.items.back_mut().map(|stamped| &mut stamped.item)
     }
     #[cfg(test)]
     pub(in crate::net) fn get(&self, index: usize) -> Option<&T> {
@@ -182,6 +182,20 @@ impl<T> Lane<T> {
         self.items
             .iter()
             .map(|stamped| (stamped.stamp, &stamped.item))
+    }
+}
+impl Lane<Section> {
+    /// The last section, changed in place; it keeps its stamp.
+    pub(in crate::net) fn back_mut(&mut self) -> Option<&mut Section> {
+        self.items.back_mut().map(|stamped| &mut stamped.item)
+    }
+}
+impl Lane<HostRpc> {
+    /// Each call's stamp and the objects it names.
+    fn calls(&self) -> impl Iterator<Item = (Stamp, &[u16])> {
+        self.items
+            .iter()
+            .map(|stamped| (stamped.stamp, &*stamped.objects))
     }
 }
 impl<T> std::ops::Index<usize> for Lane<T> {
@@ -252,6 +266,7 @@ impl Outbound {
         Stamped {
             stamp,
             at_ms: self.clock_ms,
+            objects: Box::default(),
             item,
         }
     }
@@ -313,7 +328,8 @@ impl Outbound {
     }
 
     pub(in crate::net) fn push_rpc(&mut self, rpc: HostRpc) {
-        let stamped = self.wrap(RPC, rpc);
+        let mut stamped = self.wrap(RPC, rpc);
+        stamped.objects = rpc.objects().into_boxed_slice();
         self.rpcs.items.push_back(stamped);
     }
     pub(in crate::net) fn extend_rpcs(&mut self, rpcs: impl IntoIterator<Item = HostRpc>) {
@@ -357,9 +373,10 @@ impl Outbound {
         let between = |at: Stamp| at > tail && at < next;
         let entry_between = self.entries.stamped().any(|(at, _)| between(at));
         let call_between = !objects.is_empty()
-            && self.rpcs.stamped().any(|(at, rpc)| {
-                between(at) && rpc.objects().iter().any(|id| objects.contains(id))
-            });
+            && self
+                .rpcs
+                .calls()
+                .any(|(at, named)| between(at) && named.iter().any(|id| objects.contains(id)));
         (!entry_between && !call_between)
             .then(|| self.sections.back())
             .flatten()
@@ -452,8 +469,7 @@ impl Outbound {
     /// What holds the head notification back, if anything (`None` also when
     /// there is no notification).
     pub(in crate::net) fn rpc_blocker(&self) -> Option<Blocker> {
-        let (stamp, rpc) = self.rpcs.stamped().next()?;
-        let objects = rpc.objects();
+        let (stamp, objects) = self.rpcs.calls().next()?;
         if let Some(entry) = self.entries.front_stamp().filter(|&entry| entry < stamp) {
             return Some(Blocker {
                 stamp: entry,
@@ -464,14 +480,14 @@ impl Outbound {
         self.sections.stamped().find_map(|(at, section)| {
             let earlier = at < stamp;
             let blocks = if earlier {
-                !snapshot(section) && (changes(section, &objects) || creates(section, &objects))
+                !snapshot(section) && (changes(section, objects) || creates(section, objects))
             } else {
-                creates(section, &objects)
+                creates(section, objects)
             };
             blocks.then(|| Blocker {
                 stamp: at,
                 kind: if earlier { "section" } else { "later creation" },
-                touched: touched(section, &objects),
+                touched: touched(section, objects),
             })
         })
     }
@@ -489,14 +505,19 @@ impl Outbound {
         }
         // (stamp, 1) sorts just after the item stamped `stamp`.
         let head_order = (stamp, 0u8);
+        // The waiting sections that create objects, gathered once per check:
+        // few, and the only ones that can hold a call after its stamp.
+        let creations: Vec<(Stamp, &Section)> = self
+            .sections
+            .stamped()
+            .filter(|(_, section)| section.records.iter().any(|r| r.initial.is_some()))
+            .collect();
         let mut order = None;
-        for (at, rpc) in self.rpcs.stamped().take_while(|(at, _)| *at < stamp) {
-            let objects = rpc.objects();
-            let creation = self
-                .sections
-                .stamped()
-                .filter(|(created, section)| *created > at && creates(section, &objects))
-                .map(|(created, _)| (created, 1u8))
+        for (at, objects) in self.rpcs.calls().take_while(|(at, _)| *at < stamp) {
+            let creation = creations
+                .iter()
+                .filter(|(created, section)| *created > at && creates(section, objects))
+                .map(|(created, _)| (*created, 1u8))
                 .max();
             order = order.max(Some((at, 0u8))).max(creation);
             if order >= Some(head_order) {
@@ -510,11 +531,11 @@ impl Outbound {
                         touched: Vec::new(),
                     });
                 }
-                LaneHead::Section(section) if changes(section, &objects) => {
+                LaneHead::Section(section) if changes(section, objects) => {
                     return Some(Blocker {
                         stamp: at,
                         kind: "notification",
-                        touched: touched(section, &objects),
+                        touched: touched(section, objects),
                     });
                 }
                 LaneHead::Section(_) => {}

@@ -308,6 +308,32 @@ fn records_join_a_tail_only_when_nothing_they_follow_stands_between() {
     assert_eq!(outbound.joinable_tail(&[]), Some(&tail()));
 }
 
+#[test]
+fn queued_calls_keep_the_objects_they_name() {
+    let mut outbound = Outbound::default();
+    let calls = [fire(5, 1), fire(6, 2), fire(7, 3), fire(6, 4)];
+    outbound.extend_rpcs(calls);
+    outbound.push_section(section(vec![changed(6)], vec![]));
+    outbound.rpcs.retain(|call| *call != fire(6, 2));
+    outbound.rpcs.pop_front();
+    let named: Vec<Vec<u16>> = outbound
+        .rpcs
+        .calls()
+        .map(|(_, objects)| objects.to_vec())
+        .collect();
+    let expected: Vec<Vec<u16>> = outbound.rpcs.iter().map(|call| call.objects()).collect();
+    assert_eq!(named, expected);
+    assert_eq!(named, [vec![7], vec![6]]);
+    // Sections and entries name none.
+    assert!(
+        outbound
+            .sections
+            .items
+            .iter()
+            .all(|stamped| stamped.objects.is_empty())
+    );
+}
+
 /// A deterministic generator for the seeded cases (no new dependency).
 struct Seeded(u64);
 impl Seeded {
