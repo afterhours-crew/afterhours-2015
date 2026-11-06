@@ -183,6 +183,8 @@ pub(super) struct PlayerListener {
     story_pending: VecDeque<super::items::story::Request>,
     distance: driving_distance::State,
     seen_points: map_points::State,
+    /// The barriers the seen-marker calls wait for.
+    map_points_gate: map_points::Gate,
     collectibles: collectibles::State,
     activity_runs: activity_runs::State,
     objective_timers: BTreeMap<u16, crate::progression::timers::State>,
@@ -1208,6 +1210,7 @@ impl PlayerListener {
             story_pending: VecDeque::new(),
             distance: driving_distance::State::default(),
             seen_points: map_points::State::default(),
+            map_points_gate: map_points::Gate::default(),
             collectibles: collectibles::State::default(),
             activity_runs: activity_runs::State::default(),
             objective_timers: BTreeMap::new(),

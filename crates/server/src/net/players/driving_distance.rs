@@ -22,6 +22,9 @@ struct Lifetime {
     session: Session,
     sampled: bool,
     published: Option<Metrics>,
+    /// A barrier after the output queued when this lifetime began (its
+    /// logic's creation); `None` once passed.
+    creation: Option<super::outbound::Stamp>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -33,6 +36,8 @@ pub(super) struct State {
     queued: Option<i32>,
     retry_at: u64,
     pub failures: usize,
+    /// A barrier after this lane's own last publication.
+    output: Option<super::outbound::Stamp>,
 }
 
 impl State {
@@ -131,6 +136,7 @@ impl PlayerListener {
                             .map_err(|_| replication::Error::Shape)?,
                         sampled: false,
                         published: None,
+                        creation: Some(self.outbound.barrier()),
                     },
                 );
             }
@@ -253,14 +259,21 @@ impl PlayerListener {
             } else {
                 None
             };
-        // Creation/deletion output is an ordering barrier for these references.
+        // Creation/deletion output is an ordering barrier for these references:
+        // a lifetime's calls follow the output queued when it began (its
+        // logic's creation, also in an entry of the current pass, which a
+        // later-stamped notification would otherwise overtake), and each
+        // publication follows this lane's own last one. Output queued since
+        // never holds them: waiting for empty queues, which later inflow
+        // refills, held them indefinitely (E1282's whole-queue class).
         let mut calls = Vec::new();
         // Publish the latest committed total even if newer movement is waiting
         // for storage. Requiring a completely drained backlog starves updates
         // whenever a commit takes longer than one sampling interval.
         if next.committed.is_some()
-            && self.outbound.entries.is_empty()
-            && self.outbound.sections.is_empty()
+            && next
+                .output
+                .is_none_or(|barrier| self.outbound.passed(barrier))
         {
             let metres = loaded
                 .stores()
@@ -275,6 +288,13 @@ impl PlayerListener {
             let capacity =
                 nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len());
             for (&participant, life) in &mut next.lifetimes {
+                if life
+                    .creation
+                    .is_some_and(|barrier| !self.outbound.lane_passed(barrier))
+                {
+                    continue;
+                }
+                life.creation = None;
                 if !life.sampled {
                     continue;
                 }
@@ -318,8 +338,11 @@ impl PlayerListener {
                 life.published = Some(values);
             }
         }
+        if !calls.is_empty() {
+            self.outbound.extend_rpcs(calls);
+            next.output = Some(self.outbound.barrier());
+        }
         self.distance = next;
-        self.outbound.extend_rpcs(calls);
         self.story_pending.extend(request);
         Ok(())
     }

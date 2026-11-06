@@ -304,11 +304,15 @@ impl Outbound {
     /// Whether no notification, entry or non-snapshot section produced
     /// before `barrier` still waits. Snapshot sections do not count.
     pub(in crate::net) fn passed(&self, barrier: Stamp) -> bool {
-        self.rpcs.front_stamp().is_none_or(|stamp| stamp >= barrier)
-            && self
-                .entries
-                .front_stamp()
-                .is_none_or(|stamp| stamp >= barrier)
+        self.rpcs.front_stamp().is_none_or(|stamp| stamp >= barrier) && self.lane_passed(barrier)
+    }
+    /// Whether no entry or non-snapshot section produced before `barrier`
+    /// still waits. Notifications do not count: a notification queued now
+    /// leaves after every earlier one anyway (one FIFO).
+    pub(in crate::net) fn lane_passed(&self, barrier: Stamp) -> bool {
+        self.entries
+            .front_stamp()
+            .is_none_or(|stamp| stamp >= barrier)
             && self
                 .sections
                 .stamped()

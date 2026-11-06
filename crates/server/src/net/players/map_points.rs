@@ -63,6 +63,18 @@ impl State {
     }
 }
 
+/// What the seen-marker calls wait for: barriers in the listener's output
+/// order, kept apart from [`State`], which a story commit replaces.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Gate {
+    /// The participant and endpoint the barriers belong to.
+    binding: Option<(u16, Endpoint)>,
+    /// After the output queued when the binding was first seen.
+    creation: Option<super::outbound::Stamp>,
+    /// After this lane's own last calls.
+    output: Option<super::outbound::Stamp>,
+}
+
 fn endpoint(
     players: &Players,
     role: crate::scene_roles::SceneRpc,
@@ -178,13 +190,34 @@ impl PlayerListener {
         let Some(endpoint) = endpoint(&self.players, role)? else {
             return Ok(());
         };
-        // Scene creations and ordered handoffs must precede these calls.
-        if !self.outbound.entries.is_empty()
-            || !self.outbound.sections.is_empty()
+        // Scene creations and ordered handoffs must precede these calls. They
+        // follow the output queued when this participant and scene were first
+        // seen (the scene's creation, also in an entry of the current pass,
+        // which a later-stamped notification would otherwise overtake) and
+        // this lane's own last calls, never output queued since: waiting for
+        // empty queues, which later inflow refills, held them indefinitely
+        // (E1282's whole-queue class). Plain motion and map snapshots are no
+        // barrier.
+        if self.map_points_gate.binding != Some((participant, endpoint)) {
+            self.map_points_gate = Gate {
+                binding: Some((participant, endpoint)),
+                creation: Some(self.outbound.barrier()),
+                output: None,
+            };
+        }
+        let gate = self.map_points_gate;
+        if gate
+            .creation
+            .is_some_and(|barrier| !self.outbound.lane_passed(barrier))
+            || gate
+                .output
+                .is_some_and(|barrier| !self.outbound.passed(barrier))
             || self.session_backlog >= MAX_PENDING
         {
             return Ok(());
         }
+        self.map_points_gate.creation = None;
+        self.map_points_gate.output = None;
         let ids = stored(loaded)?;
         let mut next = self.seen_points.clone();
         next.bind(participant, endpoint);
@@ -193,7 +226,10 @@ impl PlayerListener {
         for call in &calls {
             call.encode()?;
         }
-        self.outbound.extend_rpcs(calls);
+        if !calls.is_empty() {
+            self.outbound.extend_rpcs(calls);
+            self.map_points_gate.output = Some(self.outbound.barrier());
+        }
         self.seen_points = next;
         Ok(())
     }

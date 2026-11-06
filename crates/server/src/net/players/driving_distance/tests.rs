@@ -539,3 +539,130 @@ async fn an_explicit_teleport_drops_the_anchor_without_erasing_prior_uncommitted
     assert_eq!(c.metres(), 200);
     assert_eq!(c.listener.distance.failures, 0);
 }
+
+/// Unrelated lifecycle output: a deletion of an object these calls never name.
+fn noise() -> Section {
+    Section {
+        float_bits: None,
+        flag: false,
+        deleted: vec![9],
+        setup: None,
+        records: vec![],
+    }
+}
+
+impl Case {
+    /// One flush pass under unrelated inflow: the session takes the oldest
+    /// lane item, the pass ends and more unrelated output arrives.
+    fn inflow_pass(&mut self) {
+        self.listener.outbound.pop_lane();
+        self.listener.outbound.seal();
+        self.listener.outbound.push_section(noise());
+    }
+}
+
+/// Publications follow this lane's own last calls, not unrelated sections
+/// that keep the queue non-empty (E1282's whole-queue class).
+#[tokio::test]
+async fn publication_follows_its_own_output_not_unrelated_inflow() {
+    let mut c = case();
+    c.move_to(0, 0.);
+    c.move_to(1000, 1000.);
+    c.commit().await;
+    c.listener.outbound.seal();
+    c.listener
+        .outbound
+        .resize_sections(MAX_PENDING - 1, noise());
+    c.inflow_pass();
+    c.tick(1000);
+    let first: Vec<_> = c.listener.outbound.rpcs.iter().copied().collect();
+    assert_eq!(first.len(), 2, "published under inflow");
+    // Its own publication still waits: the next one waits for it. (A story
+    // commit itself still waits for an empty section and entry queue,
+    // `take_story`, so the noise leaves for the commit.)
+    c.listener.outbound.sections.clear();
+    c.move_to(2000, 2000.);
+    c.commit().await;
+    c.listener.outbound.seal();
+    c.listener
+        .outbound
+        .resize_sections(MAX_PENDING - 1, noise());
+    c.inflow_pass();
+    c.tick(2000);
+    assert_eq!(c.listener.outbound.rpcs.len(), 2);
+    assert_eq!(c.publications(), [(1, 1), (2, 0)]);
+    c.inflow_pass();
+    c.tick(2000);
+    assert_eq!(c.publications(), [(1, 2), (2, 1)]);
+    assert_eq!(c.listener.outbound.sections.len(), MAX_PENDING - 1);
+    c.inflow_pass();
+    c.tick(2000);
+    assert!(c.publications().is_empty(), "nothing changed");
+}
+
+/// A lifetime's first publication follows the output queued when it began
+/// (its logic's creation, here an entry of the same pass); output queued
+/// after it never holds the publication.
+#[tokio::test]
+async fn a_new_lifetime_follows_the_output_queued_when_it_began() {
+    let mut c = case();
+    c.move_to(0, 0.);
+    c.move_to(1000, 1000.);
+    c.commit().await;
+    c.listener.outbound.seal();
+    // The logic is replaced; the new one's creation is queued in this pass.
+    let old = c
+        .listener
+        .logic_ghosts
+        .get_mut(&c.participant)
+        .unwrap()
+        .remove(&8)
+        .unwrap();
+    c.listener.players.remove_entities(&[old]).unwrap();
+    let logic = c.listener.logic.clone().unwrap();
+    logic
+        .produce(
+            Which::Arrived,
+            &mut c.listener.players,
+            c.participant,
+            c.listener.logic_ghosts.get_mut(&c.participant).unwrap(),
+        )
+        .unwrap();
+    c.listener.outbound.push_entry((noise(), Vec::new()));
+    c.move_to(2000, 1000.);
+    c.move_to(3000, 1000.);
+    assert!(c.publications().is_empty(), "the creation waits");
+    c.listener.outbound.seal();
+    c.listener.outbound.push_entry((noise(), Vec::new()));
+    c.listener.outbound.push_section(noise());
+    c.tick(3000);
+    assert!(c.publications().is_empty(), "the creation still waits");
+    c.listener.outbound.entries.pop_front();
+    c.tick(3000);
+    assert_eq!(c.publications(), [(1, 1), (2, 0)]);
+    assert_eq!(
+        c.listener.outbound.len(),
+        (1, 1, 0),
+        "later output still waits"
+    );
+}
+
+/// Each listener keeps its own barriers: one player's queued output never
+/// holds another's publication.
+#[tokio::test]
+async fn one_players_backlog_does_not_hold_anothers_publication() {
+    let mut held = case();
+    let mut free = case();
+    for c in [&mut held, &mut free] {
+        c.move_to(0, 0.);
+        c.move_to(1000, 1000.);
+        c.commit().await;
+    }
+    held.listener.outbound.push_entry((noise(), Vec::new()));
+    held.tick(1000);
+    held.listener.outbound.entries.clear();
+    held.tick(1000);
+    free.tick(1000);
+    assert_eq!(free.publications(), [(1, 1), (2, 0)]);
+    assert_eq!(held.publications(), [(1, 1), (2, 0)]);
+}

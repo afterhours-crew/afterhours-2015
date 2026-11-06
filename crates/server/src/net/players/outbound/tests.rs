@@ -197,6 +197,26 @@ fn barriers_ignore_output_produced_after_them() {
 }
 
 #[test]
+fn a_lane_barrier_ignores_notifications_and_snapshots() {
+    let mut outbound = Outbound::default();
+    outbound.push_rpc(fire(2, 1));
+    outbound.append_sections([section(vec![snapshot(4)], vec![])]);
+    let barrier = outbound.barrier();
+    assert!(outbound.lane_passed(barrier));
+    assert!(!outbound.passed(barrier), "the notification still waits");
+    outbound.push_entry((section(vec![changed(1)], vec![]), vec![]));
+    assert!(!outbound.lane_passed(outbound.barrier()));
+    outbound.seal();
+    // Later inflow does not hold the earlier barrier.
+    let barrier = outbound.barrier();
+    outbound.entries.pop_front();
+    outbound.seal();
+    outbound.push_entry((section(vec![changed(1)], vec![]), vec![]));
+    outbound.push_section(section(vec![changed(3)], vec![]));
+    assert!(outbound.lane_passed(barrier));
+}
+
+#[test]
 fn a_snapshot_never_joins_a_tail_across_a_later_entry() {
     let snapshot_section = |id| {
         let mut s = section(vec![snapshot(id)], vec![]);

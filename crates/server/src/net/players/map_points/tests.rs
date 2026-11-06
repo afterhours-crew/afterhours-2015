@@ -430,3 +430,130 @@ async fn replaced_scene_and_uncommitted_result_cannot_publish_a_stale_acknowledg
     );
     assert_eq!(values(listener.outbound.rpcs.drain(..)), [None, Some(81)]);
 }
+
+/// Unrelated lifecycle output: a deletion of an object these calls never name.
+fn noise() -> Section {
+    Section {
+        float_bits: None,
+        flag: false,
+        deleted: vec![9],
+        setup: None,
+        records: vec![],
+    }
+}
+
+/// The scene's creation still waits (here as an entry of the current pass):
+/// the first publication follows it, and output queued after it never holds
+/// the publication (E1282's whole-queue class).
+#[test]
+fn the_first_publication_follows_the_output_queued_before_the_scene_was_seen() {
+    let (mut listener, _, _) = setup();
+    listener.outbound.push_entry((noise(), vec![]));
+    listener.advance_map_points().unwrap();
+    assert!(listener.outbound.rpcs.is_empty(), "the creation waits");
+    // Later passes add unrelated entries and sections.
+    listener.outbound.seal();
+    listener.outbound.push_section(noise());
+    listener.outbound.push_entry((noise(), vec![]));
+    listener.advance_map_points().unwrap();
+    assert!(
+        listener.outbound.rpcs.is_empty(),
+        "the creation still waits"
+    );
+    listener.outbound.entries.pop_front();
+    // The session's backlog bound still holds the step.
+    listener.session_backlog = MAX_PENDING;
+    listener.advance_map_points().unwrap();
+    assert!(listener.outbound.rpcs.is_empty());
+    listener.session_backlog = 0;
+    listener.advance_map_points().unwrap();
+    assert_eq!(values(listener.outbound.rpcs.drain(..)), [None]);
+    assert_eq!(
+        listener.outbound.len(),
+        (1, 1, 0),
+        "later output still waits"
+    );
+}
+
+/// An acknowledgement follows this lane's own last calls, not unrelated
+/// sections that keep arriving and never drain.
+#[tokio::test]
+async fn an_acknowledgement_follows_its_own_output_not_unrelated_inflow() {
+    let (mut listener, participant, tables) = setup();
+    let (repository, account, _) = crate::progression::tests::local();
+    let profile = crate::net::items::Service::new(
+        Arc::new(repository),
+        Arc::new(nfs_world::items::InventoryCatalog::new([], vec![]).unwrap()),
+    )
+    .with_persistent(Arc::new(tables))
+    .bind(account);
+    let endpoint = endpoint(
+        &listener.players,
+        listener.roles.as_ref().unwrap().seen_points.unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    listener.advance_map_points().unwrap();
+    assert_eq!(listener.outbound.rpcs.len(), 1, "the clear");
+    assert!(send(&mut listener, 1, &wire(endpoint, participant, 81)));
+    let request = listener.take_story().unwrap();
+    let committed = profile
+        .story_for_test(&request, Timestamp(10))
+        .await
+        .unwrap();
+    listener.story_committed(&request, committed).unwrap();
+    listener.outbound.seal();
+    listener.advance_map_points().unwrap();
+    assert_eq!(
+        values(listener.outbound.rpcs.iter().copied()),
+        [None],
+        "its own clear still waits"
+    );
+    // The session takes the clear; unrelated sections fill the queue and
+    // more arrive every pass while the session takes one per pass.
+    listener.outbound.rpcs.pop_front();
+    listener.outbound.resize_sections(MAX_PENDING - 1, noise());
+    for _ in 0..3 {
+        listener.outbound.pop_lane();
+        listener.outbound.seal();
+        listener.outbound.push_section(noise());
+        listener.advance_map_points().unwrap();
+        if !listener.outbound.rpcs.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(values(listener.outbound.rpcs.drain(..)), [Some(81)]);
+    assert_eq!(listener.outbound.sections.len(), MAX_PENDING - 1);
+    // Repeated passes send nothing more.
+    listener.advance_map_points().unwrap();
+    assert!(listener.outbound.rpcs.is_empty());
+}
+
+/// Barriers belong to one listener and one binding: another player's
+/// backlog, a reconnect and a replaced scene start from their own.
+#[test]
+fn listeners_and_replaced_scenes_keep_separate_barriers() {
+    let (mut first, _, _) = setup();
+    let (mut second, _, _) = setup();
+    first.outbound.push_entry((noise(), vec![]));
+    first.advance_map_points().unwrap();
+    second.advance_map_points().unwrap();
+    assert!(first.outbound.rpcs.is_empty());
+    assert_eq!(values(second.outbound.rpcs.iter().copied()), [None]);
+    // A reconnect is a new listener without the old one's barriers.
+    let (mut reconnected, _, _) = setup();
+    reconnected.advance_map_points().unwrap();
+    assert_eq!(values(reconnected.outbound.rpcs.drain(..)), [None]);
+    // A replaced scene restores at once although the old clear still waits:
+    // notifications keep one FIFO.
+    second
+        .roles
+        .as_mut()
+        .unwrap()
+        .seen_points
+        .as_mut()
+        .unwrap()
+        .serializer = 2;
+    second.advance_map_points().unwrap();
+    assert_eq!(values(second.outbound.rpcs.drain(..)), [None, None]);
+}
