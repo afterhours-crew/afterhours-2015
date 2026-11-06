@@ -519,7 +519,10 @@ pub async fn run_control(
                     return End::Internal;
                 }
             }
-            let mut outcome = handler.on_frame(&frame, unix_seconds(), unix_micros());
+            // One clock reading per frame: the handler's reply and the
+            // records it hands over share it.
+            let frame_micros = unix_micros();
+            let mut outcome = handler.on_frame(&frame, unix_seconds(), frame_micros);
             let note = match &outcome {
                 Ok(Outcome::Reply(_)) => None,
                 Ok(Outcome::Unsupported) => Some("unsupported"),
@@ -542,8 +545,10 @@ pub async fn run_control(
                         if let Some(shot) = handler.take_committed_screenshot() {
                             match services.as_ref().and_then(|s| s.stats.as_ref()) {
                                 Some((profile, _)) => {
+                                    // The commit's time is the frame's: the
+                                    // time the handler answered 2053/9 with.
                                     let now = nfs_storage::Timestamp(
-                                        u64::try_from(unix_micros() / 1000).unwrap_or(0),
+                                        u64::try_from(frame_micros / 1000).unwrap_or(0),
                                     );
                                     match profile
                                         .commit_screenshot(shot.name, shot.screenshot_id, now)

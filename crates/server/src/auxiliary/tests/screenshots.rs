@@ -6,8 +6,9 @@
 //! <RECN>` and `<RECN>p` after `2053/8`, in the request shape the client sent
 //! to this server in E1282 (header order, query, ProtoHttp agent, JPEG body)
 //! with independently constructed image bytes. Official replies (E1283, Amy
-//! Hard/Medium): `201 Created` for a new record, `200 OK` for an overwrite,
-//! with the upsertRecord headers and a JSON record description.
+//! Hard/Medium): `200 OK` for every screenshot upsert, new or overwritten
+//! (E1288: 66 of 66), with the upsertRecord headers and a JSON record
+//! description.
 use super::*;
 use nfs_storage::{InventoryRepository, SqliteRepository, records::SqliteRecords};
 use std::path::PathBuf;
@@ -110,7 +111,7 @@ async fn post_race_snapshot_upload_over_loopback_is_stored() {
     let observed = task.await.unwrap().first.unwrap();
     assert_eq!(observed.stop, Stop::Stored, "the upload is accepted");
     assert!(
-        reply.starts_with(b"HTTP/1.1 201 Created\r\n"),
+        reply.starts_with(b"HTTP/1.1 200 OK\r\n"),
         "{:?}",
         String::from_utf8_lossy(&reply[..reply.len().min(64)])
     );
@@ -155,8 +156,12 @@ fn md5_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// E1288: every official screenshot upsert answered `200 OK` (66 of 66, Amy
+/// Hard and Medium), the first upload of a record included; only new livery
+/// records answered `201 Created`. The record description still carries the
+/// record's own times.
 #[test]
-fn upsert_replies_201_then_200_with_the_record_description() {
+fn first_screenshot_upsert_answers_200() {
     let (_temp, records) = setup();
     let first = jpeg(240_000, 1);
     let (stop, wire) = at(
@@ -167,7 +172,7 @@ fn upsert_replies_201_then_200_with_the_record_description() {
     .unwrap();
     assert_eq!(stop, Stop::Stored);
     let (status, headers, body) = parts(&wire);
-    assert_eq!(status, "HTTP/1.1 201 Created");
+    assert_eq!(status, "HTTP/1.1 200 OK", "a new screenshot record");
     let names: Vec<_> = headers.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(
         names,
@@ -203,8 +208,12 @@ fn upsert_replies_201_then_200_with_the_record_description() {
     .unwrap()
     .1;
     let (status, _, body) = parts(&wire);
-    assert_eq!(status, "HTTP/1.1 201 Created");
-    assert!(body.starts_with(r#"{"recordName":"1761118161p","#));
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    assert!(
+        body.starts_with(
+            r#"{"recordName":"1761118161p","lastUpdateTime":1001,"creationTime":1001,"#
+        )
+    );
     // A repeat of the event overwrites: 200, creation kept, update advanced.
     let repeat = jpeg(250_000, 3);
     let wire = at(
@@ -244,6 +253,25 @@ fn upsert_replies_201_then_200_with_the_record_description() {
             .0,
         Stop::MissingRecord
     );
+}
+
+/// E1288: the three official `201 Created` upserts (Amy Medium) were new
+/// livery records; a livery overwrite answers `200 OK`.
+#[test]
+fn livery_create_still_answers_201() {
+    let (_temp, records) = setup();
+    let put = |body: &[u8]| {
+        swap(
+            &upload(AUTHORITY, PERSONA, PERSONA, "LiveryRecipe_0X1234", body),
+            "Screenshots",
+            "Liveries",
+        )
+    };
+    let (stop, created) = at(&put(b"recipe"), &records, 20).unwrap();
+    assert_eq!(stop, Stop::Stored);
+    assert_eq!(parts(&created).0, "HTTP/1.1 201 Created");
+    let (_, overwritten) = at(&put(b"recipe 2"), &records, 21).unwrap();
+    assert_eq!(parts(&overwritten).0, "HTTP/1.1 200 OK");
 }
 
 #[test]
@@ -433,8 +461,8 @@ async fn the_upload_sequence_reuses_one_kept_alive_connection() {
     assert_eq!(
         statuses,
         [
-            "HTTP/1.1 201 Created",
-            "HTTP/1.1 201 Created",
+            "HTTP/1.1 200 OK",
+            "HTTP/1.1 200 OK",
             "HTTP/1.1 200 OK",
             "HTTP/1.1 404 Not Found",
             "HTTP/1.1 200 OK"

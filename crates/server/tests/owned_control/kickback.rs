@@ -247,7 +247,9 @@ fn jpeg(len: usize) -> Vec<u8> {
 
 /// The post-race exchange in its official order (E1283, Amy Hard): 2053/8,
 /// the picture and thumbnail uploads to the auxiliary record service, then
-/// 2053/9, answered `{SCC 1, SCCM 70}` from this account's counters.
+/// 2053/9, answered `{SCC 1, SCCM 70}` from this account's counters. Every
+/// official screenshot upsert, a new record included, answered `200 OK`
+/// (E1288: 66 of 66).
 #[test]
 fn snapshot_is_allocated_uploaded_twice_then_committed() {
     let p = profiles(12);
@@ -289,8 +291,8 @@ fn snapshot_is_allocated_uploaded_twice_then_committed() {
     let recn = std::str::from_utf8(recn).unwrap().to_owned();
     assert_eq!(recn, "1761118161");
     for (name, len, status) in [
-        (recn.clone(), 168_601, "HTTP/1.1 201 Created\r\n"),
-        (format!("{recn}p"), 47_558, "HTTP/1.1 201 Created\r\n"),
+        (recn.clone(), 168_601, "HTTP/1.1 200 OK\r\n"),
+        (format!("{recn}p"), 47_558, "HTTP/1.1 200 OK\r\n"),
     ] {
         let (stop, wire) = nfs_server::auxiliary::response_at(
             &snapshot_put(p.persona, &name, &jpeg(len)),

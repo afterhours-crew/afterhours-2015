@@ -453,17 +453,21 @@ fn record_wire(record: &Record, head: bool, close: bool) -> Vec<u8> {
     out
 }
 /// The ByteVault upsertRecord reply for a committed livery or screenshot record
-/// (E1283, Amy Hard/Medium): `201 Created` for a new record and `200 OK` for an
-/// overwrite, the upsertRecord headers, `x-lastupdate` and an `etag` that is
-/// the MD5 of the stored payload (all 79 official upserts), and the record
-/// description with this record's own times and the persona owner.
+/// (E1283, Amy Hard/Medium): the upsertRecord headers, `x-lastupdate` and an
+/// `etag` that is the MD5 of the stored payload (all 79 official upserts), and
+/// the record description with this record's own times and the persona owner.
+/// A new livery record answers `201 Created`, an overwrite `200 OK`; every
+/// screenshot upsert answers `200 OK`, a first upload included (E1288: 66 of
+/// 66 official screenshot upserts, 38 Hard and 28 Medium; the only three
+/// `201 Created` were Medium's new livery records).
 fn upsert_wire(
+    category: Category,
     name: &str,
     stored: &nfs_storage::records::Stored,
     persona: i64,
     close: bool,
 ) -> Vec<u8> {
-    let status = if stored.created {
+    let status = if stored.created && category == Category::Liveries {
         "201 Created"
     } else {
         "200 OK"
@@ -540,7 +544,7 @@ fn record_answer(
             // committed the payload.
             Ok((
                 Stop::Stored,
-                upsert_wire(record.name, &stored, record.owner, close),
+                upsert_wire(record.category, record.name, &stored, record.owner, close),
             ))
         }
         Operation::Delete => {
