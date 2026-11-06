@@ -741,6 +741,9 @@ pub struct Content {
     event: Event,
     family: Family,
     category: String,
+    /// The row layout of the event's speed wall, decided at preparation by
+    /// the category's authored stat set.
+    wall_layout: nfs_services::speedwall::Layout,
     record_id: u32,
     speedwall_event: u32,
     creation: CreationContent,
@@ -787,7 +790,14 @@ pub fn selector(layout: &Layout, field: usize) -> Result<u16, Error> {
 }
 
 impl Content {
-    pub fn new(event: Event, category: String) -> Result<Self, Error> {
+    /// `wall_layout` is the row layout of the `category`'s authored stat set
+    /// (`nfs_services::speedwall::Layout::from_stats`); a category without
+    /// one cannot be prepared.
+    pub fn new(
+        event: Event,
+        category: String,
+        wall_layout: nfs_services::speedwall::Layout,
+    ) -> Result<Self, Error> {
         if category.is_empty() || category.len() > 128 || event.categories.len() > 128 {
             return Err(Error::Shape);
         }
@@ -920,6 +930,7 @@ impl Content {
             event,
             family,
             category,
+            wall_layout,
             record_id,
             speedwall_event: record_id,
             creation,
@@ -1197,6 +1208,12 @@ impl Content {
     }
     pub fn category(&self) -> &str {
         &self.category
+    }
+    /// The row layout of the event's speed wall (E1288: one of the four
+    /// authored stat sets; the durable row and the Speedwall progress follow
+    /// it).
+    pub fn wall_layout(&self) -> nfs_services::speedwall::Layout {
+        self.wall_layout
     }
     pub fn record_id(&self) -> u32 {
         self.record_id

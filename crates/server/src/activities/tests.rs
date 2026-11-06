@@ -1566,6 +1566,13 @@ fn installed_activity_volumes_are_all_assigned() {
     )
     .unwrap();
     let content = Content::prepare(&mut index).unwrap();
+    // Preparation checked each activity's wall layout (speed runs Time and
+    // REP, drift corners Score and REP). E1288: REP 500 on every official
+    // free-roam row (drift corner 1093714997 among them).
+    let corners = content.corner_walls();
+    assert_eq!(corners.len(), 10);
+    assert!(corners.values().all(|&rep| rep == 500), "{corners:?}");
+    assert!(corners.contains_key(&1_093_714_997), "{corners:?}");
     let volumes = crate::prologue::volumes::WorldVolumes::prepare(&mut index).unwrap();
     content
         .check_volumes(&volumes.activities, &volumes.spots)

@@ -278,6 +278,8 @@ struct Input {
     awards: nfs_content::events::awards::Content,
     program: EventScoring,
     category: String,
+    /// The row layout of the category's authored stat set.
+    layout: nfs_services::speedwall::Layout,
     /// A drift family's score logic.
     drift: Option<crate::scoring::DriftLogic>,
 }
@@ -312,6 +314,7 @@ struct StoredInput {
     awards: usize,
     program: usize,
     category: String,
+    layout: nfs_services::speedwall::Layout,
     drift: Option<usize>,
 }
 
@@ -352,6 +355,7 @@ impl Snapshot {
                 program: intern(&mut stored.programs, &mut programs, input.program)?,
                 event: input.event,
                 category: input.category,
+                layout: input.layout,
                 drift,
             });
         }
@@ -379,6 +383,7 @@ impl Snapshot {
                     .ok_or_else(invalid)?
                     .clone(),
                 category: input.category,
+                layout: input.layout,
                 drift: match input.drift {
                     Some(i) => Some(stored.drifts.get(i).ok_or_else(invalid)?.clone()),
                     None => None,
@@ -502,6 +507,18 @@ fn compile(
     // A narrative variant without its own wall records under its standard
     // event's category, the key its speed walls already use (E1280).
     let category = index.speed_wall_category_or_standard(&entry.id, narrative_map)?;
+    // The wall's row layout follows the category's authored stat set (E1288:
+    // the official 2050/20 rows of every wall carry exactly that set). A set
+    // that is none of the four layouts refuses this event.
+    let layout = index
+        .speed_wall_stats()?
+        .get(&category)
+        .and_then(|stats| nfs_services::speedwall::Layout::from_stats(stats))
+        .ok_or_else(|| {
+            Error::Content(format!(
+                "speed wall {category}: authored stats are not a known row layout"
+            ))
+        })?;
     let scoring_ms = stage.elapsed().as_millis();
     tracing::info!(
         event = entry.id,
@@ -519,6 +536,7 @@ fn compile(
         awards,
         program,
         category,
+        layout,
         drift,
     })
 }
@@ -598,6 +616,7 @@ fn attach(
         awards,
         program,
         category,
+        layout,
         drift,
     } = input;
     // A drift family needs its score logic, compiled on its own layout.
@@ -672,7 +691,7 @@ fn attach(
             .map_err(|e| format!("scoring property: {e:?}"))?;
     }
     // The client keys its speed walls by the standard event (E1280).
-    let content = Content::new(event, category)
+    let content = Content::new(event, category, layout)
         .map_err(|e| format!("content model: {e:?}"))?
         .with_speedwall_event(narrative_map)
         .with_awards(awards)

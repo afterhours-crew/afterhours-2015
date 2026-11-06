@@ -894,7 +894,12 @@ fn invitation_value_is_defined_for_solo_changes_with_humans_and_is_world_local()
     assert_eq!(state(&second), sublevel::Initial::BoolProperty(Some(false)));
 }
 pub(crate) fn content() -> Content {
-    Content::new(event(), "SpeedWall_SprintRace".into()).unwrap()
+    Content::new(
+        event(),
+        "SpeedWall_SprintRace".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap()
 }
 
 /// The event with the outro's authored wander (the story outro's 25 m/s limit).
@@ -911,7 +916,12 @@ pub(crate) fn wander_content() -> Content {
         speed_limit: 25.,
         timeout: 30.,
     });
-    Content::new(event, "SpeedWall_SprintRace".into()).unwrap()
+    Content::new(
+        event,
+        "SpeedWall_SprintRace".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap()
 }
 
 pub(crate) fn ai_content(ai: crate::event_ai::Content) -> Content {
@@ -975,10 +985,14 @@ pub(crate) fn ai_content(ai: crate::event_ai::Content) -> Content {
         grid,
     )
     .unwrap();
-    let mut content = Content::new(event, "SpeedWall_SprintRace".into())
-        .unwrap()
-        .with_navigation(std::sync::Arc::new(network))
-        .unwrap();
+    let mut content = Content::new(
+        event,
+        "SpeedWall_SprintRace".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap()
+    .with_navigation(std::sync::Arc::new(network))
+    .unwrap();
     content.ai = Some(std::sync::Arc::new(ai));
     content
 }
@@ -1022,10 +1036,24 @@ fn placement_payouts_use_finish_order_and_the_original_field_size() {
     }
     let mut bad = event();
     bad.placement_rewards.as_mut().unwrap()[1].cash = -1;
-    assert!(Content::new(bad, "category".into()).is_err());
+    assert!(
+        Content::new(
+            bad,
+            "category".into(),
+            nfs_services::speedwall::Layout::TimeRep
+        )
+        .is_err()
+    );
     let mut bad = event();
     bad.placement_rewards.as_mut().unwrap()[0].rep += 1;
-    assert!(Content::new(bad, "category".into()).is_err());
+    assert!(
+        Content::new(
+            bad,
+            "category".into(),
+            nfs_services::speedwall::Layout::TimeRep
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -1048,7 +1076,11 @@ fn content_names_every_state_and_refuses_missing_or_repeated_ones() {
         .states
         .retain(|s| s.kind != StateKind::Countdown);
     assert!(matches!(
-        Content::new(missing, "x".into()),
+        Content::new(
+            missing,
+            "x".into(),
+            nfs_services::speedwall::Layout::TimeRep
+        ),
         Err(Error::Unsupported)
     ));
     let mut repeated = event();
@@ -1062,15 +1094,29 @@ fn content_names_every_state_and_refuses_missing_or_repeated_ones() {
         .clone();
     repeated.game_mode.lifecycle.states.push(copy);
     assert!(matches!(
-        Content::new(repeated, "x".into()),
+        Content::new(
+            repeated,
+            "x".into(),
+            nfs_services::speedwall::Layout::TimeRep
+        ),
         Err(Error::DuplicateObject)
     ));
     let mut not_final = event();
     not_final.game_mode.lifecycle.final_state = content.state(State::Main);
-    assert!(Content::new(not_final, "x".into()).is_err());
+    assert!(
+        Content::new(
+            not_final,
+            "x".into(),
+            nfs_services::speedwall::Layout::TimeRep
+        )
+        .is_err()
+    );
     let mut lone = event();
     lone.game_mode.standings_interval = None;
-    assert!(matches!(Content::new(lone, "x".into()), Err(Error::Bound)));
+    assert!(matches!(
+        Content::new(lone, "x".into(), nfs_services::speedwall::Layout::TimeRep),
+        Err(Error::Bound)
+    ));
     // Optional states stay optional: without the finish state the finish
     // line leads straight to the outro, as in the trials.
     let mut trial = event();
@@ -1093,19 +1139,40 @@ fn content_names_every_state_and_refuses_missing_or_repeated_ones() {
         .lifecycle
         .transitions
         .retain(|t| !t.sources.iter().any(|e| e.serializer == finish));
-    let trial = Content::new(trial, "x".into()).unwrap();
+    let trial = Content::new(trial, "x".into(), nfs_services::speedwall::Layout::TimeRep).unwrap();
     assert!(!trial.has_state(State::Finish));
     assert!(trial.has_state(State::ResultReporting));
-    assert!(Content::new(event(), String::new()).is_err());
+    assert!(
+        Content::new(
+            event(),
+            String::new(),
+            nfs_services::speedwall::Layout::TimeRep
+        )
+        .is_err()
+    );
     let mut other_catalog = event();
     other_catalog.start_logics[0].catalog = vec![(10, 41)];
-    assert!(Content::new(other_catalog, "x".into()).is_err());
+    assert!(
+        Content::new(
+            other_catalog,
+            "x".into(),
+            nfs_services::speedwall::Layout::TimeRep
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn sequence_spawner_rejects_an_rpc_bearing_state_of_the_wrong_class() {
     let good = event();
-    assert!(Content::new(good.clone(), "x".into()).is_ok());
+    assert!(
+        Content::new(
+            good.clone(),
+            "x".into(),
+            nfs_services::speedwall::Layout::TimeRep
+        )
+        .is_ok()
+    );
     for name in [request::INTRO_SEQUENCE, request::OUTRO_SEQUENCE] {
         let mut wrong = good.clone();
         wrong
@@ -1115,7 +1182,7 @@ fn sequence_spawner_rejects_an_rpc_bearing_state_of_the_wrong_class() {
             .unwrap()
             .spawner = Some(2);
         assert!(
-            Content::new(wrong, "x".into()).is_err(),
+            Content::new(wrong, "x".into(), nfs_services::speedwall::Layout::TimeRep).is_err(),
             "a published main-state RPC cannot serve as a sequence spawner"
         );
     }
@@ -1468,7 +1535,7 @@ fn a_countdown_is_over_at_start_only_when_its_authored_time_is_not_positive() {
                 state.configuration = configuration.clone();
             }
         }
-        Content::new(event, "x".into())
+        Content::new(event, "x".into(), nfs_services::speedwall::Layout::TimeRep)
     };
     let running = with(countdown(0.5)).unwrap();
     assert_eq!(running.countdown_seconds().unwrap(), 0.5);
@@ -1492,7 +1559,7 @@ fn the_telemetry_start_fire_is_row_two_on_entity_one() {
         .game_mode_logics
         .retain(|l| l.blueprint != request::TELEMETRY);
     // Without the authored telemetry logic there is nothing to fire on.
-    if let Ok(content) = Content::new(event, "x".into()) {
+    if let Ok(content) = Content::new(event, "x".into(), nfs_services::speedwall::Layout::TimeRep) {
         assert!(content.telemetry_start_fire().is_err());
     }
 }
@@ -1601,7 +1668,12 @@ fn race_goal_uses_authored_destinations_laps_and_drift_and_rejects_invalid_route
     let mut event = event();
     event.game_mode.laps = 2;
     event.game_mode.drift = Some(false);
-    let c = Content::new(event.clone(), "race".into()).unwrap();
+    let c = Content::new(
+        event.clone(),
+        "race".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap();
     let (initial, update) = c.race_goal().unwrap();
     let RecordInitial::GotoWaypointGoal(goal) = &initial else {
         panic!()
@@ -1643,10 +1715,14 @@ fn race_goal_uses_authored_destinations_laps_and_drift_and_rejects_invalid_route
         invalid.game_mode.points = points;
         invalid.game_mode.drift = drift;
         assert!(
-            Content::new(invalid, "race".into())
-                .unwrap()
-                .race_goal()
-                .is_err()
+            Content::new(
+                invalid,
+                "race".into(),
+                nfs_services::speedwall::Layout::TimeRep
+            )
+            .unwrap()
+            .race_goal()
+            .is_err()
         );
     }
 }
@@ -1658,12 +1734,14 @@ fn race_goal_carries_the_authored_drift_flag() {
     let mut drifting = event();
     drifting.game_mode.drift = Some(true);
     drifting.game_mode.laps = 7;
-    let (nfs_world::replication::Initial::GotoWaypointGoal(goal), _) =
-        Content::new(drifting, "race".into())
-            .unwrap()
-            .race_goal()
-            .unwrap()
-    else {
+    let (nfs_world::replication::Initial::GotoWaypointGoal(goal), _) = Content::new(
+        drifting,
+        "race".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap()
+    .race_goal()
+    .unwrap() else {
         panic!("goal")
     };
     assert_eq!((goal.word, goal.flags), (7, [false, true]));
@@ -1717,7 +1795,12 @@ fn event_ids_of_both_sprint_007_variants_are_pinned_for_the_tweet_lookup() {
     );
     let mut narrative = event();
     narrative.game_mode_id = "gameplay/gamemodes/sprint_race_007_nar".into();
-    let narrative = Content::new(narrative, "category".into()).unwrap();
+    let narrative = Content::new(
+        narrative,
+        "category".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap();
     assert_eq!(narrative.record_id(), 3_196_290_035);
     assert_eq!(content().record_id(), 1_761_118_161);
 }
@@ -1747,10 +1830,20 @@ pub(crate) fn time_trial_event(rep: i32) -> Event {
 #[test]
 fn score_order_is_resolved_at_preparation() {
     assert_eq!(content().score_order(), ScoreOrder::RepFirst);
-    let trial = Content::new(time_trial_event(9000), "SpeedWall_TimeTrial".into()).unwrap();
+    let trial = Content::new(
+        time_trial_event(9000),
+        "SpeedWall_TimeTrial".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap();
     assert_eq!(trial.family(), Family::TimeTrial);
     assert_eq!(trial.score_order(), ScoreOrder::AwardFirst);
-    let drag = Content::new(time_trial_event(9000), DRAG_WALL.into()).unwrap();
+    let drag = Content::new(
+        time_trial_event(9000),
+        DRAG_WALL.into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap();
     assert_eq!(drag.family(), Family::TimeTrial);
     assert_eq!(drag.score_order(), ScoreOrder::RepFirst);
     // The resolved order is fixed with the prepared content.
@@ -1798,12 +1891,17 @@ fn a_time_trial_is_judged_against_its_authored_target() {
     trial.game_mode.standings_interval = None;
     trial.placement_rewards = None;
     assert!(matches!(
-        Content::new(trial.clone(), "x".into()),
+        Content::new(
+            trial.clone(),
+            "x".into(),
+            nfs_services::speedwall::Layout::TimeRep
+        ),
         Err(Error::Unsupported)
     ));
     trial.game_mode.target_time = Some(100.);
     trial.failed_cash = Some(750);
-    let content = Content::new(trial, "x".into()).unwrap();
+    let content =
+        Content::new(trial, "x".into(), nfs_services::speedwall::Layout::TimeRep).unwrap();
     assert_eq!(content.family(), Family::TimeTrial);
     assert_eq!(content.record_completion(), RecordCompletion::Constant(0));
     assert!(!content.has_state(State::Positions));

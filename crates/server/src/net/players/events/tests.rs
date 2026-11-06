@@ -1321,7 +1321,12 @@ fn time_trial_content() -> event_logic::Content {
             logic.blueprint = "gameplay/scoring/timetrialeventresulttrackinglogic".into();
         }
     }
-    event_logic::Content::new(trial, "SpeedWall_TimeTrial".into()).unwrap()
+    event_logic::Content::new(
+        trial,
+        "SpeedWall_TimeTrial".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap()
 }
 
 /// The time trial's lifecycle: the countdown sequence as in every family

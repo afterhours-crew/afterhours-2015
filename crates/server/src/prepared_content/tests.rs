@@ -42,9 +42,13 @@ impl Drop for Directory {
 
 fn decode(bytes: &[u8]) -> Result<Content, Error> {
     let event = serde_json::from_slice(bytes).map_err(|_| Error::Cache("event format"))?;
-    Content::new(event, "SpeedWall_SprintRace".into())
-        .and_then(|c| c.with_awards(awards()))
-        .map_err(|_| Error::Cache("event shape"))
+    Content::new(
+        event,
+        "SpeedWall_SprintRace".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .and_then(|c| c.with_awards(awards()))
+    .map_err(|_| Error::Cache("event shape"))
 }
 
 #[test]

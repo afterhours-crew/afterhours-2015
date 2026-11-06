@@ -354,49 +354,67 @@ fn speedwall_progress_precedes_the_mode_deletion() {
 }
 
 /// E1288: the official in-game walls (2050/20) hold an own row for every
-/// family, with the stat set of the wall's SpeedWall category: REP and Time
-/// on sprint and time-trial walls, REP, Score and Position on drift-contest
-/// walls. A completion commits the row of its wall; walls whose stat set is
-/// not decoded yet (circuit, drift trial) commit without one.
+/// family, with the authored stat set of the wall's SpeedWall category. A
+/// completion commits the row of its wall's layout (the content decides it
+/// from the stat set): REP and Time on sprint and time-trial walls, REP,
+/// Time and Position on circuit walls, REP and Score on drift-trial walls,
+/// REP, Score and Position on drift-contest walls. Every value comes from
+/// the finish's Speedwall progress (the Time from the race time it carries).
 #[test]
 fn completions_carry_the_durable_row_of_their_wall() {
-    use nfs_services::speedwall::{DriftContest, Record, Sprint};
+    use nfs_services::speedwall::{Circuit, DriftContest, Layout, Record, ScoreTrial, Sprint};
     let finish = Finish {
         race_ms: 98_000,
         position: 2,
         participants: 4,
         score: Some(42_000),
     };
-    let sprint = |rep| -> Option<Record> {
-        Some(
-            Sprint {
-                time_ms: 98_000,
-                rep,
-                vehicle: "ID_CAR_TEST".into(),
-            }
-            .into(),
-        )
-    };
-    for (category, expected) in [
-        ("SpeedWall_SprintRace", sprint(11_000)),
-        ("SpeedWall_TimeTrial", sprint(11_000)),
+    let vehicle = || "ID_CAR_TEST".to_owned();
+    let sprint: Record = Sprint {
+        time_ms: 98_000,
+        rep: 11_000,
+        vehicle: vehicle(),
+    }
+    .into();
+    for (category, layout, expected) in [
+        ("SpeedWall_SprintRace", Layout::TimeRep, sprint.clone()),
+        ("SpeedWall_TimeTrial", Layout::TimeRep, sprint),
         (
             "SpeedWall_DriftContest",
-            Some(
-                DriftContest {
-                    score: 42_000,
-                    rep: 11_000,
-                    position: 2,
-                    vehicle: "ID_CAR_TEST".into(),
-                }
-                .into(),
-            ),
+            Layout::ScoreRepPosition,
+            DriftContest {
+                score: 42_000,
+                rep: 11_000,
+                position: 2,
+                vehicle: vehicle(),
+            }
+            .into(),
         ),
-        ("SpeedWall_CircuitRace", None),
-        ("SpeedWall_DriftTrial", None),
+        (
+            "SpeedWall_CircuitRace",
+            Layout::TimeRepPosition,
+            Circuit {
+                time_ms: 98_000,
+                rep: 11_000,
+                position: 2,
+                vehicle: vehicle(),
+            }
+            .into(),
+        ),
+        (
+            "SpeedWall_DriftTrial",
+            Layout::ScoreRep,
+            ScoreTrial {
+                score: 42_000,
+                rep: 11_000,
+                vehicle: vehicle(),
+            }
+            .into(),
+        ),
     ] {
-        let h =
-            Harness::with(event_logic::Content::new(fixture::event(), category.into()).unwrap());
+        let h = Harness::with(
+            event_logic::Content::new(fixture::event(), category.into(), layout).unwrap(),
+        );
         let progress = nfs_world::speedwall::Progress {
             score_bits: 42_000f32.to_bits(),
             time_ms_bits: 98_000f32.to_bits(),
@@ -412,7 +430,8 @@ fn completions_carry_the_durable_row_of_their_wall() {
             .unwrap();
         let completion = request.event.unwrap();
         assert_eq!(completion.kind, category);
-        assert_eq!(completion.speedwall, expected, "{category}");
+        assert_eq!(completion.layout, layout, "{category}");
+        assert_eq!(completion.speedwall, Some(expected), "{category}");
         // A progress that disagrees with the finish is refused.
         let wrong = nfs_world::speedwall::Progress {
             position: progress.position + 1,
@@ -423,13 +442,62 @@ fn completions_carry_the_durable_row_of_their_wall() {
                 .event_completion(&h.content, h.participant, 1, finish, 0, Some(&wrong))
                 .is_err()
         );
-        // Without progress (no vehicle content) nothing is recorded.
+        // Without progress (a bust, a quit, no vehicle content) nothing is
+        // recorded: no row and no attempt (E1288: mro-easy time_trial_027
+        // counted one of two runs; the arrest sent no registry 93).
         let bare = h
             .listener
             .event_completion(&h.content, h.participant, 1, finish, 0, None)
             .unwrap()
             .unwrap();
         assert_eq!(bare.event.unwrap().speedwall, None);
+    }
+}
+
+/// E1288 C5, 40 of 40 official registry-93 entries: a wall reports the stat
+/// its layout ranks and 0 in the other field. Time walls send score 0 and
+/// the total race time; Score walls time 0 and the final score (E1026 D3:
+/// 52,970 = the contest's final player score). The old server sent the drift
+/// contest's 120 s event time (`verify/reg93-ours-old.txt`).
+#[test]
+fn progress_zeroes_the_field_its_wall_does_not_rank() {
+    use nfs_services::speedwall::Layout;
+    let (listener, car) = raced_listener();
+    let properties = std::collections::BTreeMap::new();
+    let finish = Finish {
+        race_ms: 120_000,
+        position: 1,
+        participants: 4,
+        score: Some(52_970),
+    };
+    let results = || event_logic::Results {
+        finish,
+        properties: &properties,
+        awards: None,
+    };
+    for (layout, score, time) in [
+        (Layout::ScoreRepPosition, 52_970., 0.),
+        (Layout::ScoreRep, 52_970., 0.),
+        (Layout::TimeRepPosition, 0., 120_000.),
+        (Layout::TimeRep, 0., 120_000.),
+    ] {
+        let content =
+            event_logic::Content::new(fixture::event(), "SpeedWall_Constructed".into(), layout)
+                .unwrap();
+        let progress = listener
+            .event_speedwall(&content, &listener.players, car, results())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                f32::from_bits(progress.score_bits),
+                f32::from_bits(progress.time_ms_bits)
+            ),
+            (score, time),
+            "{layout:?}"
+        );
+        assert_eq!(progress.position, 1);
+        progress.encode().unwrap();
     }
 }
 
@@ -503,7 +571,12 @@ fn narrative_progress_is_keyed_by_the_standard_event_the_client_holds() {
     use nfs_content::events::recommendations::NarrativeEventMap;
     let mut event = fixture::event();
     event.game_mode_id = "gameplay/gamemodes/sprint_race_007_nar".into();
-    let content = event_logic::Content::new(event, "sprint".into()).unwrap();
+    let content = event_logic::Content::new(
+        event,
+        "sprint".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap();
     assert_eq!(content.record_id(), 3_196_290_035);
     assert_eq!(
         content.speedwall_event(),

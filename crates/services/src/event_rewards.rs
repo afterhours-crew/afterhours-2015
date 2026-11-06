@@ -70,6 +70,9 @@ pub struct Completion {
     pub event_id: u32,
     /// The SpeedWall category of the event, the record's type string.
     pub kind: String,
+    /// The row layout of the event's wall, decided by the category's
+    /// authored stat set. A speed-wall record must be of this layout.
+    pub layout: crate::speedwall::Layout,
     /// Zero-based finishing position (E995: a win is recorded as 0).
     pub position: u32,
     pub cash: u32,
@@ -164,7 +167,7 @@ pub fn prepare(
     }
     ops.extend(state.operations().map_err(|_| nfs_storage::Error::Bounds)?);
     if let Some(record) = &completion.speedwall {
-        if !record.kinds().contains(&completion.kind.as_str()) {
+        if record.layout() != completion.layout {
             return Err(nfs_storage::Error::Config.into());
         }
         ops.push(record.prepare(snapshot, completion.event_id)?);
@@ -268,6 +271,49 @@ pub fn normalize_narrative(
     now: nfs_storage::Timestamp,
 ) -> Result<Snapshot, inventory::Error> {
     let Some(batch) = fold_narrative(&snapshot, standard)? else {
+        return Ok(snapshot);
+    };
+    match repository.apply(account, &batch, now) {
+        Ok(_) | Err(nfs_storage::Error::Conflict) => Ok(repository.snapshot(account)?),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Retry keys of the drift-corner wall migration: this namespace with the
+/// snapshot generation it was prepared against.
+pub const CORNER_FOLD_NAMESPACE: u64 = crate::batch_ids::SPEEDWALL_CORNER_FOLD;
+
+/// The drift-corner wall migration as one batch
+/// ([`crate::speedwall::records::fold_corner_walls`]); `None` when no mapped
+/// legacy row remains.
+pub fn fold_corner_walls(
+    snapshot: &Snapshot,
+    corner_rep: &std::collections::BTreeMap<u32, i32>,
+) -> Result<Option<Batch>, inventory::Error> {
+    let Some(ops) = crate::speedwall::records::fold_corner_walls(snapshot, corner_rep)? else {
+        return Ok(None);
+    };
+    let batch = Batch {
+        id: crate::batch_ids::keyed(CORNER_FOLD_NAMESPACE, snapshot.generation)
+            .ok_or(nfs_storage::Error::Bounds)?,
+        expected_generation: snapshot.generation,
+        ops,
+    };
+    batch.validate()?;
+    Ok(Some(batch))
+}
+
+/// Apply [`fold_corner_walls`] to the current account and return the snapshot
+/// to read from, as [`normalize_narrative`] does for narrative rows. A
+/// concurrent writer's conflict leaves the rows for the next read.
+pub fn normalize_walls(
+    repository: &dyn nfs_storage::InventoryRepository,
+    account: nfs_storage::AccountId,
+    corner_rep: &std::collections::BTreeMap<u32, i32>,
+    snapshot: Snapshot,
+    now: nfs_storage::Timestamp,
+) -> Result<Snapshot, inventory::Error> {
+    let Some(batch) = fold_corner_walls(&snapshot, corner_rep)? else {
         return Ok(snapshot);
     };
     match repository.apply(account, &batch, now) {

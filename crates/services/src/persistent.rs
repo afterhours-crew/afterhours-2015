@@ -94,7 +94,7 @@ const OWNED: [&str; 6] = [
     // Activity runs and walls: the host reads a run's marker and best.
     crate::activities::RUNS,
     crate::activities::SPRINT_WALLS,
-    crate::activities::CORNER_WALLS,
+    crate::activities::SCORE_TRIAL_WALLS,
 ];
 impl std::fmt::Debug for Loaded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

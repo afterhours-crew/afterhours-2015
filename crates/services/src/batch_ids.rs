@@ -55,6 +55,10 @@ pub const CLAIM: u64 = 1 << 49;
 /// Login repair of story offers completed before their grant existed
 /// (`story::unlocks`). It sits between the claims and the collectibles.
 pub const STORY_UNLOCK_RECONCILE: u64 = 5 << 47;
+/// Legacy drift-corner wall rows folded into the Score-and-REP speed-wall
+/// table (`speedwall::records::fold_corner_walls`). It sits between the
+/// story unlock reconcile and the collectibles.
+pub const SPEEDWALL_CORNER_FOLD: u64 = 6 << 47;
 /// Reserved: collected spots (collectibles lane).
 pub const COLLECTIBLES: u64 = 1 << 50;
 /// Driving distance statistic.
@@ -87,12 +91,13 @@ pub const STORY_OPERATIONS: u64 = 3 << 60;
 pub const SESSION_CREDITS: u64 = 1 << 63;
 
 /// Every generation-keyed namespace, for the registry's own checks.
-pub const GENERATION_KEYED: [(&str, u64); 18] = [
+pub const GENERATION_KEYED: [(&str, u64); 19] = [
     ("event screenshot", EVENT_SCREENSHOT),
     ("narrative fold", NARRATIVE_FOLD),
     ("activities", ACTIVITIES),
     ("claim", CLAIM),
     ("story unlock reconcile", STORY_UNLOCK_RECONCILE),
+    ("speed-wall corner fold", SPEEDWALL_CORNER_FOLD),
     ("collectibles", COLLECTIBLES),
     ("driving distance", DRIVING_DISTANCE),
     ("map points", MAP_POINTS),

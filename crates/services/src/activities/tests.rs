@@ -43,6 +43,7 @@ fn drift_corner(run: u64, score: i32, vehicle: &str) -> Completion {
         run,
         record: Record::DriftCorner {
             score,
+            rep: 500,
             vehicle: vehicle.into(),
         },
     }
@@ -125,14 +126,52 @@ fn a_speed_run_writes_its_row_wall_and_marker_once_per_run() {
     assert_eq!(sprint_row(&faster, RUN_WALL), (3, 39_000.));
 }
 
+/// The own row of a wall as the replies list it: Attempts, REP, the
+/// secondary stat, Vehicle and SecondaryVehicle.
+fn wall_row(snapshot: &Snapshot, wall: u32) -> (i32, f32, f32, String, String) {
+    let account = AccountId::from_owned_config([1; 16]).unwrap();
+    let current = crate::speedwall::Current::from_snapshot(account, snapshot).unwrap();
+    let state = crate::speedwall::State::new(account, vec![])
+        .unwrap()
+        .with_current(&current)
+        .unwrap();
+    let row = state
+        .rows()
+        .iter()
+        .find(|r| r.speed_wall_id == wall)
+        .unwrap();
+    let strings = row.strings.as_ref().unwrap();
+    assert_eq!(row.integers.len(), 1, "no Position on a Score-and-REP wall");
+    assert_eq!(
+        strings.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        ["SecondaryVehicle", "Vehicle"]
+    );
+    (
+        row.integers[0].1,
+        f32::from_bits(row.floats[0].1),
+        f32::from_bits(row.floats[1].1),
+        strings[1].1.clone(),
+        strings[0].1.clone(),
+    )
+}
+
+/// E1288: an official drift corner's wall carries REP, Score, Attempts,
+/// Vehicle and SecondaryVehicle with REP 500 (the outro's event REP) on all
+/// 1,447 rows; on wall 1093714997 a Score gain in another car changed only
+/// `SecondaryVehicle` (REP 500 = 500 kept `Vehicle`), and lower scores
+/// (1093714998, 1093714999) left the best and both cars.
 #[test]
-fn a_drift_corner_keeps_its_best_score_and_vehicle() {
+fn drift_corner_completion_writes_score_trial_row() {
     let start = empty();
     let first = applied(
         &start,
         &complete(&start, &drift_corner(1, 3400, "car_a"))
             .unwrap()
             .unwrap(),
+    );
+    assert_eq!(
+        wall_row(&first, CORNER_WALL),
+        (1, 500., 3400., "car_a".into(), "car_a".into())
     );
     assert_eq!(
         drift_corner_wall(&first, CORNER_WALL).unwrap(),
@@ -145,8 +184,8 @@ fn a_drift_corner_keeps_its_best_score_and_vehicle() {
             .unwrap(),
     );
     assert_eq!(
-        drift_corner_wall(&lower, CORNER_WALL).unwrap(),
-        Some((2, 3400, "car_a".into()))
+        wall_row(&lower, CORNER_WALL),
+        (2, 500., 3400., "car_a".into(), "car_a".into())
     );
     let higher = applied(
         &lower,
@@ -155,16 +194,38 @@ fn a_drift_corner_keeps_its_best_score_and_vehicle() {
             .unwrap(),
     );
     assert_eq!(
+        wall_row(&higher, CORNER_WALL),
+        (3, 500., 5000., "car_a".into(), "car_b".into()),
+        "the REP tie keeps Vehicle, the Score gain sets SecondaryVehicle"
+    );
+    assert_eq!(
         drift_corner_wall(&higher, CORNER_WALL).unwrap(),
         Some((3, 5000, "car_b".into()))
     );
     assert_eq!(
-        drift_corner_best(higher.tables.get(&key(CORNER_WALLS)), CORNER_WALL).unwrap(),
+        drift_corner_best(higher.tables.get(&key(SCORE_TRIAL_WALLS)), CORNER_WALL).unwrap(),
         Some(5000)
+    );
+    assert!(
+        !higher
+            .tables
+            .contains_key(&key(crate::speedwall::records::LEGACY_CORNER_TABLE)),
+        "nothing writes the legacy corner table"
     );
     assert_eq!(
         collected(higher.tables.get(&key(TABLE))).unwrap(),
         BTreeSet::from([CORNER])
+    );
+    // A run that banks nothing is still a run.
+    let zero = applied(
+        &higher,
+        &complete(&higher, &drift_corner(4, 0, "car_c"))
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(
+        wall_row(&zero, CORNER_WALL),
+        (4, 500., 5000., "car_a".into(), "car_b".into())
     );
 }
 
@@ -303,9 +364,10 @@ fn a_completion_is_durable_on_sqlite() {
 /// The client's speed-wall query after a speed run's `OnStarted`
 /// (`getInGameSpeedWalls`, `2050/20`; `ClientSpeedWallOutputEntity`'s
 /// `Update` asks the speed-wall manager for the activity's wall, inferred
-/// from the client trace) reads a speed run's wall row through the sprint
-/// table it shares; a drift corner's wall, in its own table, answers as a
-/// wall without rows.
+/// from the client trace) reads a speed run's wall row through the
+/// Time-and-REP table it shares and a drift corner's through the
+/// Score-and-REP table (E1288: the official reply for 1093714997 at its
+/// start lists the own row with REP and Score).
 #[test]
 fn the_in_game_speed_wall_query_answers_a_speed_runs_own_row() {
     use nfs_fire2::{Fields, Frame};
@@ -371,6 +433,25 @@ fn the_in_game_speed_wall_query_answers_a_speed_runs_own_row() {
             .1;
         assert_eq!(f32::from_bits(time), 22_600.);
         assert_eq!(corner.speed_wall_id, Some(CORNER_WALL));
-        assert!(corner.rows.is_none());
+        let rows = &corner.rows.as_ref().unwrap().0;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].stats_flt.as_ref().unwrap().0,
+            vec![
+                (b"REP".as_slice(), 500f32.to_bits()),
+                (b"Score".as_slice(), 3_400f32.to_bits())
+            ]
+        );
+        assert_eq!(
+            rows[0].stats_int.as_ref().unwrap().0,
+            vec![(b"Attempts".as_slice(), 1)]
+        );
+        assert_eq!(
+            rows[0].stats_str.as_ref().unwrap().0,
+            vec![
+                (b"SecondaryVehicle".as_slice(), b"car_b".as_slice()),
+                (b"Vehicle".as_slice(), b"car_b".as_slice())
+            ]
+        );
     }
 }

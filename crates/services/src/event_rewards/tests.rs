@@ -29,6 +29,7 @@ fn completion(batch_id: u64, position: u32) -> Completion {
     Completion {
         event_id: 1_761_118_161,
         kind: "SpeedWall_SprintRace".into(),
+        layout: crate::speedwall::Layout::TimeRep,
         position,
         cash: 2000,
         rep: scores(9000),
@@ -259,8 +260,8 @@ fn sprint_speedwall_shares_reward_retry_key_without_crediting_driving_rep_twice(
 }
 
 /// E1288: time-trial and drift-contest walls hold an own row too (the
-/// official 2050/20 replies carry one for every family). Each layout commits
-/// only under the record kinds of its walls.
+/// official 2050/20 replies carry one for every family). Each record commits
+/// only under the layout of its wall.
 #[test]
 fn time_trial_and_drift_contest_rows_commit_with_their_record_kind() {
     let fixture = Fixture::new();
@@ -279,6 +280,7 @@ fn time_trial_and_drift_contest_rows_commit_with_their_record_kind() {
     let mut finish = completion(112, 1);
     finish.event_id = 1_379_704_676;
     finish.kind = "SpeedWall_DriftContest".into();
+    finish.layout = crate::speedwall::Layout::ScoreRepPosition;
     finish.speedwall = Some(contest.into());
     let batch = prepare(&fixture.policy(), &initial, &finish).unwrap();
     repo.apply(who, &batch, Timestamp(12)).unwrap();
@@ -321,6 +323,70 @@ fn time_trial_and_drift_contest_rows_commit_with_their_record_kind() {
     );
     let events = awards::State::load(&after).unwrap().events;
     assert_eq!(events.len(), 2, "one race-event record each");
+}
+
+/// E1288 C3: the completion carries the layout its event's content decided
+/// from the authored stat set; services keep no category map. A record of
+/// another layout fails the whole credit (`Config`) and changes nothing.
+#[test]
+fn completion_layout_must_match_the_record_layout() {
+    use crate::speedwall::{Circuit, Layout, ScoreTrial};
+    let fixture = Fixture::new();
+    let repo = MemoryRepository::default();
+    let who = account(11);
+    let initial = fixture.initialize(&repo, who);
+    let circuit = Circuit {
+        time_ms: 114_666,
+        rep: 20_000,
+        position: 2,
+        vehicle: "ID_CAR_TEST".into(),
+    };
+    let mut lap = completion(121, 1);
+    lap.event_id = 1_147_539_069;
+    lap.kind = "SpeedWall_CircuitRace".into();
+    lap.layout = Layout::ScoreRep;
+    lap.speedwall = Some(circuit.into());
+    assert_eq!(
+        prepare(&fixture.policy(), &initial, &lap).err(),
+        Some(nfs_storage::Error::Config.into())
+    );
+    lap.layout = Layout::TimeRepPosition;
+    let batch = prepare(&fixture.policy(), &initial, &lap).unwrap();
+    repo.apply(who, &batch, Timestamp(30)).unwrap();
+    let after = repo.snapshot(who).unwrap();
+    let mut trial = completion(122, 0);
+    trial.event_id = 1_534_265_008;
+    trial.kind = "SpeedWall_DriftTrial".into();
+    trial.layout = Layout::ScoreRep;
+    trial.speedwall = Some(
+        ScoreTrial {
+            score: 32_670,
+            rep: 21_227,
+            vehicle: "ID_CAR_TEST".into(),
+        }
+        .into(),
+    );
+    let batch = prepare(&fixture.policy(), &after, &trial).unwrap();
+    repo.apply(who, &batch, Timestamp(31)).unwrap();
+    let after = repo.snapshot(who).unwrap();
+    let current = crate::speedwall::Current::from_snapshot(who, &after).unwrap();
+    let state = crate::speedwall::State::new(who, vec![])
+        .unwrap()
+        .with_current(&current)
+        .unwrap();
+    let walls: Vec<_> = state
+        .rows()
+        .iter()
+        .filter(|r| r.stat_type == 1)
+        .map(|r| (r.speed_wall_id, r.integers.len(), r.floats[1].0.clone()))
+        .collect();
+    assert_eq!(
+        walls,
+        [
+            (1_147_539_069, 2, "Time".to_owned()),
+            (1_534_265_008, 1, "Score".to_owned())
+        ]
+    );
 }
 
 #[test]

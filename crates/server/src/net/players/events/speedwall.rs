@@ -30,9 +30,18 @@ impl PlayerListener {
         if results.finish.race_ms < 0 || total < 0 {
             return Err(replication::Error::Bound);
         }
+        // A wall reports the stat its layout ranks and 0 in the other field
+        // (E1288, 40 of 40 official registry-93 entries: time families score
+        // 0 and the total race time; Score families time 0 and the final
+        // score, E1026 D3 52,970 = the contest's final player score).
+        let (score, time_ms) = if content.wall_layout().timed() {
+            (0., results.finish.race_ms as f32)
+        } else {
+            (results.finish.score.unwrap_or(0) as f32, 0.)
+        };
         let progress = nfs_world::speedwall::Progress {
-            score_bits: (results.finish.score.unwrap_or(0) as f32).to_bits(),
-            time_ms_bits: (results.finish.race_ms as f32).to_bits(),
+            score_bits: score.to_bits(),
+            time_ms_bits: time_ms.to_bits(),
             rep_bits: (total as f32).to_bits(),
             position: content.speedwall_position(results.finish)?,
             // The client keys its speed-wall store by the standard event (E1280).

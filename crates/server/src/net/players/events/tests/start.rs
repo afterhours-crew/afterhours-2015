@@ -58,7 +58,12 @@ fn countdown_content(seconds: f32) -> event_logic::Content {
             };
         }
     }
-    event_logic::Content::new(event, "SpeedWall_SprintRace".into()).unwrap()
+    event_logic::Content::new(
+        event,
+        "SpeedWall_SprintRace".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap()
 }
 
 /// E1288 R1-R4: every family creates the countdown sequence after the intro,

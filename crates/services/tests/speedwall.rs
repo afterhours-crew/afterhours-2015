@@ -498,3 +498,146 @@ fn in_game_walls_refuse_foreign_personas_options_and_bounds() {
         Err(Error::Ineligible)
     );
 }
+
+/// The integer, float and string maps of one own row.
+type OwnMaps<'a> = (
+    Vec<(&'a [u8], i32)>,
+    Vec<(&'a [u8], u32)>,
+    Vec<(&'a [u8], &'a [u8])>,
+);
+
+/// E1288 §2.1: the official own rows carry the authored stat set of each
+/// wall's category, keys in byte order within each map (`Attempts`,
+/// `Position`; `REP`, `Time` or `REP`, `Score`; `SecondaryVehicle`,
+/// `Vehicle`), and both stat types list the same row. A drift corner's wall
+/// is served from the Score-and-REP table like a drift trial's.
+#[test]
+fn reply_walls_lists_circuit_and_score_trial_rows_for_both_stat_types() {
+    use nfs_services::speedwall::{Circuit, Current, ScoreTrial};
+    use nfs_storage::{Batch, InventoryRepository, MemoryRepository, Timestamp};
+    let repo = MemoryRepository::default();
+    let a = account(34);
+    repo.open(a).unwrap();
+    let (circuit, trial, corner) = (1_147_539_069, 1_534_265_008, 1_093_714_997);
+    let records: [(u32, nfs_services::speedwall::Record); 3] = [
+        (
+            circuit,
+            Circuit {
+                time_ms: 92_888,
+                rep: 30_000,
+                position: 1,
+                vehicle: "CAR_A".into(),
+            }
+            .into(),
+        ),
+        (
+            trial,
+            ScoreTrial {
+                score: 93_221,
+                rep: 21_233,
+                vehicle: "CAR_B".into(),
+            }
+            .into(),
+        ),
+        (
+            corner,
+            ScoreTrial {
+                score: 15_678,
+                rep: 500,
+                vehicle: "CAR_C".into(),
+            }
+            .into(),
+        ),
+    ];
+    for (n, (wall, record)) in records.iter().enumerate() {
+        let snapshot = repo.snapshot(a).unwrap();
+        repo.apply(
+            a,
+            &Batch {
+                id: n as u64 + 1,
+                expected_generation: snapshot.generation,
+                ops: vec![record.prepare(&snapshot, *wall).unwrap()],
+            },
+            Timestamp(n as u64 + 1),
+        )
+        .unwrap();
+    }
+    let current = Current::from_snapshot(a, &repo.snapshot(a).unwrap()).unwrap();
+    let state = State::new(a, vec![])
+        .unwrap()
+        .with_current(&current)
+        .unwrap();
+    let reply = state
+        .reply_walls(
+            &walls_query(42, &[circuit, trial, corner, 7], [0, 0], 3),
+            a,
+            42,
+            b"Local Driver",
+        )
+        .unwrap();
+    let frame = nfs_fire2::decode(&reply, walls_frame_limits())
+        .unwrap()
+        .unwrap()
+        .frame;
+    let body = InGameSpeedWallResponse::decode(frame.body, walls_limits()).unwrap();
+    let by_stat = body.speed_walls.unwrap().0;
+    assert_eq!(
+        by_stat.iter().map(|(stat, _)| *stat).collect::<Vec<_>>(),
+        [0, 1]
+    );
+    for (_, walls) in by_stat {
+        let [c, t, d, none] = walls.as_slice() else {
+            panic!("four walls in request order")
+        };
+        assert_eq!(none.speed_wall_id, Some(7));
+        assert!(none.rows.is_none(), "an unplayed wall has no own row");
+        fn row<'a>(wall: &InGameSpeedWallResponseSpeedWall<'a>) -> OwnMaps<'a> {
+            let rows = &wall.rows.as_ref().unwrap().0;
+            assert_eq!(rows.len(), 1, "one own row");
+            let row = &rows[0];
+            (
+                row.stats_int.as_ref().unwrap().0.clone(),
+                row.stats_flt.as_ref().unwrap().0.clone(),
+                row.stats_str.as_ref().unwrap().0.clone(),
+            )
+        }
+        assert_eq!(c.speed_wall_id, Some(circuit));
+        assert_eq!(
+            row(c),
+            (
+                vec![(b"Attempts".as_slice(), 1), (b"Position".as_slice(), 1)],
+                vec![
+                    (b"REP".as_slice(), 30_000f32.to_bits()),
+                    (b"Time".as_slice(), 92_888f32.to_bits())
+                ],
+                vec![
+                    (b"SecondaryVehicle".as_slice(), b"CAR_A".as_slice()),
+                    (b"Vehicle".as_slice(), b"CAR_A".as_slice())
+                ]
+            )
+        );
+        assert_eq!(t.speed_wall_id, Some(trial));
+        assert_eq!(
+            row(t),
+            (
+                vec![(b"Attempts".as_slice(), 1)],
+                vec![
+                    (b"REP".as_slice(), 21_233f32.to_bits()),
+                    (b"Score".as_slice(), 93_221f32.to_bits())
+                ],
+                vec![
+                    (b"SecondaryVehicle".as_slice(), b"CAR_B".as_slice()),
+                    (b"Vehicle".as_slice(), b"CAR_B".as_slice())
+                ]
+            )
+        );
+        assert_eq!(d.speed_wall_id, Some(corner));
+        assert_eq!(
+            row(d).1,
+            vec![
+                (b"REP".as_slice(), 500f32.to_bits()),
+                (b"Score".as_slice(), 15_678f32.to_bits())
+            ]
+        );
+    }
+}

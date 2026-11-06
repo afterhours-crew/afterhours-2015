@@ -9,13 +9,16 @@
 //!   `ActivityID` = the lower-cased djb2-xor of the activity id (official
 //!   E306 ACTI `PKEY` 2856372102 = `DriftCorner_006`), the single `Collected`
 //!   column = 1. A row is never removed; the awards projection reads it.
-//! - Speed walls: a speed run's result is a sprint-shaped wall row (best
-//!   time, attempts, the time's vehicle) under the run's speed-wall event,
-//!   in the table the speed-wall replies read (`speedwall::Sprint`), with
-//!   the activity's authored event REP (the outro's selected REP). A drift
-//!   corner's result is a row of
-//!   `AfterhoursDriftCornerSpeedwalls` (best score, attempts, the score's
-//!   vehicle); no reply reads it yet.
+//! - Speed walls: a speed run's result is a Time-and-REP wall row
+//!   (`speedwall::Sprint`) and a drift corner's a Score-and-REP wall row
+//!   (`speedwall::ScoreTrial`), under the run's speed-wall event, in the
+//!   tables the speed-wall replies read, with the activity's authored event
+//!   REP (the outro's selected REP). E1288: the official free-roam walls use
+//!   these layouts (captured speed runs 1516539217-25 REP and Time, drift
+//!   corners 1093714992-1093715005 REP and Score), REP 500 on all 2,349 rows
+//!   of every persona. Earlier builds kept drift corners in a table no reply
+//!   read (`speedwall::records::LEGACY_CORNER_TABLE`); the account read folds
+//!   it (`speedwall::records::fold_corner_walls`).
 //! - `AfterhoursActivityRuns`: the last run recorded per activity, so a
 //!   retried or replayed completion of the same run changes nothing.
 //!
@@ -25,15 +28,17 @@ use nfs_storage::{
     Batch, Error, Op, Snapshot,
     tables::{Table, Value},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub const TABLE: &str = "ActivitiesTable";
 const COLUMN: &str = "Collected";
 pub const RUNS: &str = "AfterhoursActivityRuns";
-pub const CORNER_WALLS: &str = "AfterhoursDriftCornerSpeedwalls";
-/// The sprint speed-wall table (`speedwall::records`) a speed run's row
-/// joins; the loaded view carries it so the host can read the run's best.
-pub const SPRINT_WALLS: &str = "AfterhoursSprintSpeedwalls";
+/// The Time-and-REP speed-wall table (`speedwall::records`) a speed run's
+/// row joins; the loaded view carries it so the host can read the run's best.
+pub const SPRINT_WALLS: &str = crate::speedwall::records::SPRINT_TABLE;
+/// The Score-and-REP speed-wall table a drift corner's row joins; the loaded
+/// view carries it so the host can read the corner's best.
+pub const SCORE_TRIAL_WALLS: &str = crate::speedwall::records::SCORE_TRIAL_TABLE;
 /// The activities' batch namespace. `nfs_services::batch_ids` (records lane)
 /// is not on this branch; `3 << 47` covers `[3·2^47, 2^49)`, which no
 /// registered generation-keyed namespace, story operation or session credit
@@ -78,8 +83,12 @@ pub enum Record {
         rep: i32,
         vehicle: String,
     },
-    /// The banked drift score.
-    DriftCorner { score: i32, vehicle: String },
+    /// The banked drift score and the event REP the passing outro presents.
+    DriftCorner {
+        score: i32,
+        rep: i32,
+        vehicle: String,
+    },
 }
 
 /// One completion: which activity, its speed-wall event, the run's unique
@@ -147,60 +156,42 @@ pub fn speed_run_best(walls: Option<&Table>, speedwall: u32) -> Result<Option<i6
     }
 }
 
-/// A drift corner's best score on its wall row (`CORNER_WALLS`).
+/// A drift corner's best score on its wall row (`SCORE_TRIAL_WALLS`).
 pub fn drift_corner_best(walls: Option<&Table>, speedwall: u32) -> Result<Option<i64>, Error> {
     let Some(row) = walls.and_then(|t| t.rows.get(&u64::from(speedwall))) else {
         return Ok(None);
     };
-    Ok(Some(i64::from(corner_row(u64::from(speedwall), row)?.1)))
-}
-
-fn corner_walls(snapshot: &Snapshot) -> Result<Table, Error> {
-    let table = snapshot
-        .tables
-        .get(&key(CORNER_WALLS))
-        .cloned()
-        .unwrap_or_default();
-    table.validate()?;
-    if table.rows.len() > MAX_ROWS {
-        return Err(Error::Bounds);
-    }
-    for (&id, row) in &table.rows {
-        corner_row(id, row)?;
-    }
-    Ok(table)
-}
-
-/// (attempts, best score, vehicle) of a drift-corner wall row.
-fn corner_row(id: u64, row: &BTreeMap<u32, Value>) -> Result<(i32, i32, String), Error> {
-    if u32::try_from(id).is_err() || row.len() != 3 {
-        return Err(Error::Invalid);
-    }
-    match (
-        row.get(&key("Attempts")),
-        row.get(&key("Score")),
-        row.get(&key("Vehicle")),
-    ) {
-        (Some(Value::Int(a)), Some(Value::Int(s)), Some(Value::String(v)))
-            if *a >= 1 && *s >= 0 && v.len() <= 256 && !v.contains('\0') =>
+    match row.get(&key("Score")) {
+        Some(Value::Float(bits))
+            if f32::from_bits(*bits).is_finite() && f32::from_bits(*bits) >= 0. =>
         {
-            Ok((*a, *s, v.clone()))
+            Ok(Some(f32::from_bits(*bits) as i64))
         }
         _ => Err(Error::Invalid),
     }
 }
 
-/// A drift corner's best score, attempts and vehicle on its wall.
+/// A drift corner's attempts, best score and the best score's vehicle
+/// (`SecondaryVehicle`) on its wall row.
 pub fn drift_corner_wall(
     snapshot: &Snapshot,
     speedwall: u32,
 ) -> Result<Option<(i32, i32, String)>, Error> {
-    let table = corner_walls(snapshot)?;
-    table
-        .rows
-        .get(&u64::from(speedwall))
-        .map(|row| corner_row(u64::from(speedwall), row))
-        .transpose()
+    let walls = snapshot.tables.get(&key(SCORE_TRIAL_WALLS));
+    let Some(score) = drift_corner_best(walls, speedwall)? else {
+        return Ok(None);
+    };
+    let row = walls
+        .and_then(|t| t.rows.get(&u64::from(speedwall)))
+        .ok_or(Error::Invalid)?;
+    match (row.get(&key("Attempts")), row.get(&key("SecondaryVehicle"))) {
+        (Some(Value::Int(attempts)), Some(Value::String(vehicle))) => Ok(Some((
+            *attempts,
+            i32::try_from(score).map_err(|_| Error::Invalid)?,
+            vehicle.clone(),
+        ))),
+        _ => Err(Error::Invalid),
+    }
 }
 
 /// Prepare the one transaction that records `completion`: the activity's
@@ -244,37 +235,19 @@ pub fn complete(snapshot: &Snapshot, completion: &Completion) -> Result<Option<B
                 .prepare(snapshot, completion.speedwall)?,
             );
         }
-        Record::DriftCorner { score, vehicle } => {
-            if *score < 0 || vehicle.len() > 256 || vehicle.contains('\0') {
-                return Err(Error::Invalid);
-            }
-            let mut table = corner_walls(snapshot)?;
-            let row = match table.rows.get(&u64::from(completion.speedwall)) {
-                None => (1, *score, vehicle.clone()),
-                Some(old) => {
-                    let (attempts, best, old_vehicle) =
-                        corner_row(u64::from(completion.speedwall), old)?;
-                    let attempts = attempts.checked_add(1).ok_or(Error::Bounds)?;
-                    if *score > best {
-                        (attempts, *score, vehicle.clone())
-                    } else {
-                        (attempts, best, old_vehicle)
-                    }
+        Record::DriftCorner {
+            score,
+            rep,
+            vehicle,
+        } => {
+            ops.push(
+                crate::speedwall::ScoreTrial {
+                    score: *score,
+                    rep: *rep,
+                    vehicle: vehicle.clone(),
                 }
-            };
-            table.rows.insert(
-                u64::from(completion.speedwall),
-                BTreeMap::from([
-                    (key("Attempts"), Value::Int(row.0)),
-                    (key("Score"), Value::Int(row.1)),
-                    (key("Vehicle"), Value::String(row.2)),
-                ]),
+                .prepare(snapshot, completion.speedwall)?,
             );
-            if table.rows.len() > MAX_ROWS {
-                return Err(Error::Bounds);
-            }
-            table.validate()?;
-            ops.push(Op::SetTable(key(CORNER_WALLS), table));
         }
     }
     let mut marks = runs(snapshot)?;

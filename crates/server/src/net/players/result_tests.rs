@@ -309,7 +309,12 @@ async fn authored_reward_and_story_report_have_separate_retryable_commit_boundar
         rep: 9000,
     };
     event.placement_rewards = Some([event.rewards; 4]);
-    let event = crate::event_logic::Content::new(event, "SpeedWall_SprintRace".into()).unwrap();
+    let event = crate::event_logic::Content::new(
+        event,
+        "SpeedWall_SprintRace".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap();
     let old_logic = listener.logic.replace(Arc::new(
         crate::garage_logic::GarageLogic::from_json_with_reputation(
             &crate::garage_logic::tests::presentation_json(),

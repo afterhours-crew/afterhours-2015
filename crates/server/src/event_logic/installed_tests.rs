@@ -329,6 +329,66 @@ fn every_authored_playable_event_prepares() {
         "of {} authored",
         all.len()
     );
+    // E1288 durable rows: every prepared event carries its category's
+    // authored row layout. Score walls belong to the drift families (whose
+    // finish reports a score); a wall with a Position belongs to a family
+    // that reports a placing (never the 0/1 of a judged trial).
+    use nfs_services::speedwall::Layout;
+    let mut census = BTreeMap::new();
+    for content in prepared.contents() {
+        let layout = content.wall_layout();
+        let family = content.family();
+        let drift = matches!(
+            family,
+            super::Family::DriftTrial | super::Family::DriftContest
+        );
+        assert_eq!(
+            drift,
+            !layout.timed(),
+            "{}: {family:?} on {layout:?}",
+            content.event().game_mode_id
+        );
+        if layout.positioned() {
+            assert!(
+                matches!(family, super::Family::Circuit | super::Family::DriftContest),
+                "{}: {family:?} on {layout:?}",
+                content.event().game_mode_id
+            );
+        }
+        *census
+            .entry((content.category().to_owned(), format!("{family:?}"), layout))
+            .or_insert(0) += 1;
+    }
+    eprintln!("speed-wall layouts by category and family: {census:#?}");
+    let layout = |id: &str| {
+        prepared
+            .contents()
+            .find(|c| c.event().game_mode_id == id)
+            .map(|c| c.wall_layout())
+            .unwrap()
+    };
+    assert_eq!(
+        layout("gameplay/gamemodes/circuitrace_005"),
+        Layout::TimeRepPosition
+    );
+    assert_eq!(
+        layout("gameplay/gamemodes/circuitrace_005_nar"),
+        Layout::TimeRepPosition
+    );
+    assert_eq!(
+        layout("gameplay/gamemodes/drifttrial_023"),
+        Layout::ScoreRep
+    );
+    assert_eq!(
+        layout("gameplay/gamemodes/driftcontest_029"),
+        Layout::ScoreRepPosition
+    );
+    assert_eq!(
+        layout("gameplay/gamemodes/sprint_race_007"),
+        Layout::TimeRep
+    );
+    // drifttrial_029 launches the time-trial mode in the TimeTrial category.
+    assert_eq!(layout("gameplay/gamemodes/drifttrial_029"), Layout::TimeRep);
 }
 
 /// The installed build01 result contracts: Obj01 and Obj02 (the 007_nar and

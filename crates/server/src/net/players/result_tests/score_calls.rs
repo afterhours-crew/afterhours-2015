@@ -77,7 +77,12 @@ fn sprint(rep: i32) -> crate::event_logic::Content {
     let mut event = crate::event_logic::tests::event();
     event.rewards = nfs_content::events::Rewards { cash: 2000, rep };
     event.placement_rewards = Some([event.rewards; 4]);
-    crate::event_logic::Content::new(event, "SpeedWall_SprintRace".into()).unwrap()
+    crate::event_logic::Content::new(
+        event,
+        "SpeedWall_SprintRace".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap()
 }
 
 fn finish(position: i32, race_ms: i32) -> crate::event_logic::Finish {
@@ -263,9 +268,12 @@ async fn result_analysis_finish_sends_award_then_rep() {
         Err(replication::Error::Unsupported)
     );
     let mut c = case();
-    let trial =
-        crate::event_logic::Content::new(time_trial_event(9_000), "SpeedWall_TimeTrial".into())
-            .unwrap();
+    let trial = crate::event_logic::Content::new(
+        time_trial_event(9_000),
+        "SpeedWall_TimeTrial".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap();
     assert_eq!(trial.score_order(), ScoreOrder::AwardFirst);
     let request = c.completion(&trial, 1, finish(1, 90_000), 1_000);
     assert_eq!(request.grants, [Grant::award(1_000), Grant::rep(9_000)]);
@@ -302,6 +310,7 @@ async fn finish_without_award_sends_only_rep() {
     let trial = crate::event_logic::Content::new(
         crate::event_logic::tests::time_trial_event(9_000),
         "SpeedWall_TimeTrial".into(),
+        nfs_services::speedwall::Layout::TimeRep,
     )
     .unwrap();
     let failed = c.completion(&trial, 4, finish(1, 100_001), 1_000);

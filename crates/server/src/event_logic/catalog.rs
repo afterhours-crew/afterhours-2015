@@ -184,7 +184,12 @@ mod tests {
         sequence.goto = None;
         sequence.wander = None;
         event.sequences.push(sequence);
-        Content::new(event, "constructed".into()).unwrap()
+        Content::new(
+            event,
+            "constructed".into(),
+            nfs_services::speedwall::Layout::TimeRep,
+        )
+        .unwrap()
     }
     #[test]
     fn destination_arrival_requires_consistent_authored_asset_and_manager() {
@@ -218,8 +223,12 @@ mod tests {
                 4 => arrival.layout.bus_count += 1,
                 _ => unreachable!(),
             }
-            let changed = Content::new(changed, "constructed".into())
-                .unwrap_or_else(|error| panic!("invalid mutation {field}: {error:?}"));
+            let changed = Content::new(
+                changed,
+                "constructed".into(),
+                nfs_services::speedwall::Layout::TimeRep,
+            )
+            .unwrap_or_else(|error| panic!("invalid mutation {field}: {error:?}"));
             assert!(
                 matches!(
                     Catalog::new(vec![first.clone(), changed], &roster)

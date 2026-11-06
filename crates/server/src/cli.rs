@@ -676,6 +676,21 @@ pub(crate) fn attach_event_records(
     }
 }
 
+/// Account reads move drift-corner rows that earlier builds kept in a table
+/// no reply read into the Score-and-REP speed walls, with each installed
+/// corner's event REP (E1288).
+pub(crate) fn attach_corner_walls(
+    inventory: Option<net::InventoryProfile>,
+    activities: Option<&nfs_server::activities::Content>,
+) -> Option<net::InventoryProfile> {
+    match (inventory, activities) {
+        (Some(profile), Some(activities)) => {
+            Some(profile.with_corner_walls(activities.corner_walls()))
+        }
+        (inventory, _) => inventory,
+    }
+}
+
 async fn prepare(args: &Args) -> Result<Prepared, Failure> {
     let (mut inventory, account_lease) = inventory_config(args)?;
     let account = args.local_account.ok_or(Failure::ProfileConfig)?;
@@ -1443,6 +1458,10 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
         inventory = Some(profile.with_story_progression(progression.clone()));
     }
     inventory = attach_event_records(inventory, events.as_deref());
+    inventory = attach_corner_walls(
+        inventory,
+        progression.as_deref().and_then(|p| p.activities.as_deref()),
+    );
     let resume = match (&inventory, &progression) {
         (Some(profile), Some(progression)) => {
             let now = std::time::SystemTime::now()

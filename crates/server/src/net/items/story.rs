@@ -418,6 +418,9 @@ impl Profile {
                                 crate::activities::Record::DriftCorner { score },
                             ) => nfs_services::activities::Record::DriftCorner {
                                 score,
+                                // E1288: REP 500 on every official
+                                // drift-corner row, the outro's event REP.
+                                rep: activity.event_rep,
                                 vehicle: vehicle.clone(),
                             },
                             _ => return Err(Error::Worker),
@@ -428,6 +431,9 @@ impl Profile {
                             run,
                             record,
                         };
+                        // Legacy drift-corner rows join the Score-and-REP
+                        // table before a corner adds to its wall.
+                        service.normalize_walls(account, now);
                         let mut result = None;
                         for _ in 0..8 {
                             let snapshot = service

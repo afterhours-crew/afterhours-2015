@@ -11,7 +11,12 @@ fn add_second(h: &mut Harness) -> event_logic::Content {
     event.placement_rewards = None;
     event.rewards.cash = 321;
     event.rewards.rep = 654;
-    let second = event_logic::Content::new(event, "second_category".into()).unwrap();
+    let second = event_logic::Content::new(
+        event,
+        "second_category".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap();
     let roster: Vec<_> = [h.content.as_ref(), &second]
         .into_iter()
         .map(|c| nfs_content::events::discovery::Entry {
@@ -69,7 +74,12 @@ fn each_start_area_receives_its_eligibility_once_per_participant() {
     event.game_mode_id = "constructed/second_eligibility".into();
     event.start_volume = 12;
     event.area_notifications = vec![6, 7];
-    let second = event_logic::Content::new(event, "second_category".into()).unwrap();
+    let second = event_logic::Content::new(
+        event,
+        "second_category".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap();
     let mut state = h.listener.event_state.clone();
     let mut out = Out::default();
     h.listener

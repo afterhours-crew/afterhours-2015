@@ -119,6 +119,7 @@ impl Content {
             .activities()
             .map_err(|_| crate::Failure::ProfileConfig)?;
         let mut prepared = Self::new(content)?;
+        prepared.check_walls(index)?;
         match index.drift_corner_score() {
             Ok(score) => prepared.drift = Some(std::sync::Arc::new(score)),
             Err(error) => tracing::warn!(
@@ -264,6 +265,56 @@ impl Content {
     }
     pub fn activities(&self) -> &[Activity] {
         &self.content.activities
+    }
+    /// Each drift corner's speed wall with its authored event REP, the REP
+    /// its wall row records (E1288: REP 500 on all 1,447 official rows).
+    pub fn corner_walls(&self) -> BTreeMap<u32, i32> {
+        self.content
+            .activities
+            .iter()
+            .filter(|a| a.family == Family::DriftCorner)
+            .map(|a| (nfs_content::events::record_id(&a.event), a.event_rep))
+            .collect()
+    }
+    /// A speed run records a Time-and-REP wall row and a drift corner a
+    /// Score-and-REP one; refuse activities whose installed wall category
+    /// authors another stat set (E1288: speed runs 1516539217-25 carry REP
+    /// and Time, the captured drift corners 1093714992-1093715005 REP and
+    /// Score).
+    fn check_walls(
+        &self,
+        index: &mut nfs_content::assets::AssetIndex,
+    ) -> Result<(), crate::Failure> {
+        use nfs_services::speedwall::Layout;
+        let refuse = |activity: &str, reason: String| {
+            tracing::error!(
+                activity,
+                producer = "activity content",
+                reason,
+                "activity speed wall refused"
+            );
+            crate::Failure::ProfileConfig
+        };
+        let stats = index
+            .speed_wall_stats()
+            .map_err(|error| refuse("all", error.to_string()))?;
+        for activity in &self.content.activities {
+            let category = index
+                .speed_wall_category(&activity.event)
+                .map_err(|error| refuse(&activity.id, error.to_string()))?;
+            let expected = match activity.family {
+                Family::SpeedRun => Layout::TimeRep,
+                Family::DriftCorner => Layout::ScoreRep,
+            };
+            let layout = stats.get(&category).and_then(|s| Layout::from_stats(s));
+            if layout != Some(expected) {
+                return Err(refuse(
+                    &activity.id,
+                    format!("{category} authors {layout:?}, the record is {expected:?}"),
+                ));
+            }
+        }
+        Ok(())
     }
     pub fn activity(&self, key: u32) -> Option<&Activity> {
         self.content.activity(key)

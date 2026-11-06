@@ -86,7 +86,14 @@ pub(super) fn configure(h: &mut Harness) {
     arrival.goto = None;
     arrival.wander = None;
     event.sequences.push(arrival);
-    h.content = Arc::new(event_logic::Content::new(event, "test".into()).unwrap());
+    h.content = Arc::new(
+        event_logic::Content::new(
+            event,
+            "test".into(),
+            nfs_services::speedwall::Layout::TimeRep,
+        )
+        .unwrap(),
+    );
     h.listener.events = Some(Arc::new(h.content.as_ref().clone().into()));
     let mut gameplay = vec![sublevel::Kind::RpcReferences; 13];
     gameplay[0] = sublevel::Kind::Noop;
@@ -425,18 +432,39 @@ fn restart_content_rejects_unbounded_invalid_or_unbound_destinations() {
     ] {
         let mut invalid = event.clone();
         invalid.restart = Some(destinations);
-        assert!(event_logic::Content::new(invalid, "test".into()).is_err());
+        assert!(
+            event_logic::Content::new(
+                invalid,
+                "test".into(),
+                nfs_services::speedwall::Layout::TimeRep
+            )
+            .is_err()
+        );
     }
     let mut invalid = event.clone();
     invalid
         .sequences
         .retain(|s| s.layout.blueprint != names::RESTART_ARRIVAL);
-    assert!(event_logic::Content::new(invalid, "test".into()).is_err());
+    assert!(
+        event_logic::Content::new(
+            invalid,
+            "test".into(),
+            nfs_services::speedwall::Layout::TimeRep
+        )
+        .is_err()
+    );
     let mut invalid = event.clone();
     invalid
         .sequences
         .push(event.sequences.last().unwrap().clone());
-    assert!(event_logic::Content::new(invalid, "test".into()).is_err());
+    assert!(
+        event_logic::Content::new(
+            invalid,
+            "test".into(),
+            nfs_services::speedwall::Layout::TimeRep
+        )
+        .is_err()
+    );
 }
 
 /// E1282: a pause-menu Restart relocates the car without leaving the world,
@@ -1484,4 +1512,37 @@ fn a_restart_while_one_runs_is_refused_without_change() {
     assert_eq!(h.world().snapshot(), world);
     assert_eq!(h.race().exit, None);
     assert!(h.listener.events.is_some());
+}
+
+/// E1288 §2.3 (rule "no registry 93, no count"; mro-easy `time_trial_027`
+/// counted one attempt over an arrest and a success, E1285 drift corner
+/// 1093714997 one over two disqualifications, a miss and a pass): a
+/// pause-menu restart and a quit before the finish report no Speedwall
+/// progress, so they queue no completion, no durable row and no attempt.
+#[test]
+fn restart_or_quit_before_finish_writes_no_row() {
+    let mut h = started();
+    configure(&mut h);
+    garage_zone(&mut h);
+    let no_completion = |h: &Harness| {
+        h.listener
+            .scoring_state
+            .pending_awards
+            .iter()
+            .all(|award| award.event.is_none())
+    };
+    let mut sent = Vec::new();
+    restart_round(&mut h, 5000, &mut sent);
+    assert!(no_completion(&h), "a restart before the finish");
+    start_again(&mut h, 6100, &mut sent);
+    assert!(h.race().speedwall.is_none());
+    let leave_logic = h.race().logics[&Logic::Leave];
+    zone_pass(&mut h, 6400, vec![logic(LEAVE, leave_logic)], &mut sent);
+    zone_pass(&mut h, 6500, vec![], &mut sent);
+    let leave = h.leave();
+    zone_pass(&mut h, 6600, vec![leave], &mut sent);
+    for now in [6700, 6800, 6900] {
+        zone_pass(&mut h, now, vec![], &mut sent);
+    }
+    assert!(no_completion(&h), "a quit before the finish");
 }

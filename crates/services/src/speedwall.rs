@@ -13,7 +13,7 @@
 //! current persona and display name of the connection, never a stored
 //! identity. A supported query without an owned row answers `AUTOLOG_ERR_NOT_FOUND`.
 //! Unknown stat types and queries for other personas remain unsupported.
-//! Completed sprint, time-trial, speed-run and drift-contest records overlay
+//! Completed records of every wall layout ([`Layout`]) overlay
 //! the optional imported baseline from the current account snapshot, so
 //! queries never retain a startup-only result view.
 use crate::{ContentError, SUPPORTED_BUILD_SHA256};
@@ -30,13 +30,20 @@ use serde_json::Value as Json;
 use std::{collections::BTreeSet, fs::File, io::Read, path::Path};
 
 pub const MAX_STATE_BYTES: usize = 64 * 1024;
-pub const MAX_ROWS: usize = 256;
+/// Rows of one account: two stat types for each wall. The installed content
+/// authors 256 speed-wall game modes, narrative modes included (E1288); an
+/// account can fill 160 walls (99 standard and 41 prestige events, 10 speed
+/// runs, 10 drift corners), so 2 x 256 bounds every installed wall.
+pub const MAX_ROWS: usize = 512;
 pub const MAX_ENTRIES: usize = 16;
 pub const MAX_KEY_BYTES: usize = 64;
 pub const MAX_VALUE_BYTES: usize = 256;
 pub const MAX_NAME_BYTES: usize = 32;
 pub mod records;
-pub use records::{Current, DriftContest, Record, Sprint};
+pub use records::{
+    Circuit, Current, DriftContest, Layout, MAX_WALLS, Record, ScoreTrial, Sprint, StatKind,
+    StatSpec, UpdateMethod,
+};
 pub const MAX_BODY_BYTES: usize = 4096;
 /// The observed relation of the account's own row.
 pub const SELF_RELATION: i32 = 1;

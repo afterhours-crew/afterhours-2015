@@ -152,6 +152,9 @@ pub struct Service {
     records: Option<Arc<dyn nfs_storage::records::Repository>>,
     /// Narrative record ID to standard event ID of the prepared events.
     narrative_events: Option<Arc<std::collections::BTreeMap<u32, u32>>>,
+    /// Drift-corner speed wall to the corner's authored event REP, for the
+    /// legacy drift-corner row migration.
+    corner_walls: Option<Arc<std::collections::BTreeMap<u32, i32>>>,
     workers: Arc<Semaphore>,
 }
 impl Service {
@@ -167,7 +170,57 @@ impl Service {
             story: None,
             records: None,
             narrative_events: None,
+            corner_walls: None,
             workers: Arc::new(Semaphore::new(WORKERS)),
+        }
+    }
+    /// Fold legacy drift-corner rows into the Score-and-REP speed-wall table
+    /// (`nfs_services::event_rewards::normalize_walls`) and return the
+    /// snapshot to read from. A refused fold leaves the legacy rows unread
+    /// and is logged; it never fails the read.
+    fn fold_walls(
+        &self,
+        account: AccountId,
+        snapshot: nfs_storage::Snapshot,
+        now: Timestamp,
+    ) -> nfs_storage::Snapshot {
+        let Some(corners) = &self.corner_walls else {
+            return snapshot;
+        };
+        match nfs_services::event_rewards::normalize_walls(
+            self.repository.as_ref(),
+            account,
+            corners,
+            snapshot.clone(),
+            now,
+        ) {
+            Ok(folded) => folded,
+            Err(error) => {
+                tracing::error!(
+                    ?error,
+                    producer = "speed-wall migration",
+                    reason = "legacy drift-corner rows could not join the Score-and-REP table",
+                    "drift-corner wall fold refused; the legacy rows stay unread"
+                );
+                snapshot
+            }
+        }
+    }
+    /// [`Self::fold_walls`] on the account's current snapshot.
+    fn normalize_walls(&self, account: AccountId, now: Timestamp) {
+        if self.corner_walls.is_none() {
+            return;
+        }
+        match self.repository.snapshot(account) {
+            Ok(snapshot) => {
+                self.fold_walls(account, snapshot, now);
+            }
+            Err(error) => tracing::error!(
+                ?error,
+                producer = "speed-wall migration",
+                reason = "account snapshot unreadable",
+                "drift-corner wall fold skipped"
+            ),
         }
     }
     pub fn with_persistent(mut self, catalog: Arc<crate::persistent::Catalog>) -> Self {
@@ -285,6 +338,16 @@ impl Profile {
     /// narrative event ID whenever this account is read for them.
     pub fn with_narrative_events(mut self, events: std::collections::BTreeMap<u32, u32>) -> Self {
         self.service.narrative_events = (!events.is_empty()).then(|| Arc::new(events));
+        self
+    }
+
+    /// Fold drift-corner rows an earlier build kept in a table no reply read
+    /// into the Score-and-REP speed walls whenever this account is read
+    /// (E1288: the official drift-corner walls carry REP, Score, Attempts and
+    /// both vehicles). `corners` maps each installed drift corner's wall to
+    /// its authored event REP.
+    pub fn with_corner_walls(mut self, corners: std::collections::BTreeMap<u32, i32>) -> Self {
+        self.service.corner_walls = (!corners.is_empty()).then(|| Arc::new(corners));
         self
     }
 
@@ -609,6 +672,7 @@ impl Profile {
                     .map_err(|_| crate::Failure::ProfileConfig)?,
                     None => snapshot,
                 };
+                let snapshot = service.fold_walls(account, snapshot, now);
                 tables
                     .ensure_loaded(service.repository.as_ref(), account, snapshot, now)
                     .map_err(|_| crate::Failure::ProfileConfig)

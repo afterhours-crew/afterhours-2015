@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The race-event record (2050/71 `EVEN`) and the sprint speed-wall row
+//! The race-event record (2050/71 `EVEN`) and the durable speed-wall row
 //! (2050/20) of an owned finish, through the production completion path: the
 //! owned finish builds the completion and the account worker commits it.
 //! The official server keeps one row per standard event for the story and
@@ -10,6 +10,8 @@
 //! only standard event IDs; the narrative IDs never appear in a record).
 use super::*;
 use nfs_content::events::recommendations::NarrativeEventMap;
+
+mod speedwall_rows;
 
 /// Constructed asset names; the IDs are their djb2-xor record IDs.
 const NARRATIVE_MODE: &str = "gameplay/gamemodes/sprint_race_007_nar";
@@ -66,7 +68,12 @@ fn content(narrative: bool) -> crate::event_logic::Content {
         rep: 9000,
     };
     event.placement_rewards = Some([event.rewards; 4]);
-    let content = crate::event_logic::Content::new(event, "SpeedWall_SprintRace".into()).unwrap();
+    let content = crate::event_logic::Content::new(
+        event,
+        "SpeedWall_SprintRace".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap();
     content.with_speedwall_event(&NarrativeEventMap::from_pairs([(NARRATIVE, STANDARD)]).unwrap())
 }
 
@@ -264,9 +271,13 @@ async fn startup_attaches_the_catalog_narrative_map_to_the_account_profile() {
     };
     narrative.placement_rewards = Some([narrative.rewards; 4]);
     let map = NarrativeEventMap::from_pairs([(NARRATIVE, STANDARD)]).unwrap();
-    let story = crate::event_logic::Content::new(narrative, "SpeedWall_SprintRace".into())
-        .unwrap()
-        .with_speedwall_event(&map);
+    let story = crate::event_logic::Content::new(
+        narrative,
+        "SpeedWall_SprintRace".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap()
+    .with_speedwall_event(&map);
     let normal = content(false);
     let roster: Vec<_> = [&story, &normal]
         .into_iter()
@@ -373,8 +384,14 @@ fn family_content(family: crate::event_logic::Family) -> crate::event_logic::Con
     } else {
         event.placement_rewards = Some([event.rewards; 4]);
     }
+    // The layouts of the installed circuit and time-trial categories.
+    let layout = match family {
+        Family::Circuit => nfs_services::speedwall::Layout::TimeRepPosition,
+        _ => nfs_services::speedwall::Layout::TimeRep,
+    };
     let content =
-        crate::event_logic::Content::new(event, format!("constructed {family:?} wall")).unwrap();
+        crate::event_logic::Content::new(event, format!("constructed {family:?} wall"), layout)
+            .unwrap();
     assert_eq!(content.family(), family);
     content
 }
@@ -399,9 +416,10 @@ fn progress(
 /// rows, families lane `RecordCompletion`) on the records lane's standard
 /// event ID: a circuit records 1 and a time trial 0 whatever the placing or
 /// target result; a sprint its 0-based best position. Each finish carries
-/// its live Speedwall progress, as a configured runtime does; the durable
-/// speed-wall row is the sprint table's, so other families commit their
-/// completion without one instead of failing the whole credit.
+/// its live Speedwall progress, as a configured runtime does, and commits
+/// the durable speed-wall row of its wall's layout (E1288: every family's
+/// official 2050/20 wall holds an own row; a missed time-trial target counts
+/// an attempt, spike-easy `time_trial_032` 0 -> 1 -> 2 -> 3).
 #[tokio::test]
 async fn each_family_records_its_own_completion_value() {
     use crate::event_logic::Family;
@@ -451,13 +469,53 @@ async fn each_family_records_its_own_completion_value() {
             (STANDARD, 1, 1),
         ]
     );
-    // Only the sprint keeps a durable speed-wall row.
+    // Every family keeps the durable row of its wall's layout.
     let walls = c.profile.current_speedwall(Timestamp(200)).await.unwrap();
     let state = nfs_services::speedwall::State::new(c.account, vec![])
         .unwrap()
         .with_current(&walls)
         .unwrap();
-    let ids: std::collections::BTreeSet<u32> =
-        state.rows().iter().map(|r| r.speed_wall_id).collect();
-    assert_eq!(ids, [STANDARD].into());
+    type Maps = (Vec<(String, i32)>, Vec<(String, u32)>);
+    let rows: std::collections::BTreeMap<u32, Maps> = state
+        .rows()
+        .iter()
+        .filter(|r| r.stat_type == 1)
+        .map(|r| (r.speed_wall_id, (r.integers.clone(), r.floats.clone())))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                circuit.standard_event(),
+                (
+                    vec![("Attempts".into(), 2), ("Position".into(), 1)],
+                    vec![
+                        ("REP".into(), 9000f32.to_bits()),
+                        ("Time".into(), 130_000f32.to_bits())
+                    ]
+                )
+            ),
+            (
+                trial.standard_event(),
+                (
+                    vec![("Attempts".into(), 2)],
+                    vec![
+                        ("REP".into(), 9000f32.to_bits()),
+                        ("Time".into(), 70_926f32.to_bits())
+                    ]
+                )
+            ),
+            (
+                STANDARD,
+                (
+                    vec![("Attempts".into(), 1)],
+                    vec![
+                        ("REP".into(), 9000f32.to_bits()),
+                        ("Time".into(), 147_062f32.to_bits())
+                    ]
+                )
+            ),
+        ]
+        .into()
+    );
 }

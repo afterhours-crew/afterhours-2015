@@ -41,6 +41,7 @@ mod rewards;
 mod route;
 mod sequence;
 pub(crate) mod spatial;
+mod speed_walls;
 mod standings;
 pub(crate) mod values;
 use values::{Evaluator, Number, name};
@@ -1620,59 +1621,6 @@ impl AssetIndex {
             return single_category(walls.iter().filter(|(mode, _)| record_id(mode) == standard));
         }
         single_category(walls.iter().filter(|(mode, _)| *mode == wanted))
-    }
-    /// Every (lower-case game-mode asset, category) pair the installed speed
-    /// walls name, in container order.
-    fn speed_wall_categories(&mut self) -> Result<Vec<(String, String)>, Error> {
-        const CONTAINER: &str = "gameplay/speedwallshapecontainer";
-        let container = self
-            .assets
-            .objects(CONTAINER)?
-            .first()
-            .cloned()
-            .ok_or_else(|| bad("speed wall container"))?;
-        let walls = container
-            .fields
-            .get("SpeedWallData")
-            .and_then(Value::as_array)
-            .filter(|a| a.len() <= 256)
-            .ok_or_else(|| bad("speed wall list"))?
-            .to_vec();
-        let mut found = Vec::new();
-        for wall in &walls {
-            let pointer = wall.as_pointer().ok_or_else(|| bad("speed wall pointer"))?;
-            let Some(key) = self.assets.target(CONTAINER, pointer)? else {
-                continue;
-            };
-            let object = self
-                .assets
-                .objects(&key.0)?
-                .get(key.1)
-                .cloned()
-                .ok_or_else(|| bad("speed wall index"))?;
-            if object.class != "SpeedWallAsset" {
-                return Err(bad("speed wall class"));
-            }
-            let ids = object
-                .fields
-                .get("GameModeIds")
-                .and_then(Value::as_array)
-                .filter(|a| a.len() <= 1024)
-                .ok_or_else(|| bad("speed wall game modes"))?;
-            for id in ids {
-                let pointer = id.as_pointer().ok_or_else(|| bad("game mode pointer"))?;
-                if let Some(mode) = self.assets.target(&key.0, pointer)? {
-                    let category = object
-                        .fields
-                        .get("CategoryName")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty() && s.len() <= 128)
-                        .ok_or_else(|| bad("speed wall category"))?;
-                    found.push((mode.0, category.to_owned()));
-                }
-            }
-        }
-        Ok(found)
     }
 }
 

@@ -14,7 +14,14 @@ fn story_finish() -> (
     let mut h = started();
     let mut event = h.content.event().clone();
     event.categories = BTreeSet::from([91]);
-    h.content = Arc::new(event_logic::Content::new(event, h.content.category().into()).unwrap());
+    h.content = Arc::new(
+        event_logic::Content::new(
+            event,
+            h.content.category().into(),
+            nfs_services::speedwall::Layout::TimeRep,
+        )
+        .unwrap(),
+    );
     h.listener.events = Some(Arc::new(h.content.as_ref().clone().into()));
     let progression = Arc::new(
         crate::progression::Content::from_json(&crate::progression::tests::combined())

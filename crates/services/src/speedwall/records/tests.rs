@@ -4,6 +4,8 @@
 use super::*;
 use nfs_storage::{Batch, InventoryRepository, MemoryRepository, SqliteRepository, Timestamp};
 
+mod layouts;
+
 fn account(n: u8) -> AccountId {
     AccountId::from_owned_config([n; 16]).unwrap()
 }
@@ -202,14 +204,11 @@ fn time_trial_and_drift_contest_rows_keep_independent_bests() {
     assert!(drift(1, -1, 1, "CAR").prepare(&snapshot, 7).is_err());
     assert!(drift(1, 1, 1, "BAD\0CAR").prepare(&snapshot, 7).is_err());
     assert_eq!(repo.snapshot(a).unwrap(), snapshot);
-    // The record kinds each layout belongs to.
+    // The layout each record belongs to.
+    assert_eq!(Record::from(result(1, 1, "CAR")).layout(), Layout::TimeRep);
     assert_eq!(
-        Record::from(result(1, 1, "CAR")).kinds(),
-        ["SpeedWall_SprintRace", "SpeedWall_TimeTrial"]
-    );
-    assert_eq!(
-        Record::from(drift(1, 1, 1, "CAR")).kinds(),
-        ["SpeedWall_DriftContest"]
+        Record::from(drift(1, 1, 1, "CAR")).layout(),
+        Layout::ScoreRepPosition
     );
     // An imported baseline row: its better Score and Position remain.
     let mut base = contest_rows[0].clone();
@@ -310,7 +309,7 @@ fn corrupt_records_invalid_values_and_table_bound_fail_without_mutation() {
     assert!(result(1, -1, "CAR").prepare(&snapshot, 1).is_err());
     assert!(result(1, 1, "BAD\0CAR").prepare(&snapshot, 1).is_err());
     snapshot.tables.insert(
-        key(TABLE),
+        key(SPRINT_TABLE),
         Table {
             rows: BTreeMap::from([(1, BTreeMap::new())]),
         },

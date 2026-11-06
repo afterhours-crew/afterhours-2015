@@ -363,7 +363,7 @@ impl PlayerListener {
             }
         }
         let sprint_walls = loaded.owned(nfs_services::activities::SPRINT_WALLS);
-        let corner_walls = loaded.owned(nfs_services::activities::CORNER_WALLS);
+        let corner_walls = loaded.owned(nfs_services::activities::SCORE_TRIAL_WALLS);
         let standing = |key: u32| -> crate::activities::Standing {
             let Some(activity) = content.activity(key) else {
                 return crate::activities::Standing::default();

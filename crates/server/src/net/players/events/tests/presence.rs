@@ -60,7 +60,14 @@ fn harness() -> Harness {
     let mut h = Harness::new();
     let mut event = h.content.event().clone();
     event.categories = BTreeSet::from([RACE_CATEGORY]);
-    h.content = Arc::new(event_logic::Content::new(event, h.content.category().into()).unwrap());
+    h.content = Arc::new(
+        event_logic::Content::new(
+            event,
+            h.content.category().into(),
+            nfs_services::speedwall::Layout::TimeRep,
+        )
+        .unwrap(),
+    );
     h.listener.events = Some(Arc::new(h.content.as_ref().clone().into()));
     h.listener.presence.content = Some(presence_content());
     h

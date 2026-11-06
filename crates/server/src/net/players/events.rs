@@ -38,6 +38,7 @@ use nfs_protocol::world::{
     BitSpan,
     rpc::{Envelope, Limits, RouteProfile, Serial},
 };
+use nfs_services::speedwall::Layout as WallLayout;
 use nfs_world::{
     game_mode::{Arguments, Crossing, Leave},
     logic::Message,
@@ -100,10 +101,6 @@ const OUTRO_COMPLETION_MS: u64 = 2_000;
 /// in request order (E997: Collectibles 0.6 s and Activities 0.9 s after Events and
 /// UI in every official attempt; observed host timing, not traced to content).
 const FLAG_DELAYS_MS: [u64; 5] = [0, 0, 0, 600, 900];
-/// The SpeedWall categories with a durable own row (E1288 2050/20 stat sets).
-const SPRINT_WALL: &str = "SpeedWall_SprintRace";
-const TIME_TRIAL_WALL: &str = "SpeedWall_TimeTrial";
-const DRIFT_CONTEST_WALL: &str = "SpeedWall_DriftContest";
 pub(super) const MAX_INPUTS: usize = 64;
 const MAX_STEPS: usize = 64;
 const MAX_ENTRIES: usize = 16;
@@ -3172,15 +3169,18 @@ impl PlayerListener {
                 .ok_or(replication::Error::Bound)?,
             event_logic::RecordCompletion::Constant(value) => value,
         };
-        // The durable speed-wall row in the layout of the event's wall, by
-        // its SpeedWall category (E1288: the official 2050/20 rows carry REP
-        // and Time on sprint and time-trial walls, REP, Score and Position
-        // on drift-contest walls). The category, not the mode family, names
-        // the wall: the time-trial mode also launches drift-trial and drag
-        // events. Other walls (circuit, drift trial, ...) keep their live
-        // Speedwall progress and commit the completion without a durable row
-        // instead of failing the credit: their official stat sets are not
-        // decoded yet (E1288 O4).
+        // The durable speed-wall row in the layout of the event's wall, the
+        // layout of its category's authored stat set (E1288: every official
+        // 2050/20 row carries its category's set). Every value is the one the
+        // client gets in this finish's Speedwall progress (registry 93):
+        // stored REP and Score equal it (mro-easy drifttrial_025 REP 25,369;
+        // drift corner 1093714997 Score 15,678). Every finish with a progress
+        // counts an attempt, losses, failed trial targets and narrative
+        // variants included (mro-easy 8/8, spike-easy 9/9, manu-easy 5/5,
+        // E1026 7/7, E1285); a finish without one (a bust, a quit) commits
+        // no row and counts nothing (mro-easy time_trial_027 counted one of
+        // two runs, the arrest sent no registry 93). Narrative variants
+        // record under the standard event.
         let speedwall = match progress {
             Some(p) => {
                 if p.position != speedwall_position {
@@ -3189,35 +3189,37 @@ impl PlayerListener {
                 let rep = f32::from_bits(p.rep_bits) as i32;
                 let vehicle =
                     String::from_utf8(p.vehicle.clone()).map_err(|_| replication::Error::Shape)?;
-                match content.category() {
-                    SPRINT_WALL | TIME_TRIAL_WALL => Some(
-                        nfs_services::speedwall::Sprint {
-                            time_ms: u32::try_from(finish.race_ms)
-                                .map_err(|_| replication::Error::Bound)?,
-                            rep,
-                            vehicle,
-                        }
-                        .into(),
-                    ),
-                    DRIFT_CONTEST_WALL => Some(
-                        nfs_services::speedwall::DriftContest {
-                            score: f32::from_bits(p.score_bits) as i32,
-                            rep,
-                            position: p.position,
-                            vehicle,
-                        }
-                        .into(),
-                    ),
-                    category => {
-                        tracing::info!(
-                            participant,
-                            category,
-                            event = content.standard_event(),
-                            "owned event completion has no durable speed-wall row for this wall"
-                        );
-                        None
+                let time_ms =
+                    || u32::try_from(finish.race_ms).map_err(|_| replication::Error::Bound);
+                let score = f32::from_bits(p.score_bits) as i32;
+                Some(match content.wall_layout() {
+                    WallLayout::TimeRep => nfs_services::speedwall::Sprint {
+                        time_ms: time_ms()?,
+                        rep,
+                        vehicle,
                     }
-                }
+                    .into(),
+                    WallLayout::TimeRepPosition => nfs_services::speedwall::Circuit {
+                        time_ms: time_ms()?,
+                        rep,
+                        position: p.position,
+                        vehicle,
+                    }
+                    .into(),
+                    WallLayout::ScoreRep => nfs_services::speedwall::ScoreTrial {
+                        score,
+                        rep,
+                        vehicle,
+                    }
+                    .into(),
+                    WallLayout::ScoreRepPosition => nfs_services::speedwall::DriftContest {
+                        score,
+                        rep,
+                        position: p.position,
+                        vehicle,
+                    }
+                    .into(),
+                })
             }
             None => None,
         };
@@ -3275,6 +3277,7 @@ impl PlayerListener {
             event: Some(nfs_services::event_rewards::Completion {
                 event_id: content.standard_event(),
                 kind: content.category().to_owned(),
+                layout: content.wall_layout(),
                 position,
                 cash: u32::try_from(rewards.cash).map_err(|_| replication::Error::Bound)?,
                 rep: nfs_services::reputation::Scores {

@@ -150,6 +150,7 @@ impl Account {
         let completion = event_rewards::Completion {
             event_id,
             kind: "SpeedWall_SprintRace".into(),
+            layout: speedwall::Layout::TimeRep,
             position,
             cash: 2000,
             rep,

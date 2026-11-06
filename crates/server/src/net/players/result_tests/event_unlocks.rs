@@ -66,7 +66,12 @@ fn content() -> crate::event_logic::Content {
         rep: 9000,
     };
     event.placement_rewards = Some([event.rewards; 4]);
-    crate::event_logic::Content::new(event, "SpeedWall_SprintRace".into()).unwrap()
+    crate::event_logic::Content::new(
+        event,
+        "SpeedWall_SprintRace".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap()
 }
 
 #[tokio::test]
