@@ -22,9 +22,9 @@
 //!   positions, the DNF deadline and the car;
 //! - each checkpoint in route order: progress and a new DNF deadline; the last one
 //!   finishes the race: results logics, the outro sequence and the durable rewards;
-//! - outro played: the final states with the in-event flags cleared, free-roam
-//!   scoring resumes, the cooldown logic; the client's leave then deletes the game
-//!   mode and disables the checkpoints;
+//! - outro played, or its authored 30 s server delay passed (E1288): Stop,
+//!   completion; free-roam scoring resumes, the cooldown logic; then the final states with the in-event flags cleared; the
+//!   client's leave then deletes the game mode and disables the checkpoints;
 //! - restart, leave or a passed DNF deadline: the DNF-triggered exit, the same leave.
 //!
 //! Calls on a newly created object follow one host frame later; calls on objects
@@ -83,6 +83,18 @@ const COOLDOWN_MS: u64 = 10_000;
 /// Stop the intro without the client's ready event after this long (local policy;
 /// E994's intros played for about 13 s).
 const INTRO_FALLBACK_MS: u64 = 30_000;
+/// Stop the outro without the client's ready event after this long: the
+/// installed `gameplay/sequences/wanderoutro` server Delay #49 (30.0 s,
+/// Realm_Server, started by the sequence's start event 216863469) drives the
+/// same sequence input (2089401213) as the client EventSync #53 that sends the
+/// ready event (E1288). Official humans reported ready 9.2-20.1 s after the
+/// outro's creation; the AI outros, which have no client, ended 30.0-30.1 s
+/// after theirs.
+const OUTRO_FALLBACK_MS: u64 = 30_000;
+/// End the outro without the client's completion this long after its Stop
+/// (local policy; E1288: every official completion followed the Stop by
+/// 15-28 ms, 7 of 7 finishes).
+const OUTRO_COMPLETION_MS: u64 = 2_000;
 /// Delays of the in-event flags after the call that sets or clears the first ones,
 /// in request order (E997: Collectibles 0.6 s and Activities 0.9 s after Events and
 /// UI in every official attempt; observed host timing, not traced to content).
@@ -185,6 +197,12 @@ enum Step {
     Exiting,
     /// The intro's Stop when the client never reported it played.
     IntroFallback,
+    /// The outro's Stop at the end of its authored server delay when the
+    /// client never reported the results screen done.
+    OutroFallback { sequence: u16 },
+    /// The outro ends as if completed when the client's completion does not
+    /// follow its Stop.
+    OutroCompletionDeadline { sequence: u16 },
     /// The intro's timeline moves its participants to the second scripted
     /// input state.
     IntroSwitch,
@@ -896,6 +914,7 @@ impl PlayerListener {
                     content,
                     &mut players,
                     &mut state,
+                    &mut suspended,
                     participant,
                     step,
                     now_ms,
@@ -1457,6 +1476,10 @@ impl PlayerListener {
                         let Some(race) = entry.race.as_mut() else {
                             return Ok(());
                         };
+                        // The client repeats the ready event every frame until
+                        // the sequence goes (E1288: 11 copies); repeats after the
+                        // Stop, including after the outro fallback's, are silent.
+                        let mut stopped_outro = None;
                         if let Some((which, ghost, stopping)) = race.sequence.as_mut()
                             && *ghost == target.ghost
                             && !*stopping
@@ -1476,6 +1499,16 @@ impl PlayerListener {
                                 sequence = *ghost,
                                 "owned event sequence played; stopping it"
                             );
+                            if *which == Sequence::Outro {
+                                stopped_outro = Some(*ghost);
+                            }
+                        }
+                        if let Some(sequence) = stopped_outro {
+                            state.steps.push_back((
+                                now_ms + OUTRO_COMPLETION_MS,
+                                participant,
+                                Step::OutroCompletionDeadline { sequence },
+                            ));
                         }
                         Ok(())
                     }
@@ -1871,6 +1904,7 @@ impl PlayerListener {
         content: &event_logic::Content,
         players: &mut Players,
         state: &mut State,
+        suspended: &mut BTreeSet<u16>,
         participant: u16,
         step: Step,
         now_ms: u64,
@@ -2385,6 +2419,54 @@ impl PlayerListener {
                         participant,
                         sequence = *ghost,
                         "owned event intro not reported; Stop after the fallback"
+                    );
+                }
+            }
+            Step::OutroFallback { sequence } => {
+                // Only this race's outro, still running: a Reached already
+                // stopped it, or a later race owns another sequence.
+                if let Some((Sequence::Outro, live, stopping)) = race.sequence.as_mut()
+                    && *live == sequence
+                    && !*stopping
+                {
+                    *stopping = true;
+                    out.rpcs.push(HostRpc::SequenceStop(Stop {
+                        sequence,
+                        serial: Serial::new(1).ok_or(replication::Error::Shape)?,
+                    }));
+                    tracing::warn!(
+                        participant,
+                        sequence,
+                        producer = "event outro",
+                        reason = "the client never reported the results screen done",
+                        waited_ms = OUTRO_FALLBACK_MS,
+                        "owned event outro fallback; stopping it"
+                    );
+                    follow = Some((
+                        now_ms + OUTRO_COMPLETION_MS,
+                        Step::OutroCompletionDeadline { sequence },
+                    ));
+                }
+            }
+            Step::OutroCompletionDeadline { sequence } => {
+                if race.sequence == Some((Sequence::Outro, sequence, true)) {
+                    tracing::warn!(
+                        participant,
+                        sequence,
+                        producer = "event outro",
+                        reason = "the client never completed the stopped outro",
+                        waited_ms = OUTRO_COMPLETION_MS,
+                        "owned event outro completion fallback; ending the outro"
+                    );
+                    return self.event_outro_done(
+                        content,
+                        players,
+                        state,
+                        suspended,
+                        participant,
+                        sequence,
+                        now_ms,
+                        out,
                     );
                 }
             }

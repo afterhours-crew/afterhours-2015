@@ -67,6 +67,7 @@ impl PlayerListener {
             .spawn_entities(vec![outro], content.creation_content())?
             .remove(0);
         race.sequence = Some((Sequence::Outro, outro.id, false));
+        let sequence = outro.id;
         records.push(outro);
         // The results screen drives the car (E1280: at the human's finish frame
         // the official host creates the outro's authored wander and speed-limit
@@ -117,6 +118,13 @@ impl PlayerListener {
         state
             .steps
             .push_back((now_ms + FINISH_FOLLOW_MS, participant, Step::Finished));
+        // The outro's authored server delay stops it when the client never
+        // reports the results screen done (installed wanderoutro Delay #49).
+        state.steps.push_back((
+            now_ms + OUTRO_FALLBACK_MS,
+            participant,
+            Step::OutroFallback { sequence },
+        ));
         out.records.extend(records);
         out.deleted.extend(gone);
         Ok(())
