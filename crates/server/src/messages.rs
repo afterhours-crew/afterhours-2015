@@ -37,15 +37,21 @@ pub const CHAPTER_SELECTION: nfs_content::messages::chapters::Selection<'static>
         counts: &["gameplay/progression/messages/speedlist_01_pho_advice_1"],
     };
 /// Authored server world-time delay objectives of the story chapters: build01
-/// (480 s to the Amy invitation and its two later timers) and the four
-/// chapter delays of 60/120/180/240 s, all activated when the intro completes.
-pub const STORY_DELAYS: [(&str, &[u64]); 5] = [
+/// (480 s to the Amy invitation, its two 10 s timers, the 120 s `Obj05
+/// Delay` after the drift contest and the 120 s `FMV Delay` after the Obj05
+/// sprint), the four chapter delays of 60/120/180/240 s, all activated when
+/// the intro completes, and style01's 900 s `FMV01 Delay`, which starts on
+/// the same chapter enable and activates `StyleFMV01` (Manu's invitation;
+/// E1026 flow 9 935.394 s = 35.394 s world start + 900 s).
+pub const STORY_DELAYS: [(&str, &[u64]); 6] = [
     (
         "gameplay/progression/missionchapters/build01",
         &[
             2_448_038_077_392_274_584,
             2_782_020_775_968_532_496,
             2_568_254_148_653_413_499,
+            2_568_861_491_098_690_481,
+            2_324_603_844_621_695_953,
         ],
     ),
     (
@@ -64,6 +70,20 @@ pub const STORY_DELAYS: [(&str, &[u64]); 5] = [
         "gameplay/progression/missionchapters/speedlists01",
         &[2_711_353_648_853_654_481],
     ),
+    (
+        "gameplay/progression/missionchapters/style01",
+        &[2_385_863_765_285_810_382],
+    ),
+];
+/// Unique invitations sent directly by an objective's `IsActive`: Amy's
+/// first invitation (build01 Obj01), her Obj05 invitation (sent when the
+/// sprint becomes active, 120 s after a top-two drift contest; E1026 flow 9
+/// 1,797.795 s = 1,677.601 s + 120.194 s) and Manu's invitation (style01
+/// `StyleFMV01`, active once `FMV01 Delay` completes).
+pub const ACTIVE_INVITATIONS: [&str; 3] = [
+    "gameplay/progression/messages/build_01_obj01_pho_invite_01",
+    "gameplay/progression/messages/build_05_obj04_pho_invite_01",
+    "gameplay/progression/messages/style_01_pho_invitefmv01_01",
 ];
 const RESTORED: u32 = 0;
 const INITIATED: u32 = 1;

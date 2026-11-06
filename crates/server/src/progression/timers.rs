@@ -250,6 +250,68 @@ mod tests {
         assert!(validate(&[definitions[0], definitions[0]], &BTreeSet::from([1])).is_err());
     }
 
+    /// style01's 900 s `FMV01 Delay` (E1026 flow 9: 935.394 s after a
+    /// 35.4 s world start): a session that ends at 899 s runs the full delay
+    /// again in the next one; once its completion is durable it never re-arms.
+    #[test]
+    fn a_restarted_session_runs_a_long_delay_in_full_and_a_completed_one_never() {
+        let definitions = [Delay {
+            objective: 1,
+            duration: Duration::from_secs(900),
+        }];
+        let mut first = State::default();
+        assert!(
+            first
+                .advance(&definitions, 1, 35_400, active, 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            first
+                .advance(&definitions, 1, 35_400 + 899_000, active, 1)
+                .unwrap()
+                .is_empty()
+        );
+        let mut restarted = State::default();
+        assert!(
+            restarted
+                .advance(&definitions, 1, 50, active, 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            restarted
+                .advance(&definitions, 1, 50 + 899_999, active, 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            restarted
+                .advance(&definitions, 1, 50 + 900_000, active, 1)
+                .unwrap(),
+            [1]
+        );
+        let completed = |_| {
+            Some(Objective {
+                active: false,
+                completed: true,
+            })
+        };
+        let mut later = State::default();
+        assert!(
+            later
+                .advance(&definitions, 2, 0, completed, 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            later
+                .advance(&definitions, 2, 2_000_000, completed, 1)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[test]
     fn fractional_milliseconds_never_fire_early_and_new_deadlines_check_overflow() {
         let definitions = [Delay {

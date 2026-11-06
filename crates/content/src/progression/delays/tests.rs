@@ -179,7 +179,7 @@ fn unsupported_clock_policy_dynamic_duration_and_bounds_fail_closed() {
         ("RemoveDuplicateEvents", Value::Bool(false)),
         ("Delay", Value::Float32(f32::NAN)),
         ("Delay", Value::Float32(-1.)),
-        ("Delay", Value::Float32(601.)),
+        ("Delay", Value::Float32(3601.)),
     ] {
         let mut m = fixture();
         set(&mut m, 2, key, value);
@@ -202,4 +202,19 @@ fn unsupported_clock_policy_dynamic_duration_and_bounds_fail_closed() {
     let mut m = fixture();
     set(&mut m, 6, "StableUniqueId64", Value::UInt64(100));
     assert!(read(&mut m, "a", STABLE, &BTreeSet::from([100])).is_err());
+}
+
+/// style01's FMV01 Delay is 900 s (installed; E1026 flow 9 935.394 s).
+#[test]
+fn a_fifteen_minute_delay_is_an_authored_duration() {
+    let mut m = fixture();
+    set(&mut m, 2, "Delay", Value::Float32(900.));
+    set(&mut m, 7, "Delay", Value::Float32(0.));
+    assert_eq!(
+        read(&mut m, "a", STABLE, &BTreeSet::from([100])).unwrap(),
+        [Delay {
+            objective: 100,
+            duration: Duration::from_secs(900)
+        }]
+    );
 }

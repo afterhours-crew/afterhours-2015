@@ -16,6 +16,10 @@ const IN: u32 = nfs_world::scoring::nodes::IN;
 const OUT: u32 = nfs_world::scoring::nodes::OUT;
 const MAX_DELAYS: usize = 64;
 const MAX_HOPS: usize = 8;
+/// Longest single authored delay accepted: style01's `FMV01 Delay` waits
+/// 900 s of world time (E1026 flow 9: Manu's invitation at 935.394 s, 900 s
+/// after the 35.4 s world start).
+const MAX_DELAY_SECONDS: f32 = 3600.;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Delay {
@@ -131,7 +135,7 @@ fn read<S: Source>(
             let Some(Value::Float32(delay)) = fields.get("Delay") else {
                 return Err(bad("objective delay duration"));
             };
-            if !delay.is_finite() || !(0. ..=600.).contains(delay) {
+            if !delay.is_finite() || !(0. ..=MAX_DELAY_SECONDS).contains(delay) {
                 return Err(bad("objective delay duration bound"));
             }
             seconds += f64::from(*delay);

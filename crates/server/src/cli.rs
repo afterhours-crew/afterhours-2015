@@ -934,10 +934,12 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 let nitrous = index.nitrous_configurations()?;
                 let hides = index.progression_debug_hides();
                 let messages = (|| {
-                    let invitations =
-                        index.active_objective_messages(&std::collections::BTreeSet::from([
-                            "gameplay/progression/messages/build_01_obj01_pho_invite_01".to_owned(),
-                        ]))?;
+                    let invitations = index.active_objective_messages(
+                        &nfs_server::messages::ACTIVE_INVITATIONS
+                            .iter()
+                            .map(|name| (*name).to_owned())
+                            .collect(),
+                    )?;
                     let power = index.power_objective_messages([
                         "gameplay/progression/messages/build_01_obj02_pho_invite_basic_01",
                         "gameplay/progression/messages/build_01_obj02_pho_invite_performance_01",

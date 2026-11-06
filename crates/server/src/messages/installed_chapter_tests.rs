@@ -133,7 +133,31 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
         (2_394_195_610_499_054_896, 120),
         (2_488_982_683_883_503_312, 180),
         (2_711_353_648_853_654_481, 240),
+        // build01 Obj05 Delay and FMV Delay; style01 FMV01 Delay.
+        (2_568_861_491_098_690_481, 120),
+        (2_324_603_844_621_695_953, 120),
+        (2_385_863_765_285_810_382, 900),
     ] {
         assert_eq!(duration(objective), Duration::from_secs(seconds));
     }
+    // The three direct invitations and the objectives whose activation
+    // sends them: build01 Obj01 Delay's successor, Obj05 Sprint and
+    // style01 StyleFMV01.
+    let invitations = index
+        .active_objective_messages(
+            &ACTIVE_INVITATIONS
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+        )
+        .unwrap();
+    let mut sent: Vec<_> = invitations
+        .iter()
+        .map(|i| (i.hash, i.objective, i.manager))
+        .collect();
+    sent.sort_unstable();
+    let normal = index.message_managers().unwrap().normal;
+    assert!(sent.contains(&(25_623_918, 2_727_428_630_761_356_406, normal)));
+    assert!(sent.contains(&(1_467_366_508, 2_805_556_753_615_123_311, normal)));
+    assert_eq!(sent.len(), 3);
 }
