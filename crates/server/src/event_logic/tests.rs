@@ -1722,9 +1722,70 @@ fn event_ids_of_both_sprint_007_variants_are_pinned_for_the_tweet_lookup() {
     assert_eq!(content().record_id(), 1_761_118_161);
 }
 
+/// A time-trial-mode event paying `rep` with a 100 s target and 750 failed
+/// cash.
+pub(crate) fn time_trial_event(rep: i32) -> Event {
+    let mut trial = event();
+    trial.game_mode.layout.blueprint = "gameplay/gamemodes/timetrialgamemode".into();
+    for field in &mut trial.game_mode.layout.fields {
+        if field.asset == "gameplay/gamemodes/ongoingscoringprefab" {
+            field.asset = "synthetic/no-standings".into();
+        }
+    }
+    trial.game_mode.standings_interval = None;
+    trial.placement_rewards = None;
+    trial.game_mode.target_time = Some(100.);
+    trial.failed_cash = Some(750);
+    trial.rewards = Rewards { cash: 3000, rep };
+    trial
+}
+
+/// E1288: the finish's REP and award order is resolved when the event is
+/// prepared, from its result logic by an explicit list. A drag event keeps
+/// the time-trial analysis but sends REP first: the one official drag finish
+/// (E1285 4145.738 s) did (`score_order=drag-sample-1/1 (hypothesis)`).
+#[test]
+fn score_order_is_resolved_at_preparation() {
+    assert_eq!(content().score_order(), ScoreOrder::RepFirst);
+    let trial = Content::new(time_trial_event(9000), "SpeedWall_TimeTrial".into()).unwrap();
+    assert_eq!(trial.family(), Family::TimeTrial);
+    assert_eq!(trial.score_order(), ScoreOrder::AwardFirst);
+    let drag = Content::new(time_trial_event(9000), DRAG_WALL.into()).unwrap();
+    assert_eq!(drag.family(), Family::TimeTrial);
+    assert_eq!(drag.score_order(), ScoreOrder::RepFirst);
+    // The resolved order is fixed with the prepared content.
+    assert_eq!(drag.clone().score_order(), ScoreOrder::RepFirst);
+    // An unlisted finish logic fails preparation's resolution, never a finish.
+    for logic in [
+        "gameplay/scoring/raceeventresultanalysislogic",
+        "gameplay/scoring/somethingeventresultanalysislogic",
+        "",
+    ] {
+        assert_eq!(
+            ScoreOrder::resolve(logic, "SpeedWall_TimeTrial"),
+            Err(Error::Unsupported)
+        );
+        assert_eq!(
+            ScoreOrder::resolve(logic, DRAG_WALL),
+            Err(Error::Unsupported)
+        );
+    }
+    for family in [
+        Family::Sprint,
+        Family::Circuit,
+        Family::TimeTrial,
+        Family::DriftTrial,
+        Family::DriftContest,
+    ] {
+        assert!(ScoreOrder::resolve(family.results_logic(), "x").is_ok());
+    }
+}
+
 /// A time-trial-mode event: no standings, judged against its authored target
-/// (E1284 target 93: position 1 beaten, 0 not); a missed target pays no event
-/// reward (inferred from the installed result analysis' Gold/Failed factor).
+/// (E1284 target 93: position 1 beaten, 0 not); a missed target pays its
+/// failed cash and, as the current rule, no event REP. That REP is
+/// untraced: the installed analysis fires its REP score whatever the result
+/// and the one official failed trial sent 1,500 (E1288 O5).
 #[test]
 fn a_time_trial_is_judged_against_its_authored_target() {
     let mut trial = event();

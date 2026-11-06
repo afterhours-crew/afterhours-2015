@@ -635,6 +635,7 @@ impl Profile {
             || event
                 .as_ref()
                 .is_some_and(|e| e.batch_id != batch_id || e.rep != credit)
+            || request.check_grants().is_err()
         {
             return Err(Error::Inventory(nfs_storage::Error::Invalid.into()));
         }

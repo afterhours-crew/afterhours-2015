@@ -129,6 +129,7 @@ impl Case {
             player_index: Some(0),
             event: None,
             story: None,
+            grants: Vec::new(),
         }
     }
     async fn commit(&self, request: &AwardRequest) -> Credited {

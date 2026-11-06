@@ -45,6 +45,10 @@ pub const ROOT_DISABLED: u32 = 0xfc4b_bbb4;
 const MAX_LIVE: usize = 16;
 pub(super) const MAX_QUEUED_REPORTS: usize = input::MAX_TRANSITIONS;
 const MAX_PENDING_AWARDS: usize = 32;
+/// Zero retire banks waiting for earlier credits.
+const MAX_ZERO_BANKS: usize = 32;
+/// Granted credits whose committed Total is remembered for a replay.
+const MAX_GRANTED_TOTALS: usize = 32;
 /// One engine update. Elapsed time is covered in steps of this size, like
 /// the client's fixed update, so short periodic delays fire once per step.
 const TICK_SECONDS: f32 = 1.0 / 30.0;
@@ -111,6 +115,97 @@ pub(in crate::net) struct AwardRequest {
     /// Authored objective attributed to this owned result. Rewards commit at
     /// finish; the event's later result-reporting state completes this objective.
     pub story: Option<StoryResult>,
+    /// The credit's ScoreAward calls on the Total keeper, in order. Empty for
+    /// a driving bank, which calls every keeper with its category amounts.
+    /// An event completion pays its REP and the awards logic's 1,000 as two
+    /// calls (E1288: separate calls in 26 of 26 finishes with an award, never
+    /// their sum); an activity completion pays its REP as one call (E1285,
+    /// 7 of 7 passes, no category rows).
+    pub grants: Vec<Grant>,
+}
+
+/// What a grant pays: the event's or activity's own REP, or the awards
+/// logic's award.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::net) enum GrantKind {
+    Rep,
+    Award,
+}
+
+/// One ScoreAward call of a credit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::net) struct Grant {
+    pub kind: GrantKind,
+    pub category: nfs_world::scoring::interpreter::Category,
+    pub amount: i32,
+}
+impl Grant {
+    pub fn rep(amount: i32) -> Self {
+        Self {
+            kind: GrantKind::Rep,
+            category: nfs_world::scoring::interpreter::Category::Total,
+            amount,
+        }
+    }
+    pub fn award(amount: i32) -> Self {
+        Self {
+            kind: GrantKind::Award,
+            category: nfs_world::scoring::interpreter::Category::Total,
+            amount,
+        }
+    }
+}
+
+impl AwardRequest {
+    /// A credit with grants pays them on the Total keeper only: one REP grant,
+    /// optionally one award grant (never an award alone: official finishes
+    /// always carry the REP call), amounts not negative, summing to the
+    /// credit's Total, every other category 0.
+    pub(in crate::net) fn check_grants(&self) -> Result<(), replication::Error> {
+        use nfs_world::scoring::interpreter::Category;
+        if self.grants.is_empty() {
+            return Ok(());
+        }
+        let kinds: Vec<GrantKind> = self.grants.iter().map(|g| g.kind).collect();
+        let shaped = matches!(
+            kinds.as_slice(),
+            [GrantKind::Rep]
+                | [GrantKind::Rep, GrantKind::Award]
+                | [GrantKind::Award, GrantKind::Rep]
+        );
+        let sum: i64 = self.grants.iter().map(|g| i64::from(g.amount)).sum();
+        let credit = self.credit;
+        if !shaped
+            || self
+                .grants
+                .iter()
+                .any(|g| g.amount < 0 || g.category != Category::Total)
+            || sum != i64::from(credit.total)
+            || [
+                credit.build,
+                credit.crew,
+                credit.outlaw,
+                credit.speed,
+                credit.style,
+            ]
+            .iter()
+            .any(|v| *v != 0)
+        {
+            return Err(replication::Error::Shape);
+        }
+        Ok(())
+    }
+}
+
+/// A retire bank whose categories are all 0: no transaction, only the six
+/// keeper calls with amount 0, sent once every credit queued before it has
+/// committed (E1288: 82 all-zero groups in five official decodes, each
+/// after a driving-style deletion; 7 of 25 non-touge finishes bank 0).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ZeroBank {
+    pub participant: u16,
+    /// Credits taken before this bank may leave (`State::taken`).
+    pub after: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -178,6 +273,13 @@ pub(super) struct State {
     pub reported: BTreeSet<u16>,
     pub reports: Vec<QueuedReport>,
     pub pending_awards: VecDeque<AwardRequest>,
+    /// Zero retire banks, each behind the credits queued before it.
+    pub zero_banks: VecDeque<ZeroBank>,
+    /// Credits taken for their commit so far (FIFO position of zero banks).
+    pub taken: u64,
+    /// The Total each recent granted credit's own commit recorded, by batch
+    /// id, so a replayed commit sends the same calls (bounded).
+    pub granted_totals: VecDeque<(u64, i32)>,
     pub sequence: u64,
     pub batch_base: u64,
     /// Records already applied to the committed world, merged per object,
@@ -467,6 +569,10 @@ mod nitrous_tests {
 struct Collected {
     replies: Vec<HostRpc>,
     awards: Vec<(u16, Award)>,
+    /// Participants whose driving-style session was retired with the root
+    /// disable, which banks every category; an all-zero bank still sends
+    /// its group.
+    retired: BTreeSet<u16>,
 }
 
 #[derive(Clone, Copy)]
@@ -1121,6 +1227,9 @@ impl PlayerListener {
         collected
             .awards
             .extend(output.awards.into_iter().map(|award| (participant, award)));
+        if which == Which::Scoring || which.is_event() {
+            collected.retired.insert(participant);
+        }
         state.dirty.remove(&entity.ghost);
         if !which.event_owned() {
             players.remove_entities(&[entity.ghost])?;
@@ -1785,6 +1894,45 @@ impl PlayerListener {
         self.finish_scoring(&content, players, state, collected, now_ms)
     }
 
+    /// A finished event's driving-style session is retired and banked before
+    /// the completion's credit is queued, so its six-keeper group leaves ahead
+    /// of the REP and award calls (E1288: 28 of 28 official finishes bank the
+    /// `eventdrivingstylescoringparticipantlogic` session first, 0-101 ms
+    /// before the pair outside touge, and send the group with amount 0 in 7).
+    /// The bank is its own retry-safe credit with a held batch id, or a zero
+    /// bank; the later scoring pass finds nothing left to retire.
+    pub(super) fn bank_event_scoring(
+        &mut self,
+        participant: u16,
+        now_ms: u64,
+    ) -> Result<(), replication::Error> {
+        let Some(content) = self.scoring.clone() else {
+            return Ok(());
+        };
+        let Some(which) = self
+            .scoring_state
+            .live
+            .get(&participant)
+            .and_then(|live| live.entities.iter().find(|e| e.which.is_event()))
+            .map(|e| e.which)
+        else {
+            return Ok(());
+        };
+        let mut state = self.scoring_state.clone();
+        let mut players = self.players.clone();
+        let mut collected = Collected::default();
+        self.retire(
+            &content,
+            &mut players,
+            &mut state,
+            participant,
+            which,
+            now_ms,
+            &mut collected,
+        )?;
+        self.finish_scoring(&content, players, state, collected, now_ms)
+    }
+
     /// Tests: open the participant's free-roam scoring (acquisition and the
     /// free-roam participant) on its ready car, as a free-roam pass would.
     #[cfg(test)]
@@ -1842,11 +1990,37 @@ impl PlayerListener {
             .and_then(|l| l.reputation_thresholds())
             .cloned();
         let mut grouped: BTreeMap<u16, Vec<Award>> = BTreeMap::new();
+        for participant in &collected.retired {
+            grouped.entry(*participant).or_default();
+        }
         for (participant, award) in collected.awards {
             grouped.entry(participant).or_default().push(award);
         }
         for (participant, awards) in grouped {
             let Some(credit) = content.credit(&awards)? else {
+                // A retire bank of all zeros still sends its group (E1288:
+                // finishes, event starts, abandons; garage entry follows the
+                // same root disable). Mid-session banks of zero do not (O4).
+                // Prologue drives keep their output (no rule names them).
+                let prologue = self
+                    .participants
+                    .intro_chapters()
+                    .any(|(p, _)| p == participant);
+                if collected.retired.contains(&participant) && !prologue {
+                    if state.zero_banks.len() >= MAX_ZERO_BANKS {
+                        return Err(replication::Error::Bound);
+                    }
+                    let after = state
+                        .taken
+                        .checked_add(state.pending_awards.len() as u64)
+                        .ok_or(replication::Error::Bound)?;
+                    tracing::info!(
+                        participant,
+                        after,
+                        "owned scoring zero bank queued behind earlier credits"
+                    );
+                    state.zero_banks.push_back(ZeroBank { participant, after });
+                }
                 continue;
             };
             let Some(thresholds) = thresholds.clone() else {
@@ -1892,6 +2066,7 @@ impl PlayerListener {
                     .map(u32::from),
                 event: None,
                 story: None,
+                grants: Vec::new(),
             });
         }
         if collected.replies.len()
@@ -2149,24 +2324,94 @@ impl PlayerListener {
         Ok(())
     }
 
+    /// The next credit to commit. Zero banks queued before it leave first,
+    /// once every credit ahead of them has finished: this runs only when no
+    /// credit commit is outstanding.
     pub(in crate::net) fn take_award(&mut self) -> Option<AwardRequest> {
-        self.scoring_state.pending_awards.pop_front()
+        if !self.release_zero_banks() {
+            return None;
+        }
+        let request = self.scoring_state.pending_awards.pop_front()?;
+        self.scoring_state.taken = self.scoring_state.taken.saturating_add(1);
+        Some(request)
     }
 
-    /// The award's ScoreKeeper calls on the gameplay scene, by keeper.
-    fn keeper_calls(
+    /// Send every zero bank whose earlier credits have all been taken and
+    /// finished, with the account's current totals. False when the call
+    /// queue has no room; the bank waits and so do the credits behind it.
+    fn release_zero_banks(&mut self) -> bool {
+        while let Some(&bank) = self.scoring_state.zero_banks.front() {
+            if bank.after > self.scoring_state.taken {
+                break;
+            }
+            let calls = match self.zero_bank_calls(bank.participant) {
+                Ok(calls) => calls,
+                Err(error) => {
+                    tracing::warn!(
+                        participant = bank.participant,
+                        ?error,
+                        producer = "owned scoring zero bank",
+                        reason = "keeper calls not buildable",
+                        "zero bank dropped"
+                    );
+                    self.scoring_state.zero_banks.pop_front();
+                    continue;
+                }
+            };
+            if calls.len()
+                > nfs_world::session::MAX_RPC_QUEUE
+                    .saturating_sub(self.outbound.rpcs.len() + self.scoring_state.held_rpcs.len())
+            {
+                return false;
+            }
+            self.scoring_state.zero_banks.pop_front();
+            tracing::info!(
+                participant = bank.participant,
+                calls = calls.len(),
+                "owned scoring zero bank sent"
+            );
+            // Every batch still held was banked after this one, and so was
+            // every held call: the group goes ahead of them.
+            self.outbound.extend_rpcs(calls);
+        }
+        true
+    }
+
+    /// A zero bank's six keeper calls: amount 0, the committed totals.
+    fn zero_bank_calls(&self, participant: u16) -> Result<Vec<HostRpc>, replication::Error> {
+        let persistent = self
+            .persistent
+            .as_deref()
+            .ok_or(replication::Error::Shape)?;
+        let totals = nfs_services::reputation::Scores::load(persistent)
+            .map_err(|_| replication::Error::Shape)?;
+        let zero = nfs_services::reputation::Scores {
+            total: 0,
+            build: 0,
+            crew: 0,
+            outlaw: 0,
+            speed: 0,
+            style: 0,
+        };
+        self.keeper_calls(&self.players, participant, totals, zero)
+    }
+
+    /// The Gameplay scene and the selector of each keeper the table lists,
+    /// checked against the scene's serializers.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn keeper_selectors(
         &self,
         players: &Players,
-        participant: u16,
-        totals: nfs_services::reputation::Scores,
-        award: nfs_services::reputation::Scores,
-    ) -> Result<Vec<HostRpc>, replication::Error> {
+    ) -> Result<
+        Option<(u16, Vec<(nfs_world::scoring::interpreter::Category, u16)>)>,
+        replication::Error,
+    > {
         let Some(content) = self.scoring.as_deref() else {
-            return Ok(vec![]);
+            return Ok(None);
         };
         let keepers = content.keepers();
         if keepers.is_empty() {
-            return Ok(vec![]);
+            return Ok(None);
         }
         let world = players.objects();
         let scene = world
@@ -2177,6 +2422,44 @@ impl PlayerListener {
         else {
             return Err(replication::Error::TypeMismatch);
         };
+        let mut out = Vec::with_capacity(keepers.len());
+        for keeper in keepers {
+            let selector = fields
+                .get(keeper.serializer)
+                .and_then(replication::sublevel::Initial::rpc)
+                .ok_or(replication::Error::TypeMismatch)?
+                .selector;
+            if selector != keeper.selector {
+                tracing::error!(
+                    category = ?keeper.category,
+                    serializer = keeper.serializer,
+                    selector,
+                    expected = keeper.selector,
+                    producer = "score keeper calls",
+                    reason = "keeper table disagrees with the installed scene",
+                    "score keeper calls refused"
+                );
+                return Err(replication::Error::TypeMismatch);
+            }
+            out.push((keeper.category, selector));
+        }
+        Ok(Some((scene, out)))
+    }
+
+    /// A bank's ScoreKeeper calls on the gameplay scene, one per keeper in
+    /// the official group order (E1288: s58, s66, s67, s65, s63, s64 in 482
+    /// of 482 official groups).
+    fn keeper_calls(
+        &self,
+        players: &Players,
+        participant: u16,
+        totals: nfs_services::reputation::Scores,
+        award: nfs_services::reputation::Scores,
+    ) -> Result<Vec<HostRpc>, replication::Error> {
+        let Some((scene, keepers)) = self.keeper_selectors(players)? else {
+            return Ok(vec![]);
+        };
+        let world = players.objects();
         let value = |scores: &nfs_services::reputation::Scores,
                      category|
          -> Result<u32, replication::Error> {
@@ -2192,12 +2475,7 @@ impl PlayerListener {
             u32::try_from(v).map_err(|_| replication::Error::Shape)
         };
         let mut out = Vec::with_capacity(keepers.len());
-        for (category, serializer) in keepers {
-            let selector = fields
-                .get(serializer)
-                .and_then(replication::sublevel::Initial::rpc)
-                .ok_or(replication::Error::TypeMismatch)?
-                .selector;
+        for (category, selector) in keepers {
             out.push(HostRpc::GameMode(crate::event_logic::call(
                 world,
                 scene,
@@ -2213,6 +2491,46 @@ impl PlayerListener {
         Ok(out)
     }
 
+    /// A granted credit's calls on the Total keeper only, one per grant in
+    /// order. Each call's total is the keeper's running total after it:
+    /// `after` (the Total this batch's commit recorded) less every later
+    /// grant (E1288 E1026 260.293 s: 13,500 to 26,919, then 1,000 to 27,919).
+    fn grant_calls(
+        &self,
+        players: &Players,
+        participant: u16,
+        after: i32,
+        grants: &[Grant],
+    ) -> Result<Vec<HostRpc>, replication::Error> {
+        let Some((scene, keepers)) = self.keeper_selectors(players)? else {
+            return Ok(vec![]);
+        };
+        let world = players.objects();
+        let mut out = Vec::with_capacity(grants.len());
+        for (index, grant) in grants.iter().enumerate() {
+            let (_, selector) = keepers
+                .iter()
+                .find(|(category, _)| *category == grant.category)
+                .ok_or(replication::Error::Shape)?;
+            let later: i64 = grants[index + 1..]
+                .iter()
+                .map(|g| i64::from(g.amount))
+                .sum();
+            let total =
+                u32::try_from(i64::from(after) - later).map_err(|_| replication::Error::Shape)?;
+            let amount = u32::try_from(grant.amount).map_err(|_| replication::Error::Shape)?;
+            out.push(HostRpc::GameMode(crate::event_logic::call(
+                world,
+                scene,
+                *selector,
+                0,
+                Some(participant),
+                nfs_world::game_mode::Arguments::ScoreAward { total, amount },
+            )?));
+        }
+        Ok(out)
+    }
+
     /// Accept a committed credit: adopt the account view, keep the item
     /// collection for later purchases and refresh the presented REP fields.
     /// Field changes join the coalesced scoring flush.
@@ -2221,6 +2539,7 @@ impl PlayerListener {
         request: &AwardRequest,
         credited: Credited,
     ) -> Result<(), replication::Error> {
+        request.check_grants()?;
         if let Some(before) = &self.persistent
             && credited.loaded.generation() < before.generation()
         {
@@ -2228,6 +2547,30 @@ impl PlayerListener {
         }
         let scores = nfs_services::reputation::Scores::load(&credited.loaded)
             .map_err(|_| replication::Error::Shape)?;
+        // The Total this batch's own commit recorded. A replay's snapshot can
+        // include later credits, so it uses the value kept at the first apply.
+        let granted_total = if request.grants.is_empty() {
+            None
+        } else if credited.replayed {
+            let kept = self
+                .scoring_state
+                .granted_totals
+                .iter()
+                .find(|(batch, _)| *batch == request.batch_id)
+                .map(|&(_, total)| total);
+            if kept.is_none() {
+                tracing::warn!(
+                    participant = request.participant,
+                    batch_id = request.batch_id,
+                    producer = "owned reputation credit",
+                    reason = "replayed commit without the total its first apply recorded",
+                    "replayed credit's ScoreAward calls omitted"
+                );
+            }
+            kept
+        } else {
+            Some(scores.total)
+        };
         let values = request.thresholds.evaluate(scores);
         let mut players = self.players.clone();
         let mut dirty = self.scoring_state.dirty.clone();
@@ -2336,12 +2679,21 @@ impl PlayerListener {
                 request.participant,
             )?);
         }
-        committed_calls.extend(self.keeper_calls(
-            &players,
-            request.participant,
-            scores,
-            request.credit,
-        )?);
+        if request.grants.is_empty() {
+            committed_calls.extend(self.keeper_calls(
+                &players,
+                request.participant,
+                scores,
+                request.credit,
+            )?);
+        } else if let Some(after) = granted_total {
+            committed_calls.extend(self.grant_calls(
+                &players,
+                request.participant,
+                after,
+                &request.grants,
+            )?);
+        }
         if committed_calls.len()
             > nfs_world::session::MAX_RPC_QUEUE
                 .saturating_sub(self.outbound.rpcs.len() + self.scoring_state.held_rpcs.len())
@@ -2400,6 +2752,17 @@ impl PlayerListener {
         );
         self.scoring_state.dirty = dirty;
         self.players = players;
+        if !request.grants.is_empty()
+            && !credited.replayed
+            && let Some(after) = granted_total
+        {
+            let kept = &mut self.scoring_state.granted_totals;
+            kept.retain(|(batch, _)| *batch != request.batch_id);
+            if kept.len() >= MAX_GRANTED_TOTALS {
+                kept.pop_front();
+            }
+            kept.push_back((request.batch_id, after));
+        }
         if held {
             self.scoring_state.held_rpcs.extend(committed_calls);
         } else {
@@ -2409,6 +2772,8 @@ impl PlayerListener {
             self.event_credit_committed(request.participant, request.batch_id);
         }
         self.release_award(request.batch_id);
+        // Zero banks queued behind this credit follow it.
+        self.release_zero_banks();
         Ok(())
     }
 }

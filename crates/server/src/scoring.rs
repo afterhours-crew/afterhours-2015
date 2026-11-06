@@ -99,6 +99,34 @@ struct LogicPart {
     binding: Arc<Binding>,
 }
 
+/// The Gameplay scene's ScoreKeepers in the order the official host sends a
+/// bank group, as (keeper link field, keeper selector). E1288: every
+/// six-keeper group in seven official decodes is ordered s58, s66, s67, s65,
+/// s63, s64 (482 of 482), zero groups included. The fields are the installed
+/// keeper links of Total, Crew, Outlaw, Build, Speed and Style; the selectors
+/// come from the official E1285 bank at 2508.030 s (Total 1050 on s58, Build
+/// 465 on s65, Speed 499 on s63, Style 84 on s64, Crew and Outlaw 0) and our
+/// own group at 561.950 s (Speed 875 on s63, Crew 317 on s66), with the
+/// installed field-to-category map. The selectors are checked against the
+/// installed scene where the calls are built.
+pub const KEEPER_ORDER: [(u32, u16); 6] = [
+    (2_081_069_347, 58),
+    (3_891_314_050, 66),
+    (2_910_829_493, 67),
+    (3_607_498_711, 65),
+    (3_352_927_014, 63),
+    (313_976_406, 64),
+];
+
+/// One Gameplay ScoreKeeper: its category, scene serializer and the selector
+/// the keeper table expects that serializer to carry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Keeper {
+    pub category: Category,
+    pub serializer: usize,
+    pub selector: u16,
+}
+
 #[derive(Clone, Debug)]
 pub struct Content {
     installed: Arc<ScoringContent>,
@@ -115,6 +143,8 @@ pub struct Content {
     logics: BTreeMap<u32, Arc<LogicPart>>,
     /// Gameplay scene serializer of the ScoreKeeper each keeper link reaches.
     keepers: BTreeMap<u32, usize>,
+    /// The keeper links in bank-group order with their expected selectors.
+    keeper_order: Vec<(u32, u16)>,
 }
 
 impl Content {
@@ -167,6 +197,7 @@ impl Content {
             events: BTreeMap::new(),
             logics: BTreeMap::new(),
             keepers: BTreeMap::new(),
+            keeper_order: Vec::new(),
         })
     }
     /// Attach the event driving-style participant. `creation` is the event's
@@ -360,10 +391,19 @@ impl Content {
     pub fn road(&self) -> Option<&nfs_world::scoring::road_network::Network> {
         self.road.as_deref()
     }
-    /// Attach the installed ScoreKeeper serializers (keeper link to serializer).
-    pub fn with_keepers(
+    /// Attach the installed ScoreKeeper serializers (keeper link to
+    /// serializer) in the official bank-group order ([`KEEPER_ORDER`]). A
+    /// keeper set the table does not name fails the attachment.
+    pub fn with_keepers(self, keepers: BTreeMap<u32, usize>) -> Result<Self, replication::Error> {
+        self.with_keeper_table(keepers, &KEEPER_ORDER)
+    }
+    /// Attach the ScoreKeeper serializers with an explicit group order:
+    /// every keeper link once, each with the selector its serializer must
+    /// carry in the Gameplay scene.
+    pub fn with_keeper_table(
         mut self,
         keepers: BTreeMap<u32, usize>,
+        table: &[(u32, u16)],
     ) -> Result<Self, replication::Error> {
         if keepers.len() != self.installed.categories.len()
             || keepers
@@ -372,23 +412,31 @@ impl Content {
         {
             return Err(replication::Error::Shape);
         }
+        let fields: std::collections::BTreeSet<u32> = table.iter().map(|&(f, _)| f).collect();
+        let selectors: std::collections::BTreeSet<u16> = table.iter().map(|&(_, s)| s).collect();
+        if table.len() != keepers.len()
+            || fields.len() != table.len()
+            || selectors.len() != table.len()
+            || fields.iter().any(|f| !keepers.contains_key(f))
+        {
+            return Err(replication::Error::Shape);
+        }
         self.keepers = keepers;
+        self.keeper_order = table.to_vec();
         Ok(self)
     }
-    /// Each keeper's (category, gameplay scene serializer), by serializer.
-    pub fn keepers(&self) -> Vec<(Category, usize)> {
-        let mut out: Vec<_> = self
-            .keepers
+    /// Every keeper in bank-group order.
+    pub fn keepers(&self) -> Vec<Keeper> {
+        self.keeper_order
             .iter()
-            .filter_map(|(field, &serializer)| {
-                self.installed
-                    .categories
-                    .get(field)
-                    .map(|&c| (c, serializer))
+            .filter_map(|&(field, selector)| {
+                Some(Keeper {
+                    category: *self.installed.categories.get(&field)?,
+                    serializer: *self.keepers.get(&field)?,
+                    selector,
+                })
             })
-            .collect();
-        out.sort_by_key(|&(_, serializer)| serializer);
-        out
+            .collect()
     }
     pub fn installed(&self) -> &ScoringContent {
         &self.installed

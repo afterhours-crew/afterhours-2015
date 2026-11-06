@@ -11,6 +11,7 @@ use std::sync::Arc;
 mod ai;
 mod availability;
 mod catalog;
+mod finish_bank;
 mod flow;
 mod installed;
 mod outro;

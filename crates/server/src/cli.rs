@@ -1304,8 +1304,12 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                             .map_err(|e| format!("{e:?}"))
                     }) {
                         Ok(with) => content = with,
-                        Err(error) => tracing::warn!(
+                        // Includes a keeper set the official group-order
+                        // table does not name (`scoring::KEEPER_ORDER`).
+                        Err(error) => tracing::error!(
                             %error,
+                            producer = "score keepers",
+                            reason = "installed keepers unreadable or not the keeper table's",
                             "score keepers unavailable; award keeper calls stay off"
                         ),
                     }

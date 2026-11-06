@@ -330,3 +330,163 @@ fn synchronized_string_replication_preserves_empty_and_utf8_bytes() {
             .is_err()
     );
 }
+
+/// The constructed content with an event driving-style participant whose
+/// root disable awards `amount` to the Total and Style keepers (fields 10
+/// and 15), as the installed bank splitter credits a pending style chain.
+pub(crate) fn content_with_event_bank(amount: i32) -> Content {
+    use nfs_world::scoring::{
+        events::{Connection, Delivery, Endpoint},
+        program::{Keeper, Step},
+        score,
+    };
+    let program = Program {
+        nodes: vec![
+            node(0, "ParticipantLogicEntityData", Behavior::Inert),
+            node(
+                1,
+                "ScoreEntityData",
+                Behavior::Score {
+                    default: amount,
+                    context: 2,
+                },
+            ),
+            node(
+                2,
+                "ScoreContextEntityData",
+                Behavior::ScoreContext {
+                    participant_provider: 0,
+                    keepers: vec![Keeper { node: 0, field: 10 }, Keeper { node: 0, field: 15 }],
+                },
+            ),
+        ],
+        cells: vec![],
+        connections: vec![Connection {
+            source: Endpoint {
+                node: 0,
+                // The participant root's disable notification (`ROOT_DISABLED`).
+                event: 0xfc4b_bbb4,
+            },
+            target: Endpoint {
+                node: 1,
+                event: score::AWARD,
+            },
+            delivery: Delivery::Local,
+        }],
+        startup: vec![
+            Step::Bind(1),
+            Step::Bind(2),
+            Step::Activate(1),
+            Step::Activate(2),
+        ],
+        unmodeled: vec![],
+    };
+    let content = content();
+    let base = participant(1);
+    let scoring = EventScoring {
+        blueprint: "constructed/eventdrivingstyle".into(),
+        program: Arc::new(program),
+        fields: vec![],
+        bus_entities: vec![],
+        categories: content.installed.categories.clone(),
+        properties: vec![],
+    };
+    let creation = content.creation.clone();
+    content
+        .with_event(scoring, &creation, base.layout.asset)
+        .unwrap()
+}
+
+/// A Gameplay scene under the installed key whose serializers 1..=6 are
+/// RPCs; returns their selectors.
+pub(crate) fn add_keeper_scene(players: &mut Players, level: u16) -> [u16; 6] {
+    use nfs_world::replication::sublevel::{
+        self, Content as SceneContent, Kind as SceneKind, Profile, ordinary,
+    };
+    let key = nfs_content::assets::scene_key("levels/genesis01/gameplay");
+    let mut kinds = vec![SceneKind::Rpc; 7];
+    kinds[0] = SceneKind::Noop;
+    let profiles = SceneContent::new(vec![(key, Profile::new(false, &kinds).unwrap())]).unwrap();
+    let profile = profiles.profile(key).unwrap();
+    let creation = ordinary::creation(
+        level,
+        key,
+        None,
+        Serial::new(0).unwrap(),
+        &ordinary::unpopulated(profile).unwrap(),
+        &profiles,
+    )
+    .unwrap();
+    players
+        .create_scenes(&[level], vec![creation], &profiles)
+        .unwrap();
+    let scene = players.objects().scene(key).unwrap();
+    let Some(Initial::SubLevel { fields, .. }) = players.objects().get(scene).map(|o| &o.initial)
+    else {
+        panic!("gameplay scene")
+    };
+    std::array::from_fn(|i| fields[i + 1].clone())
+        .map(|f: sublevel::Initial| f.rpc().unwrap().selector)
+}
+
+/// The keeper fields 10..15 (Total, Build, Crew, Outlaw, Speed, Style) on
+/// serializers 1..=6, sent in the official category order (Total, Crew,
+/// Outlaw, Build, Speed, Style), which is not serializer order.
+pub(crate) fn with_keeper_scene(content: Content, selectors: [u16; 6]) -> Content {
+    let keepers: BTreeMap<u32, usize> = (10..16).map(|f| (f, (f - 9) as usize)).collect();
+    let table: Vec<(u32, u16)> = [10, 12, 13, 11, 14, 15]
+        .into_iter()
+        .map(|f| (f, selectors[(f - 10) as usize]))
+        .collect();
+    content.with_keeper_table(keepers, &table).unwrap()
+}
+
+#[test]
+fn keepers_follow_the_table_order_and_the_table_must_name_every_keeper() {
+    let selectors = [21, 22, 23, 24, 25, 26];
+    let content = with_keeper_scene(content(), selectors);
+    let order: Vec<_> = content
+        .keepers()
+        .iter()
+        .map(|k| (k.category, k.serializer, k.selector))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (Category::Total, 1, 21),
+            (Category::Crew, 3, 23),
+            (Category::Outlaw, 4, 24),
+            (Category::Build, 2, 22),
+            (Category::Speed, 5, 25),
+            (Category::Style, 6, 26),
+        ]
+    );
+    let keepers: BTreeMap<u32, usize> = (10..16).map(|f| (f, (f - 9) as usize)).collect();
+    // The official table names the installed keeper links, not these: the
+    // attachment fails rather than falling back to serializer order.
+    assert!(content.clone().with_keepers(keepers.clone()).is_err());
+    let short: Vec<(u32, u16)> = (10..15).map(|f| (f, f as u16)).collect();
+    assert!(
+        content
+            .clone()
+            .with_keeper_table(keepers.clone(), &short)
+            .is_err()
+    );
+    let twice: Vec<(u32, u16)> = [10, 10, 12, 13, 14, 15].map(|f| (f, f as u16)).to_vec();
+    assert!(
+        content
+            .clone()
+            .with_keeper_table(keepers.clone(), &twice)
+            .is_err()
+    );
+    let same_selector: Vec<(u32, u16)> = (10..16).map(|f| (f, 1)).collect();
+    assert!(
+        content
+            .clone()
+            .with_keeper_table(keepers, &same_selector)
+            .is_err()
+    );
+    // The official table: Total, Crew, Outlaw, Build, Speed, Style on s58,
+    // s66, s67, s65, s63, s64 (E1288, 482 of 482 official groups).
+    assert_eq!(KEEPER_ORDER.map(|(_, s)| s), [58, 66, 67, 65, 63, 64]);
+}

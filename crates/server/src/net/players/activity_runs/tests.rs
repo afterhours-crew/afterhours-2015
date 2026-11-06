@@ -373,6 +373,12 @@ async fn a_speed_run_result_is_durable_once_and_restored_after_a_restart() {
         h.listener.scoring_state.batch_base | (1 << 19) | 1
     );
     assert!(award.event.is_none() && award.story.is_none());
+    // One ScoreAward on the Total keeper, no category rows (E1285: `s58`
+    // amount 500 alone at 7 of 7 passes).
+    assert_eq!(
+        award.grants,
+        [crate::net::players::scoring::Grant::rep(500)]
+    );
     assert!(h.listener.take_award().is_none());
     // Launch sets the gate notification of its categories only.
     assert_eq!(launch, [(GATE_FLAG, 1)]);

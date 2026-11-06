@@ -663,16 +663,16 @@ impl PlayerListener {
         true
     }
     /// The participant's race driving-style logic, from the race start until
-    /// the results replace it; scoring runs the event participant on it.
+    /// the finish; scoring runs the event participant on it. The finish banks
+    /// and retires that session (`bank_event_scoring`) even while crash
+    /// recovery still holds the results presentation, so a finished race
+    /// never starts it again.
     pub(super) fn event_driving_style(&self, participant: u16) -> Option<u16> {
-        self.event_state
-            .entries
-            .get(&participant)?
-            .race
-            .as_ref()?
-            .logics
-            .get(&Logic::DrivingStyle)
-            .copied()
+        let race = self.event_state.entries.get(&participant)?.race.as_ref()?;
+        if race.finish.is_some() {
+            return None;
+        }
+        race.logics.get(&Logic::DrivingStyle).copied()
     }
     /// A drift family's score for the human at this moment (bank plus running
     /// chain); 0 without a score session; None for the other families.
@@ -1236,6 +1236,21 @@ impl PlayerListener {
         self.pending_teleports
             .extend(out.teleports.into_iter().map(|c| (now_ms, c, barrier)));
         for request in completions {
+            // The finished race's driving-style session banks first, so its
+            // group leaves ahead of the completion's calls (E1288 R5). A
+            // scoring fault disables scoring, never the completion.
+            if request.event.is_some()
+                && let Err(error) = self.bank_event_scoring(request.participant, now_ms)
+            {
+                tracing::warn!(
+                    participant = request.participant,
+                    ?error,
+                    producer = "event driving-style bank",
+                    reason = "retire before the completion refused",
+                    "owned scoring rejected; scoring disabled for this session"
+                );
+                self.disable_scoring();
+            }
             self.scoring_state.pending_awards.push_back(request);
         }
         for participant in released {
@@ -3206,7 +3221,41 @@ impl PlayerListener {
             }
             None => None,
         };
+        // The event REP and the awards logic's 1,000 are two ScoreAward
+        // calls on the Total keeper inside this one credit, never their sum
+        // (E1288: 26 of 28 official finishes send both, 2 the REP alone, none
+        // a lone award), in the order resolved at preparation.
+        let mut grants = vec![super::scoring::Grant::rep(rewards.rep)];
+        if award_rep > 0 {
+            let award = super::scoring::Grant::award(award_rep);
+            match content.score_order() {
+                event_logic::ScoreOrder::RepFirst => grants.push(award),
+                event_logic::ScoreOrder::AwardFirst => grants.insert(0, award),
+            }
+        }
+        if content.target_beaten(finish) == Some(false) {
+            tracing::warn!(
+                participant,
+                event = content.standard_event(),
+                rep = rewards.rep,
+                award = award_rep,
+                producer = "event completion",
+                reason = "the failed trial's event REP source is not traced (E1288 O5)",
+                "failed_trial_rep=untraced"
+            );
+        }
+        if rewards.rep == 0 {
+            tracing::warn!(
+                participant,
+                event = content.standard_event(),
+                award = award_rep,
+                producer = "event completion",
+                reason = "no official finish sent an event REP of 0",
+                "event_rep=0 untraced"
+            );
+        }
         Ok(Some(AwardRequest {
+            grants,
             participant,
             credit: nfs_services::reputation::Scores {
                 total: rep,

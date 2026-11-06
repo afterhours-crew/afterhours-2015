@@ -218,6 +218,45 @@ impl Family {
     }
 }
 
+/// The order of an event finish's two Total-keeper calls: the event REP and
+/// the awards logic's 1,000 (E1288: separate ScoreAward calls, adjacent
+/// among keeper calls). Sprint, circuit and the one drag sample send REP then
+/// award (14 of 14); drift contest, touge, drift trial, drift train and time
+/// trial send award then REP (12 of 12). The split follows the family on 26
+/// of 26 finishes and the outro or result-analysis logic on the 20 where the
+/// decode names it; which attribute the client keys on is untraced, so the
+/// order is resolved from the finish logic by an explicit list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScoreOrder {
+    RepFirst,
+    AwardFirst,
+}
+/// The SpeedWall category of drag events.
+pub const DRAG_WALL: &str = "SpeedWall_DragRace";
+impl ScoreOrder {
+    /// The order for an event whose finish creates `finish_logic`, in the
+    /// SpeedWall `category`. No suffix match: `raceeventresultanalysislogic`
+    /// holds no score and is unsupported like any other unlisted logic.
+    /// Drag events resolve to REP first through an explicit override: the
+    /// one official drag finish (E1285 4145.738 s) sent REP first with an
+    /// unnamed outro logic, while canonical prepares drag events in the
+    /// time-trial mode (`score_order=drag-sample-1/1 (hypothesis)`).
+    pub fn resolve(finish_logic: &str, category: &str) -> Result<Self, Error> {
+        let order = match finish_logic {
+            "gameplay/scoring/raceeventoutrologic" => Self::RepFirst,
+            "gameplay/scoring/driftcontesteventresultanalysislogic"
+            | "gameplay/scoring/drifttrialeventresultanalysislogic"
+            | "gameplay/scoring/timetrialeventresultanalysislogic" => Self::AwardFirst,
+            _ => return Err(Error::Unsupported),
+        };
+        Ok(if category == DRAG_WALL {
+            Self::RepFirst
+        } else {
+            order
+        })
+    }
+}
+
 /// How an event record's `COMP` field is written (for the records owner).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordCompletion {
@@ -706,6 +745,8 @@ pub struct Content {
     speedwall_event: u32,
     creation: CreationContent,
     states: BTreeMap<State, usize>,
+    /// The finish's REP and award call order, resolved at preparation.
+    score_order: ScoreOrder,
     ai: Option<std::sync::Arc<crate::event_ai::Content>>,
     navigation: Option<std::sync::Arc<crate::event_ai::navigation::Navigation>>,
     awards: Option<std::sync::Arc<nfs_content::events::awards::Content>>,
@@ -839,6 +880,15 @@ impl Content {
         let creation = CreationContent::new(catalogs, profiles.into_iter().collect())?;
         let fields = &event.game_mode.layout.fields;
         let family = Family::of(&event.game_mode.layout.blueprint).ok_or(Error::Unsupported)?;
+        let score_order = ScoreOrder::resolve(family.results_logic(), &category)?;
+        if category == DRAG_WALL {
+            tracing::info!(
+                event = event.game_mode_id.as_str(),
+                ?family,
+                ?score_order,
+                "score_order=drag-sample-1/1 (hypothesis): drag event sends REP before the award"
+            );
+        }
         let states = resolve_states(&event)?;
         for &index in states.values() {
             selector(&event.game_mode.layout, index)?;
@@ -874,6 +924,7 @@ impl Content {
             speedwall_event: record_id,
             creation,
             states,
+            score_order,
             ai: None,
             navigation: None,
             awards: None,
@@ -980,10 +1031,14 @@ impl Content {
     pub fn rewards_for_finish(&self, finish: Finish) -> Result<Rewards, Error> {
         // A missed trial target pays the cash channel's failed amount: both
         // trial result analyses pick the passed or failed cash with the pass
-        // Bool (content). Its event REP stays 0: the time-trial analysis
-        // switches its reward factor between Gold 1.0 and Failed 0.0
-        // (inferred; E1284's failed attempt still reported the
-        // driving-category REP).
+        // Bool (content). Its event REP stays 0 here, but that is untraced:
+        // the time-trial analysis fires its EventResultScoreLogic prefab on
+        // enable whatever the result, the pass flag only selects the
+        // `eventreprewards` hub input, and the Gold 1.0 / Failed 0.0 switch
+        // does not feed that prefab (content, E1288). The one official
+        // failed time trial sent REP 1,500 and no award (E1288 O5: the hub
+        // inputs' writer is not traced). The completion logs
+        // `failed_trial_rep=untraced` for every failed trial.
         if self.target_beaten(finish) == Some(false) {
             return Ok(Rewards {
                 cash: self.event.failed_cash.unwrap_or(0),
@@ -1191,6 +1246,10 @@ impl Content {
     }
     pub fn family(&self) -> Family {
         self.family
+    }
+    /// The order of the finish's REP and award calls ([`ScoreOrder`]).
+    pub fn score_order(&self) -> ScoreOrder {
+        self.score_order
     }
     /// The authored configuration of the mode's unique countdown state; any
     /// other configuration, or a non-finite `CountdownTime`, is unsupported.

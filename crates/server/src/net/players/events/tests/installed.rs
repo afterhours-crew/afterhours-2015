@@ -1276,3 +1276,58 @@ fn free_roam_scoring_restarted_after_the_outro_survives_the_event_step() {
     });
     assert!(checked);
 }
+
+/// E1288 C5: the installed keeper links reach the Gameplay ScoreKeepers on
+/// the selectors of the official group order (s58, s66, s67, s65, s63, s64
+/// in 482 of 482 official groups), and a keeper table that disagrees with
+/// the installed scene refuses the calls.
+#[test]
+fn installed_keepers_send_bank_groups_in_the_official_selector_order() {
+    use nfs_world::scoring::interpreter::Category;
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &prepared);
+    let fields = installed.scoring.categories.keys().copied().collect();
+    let keepers = installed
+        .index
+        .score_keepers("levels/genesis01/gameplay", &fields)
+        .unwrap();
+    let base = crate::scoring::Content::new(installed.scoring.clone()).unwrap();
+    let content = base.clone().with_keepers(keepers.clone()).unwrap();
+    assert_eq!(
+        content
+            .keepers()
+            .iter()
+            .map(|k| k.category)
+            .collect::<Vec<_>>(),
+        [
+            Category::Total,
+            Category::Crew,
+            Category::Outlaw,
+            Category::Build,
+            Category::Speed,
+            Category::Style
+        ]
+    );
+    let mut listener = PlayerListener::new(fixture::PERSONA);
+    listener.players = world.players.clone();
+    listener.scoring = Some(Arc::new(content));
+    let (_, selectors) = listener
+        .keeper_selectors(&listener.players)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        selectors.iter().map(|&(_, s)| s).collect::<Vec<_>>(),
+        [58, 66, 67, 65, 63, 64]
+    );
+    // The same links with two selectors exchanged: the scene disagrees.
+    let mut swapped = crate::scoring::KEEPER_ORDER;
+    (swapped[0].1, swapped[1].1) = (swapped[1].1, swapped[0].1);
+    listener.scoring = Some(Arc::new(base.with_keeper_table(keepers, &swapped).unwrap()));
+    assert!(matches!(
+        listener.keeper_selectors(&listener.players),
+        Err(replication::Error::TypeMismatch)
+    ));
+}

@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 mod event_records;
 mod rep_stat;
+mod score_calls;
 
 fn rule() -> Completion {
     Completion {
