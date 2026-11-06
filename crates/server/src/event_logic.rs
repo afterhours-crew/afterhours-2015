@@ -32,6 +32,15 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const RACE_INTRO_READY: u32 = 14_506_768;
 /// The drift intro's played event (`driftintrosequence`, E1026/E1284).
 pub const DRIFT_INTRO_READY: u32 = 26_372_973;
+/// The host's event-start fire on `gameplay/eventtelemetrylogic` (E1288): the
+/// logic's only networked connection is its third `EventConnections` row
+/// (index 2, NetworkedClient, server CompareBool `OnTrue` to the client
+/// CompareBool's `In`), driven by the game mode's `OnStart`. As for remote
+/// scoring fires (E914), the event is the authored row index and the entity
+/// the networked bus ordinal; every official start of the five families fires
+/// `[2]` on entity 1 once per game mode (20 of 20).
+pub const TELEMETRY_START_EVENT: u32 = 2;
+pub const TELEMETRY_START_ENTITY: u32 = 1;
 
 pub mod availability;
 pub mod catalog;
@@ -164,12 +173,6 @@ impl Family {
             Self::Sprint | Self::Circuit | Self::TimeTrial => RACE_INTRO_READY,
             Self::DriftTrial | Self::DriftContest => DRIFT_INTRO_READY,
         }
-    }
-    /// Whether the host plays the countdown sequence. The time trial's
-    /// countdown state completes in the intro's completion frame without one
-    /// (E1284: both official time_trial_027 attempts).
-    pub fn countdown_sequence(self) -> bool {
-        self != Self::TimeTrial
     }
     /// The result-tracking logic created with the race logics, if any.
     pub fn result_tracking(self) -> Option<&'static str> {
@@ -873,9 +876,10 @@ impl Content {
             discovery: BTreeSet::new(),
         };
         content.sequence(family.intro_sequence())?;
-        if family.countdown_sequence() {
-            content.sequence(request::COUNTDOWN_SEQUENCE)?;
-        }
+        // Every family plays the countdown sequence, the time trial too
+        // (E1288: 20 of 20 official starts, four time trials among them).
+        content.sequence(request::COUNTDOWN_SEQUENCE)?;
+        content.countdown_seconds()?;
         content.sequence(request::OUTRO_SEQUENCE)?;
         // A time trial is judged against its authored target.
         if family == Family::TimeTrial && content.event.game_mode.target_time.is_none() {
@@ -1183,6 +1187,56 @@ impl Content {
     }
     pub fn family(&self) -> Family {
         self.family
+    }
+    /// The authored configuration of the mode's unique countdown state; any
+    /// other configuration, or a non-finite `CountdownTime`, is unsupported.
+    fn countdown_configuration(
+        &self,
+    ) -> Result<&nfs_content::events::lifecycle::StateConfiguration, Error> {
+        let serializer = self.state(State::Countdown);
+        let configuration = &self
+            .event
+            .game_mode
+            .lifecycle
+            .states
+            .iter()
+            .find(|s| s.serializer == serializer)
+            .ok_or(Error::Unsupported)?
+            .configuration;
+        match configuration {
+            nfs_content::events::lifecycle::StateConfiguration::Countdown { seconds, .. }
+                if seconds.is_finite() =>
+            {
+                Ok(configuration)
+            }
+            _ => Err(Error::Unsupported),
+        }
+    }
+    /// The authored `CountdownTime` of the mode's countdown state (seconds).
+    pub fn countdown_seconds(&self) -> Result<f32, Error> {
+        match self.countdown_configuration()? {
+            nfs_content::events::lifecycle::StateConfiguration::Countdown { seconds, .. } => {
+                Ok(*seconds)
+            }
+            _ => Err(Error::Unsupported),
+        }
+    }
+    /// Whether the countdown is over as it starts, so the host creates its
+    /// sequence already stopping (E1288; the prologue's rule, shared through
+    /// [`lifecycle::countdown_over_at_start`]). True for every installed event.
+    pub fn countdown_over_at_start(&self) -> Result<bool, Error> {
+        Ok(lifecycle::countdown_over_at_start(
+            self.countdown_configuration()?,
+        ))
+    }
+    /// The host's event-start fire on the telemetry logic: logic event
+    /// [`TELEMETRY_START_EVENT`] on entity [`TELEMETRY_START_ENTITY`] of the
+    /// game mode's `gameplay/eventtelemetrylogic` (E1288). The prepared
+    /// game-mode logic layouts carry no event connections, so the authored row
+    /// and bus are constants; this checks only that the logic is authored.
+    pub fn telemetry_start_fire(&self) -> Result<(u32, u32), Error> {
+        self.logic(Owner::GameMode, request::TELEMETRY, 0)?;
+        Ok((TELEMETRY_START_EVENT, TELEMETRY_START_ENTITY))
     }
     /// This family's intro sequence blueprint.
     pub fn intro_sequence(&self) -> &'static str {
@@ -1508,6 +1562,21 @@ impl Content {
         participant: u16,
         game_mode: u16,
     ) -> Result<Creation, Error> {
+        self.sequence_creation_with_stop(name, world, participant, game_mode, false)
+    }
+
+    /// [`Self::sequence_creation`] with the replicated stopping bit: set when
+    /// the host stopped the sequence before its first replication (a
+    /// zero-second countdown, E1288). Its number is the manager's live count
+    /// when this is called; the caller decides what is still registered.
+    pub fn sequence_creation_with_stop(
+        &self,
+        name: &str,
+        world: &World,
+        participant: u16,
+        game_mode: u16,
+        stopping: bool,
+    ) -> Result<Creation, Error> {
         let sequence = self.sequence(name)?;
         let layout = &sequence.layout;
         let (manager, manager_selector) = self.manager(world, name)?;
@@ -1522,12 +1591,13 @@ impl Content {
                 .map(|field| field.kind)
                 .collect::<Vec<_>>(),
         )?;
-        let creation = blueprint.creation(
+        let creation = blueprint.creation_with_stop(
             nfs_world::sequences::authored::Instance {
                 manager: (manager, manager_selector),
                 number,
                 participant,
             },
+            stopping,
             |index| {
                 let binding = layout.fields[index].binding.ok_or(Error::Unsupported)?;
                 self.bound(world, binding, Some(game_mode))

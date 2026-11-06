@@ -799,9 +799,8 @@ impl Active {
                             // A zero-second countdown is over as it starts: the
                             // official host creates it stopping and the client
                             // completes it unprompted (E1026 585.125 -> 585.159).
-                            let over = matches!(
-                                data.configuration,
-                                nfs_content::events::lifecycle::StateConfiguration::Countdown { seconds, .. } if seconds <= 0.
+                            let over = event_logic::lifecycle::countdown_over_at_start(
+                                &data.configuration,
                             );
                             let authored = content
                                 .sequences

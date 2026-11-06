@@ -19,6 +19,7 @@ mod reporting;
 mod restart;
 mod selection;
 mod speedwall;
+mod start;
 mod volumes;
 
 struct Harness {
@@ -199,6 +200,31 @@ fn rpc(refs: &[u16], selector: u16, method: u32, args: &[(u64, usize)]) -> Input
         .put_span(payload.span());
     PlayerListener::event_input_rpc(body.span())
 }
+/// A sequence creation's number, participants and stopping bit.
+fn sequence_root(record: &replication::Record) -> Option<(u32, Vec<u16>, bool)> {
+    initial_root(record.initial.as_ref()?)
+}
+fn initial_root(initial: &nfs_world::replication::Initial) -> Option<(u32, Vec<u16>, bool)> {
+    use nfs_world::replication::{Initial, entity::Initial as Field};
+    let Initial::Entity { fields, .. } = initial else {
+        return None;
+    };
+    match fields.first()? {
+        Field::SequenceRoot {
+            sequence,
+            participants,
+            stopping,
+            ..
+        }
+        | Field::VehicleSequenceRoot {
+            sequence,
+            participants,
+            stopping,
+            ..
+        } => Some((*sequence, participants.clone(), *stopping)),
+        _ => None,
+    }
+}
 fn logic(event: u32, ghost: u16) -> Input {
     Input::Logic(Message::Reached {
         event,
@@ -351,6 +377,12 @@ fn started() -> Harness {
             (h.scene(), h.selector(7), 0, None)
         ]
     );
+    // The game mode starts two host frames after the launcher's call: one
+    // fire on its telemetry logic (E1288 R11).
+    let telemetry = h.race().logics[&Logic::Telemetry];
+    let fired = h.run(2_300, vec![]);
+    assert_eq!(fired.rpcs, vec![telemetry_fire(telemetry)]);
+    assert!(h.race().telemetry_started);
     // The intro plays: Stop once, then the completion.
     let intro = h.race().sequence.unwrap().1;
     let stop = h.run(
@@ -362,11 +394,47 @@ fn started() -> Harness {
         matches!(stop.rpcs[0], HostRpc::SequenceStop(Stop { sequence, .. }) if sequence == intro)
     );
     assert_eq!(stop.calls(), h.flags(0)[3..], "the delayed flags");
+    // The countdown frame (E1288): the countdown created stopping with the
+    // human alone, the race logics and the route in the frame that deletes
+    // the intro; then the human's countdown calls.
     let counting = h.run(3_100, vec![h.completed(intro)]);
+    let countdown_ghost = h.race().sequence.unwrap().1;
+    let route = h.race().route.as_ref().unwrap();
+    let (group, members) = (route.pacing().unwrap(), route.members().to_vec());
+    assert_eq!(members, [h.participant]);
+    let logics: Vec<u16> = [
+        Logic::AddSet(0),
+        Logic::OngoingScore,
+        Logic::ResultTracking,
+        Logic::DrivingStyle,
+    ]
+    .iter()
+    .map(|l| h.race().logics[l])
+    .collect();
+    let created = counting.created();
+    assert_eq!(created[..2], [h.actor(), countdown_ghost]);
     assert_eq!(
-        counting.created(),
-        vec![h.actor(), h.race().sequence.unwrap().1],
-        "the Actor's release and the countdown sequence"
+        created[2..6],
+        logics[..],
+        "race logics in the countdown frame"
+    );
+    assert_eq!(created[6], group, "the lone human's pacing group");
+    assert_eq!(created[8], h.actor(), "the Actor lists the route goal");
+    assert_eq!(created.len(), 9);
+    assert_eq!(
+        h.race().sequence,
+        Some((Sequence::Countdown, countdown_ghost, true))
+    );
+    let record = counting
+        .sections
+        .iter()
+        .flat_map(|s| &s.records)
+        .find(|r| r.id == countdown_ghost)
+        .unwrap();
+    assert_eq!(
+        sequence_root(record),
+        Some((1, vec![h.participant], true)),
+        "stopping, the human alone, numbered after the still registered intro"
     );
     assert!(counting.deleted().contains(&intro));
     assert!(goals.iter().all(|g| counting.deleted().contains(g)));
@@ -384,6 +452,7 @@ fn started() -> Harness {
         "leave the intro before entering the countdown"
     );
     assert_eq!(calls[2].2, 2, "countdown start time");
+    assert_eq!(counting.rpcs.len(), 3);
     let HostRpc::GameMode(start_call) = counting.rpcs[2] else {
         panic!("start call")
     };
@@ -391,14 +460,16 @@ fn started() -> Harness {
         start_call.arguments,
         Arguments::time(3.1 + COUNTDOWN_LEAD_S)
     );
-    let follow = h.run(3_200, vec![]);
-    assert_eq!(follow.created().len(), 3);
-    assert!(matches!(follow.rpcs.last(), Some(HostRpc::SequenceStop(_))));
-    let countdown_ghost = h.race().sequence.unwrap().1;
-    let done = h.run(3_300, vec![h.completed(countdown_ghost)]);
-    assert_eq!(done.deleted(), vec![countdown_ghost]);
-    let racing = h.run(3_400, vec![]);
-    assert_eq!(racing.created().len(), 1, "driving-style logic");
+    // One host frame later the race starts on the host's timer, before the
+    // client's completion, and the host never stops the countdown.
+    let racing = h.run(3_200, vec![]);
+    assert!(racing.created().is_empty());
+    assert!(
+        !racing
+            .rpcs
+            .iter()
+            .any(|r| matches!(r, HostRpc::SequenceStop(_)))
+    );
     let waypoints = h.content.state(Gm::Waypoints) as u16;
     assert!(
         racing
@@ -406,8 +477,22 @@ fn started() -> Harness {
             .contains(&(gm, waypoints, 0, Some(h.participant)))
     );
     assert_eq!(h.race().phase, Phase::Racing);
-    assert_eq!(h.race().deadline, Some(3.4 + 80.));
+    assert_eq!(h.race().deadline, Some(3.2 + 80.));
+    let done = h.run(3_300, vec![h.completed(countdown_ghost)]);
+    assert_eq!(done.deleted(), vec![countdown_ghost]);
+    assert!(done.rpcs.is_empty());
+    assert!(h.race().sequence.is_none());
     h
+}
+fn telemetry_fire(telemetry: u16) -> HostRpc {
+    HostRpc::Event(nfs_world::logic::Fire {
+        event: 2,
+        player: None,
+        target: EntityRef {
+            ghost: telemetry,
+            entity: 1,
+        },
+    })
 }
 
 #[test]
@@ -537,10 +622,10 @@ fn a_win_runs_the_official_order_and_pays_once() {
     ));
     assert_eq!(
         finish.created().len(),
-        4,
-        "add-set, results, awards, outro sequence"
+        5,
+        "the Actor's route release, add-set, results, awards, outro sequence"
     );
-    assert_eq!(finish.deleted().len(), 6);
+    assert_eq!(finish.deleted().len(), 8, "six race logics, goal and group");
     let awards: Vec<_> = h.listener.scoring_state.pending_awards.iter().collect();
     let [award] = awards.as_slice() else {
         panic!("one credit")
@@ -757,21 +842,25 @@ fn the_results_screen_drives_the_car_under_the_outro_goals_until_the_outro_ends(
     );
     let goals = vec![wander.id, speed.id];
     assert_eq!(h.race().goals, goals, "the race holds both goals");
-    let actor = records
-        .iter()
-        .find(|r| r.id == h.actor())
-        .expect("the Actor is updated at the finish");
+    // The lone human's route is released first in the finish frame, then the
+    // outro's goals are listed.
+    let actor: Vec<_> = records.iter().filter(|r| r.id == h.actor()).collect();
+    assert_eq!(actor.len(), 2, "route release, then the outro goals");
     assert!(matches!(
-        &actor.update,
+        &actor[0].update,
+        Update::Actor(a) if a.flag_a != Some(true) && a.references_a.as_deref() == Some(&[])
+    ));
+    assert!(matches!(
+        &actor[1].update,
         Update::Actor(a)
             if a.flag_a == Some(true) && a.references_a.as_deref() == Some(goals.as_slice())
     ));
     assert_eq!(
         finish.created().len(),
-        7,
-        "add-set, results, awards, outro sequence, two goals and the Actor"
+        8,
+        "the Actor's route release, add-set, results, awards, outro sequence, two goals and the Actor"
     );
-    assert_eq!(finish.deleted().len(), 6);
+    assert_eq!(finish.deleted().len(), 8, "six race logics, goal and group");
     // The Actor keeps the goals through the results screen.
     h.run(7_200, vec![]);
     let outro = h.race().sequence.unwrap().1;
@@ -814,6 +903,21 @@ fn a_finish_with_goals_still_held_is_refused_and_still_finishes() {
     let mut h = started();
     h.content = Arc::new(fixture::wander_content());
     h.listener.events = Some(Arc::new(h.content.as_ref().clone().into()));
+    // Foreign goals need a free Actor: take the race's route away first, as
+    // if it had never started (the route refuses an Actor it does not hold).
+    let mut route = h
+        .listener
+        .event_state
+        .entries
+        .get_mut(&h.participant)
+        .unwrap()
+        .race
+        .as_mut()
+        .unwrap()
+        .route
+        .take()
+        .unwrap();
+    route.clear(&mut h.listener.players).unwrap();
     let held = h
         .listener
         .players
@@ -935,14 +1039,19 @@ fn restart_and_leave_choices_exit_through_the_dnf_transition() {
         } else {
             Logic::Leave
         }];
+        let group = h.race().route.as_ref().unwrap().pacing().unwrap();
         let chosen = h.run(5_000, vec![logic(choice, target)]);
         assert_eq!(h.race().exit, Some(exit));
         assert!(chosen.deleted().contains(&target));
         assert_eq!(
             chosen.created().len(),
-            if choice == RESTART { 5 } else { 1 },
-            "cooldown plus the restart's four loading roles"
+            if choice == RESTART { 6 } else { 2 },
+            "cooldown and the Actor's route release, plus the restart's four loading roles"
         );
+        // The lone human's route goes with the choice (E1288 §5.3.7).
+        assert!(chosen.deleted().contains(&group));
+        assert!(h.race().route.is_none());
+        assert!(h.world().get(group).is_none());
         assert_eq!(
             h.listener.event_suspended.contains(&h.participant),
             exit == Exit::Restart
@@ -1161,12 +1270,9 @@ fn a_participant_without_an_actor_still_races_without_goals() {
     assert!(h.listener.events.is_some());
 }
 
-/// The time trial's lifecycle (E1284 time_trial_027): the countdown completes
-/// with the intro's completion without a countdown sequence, no standings or
-/// finish state, result reporting before the final state, and no departure
-/// calls once the client leaves (the mode has no secondary root state).
-#[test]
-fn a_time_trial_runs_without_countdown_sequence_standings_or_departure_calls() {
+/// A time-trial-mode event on the synthetic layout (E1284 time_trial_027): no
+/// standings or finish state, no secondary root state.
+fn time_trial_content() -> event_logic::Content {
     let mut trial = fixture::event();
     trial.game_mode.layout.blueprint = "gameplay/gamemodes/timetrialgamemode".into();
     for field in &mut trial.game_mode.layout.fields {
@@ -1207,8 +1313,17 @@ fn a_time_trial_runs_without_countdown_sequence_standings_or_departure_calls() {
             logic.blueprint = "gameplay/scoring/timetrialeventresulttrackinglogic".into();
         }
     }
-    let content = event_logic::Content::new(trial, "SpeedWall_TimeTrial".into()).unwrap();
-    let mut h = Harness::with(content);
+    event_logic::Content::new(trial, "SpeedWall_TimeTrial".into()).unwrap()
+}
+
+/// The time trial's lifecycle: the countdown sequence as in every family
+/// (E1288: four official time trials, the human alone, created stopping),
+/// no standings or finish state, result reporting before the final state, and
+/// no departure calls once the client leaves (the mode has no secondary root
+/// state; E1284 time_trial_027).
+#[test]
+fn a_time_trial_runs_its_countdown_sequence_without_standings_or_departure_calls() {
+    let mut h = Harness::with(time_trial_content());
     h.listener.outbound.rpcs.clear();
     h.run(1_000, vec![h.start_crossing(2)]);
     let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
@@ -1225,12 +1340,15 @@ fn a_time_trial_runs_without_countdown_sequence_standings_or_departure_calls() {
     h.run(3_000, vec![logic(INTRO_READY, intro)]);
     let input = h.completed(intro);
     let counting = h.run(3_100, vec![input]);
-    assert!(h.race().sequence.is_none(), "no countdown sequence");
-    assert_eq!(
-        counting.created(),
-        vec![h.actor()],
-        "only the Actor's release"
-    );
+    let Some((Sequence::Countdown, countdown_ghost, true)) = h.race().sequence else {
+        panic!("a stopping countdown: {:?}", h.race().sequence)
+    };
+    // The Actor's release, the countdown, add-set, the time-trial result
+    // tracking and the driving style (no ongoing score), the lone human's
+    // group, its route goal and the Actor listing them.
+    let created = counting.created();
+    assert_eq!(created[..2], [h.actor(), countdown_ghost]);
+    assert_eq!(created.len(), 8, "{created:?}");
     let gm = h.race().game_mode;
     let racing = h.run(3_200, vec![]);
     assert_eq!(h.race().phase, Phase::Racing);
@@ -1243,12 +1361,9 @@ fn a_time_trial_runs_without_countdown_sequence_standings_or_departure_calls() {
         !calls.iter().any(|c| c.3.is_none() && c.1 != 0),
         "no local-position notification: {calls:?}"
     );
-    // Two logics: add-set and the time-trial result tracking; no ongoing score.
-    assert_eq!(
-        racing.created().len(),
-        3,
-        "add-set, tracking, driving style"
-    );
+    assert!(racing.created().is_empty(), "the logics exist already");
+    let done = h.run(3_250, vec![h.completed(countdown_ghost)]);
+    assert_eq!(done.deleted(), vec![countdown_ghost]);
     h.run(6_000, vec![h.checkpoint(6, 30.)]);
     h.run(7_000, vec![h.checkpoint(7, 60.)]);
     let finish = h.race().finish.unwrap();

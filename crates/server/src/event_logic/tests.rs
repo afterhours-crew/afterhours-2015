@@ -335,7 +335,14 @@ pub(crate) fn race_lifecycle(gm: &Layout) -> nfs_content::events::lifecycle::Lif
         states: vec![
             state(at(State::Main), StateKind::GameMode),
             state(at(State::Final), StateKind::Simple),
-            state(at(State::Countdown), StateKind::Countdown),
+            // Every installed event authors a zero-second countdown (E1288).
+            Authored {
+                configuration: StateConfiguration::Countdown {
+                    sequence: ("gameplay/sequences/sequenceids/countdown".into(), 0),
+                    seconds: 0.,
+                },
+                ..state(at(State::Countdown), StateKind::Countdown)
+            },
             state(at(State::Waypoints), StateKind::Waypoints),
             state(at(State::ResultReporting), StateKind::GameMode),
             state(at(State::Finish), StateKind::GameMode),
@@ -1376,6 +1383,118 @@ fn logics_follow_bindings_and_present_owned_values_only() {
         .unwrap();
     assert_eq!(cooldown.prefix.blueprint, world.scene(EVENTS).unwrap());
     assert_eq!(cooldown.prefix.asset.bundle, 5);
+}
+
+/// The countdown sequence of a zero-second countdown is created already
+/// stopping (E1288); the bit survives the creation's encoding, and the intro
+/// keeps it clear.
+#[test]
+fn sequence_creation_with_stop_round_trips_the_stopping_bit() {
+    use nfs_world::replication::entity::creation::Creation as Entity;
+    let content = content();
+    let (mut players, _, participant) = world();
+    let gm = content
+        .game_mode(players.objects(), participant, 10.)
+        .unwrap();
+    let gm = players
+        .spawn_entities(vec![gm], content.creation_content())
+        .unwrap()
+        .remove(0)
+        .id;
+    for (name, stopping) in [
+        (request::COUNTDOWN_SEQUENCE, true),
+        (request::COUNTDOWN_SEQUENCE, false),
+        (request::INTRO_SEQUENCE, false),
+    ] {
+        let creation = content
+            .sequence_creation_with_stop(name, players.objects(), participant, gm, stopping)
+            .unwrap();
+        assert!(
+            matches!(&initial(&creation)[0], Initial::SequenceRoot { stopping: s, participants, .. }
+                if *s == stopping && participants == &vec![participant])
+        );
+        let bits = creation.encode(content.creation_content()).unwrap();
+        let decoded = Entity::decode(bits.span(), content.creation_content()).unwrap();
+        assert_eq!(decoded.creation, creation, "{name} {stopping}");
+        assert_eq!(decoded.bits, bits.len());
+    }
+    // The plain creation keeps the intro's clear bit.
+    let intro = content
+        .sequence_creation(request::INTRO_SEQUENCE, players.objects(), participant, gm)
+        .unwrap();
+    assert!(matches!(
+        &initial(&intro)[0],
+        Initial::SequenceRoot {
+            stopping: false,
+            ..
+        }
+    ));
+}
+
+/// One rule for "created stopping", shared with the prologue: an authored
+/// countdown of zero seconds or less is over as it starts (E1288: every
+/// installed event authors 0.0).
+#[test]
+fn a_countdown_is_over_at_start_only_when_its_authored_time_is_not_positive() {
+    use nfs_content::events::lifecycle::StateConfiguration;
+    let countdown = |seconds: f32| StateConfiguration::Countdown {
+        sequence: ("gameplay/sequences/sequenceids/countdown".into(), 0),
+        seconds,
+    };
+    for (seconds, over) in [
+        (0., true),
+        (-0., true),
+        (-1., true),
+        (0.5, false),
+        (3., false),
+    ] {
+        assert_eq!(
+            lifecycle::countdown_over_at_start(&countdown(seconds)),
+            over,
+            "{seconds}"
+        );
+    }
+    assert!(!lifecycle::countdown_over_at_start(
+        &StateConfiguration::Default
+    ));
+    let content = content();
+    assert_eq!(content.countdown_seconds().unwrap(), 0.);
+    assert!(content.countdown_over_at_start().unwrap());
+    let countdown_state = content.state(State::Countdown);
+    let with = |configuration: StateConfiguration| {
+        let mut event = event();
+        for state in &mut event.game_mode.lifecycle.states {
+            if state.serializer == countdown_state {
+                state.configuration = configuration.clone();
+            }
+        }
+        Content::new(event, "x".into())
+    };
+    let running = with(countdown(0.5)).unwrap();
+    assert_eq!(running.countdown_seconds().unwrap(), 0.5);
+    assert!(!running.countdown_over_at_start().unwrap());
+    // A countdown state without its countdown configuration, or with a
+    // non-finite time, is refused at preparation.
+    assert!(matches!(
+        with(StateConfiguration::Default),
+        Err(Error::Unsupported)
+    ));
+    assert!(matches!(with(countdown(f32::NAN)), Err(Error::Unsupported)));
+}
+
+/// The game mode's start fire targets its telemetry logic's networked bus 1
+/// with the authored row index 2 (E1288).
+#[test]
+fn the_telemetry_start_fire_is_row_two_on_entity_one() {
+    assert_eq!(content().telemetry_start_fire().unwrap(), (2, 1));
+    let mut event = event();
+    event
+        .game_mode_logics
+        .retain(|l| l.blueprint != request::TELEMETRY);
+    // Without the authored telemetry logic there is nothing to fire on.
+    if let Ok(content) = Content::new(event, "x".into()) {
+        assert!(content.telemetry_start_fire().is_err());
+    }
 }
 
 #[test]

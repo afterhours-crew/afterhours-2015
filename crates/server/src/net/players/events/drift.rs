@@ -109,8 +109,8 @@ impl PlayerListener {
             if !is_human && let Some(progress) = race.progress.as_mut() {
                 progress.withdraw(racer);
             }
-            if let Some(commands) = race.ai.as_mut().and_then(|g| g.commands.as_mut()) {
-                ai::append(out, commands.withdraw(players, racer)?);
+            if let Some(route) = race.route.as_mut() {
+                ai::append(out, route.withdraw_or_clear(players, racer)?);
             }
         }
         for (rank, &(_, is_human, racer)) in ranking.iter().enumerate() {

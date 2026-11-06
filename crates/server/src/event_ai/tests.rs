@@ -619,12 +619,35 @@ fn human_only_pacing_preserves_manual_control_and_releases_once() {
             .len(),
         1
     );
+    // The unchanged entry is re-sent on the refresh cadence (E1288 TT020);
+    // the stored group does not change.
+    let snapshot = world.objects().snapshot();
+    let refreshed = command.refresh(&world).unwrap();
+    assert_eq!(refreshed.id, group);
+    assert_eq!(
+        refreshed.update,
+        Update::AiPacingGroup(nfs_world::replication::pacing::Update {
+            entries: Some(vec![nfs_world::replication::pacing::Entry {
+                participant: human,
+                value: 0.5f32.to_bits(),
+            }]),
+        })
+    );
+    assert_eq!(world.objects().snapshot(), snapshot);
+    // A lone human's finish releases its route and deletes the group with it
+    // (E1288: the official lone human's group goes at its finish; the human
+    // is its last member, so no empty group is left behind).
     let finish = progress.cross(human, 1, 2.).unwrap().unwrap();
     let released = command.crossed(&mut world, human, finish).unwrap();
-    assert!(
-        world.objects().get(group).is_some(),
-        "controller still owns the empty group"
-    );
+    assert!(released.deleted.contains(&group), "{released:?}");
+    assert!(world.objects().get(group).is_none());
+    let Update::Actor(current) = &world.objects().get(actor).unwrap().current else {
+        panic!()
+    };
+    assert_eq!(current.flag_a, Some(false));
+    assert_eq!(current.references_a.as_deref(), Some(&[][..]));
+    assert!(command.members().is_empty());
+    assert!(command.refresh(&world).is_err(), "no group to refresh");
     assert!(
         command
             .crossed(&mut world, human, finish)
@@ -632,9 +655,13 @@ fn human_only_pacing_preserves_manual_control_and_releases_once() {
             .deleted
             .is_empty()
     );
-    assert!(command.clear(&mut world).unwrap().deleted.contains(&group));
     assert!(command.clear(&mut world).unwrap().deleted.is_empty());
-    for record in created.records.into_iter().chain(released.records) {
+    for record in created
+        .records
+        .into_iter()
+        .chain(released.records)
+        .chain([refreshed])
+    {
         record.encode().unwrap();
     }
 }

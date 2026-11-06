@@ -516,16 +516,7 @@ fn grid_and_human_have_independent_progress_and_teardown_preserves_ai_cars() {
     let members = h.race().ai.as_ref().unwrap().racers.members.clone();
     assert_eq!(members.len(), 2);
     assert_eq!(h.listener.delegated_ai(&h.listener.players).len(), 2);
-    let group = h
-        .race()
-        .ai
-        .as_ref()
-        .unwrap()
-        .commands
-        .as_ref()
-        .unwrap()
-        .pacing()
-        .unwrap();
+    let group = h.race().route.as_ref().unwrap().pacing().unwrap();
     let ai = members[0];
     // A rival finishing first must not finish the human or pay their rewards.
     let wrong = h.run(4000, vec![checkpoint(&h, ai.ids.vehicle, 7, 4.)]);
@@ -555,14 +546,7 @@ fn grid_and_human_have_independent_progress_and_teardown_preserves_ai_cars() {
     assert_eq!(h.race().finish.unwrap().position, 2);
     assert_eq!(h.race().phase, Phase::Outro);
     assert_eq!(
-        h.race()
-            .ai
-            .as_ref()
-            .unwrap()
-            .commands
-            .as_ref()
-            .unwrap()
-            .members(),
+        h.race().route.as_ref().unwrap().members(),
         &[members[1].ids.participant]
     );
     h.run(4700, vec![]);
@@ -717,7 +701,7 @@ fn opponent_dnf_uses_its_own_refreshed_deadline_without_a_finish_or_award() {
     assert_eq!(grid.racers.members.len(), 1);
     assert_eq!(grid.racers.members[0].ids, members[0].ids);
     assert_eq!(
-        grid.commands.as_ref().unwrap().members(),
+        h.race().route.as_ref().unwrap().members(),
         &[h.participant, members[0].ids.participant]
     );
     let withdrawn = h

@@ -79,12 +79,14 @@ impl PlayerListener {
         now_ms: u64,
         out: &mut Out,
     ) -> Result<Option<(Racers, BTreeMap<u16, u64>, Vec<u16>)>, replication::Error> {
+        // The route goes first, with or without opponents; after a finish or
+        // an exit it is already released and this is inert.
+        if let Some(mut route) = race.route.take() {
+            ai::append(out, route.clear(players)?);
+        }
         let Some(grid) = &mut race.ai else {
             return Ok(None);
         };
-        if let Some(commands) = &mut grid.commands {
-            ai::append(out, commands.clear(players)?);
-        }
         let mut outros = std::mem::take(&mut grid.outros);
         if !grid.racers.members.is_empty() {
             let timeout = content

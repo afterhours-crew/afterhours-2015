@@ -13,9 +13,13 @@
 //!   and the intro sequence, and the in-event flags (E997); free-roam scoring is
 //!   suspended; the scene and Events logics, the launcher's game-mode call, the
 //!   checkpoint enables and the intro's AI goals on the participant's Actor follow;
-//! - intro played: Stop, completion, the Actor's release from its goals, the
-//!   countdown sequence and state with the start time; countdown completed: the
-//!   waypoints state with the car, positions and the DNF deadline;
+//!   two frames later the game mode's start fire on its telemetry logic (E1288);
+//! - intro played: Stop, completion; the countdown frame (E1288): the Actor's
+//!   release from its goals, the countdown sequence created stopping, the race
+//!   logics, the route goal and pacing group, the countdown state with the
+//!   start time; one frame later, without waiting for the client's countdown
+//!   completion (which only deletes the countdown): the waypoints state,
+//!   positions, the DNF deadline and the car;
 //! - each checkpoint in route order: progress and a new DNF deadline; the last one
 //!   finishes the race: results logics, the outro sequence and the durable rewards;
 //! - outro played: the final states with the in-event flags cleared, free-roam
@@ -65,6 +69,15 @@ const FINISH_FOLLOW_MS: u64 = 200;
 /// The countdown's start lies this far after its call (E994: 0.265 s; inferred as
 /// the official host's lead, not traced to a content value).
 const COUNTDOWN_LEAD_S: f64 = 0.265;
+/// The game mode's start fire on its telemetry logic follows the launcher's
+/// call and the opponents' joins by two host frames (E1288: +0.2 s after the
+/// later of the two in the median official start, and +0.199/+0.200 s after
+/// the launcher in both 0-opponent time trials).
+const TELEMETRY_START_MS: u64 = 2 * FOLLOW_MS;
+/// Delete the countdown without the client's completion after this long
+/// (local policy; E1288: every official completion of a stopping countdown
+/// came 19-60 ms after its creation, 219 ms with a host Stop).
+const COUNTDOWN_COMPLETE_FALLBACK_MS: u64 = 2_000;
 /// The cooldown logic's lifetime (E994: deleted 9,999 ms and 9,993 ms after creation).
 const COOLDOWN_MS: u64 = 10_000;
 /// Stop the intro without the client's ready event after this long (local policy;
@@ -153,10 +166,17 @@ enum Step {
     /// Scene, Events and game-mode logics after the game mode; the launcher's
     /// game-mode call and the checkpoint enables.
     Started,
-    /// Countdown follow-up: scoring logics and the countdown sequence's Stop.
-    Counting,
-    /// The race begins: driving-style logic and the waypoints state.
+    /// The game mode's start fire on its telemetry logic, once per game mode.
+    TelemetryStart,
+    /// The race begins one host frame after the countdown frame, whether or
+    /// not the client completed the countdown: the waypoints state, the
+    /// positions, the DNF deadline and the car.
     Racing,
+    /// A countdown created running (an authored `CountdownTime` above 0; no
+    /// installed event) is stopped at its deadline.
+    CountdownStop { ghost: u16 },
+    /// The countdown is deleted without the client's completion after this long.
+    CountdownFallback { ghost: u16 },
     /// Finish calls after the results creations.
     Finished,
     /// Final-state calls after the outro.
@@ -207,6 +227,13 @@ struct Race {
     ai: Option<ai::Grid>,
     /// A drift contest's top-three standings, from the score logic's creation.
     standings: Option<drift::Standings>,
+    /// Whether the game mode's start fire went to its telemetry logic.
+    telemetry_started: bool,
+    /// The human's route goal and the pacing group, with the opponents'
+    /// routes when the event has a grid; from the countdown frame on.
+    route: Option<crate::event_ai::Commands>,
+    /// When the pacing group is refreshed next (world ms).
+    next_pacing: u64,
 }
 #[derive(Clone, Debug, Default)]
 struct Entry {
@@ -530,6 +557,39 @@ fn release_goals(
         }
     }
 }
+/// The human's race-start calls in the official order (E1288 R9, 20 of 20
+/// starts): Countdown `m1`, Waypoints `m0`, the positions, the DNF deadline,
+/// then the car ID (Waypoints `m3`). A lone human then takes first place.
+/// The caller skips the states its mode does not author.
+fn race_start_calls(
+    participant: u16,
+    deadline: f64,
+    car: Option<u32>,
+    alone: bool,
+) -> Vec<(Gm, u32, Option<u16>, Arguments)> {
+    let p = Some(participant);
+    let position = |position| Arguments::EventPosition {
+        position,
+        active: true,
+    };
+    let mut calls = vec![
+        (Gm::Countdown, 1, p, Arguments::None),
+        (Gm::Waypoints, 0, p, Arguments::None),
+        (Gm::Positions, 0, p, position(0)),
+        (Gm::LocalPosition, 0, None, Arguments::Word(0)),
+        (Gm::Positions, 0, p, position(0)),
+        (Gm::Dnf, 0, p, Arguments::time(deadline)),
+    ];
+    calls.extend(car.map(|car| (Gm::Waypoints, 3, p, Arguments::Word(car))));
+    if alone {
+        calls.extend([
+            (Gm::LocalPosition, 0, None, Arguments::Word(1)),
+            (Gm::Positions, 0, p, position(1)),
+        ]);
+    }
+    calls
+}
+
 fn packed(records: Vec<replication::Record>, deleted: Vec<u16>) -> Section {
     Section {
         float_bits: None,
@@ -1583,7 +1643,10 @@ impl PlayerListener {
         let Some((which, ghost, stopping)) = sequence else {
             return Ok(());
         };
-        if ghost != completed.sequence || !(stopping || which == Sequence::Countdown) {
+        // A completion counts once the sequence is stopping: from its creation
+        // for a countdown that is over as it starts, after the host's Stop
+        // otherwise. A repeated or late completion finds no sequence.
+        if ghost != completed.sequence || !stopping {
             return Ok(());
         }
         match which {
@@ -1598,7 +1661,7 @@ impl PlayerListener {
                 out,
             ),
             Sequence::Countdown => {
-                self.event_countdown_done(players, state, participant, ghost, now_ms, out)
+                self.event_countdown_done(players, state, participant, ghost, out)
             }
             Sequence::Outro => self.event_outro_done(
                 content,
@@ -1776,6 +1839,9 @@ impl PlayerListener {
             flags: true,
             ai,
             standings: None,
+            telemetry_started: false,
+            route: None,
+            next_pacing: 0,
         });
         records.push(intro);
         event_flags(content, players, state, participant, 0, now_ms, out)?;
@@ -1850,6 +1916,7 @@ impl PlayerListener {
                 arguments,
             )
         };
+        let mut follow = None;
         match step {
             Step::Started => {
                 if !race.scene.is_empty() {
@@ -1978,137 +2045,87 @@ impl PlayerListener {
                     }
                 }
                 self.event_ai_intro(content, players, race, out)?;
+                // The game mode starts after the launcher's call and the
+                // opponents' joins (E1288 R11).
+                follow = Some((now_ms + TELEMETRY_START_MS, Step::TelemetryStart));
             }
-            Step::Counting => {
-                let mut creations = Vec::new();
-                let counting = Logic::present(
-                    content.family(),
-                    &[
-                        Logic::AddSet(0),
-                        Logic::Score,
-                        Logic::OngoingScore,
-                        Logic::ResultTracking,
-                    ],
+            Step::TelemetryStart => {
+                // Once per game mode, on its own live telemetry logic. A left
+                // or exited race has no telemetry logic and fires nothing.
+                let Some(&telemetry) = race.logics.get(&Logic::Telemetry) else {
+                    return Ok(());
+                };
+                if race.telemetry_started || players.objects().get(telemetry).is_none() {
+                    return Ok(());
+                }
+                let (event, entity) = content.telemetry_start_fire()?;
+                out.rpcs.push(HostRpc::Event(nfs_world::logic::Fire {
+                    event,
+                    player: None,
+                    target: nfs_world::logic::EntityRef {
+                        ghost: telemetry,
+                        entity,
+                    },
+                }));
+                race.telemetry_started = true;
+                tracing::info!(
+                    participant,
+                    game_mode,
+                    telemetry,
+                    "owned event game mode started; telemetry fired"
                 );
-                for &logic in &counting {
-                    let (name, occurrence) = logic
-                        .name(content.family())
-                        .ok_or(replication::Error::Shape)?;
-                    let layout = content.logic(Owner::GameMode, name, occurrence)?;
-                    let mut creation = content.game_mode_logic(
-                        layout,
-                        players.objects(),
-                        participant,
-                        game_mode,
-                        None,
-                    )?;
-                    // A contest's standings slots name the opponents at 0.
-                    if logic == Logic::Score
-                        && content.family() == event_logic::Family::DriftContest
-                    {
-                        let opponents: Vec<u16> = race
-                            .ai
-                            .iter()
-                            .flat_map(|g| g.racers.members.iter().map(|m| m.ids.participant))
-                            .collect();
-                        let standings = drift::Standings::new(&opponents)?;
-                        drift::seed_slots(&mut creation, standings.holders())?;
-                        race.standings = Some(standings);
-                    }
-                    creations.push(creation);
-                }
-                let records = players.spawn_entities(creations, content.creation_content())?;
-                for (logic, record) in counting.into_iter().zip(&records) {
-                    race.logics.insert(logic, record.id);
-                }
-                out.records.extend(records);
-                // The countdown sequence is stopped at once (E994: 98 ms after it).
-                if let Some((Sequence::Countdown, ghost, stopping)) = race.sequence.as_mut() {
+            }
+            Step::CountdownStop { ghost } => {
+                if let Some((Sequence::Countdown, live, stopping)) = race.sequence.as_mut()
+                    && *live == ghost
+                    && !*stopping
+                {
                     *stopping = true;
                     out.rpcs.push(HostRpc::SequenceStop(Stop {
-                        sequence: *ghost,
+                        sequence: ghost,
                         serial: Serial::new(1).ok_or(replication::Error::Shape)?,
                     }));
+                    tracing::info!(
+                        participant,
+                        sequence = ghost,
+                        "owned event countdown deadline passed; stopping it"
+                    );
+                }
+            }
+            Step::CountdownFallback { ghost } => {
+                if matches!(race.sequence, Some((Sequence::Countdown, live, _)) if live == ghost) {
+                    race.sequence = None;
+                    if players.objects().get(ghost).is_some() {
+                        players.remove_entities(&[ghost])?;
+                        out.deleted.push(ghost);
+                    }
+                    tracing::warn!(
+                        participant,
+                        sequence = ghost,
+                        producer = "event countdown",
+                        reason = "the client never reported the countdown completed",
+                        waited_ms = COUNTDOWN_COMPLETE_FALLBACK_MS,
+                        "owned event countdown completion fallback; deleting the countdown"
+                    );
                 }
             }
             Step::Racing => {
-                let layout = content.logic(Owner::GameMode, names::DRIVING_STYLE, 0)?;
-                let creation = content.game_mode_logic(
-                    layout,
-                    players.objects(),
-                    participant,
-                    game_mode,
-                    None,
-                )?;
-                let record = players
-                    .spawn_entities(vec![creation], content.creation_content())?
-                    .remove(0);
-                race.logics.insert(Logic::DrivingStyle, record.id);
-                out.records.push(record);
+                if race.phase != Phase::Countdown {
+                    return Ok(());
+                }
                 let deadline = now + f64::from(event.dnf_timeout);
                 race.deadline = Some(deadline);
                 race.phase = Phase::Racing;
-                race.progress =
-                    Some(nfs_world::race_progress::Race::new(
-                        event.game_mode.checkpoints.len(),
-                        event.game_mode.laps,
-                        &std::iter::once(participant)
-                            .chain(race.ai.iter().flat_map(|grid| {
-                                grid.racers.members.iter().map(|m| m.ids.participant)
-                            }))
-                            .collect::<Vec<_>>(),
-                        race.start.ok_or(replication::Error::Shape)?,
-                    )?);
-                self.event_ai_start(content, players, participant, race, now_ms, out)?;
-                let p = Some(participant);
-                let mut calls = vec![
-                    (Gm::Countdown, 1, p, Arguments::None),
-                    (Gm::Waypoints, 0, p, Arguments::None),
-                ];
-                match self.event_car_id(race.car) {
-                    Some(car) => calls.push((Gm::Waypoints, 3, p, Arguments::Word(car))),
-                    None => tracing::warn!(
+                self.event_ai_start(content, race, now_ms)?;
+                let car = self.event_car_id(race.car);
+                if car.is_none() {
+                    tracing::warn!(
                         participant,
                         car = race.car,
                         "owned event car without a blueprint; car ID not sent"
-                    ),
+                    );
                 }
-                calls.extend([
-                    (
-                        Gm::Positions,
-                        0,
-                        p,
-                        Arguments::EventPosition {
-                            position: 0,
-                            active: true,
-                        },
-                    ),
-                    (Gm::LocalPosition, 0, None, Arguments::Word(0)),
-                    (
-                        Gm::Positions,
-                        0,
-                        p,
-                        Arguments::EventPosition {
-                            position: 0,
-                            active: true,
-                        },
-                    ),
-                    (Gm::Dnf, 0, p, Arguments::time(deadline)),
-                ]);
-                if race.ai.is_none() {
-                    calls.extend([
-                        (Gm::LocalPosition, 0, None, Arguments::Word(1)),
-                        (
-                            Gm::Positions,
-                            0,
-                            p,
-                            Arguments::EventPosition {
-                                position: 1,
-                                active: true,
-                            },
-                        ),
-                    ]);
-                }
+                let calls = race_start_calls(participant, deadline, car, race.ai.is_none());
                 for (state, method, reference, arguments) in calls {
                     // Score- and time-based modes author no standings.
                     if !content.has_state(state) {
@@ -2463,6 +2480,9 @@ impl PlayerListener {
             race.flags = false;
             event_flags(content, players, state, participant, 1, now_ms, out)?;
         }
+        if let Some((due, step)) = follow {
+            state.steps.push_back((due, participant, step));
+        }
         Ok(())
     }
 
@@ -2488,39 +2508,96 @@ impl PlayerListener {
         now: f64,
         out: &mut Out,
     ) -> Result<(), replication::Error> {
+        let event = content.event();
         let race = state
             .entries
             .get_mut(&participant)
             .and_then(|e| e.race.as_mut())
             .ok_or(replication::Error::Shape)?;
         let game_mode = race.game_mode;
+        // The countdown frame (E1288 R1-R3, R5, R6, R8, R12), one transaction.
+        // Every family plays the countdown sequence, created stopping with the
+        // human alone when the authored countdown is over as it starts (every
+        // installed event). It is built while the intro is still registered
+        // with the manager, so its number counts the intro (official TT020:
+        // intro 0, countdown 1); the client keeps the highest-numbered live
+        // sequence active.
+        let stopping = content.countdown_over_at_start()?;
+        let seconds = content.countdown_seconds()?;
+        let countdown = content.sequence_creation_with_stop(
+            names::COUNTDOWN_SEQUENCE,
+            players.objects(),
+            participant,
+            game_mode,
+            stopping,
+        )?;
         let mut gone = vec![intro];
         gone.extend(race.logics.remove(&Logic::Intro));
         players.remove_entities(&gone)?;
         let goals = std::mem::take(&mut race.goals);
         release_goals(players, self.persona, participant, goals, out);
-        // The time trial's countdown completes in this frame without a
-        // sequence (E1284); every other family plays the countdown sequence.
-        let record = if content.family().countdown_sequence() {
-            let countdown = content.sequence_creation(
-                names::COUNTDOWN_SEQUENCE,
-                players.objects(),
-                participant,
-                game_mode,
-            )?;
-            let record = players
-                .spawn_entities(vec![countdown], content.creation_content())?
-                .remove(0);
-            race.sequence = Some((Sequence::Countdown, record.id, false));
-            Some(record)
-        } else {
-            race.sequence = None;
-            None
-        };
+        let record = players
+            .spawn_entities(vec![countdown], content.creation_content())?
+            .remove(0);
+        let countdown = record.id;
+        race.sequence = Some((Sequence::Countdown, countdown, stopping));
         race.phase = Phase::Countdown;
+        out.records.push(record);
+        // The race logics exist in the countdown frame (E1288 R5).
+        let logics = Logic::present(
+            content.family(),
+            &[
+                Logic::AddSet(0),
+                Logic::Score,
+                Logic::OngoingScore,
+                Logic::ResultTracking,
+                Logic::DrivingStyle,
+            ],
+        );
+        let mut creations = Vec::with_capacity(logics.len());
+        for &logic in &logics {
+            let (name, occurrence) = logic
+                .name(content.family())
+                .ok_or(replication::Error::Shape)?;
+            let layout = content.logic(Owner::GameMode, name, occurrence)?;
+            let mut creation =
+                content.game_mode_logic(layout, players.objects(), participant, game_mode, None)?;
+            // A contest's standings slots name the opponents at 0.
+            if logic == Logic::Score && content.family() == event_logic::Family::DriftContest {
+                let opponents: Vec<u16> = race
+                    .ai
+                    .iter()
+                    .flat_map(|g| g.racers.members.iter().map(|m| m.ids.participant))
+                    .collect();
+                let standings = drift::Standings::new(&opponents)?;
+                drift::seed_slots(&mut creation, standings.holders())?;
+                race.standings = Some(standings);
+            }
+            creations.push(creation);
+        }
+        let records = players.spawn_entities(creations, content.creation_content())?;
+        for (logic, record) in logics.into_iter().zip(&records) {
+            race.logics.insert(logic, record.id);
+        }
+        out.records.extend(records);
         let start = now + COUNTDOWN_LEAD_S;
         race.start = Some(start);
-        self.event_ai_countdown(content, players, race, out)?;
+        race.progress = Some(nfs_world::race_progress::Race::new(
+            event.game_mode.checkpoints.len(),
+            event.game_mode.laps,
+            &std::iter::once(participant)
+                .chain(
+                    race.ai
+                        .iter()
+                        .flat_map(|grid| grid.racers.members.iter().map(|m| m.ids.participant)),
+                )
+                .collect::<Vec<_>>(),
+            start,
+        )?);
+        // The human's route goal and the pacing group, with or without
+        // opponents (E1288 R6), after the Actor's release above.
+        self.event_route_start(content, players, participant, race, now_ms, out)?;
+        // The human's calls come before the opponents' (E1288 R8).
         let intro_state = content.spawner(content.intro_sequence())?;
         let world = players.objects();
         let p = Some(participant);
@@ -2547,34 +2624,49 @@ impl PlayerListener {
             None,
             Arguments::time(start),
         )?));
+        self.event_ai_countdown(content, players, race, out)?;
+        // The race starts on the host's timer, not on the client's completion
+        // (E1288 R10).
+        let mut stop_ms = 0;
+        if !stopping {
+            stop_ms = (f64::from(seconds) * 1000.).ceil() as u64;
+            state.steps.push_back((
+                now_ms.saturating_add(stop_ms),
+                participant,
+                Step::CountdownStop { ghost: countdown },
+            ));
+        }
         state
             .steps
-            .push_back((now_ms + FOLLOW_MS, participant, Step::Counting));
-        if record.is_none() {
-            state
-                .steps
-                .push_back((now_ms + FOLLOW_MS, participant, Step::Racing));
-        }
+            .push_back((now_ms + FOLLOW_MS, participant, Step::Racing));
+        state.steps.push_back((
+            now_ms
+                .saturating_add(stop_ms)
+                .saturating_add(COUNTDOWN_COMPLETE_FALLBACK_MS),
+            participant,
+            Step::CountdownFallback { ghost: countdown },
+        ));
         tracing::info!(
             participant,
             start,
-            countdown = ?record.as_ref().map(|r| r.id),
+            countdown,
+            stopping,
             "owned event intro completed; countdown started"
         );
-        out.records.extend(record);
         // The calls name only the game mode and participant; the deletions ride
         // a later section than the calls on the deleted objects (none here).
         out.deleted.extend(gone);
         Ok(())
     }
 
+    /// The client completed the countdown: it is deleted. The race already
+    /// runs on the host's timer, so nothing else follows (E1288 R4, R10).
     fn event_countdown_done(
         &self,
         players: &mut Players,
         state: &mut State,
         participant: u16,
         countdown: u16,
-        now_ms: u64,
         out: &mut Out,
     ) -> Result<(), replication::Error> {
         let race = state
@@ -2585,9 +2677,6 @@ impl PlayerListener {
         race.sequence = None;
         players.remove_entities(&[countdown])?;
         out.deleted.push(countdown);
-        state
-            .steps
-            .push_back((now_ms + FOLLOW_MS, participant, Step::Racing));
         tracing::info!(participant, "owned event countdown completed");
         Ok(())
     }
@@ -2657,8 +2746,10 @@ impl PlayerListener {
         else {
             return Ok(());
         };
-        if let Some(commands) = race.ai.as_mut().and_then(|grid| grid.commands.as_mut()) {
-            ai::append(out, commands.crossed(players, racer, progress)?);
+        // The route goal follows every accepted crossing, the human's too when
+        // it races alone (official TT020: `[n, n]` per checkpoint).
+        if let Some(route) = race.route.as_mut() {
+            ai::append(out, route.crossed(players, racer, progress)?);
         }
         let seconds = progress.seconds;
         let passed = progress.passed as u32;

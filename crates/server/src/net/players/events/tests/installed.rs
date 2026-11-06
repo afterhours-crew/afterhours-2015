@@ -290,18 +290,46 @@ fn drive_with(
     let intro = h.race().sequence.unwrap().1;
     step(&mut h, vec![logic(INTRO_READY, intro)], &mut run, &mut now);
     let input = h.completed(intro);
-    step(&mut h, vec![input], &mut run, &mut now);
+    let frame = step(&mut h, vec![input], &mut run, &mut now);
     assert_eq!(h.race().phase, Phase::Countdown, "{id}: countdown");
-    step(&mut h, vec![], &mut run, &mut now);
-    if h.content.family().countdown_sequence() {
-        let countdown = h.race().sequence.unwrap().1;
-        let input = h.completed(countdown);
-        step(&mut h, vec![input], &mut run, &mut now);
-        step(&mut h, vec![], &mut run, &mut now);
-    } else {
-        assert!(h.race().sequence.is_none(), "{id}: no countdown sequence");
+    // Every family plays the countdown sequence, created stopping with the
+    // human alone, and starts the route in the same frame (E1288).
+    assert!(h.content.countdown_over_at_start().unwrap(), "{id}: 0 s");
+    let Some((Sequence::Countdown, countdown, true)) = h.race().sequence else {
+        panic!("{id}: no stopping countdown: {:?}", h.race().sequence)
+    };
+    let root = frame
+        .sections
+        .iter()
+        .flat_map(|s| &s.records)
+        .find(|r| r.id == countdown)
+        .and_then(sequence_root);
+    assert!(
+        matches!(&root, Some((n, members, true)) if *n >= 1 && members == &[h.participant]),
+        "{id}: countdown creation {root:?}"
+    );
+    let route = h.race().route.as_ref().expect("route started");
+    assert_eq!(route.members()[0], h.participant, "{id}: route members");
+    if run.opponents == 0 {
+        assert_eq!(route.members(), &[h.participant], "{id}: lone human");
+        if let Ok((nfs_world::replication::Initial::GotoWaypointGoal(goal), _)) =
+            h.content.race_goal()
+        {
+            eprintln!(
+                "{id}: lone human route goal word {} flags {:?}",
+                goal.word, goal.flags
+            );
+        }
     }
+    step(&mut h, vec![], &mut run, &mut now);
     assert_eq!(h.race().phase, Phase::Racing, "{id}: racing");
+    let input = h.completed(countdown);
+    let done = step(&mut h, vec![input], &mut run, &mut now);
+    assert!(
+        done.deleted().contains(&countdown),
+        "{id}: countdown deleted"
+    );
+    assert!(h.race().sequence.is_none(), "{id}: countdown completed");
     let start = h.race().start.unwrap();
     let event = h.content.event().clone();
     let points = &event.game_mode.checkpoint_points;
@@ -455,7 +483,8 @@ fn every_prepared_circuit_runs_its_laps_start_to_finish_in_the_official_order() 
     assert_eq!(checked, 24);
 }
 
-/// Every prepared time-trial-mode event: no countdown sequence, no standings
+/// Every prepared time-trial-mode event: the countdown sequence as in every
+/// family (E1288), no standings
 /// or finish state, no departure calls after the leave; judged against its
 /// target (the synthetic drive beats or misses it, both are credited once).
 #[test]

@@ -16,6 +16,8 @@ pub struct Commands {
     pacing: Option<u16>,
     members: Vec<u16>,
     routes: BTreeMap<u16, Route>,
+    /// Started for a human racing without opponents.
+    solo: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -59,8 +61,10 @@ impl Commands {
         )
     }
 
-    /// The native route and pacing command with one human member. Story
-    /// membership can start before its separately owned opponents are ready.
+    /// The native route and pacing command with one human member: an event
+    /// without opponents (E1288: official 0-opponent time trials create the
+    /// group with the human alone at 0.5 and its route goal in the countdown
+    /// frame).
     pub fn start_player(
         players: &mut Players,
         connection: u8,
@@ -160,6 +164,7 @@ impl Commands {
                 pacing: Some(group),
                 members,
                 routes,
+                solo: racers.is_empty(),
             },
             changes,
         ))
@@ -221,6 +226,22 @@ impl Commands {
         }
         if crossing.finish.is_none() {
             return Err(Error::Shape);
+        }
+        self.withdraw_or_clear(players, participant)
+    }
+
+    /// [`Self::withdraw`], except that a human racing alone takes the whole
+    /// command with it: its route goal is released and the group deleted, as
+    /// the official host deletes a lone human's group at its finish (E1288
+    /// TT020; the exact moment is inferred). Groups with opponents keep
+    /// their remaining members.
+    pub fn withdraw_or_clear(
+        &mut self,
+        players: &mut Players,
+        participant: u16,
+    ) -> Result<ai::GoalChanges, Error> {
+        if self.solo && self.members == [participant] {
+            return self.clear(players);
         }
         self.withdraw(players, participant)
     }
@@ -310,6 +331,37 @@ impl Commands {
                 entries: Some(entries),
             }),
         )
+    }
+
+    /// Re-send the group's current entries unchanged. A lone human's group is
+    /// refreshed on the same cadence with the same entry until its finish
+    /// (E1288 TT020: 59 refreshes of `[human: 0.5]` every 2.0-2.1 s); its
+    /// stored state does not change, so [`Self::pace`] would send nothing.
+    pub fn refresh(&self, players: &Players) -> Result<Record, Error> {
+        let group = self.pacing.ok_or(Error::UnknownObject)?;
+        for (&participant, &route) in &self.routes {
+            self.check(players, participant, route)?;
+        }
+        let Some(Update::AiPacingGroup(current)) =
+            players.objects().get(group).map(|object| &object.current)
+        else {
+            return Err(Error::TypeMismatch);
+        };
+        if current
+            .entries
+            .as_ref()
+            .map(|entries| entries.iter().map(|e| e.participant).collect::<Vec<_>>())
+            != Some(self.members.clone())
+        {
+            return Err(Error::Shape);
+        }
+        let record = Record {
+            id: group,
+            initial: None,
+            update: Update::AiPacingGroup(current.clone()),
+        };
+        record.encode()?;
+        Ok(record)
     }
 
     /// Cancellation and event teardown release remaining routes before the

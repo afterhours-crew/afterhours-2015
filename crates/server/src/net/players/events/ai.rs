@@ -12,14 +12,19 @@ pub(super) struct Grid {
     /// Every racer participant of the grid, released or not (the left
     /// event's teardown waits for all of them).
     pub(super) all: Vec<u16>,
-    pub commands: Option<Commands>,
     route: Option<nfs_world::race_pacing::Route>,
-    next_pacing: u64,
     next_positions: u64,
     pub(super) positions: BTreeMap<u16, u16>,
     pub outros: BTreeMap<u16, u64>,
     pub deadlines: BTreeMap<u16, f64>,
 }
+
+/// A human racing without opponents is the group's only member at 0.5
+/// (E1288: bits 0x3F000000 in the official 0-opponent time trials 027 and 020,
+/// and the human's entry in every official group with opponents checked).
+pub(super) const LONE_HUMAN_PACING: f32 = 0.5;
+/// The pacing group's refresh cadence (E1280; E1288 TT020: every 2.0-2.1 s).
+const PACING_REFRESH_MS: u64 = 2001;
 
 pub(super) fn goals(values: Vec<Initial>) -> Result<Vec<(Initial, Update)>, replication::Error> {
     values
@@ -151,10 +156,8 @@ impl PlayerListener {
             all: participants.clone(),
             participants,
             racers: created.racers,
-            commands: None,
             route: None,
-            next_pacing: 0,
-            next_positions: 0,
+            next_positions: u64::MAX,
             positions: BTreeMap::new(),
             outros: BTreeMap::new(),
             deadlines: BTreeMap::new(),
@@ -223,7 +226,13 @@ impl PlayerListener {
         Ok(())
     }
 
-    pub(super) fn event_ai_start(
+    /// The countdown frame's route commands (E1288 R6): the human's route goal
+    /// and the pacing group, for every event. With opponents the group holds
+    /// the human and the grid with measured pacing values and the opponents
+    /// get their route goals; without, the human alone at 0.5 (official
+    /// 0-opponent time trials 027 and 020). The human's Actor was released
+    /// from the intro's goals before, so it keeps manual control.
+    pub(super) fn event_route_start(
         &self,
         content: &event_logic::Content,
         players: &mut Players,
@@ -232,7 +241,44 @@ impl PlayerListener {
         now_ms: u64,
         out: &mut Out,
     ) -> Result<(), replication::Error> {
+        let (Initial::GotoWaypointGoal(goal), _) = content.race_goal()? else {
+            return Err(replication::Error::TypeMismatch);
+        };
         let Some(grid) = &mut race.ai else {
+            // The lone human's route has no traced client effect (E1288 §8
+            // L1: no AI behaviour reads a human Actor's goals while its
+            // control flag is clear). A refusal keeps the event and is logged.
+            match Commands::start_player(
+                players,
+                HOST_SELECTOR as u8,
+                self.persona,
+                participant,
+                goal,
+                LONE_HUMAN_PACING,
+            ) {
+                Ok((commands, changes)) => {
+                    append(out, changes);
+                    tracing::info!(
+                        target: "nfs_server::event_ai::pacing",
+                        event_id = race.event_id,
+                        human = participant,
+                        tick_ms = now_ms,
+                        group = ?commands.pacing(),
+                        members = ?commands.members(),
+                        values = ?[LONE_HUMAN_PACING],
+                        "ai pacing group created"
+                    );
+                    race.route = Some(commands);
+                    race.next_pacing = now_ms.saturating_add(PACING_REFRESH_MS);
+                }
+                Err(error) => tracing::warn!(
+                    participant,
+                    ?error,
+                    producer = "event route",
+                    reason = "the human's route goal and pacing group were refused",
+                    "owned event route not started; the race runs without it"
+                ),
+            }
             return Ok(());
         };
         let navigation = content.navigation().ok_or(replication::Error::Shape)?;
@@ -256,9 +302,6 @@ impl PlayerListener {
             &samples,
             Some(participant),
         )?;
-        let (Initial::GotoWaypointGoal(goal), _) = content.race_goal()? else {
-            return Err(replication::Error::TypeMismatch);
-        };
         let (commands, changes) = Commands::start(
             players,
             HOST_SELECTOR as u8,
@@ -283,9 +326,22 @@ impl PlayerListener {
             location_misses = ?measured.misses,
             "ai pacing group created"
         );
-        grid.commands = Some(commands);
+        race.route = Some(commands);
         grid.route = Some(route);
-        grid.next_pacing = now_ms.saturating_add(2001);
+        race.next_pacing = now_ms.saturating_add(PACING_REFRESH_MS);
+        Ok(())
+    }
+
+    /// The race begins: the opponents' racing deadlines and position cadence.
+    pub(super) fn event_ai_start(
+        &self,
+        content: &event_logic::Content,
+        race: &mut Race,
+        now_ms: u64,
+    ) -> Result<(), replication::Error> {
+        let Some(grid) = &mut race.ai else {
+            return Ok(());
+        };
         // Score- and time-based modes have no race-position collector.
         grid.next_positions = if content.has_state(Gm::Positions) {
             now_ms
@@ -408,6 +464,18 @@ impl PlayerListener {
                 .get(race.event_id)
                 .ok_or(replication::Error::UnknownObject)?;
             let Some(grid) = &mut race.ai else {
+                // A lone human's group is refreshed with its unchanged entry
+                // while it races (E1288 TT020: until the finish).
+                if let Some(route) = &race.route
+                    && race.phase == Phase::Racing
+                    && race.exit.is_none()
+                    && race.finish.is_none()
+                    && !route.members().is_empty()
+                    && now_ms >= race.next_pacing
+                {
+                    out.records.push(route.refresh(players)?);
+                    race.next_pacing = now_ms.saturating_add(PACING_REFRESH_MS);
+                }
                 continue;
             };
             if !matches!(
@@ -430,7 +498,7 @@ impl PlayerListener {
                     }
                     append(
                         out,
-                        grid.commands
+                        race.route
                             .as_mut()
                             .ok_or(replication::Error::Shape)?
                             .withdraw(players, participant)?,
@@ -528,11 +596,12 @@ impl PlayerListener {
                     grid.outros.remove(&participant);
                 }
             }
-            let Some(commands) = &grid.commands else {
+            let Some(commands) = &race.route else {
                 continue;
             };
             if commands.members().is_empty()
-                || (now_ms < grid.next_pacing && now_ms < grid.next_positions)
+                || matches!(race.phase, Phase::Intro | Phase::Countdown)
+                || (now_ms < race.next_pacing && now_ms < grid.next_positions)
                 || matches!(
                     race.exit,
                     Some(Exit::Restart | Exit::Abandon | Exit::TimedOut)
@@ -560,7 +629,7 @@ impl PlayerListener {
                     &samples,
                     reference,
                 )?;
-            if now_ms >= grid.next_pacing {
+            if now_ms >= race.next_pacing {
                 out.records
                     .extend(commands.pace(players, &measured.skills)?);
                 // Rate-limited to the refresh cadence (2001 ms) per race.
@@ -576,7 +645,7 @@ impl PlayerListener {
                     location_misses = ?measured.misses,
                     "ai pacing group refreshed"
                 );
-                grid.next_pacing = now_ms.saturating_add(2001);
+                race.next_pacing = now_ms.saturating_add(PACING_REFRESH_MS);
             }
             if now_ms >= grid.next_positions && content.has_state(Gm::Positions) {
                 for (participant, position) in progress.positions(&measured.remaining)? {
@@ -745,12 +814,14 @@ impl PlayerListener {
         race: &mut Race,
         out: &mut Out,
     ) -> Result<(), replication::Error> {
+        // The route goes first: the human's goal and the group are released
+        // whether or not the event has opponents.
+        if let Some(mut route) = race.route.take() {
+            append(out, route.clear(players)?);
+        }
         let Some(grid) = &mut race.ai else {
             return Ok(());
         };
-        if let Some(commands) = &mut grid.commands {
-            append(out, commands.clear(players)?);
-        }
         while !grid.racers.members.is_empty() {
             self.event_ai_adopt(players, &mut grid.racers, 0, out)?;
         }

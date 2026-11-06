@@ -29,6 +29,19 @@ use std::{
 
 const MAX_OBSERVERS: usize = 1024;
 
+/// Whether an authored countdown state is over as it starts: its
+/// `CountdownTime` is zero or less. The official host then creates the
+/// countdown sequence already stopping and the client completes it without a
+/// Stop (E1026 585.125 -> 585.159 in the prologue; E1288: every event start
+/// of the five families, all 152 installed countdown states author 0.0). Any
+/// other configuration is not over.
+pub fn countdown_over_at_start(configuration: &data::StateConfiguration) -> bool {
+    matches!(
+        configuration,
+        data::StateConfiguration::Countdown { seconds, .. } if *seconds <= 0.
+    )
+}
+
 fn resolve_endpoints(
     machine: &dyn nfs_world::participant_states::Membership,
     e: data::Endpoint,
