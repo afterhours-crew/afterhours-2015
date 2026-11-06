@@ -5,6 +5,7 @@
 //! In-world restart handshake. State calls use the live startup scene's
 //! serializers; the destination and fade-in layout come from installed content.
 use super::*;
+use crate::net::players::outbound::Stamp;
 use nfs_world::participants::{Call, Lifecycle, Notification};
 
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +34,10 @@ pub(super) struct Instance {
     destination: nfs_content::events::restart::Destination,
     phase: Phase,
     bindings: Option<Bindings>,
+    /// A barrier after the leave pass's output (the game mode's deletion),
+    /// set when that pass commits. The relocation begins only once the
+    /// session has taken everything before it.
+    left: Option<Stamp>,
 }
 impl Instance {
     pub(super) fn new(
@@ -46,6 +51,14 @@ impl Instance {
             destination,
             phase: Phase::Requested,
             bindings: None,
+            left: None,
+        }
+    }
+
+    /// The leave pass committed its output before `barrier`.
+    pub(super) fn leave_committed(&mut self, barrier: Stamp) {
+        if matches!(self.phase, Phase::Requested) && self.left.is_none() {
+            self.left = Some(barrier);
         }
     }
 
@@ -432,6 +445,18 @@ pub(super) fn advance(
             return Err(replication::Error::UnknownObject);
         }
         match instance.phase {
+            // The mode's deletion goes before free roam is left (E994: mode
+            // deleted at +0.582 s, row 7025; STARTUP c2 m1 at +1.381 s, row
+            // 7066). The deletion is a section that waits only for calls
+            // naming the mode, and c2 m1 names neither it nor a section of
+            // the leave pass, so in the leave pass c2 m1 would overtake the
+            // deletion while the session's replication window is full. The
+            // relocation begins once the session took the leave pass's
+            // output; the volume exits follow it as before.
+            Phase::Requested
+                if !instance
+                    .left
+                    .is_some_and(|barrier| listener.outbound.passed(barrier)) => {}
             Phase::Requested => {
                 let scene = participants
                     .exit_bindings()

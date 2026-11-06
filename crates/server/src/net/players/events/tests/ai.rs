@@ -156,16 +156,18 @@ fn restart_populates_the_destination_while_rendering_is_still_loading() {
     h.run(5000, vec![logic(RESTART, target)]);
     h.run(5100, vec![]);
     h.run(5200, vec![h.leave()]);
+    // Free roam is left once the session took the leave pass's output.
+    h.run(5300, vec![]);
     // Activation has retired the old free-roam presentation.
     h.listener.free_roam_presented.clear();
     assert!(h.listener.ai_focus().unwrap().is_empty());
-    h.run(5300, vec![]);
     h.run(5400, vec![]);
     h.run(5500, vec![]);
+    h.run(5600, vec![]);
     assert!(h.listener.ai_focus().unwrap().is_empty());
     let x = h.listener.participants.exit_bindings().unwrap();
     h.run(
-        5600,
+        5700,
         vec![rpc(
             &[x.state_77.scene, p],
             x.state_77.selector,

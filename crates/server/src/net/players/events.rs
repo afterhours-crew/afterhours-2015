@@ -292,6 +292,11 @@ pub(in crate::net) struct State {
     pub(super) failed: bool,
     pub(super) intro_fallbacks: usize,
     restarts: BTreeMap<u16, restart::Instance>,
+    /// Participants back in free roam from a restart's relocation whose
+    /// free-roam presentation has not gone out yet. They stay subscribed, and
+    /// keep the launch's selected set, until it has. Only participants in
+    /// free roam stay listed, so the session's participant bound holds.
+    resumed: BTreeSet<u16>,
     /// Next authored location in this session's event restart grid.
     restart_cursor: BTreeMap<u32, usize>,
     /// Left events whose AI racers are still in the world (`teardown`).
@@ -818,18 +823,28 @@ impl PlayerListener {
             }
         }
         // Free-roam membership.
-        let active: BTreeSet<u16> = self
-            .participants
-            .in_free_roam()
-            .into_iter()
+        let free_roam = self.participants.in_free_roam();
+        // A participant resumed from a restart stays until its presentation
+        // went out, and no longer once it left free roam again.
+        state
+            .resumed
+            .retain(|p| free_roam.contains(p) && !self.free_roam_presented.contains(p));
+        let active: BTreeSet<u16> = free_roam
+            .iter()
+            .copied()
             .filter(|p| {
                 !state.failed
                     && (self.free_roam_presented.contains(p) || self.held_alive.contains_key(p))
             })
             .chain(self.crashing_event_participants().filter(|_| !state.failed))
             // Official restart restores event subscriptions before the final
-            // FreeRoam entry. Do not wait for that entry's presentation marker.
+            // FreeRoam entry. Do not wait for that entry's presentation marker,
+            // nor drop them while the session has not sent it yet: leaving
+            // would unsubscribe the start areas and delete the launch's
+            // eventstartinglogic, which E994 keeps until the restarted accept
+            // (+16.295 s, row 7843).
             .chain(state.restart_resuming().filter(|_| !state.failed))
+            .chain(state.resumed.iter().copied().filter(|_| !state.failed))
             .collect();
         if state.failed {
             let participants: Vec<_> = state.entries.keys().copied().collect();
@@ -1100,6 +1115,7 @@ impl PlayerListener {
             &mut out,
         )? {
             suspended.remove(&participant);
+            state.resumed.insert(participant);
         }
         let scene_membership = self.stage_scene_membership(&mut players, &mut participants)?;
         out.records.extend(scene_membership.records);
@@ -1211,6 +1227,10 @@ impl PlayerListener {
         self.outbound.extend_rpcs(out.rpcs);
         self.queue_entries(out.entries);
         let barrier = self.outbound.barrier();
+        // A restart's relocation follows this pass's output (`restart`).
+        for instance in self.event_state.restarts.values_mut() {
+            instance.leave_committed(barrier);
+        }
         self.pending_teleports
             .retain(|(_, c, _)| !out.withdrawn_teleports.contains(&c.participant));
         self.pending_teleports
