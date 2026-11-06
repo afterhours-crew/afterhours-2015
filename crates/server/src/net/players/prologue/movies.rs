@@ -52,9 +52,9 @@ impl PlayerListener {
         };
         if self.session_backlog >= MAX_PENDING
             || !self.pending_intro_presentation.is_empty()
-            || !self.pending_entries.is_empty()
-            || !self.pending.is_empty()
-            || !self.pending_rpcs.is_empty()
+            || !self.outbound.entries.is_empty()
+            || !self.outbound.sections.is_empty()
+            || !self.outbound.rpcs.is_empty()
         {
             return Ok(());
         }
@@ -86,7 +86,7 @@ impl PlayerListener {
             calls,
             &mut deferred_presentation,
         )?;
-        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len())
+        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
             || deferred_presentation.len()
                 > nfs_world::session::MAX_RPC_QUEUE
                     .saturating_sub(self.pending_intro_presentation.len())
@@ -97,7 +97,7 @@ impl PlayerListener {
         self.pending_intro_presentation
             .extend(deferred_presentation);
         if !calls.is_empty() {
-            self.pending_rpcs.extend(calls);
+            self.outbound.extend_rpcs(calls);
             return Ok(());
         }
         let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {
@@ -175,9 +175,9 @@ impl PlayerListener {
             );
         }
         let sections = sections(records, deleted)?;
-        if sections.len() > MAX_PENDING.saturating_sub(self.pending.len())
+        if sections.len() > MAX_PENDING.saturating_sub(self.outbound.sections.len())
             || calls.len()
-                > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len())
+                > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
         {
             return Ok(());
         }
@@ -186,8 +186,8 @@ impl PlayerListener {
         self.scene_membership = scene_membership.session;
         self.logic_ghosts = logic_ghosts;
         self.intro_movies.insert(participant, active);
-        self.pending.extend(sections);
-        self.pending_rpcs.extend(calls);
+        self.outbound.extend_sections(sections);
+        self.outbound.extend_rpcs(calls);
         Ok(())
     }
 }

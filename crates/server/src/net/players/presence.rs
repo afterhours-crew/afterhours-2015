@@ -105,7 +105,7 @@ impl PlayerListener {
         let Some(content) = self.presence_content() else {
             return Ok(());
         };
-        if self.presence.state.failed() || self.pending.len() >= MAX_PENDING {
+        if self.presence.state.failed() || self.outbound.sections.len() >= MAX_PENDING {
             return Ok(());
         }
         let participants: Vec<u16> = self.players.player_participants().collect();
@@ -122,7 +122,8 @@ impl PlayerListener {
         // step, when it had any): the records leave in its frame when they
         // fit, which keeps their order behind it.
         let merged = self
-            .pending
+            .outbound
+            .sections
             .back()
             .and_then(|back| join_section(back, &records));
         let sections = if merged.is_some() {
@@ -130,7 +131,7 @@ impl PlayerListener {
         } else {
             split_scenes(records, nfs_world::application::OUTBOUND_FRAME_BITS - 96)?
         };
-        if sections.len() > MAX_PENDING.saturating_sub(self.pending.len()) {
+        if sections.len() > MAX_PENDING.saturating_sub(self.outbound.sections.len()) {
             return Ok(());
         }
         for participant in &participants {
@@ -143,9 +144,13 @@ impl PlayerListener {
         self.players = players;
         self.presence.state = state;
         if let Some(merged) = merged {
-            *self.pending.back_mut().ok_or(replication::Error::Shape)? = merged;
+            *self
+                .outbound
+                .sections
+                .back_mut()
+                .ok_or(replication::Error::Shape)? = merged;
         }
-        self.pending.extend(sections);
+        self.outbound.extend_sections(sections);
         Ok(())
     }
 

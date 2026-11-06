@@ -366,7 +366,7 @@ fn crash_start_and_completion_are_atomic_under_queue_pressure_and_repeat() {
             listener.session_backlog = MAX_PENDING;
             listener.advance_crashes(u64::from(cycle) * 5000).unwrap();
             assert_eq!(listener.players.objects().snapshot(), before);
-            assert!(listener.pending_entries.is_empty());
+            assert!(listener.outbound.entries.is_empty());
             assert_eq!(
                 listener.participants.stage(owner.participant),
                 Some(Stage::FreeRoam)
@@ -379,7 +379,7 @@ fn crash_start_and_completion_are_atomic_under_queue_pressure_and_repeat() {
                 listener.participants.stage(owner.participant),
                 Some(Stage::Crashing)
             );
-            let (section, calls) = listener.pending_entries.pop_front().unwrap();
+            let (section, calls) = listener.outbound.entries.pop_front().unwrap();
             transport
                 .queue_replication_after(section.clone(), calls.clone())
                 .unwrap();
@@ -418,13 +418,13 @@ fn crash_start_and_completion_are_atomic_under_queue_pressure_and_repeat() {
                 listener
                     .advance_crashes(u64::from(cycle) * 5000 + 4501)
                     .unwrap();
-                assert!(listener.pending_rpcs.iter().any(|rpc| matches!(
+                assert!(listener.outbound.rpcs.iter().any(|rpc| matches!(
                     rpc, HostRpc::SequenceStop(stop) if stop.sequence == ghost
                 )));
                 if cycle == 2 {
                     // A slow cinematic must be allowed to receive its timer Stop
                     // through the production host's sequence type validation.
-                    let stop = listener.pending_rpcs.pop_front().unwrap();
+                    let stop = listener.outbound.rpcs.pop_front().unwrap();
                     transport
                         .queue_replication_after(returning::empty_section(), vec![stop])
                         .unwrap();
@@ -432,8 +432,8 @@ fn crash_start_and_completion_are_atomic_under_queue_pressure_and_repeat() {
             }
             let wire = completion_frame(owner, ghost, cycle as u8);
             listener
-                .pending_entries
-                .resize(MAX_PENDING - 1, (returning::empty_section(), vec![]));
+                .outbound
+                .resize_entries(MAX_PENDING - 1, (returning::empty_section(), vec![]));
             let crashed = listener.players.objects().snapshot();
             assert!(!listener.frame(Queued {
                 advertised: None,
@@ -445,7 +445,7 @@ fn crash_start_and_completion_are_atomic_under_queue_pressure_and_repeat() {
                 listener.participants.stage(owner.participant),
                 Some(Stage::Crashing)
             );
-            listener.pending_entries.clear();
+            listener.outbound.entries.clear();
             assert!(listener.frame(Queued {
                 advertised: None,
                 frame: cycle as u16,
@@ -459,12 +459,12 @@ fn crash_start_and_completion_are_atomic_under_queue_pressure_and_repeat() {
             assert!(listener.logic_ghosts[&owner.participant].contains_key(&100));
             assert!(!listener.logic_ghosts[&owner.participant].contains_key(&101));
             assert!(!listener.logic_ghosts[&owner.participant].contains_key(&102));
-            assert!(!listener.pending_rpcs.iter().any(|rpc| matches!(
+            assert!(!listener.outbound.rpcs.iter().any(|rpc| matches!(
                 rpc, HostRpc::SequenceStop(stop) if stop.sequence == ghost
             )));
             // Exercise the socket host's reference validation as well as encoding.
             // Recovered statistics events name entities created by this transition.
-            let entries: Vec<_> = listener.pending_entries.drain(..).collect();
+            let entries: Vec<_> = listener.outbound.entries.drain(..).collect();
             assert_eq!(entries.len(), 2);
             assert!(!entries[0].0.records.is_empty());
             assert!(entries[0].1.is_empty());
@@ -489,15 +489,15 @@ fn crash_start_and_completion_are_atomic_under_queue_pressure_and_repeat() {
                 ))
             );
             let complete = listener.players.objects().snapshot();
-            listener.pending_entries.clear();
-            listener.pending.clear();
+            listener.outbound.entries.clear();
+            listener.outbound.sections.clear();
             assert!(listener.frame(Queued {
                 advertised: None,
                 frame: cycle as u16,
                 data: wire.span()
             }));
             assert_eq!(listener.players.objects().snapshot(), complete);
-            assert!(listener.pending_entries.is_empty());
+            assert!(listener.outbound.entries.is_empty());
         }
         assert_eq!(listener.unsupported_rpcs, 0);
     });
@@ -678,8 +678,8 @@ fn accepted_movement_notifies_scoring_and_nitrous_between_echoes() {
                 expected_clock = Some((seconds, now));
             }
             assert_eq!(listener.scoring_state.nitrous[&id].clock, expected_clock);
-            assert_eq!(listener.pending.len(), usize::from(echo));
-            listener.pending.clear();
+            assert_eq!(listener.outbound.sections.len(), usize::from(echo));
+            listener.outbound.sections.clear();
         }
         // A rejected echo cannot commit an input notification or clock. The
         // same revision must remain admissible once output capacity returns.
@@ -687,8 +687,8 @@ fn accepted_movement_notifies_scoring_and_nitrous_between_echoes() {
         let packet = wire(5, 5.2);
         let before = listener.players.objects().snapshot();
         listener
-            .pending
-            .resize(MAX_PENDING, crate::net::players::returning::empty_section());
+            .outbound
+            .resize_sections(MAX_PENDING, crate::net::players::returning::empty_section());
         assert!(!listener.frame(Queued {
             advertised: None,
             frame: 300,
@@ -697,7 +697,7 @@ fn accepted_movement_notifies_scoring_and_nitrous_between_echoes() {
         assert_eq!(listener.players.objects().snapshot(), before);
         assert!(listener.scoring_state.reported.is_empty());
         assert_eq!(listener.scoring_state.nitrous[&id].clock, expected_clock);
-        listener.pending.clear();
+        listener.outbound.sections.clear();
         assert!(listener.frame(Queued {
             advertised: None,
             frame: 300,
@@ -705,7 +705,7 @@ fn accepted_movement_notifies_scoring_and_nitrous_between_echoes() {
         }));
         assert_eq!(listener.scoring_state.reported, BTreeSet::from([id]));
         assert_eq!(listener.scoring_state.nitrous[&id].clock, Some((5.2, 300)));
-        assert_eq!(listener.pending.len(), 1);
+        assert_eq!(listener.outbound.sections.len(), 1);
         assert_eq!(listener.refused, 1);
     });
 }
@@ -748,7 +748,7 @@ fn movement_pulse_between_echoes_survives_and_only_owned_ready_cars_trigger() {
                 frame: revision as u16,
                 data: packet.span()
             }));
-            listener.pending.clear();
+            listener.outbound.sections.clear();
         }
         assert_eq!(listener.crashes.as_ref().unwrap().pending(), vec![owner]);
         // Neither the short crash pulse nor its clearing report were echoed.
@@ -920,15 +920,15 @@ fn exercise_rollover(controlled: bool) {
             listener.world_ms = (offset * 1000.0) as u64 + 10_000;
             let mut transport = transport_with_snapshot(&listener.players);
             listener.advance_crashes(listener.world_ms).unwrap();
-            let (creation, calls) = listener.pending_entries.pop_front().unwrap();
+            let (creation, calls) = listener.outbound.entries.pop_front().unwrap();
             let sequence = creation.records.last().unwrap().id;
             transport.queue_replication_after(creation, calls).unwrap();
             let done = completion_frame(owner, sequence, cycle * stride);
             // Failure to enqueue the complete transition must not expose the
             // loading entity or consume the sequence completion.
             listener
-                .pending_entries
-                .resize(MAX_PENDING - 1, (returning::empty_section(), vec![]));
+                .outbound
+                .resize_entries(MAX_PENDING - 1, (returning::empty_section(), vec![]));
             let before = listener.players.objects().snapshot();
             assert!(!listener.frame(Queued {
                 advertised: None,
@@ -937,7 +937,7 @@ fn exercise_rollover(controlled: bool) {
             }));
             assert_eq!(listener.players.objects().snapshot(), before);
             assert!(!listener.logic_ghosts[&owner.participant].contains_key(&102));
-            listener.pending_entries.clear();
+            listener.outbound.entries.clear();
             assert!(listener.frame(Queued {
                 advertised: None,
                 frame: u16::from(cycle * stride),
@@ -959,13 +959,13 @@ fn exercise_rollover(controlled: bool) {
             assert_ne!(previous_loading, Some(loading));
             previous_loading = Some(loading);
             assert!(
-                listener.pending_entries[0]
+                listener.outbound.entries[0]
                     .0
                     .records
                     .iter()
                     .any(|r| r.id == loading)
             );
-            assert!(listener.pending_entries[0].0.deleted.contains(&sequence));
+            assert!(listener.outbound.entries[0].0.deleted.contains(&sequence));
             assert!(listener.due_teleport(listener.world_ms).is_none());
             let bindings = ResetBindings::from_scene(
                 &listener.players,
@@ -1004,7 +1004,7 @@ fn exercise_rollover(controlled: bool) {
                     .relocating(owner.participant)
             );
             assert!(listener.players.objects().get(loading).is_some());
-            for (section, calls) in listener.pending_entries.drain(..) {
+            for (section, calls) in listener.outbound.entries.drain(..) {
                 transport.queue_replication_after(section, calls).unwrap();
             }
             listener.session_backlog = 1;
@@ -1048,8 +1048,8 @@ fn exercise_rollover(controlled: bool) {
             assert!(foreign_crashes.relocating(owner.participant));
             let completed = ack(cycle * stride + 2);
             listener
-                .pending_entries
-                .resize(MAX_PENDING - 1, (returning::empty_section(), vec![]));
+                .outbound
+                .resize_entries(MAX_PENDING - 1, (returning::empty_section(), vec![]));
             let before = listener.players.objects().snapshot();
             assert!(!listener.frame(Queued {
                 advertised: None,
@@ -1058,7 +1058,7 @@ fn exercise_rollover(controlled: bool) {
             }));
             assert_eq!(listener.players.objects().snapshot(), before);
             assert!(listener.players.objects().get(loading).is_some());
-            listener.pending_entries.clear();
+            listener.outbound.entries.clear();
             assert!(listener.frame(Queued {
                 advertised: None,
                 frame: u16::from(cycle * stride + 2),
@@ -1094,7 +1094,8 @@ fn exercise_rollover(controlled: bool) {
                 listener.advance_crashes(listener.world_ms + 1).unwrap();
                 assert_eq!(listener.players.objects().snapshot(), awaiting);
                 let states: Vec<_> = listener
-                    .pending_entries
+                    .outbound
+                    .entries
                     .iter()
                     .flat_map(|(_, calls)| calls)
                     .filter_map(|rpc| {
@@ -1106,17 +1107,18 @@ fn exercise_rollover(controlled: bool) {
                     })
                     .collect();
                 assert_eq!(states, bindings.arrived(owner.participant));
-                for (section, calls) in listener.pending_entries.drain(..) {
+                for (section, calls) in listener.outbound.entries.drain(..) {
                     transport.queue_replication_after(section, calls).unwrap();
                 }
                 listener.session_backlog = 1;
                 listener.advance_crashes(listener.world_ms + 2).unwrap();
                 assert_eq!(listener.players.objects().snapshot(), awaiting);
-                assert!(listener.pending_entries.is_empty());
+                assert!(listener.outbound.entries.is_empty());
                 listener.session_backlog = 0;
                 listener.advance_crashes(listener.world_ms + 100).unwrap();
                 let ids: Vec<_> = listener
-                    .pending_entries
+                    .outbound
+                    .entries
                     .iter()
                     .flat_map(|(s, _)| &s.records)
                     .filter(|r| {
@@ -1139,39 +1141,39 @@ fn exercise_rollover(controlled: bool) {
                         .pending_arrivals()
                         .is_empty()
                 );
-                for (section, calls) in listener.pending_entries.drain(..) {
+                for (section, calls) in listener.outbound.entries.drain(..) {
                     transport.queue_replication_after(section, calls).unwrap();
                 }
                 listener.advance_crashes(listener.world_ms + 799).unwrap();
-                assert!(listener.pending_entries.is_empty());
+                assert!(listener.outbound.entries.is_empty());
                 listener
-                    .pending_entries
-                    .resize(MAX_PENDING - 1, (returning::empty_section(), vec![]));
+                    .outbound
+                    .resize_entries(MAX_PENDING - 1, (returning::empty_section(), vec![]));
                 let held = listener.players.objects().snapshot();
                 listener.advance_crashes(listener.world_ms + 800).unwrap();
                 assert_eq!(listener.players.objects().snapshot(), held);
-                listener.pending_entries.clear();
+                listener.outbound.entries.clear();
                 listener.advance_crashes(listener.world_ms + 801).unwrap();
                 assert_eq!(controlled_flag(&listener.players), Some(false));
                 assert_eq!(
                     listener.participants.stage(owner.participant),
                     Some(Stage::Crashing)
                 );
-                assert_eq!(listener.pending_entries.len(), 2);
-                assert_eq!(listener.pending_entries[0].0.records[0].id, actor);
-                assert!(listener.pending_entries[0].1.is_empty());
-                assert!(listener.pending_entries[1].0.records.is_empty());
+                assert_eq!(listener.outbound.entries.len(), 2);
+                assert_eq!(listener.outbound.entries[0].0.records[0].id, actor);
+                assert!(listener.outbound.entries[0].1.is_empty());
+                assert!(listener.outbound.entries[1].0.records.is_empty());
                 assert!(
-                    matches!(listener.pending_entries[1].1.as_slice(), [HostRpc::SequenceStop(stop)] if stop.sequence == arrival_id)
+                    matches!(listener.outbound.entries[1].1.as_slice(), [HostRpc::SequenceStop(stop)] if stop.sequence == arrival_id)
                 );
                 assert_eq!(listener.sequence_fallbacks, [0; 3]);
-                for (section, calls) in listener.pending_entries.drain(..) {
+                for (section, calls) in listener.outbound.entries.drain(..) {
                     transport.queue_replication_after(section, calls).unwrap();
                 }
                 let completion = completion_frame(owner, arrival_id, cycle * stride + 3);
                 listener
-                    .pending_entries
-                    .resize(MAX_PENDING - 1, (returning::empty_section(), vec![]));
+                    .outbound
+                    .resize_entries(MAX_PENDING - 1, (returning::empty_section(), vec![]));
                 let held = listener.players.objects().snapshot();
                 assert!(!listener.frame(Queued {
                     advertised: None,
@@ -1186,7 +1188,7 @@ fn exercise_rollover(controlled: bool) {
                         .unwrap()
                         .arriving(owner.participant)
                 );
-                listener.pending_entries.clear();
+                listener.outbound.entries.clear();
                 assert!(listener.frame(Queued {
                     advertised: None,
                     frame: u16::from(cycle * stride + 3),
@@ -1210,7 +1212,7 @@ fn exercise_rollover(controlled: bool) {
             assert!(listener.logic_ghosts[&owner.participant].contains_key(&100));
             assert!(!listener.logic_ghosts[&owner.participant].contains_key(&102));
             assert!(listener.players.objects().get(loading).is_none());
-            let entries: Vec<_> = listener.pending_entries.drain(..).collect();
+            let entries: Vec<_> = listener.outbound.entries.drain(..).collect();
             assert_eq!(entries.len(), 2);
             assert!(
                 entries[0]
@@ -1250,7 +1252,7 @@ fn exercise_rollover(controlled: bool) {
                 data: duplicate.span()
             }));
             assert_eq!(listener.players.objects().len(), count);
-            assert!(listener.pending_entries.is_empty());
+            assert!(listener.outbound.entries.is_empty());
             if let Some(arrival) = arrival_id {
                 let duplicate = completion_frame(owner, arrival, cycle * stride + 5);
                 assert!(listener.frame(Queued {
@@ -1258,10 +1260,10 @@ fn exercise_rollover(controlled: bool) {
                     frame: u16::from(cycle * stride + 5),
                     data: duplicate.span()
                 }));
-                assert!(listener.pending_entries.is_empty());
+                assert!(listener.outbound.entries.is_empty());
                 assert_eq!(listener.players.objects().len(), count);
             }
-            listener.pending.clear();
+            listener.outbound.sections.clear();
         }
         assert_eq!(listener.unsupported_rpcs, 0);
     });
@@ -1293,7 +1295,7 @@ fn crash_without_history_uses_installed_road_spawn_and_rejects_invalid_clock() {
             .observe_vehicle(&listener.players, owner, id, &sample, true, None)
             .unwrap();
         listener.advance_crashes(1).unwrap();
-        let (creation, _) = listener.pending_entries.pop_front().unwrap();
+        let (creation, _) = listener.outbound.entries.pop_front().unwrap();
         let sequence = creation.records.last().unwrap().id;
         let body = Completed {
             sequence,
@@ -1384,7 +1386,7 @@ fn reports_arriving_between_sub_ticks_keep_their_receive_time() {
                 data: packet.span(),
             }));
             listener.received_ms = None;
-            listener.pending.clear();
+            listener.outbound.sections.clear();
         }
         let revision = |p: Option<&Physics>| p.map(|p| p.identity_words[2]);
         let tick = 1_000.0 + 1_000.0 / 30.0;
@@ -1468,7 +1470,7 @@ fn the_walk_pose_is_the_keyframed_step_towards_the_report() {
                 data: packet.span(),
             }));
             listener.received_ms = None;
-            listener.pending.clear();
+            listener.outbound.sections.clear();
         }
         let latest = listener
             .players

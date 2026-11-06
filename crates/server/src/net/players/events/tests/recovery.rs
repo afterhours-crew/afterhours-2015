@@ -140,7 +140,8 @@ fn crash(h: &mut Harness, base: u32, time: f64) -> (u16, crash::route::Key) {
         .unwrap();
     let sequence = h
         .listener
-        .pending_entries
+        .outbound
+        .entries
         .pop_back()
         .unwrap()
         .0
@@ -170,7 +171,7 @@ fn no_crash(h: &mut Harness, revision: u32, now: u64) {
         h.listener.participants.stage(h.participant),
         Some(Stage::FreeRoam)
     );
-    assert!(h.listener.pending_entries.is_empty());
+    assert!(h.listener.outbound.entries.is_empty());
 }
 
 #[test]
@@ -232,7 +233,7 @@ fn a_latched_crash_yields_to_same_frame_finish_and_is_discarded_under_queue_pres
     assert!(h.listener.crashes.as_ref().unwrap().pending().is_empty());
     h.listener.session_backlog = 0;
     h.listener.advance_crashes(10400).unwrap();
-    assert!(h.listener.pending_entries.is_empty());
+    assert!(h.listener.outbound.entries.is_empty());
     assert_eq!(h.race().sequence.unwrap().1, outro);
     assert_eq!(h.listener.scoring_state.pending_awards.len(), 1);
 }
@@ -262,8 +263,8 @@ fn a_running_crash_finishes_before_outro_publication_without_delaying_finish_ran
     // (The step's deletions now share its last section, so its output takes
     // one section: no free slot at all keeps it out.)
     h.listener
-        .pending
-        .resize(MAX_PENDING, packed(Vec::new(), Vec::new()));
+        .outbound
+        .resize_sections(MAX_PENDING, packed(Vec::new(), Vec::new()));
     h.run(11250, vec![]);
     assert!(h.race().pending_outro.is_some());
     assert!(h.race().sequence.is_none());
@@ -421,7 +422,7 @@ fn repeated_moving_recovery_keeps_identity_progress_and_opponents_then_finishes_
         assert!(!crashes.finish_relocation(o).unwrap());
         h.listener.participants.recovered(h.participant).unwrap();
     }
-    h.listener.pending_entries.clear();
+    h.listener.outbound.entries.clear();
     h.listener.logic = Harness::new().listener.logic;
     h.run(31000, vec![h.checkpoint(6, 31.)]);
     assert_eq!(h.race().game_mode, gm);
@@ -465,11 +466,11 @@ fn finish_abandon_and_restart_remove_boost_before_completion_or_queued_delivery(
                 .unwrap()
                 .exit = Some(exit);
             if let Some(command) = command {
-                h.listener.pending_entries.clear();
-                h.listener.pending_rpcs.clear();
-                h.listener.pending.clear();
+                h.listener.outbound.entries.clear();
+                h.listener.outbound.rpcs.clear();
+                h.listener.outbound.sections.clear();
                 h.listener.pending_content.clear();
-                h.listener.pending_teleports.push_back((0, command));
+                h.listener.push_teleport(0, command);
                 assert_eq!(h.listener.due_teleport(20000).unwrap().speed, 0.);
             } else {
                 assert!(complete(&mut h, sequence).is_none());
@@ -510,7 +511,8 @@ fn recovery_histories_are_session_local_and_a_new_game_mode_cannot_reuse_one() {
     second.listener.advance_crashes(10500).unwrap();
     let other_sequence = second
         .listener
-        .pending_entries
+        .outbound
+        .entries
         .pop_back()
         .unwrap()
         .0
@@ -561,7 +563,8 @@ fn route_sampling_excludes_only_the_native_airborne_state() {
     h.listener.advance_crashes(10500).unwrap();
     let sequence = h
         .listener
-        .pending_entries
+        .outbound
+        .entries
         .pop_back()
         .unwrap()
         .0

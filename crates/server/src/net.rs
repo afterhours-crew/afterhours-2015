@@ -997,9 +997,9 @@ fn queue_owned(
     // A reliable boundary after result reporting prevents a later mode
     // deletion from overtaking its Speedwall handoff under queue pressure.
     while listener.pending_content.is_empty()
-        && listener.pending.is_empty()
-        && listener.pending_rpcs.is_empty()
-        && listener.pending_entries.is_empty()
+        && listener.outbound.sections.is_empty()
+        && listener.outbound.rpcs.is_empty()
+        && listener.outbound.entries.is_empty()
     {
         let Some(progress) = listener.pending_speedwalls.front() else {
             break;
@@ -1139,17 +1139,21 @@ fn world_ticks(
     Ok(())
 }
 
-/// Move the listener's owned output into the session in client order:
-/// content, replication, notifications, then entries. A full session window
-/// pauses a queue until a later pass; any other refusal is final, because the
-/// client cannot continue without the refused output. The world loop and the
-/// listener tests share this code.
+/// Move the listener's owned output into the session: content first, then
+/// sections, entries and notifications in production order (see
+/// `players::outbound`). A full session window pauses a queue until a later
+/// pass; any other refusal is final, because the client cannot continue
+/// without the refused output. The world loop and the listener tests share
+/// this code.
 fn flush_owned(
     listener: &mut players::PlayerListener,
     host: &mut Host,
     connection: u32,
 ) -> Result<(), Refused> {
     listener.prune_distance_publications();
+    listener.outbound.set_clock(listener.world_ms);
+    // Output produced from here on follows everything already waiting.
+    listener.outbound.seal();
     while let Some(message) = listener.pending_content.front() {
         let Ok(bytes) = message.encode() else {
             return Err(Refused {
@@ -1173,87 +1177,93 @@ fn flush_owned(
             }
         }
     }
-    while listener.pending_content.is_empty() {
-        let Some(section) = listener.pending.front() else {
-            break;
-        };
-        match host.queue_replication(section.clone()) {
-            Ok(()) => {
-                info!(
-                    connection,
-                    records = section.records.len(),
-                    "owned replication queued"
-                );
-                listener.pending.pop_front();
-            }
-            Err(nfs_world::session::Error::Application(application::Error::Window)) => break,
-            Err(error) => {
-                return Err(Refused {
-                    queue: "replication",
-                    error: Some(error),
-                    entry: Some(Box::new((section.clone(), Vec::new()))),
-                });
+    if !listener.pending_content.is_empty() {
+        return Ok(());
+    }
+    // Sections, entries and notifications leave in production order, each as
+    // soon as nothing produced earlier that it depends on still waits (see
+    // `players::outbound`): a notification no longer waits for unrelated
+    // sections, including sections produced after it, which a sustained
+    // inflow never let empty (E1282: no notification for 20.7 s and 20.1 s).
+    // A full session window pauses that kind for this pass only.
+    let (mut lane_open, mut rpcs_open) = (true, true);
+    while let Some(ready) = listener.outbound.ready(lane_open, rpcs_open) {
+        match ready {
+            players::outbound::Ready::Lane => match listener.outbound.lane_head() {
+                Some(players::outbound::LaneHead::Section(section)) => {
+                    match host.queue_replication(section.clone()) {
+                        Ok(()) => {
+                            info!(
+                                connection,
+                                records = section.records.len(),
+                                "owned replication queued"
+                            );
+                            listener.outbound.pop_lane();
+                        }
+                        Err(nfs_world::session::Error::Application(application::Error::Window)) => {
+                            lane_open = false;
+                        }
+                        Err(error) => {
+                            return Err(Refused {
+                                queue: "replication",
+                                error: Some(error),
+                                entry: Some(Box::new((section.clone(), Vec::new()))),
+                            });
+                        }
+                    }
+                }
+                Some(players::outbound::LaneHead::Entry((section, before))) => {
+                    match host.queue_replication_after(section.clone(), before.clone()) {
+                        Ok(()) => {
+                            info!(
+                                connection,
+                                notifications = before.len(),
+                                records = section.records.len(),
+                                deleted = section.deleted.len(),
+                                calls = ?before
+                                    .iter()
+                                    .map(players::describe_host_rpc)
+                                    .collect::<Vec<_>>(),
+                                "owned entry notifications and replication queued together"
+                            );
+                            listener.entry_sent();
+                        }
+                        Err(nfs_world::session::Error::Application(application::Error::Window)) => {
+                            lane_open = false;
+                        }
+                        Err(error) => {
+                            return Err(Refused {
+                                queue: "entry transition",
+                                error: Some(error),
+                                entry: Some(Box::new((section.clone(), before.clone()))),
+                            });
+                        }
+                    }
+                }
+                None => lane_open = false,
+            },
+            players::outbound::Ready::Rpc => {
+                let Some(&reply) = listener.outbound.rpcs.front() else {
+                    rpcs_open = false;
+                    continue;
+                };
+                match host.queue_rpc(reply) {
+                    Ok(()) => listener.rpc_sent(),
+                    Err(nfs_world::session::Error::Application(application::Error::Window)) => {
+                        rpcs_open = false;
+                    }
+                    Err(error) => {
+                        return Err(Refused {
+                            queue: "RPC notification",
+                            error: Some(error),
+                            entry: None,
+                        });
+                    }
+                }
             }
         }
     }
-    // Notifications follow every earlier creation, deletion and state change,
-    // but not plain motion and map snapshots: under a sustained motion inflow
-    // the section queue never empties, and waiting for it starved race
-    // progress, positions and deadlines for 18 s (E1282). The host carries
-    // them with its next replication frames once their objects are sent.
-    while listener.pending_content.is_empty()
-        && listener
-            .pending
-            .iter()
-            .all(nfs_world::session::snapshots_only)
-    {
-        let Some(&reply) = listener.pending_rpcs.front() else {
-            break;
-        };
-        match host.queue_rpc(reply) {
-            Ok(()) => listener.rpc_sent(),
-            Err(nfs_world::session::Error::Application(application::Error::Window)) => break,
-            Err(error) => {
-                return Err(Refused {
-                    queue: "RPC notification",
-                    error: Some(error),
-                    entry: None,
-                });
-            }
-        }
-    }
-    while listener.pending_content.is_empty()
-        && listener.pending.is_empty()
-        && listener.pending_rpcs.is_empty()
-    {
-        let Some((section, before)) = listener.pending_entries.front() else {
-            break;
-        };
-        match host.queue_replication_after(section.clone(), before.clone()) {
-            Ok(()) => {
-                info!(
-                    connection,
-                    notifications = before.len(),
-                    records = section.records.len(),
-                    deleted = section.deleted.len(),
-                    calls = ?before
-                        .iter()
-                        .map(players::describe_host_rpc)
-                        .collect::<Vec<_>>(),
-                    "owned entry notifications and replication queued together"
-                );
-                listener.entry_sent();
-            }
-            Err(nfs_world::session::Error::Application(application::Error::Window)) => break,
-            Err(error) => {
-                return Err(Refused {
-                    queue: "entry transition",
-                    error: Some(error),
-                    entry: Some(Box::new((section.clone(), before.clone()))),
-                });
-            }
-        }
-    }
+    listener.report_long_wait(connection);
     Ok(())
 }
 
@@ -1812,6 +1822,7 @@ pub async fn run_world<I: WorldIo>(
                 budget_ms = WORLD_TICK.as_millis() as u64,
                 stages = ?summary.stage_ms(),
                 load = ?listener.loop_load(),
+                refusals = ?listener.refusals(),
                 replication = ?host.replication_progress(),
                 "world loop timing");
         }

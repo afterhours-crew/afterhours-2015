@@ -240,7 +240,7 @@ impl PlayerListener {
                 index += 1;
                 continue;
             }
-            if self.pending_entries.len() + 3 > MAX_PENDING {
+            if self.outbound.entries.len() + 3 > MAX_PENDING {
                 return;
             }
             let result = if teardown_due && pending.intro {
@@ -327,7 +327,7 @@ impl PlayerListener {
             &mut deferred,
         )?;
         let entries = Self::garage_entries(out.records, out.deleted, out.calls)?;
-        if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len())
+        if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len())
             || deferred.len() > MAX_PENDING.saturating_sub(self.pending_intro_presentation.len())
         {
             return Ok(false);

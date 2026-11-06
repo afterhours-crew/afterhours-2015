@@ -179,8 +179,8 @@ impl PlayerListener {
             return Ok(());
         };
         // Scene creations and ordered handoffs must precede these calls.
-        if !self.pending_entries.is_empty()
-            || !self.pending.is_empty()
+        if !self.outbound.entries.is_empty()
+            || !self.outbound.sections.is_empty()
             || self.session_backlog >= MAX_PENDING
         {
             return Ok(());
@@ -188,12 +188,12 @@ impl PlayerListener {
         let ids = stored(loaded)?;
         let mut next = self.seen_points.clone();
         next.bind(participant, endpoint);
-        let capacity = nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len());
+        let capacity = nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len());
         let calls = next.publish(&ids, capacity);
         for call in &calls {
             call.encode()?;
         }
-        self.pending_rpcs.extend(calls);
+        self.outbound.extend_rpcs(calls);
         self.seen_points = next;
         Ok(())
     }

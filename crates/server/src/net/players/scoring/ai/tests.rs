@@ -160,8 +160,8 @@ fn ai_scoring_keeps_carless_sessions_projects_authored_flags_and_retires() {
     listener.advance_scoring(0).unwrap();
     let participant = *listener.scoring_state.ai.keys().next().unwrap();
     assert_eq!(listener.players.objects().snapshot(), before);
-    assert!(listener.pending.is_empty());
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.sections.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     assert!(listener.scoring_state.ai[&participant].car.is_none());
     let content = listener.scoring.clone().unwrap();
     let property = &content.installed().ai.boolean_sets[0].property;
@@ -263,8 +263,8 @@ fn ai_scoring_failed_start_rolls_back_and_unknown_population_rejects() {
     assert_eq!(listener.players.objects().snapshot(), before);
     assert!(listener.scoring_state.ai.is_empty());
     assert!(listener.scoring_state.dirty.is_empty());
-    assert!(listener.pending.is_empty());
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.sections.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     listener.scoring = Some(good);
     listener.advance_scoring(1).unwrap();
     assert_eq!(listener.scoring_state.ai.len(), 1);
@@ -349,12 +349,12 @@ fn ai_scoring_has_no_client_query_target_and_retires_after_population() {
         .remove_ai_for_connection(HOST_SELECTOR as u8)
         .unwrap();
     assert!(removed.deleted.contains(&participant));
-    listener.pending.clear();
+    listener.outbound.sections.clear();
     listener.advance_scoring(2).unwrap();
     assert!(listener.scoring_state.ai.is_empty());
     assert!(listener.scoring_state.dirty.is_empty());
     assert!(
-        listener.pending.is_empty(),
+        listener.outbound.sections.is_empty(),
         "local scoring retirement must not publish an extra deletion"
     );
 }
@@ -449,15 +449,16 @@ fn ai_scoring_waits_for_join_before_reading_owned_population() {
     for now in [0, 1, 2] {
         listener.advance_scoring(now).unwrap();
         assert!(listener.scoring_state.ai.is_empty());
-        assert!(listener.pending.is_empty());
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.sections.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
     }
     listener.players = joined;
     listener.advance_scoring(3).unwrap();
     assert_eq!(listener.scoring_state.ai.len(), 1);
     assert_eq!(
         listener
-            .pending
+            .outbound
+            .sections
             .iter()
             .flat_map(|s| &s.records)
             .filter(|r| r.initial.is_some())
@@ -481,13 +482,13 @@ fn ai_scoring_waits_for_publication_capacity_and_resumes_once() {
     let (mut listener, _) = fixture();
     let before = listener.players.objects().snapshot();
     for _ in 0..MAX_PENDING {
-        listener.pending.push_back(packed(vec![], vec![]));
+        listener.outbound.push_section(packed(vec![], vec![]));
     }
     listener.advance_scoring(0).unwrap();
     assert!(listener.scoring_state.ai.is_empty());
     assert_eq!(listener.players.objects().snapshot(), before);
-    assert!(listener.pending_rpcs.is_empty());
-    listener.pending.clear();
+    assert!(listener.outbound.rpcs.is_empty());
+    listener.outbound.sections.clear();
     listener.advance_scoring(1).unwrap();
     assert_eq!(listener.scoring_state.ai.len(), 1);
     let (&participant, live) = listener.scoring_state.ai.first_key_value().unwrap();
@@ -497,7 +498,7 @@ fn ai_scoring_waits_for_publication_capacity_and_resumes_once() {
         format!("{:?}", listener.scoring_state.ai[&participant].session),
         before_session
     );
-    assert!(listener.pending.is_empty());
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.sections.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     assert_eq!(listener.players.objects().snapshot(), before);
 }

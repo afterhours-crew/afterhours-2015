@@ -122,7 +122,7 @@ fn unrelated_waypoint_crossings_from_delegated_racers_are_inert() {
                     .unsupported_operations,
                 0
             );
-            assert!(listener.pending_rpcs.is_empty());
+            assert!(listener.outbound.rpcs.is_empty());
             assert_eq!(listener.players.objects().snapshot(), before);
             crate::net::players::test_wire::flush(&mut listener, &mut host).unwrap();
         }
@@ -194,7 +194,7 @@ fn story_opponents_are_delegated_and_retire_after_departures_atomically() {
             0,
             0b1101101,
         );
-        listener.pending_entries.resize(
+        listener.outbound.resize_entries(
             MAX_PENDING,
             (super::super::returning::empty_section(), vec![]),
         );
@@ -206,21 +206,29 @@ fn story_opponents_are_delegated_and_retire_after_departures_atomically() {
         assert!(send(&mut listener, 0, 47, leave.span()));
         assert!(listener.intro_modes[&owner.participant].0.has_left());
         assert!(listener.delegated_ai(&listener.players).is_empty());
-        assert!(listener.pending.iter().all(|s| s.deleted.is_empty()));
+        assert!(
+            listener
+                .outbound
+                .sections
+                .iter()
+                .all(|s| s.deleted.is_empty())
+        );
         let first_delete = listener
-            .pending_entries
+            .outbound
+            .entries
             .iter()
             .position(|(s, _)| !s.deleted.is_empty())
             .unwrap();
         assert!(first_delete > 0);
         let departures = listener
-            .pending_entries
+            .outbound
+            .entries
             .iter()
             .take(first_delete)
             .flat_map(|(_, calls)| calls)
             .count();
         assert!(departures >= 4);
-        for (section, calls) in &listener.pending_entries {
+        for (section, calls) in &listener.outbound.entries {
             assert!(
                 nfs_world::session::replication_frame(section, calls, 0)
                     .unwrap()
@@ -230,7 +238,7 @@ fn story_opponents_are_delegated_and_retire_after_departures_atomically() {
         }
         drain(&mut listener);
         assert!(send(&mut listener, 1, 47, leave.span()));
-        assert!(listener.pending_entries.is_empty());
+        assert!(listener.outbound.entries.is_empty());
         assert_eq!(
             listener.optional_map_failures, [0; 3],
             "retirement must be coherent, not merely contained"
@@ -379,23 +387,23 @@ fn sequences_checked(listener: &mut PlayerListener, after_ms: u64) {
 /// loop does (replication first, then RPCs, then entries); returns the calls.
 pub(in crate::net::players) fn send_all(listener: &mut PlayerListener) -> Vec<HostRpc> {
     listener.pending_content.clear();
-    listener.pending.clear();
+    listener.outbound.sections.clear();
     let mut sent = Vec::new();
-    while let Some(&rpc) = listener.pending_rpcs.front() {
+    while let Some(&rpc) = listener.outbound.rpcs.front() {
         listener.rpc_sent();
         sent.push(rpc);
     }
-    while let Some((_, calls)) = listener.pending_entries.front() {
+    while let Some((_, calls)) = listener.outbound.entries.front() {
         sent.extend(calls.iter().copied());
         listener.entry_sent();
     }
     sent
 }
 pub(super) fn drain(listener: &mut PlayerListener) {
-    listener.pending.clear();
-    listener.pending_rpcs.clear();
+    listener.outbound.sections.clear();
+    listener.outbound.rpcs.clear();
     listener.pending_content.clear();
-    listener.pending_entries.clear();
+    listener.outbound.entries.clear();
 }
 /// Exercise the same update entry point as the live world connection, with
 /// ordinary garage presentation configured but never spawned by the intro.
@@ -653,7 +661,7 @@ fn intro_teleport_entry_precedes_car_creation_and_the_command_waits_for_readines
     );
     assert!(listener.pending_teleports.is_empty());
     let teleport = listener.participants.intro_bindings().unwrap().teleport;
-    assert!(listener.pending_rpcs.iter().chain(listener.pending_entries.iter().flat_map(|(_, calls)| calls)).any(|call|
+    assert!(listener.outbound.rpcs.iter().chain(listener.outbound.entries.iter().flat_map(|(_, calls)| calls)).any(|call|
         matches!(call, HostRpc::Participant(n) if n.participant == participant && n.endpoint == teleport && n.call == nfs_world::participants::Call::Enter)));
     crate::net::players::test_wire::flush(&mut listener, &mut host).unwrap();
     tick_with_normal_presentation(&mut listener).unwrap();
@@ -789,7 +797,7 @@ fn ready_for_selection_with_return_confirmation(
         .unwrap();
     assert!(listener.opening.ghost(participant).is_none());
     assert!(!listener.pending_content.is_empty());
-    for section in &listener.pending {
+    for section in &listener.outbound.sections {
         assert_eq!(section.setup, Some(Setup::RawEscape([0; 3])));
         assert!(section.frame().unwrap().len() <= nfs_world::application::OUTBOUND_FRAME_BITS);
     }
@@ -884,10 +892,10 @@ fn ready_for_selection_with_return_confirmation(
         call: nfs_world::participants::Call::Enter,
     });
     assert!(
-        !listener.pending_rpcs.contains(&opening_enter),
+        !listener.outbound.rpcs.contains(&opening_enter),
         "opening entry must wait for sequence creation publication"
     );
-    listener.pending_entries.resize(
+    listener.outbound.resize_entries(
         MAX_PENDING,
         (super::super::returning::empty_section(), Vec::new()),
     );
@@ -897,20 +905,22 @@ fn ready_for_selection_with_return_confirmation(
     tick_with_normal_presentation(&mut listener).unwrap();
     let ghost = listener.opening.ghost(participant).unwrap();
     let creation = listener
-        .pending_entries
+        .outbound
+        .entries
         .iter()
         .position(|(section, _)| section.records.iter().any(|r| r.id == ghost))
         .expect("opening creation is an ordered entry");
     let entered = listener
-        .pending_entries
+        .outbound
+        .entries
         .iter()
         .position(|(_, calls)| calls.contains(&opening_enter))
         .expect("opening entry is queued after creation");
     assert!(creation < entered);
-    assert!(!listener.pending_rpcs.contains(&opening_enter));
+    assert!(!listener.outbound.rpcs.contains(&opening_enter));
     drain(&mut listener);
     tick_with_normal_presentation(&mut listener).unwrap();
-    assert!(listener.pending.is_empty());
+    assert!(listener.outbound.sections.is_empty());
     let signal = nfs_world::logic::Message::Reached {
         event: 37,
         target: nfs_world::logic::EntityRef { ghost, entity: 1 },
@@ -921,7 +931,8 @@ fn ready_for_selection_with_return_confirmation(
     assert!(send(&mut listener, 3, 82, signal.span()));
     assert!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .any(|r| matches!(r,HostRpc::SequenceStop(stop) if stop.sequence==ghost))
     );
@@ -931,8 +942,8 @@ fn ready_for_selection_with_return_confirmation(
         participant,
     });
     listener
-        .pending
-        .resize(MAX_PENDING, super::super::returning::empty_section());
+        .outbound
+        .resize_sections(MAX_PENDING, super::super::returning::empty_section());
     assert!(!send(&mut listener, 4, 47, completed.span()));
     assert_eq!(
         listener.participants.stage(participant),
@@ -948,7 +959,7 @@ fn ready_for_selection_with_return_confirmation(
     assert!(listener.players.objects().get(ghost).is_none());
     drain(&mut listener);
     assert!(send(&mut listener, 5, 47, completed.span()));
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     assert_eq!(*items, before);
     assert_eq!(
         listener
@@ -959,8 +970,8 @@ fn ready_for_selection_with_return_confirmation(
     // Mode/sequence/goals publication waits for both replication and RPC space.
     let before_mode = listener.players.objects().snapshot();
     listener
-        .pending
-        .resize(MAX_PENDING, super::super::returning::empty_section());
+        .outbound
+        .resize_sections(MAX_PENDING, super::super::returning::empty_section());
     tick_with_normal_presentation(&mut listener).unwrap();
     assert_eq!(listener.players.objects().snapshot(), before_mode);
     assert!(listener.intro_modes.is_empty());
@@ -991,7 +1002,7 @@ fn ready_for_selection_with_return_confirmation(
     let drive_sequence = roots[0];
     drain(&mut listener);
     tick_with_normal_presentation(&mut listener).unwrap();
-    assert!(listener.pending.is_empty());
+    assert!(listener.outbound.sections.is_empty());
     assert!(!listener.free_roam_presented.contains(&participant));
     assert!(listener.desired_scoring(false).is_empty());
     // Normal crash recovery must not take over the story's temporary car when
@@ -1073,7 +1084,8 @@ fn ready_for_selection_with_return_confirmation(
     assert!(send(&mut listener, 6, 82, signal.span()));
     assert_eq!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .filter(|r| matches!(r,HostRpc::SequenceStop(s) if s.sequence==drive_sequence))
             .count(),
@@ -1081,8 +1093,8 @@ fn ready_for_selection_with_return_confirmation(
     );
     drain(&mut listener);
     listener
-        .pending
-        .resize(MAX_PENDING, super::super::returning::empty_section());
+        .outbound
+        .resize_sections(MAX_PENDING, super::super::returning::empty_section());
     assert!(!send(&mut listener, 7, 47, completed.span()));
     assert!(
         goals
@@ -1102,7 +1114,8 @@ fn ready_for_selection_with_return_confirmation(
     // the official completion frame, the sequence and goal deletions travel
     // with the solo-route creation in one sendable section.
     let completion = listener
-        .pending
+        .outbound
+        .sections
         .iter()
         .find(|s| s.deleted.contains(&drive_sequence))
         .unwrap();
@@ -1115,7 +1128,8 @@ fn ready_for_selection_with_return_confirmation(
             .any(|r| matches!(r.initial, Some(replication::Initial::GotoWaypointGoal(_))))
     );
     let methods = listener
-        .pending_rpcs
+        .outbound
+        .rpcs
         .iter()
         .filter_map(|r| match r {
             HostRpc::GameMode(c) => Some((c.selector, c.method)),
@@ -1141,7 +1155,7 @@ fn ready_for_selection_with_return_confirmation(
     let before_duplicate = listener.players.objects().snapshot();
     drain(&mut listener);
     assert!(send(&mut listener, 8, 47, completed.span()));
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     assert_eq!(*items, before);
     assert_eq!(listener.players.objects().snapshot(), before_duplicate);
     // The route clock starts at driving entry, not process or mode creation time.
@@ -1187,30 +1201,30 @@ fn ready_for_selection_with_return_confirmation(
             47,
             crossing(car, seconds).span()
         ));
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
         assert_eq!(listener.players.objects().snapshot(), before_duplicate);
     }
     let accepted = crossing(vehicle.into(), 7.);
     listener
-        .pending
-        .resize(MAX_PENDING, super::super::returning::empty_section());
+        .outbound
+        .resize_sections(MAX_PENDING, super::super::returning::empty_section());
     assert!(!send(&mut listener, 11, 47, accepted.span()));
     assert_eq!(listener.players.objects().snapshot(), before_duplicate);
     drain(&mut listener);
     assert!(send(&mut listener, 11, 47, accepted.span()));
-    assert!(listener.pending_rpcs.iter().any(|r| matches!(r,HostRpc::GameMode(c) if c.method==2 && c.arguments==nfs_world::game_mode::Arguments::Progress { passed:0,next:0,seconds:2f32.to_bits(),lap:2 })));
+    assert!(listener.outbound.rpcs.iter().any(|r| matches!(r,HostRpc::GameMode(c) if c.method==2 && c.arguments==nfs_world::game_mode::Arguments::Progress { passed:0,next:0,seconds:2f32.to_bits(),lap:2 })));
     assert!(!listener.intro_modes[&participant].0.arrived());
     let finished_world = listener.players.objects().snapshot();
     drain(&mut listener);
     assert!(send(&mut listener, 12, 47, accepted.span()));
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     assert_eq!(listener.players.objects().snapshot(), finished_world);
     listener.world_ms = 107_499;
     tick_with_normal_presentation(&mut listener).unwrap();
     assert!(!listener.intro_modes[&participant].0.arrived());
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     listener.world_ms = 107_500;
-    listener.pending_rpcs.resize(
+    listener.outbound.resize_rpcs(
         nfs_world::session::MAX_RPC_QUEUE,
         HostRpc::SequenceStop(nfs_world::sequences::Stop {
             sequence: drive_sequence,
@@ -1224,7 +1238,8 @@ fn ready_for_selection_with_return_confirmation(
     assert!(listener.intro_modes[&participant].0.arrived());
     assert_eq!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .filter_map(|r| match r {
                 HostRpc::GameMode(c) => Some((c.selector, c.method)),
@@ -1235,7 +1250,7 @@ fn ready_for_selection_with_return_confirmation(
     );
     drain(&mut listener);
     tick_with_normal_presentation(&mut listener).unwrap();
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     let returning = listener.participants.return_bindings().unwrap();
     let mut preview_source = crate::vehicle_content::population::tests::previews(
         &listener.vehicles.as_ref().unwrap().layout,
@@ -1261,7 +1276,7 @@ fn ready_for_selection_with_return_confirmation(
         .unwrap()
         .poll_capacity(listener.world_ms, 0)
         .unwrap();
-    listener.pending_entries.resize(
+    listener.outbound.resize_entries(
         MAX_PENDING,
         (super::super::returning::empty_section(), vec![]),
     );
@@ -1313,9 +1328,10 @@ fn ready_for_selection_with_return_confirmation(
     assert!(send(&mut listener, 13, 47, enter.span()));
     let streaming_was_sent = confirm_return
         && listener
-            .pending
+            .outbound
+            .sections
             .iter()
-            .chain(listener.pending_entries.iter().map(|(s, _)| s))
+            .chain(listener.outbound.entries.iter().map(|(s, _)| s))
             .flat_map(|s| &s.records)
             .any(|record| {
                 record.id == loading
@@ -1404,9 +1420,16 @@ fn ready_for_selection_with_return_confirmation(
     // The mission chapter's row fires on the intro progression logic, once.
     assert_eq!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
-            .chain(listener.pending_entries.iter().flat_map(|(_, calls)| calls))
+            .chain(
+                listener
+                    .outbound
+                    .entries
+                    .iter()
+                    .flat_map(|(_, calls)| calls)
+            )
             .filter(|r| matches!(r, HostRpc::Event(f)
                 if f.target.entity == 2 && f.event == 16 && f.player.is_none()))
             .count(),
@@ -1433,9 +1456,10 @@ fn ready_for_selection_with_return_confirmation(
     );
     assert!(
         listener
-            .pending
+            .outbound
+            .sections
             .iter()
-            .chain(listener.pending_entries.iter().map(|(s, _)| s))
+            .chain(listener.outbound.entries.iter().map(|(s, _)| s))
             .flat_map(|s| &s.records)
             .any(|record| record.id == loading
                 && matches!(&record.update, replication::Update::Entity { fields, .. }
@@ -1489,7 +1513,8 @@ fn ready_for_selection_with_return_confirmation(
         .owned_actor(HOST_SELECTOR as u8, listener.persona, participant)
         .unwrap();
     let flat: Vec<&replication::Record> = listener
-        .pending_entries
+        .outbound
+        .entries
         .iter()
         .flat_map(|(section, _)| section.records.iter())
         .collect();
@@ -1539,22 +1564,24 @@ fn ready_for_selection_with_return_confirmation(
     assert_eq!(listener.players.objects().snapshot(), before_previews);
     drain(&mut listener);
     listener
-        .pending
-        .resize(MAX_PENDING, super::super::returning::empty_section());
+        .outbound
+        .resize_sections(MAX_PENDING, super::super::returning::empty_section());
     tick_with_normal_presentation(&mut listener).unwrap();
     assert_eq!(listener.players.objects().snapshot(), before_previews);
     drain(&mut listener);
     tick_with_normal_presentation(&mut listener).unwrap();
     assert_eq!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .filter(|r| matches!(r, HostRpc::Vehicle(_)))
             .count(),
         3
     );
     let preview_bindings = listener
-        .pending_rpcs
+        .outbound
+        .rpcs
         .iter()
         .filter_map(|r| match r {
             HostRpc::Vehicle(b) => Some(*b),
@@ -1566,7 +1593,8 @@ fn ready_for_selection_with_return_confirmation(
             .players
             .owned_vehicles(HOST_SELECTOR as u8, listener.persona),
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .filter_map(|r| match r {
                 HostRpc::Vehicle(b) => Some(b.vehicle),
@@ -1579,7 +1607,7 @@ fn ready_for_selection_with_return_confirmation(
     drain(&mut listener);
     assert!(send(&mut listener, 14, 47, enter.span()));
     assert_eq!(listener.players.objects().snapshot(), live);
-    assert!(listener.pending_entries.is_empty());
+    assert!(listener.outbound.entries.is_empty());
     let complete = native_completion(Completed {
         sequence: entry,
         participant,
@@ -1594,7 +1622,7 @@ fn ready_for_selection_with_return_confirmation(
         .poll_capacity(listener.world_ms, 1)
         .unwrap();
     assert_eq!(stops.len(), 1);
-    listener.pending_entries.resize(
+    listener.outbound.resize_entries(
         MAX_PENDING,
         (super::super::returning::empty_section(), vec![]),
     );
@@ -1604,7 +1632,8 @@ fn ready_for_selection_with_return_confirmation(
     assert!(send(&mut listener, 15, 47, complete.span()));
     assert_eq!(
         listener
-            .pending_entries
+            .outbound
+            .entries
             .iter()
             .flat_map(|(_, calls)| calls)
             .filter(|call| matches!(call, HostRpc::GaragePresence(p) if p.enabled))
@@ -1671,22 +1700,24 @@ fn ready_for_selection_with_return_confirmation(
     );
     assert!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .all(|r| !matches!(r, HostRpc::SequenceStop(_)))
     );
     sequences_checked(&mut listener, nfs_world::sequences::INTRO_FIRST_READY_MS);
     assert!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .any(|r| matches!(r, HostRpc::SequenceStop(s) if s.sequence == waiting))
     );
     drain(&mut listener);
     assert!(send(&mut listener, 19, 47, complete.span()));
     listener
-        .pending
-        .resize(MAX_PENDING, super::super::returning::empty_section());
+        .outbound
+        .resize_sections(MAX_PENDING, super::super::returning::empty_section());
     let before_selection = listener.players.objects().snapshot();
     tick_with_normal_presentation(&mut listener).unwrap();
     assert_eq!(listener.players.objects().snapshot(), before_selection);
@@ -1703,12 +1734,12 @@ fn ready_for_selection_with_return_confirmation(
     assert!(listener.players.objects().get(waiting).is_none());
     assert!(listener.selection.ghost(participant).is_some());
     assert!(listener.selection_execution.contains_key(&participant));
-    assert_eq!(listener.pending_rpcs.iter().filter(|r| matches!(r, HostRpc::Event(f) if f.event == 7 && Some(f.target.ghost) == listener.selection.ghost(participant))).count(), 1);
+    assert_eq!(listener.outbound.rpcs.iter().filter(|r| matches!(r, HostRpc::Event(f) if f.event == 7 && Some(f.target.ghost) == listener.selection.ghost(participant))).count(), 1);
     let selected = listener.players.objects().snapshot();
     drain(&mut listener);
     tick_with_normal_presentation(&mut listener).unwrap();
     assert_eq!(listener.players.objects().snapshot(), selected);
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     (listener, participant, items)
 }
 
@@ -1751,8 +1782,8 @@ fn full_output_queue_preserves_the_car_allocation_and_readiness_gate() {
         ));
         let before = listener.players.objects().snapshot();
         listener
-            .pending
-            .resize(MAX_PENDING, super::super::returning::empty_section());
+            .outbound
+            .resize_sections(MAX_PENDING, super::super::returning::empty_section());
         tick_with_normal_presentation(&mut listener).unwrap();
         assert_eq!(listener.players.objects().snapshot(), before);
         assert!(listener.scene_membership.is_none());
@@ -1775,7 +1806,8 @@ fn full_output_queue_preserves_the_car_allocation_and_readiness_gate() {
             matches!(&object.initial, replication::Initial::Entity { prefix, .. } if prefix.asset == asset).then_some(id)).unwrap();
         assert!(
             listener
-                .pending
+                .outbound
+                .sections
                 .iter()
                 .flat_map(|section| &section.records)
                 .any(|record| record.id == presentation && record.initial.is_some())
@@ -1789,8 +1821,8 @@ fn full_output_queue_preserves_the_car_allocation_and_readiness_gate() {
         drain(&mut listener);
         let before_car = listener.players.objects().snapshot();
         listener
-            .pending
-            .resize(MAX_PENDING, super::super::returning::empty_section());
+            .outbound
+            .resize_sections(MAX_PENDING, super::super::returning::empty_section());
         tick_with_normal_presentation(&mut listener).unwrap();
         assert_eq!(listener.players.objects().snapshot(), before_car);
         assert!(
@@ -1808,8 +1840,8 @@ fn full_output_queue_preserves_the_car_allocation_and_readiness_gate() {
         drain(&mut listener);
         let before = listener.players.objects().snapshot();
         listener
-            .pending
-            .resize(MAX_PENDING, super::super::returning::empty_section());
+            .outbound
+            .resize_sections(MAX_PENDING, super::super::returning::empty_section());
         let glass = nfs_world::logic::Message::Reached {
             event: 21_578_436,
             target: nfs_world::logic::EntityRef {
@@ -1863,7 +1895,8 @@ fn full_output_queue_preserves_the_car_allocation_and_readiness_gate() {
         );
         assert!(
             !listener
-                .pending
+                .outbound
+                .sections
                 .iter()
                 .flat_map(|section| &section.records)
                 .any(|record| record.id == presentation)
@@ -1890,7 +1923,8 @@ fn full_output_queue_preserves_the_car_allocation_and_readiness_gate() {
         assert!(listener.players.objects().get(presentation).is_none());
         assert!(
             listener
-                .pending
+                .outbound
+                .sections
                 .iter()
                 .any(|section| section.deleted.contains(&presentation)),
             "leaving the list must queue the owned object's deletion"
@@ -1904,7 +1938,8 @@ fn full_output_queue_preserves_the_car_allocation_and_readiness_gate() {
         ));
         assert!(
             listener
-                .pending
+                .outbound
+                .sections
                 .iter()
                 .all(|section| section.deleted.is_empty()),
             "repeated acknowledgement cannot retire twice"
@@ -1930,8 +1965,8 @@ fn selected_car_reuses_native_startup_and_waits_for_previous_mode_retirement() {
         assert!(!listener.intro_modes[&participant].0.has_left());
         let before = listener.players.objects().snapshot();
         listener
-            .pending
-            .resize(MAX_PENDING, super::super::returning::empty_section());
+            .outbound
+            .resize_sections(MAX_PENDING, super::super::returning::empty_section());
         tick_with_normal_presentation(&mut listener).unwrap();
         assert_eq!(listener.players.objects().snapshot(), before);
         drain(&mut listener);
@@ -1968,7 +2003,8 @@ fn selected_car_reuses_native_startup_and_waits_for_previous_mode_retirement() {
         assert_eq!(listener.world_cars[&car], (participant, false));
         assert!(
             listener
-                .pending
+                .outbound
+                .sections
                 .iter()
                 .flat_map(|s| &s.deleted)
                 .any(|&id| id == garage)
@@ -1988,8 +2024,8 @@ fn selected_car_reuses_native_startup_and_waits_for_previous_mode_retirement() {
         .encode()
         .unwrap();
         listener
-            .pending
-            .resize(MAX_PENDING, super::super::returning::empty_section());
+            .outbound
+            .resize_sections(MAX_PENDING, super::super::returning::empty_section());
         assert!(!send(&mut listener, 28, 82, glass.span()));
         assert_eq!(
             listener.participants.stage(participant),
@@ -2040,7 +2076,8 @@ fn selected_car_reuses_native_startup_and_waits_for_previous_mode_retirement() {
         ));
         assert_eq!(
             listener
-                .pending_rpcs
+                .outbound
+                .rpcs
                 .iter()
                 .filter(|r| matches!(r, HostRpc::SequenceStop(s) if s.sequence == arrival))
                 .count(),
@@ -2052,8 +2089,8 @@ fn selected_car_reuses_native_startup_and_waits_for_previous_mode_retirement() {
         );
         drain(&mut listener);
         tick_with_normal_presentation(&mut listener).unwrap();
-        assert!(listener.pending.is_empty());
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.sections.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
         let complete = native_completion(Completed {
             sequence: arrival,
             participant,
@@ -2079,8 +2116,8 @@ fn selected_car_reuses_native_startup_and_waits_for_previous_mode_retirement() {
         assert!(listener.intro_modes[&participant].0.has_left());
         drain(&mut listener);
         listener
-            .pending
-            .resize(MAX_PENDING, super::super::returning::empty_section());
+            .outbound
+            .resize_sections(MAX_PENDING, super::super::returning::empty_section());
         tick_with_normal_presentation(&mut listener).unwrap();
         assert_eq!(listener.intro_modes[&participant].0.ghost, previous);
         drain(&mut listener);
@@ -2199,10 +2236,10 @@ fn garage_completion_entries_split_to_frame_size_and_carry_every_call() {
     let mut listener = PlayerListener::new(0x100000002);
     listener
         .queue_entries(PlayerListener::garage_entries(records, Vec::new(), Vec::new()).unwrap());
-    let queued = listener.pending_entries.len();
+    let queued = listener.outbound.entries.len();
     let mut host = crate::net::players::test_wire::session_host();
     crate::net::players::test_wire::flush(&mut listener, &mut host).unwrap();
-    assert!(listener.pending_entries.is_empty());
+    assert!(listener.outbound.entries.is_empty());
     assert!(queued > 1, "the records span several entries");
     assert_eq!(host.replication_progress(), (0, queued));
 }
@@ -2599,7 +2636,7 @@ fn unadmitted_entries_fail_at_the_producer_and_stop_the_flush() {
     assert!(message.contains("not admitted"), "{message}");
     // A release build queues it with an error log; the flush then refuses it.
     let mut listener = PlayerListener::new(0x100000002);
-    listener.pending_entries.push_back((oversized, Vec::new()));
+    listener.outbound.push_entry((oversized, Vec::new()));
     let mut host = crate::net::players::test_wire::session_host();
     let (queue, error, entry) =
         crate::net::players::test_wire::flush(&mut listener, &mut host).unwrap_err();
@@ -2611,6 +2648,6 @@ fn unadmitted_entries_fail_at_the_producer_and_stop_the_flush() {
             nfs_world::application::Error::Bound
         ))
     ));
-    assert_eq!(listener.pending_entries.len(), 1);
+    assert_eq!(listener.outbound.entries.len(), 1);
     assert_eq!(host.replication_progress(), (0, 0));
 }

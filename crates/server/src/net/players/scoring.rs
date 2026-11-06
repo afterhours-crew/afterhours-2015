@@ -271,30 +271,33 @@ mod flush_tests {
         // a section: the periodic flush waits and the change stays merged.
         listener.session_backlog = 1;
         listener.flush_scoring(1_000, false);
-        assert!(listener.pending.is_empty());
+        assert!(listener.outbound.sections.is_empty());
         assert_eq!(listener.scoring_state.dirty.len(), 1);
         // A fired graph event flushes behind the queued sections anyway.
         listener.flush_scoring(1_000, true);
-        assert_eq!(listener.pending.len(), 1);
+        assert_eq!(listener.outbound.sections.len(), 1);
         assert!(listener.scoring_state.dirty.is_empty());
         // Structure never waits for the session queue: a deletion (like a
         // creation) flushes at once, so no host call overtakes its object.
-        listener.pending.clear();
+        listener.outbound.sections.clear();
         listener.scoring_state.dirty_deleted.push(9);
         listener.session_backlog = 3;
         listener.flush_scoring(1_000, false);
-        assert_eq!(listener.pending.len(), 1);
-        assert_eq!(listener.pending[0].deleted, vec![9]);
+        assert_eq!(listener.outbound.sections.len(), 1);
+        assert_eq!(listener.outbound.sections[0].deleted, vec![9]);
         // With the session queue empty again the periodic flush resumes.
-        listener.pending.clear();
+        listener.outbound.sections.clear();
         listener.scoring_state.dirty.insert(8, record(8));
         listener.session_backlog = 0;
         listener.flush_scoring(1_050, false);
-        assert!(listener.pending.is_empty(), "interval not yet passed");
+        assert!(
+            listener.outbound.sections.is_empty(),
+            "interval not yet passed"
+        );
         listener.flush_scoring(1_100, false);
-        assert_eq!(listener.pending.len(), 1);
-        assert_eq!(listener.pending[0].records.len(), 1);
-        assert_eq!(listener.pending[0].records[0].id, 8);
+        assert_eq!(listener.outbound.sections.len(), 1);
+        assert_eq!(listener.outbound.sections[0].records.len(), 1);
+        assert_eq!(listener.outbound.sections[0].records[0].id, 8);
     }
 
     fn fire() -> nfs_world::participants::HostRpc {
@@ -320,24 +323,28 @@ mod flush_tests {
         listener.scoring_state.held_rpcs.push_back(fire());
         // Neither the interval nor a fired event flushes a held bank.
         listener.flush_scoring(1_500, true);
-        assert!(listener.pending.is_empty());
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.sections.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
         // Another batch's answer does not release this one.
         listener.release_award(4);
-        assert!(listener.pending.is_empty());
+        assert!(listener.outbound.sections.is_empty());
         // The commit merges the REP record, then both leave together, the
         // records ahead of the calls.
         listener.scoring_state.dirty.insert(9, record(9));
         listener.release_award(5);
-        assert_eq!(listener.pending.len(), 1);
-        let ids: Vec<u16> = listener.pending[0].records.iter().map(|r| r.id).collect();
+        assert_eq!(listener.outbound.sections.len(), 1);
+        let ids: Vec<u16> = listener.outbound.sections[0]
+            .records
+            .iter()
+            .map(|r| r.id)
+            .collect();
         assert_eq!(ids, [7, 9]);
-        assert_eq!(listener.pending_rpcs.len(), 1);
+        assert_eq!(listener.outbound.rpcs.len(), 1);
         assert!(listener.scoring_state.held_rpcs.is_empty());
         // A repeated answer is a no-op.
         listener.release_award(5);
-        assert_eq!(listener.pending.len(), 1);
-        assert_eq!(listener.pending_rpcs.len(), 1);
+        assert_eq!(listener.outbound.sections.len(), 1);
+        assert_eq!(listener.outbound.rpcs.len(), 1);
     }
 
     #[test]
@@ -347,19 +354,23 @@ mod flush_tests {
         listener.scoring_state.held_since_ms = 2_000;
         listener.scoring_state.dirty_deleted.push(11);
         listener.flush_scoring(2_100, false);
-        assert_eq!(listener.pending.len(), 1, "a deletion never waits");
-        listener.pending.clear();
+        assert_eq!(
+            listener.outbound.sections.len(),
+            1,
+            "a deletion never waits"
+        );
+        listener.outbound.sections.clear();
         listener.scoring_state.dirty.insert(8, record(8));
         listener.scoring_state.held_rpcs.push_back(fire());
         listener.flush_scoring(3_999, true);
-        assert!(listener.pending.is_empty());
+        assert!(listener.outbound.sections.is_empty());
         listener.flush_scoring(2_000 + super::HOLD_LIMIT_MS, false);
-        assert_eq!(listener.pending.len(), 1);
-        assert_eq!(listener.pending_rpcs.len(), 1);
+        assert_eq!(listener.outbound.sections.len(), 1);
+        assert_eq!(listener.outbound.rpcs.len(), 1);
         assert!(listener.scoring_state.held.is_empty());
         // The late answer finds nothing held.
         listener.release_award(6);
-        assert_eq!(listener.pending.len(), 1);
+        assert_eq!(listener.outbound.sections.len(), 1);
     }
 }
 
@@ -1316,7 +1327,7 @@ impl PlayerListener {
         if state.dirty.is_empty() && state.dirty_deleted.is_empty() {
             return;
         }
-        if self.pending.len() >= MAX_PENDING {
+        if self.outbound.sections.len() >= MAX_PENDING {
             return;
         }
         // Creations and deletions never wait: host calls on these objects
@@ -1328,7 +1339,7 @@ impl PlayerListener {
             || state.dirty.values().any(|record| record.initial.is_some());
         let force = force || structural;
         if !force
-            && (!self.pending.is_empty()
+            && (!self.outbound.sections.is_empty()
                 || self.session_backlog > 0
                 || now_ms.saturating_sub(state.last_flush_ms) < FLUSH_INTERVAL_MS)
         {
@@ -1337,7 +1348,7 @@ impl PlayerListener {
         let records = std::mem::take(&mut state.dirty).into_values().collect();
         let deleted = std::mem::take(&mut state.dirty_deleted);
         state.last_flush_ms = now_ms;
-        self.pending.push_back(packed(records, deleted));
+        self.outbound.push_section(packed(records, deleted));
     }
 
     /// Flush the held records with the committed REP fields, then the held
@@ -1348,14 +1359,14 @@ impl PlayerListener {
             let records = std::mem::take(&mut state.dirty).into_values().collect();
             let deleted = std::mem::take(&mut state.dirty_deleted);
             state.last_flush_ms = now_ms;
-            self.pending.push_back(packed(records, deleted));
+            self.outbound.push_section(packed(records, deleted));
         }
         let held = std::mem::take(&mut self.scoring_state.held_rpcs);
         tracing::info!(
             calls = held.len(),
             "held scoring output released with the commit"
         );
-        self.pending_rpcs.extend(held);
+        self.outbound.extend_rpcs(held);
     }
 
     /// A banked credit committed, failed or was dropped: once no commit is
@@ -1447,7 +1458,7 @@ impl PlayerListener {
             .scoring_state
             .trace
             .then(|| tracing::info_span!("scoring_advance", world_ms = now_ms).entered());
-        if !self.pending_entries.is_empty() || self.pending.len() >= MAX_PENDING {
+        if !self.outbound.entries.is_empty() || self.outbound.sections.len() >= MAX_PENDING {
             return Ok(());
         }
         let desired_ai = self.desired_ai_scoring(&content)?;
@@ -1879,7 +1890,7 @@ impl PlayerListener {
         }
         if collected.replies.len()
             > nfs_world::session::MAX_RPC_QUEUE
-                .saturating_sub(self.pending_rpcs.len() + state.held_rpcs.len())
+                .saturating_sub(self.outbound.rpcs.len() + state.held_rpcs.len())
         {
             return Err(replication::Error::Bound);
         }
@@ -1897,7 +1908,7 @@ impl PlayerListener {
         }
         self.scoring_state = state;
         self.flush_scoring(now_ms, fired);
-        self.pending_rpcs.extend(collected.replies);
+        self.outbound.extend_rpcs(collected.replies);
         Ok(())
     }
 
@@ -2327,7 +2338,7 @@ impl PlayerListener {
         )?);
         if committed_calls.len()
             > nfs_world::session::MAX_RPC_QUEUE
-                .saturating_sub(self.pending_rpcs.len() + self.scoring_state.held_rpcs.len())
+                .saturating_sub(self.outbound.rpcs.len() + self.scoring_state.held_rpcs.len())
         {
             return Err(replication::Error::Bound);
         }
@@ -2386,7 +2397,7 @@ impl PlayerListener {
         if held {
             self.scoring_state.held_rpcs.extend(committed_calls);
         } else {
-            self.pending_rpcs.extend(committed_calls);
+            self.outbound.extend_rpcs(committed_calls);
         }
         if request.event.is_some() {
             self.event_credit_committed(request.participant, request.batch_id);

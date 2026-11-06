@@ -140,7 +140,7 @@ fn final_garage_loaded() -> (PlayerListener, u16) {
         .unwrap();
     drain(&mut listener);
     let before = listener.players.objects().snapshot();
-    listener.pending.resize(
+    listener.outbound.resize_sections(
         MAX_PENDING,
         super::super::super::super::returning::empty_section(),
     );
@@ -159,7 +159,8 @@ fn final_garage_loaded() -> (PlayerListener, u16) {
         .unwrap();
     assert_ne!(staged, car);
     let loaded = listener
-        .pending_rpcs
+        .outbound
+        .rpcs
         .iter()
         .find_map(|r| match r {
             HostRpc::Vehicle(b) => Some(b.expected().encode().unwrap()),
@@ -169,7 +170,8 @@ fn final_garage_loaded() -> (PlayerListener, u16) {
     assert!(listener.players.objects().get(car).is_some());
     assert_eq!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .filter(|r| matches!(r, HostRpc::Vehicle(_)))
             .count(),
@@ -180,7 +182,7 @@ fn final_garage_loaded() -> (PlayerListener, u16) {
     assert!(send(&mut listener, 39, 47, enter.span()));
     tick_with_normal_presentation(&mut listener).unwrap();
     assert_eq!(listener.players.objects().snapshot(), staged_world);
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     assert!(send(&mut listener, 40, 47, loaded.span()));
     let complete = native_completion(Completed {
         sequence: entry,
@@ -199,7 +201,7 @@ fn final_garage_loaded() -> (PlayerListener, u16) {
             .len(),
         1
     );
-    listener.pending_entries.resize(
+    listener.outbound.resize_entries(
         MAX_PENDING,
         (
             super::super::super::super::returning::empty_section(),
@@ -321,7 +323,7 @@ fn final_composite_is_owned_and_completion_survives_frame_ordering_and_queue_pre
                 .unwrap()
         );
         let before = listener.players.objects().snapshot();
-        listener.pending.resize(
+        listener.outbound.resize_sections(
             MAX_PENDING,
             super::super::super::super::returning::empty_section(),
         );
@@ -363,12 +365,13 @@ fn final_composite_is_owned_and_completion_survives_frame_ordering_and_queue_pre
         assert!(send(&mut listener, 43, 82, stop.span()));
         assert!(
             listener
-                .pending_rpcs
+                .outbound
+                .rpcs
                 .iter()
                 .any(|r| matches!(r,HostRpc::SequenceStop(s) if s.sequence==sequence))
         );
         drain(&mut listener);
-        listener.pending.resize(
+        listener.outbound.resize_sections(
             MAX_PENDING,
             super::super::super::super::returning::empty_section(),
         );
@@ -388,7 +391,8 @@ fn final_composite_is_owned_and_completion_survives_frame_ordering_and_queue_pre
         assert!(listener.players.objects().get(sequence).is_none());
         assert_eq!(
             listener
-                .pending_rpcs
+                .outbound
+                .rpcs
                 .iter()
                 .filter_map(|r| match r {
                     HostRpc::Participant(n) => Some((n.endpoint.selector, n.call)),
@@ -526,8 +530,8 @@ fn final_composite_is_owned_and_completion_survives_frame_ordering_and_queue_pre
             call: nfs_world::participants::Call::Enter,
         });
         listener
-            .pending_rpcs
-            .resize(nfs_world::session::MAX_RPC_QUEUE, placeholder);
+            .outbound
+            .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, placeholder);
         let before = listener.players.objects().snapshot();
         assert_eq!(
             listener.story_committed(&job, committed.clone()),
@@ -538,29 +542,31 @@ fn final_composite_is_owned_and_completion_survives_frame_ordering_and_queue_pre
         listener.story_committed(&job, committed.clone()).unwrap();
         assert!(
             listener
-                .pending_rpcs
+                .outbound
+                .rpcs
                 .iter()
                 .any(|r| matches!(r,HostRpc::GameMode(c) if c.target==canceller && c.method==1))
         );
         // The shutdown comparison's networked row follows the mode's calls.
-        let row = listener
-            .pending_rpcs
-            .iter()
-            .position(|r| matches!(r, HostRpc::Event(f) if f.target.entity == 11 && f.event == 0));
+        let row =
+            listener.outbound.rpcs.iter().position(
+                |r| matches!(r, HostRpc::Event(f) if f.target.entity == 11 && f.event == 0),
+            );
         let last_mode_call = listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .rposition(|r| matches!(r,HostRpc::GameMode(c) if c.target==canceller));
         assert!(row.is_some() && row > last_mode_call);
         drain(&mut listener);
         listener.story_committed(&job, committed).unwrap();
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
         tick_with_normal_presentation(&mut listener).unwrap();
         assert_eq!(
             listener.participants.intro_chapter(participant),
             Some(Chapter::ReturnDrive)
         );
-        listener.pending.resize(
+        listener.outbound.resize_sections(
             MAX_PENDING,
             super::super::super::super::returning::empty_section(),
         );

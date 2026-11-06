@@ -44,6 +44,7 @@ mod licensed;
 mod map_feed;
 mod map_points;
 mod objective_timers;
+pub(in crate::net) mod outbound;
 mod output;
 mod presence;
 mod prologue;
@@ -114,6 +115,25 @@ pub(in crate::net) struct LoopLoad {
     pub pending: usize,
     pub pending_entries: usize,
     pub pending_rpcs: usize,
+    /// How long the oldest waiting notification and entry have waited.
+    pub oldest_rpc_ms: Option<u64>,
+    pub oldest_entry_ms: Option<u64>,
+}
+
+/// Where a client frame was refused: a listener queue bound by name, or
+/// another refusing site by its line in `players.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::net) enum RefusalSite {
+    Bound(&'static str),
+    Line(u32),
+}
+
+/// Refusals at one site: count and the first and last listener clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::net) struct RefusalCount {
+    pub count: usize,
+    pub first_ms: u64,
+    pub last_ms: u64,
 }
 
 pub(super) struct PlayerListener {
@@ -180,7 +200,8 @@ pub(super) struct PlayerListener {
     /// Release times (world ms) of the held glass replies.
     pending_settled: VecDeque<(u64, u16)>,
     /// Host teleports of world cars, due at world ms (sent as content).
-    pending_teleports: VecDeque<(u64, nfs_world::teleport::Command)>,
+    /// Each with the outbound barrier it waits for (its producer's output).
+    pending_teleports: VecDeque<(u64, nfs_world::teleport::Command, outbound::Stamp)>,
     pub(super) pending_speedwalls: VecDeque<nfs_world::speedwall::Progress>,
     /// World clock at which each participant's spawn assignment was queued.
     /// The teleport waits for it: the client adopts the assigned spawn id
@@ -204,7 +225,7 @@ pub(super) struct PlayerListener {
     glass: crate::glass::Glass,
     customization: crate::customization_timer::Timers,
     driving_time: crate::driving_timer::Timers,
-    world_ms: u64,
+    pub(in crate::net) world_ms: u64,
     /// Socket receive time of the datagram whose frames are being handled,
     /// set by the world loop around `Host::receive`; `None` between datagrams.
     pub(in crate::net) received_ms: Option<u64>,
@@ -263,14 +284,23 @@ pub(super) struct PlayerListener {
     /// The session's replication clock origin, set by the world loop each pass.
     pub(in crate::net) replication_origin_ms: Option<u64>,
     pub(super) pending_content: VecDeque<nfs_world::content::Message>,
-    pub(super) pending_rpcs: VecDeque<nfs_world::participants::HostRpc>,
+    /// Sections, notifications and entries in production order (E1282).
+    pub(super) outbound: outbound::Outbound,
+    /// The event step's last emission of entries or Speedwall progress: the
+    /// next step waits only for that output, not for unrelated backlog.
+    event_barrier: Option<outbound::Stamp>,
+    /// World activation waits for the output queued before it was first due.
+    activation_barrier: Option<outbound::Stamp>,
+    /// Stamp of the last notification reported as waiting too long, and how
+    /// many were reported.
+    long_wait: (Option<outbound::Stamp>, usize),
+    /// Refusals per refusing site, for the close and timing logs.
+    refusals: BTreeMap<RefusalSite, RefusalCount>,
     /// Story presentation waiting for its triggering state output to publish.
     pending_intro_presentation: VecDeque<nfs_world::participants::HostRpc>,
     unsupported_rpcs: usize,
     unsupported_logic: usize,
     unsupported: crate::diagnostics::Unsupported<diagnostics::Route>,
-    pub(super) pending: VecDeque<Section>,
-    pub(super) pending_entries: VecDeque<(Section, Vec<nfs_world::participants::HostRpc>)>,
     refused: usize,
     last_error: Option<replication::Error>,
 }
@@ -298,15 +328,16 @@ impl std::fmt::Debug for PlayerListener {
         f.debug_struct("PlayerListener")
             .field("stats", &self.stats)
             .field("objects", &self.players.objects().len())
-            .field("pending", &self.pending.len())
-            .field("pending_entries", &self.pending_entries.len())
+            .field("pending", &self.outbound.sections.len())
+            .field("pending_entries", &self.outbound.entries.len())
             .field("enabled_launchers", &self.launchers.enabled_count())
             .field("participants", &self.participants)
             .field("progression", &self.progression.is_some())
-            .field("pending_rpcs", &self.pending_rpcs.len())
+            .field("pending_rpcs", &self.outbound.rpcs.len())
             .field("unsupported_rpcs", &self.unsupported_rpcs)
             .field("unsupported_logic", &self.unsupported_logic)
             .field("refused", &self.refused)
+            .field("refusals", &self.refusals)
             .field(
                 "performance_profile_received",
                 &self.performance_profile.is_some(),
@@ -320,39 +351,6 @@ impl std::fmt::Debug for PlayerListener {
 fn coalesced(tail: Option<&Section>, next: &Section) -> Option<Section> {
     let combined = nfs_world::session::combine_snapshots(tail?, next)?;
     entry_admitted(&combined, &[]).then_some(combined)
-}
-/// Append a frame's sections to the listener's section queue. A snapshot
-/// section joins a snapshot tail instead of taking its own slot: while the
-/// session's queue is full, plain motion must not fill this queue and refuse
-/// whole client frames (E1282: 16 refusals at the section bound).
-pub(super) fn append_pending(
-    pending: &mut VecDeque<Section>,
-    sections: impl IntoIterator<Item = Section>,
-) {
-    for section in sections {
-        match coalesced(pending.back(), &section) {
-            Some(combined) => *pending.back_mut().expect("coalesced into the tail") = combined,
-            None => pending.push_back(section),
-        }
-    }
-}
-/// The slots [`append_pending`] takes for these sections.
-pub(super) fn pending_slots<'a>(
-    pending: &VecDeque<Section>,
-    sections: impl IntoIterator<Item = &'a Section>,
-) -> usize {
-    let mut tail = pending.back().cloned();
-    let mut slots = 0;
-    for section in sections {
-        tail = Some(match coalesced(tail.as_ref(), section) {
-            Some(combined) => combined,
-            None => {
-                slots += 1;
-                section.clone()
-            }
-        });
-    }
-    slots
 }
 /// Whether the session admits this entry once queued, measured as the
 /// session measures it (timestamp included).
@@ -454,16 +452,25 @@ impl PlayerListener {
     /// traffic and rival participants, AI and player scoring sessions, world
     /// cars, and the sections, entries and calls still waiting to be flushed.
     pub(in crate::net) fn loop_load(&self) -> LoopLoad {
+        let (pending, pending_entries, pending_rpcs) = self.outbound.len();
+        let (oldest_rpc_ms, oldest_entry_ms) = self.outbound.oldest_age_ms(self.world_ms);
         LoopLoad {
             traffic: self.traffic_population.as_ref().map_or(0, |p| p.count()),
             rivals: self.rival_population.as_ref().map_or(0, |p| p.count()),
             ai_scoring: self.scoring_state.ai.len(),
             scoring: self.scoring_state.live.len(),
             world_cars: self.world_cars.len(),
-            pending: self.pending.len(),
-            pending_entries: self.pending_entries.len(),
-            pending_rpcs: self.pending_rpcs.len(),
+            pending,
+            pending_entries,
+            pending_rpcs,
+            oldest_rpc_ms,
+            oldest_entry_ms,
         }
+    }
+
+    /// Refusals per refusing site, for the world loop's timing summary.
+    pub(in crate::net) fn refusals(&self) -> &BTreeMap<RefusalSite, RefusalCount> {
+        &self.refusals
     }
 
     /// Queue entries for the world flush. The flush refuses an entry the
@@ -497,7 +504,7 @@ impl PlayerListener {
                     "owned entry exceeds the session frame; the flush will refuse it and close the world"
                 );
             }
-            self.pending_entries.push_back((section, calls));
+            self.outbound.push_entry((section, calls));
         }
     }
 
@@ -565,7 +572,7 @@ impl PlayerListener {
         let reply = self
             .bank_notification(after.balance().0)?
             .ok_or(replication::Error::Unsupported)?;
-        if self.pending_rpcs.len() >= nfs_world::session::MAX_RPC_QUEUE {
+        if self.outbound.rpcs.len() >= nfs_world::session::MAX_RPC_QUEUE {
             return Err(replication::Error::Bound);
         }
         let inventory = Inventory { slots, items };
@@ -580,7 +587,7 @@ impl PlayerListener {
         }
         self.inventory = Some(inventory);
         self.persistent = persistent;
-        self.pending_rpcs.push_back(reply);
+        self.outbound.push_rpc(reply);
         Ok(())
     }
 
@@ -680,8 +687,8 @@ impl PlayerListener {
             scene_membership.deleted,
         )?);
         if spawned.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
-            || replies.len() > nfs_world::session::MAX_RPC_QUEUE - self.pending_rpcs.len()
-            || sections.len() > MAX_PENDING - self.pending.len()
+            || replies.len() > nfs_world::session::MAX_RPC_QUEUE - self.outbound.rpcs.len()
+            || sections.len() > MAX_PENDING - self.outbound.sections.len()
         {
             return Err(replication::Error::Bound);
         }
@@ -697,8 +704,8 @@ impl PlayerListener {
         self.logic_ghosts = logic_ghosts;
         self.logic_vehicles_fired = logic_vehicles_fired;
         self.pending_content.extend(spawned.messages);
-        self.pending_rpcs.extend(replies);
-        self.pending.extend(sections);
+        self.outbound.extend_rpcs(replies);
+        self.outbound.extend_sections(sections);
         Ok(())
     }
     fn progress(
@@ -982,13 +989,13 @@ impl PlayerListener {
     /// participant's spawn assignment has left in an earlier tick (official
     /// E742: assignment, then the client's zone report; the teleport may not
     /// overtake the assignment). A participant without a scheduled
-    /// assignment (no SpawnPoints scene) teleports when due.
+    /// assignment (no SpawnPoints scene) teleports when due. It follows the
+    /// output produced before it was scheduled, not output produced since:
+    /// waiting for empty queues let later inflow hold it (E1282).
     pub(super) fn due_teleport(&self, world_ms: u64) -> Option<nfs_world::teleport::Command> {
-        let (at, command) = self.pending_teleports.front()?;
+        let (at, command, barrier) = self.pending_teleports.front()?;
         if *at > world_ms
-            || !self.pending.is_empty()
-            || !self.pending_rpcs.is_empty()
-            || !self.pending_entries.is_empty()
+            || !self.outbound.passed(*barrier)
             || !self.pending_content.is_empty()
             || (self
                 .crashes
@@ -1027,8 +1034,14 @@ impl PlayerListener {
         }
         Some(command)
     }
+    /// Schedule a host teleport behind everything produced so far.
+    #[cfg(test)]
+    pub(super) fn push_teleport(&mut self, at: u64, command: nfs_world::teleport::Command) {
+        let barrier = self.outbound.barrier();
+        self.pending_teleports.push_back((at, command, barrier));
+    }
     pub(super) fn teleport_sent(&mut self) {
-        if let Some((_, command)) = self.pending_teleports.pop_front()
+        if let Some((_, command, _)) = self.pending_teleports.pop_front()
             && let Some(crashes) = &mut self.crashes
         {
             crashes.relocation_sent(command.participant, command.vehicle);
@@ -1167,13 +1180,15 @@ impl PlayerListener {
             event_suspended: BTreeSet::new(),
             replication_origin_ms: None,
             pending_content: VecDeque::new(),
-            pending_rpcs: VecDeque::new(),
+            outbound: outbound::Outbound::default(),
+            event_barrier: None,
+            activation_barrier: None,
+            long_wait: (None, 0),
+            refusals: BTreeMap::new(),
             pending_intro_presentation: VecDeque::new(),
             unsupported_rpcs: 0,
             unsupported_logic: 0,
             unsupported: crate::diagnostics::Unsupported::new("world", 0),
-            pending: VecDeque::new(),
-            pending_entries: VecDeque::new(),
             refused: 0,
             last_error: None,
         }
@@ -1305,7 +1320,7 @@ impl PlayerListener {
         if content.level.level != roles.level {
             return Err(replication::Error::Unsupported);
         }
-        if self.pending.len() >= MAX_PENDING {
+        if self.outbound.sections.len() >= MAX_PENDING {
             return Err(replication::Error::Bound);
         }
         let messages = content.generate().map_err(|_| replication::Error::Shape)?;
@@ -1431,7 +1446,7 @@ impl PlayerListener {
             scene_membership.records,
             scene_membership.deleted,
         )?);
-        if sections.len() > MAX_PENDING - self.pending.len() {
+        if sections.len() > MAX_PENDING - self.outbound.sections.len() {
             return Err(replication::Error::Bound);
         }
         self.logic = logic;
@@ -1443,7 +1458,7 @@ impl PlayerListener {
         self.level_poll = level_poll;
         self.trigger_volumes = trigger_volumes;
         self.world_activation = world_activation;
-        self.pending.extend(sections);
+        self.outbound.extend_sections(sections);
         self.population = population;
         self.traffic_population = traffic_population;
         self.rival_population = rival_population;
@@ -2145,7 +2160,7 @@ impl Listener for PlayerListener {
                 return self.refuse(error);
             }
         }
-        if !records.is_empty() && self.pending.len() >= MAX_PENDING {
+        if !records.is_empty() && self.outbound.sections.len() >= MAX_PENDING {
             return self.refuse(replication::Error::Bound);
         }
         let mut launchers = self.launchers.clone();
@@ -3617,7 +3632,7 @@ impl Listener for PlayerListener {
         // those entries, including motion and callbacks naming the objects.
         // Keep older replication/RPC queues in place: their calls may need to
         // precede a deletion in one of the earlier entries.
-        if !self.pending_entries.is_empty() {
+        if !self.outbound.entries.is_empty() {
             let mut ordered = Vec::new();
             for section in sections.drain(..).chain(deferred_sections.drain(..)) {
                 match admitted_entries(section, Vec::new()) {
@@ -3634,7 +3649,9 @@ impl Listener for PlayerListener {
             ordered.extend(entries);
             entries = ordered;
         }
-        let section_slots = pending_slots(&self.pending, sections.iter().chain(&deferred_sections));
+        let section_slots = self
+            .outbound
+            .section_slots(sections.iter().chain(&deferred_sections));
         // Each queue this frame adds to, as (name, wanted, room).
         let bounds = [
             (
@@ -3661,17 +3678,17 @@ impl Listener for PlayerListener {
             (
                 "rpcs",
                 responses.len(),
-                nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len()),
+                nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len()),
             ),
             (
                 "sections",
                 section_slots,
-                MAX_PENDING.saturating_sub(self.pending.len()),
+                MAX_PENDING.saturating_sub(self.outbound.sections.len()),
             ),
             (
                 "entries",
                 entries.len(),
-                MAX_PENDING.saturating_sub(self.pending_entries.len()),
+                MAX_PENDING.saturating_sub(self.outbound.entries.len()),
             ),
             (
                 "binding_refreshes",
@@ -3687,13 +3704,13 @@ impl Listener for PlayerListener {
                     queue,
                     wanted,
                     room,
-                    pending = self.pending.len(),
-                    pending_rpcs = self.pending_rpcs.len(),
-                    pending_entries = self.pending_entries.len(),
+                    pending = self.outbound.sections.len(),
+                    pending_rpcs = self.outbound.rpcs.len(),
+                    pending_entries = self.outbound.entries.len(),
                     "client frame refused at a listener queue bound"
                 );
             }
-            return self.refuse(replication::Error::Bound);
+            return self.refuse_at(RefusalSite::Bound(queue), replication::Error::Bound);
         }
         // The world host closes the session on a section or call it cannot
         // send (E1180), so check them here, before anything is committed.
@@ -3748,7 +3765,6 @@ impl Listener for PlayerListener {
         self.intro_modes = intro_modes;
         self.intro_movies = intro_movies;
         self.intro_composites = intro_composites;
-        self.pending_rpcs.extend(responses);
         self.pending_intro_presentation
             .extend(deferred_presentation);
         for (participant, key) in collectible_accepts {
@@ -3806,7 +3822,7 @@ impl Listener for PlayerListener {
         self.pending_returns = pending_returns;
         self.crashes = crashes;
         if let Some(crashes) = &self.crashes {
-            self.pending_rpcs.retain(|rpc| !matches!(
+            self.outbound.rpcs.retain(|rpc| !matches!(
                 rpc,
                 nfs_world::participants::HostRpc::SequenceStop(stop) if crashes.completed(stop.sequence)
             ));
@@ -3818,7 +3834,8 @@ impl Listener for PlayerListener {
             self.held_glass.remove(&participant);
             self.spawn_settled.remove(&participant);
             self.spawn_released.remove(&participant);
-            self.pending_teleports.retain(|(_, n)| n.vehicle != removed);
+            self.pending_teleports
+                .retain(|(_, n, _)| n.vehicle != removed);
             self.pending_binding_refreshes
                 .retain(|(_, p)| *p != participant);
             self.pending_returns
@@ -3829,7 +3846,6 @@ impl Listener for PlayerListener {
                 "garage return completed; garage loading begins"
             );
         }
-        self.pending_teleports.extend(scheduled_teleports);
         self.pending_binding_refreshes
             .extend(scheduled_binding_refreshes);
         self.pending_returns.extend(scheduled_returns);
@@ -3879,11 +3895,18 @@ impl Listener for PlayerListener {
         self.scoring_state.reports.extend(scoring_reports);
         self.scoring_state.nitrous = nitrous;
         self.scoring_state.reported.extend(nitrous_reported);
-        append_pending(
-            &mut self.pending,
-            sections.into_iter().chain(deferred_sections),
-        );
+        // The frame's output joins the production order (see `outbound`);
+        // its teleports wait for all of it.
+        self.outbound
+            .append_sections(sections.into_iter().chain(deferred_sections));
+        self.outbound.extend_rpcs(responses);
         self.queue_entries(entries);
+        let barrier = self.outbound.barrier();
+        self.pending_teleports.extend(
+            scheduled_teleports
+                .into_iter()
+                .map(|(at, command)| (at, command, barrier)),
+        );
         self.messages = messages;
         self.client_info = client_info;
         if let Some(profile) = performance_profile {

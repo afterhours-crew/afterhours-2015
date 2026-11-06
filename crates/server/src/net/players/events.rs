@@ -685,9 +685,17 @@ impl PlayerListener {
         // reserves room for its own sections and retries otherwise, while a
         // step that only answers with notifications (checkpoint progress,
         // positions, deadlines) still goes out under sustained motion (E1282).
-        if !self.pending_entries.is_empty() || !self.pending_speedwalls.is_empty() {
+        // The step waits only for its own last entries or Speedwall handoff:
+        // traffic, rival and crash entries queued since never freeze a race,
+        // as waiting for every entry did under sustained backlog (E1282).
+        if self
+            .event_barrier
+            .is_some_and(|barrier| !self.outbound.passed(barrier))
+            || !self.pending_speedwalls.is_empty()
+        {
             return Ok(());
         }
+        self.event_barrier = None;
         let Some(now) = self.event_seconds(now_ms) else {
             return Ok(());
         };
@@ -1050,9 +1058,9 @@ impl PlayerListener {
         out.rpcs
             .extend(released.iter().map(|p| self.held_alive[p].0));
         if out.rpcs.len()
-            > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len())
-            || out.entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len())
-            || sections.len() > MAX_PENDING.saturating_sub(self.pending.len())
+            > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
+            || out.entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len())
+            || sections.len() > MAX_PENDING.saturating_sub(self.outbound.sections.len())
             || out.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
             || out.teleports.len() > MAX_PENDING.saturating_sub(self.pending_teleports.len())
             || out.speedwalls.len() > MAX_PENDING.saturating_sub(self.pending_speedwalls.len())
@@ -1091,14 +1099,18 @@ impl PlayerListener {
         if let Some(rivals) = out.rivals {
             self.rival_population = Some(rivals);
         }
+        if !out.entries.is_empty() || !out.speedwalls.is_empty() {
+            self.event_barrier = Some(self.outbound.barrier());
+        }
         self.pending_content.extend(out.messages);
         self.pending_speedwalls.extend(out.speedwalls);
         self.story_pending.extend(out.story);
-        self.pending.extend(sections);
-        self.pending_rpcs.extend(out.rpcs);
+        self.outbound.extend_sections(sections);
+        self.outbound.extend_rpcs(out.rpcs);
         self.queue_entries(out.entries);
+        let barrier = self.outbound.barrier();
         self.pending_teleports
-            .extend(out.teleports.into_iter().map(|c| (now_ms, c)));
+            .extend(out.teleports.into_iter().map(|c| (now_ms, c, barrier)));
         for request in completions {
             self.scoring_state.pending_awards.push_back(request);
         }

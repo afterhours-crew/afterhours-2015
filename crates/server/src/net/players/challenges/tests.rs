@@ -164,7 +164,7 @@ fn cache_reads_are_bounded_isolated_replace_repeats_and_preserve_other_subsets()
         listener.challenges.loaded(snapshot).unwrap();
         assert!(!listener.has_challenge_request());
         assert!(listener.pending_content.is_empty());
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
     }
     assert_eq!(first.challenges.entries[&1].progress.count_one, 2);
     assert_eq!(second.challenges.entries[&1].progress.count_one, 1);

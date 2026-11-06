@@ -262,7 +262,7 @@ fn selected_reward(handoff: bool, reuse: bool) -> (PlayerListener, u16) {
     assert!(!send(&mut listener, 21, 82, reached(41, 0).span()));
     listener.story_pending.clear();
     assert!(send(&mut listener, 21, 82, reached(41, 0).span()));
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     let request = listener.take_story().unwrap();
     let Action::Choose {
         node: 5,
@@ -328,8 +328,8 @@ fn selected_reward(handoff: bool, reuse: bool) -> (PlayerListener, u16) {
         reward: Some(Receipt { definition, item }),
     };
     listener
-        .pending
-        .resize(MAX_PENDING, super::super::super::returning::empty_section());
+        .outbound
+        .resize_sections(MAX_PENDING, super::super::super::returning::empty_section());
     let world = listener.players.objects().snapshot();
     assert_eq!(
         listener.story_committed(&request, committed.clone()),
@@ -350,7 +350,8 @@ fn selected_reward(handoff: bool, reuse: bool) -> (PlayerListener, u16) {
     );
     assert_eq!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .filter(|r| matches!(r, HostRpc::Event(f) if f.event == 11))
             .count(),
@@ -360,13 +361,22 @@ fn selected_reward(handoff: bool, reuse: bool) -> (PlayerListener, u16) {
     drain(&mut listener);
     listener.story_committed(&request, committed).unwrap();
     assert_eq!(listener.players.objects().snapshot(), owned);
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     assert!(send(&mut listener, 23, 82, reached(43, 0).span()));
-    assert_eq!(listener.pending.iter().flat_map(|s| &s.deleted).count(), 3);
+    assert_eq!(
+        listener
+            .outbound
+            .sections
+            .iter()
+            .flat_map(|s| &s.deleted)
+            .count(),
+        3
+    );
     // Each preview slot unloads for the participant (method 2), once.
     let unloads = |listener: &PlayerListener| {
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .filter(|r| {
                 matches!(r, HostRpc::GameMode(c)
@@ -378,20 +388,21 @@ fn selected_reward(handoff: bool, reuse: bool) -> (PlayerListener, u16) {
     assert_eq!(unloads(&listener), 3);
     drain(&mut listener);
     assert!(send(&mut listener, 24, 82, reached(43, 0).span()));
-    assert!(listener.pending.is_empty());
+    assert!(listener.outbound.sections.is_empty());
     assert_eq!(unloads(&listener), 0);
     assert!(send(&mut listener, 25, 82, reached(42, 0).span()));
     assert!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .any(|r| matches!(r, HostRpc::SequenceStop(s) if s.sequence == ghost))
     );
     drain(&mut listener);
     if handoff {
         listener
-            .pending
-            .resize(MAX_PENDING, super::super::super::returning::empty_section());
+            .outbound
+            .resize_sections(MAX_PENDING, super::super::super::returning::empty_section());
         let before = listener.players.objects().snapshot();
         assert!(!send(&mut listener, 26, 47, complete.span()));
         assert_eq!(listener.players.objects().snapshot(), before);
@@ -430,9 +441,10 @@ fn selected_reward(handoff: bool, reuse: bool) -> (PlayerListener, u16) {
         );
         assert!(
             listener
-                .pending
+                .outbound
+                .sections
                 .iter()
-                .chain(listener.pending_entries.iter().map(|(s, _)| s))
+                .chain(listener.outbound.entries.iter().map(|(s, _)| s))
                 .flat_map(|s| &s.records)
                 .any(|r| r.id == loading
                     && matches!(&r.update, replication::Update::Entity { fields, .. }
@@ -442,6 +454,6 @@ fn selected_reward(handoff: bool, reuse: bool) -> (PlayerListener, u16) {
     }
     drain(&mut listener);
     assert!(send(&mut listener, 27, 47, complete.span()));
-    assert!(listener.pending.is_empty());
+    assert!(listener.outbound.sections.is_empty());
     (listener, participant)
 }

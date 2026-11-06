@@ -202,11 +202,11 @@ impl PlayerListener {
             self.event_discovery.clear();
         }
         // Refresh eligibility even under backpressure, but defer publication.
-        if !self.pending_entries.is_empty() {
+        if !self.outbound.entries.is_empty() {
             return Ok(());
         }
         let budget = nfs_world::session::MAX_RPC_QUEUE
-            .saturating_sub(self.pending_rpcs.len())
+            .saturating_sub(self.outbound.rpcs.len())
             .saturating_sub(BATCH);
         if let Err(error) = self.publish_event_discovery(budget) {
             self.availability_failure("map notification publication", error);
@@ -237,7 +237,7 @@ impl PlayerListener {
                 Arguments::None,
             )?));
         }
-        self.pending_rpcs.extend(calls);
+        self.outbound.extend_rpcs(calls);
         self.event_discovery.commit(&changes);
         Ok(())
     }
@@ -302,15 +302,15 @@ mod tests {
             serializer: 6,
         });
         listener
-            .pending_entries
-            .push_back((returning::empty_section(), Vec::new()));
+            .outbound
+            .push_entry((returning::empty_section(), Vec::new()));
         listener.advance_event_discovery().unwrap();
         assert_eq!(listener.event_discovery.enabled.len(), 1);
-        assert!(listener.pending_rpcs.is_empty());
-        listener.pending_entries.clear();
+        assert!(listener.outbound.rpcs.is_empty());
+        listener.outbound.entries.clear();
         listener.advance_event_discovery().unwrap();
         assert!(listener.event_discovery.enabled.is_empty());
-        let HostRpc::GameMode(call) = listener.pending_rpcs.pop_front().unwrap() else {
+        let HostRpc::GameMode(call) = listener.outbound.rpcs.pop_front().unwrap() else {
             panic!("notification")
         };
         assert_eq!(
@@ -324,20 +324,21 @@ mod tests {
         assert_eq!(call.method, 1);
         assert_eq!(call.reference, None);
         listener.advance_event_discovery().unwrap();
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
         // Unrelated recurring output must not starve map updates. Conversely,
         // reserve queue space for race/presentation calls near the queue bound.
         listener.event_discovery.enabled.insert(Site {
             scene_key: fixture::RACE,
             serializer: 6,
         });
-        listener.pending_rpcs.push_back(HostRpc::GameMode(call));
+        listener.outbound.push_rpc(HostRpc::GameMode(call));
         listener.advance_event_discovery().unwrap();
         assert!(listener.event_discovery.enabled.is_empty());
-        assert_eq!(listener.pending_rpcs.len(), 2);
-        listener.pending_rpcs =
-            std::iter::repeat_n(HostRpc::GameMode(call), nfs_world::session::MAX_RPC_QUEUE)
-                .collect();
+        assert_eq!(listener.outbound.rpcs.len(), 2);
+        listener.outbound.rpcs.clear();
+        listener
+            .outbound
+            .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, HostRpc::GameMode(call));
         listener.event_discovery.enabled.insert(Site {
             scene_key: fixture::RACE,
             serializer: 6,
@@ -345,7 +346,7 @@ mod tests {
         listener.advance_event_discovery().unwrap();
         assert_eq!(listener.event_discovery.enabled.len(), 1);
         assert_eq!(
-            listener.pending_rpcs.len(),
+            listener.outbound.rpcs.len(),
             nfs_world::session::MAX_RPC_QUEUE
         );
     }

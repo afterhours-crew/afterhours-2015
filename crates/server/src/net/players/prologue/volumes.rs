@@ -621,16 +621,16 @@ impl PlayerListener {
     /// The session accepted the front queued RPC. Every notification passes
     /// here once, whichever producer queued it.
     pub(in crate::net) fn rpc_sent(&mut self) {
-        let Some(sent) = self.pending_rpcs.pop_front() else {
+        let Some(sent) = self.outbound.rpcs.pop_front() else {
             return;
         };
         self.world_volumes
-            .observe(&self.participants, &[sent], self.pending_rpcs.iter());
+            .observe(&self.participants, &[sent], self.outbound.rpcs.iter());
     }
 
     /// The session accepted the front transition entry with its calls.
     pub(in crate::net) fn entry_sent(&mut self) {
-        let Some((_, calls)) = self.pending_entries.pop_front() else {
+        let Some((_, calls)) = self.outbound.entries.pop_front() else {
             return;
         };
         self.world_volumes
@@ -643,7 +643,7 @@ impl PlayerListener {
         &mut self,
         now_ms: u64,
     ) -> Result<(), replication::Error> {
-        if !self.pending_entries.is_empty() {
+        if !self.outbound.entries.is_empty() {
             return Ok(());
         }
         // Starting a drive reserves its whole causal publication in
@@ -675,7 +675,7 @@ impl PlayerListener {
             &self.event_state,
         )?;
         let budget = nfs_world::session::MAX_RPC_QUEUE
-            .saturating_sub(self.pending_rpcs.len())
+            .saturating_sub(self.outbound.rpcs.len())
             .saturating_sub(BATCH);
         let resolvable = |site: Site| {
             world
@@ -705,7 +705,7 @@ impl PlayerListener {
             hidden = count(false, false),
             "world volume batch"
         );
-        self.pending_rpcs.extend(calls);
+        self.outbound.extend_rpcs(calls);
         let world = self.players.objects();
         next.commit(&content.volumes, &changes, |site| {
             world
@@ -822,8 +822,8 @@ mod tests {
             host.queue_replication(section).unwrap();
         }
         listener
-            .pending_rpcs
-            .resize(nfs_world::session::MAX_RPC_QUEUE - 1, leave);
+            .outbound
+            .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE - 1, leave);
         let before = listener.players.objects().snapshot();
         let volumes = listener.world_volumes.clone();
         listener.advance_prologue().unwrap();
@@ -834,17 +834,17 @@ mod tests {
             listener.participants.stage(participant),
             Some(Stage::IntroStartingDrive)
         );
-        assert!(listener.pending.is_empty());
+        assert!(listener.outbound.sections.is_empty());
         // Relieve listener pressure through actual session acceptance. The
         // host now has only one RPC slot, exercising partial admission too.
         crate::net::players::test_wire::flush(&mut listener, &mut host).unwrap();
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
         listener.advance_prologue().unwrap();
         assert_eq!(
             listener.participants.stage(participant),
             Some(Stage::FreeRoam)
         );
-        let calls: Vec<_> = listener.pending_rpcs.iter().copied().collect();
+        let calls: Vec<_> = listener.outbound.rpcs.iter().copied().collect();
         let alive = calls.iter().position(|c| matches!(c, HostRpc::Participant(n)
             if n.endpoint == listener.participants.intro_bindings().unwrap().alive && n.call == Call::Enter)).unwrap();
         assert_eq!(
@@ -864,22 +864,23 @@ mod tests {
         assert!(alive + 3 < joined(drive.ghost));
         assert!(joined(drive.ghost) + 2 < joined(canceller.ghost));
         let created: BTreeSet<_> = listener
-            .pending
+            .outbound
+            .sections
             .iter()
             .flat_map(|s| s.records.iter().map(|r| r.id))
             .collect();
         assert!(created.contains(&drive.ghost) && created.contains(&canceller.ghost));
         crate::net::players::test_wire::flush(&mut listener, &mut host).unwrap();
         assert_eq!(
-            listener.pending_rpcs.iter().copied().collect::<Vec<_>>(),
+            listener.outbound.rpcs.iter().copied().collect::<Vec<_>>(),
             calls[1..]
         );
-        let retained = listener.pending_rpcs.clone();
+        let retained = listener.outbound.rpcs.clone();
         let objects = listener.players.objects().snapshot();
         let volumes = listener.world_volumes.clone();
         listener.advance_prologue().unwrap();
         crate::net::players::test_wire::flush(&mut listener, &mut host).unwrap();
-        assert_eq!(listener.pending_rpcs, retained);
+        assert_eq!(listener.outbound.rpcs, retained);
         assert_eq!(listener.players.objects().snapshot(), objects);
         assert_eq!(listener.world_volumes, volumes);
     }
@@ -908,7 +909,7 @@ mod tests {
             listener.participants.stage(participant),
             Some(Stage::IntroStartingDrive)
         );
-        assert!(listener.pending.is_empty() && listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.sections.is_empty() && listener.outbound.rpcs.is_empty());
         assert!(listener.intro_modes.is_empty());
     }
 
@@ -969,10 +970,10 @@ mod tests {
             host.queue_replication(section).unwrap();
         }
         listener
-            .pending_rpcs
-            .extend(before.iter().chain(&after).chain(&leaves).copied());
+            .outbound
+            .extend_rpcs(before.iter().chain(&after).chain(&leaves).copied());
         crate::net::players::test_wire::flush(&mut listener, &mut host).unwrap();
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
 
         // A repeated chapter emits neither another spot pulse nor duplicate
         // subscriptions. A second owner still needs its own subscriptions;
@@ -1030,8 +1031,8 @@ mod tests {
 
     /// Queue the notifications and send them the way the world loop does.
     fn observe(listener: &mut PlayerListener, calls: Vec<HostRpc>) {
-        listener.pending_rpcs.extend(calls);
-        while !listener.pending_rpcs.is_empty() {
+        listener.outbound.extend_rpcs(calls);
+        while !listener.outbound.rpcs.is_empty() {
             listener.rpc_sent();
         }
     }
@@ -1040,9 +1041,9 @@ mod tests {
     fn drain(listener: &mut PlayerListener) -> Vec<nfs_world::game_mode::Call> {
         let mut all = Vec::new();
         loop {
-            let before = listener.pending_rpcs.len();
+            let before = listener.outbound.rpcs.len();
             listener.advance_world_volumes(0).unwrap();
-            let added: Vec<_> = listener.pending_rpcs.drain(before..).collect();
+            let added: Vec<_> = listener.outbound.rpcs.drain(before..).collect();
             if added.is_empty() {
                 return all;
             }
@@ -1131,15 +1132,15 @@ mod tests {
         assert!(calls.iter().all(|c| c.target == scene));
         // A batch waits while transition entries are queued.
         listener
-            .pending_entries
-            .push_back((returning::empty_section(), Vec::new()));
+            .outbound
+            .push_entry((returning::empty_section(), Vec::new()));
         observe(
             &mut listener,
             vec![note(intro.alive, participant, Call::Leave)],
         );
         listener.advance_world_volumes(0).unwrap();
-        assert!(listener.pending_rpcs.is_empty());
-        listener.pending_entries.clear();
+        assert!(listener.outbound.rpcs.is_empty());
+        listener.outbound.entries.clear();
         // The garage request leaves the activities, the garage loading the
         // events; the map stays on.
         assert_eq!(counts(&drain(&mut listener), participant), [0, 5, 0, 0]);
@@ -1392,7 +1393,7 @@ mod tests {
             .published
             .insert((Some(participant), site(500)));
         listener.advance_world_volumes(0).unwrap();
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
         assert!(listener.world_volumes.published.is_empty());
     }
 
@@ -1488,9 +1489,9 @@ mod tests {
             .put(payload.bytes().len() as u64, 9)
             .put_span(payload.span());
         let unsupported = listener.unsupported_rpcs;
-        let rpcs = listener.pending_rpcs.len();
+        let rpcs = listener.outbound.rpcs.len();
         assert!(send(&mut listener, 1, 47, body.span()));
         assert_eq!(listener.unsupported_rpcs, unsupported);
-        assert_eq!(listener.pending_rpcs.len(), rpcs);
+        assert_eq!(listener.outbound.rpcs.len(), rpcs);
     }
 }

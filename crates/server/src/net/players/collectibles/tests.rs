@@ -184,7 +184,7 @@ fn values(listener: &mut PlayerListener) -> Vec<(usize, u32)> {
             .position(|f| f.rpc().is_some_and(|r| r.selector == selector))
             .unwrap()
     };
-    let calls: Vec<_> = listener.pending_rpcs.drain(..).collect();
+    let calls: Vec<_> = listener.outbound.rpcs.drain(..).collect();
     calls
         .into_iter()
         .map(|call| match call {
@@ -723,7 +723,8 @@ async fn a_donor_completion_awards_a_claimable_part_and_its_message_once() {
     // (here the donut family, first sent), the withdrawn prompt, then the
     // underground message (method 2).
     let order: Vec<_> = listener
-        .pending_rpcs
+        .outbound
+        .rpcs
         .iter()
         .map(|call| match call {
             HostRpc::ModeNotification(n) => {
@@ -740,7 +741,8 @@ async fn a_donor_completion_awards_a_claimable_part_and_its_message_once() {
     assert_eq!(order, ["20:true", "call m0", "22:false", "call m2"]);
     assert!(listener.collectibles.offered.is_empty());
     let announced: Vec<_> = listener
-        .pending_rpcs
+        .outbound
+        .rpcs
         .drain(..)
         .filter(|call| matches!(call, HostRpc::GameMode(c) if c.method == 2))
         .collect();
@@ -940,21 +942,28 @@ async fn a_completion_creates_its_message_logic_for_half_a_second() {
     listener.world_ms = 20_000;
     listener.story_committed(&request, committed).unwrap();
     let created_now: Vec<_> = listener
-        .pending
+        .outbound
+        .sections
         .iter()
         .flat_map(|s| s.records.iter().map(created))
         .collect();
     assert_eq!(created_now, [(scene, 4, participant)]);
-    let ghost = listener.pending[0].records[0].id;
+    let ghost = listener.outbound.sections[0].records[0].id;
     assert_eq!(listener.collectibles.message_until[&ghost], 20_500);
     // A replayed commit (no change) creates none.
-    listener.pending.clear();
+    listener.outbound.sections.clear();
     let replay = profile
         .story_for_test(&request, Timestamp(11))
         .await
         .unwrap();
     listener.story_committed(&request, replay).unwrap();
-    assert!(listener.pending.iter().all(|s| s.records.is_empty()));
+    assert!(
+        listener
+            .outbound
+            .sections
+            .iter()
+            .all(|s| s.records.is_empty())
+    );
     // The lifetime runs out.
     let content = logic_content();
     let none = BTreeSet::new();
@@ -1061,8 +1070,10 @@ fn prompt_accepts_retry_after_publication_pressure_without_early_results() {
             Some(Arc::new(content.clone()));
         let none = BTreeSet::new();
         let before = listener.players.objects().snapshot();
-        listener.pending_entries =
-            std::iter::repeat_n((modes::section_of(vec![], vec![]), vec![]), MAX_PENDING).collect();
+        listener.outbound.entries.clear();
+        listener
+            .outbound
+            .resize_entries(MAX_PENDING, (modes::section_of(vec![], vec![]), vec![]));
         listener.collectibles.accept(participant, key);
         for now in [1_000, 4_000] {
             listener.world_ms = now;
@@ -1076,12 +1087,12 @@ fn prompt_accepts_retry_after_publication_pressure_without_early_results() {
             assert!(listener.story_pending.is_empty());
             assert_eq!(listener.players.objects().snapshot(), before);
         }
-        listener.pending_entries.clear();
+        listener.outbound.entries.clear();
         listener.world_ms = 5_000;
         listener.advance_cinematics(&content, &none, 5_000).unwrap();
         assert!(listener.collectibles.accepts.is_empty());
         assert_eq!(listener.collectibles.runs.len(), 1);
-        assert!(!listener.pending_entries.is_empty());
+        assert!(!listener.outbound.entries.is_empty());
         if family == Family::Vista {
             assert_eq!(listener.collectibles.cinematics[&(participant, key)], 7_000);
             assert!(listener.story_pending.is_empty());
@@ -1118,7 +1129,7 @@ fn cinematic_timer_capacity_is_reserved_before_launching_the_mode() {
         VecDeque::from([(participant, key)])
     );
     assert!(listener.collectibles.runs.is_empty());
-    assert!(listener.pending_entries.is_empty());
+    assert!(listener.outbound.entries.is_empty());
     assert_eq!(listener.players.objects().snapshot(), before);
     listener.collectibles.cinematics.clear();
     listener.world_ms = 2_000;
@@ -1153,7 +1164,7 @@ fn donor_worker_capacity_is_reserved_before_launching_the_mode() {
         VecDeque::from([(participant, key)])
     );
     assert!(listener.collectibles.runs.is_empty());
-    assert!(listener.pending_entries.is_empty());
+    assert!(listener.outbound.entries.is_empty());
     assert_eq!(listener.players.objects().snapshot(), before);
     listener.story_pending.clear();
     listener.world_ms = 2_000;
@@ -1168,7 +1179,8 @@ fn donor_worker_capacity_is_reserved_before_launching_the_mode() {
 type Entry = (Vec<(u32, u16)>, Vec<u16>, Vec<(u16, u16, u32, Option<u16>)>);
 fn entries(listener: &mut PlayerListener) -> Vec<Entry> {
     listener
-        .pending_entries
+        .outbound
+        .entries
         .drain(..)
         .map(|(section, calls)| {
             (
@@ -1224,7 +1236,7 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
         .reconcile_collectible_sounds(&content, &BTreeSet::from([participant]))
         .unwrap();
     let sound = listener.collectibles.sounds[&participant];
-    let sound_entry = listener.pending_entries.pop_front().unwrap();
+    let sound_entry = listener.outbound.entries.pop_front().unwrap();
     assert_eq!(created(&sound_entry.0.records[0]), (scene, 1, participant));
     let selector = |l: &PlayerListener, s| l.players.objects().scene_endpoint(SCENE, s).unwrap().1;
     // Launch: four creations in one entry, in the official order.
@@ -1272,11 +1284,12 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
         .await
         .unwrap();
     listener.world_ms = 5_000;
-    listener.pending_rpcs.clear();
+    listener.outbound.rpcs.clear();
     listener.story_committed(&request, committed).unwrap();
     let mut sounds = vec![];
     let calls: Vec<_> = listener
-        .pending_rpcs
+        .outbound
+        .rpcs
         .drain(..)
         .filter_map(|c| match c {
             HostRpc::GameMode(c) => Some((c.target, c.selector, c.method, c.reference)),
@@ -1313,13 +1326,15 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
         ]
     );
     let deleted: Vec<u16> = listener
-        .pending
+        .outbound
+        .sections
         .iter()
         .flat_map(|s| s.deleted.clone())
         .collect();
     assert_eq!(deleted, [run.logic.unwrap()]);
     let updated: Vec<u16> = listener
-        .pending
+        .outbound
+        .sections
         .iter()
         .flat_map(|s| {
             s.records
@@ -1329,7 +1344,7 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
         })
         .collect();
     assert_eq!(updated, [run.hud.unwrap()], "the HUD shows (true, 1)");
-    listener.pending.clear();
+    listener.outbound.sections.clear();
     let collected = BTreeSet::from([donut]);
     // The mode goes 0.15 s after the end frame, once the client acknowledged it.
     listener.spot_modes_acked(vec![modes::Acknowledgement::Mode((participant, donut))]);
@@ -1371,7 +1386,8 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
         .unwrap();
     assert_eq!(
         listener
-            .pending_entries
+            .outbound
+            .entries
             .iter()
             .flat_map(|(_, calls)| calls)
             .filter_map(|call| match call {
@@ -1416,7 +1432,8 @@ async fn a_donut_spot_runs_its_game_mode_in_the_official_order() {
         .unwrap();
     assert!(
         listener
-            .pending_entries
+            .outbound
+            .entries
             .iter()
             .flat_map(|(_, calls)| calls)
             .all(|call| !matches!(call, HostRpc::Event(_))),
@@ -1455,7 +1472,7 @@ fn donut_sound_lifecycle_is_owned_and_atomic() {
         .reconcile_collectible_sounds(&content, &wanted)
         .unwrap();
     let ghost = listener.collectibles.sounds[&participant];
-    let (created, _) = listener.pending_entries.pop_front().unwrap();
+    let (created, _) = listener.outbound.entries.pop_front().unwrap();
     let Some(replication::Initial::Entity { prefix, fields }) = &created.records[0].initial else {
         panic!("sound")
     };
@@ -1474,24 +1491,24 @@ fn donut_sound_lifecycle_is_owned_and_atomic() {
         .reconcile_collectible_sounds(&content, &wanted)
         .unwrap();
     assert!(
-        listener.pending_entries.is_empty(),
+        listener.outbound.entries.is_empty(),
         "one sound per participant"
     );
     listener
-        .pending_entries
-        .resize_with(MAX_PENDING, || (modes::section_of(vec![], vec![]), vec![]));
+        .outbound
+        .resize_entries(MAX_PENDING, (modes::section_of(vec![], vec![]), vec![]));
     listener
         .reconcile_collectible_sounds(&content, &BTreeSet::new())
         .unwrap();
     assert_eq!(listener.collectibles.sounds[&participant], ghost);
     assert!(listener.players.objects().get(ghost).is_some());
-    listener.pending_entries.clear();
+    listener.outbound.entries.clear();
     listener
         .reconcile_collectible_sounds(&content, &BTreeSet::new())
         .unwrap();
     assert!(listener.collectibles.sounds.is_empty());
     assert_eq!(
-        listener.pending_entries.pop_front().unwrap().0.deleted,
+        listener.outbound.entries.pop_front().unwrap().0.deleted,
         [ghost]
     );
     assert!(listener.players.objects().get(ghost).is_none());
@@ -1807,7 +1824,7 @@ async fn a_donor_car_runs_its_game_mode_around_its_commit() {
         .story_for_test(&request, Timestamp(10))
         .await
         .unwrap();
-    listener.pending_rpcs.clear();
+    listener.outbound.rpcs.clear();
     listener.story_committed(&request, committed).unwrap();
     let scene = listener.players.objects().scene(SCENE).unwrap();
     let launcher = listener
@@ -1816,7 +1833,7 @@ async fn a_donor_car_runs_its_game_mode_around_its_commit() {
         .scene_endpoint(SCENE, 34)
         .unwrap()
         .1;
-    match listener.pending_rpcs.front() {
+    match listener.outbound.rpcs.front() {
         Some(HostRpc::GameMode(c)) => {
             assert_eq!(
                 (c.target, c.selector, c.method, c.reference),
@@ -1828,7 +1845,13 @@ async fn a_donor_car_runs_its_game_mode_around_its_commit() {
     // The commit's sections go before its calls, and the launcher call
     // names the mode: the mode and its logic go in the next pass (a
     // deletion in the commit's section refused the launcher call, run c1).
-    assert!(listener.pending.iter().all(|s| s.deleted.is_empty()));
+    assert!(
+        listener
+            .outbound
+            .sections
+            .iter()
+            .all(|s| s.deleted.is_empty())
+    );
     assert!(listener.players.objects().get(gm).is_some());
     let collected = BTreeSet::from([donor]);
     let now = listener.world_ms;
@@ -2043,7 +2066,7 @@ fn a_vista_runs_its_cinematic_game_mode() {
     listener
         .advance_spot_modes(&content, &none, &[], 7_000)
         .unwrap();
-    let stopped = listener.pending_entries.pop_front().unwrap();
+    let stopped = listener.outbound.entries.pop_front().unwrap();
     assert!(stopped.0.deleted.is_empty());
     assert!(
         matches!(stopped.1.as_slice(), [HostRpc::SequenceStop(stop), HostRpc::Event(a), HostRpc::Event(b)] if stop.sequence == sequence && a.target.ghost == sequence && a.target.entity == 1 && a.event == 2 && b.target == a.target && b.event == 6)

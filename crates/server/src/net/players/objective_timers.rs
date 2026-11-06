@@ -149,7 +149,7 @@ mod tests {
                 .unwrap();
         }
         let before = repository.snapshot(account).unwrap();
-        let calls = listener.pending_rpcs.len();
+        let calls = listener.outbound.rpcs.len();
         listener.advance_objective_timers(100).unwrap();
         listener.advance_objective_timers(1599).unwrap();
         assert!(listener.story_pending.is_empty());
@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(request.action, Action::Complete { objective: 30 });
         assert_eq!(request.participant, participant);
         assert_eq!(repository.snapshot(account).unwrap(), before);
-        assert_eq!(listener.pending_rpcs.len(), calls);
+        assert_eq!(listener.outbound.rpcs.len(), calls);
         listener.advance_objective_timers(2000).unwrap();
         assert!(listener.take_story().is_none());
         let committed = profile
@@ -187,13 +187,13 @@ mod tests {
             .story_committed(&request, committed.clone())
             .unwrap();
         assert!(
-            listener.pending_rpcs.iter().skip(calls).any(
+            listener.outbound.rpcs.iter().skip(calls).any(
                 |call| matches!(call,nfs_world::participants::HostRpc::Query(q) if q.method==2)
             )
         );
-        let published = listener.pending_rpcs.len();
+        let published = listener.outbound.rpcs.len();
         listener.story_committed(&request, committed).unwrap();
-        assert_eq!(listener.pending_rpcs.len(), published);
+        assert_eq!(listener.outbound.rpcs.len(), published);
         listener.advance_objective_timers(2001).unwrap();
         assert!(listener.take_story().is_none());
         let saved = repository.snapshot(account).unwrap();

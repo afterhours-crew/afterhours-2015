@@ -18,7 +18,7 @@ impl PlayerListener {
         let Some(content) = self.prologue.clone() else {
             return Ok(());
         };
-        if content.mode_notifications.is_empty() || !self.pending_entries.is_empty() {
+        if content.mode_notifications.is_empty() || !self.outbound.entries.is_empty() {
             return Ok(());
         }
         let world = self.players.objects();
@@ -82,10 +82,11 @@ impl PlayerListener {
         next.retain(|&(participant, _), on| {
             *on || self.participants.intro_chapter(participant).is_some()
         });
-        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len()) {
+        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
+        {
             return Ok(());
         }
-        self.pending_rpcs.extend(calls);
+        self.outbound.extend_rpcs(calls);
         self.mode_notified = next;
         Ok(())
     }

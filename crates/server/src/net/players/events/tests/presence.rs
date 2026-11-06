@@ -71,7 +71,8 @@ fn tick(h: &mut Harness, now: u64, inputs: Vec<Input>) -> Vec<replication::Recor
     h.run(now, inputs);
     h.listener.advance_presence(now).unwrap();
     h.listener
-        .pending
+        .outbound
+        .sections
         .drain(..)
         .flat_map(|s| s.records)
         .collect()
@@ -246,11 +247,12 @@ fn the_race_bool_leaves_with_the_event_step_of_its_tick() {
     assert!(bools(&tick(&mut h, 2_000, vec![logic(START, area[1])]), ghost).is_empty());
     assert!(bools(&tick(&mut h, 2_050, vec![]), ghost).is_empty());
     h.listener.advance_events(2_100).unwrap();
-    let sections = h.listener.pending.len();
+    let sections = h.listener.outbound.sections.len();
     assert!(sections > 0, "the event step's follow-up at +100 ms");
     let followed: Vec<u16> = h
         .listener
-        .pending
+        .outbound
+        .sections
         .back()
         .unwrap()
         .records
@@ -258,15 +260,19 @@ fn the_race_bool_leaves_with_the_event_step_of_its_tick() {
         .map(|r| r.id)
         .collect();
     h.listener.advance_presence(2_100).unwrap();
-    assert_eq!(h.listener.pending.len(), sections, "no section of its own");
-    let last = h.listener.pending.back().unwrap();
+    assert_eq!(
+        h.listener.outbound.sections.len(),
+        sections,
+        "no section of its own"
+    );
+    let last = h.listener.outbound.sections.back().unwrap();
     assert_eq!(bools(&last.records, ghost), [(RACE_FIELD, true)]);
     assert_eq!(
         &last.records.iter().map(|r| r.id).collect::<Vec<_>>()[..followed.len()],
         &followed[..],
         "behind the step's records, in order"
     );
-    for section in &h.listener.pending {
+    for section in &h.listener.outbound.sections {
         assert!(
             nfs_world::session::queued_replication_bits(section, &[]).unwrap()
                 <= nfs_world::session::MAX_REPLICATION_FRAME_BITS
@@ -274,7 +280,7 @@ fn the_race_bool_leaves_with_the_event_step_of_its_tick() {
     }
     // With nothing queued in its tick (the release after a leave) the bool
     // still goes, in a section of its own.
-    h.listener.pending.clear();
+    h.listener.outbound.sections.clear();
     let target = h.race().logics[&Logic::Leave];
     let mut inputs = vec![logic(LEAVE, target)];
     let mut sent = Vec::new();
@@ -282,7 +288,7 @@ fn the_race_bool_leaves_with_the_event_step_of_its_tick() {
         // The event step's own output leaves first (drained here).
         h.run(now, std::mem::take(&mut inputs));
         h.listener.advance_presence(now).unwrap();
-        for section in h.listener.pending.drain(..) {
+        for section in h.listener.outbound.sections.drain(..) {
             let values = bools(&section.records, ghost);
             if !values.is_empty() {
                 assert_eq!(section.records.len(), 1, "a section of its own");
@@ -389,7 +395,7 @@ fn the_join_creates_the_presence_logic_in_the_participants_section() {
     let mut listener = PlayerListener::new(101);
     listener.initialize_world(&world).unwrap();
     listener.presence.content = Some(Arc::new(layout_content));
-    listener.pending.clear();
+    listener.outbound.sections.clear();
     let wire = frame::Builder::new()
         .messages(
             None,
@@ -413,7 +419,7 @@ fn the_join_creates_the_presence_logic_in_the_participants_section() {
         })
     };
     assert!(deliver(&mut listener));
-    let first = listener.pending.front().unwrap();
+    let first = listener.outbound.sections.front().unwrap();
     let participant = first
         .records
         .iter()
@@ -430,18 +436,19 @@ fn the_join_creates_the_presence_logic_in_the_participants_section() {
         .collect();
     assert_eq!(logic.len(), 1, "one logic, in the participant's section");
     assert_eq!(listener.presence.state.ghost(participant), Some(logic[0]));
-    for section in &listener.pending {
+    for section in &listener.outbound.sections {
         assert!(
             nfs_world::session::queued_replication_bits(section, &[]).unwrap()
                 <= nfs_world::session::MAX_REPLICATION_FRAME_BITS
         );
     }
     // The world tick and a repeated join create no second logic.
-    listener.pending.clear();
+    listener.outbound.sections.clear();
     listener.advance_presence(50).unwrap();
     assert!(deliver(&mut listener));
     let again: Vec<_> = listener
-        .pending
+        .outbound
+        .sections
         .iter()
         .flat_map(|s| &s.records)
         .filter(|r| r.initial.is_some())

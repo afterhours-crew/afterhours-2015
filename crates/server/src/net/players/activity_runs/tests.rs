@@ -257,7 +257,7 @@ impl Harness {
             let now = self.listener.world_ms;
             self.listener.advance_activities(now).unwrap();
         }
-        self.listener.pending_rpcs.drain(..).collect()
+        self.listener.outbound.rpcs.drain(..).collect()
     }
     fn checkpoint(&mut self, index: usize) {
         let seconds = self.seconds();
@@ -618,7 +618,7 @@ fn activity_projection_keeps_running_corner_occupancy_and_done_latch() {
             super::super::prologue::volumes::State::normal_for_test(participant);
         let now = h.listener.world_ms;
         h.listener.advance_world_volumes(now).unwrap();
-        h.listener.pending_rpcs.clear();
+        h.listener.outbound.rpcs.clear();
         assert!(h.listener.world_volumes.member(participant, site(GATE)));
         h.advance(100);
         assert_eq!(h.arm_and_enter(), [(GATE_FLAG, 1)]);
@@ -1076,7 +1076,7 @@ enum Out {
 impl Harness {
     fn entries(&mut self) -> Vec<Out> {
         let mut out = vec![];
-        for (section, calls) in self.listener.pending_entries.drain(..) {
+        for (section, calls) in self.listener.outbound.entries.drain(..) {
             for record in &section.records {
                 match &record.initial {
                     Some(replication::Initial::Entity { prefix, .. }) => out.push(Out::Created(
@@ -1173,11 +1173,12 @@ async fn a_speed_run_is_replicated_on_the_event_path() {
     // The flag clears on the replication queue, ahead of the entries.
     assert!(
         h.listener
-            .pending
+            .outbound
+            .sections
             .iter()
             .any(|s| s.records.iter().any(|r| r.id == launch))
     );
-    h.listener.pending.clear();
+    h.listener.outbound.sections.clear();
     let launched = h.entries();
     let gm = h.game_mode().unwrap();
     assert_eq!(launched[0], Out::Created(gm, (3399, 0)));
@@ -1327,12 +1328,13 @@ async fn a_drift_corner_collision_report_disqualifies_and_the_mode_is_removed() 
         .unwrap();
     assert!(launched.contains(&Out::Begin(main)));
     // The running chain reaches the main logic's synchronized value.
-    h.listener.pending.clear();
+    h.listener.outbound.sections.clear();
     h.drift(1_800, 0);
     h.advance(200);
     let chain = h
         .listener
-        .pending
+        .outbound
+        .sections
         .iter()
         .flat_map(|s| &s.records)
         .filter(|r| r.id == main)
@@ -1341,7 +1343,8 @@ async fn a_drift_corner_collision_report_disqualifies_and_the_mode_is_removed() 
     h.advance(300);
     assert_eq!(
         h.listener
-            .pending
+            .outbound
+            .sections
             .iter()
             .flat_map(|s| &s.records)
             .filter(|r| r.id == main)
@@ -1434,7 +1437,7 @@ impl Harness {
         });
         self.advance(4_100);
         self.entries();
-        self.listener.pending.clear();
+        self.listener.outbound.sections.clear();
         self.game_mode().unwrap()
     }
 }
@@ -1555,7 +1558,7 @@ async fn a_committed_completion_spawns_the_screenshot_logic_for_half_a_second() 
     h.advance(5_200);
     // The replicated output goes first (the worker waits for it).
     h.entries();
-    h.listener.pending.clear();
+    h.listener.outbound.sections.clear();
     let request = h.listener.take_story().unwrap();
     let screenshot = |h: &Harness| {
         h.listener
@@ -1600,7 +1603,7 @@ async fn a_committed_completion_spawns_the_screenshot_logic_for_half_a_second() 
 async fn a_launched_speed_run_is_admitted_by_the_session() {
     fn flush(h: &mut Harness, host: &mut nfs_world::session::Host) {
         let mut early = vec![];
-        for (section, calls) in &h.listener.pending_entries {
+        for (section, calls) in &h.listener.outbound.entries {
             let created: BTreeSet<u16> = section
                 .records
                 .iter()
@@ -1620,7 +1623,7 @@ async fn a_launched_speed_run_is_admitted_by_the_session() {
         assert_eq!(admitted, Ok(()), "calls ahead of their creation: {early:?}");
         assert!(early.is_empty());
         assert!(
-            h.listener.pending_entries.is_empty(),
+            h.listener.outbound.entries.is_empty(),
             "every entry admitted"
         );
     }
@@ -1637,9 +1640,9 @@ async fn a_launched_speed_run_is_admitted_by_the_session() {
     {
         host.queue_replication(section).unwrap();
     }
-    h.listener.pending.clear();
-    h.listener.pending_entries.clear();
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.sections.clear();
+    h.listener.outbound.entries.clear();
+    h.listener.outbound.rpcs.clear();
     h.sample(still());
     h.inside(START, true);
     for _ in 0..3 {

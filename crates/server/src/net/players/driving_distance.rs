@@ -150,7 +150,7 @@ impl PlayerListener {
             let relocating = self
                 .pending_teleports
                 .iter()
-                .any(|(_, c)| c.participant == participant)
+                .any(|(_, c, _)| c.participant == participant)
                 || matches!(
                     self.participants.stage(participant),
                     Some(
@@ -258,7 +258,10 @@ impl PlayerListener {
         // Publish the latest committed total even if newer movement is waiting
         // for storage. Requiring a completely drained backlog starves updates
         // whenever a commit takes longer than one sampling interval.
-        if next.committed.is_some() && self.pending_entries.is_empty() && self.pending.is_empty() {
+        if next.committed.is_some()
+            && self.outbound.entries.is_empty()
+            && self.outbound.sections.is_empty()
+        {
             let metres = loaded
                 .stores()
                 .get(&(
@@ -270,7 +273,7 @@ impl PlayerListener {
             let values = Metrics::from_metres(metres, binding.metres_per_mile)
                 .map_err(|_| replication::Error::Shape)?;
             let capacity =
-                nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len());
+                nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len());
             for (&participant, life) in &mut next.lifetimes {
                 if !life.sampled {
                     continue;
@@ -316,7 +319,7 @@ impl PlayerListener {
             }
         }
         self.distance = next;
-        self.pending_rpcs.extend(calls);
+        self.outbound.extend_rpcs(calls);
         self.story_pending.extend(request);
         Ok(())
     }
@@ -361,7 +364,7 @@ impl PlayerListener {
             if current == Some(life.ghost) && self.players.objects().get(life.ghost).is_some() {
                 continue;
             }
-            self.pending_rpcs.retain(|call| !matches!(call, HostRpc::GameMode(call)
+            self.outbound.rpcs.retain(|call| !matches!(call, HostRpc::GameMode(call)
                 if call.target == life.ghost && call.method == 0 && life.publishers.contains(&call.selector)));
         }
     }

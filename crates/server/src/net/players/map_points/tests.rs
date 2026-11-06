@@ -241,10 +241,10 @@ async fn worker_commits_before_ack_retries_under_pressure_and_restores_on_reconn
     .unwrap()
     .unwrap();
     listener.advance_map_points().unwrap();
-    assert_eq!(values(listener.pending_rpcs.drain(..)), [None]);
+    assert_eq!(values(listener.outbound.rpcs.drain(..)), [None]);
     let input = wire(endpoint, participant, u32::MAX);
     assert!(send(&mut listener, 1, &input));
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     let request = listener.take_story().unwrap();
     let before = repository.snapshot(account).unwrap();
     repository.fail.store(true, Ordering::SeqCst);
@@ -257,7 +257,7 @@ async fn worker_commits_before_ack_retries_under_pressure_and_restores_on_reconn
     listener.story_failed(&request);
     assert_eq!(repository.snapshot(account).unwrap(), before);
     listener.advance_map_points().unwrap();
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     repository.fail.store(false, Ordering::SeqCst);
     let committed = profile
         .story_for_test(&request, Timestamp(11))
@@ -277,14 +277,17 @@ async fn worker_commits_before_ack_retries_under_pressure_and_restores_on_reconn
     assert_eq!(saved.items, before.items);
     assert_eq!(saved.garage, before.garage);
     let filler = HostRpc::GameMode(nfs_world::map_points::publication(endpoint, None));
-    listener.pending_rpcs = VecDeque::from(vec![filler; nfs_world::session::MAX_RPC_QUEUE]);
+    listener.outbound.rpcs.clear();
+    listener
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, filler);
     listener.story_committed(&request, committed).unwrap();
     let pending = listener.seen_points.clone();
     listener.advance_map_points().unwrap();
     assert_eq!(listener.seen_points, pending);
-    listener.pending_rpcs.clear();
+    listener.outbound.rpcs.clear();
     listener.advance_map_points().unwrap();
-    assert_eq!(values(listener.pending_rpcs.drain(..)), [Some(u32::MAX)]);
+    assert_eq!(values(listener.outbound.rpcs.drain(..)), [Some(u32::MAX)]);
     let repeated = profile
         .story_for_test(&request, Timestamp(12))
         .await
@@ -292,17 +295,17 @@ async fn worker_commits_before_ack_retries_under_pressure_and_restores_on_reconn
     assert_eq!(repository.snapshot(account).unwrap(), saved);
     listener.story_committed(&request, repeated).unwrap();
     listener.advance_map_points().unwrap();
-    assert_eq!(values(listener.pending_rpcs.drain(..)), [Some(u32::MAX)]);
+    assert_eq!(values(listener.outbound.rpcs.drain(..)), [Some(u32::MAX)]);
     let (mut restarted, _, _) = setup();
     restarted.persistent = Some(Arc::new(tables.view(&saved).unwrap()));
     restarted.advance_map_points().unwrap();
     assert_eq!(
-        values(restarted.pending_rpcs.drain(..)),
+        values(restarted.outbound.rpcs.drain(..)),
         [None, Some(u32::MAX)]
     );
     restarted.persistent = Some(Arc::new(tables.view(&before).unwrap()));
     restarted.advance_map_points().unwrap();
-    assert_eq!(values(restarted.pending_rpcs.drain(..)), [None]);
+    assert_eq!(values(restarted.outbound.rpcs.drain(..)), [None]);
 }
 
 #[test]
@@ -420,9 +423,10 @@ async fn replaced_scene_and_uncommitted_result_cannot_publish_a_stale_acknowledg
     listener.advance_map_points().unwrap();
     assert!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .all(|call| matches!(call,HostRpc::GameMode(c) if c.selector != endpoint.selector))
     );
-    assert_eq!(values(listener.pending_rpcs.drain(..)), [None, Some(81)]);
+    assert_eq!(values(listener.outbound.rpcs.drain(..)), [None, Some(81)]);
 }

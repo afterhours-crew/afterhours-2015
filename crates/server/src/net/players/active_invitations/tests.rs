@@ -310,13 +310,13 @@ async fn exercise_messages(power: bool, result: bool) {
     );
     assert_eq!(send.participant, participant);
     let before = repository.snapshot(account).unwrap();
-    let calls = listener.pending_rpcs.len();
+    let calls = listener.outbound.rpcs.len();
     listener
         .advance_active_invitations(listener.world_ms)
         .unwrap();
     assert!(listener.take_story().is_none());
     assert_eq!(repository.snapshot(account).unwrap(), before);
-    assert_eq!(listener.pending_rpcs.len(), calls);
+    assert_eq!(listener.outbound.rpcs.len(), calls);
     // The same hash in another manager is an independent durable message;
     // this generation change must not duplicate our in-flight normal send.
     request.action = Action::Message {
@@ -335,25 +335,25 @@ async fn exercise_messages(power: bool, result: bool) {
         .unwrap();
     assert!(listener.take_story().is_none());
     let before_failure = repository.snapshot(account).unwrap();
-    let calls_before_failure = listener.pending_rpcs.len();
+    let calls_before_failure = listener.outbound.rpcs.len();
     repository
         .fail
         .store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(profile.story_for_test(&send, Timestamp(12)).await.is_err());
     assert_eq!(repository.snapshot(account).unwrap(), before_failure);
-    assert_eq!(listener.pending_rpcs.len(), calls_before_failure);
+    assert_eq!(listener.outbound.rpcs.len(), calls_before_failure);
     repository
         .fail
         .store(false, std::sync::atomic::Ordering::SeqCst);
     let lagging_loaded = listener.persistent.clone();
     let committed = profile.story_for_test(&send, Timestamp(12)).await.unwrap();
     listener.story_committed(&send, committed.clone()).unwrap();
-    let added:Vec<_>=listener.pending_rpcs.iter().skip(calls).filter(|rpc|
+    let added:Vec<_>=listener.outbound.rpcs.iter().skip(calls).filter(|rpc|
         matches!(rpc,HostRpc::GameMode(c) if c.method==2 && matches!(c.arguments,nfs_world::game_mode::Arguments::Message{flat:10,flag:false,..}))).collect();
     assert_eq!(added.len(), 1);
-    let mut published = listener.pending_rpcs.len();
+    let mut published = listener.outbound.rpcs.len();
     listener.story_committed(&send, committed).unwrap();
-    assert_eq!(listener.pending_rpcs.len(), published);
+    assert_eq!(listener.outbound.rpcs.len(), published);
     if power || result {
         let saved = repository.snapshot(account).unwrap();
         let mut competing = send.clone();
@@ -370,14 +370,14 @@ async fn exercise_messages(power: bool, result: bool) {
             .story_committed(&competing, committed.clone())
             .unwrap();
         assert_eq!(repository.snapshot(account).unwrap(), saved);
-        assert_eq!(listener.pending_rpcs.len(), published);
+        assert_eq!(listener.outbound.rpcs.len(), published);
         // A connection whose view predates the winner must announce the
         // committed winner, even though its own queued choice lost the race.
         listener.persistent = lagging_loaded;
         listener.story_committed(&competing, committed).unwrap();
-        assert_eq!(listener.pending_rpcs.len(), published + 1);
+        assert_eq!(listener.outbound.rpcs.len(), published + 1);
         assert!(
-            matches!(listener.pending_rpcs.back(),Some(HostRpc::GameMode(c))
+            matches!(listener.outbound.rpcs.back(),Some(HostRpc::GameMode(c))
             if c.method==2 && matches!(c.arguments,nfs_world::game_mode::Arguments::Message{flat:10,flag:false,..}))
         );
         published += 1;
@@ -395,7 +395,7 @@ async fn exercise_messages(power: bool, result: bool) {
         assert_eq!(repository.snapshot(account).unwrap(), saved);
     }
     // A new connection to this saved account must restore, not re-announce.
-    assert_eq!(listener.pending_rpcs.len(), published);
+    assert_eq!(listener.outbound.rpcs.len(), published);
     let (mut restarted, _, _) = setup();
     restarted.progression = Some(progression);
     restarted.persistent = Some(Arc::new(

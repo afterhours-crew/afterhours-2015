@@ -103,8 +103,8 @@ async fn removal_commits_and_publishes_car_without_selling_the_part() {
         );
     }
     assert_eq!(saved.tables, before.tables);
-    assert_eq!(listener.pending[0].records[0].id, car);
-    assert!(listener.pending_rpcs.is_empty());
+    assert_eq!(listener.outbound.sections[0].records[0].id, car);
+    assert!(listener.outbound.rpcs.is_empty());
     assert!(accept(&mut listener, &wire(scene, player, Some(car), 12, 7)).unwrap());
     assert!(accept(&mut listener, &wire(scene, player, None, 5, 0)).unwrap());
     jobs.start(&mut listener, 4, Timestamp(4));

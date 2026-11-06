@@ -260,9 +260,9 @@ impl PlayerListener {
     /// not claim receipt or acceptance by the game.
     pub(in crate::net) fn release_intro_presentation(&mut self, host: &nfs_world::session::Host) {
         if self.pending_intro_presentation.is_empty()
-            || !self.pending.is_empty()
-            || !self.pending_entries.is_empty()
-            || !self.pending_rpcs.is_empty()
+            || !self.outbound.sections.is_empty()
+            || !self.outbound.entries.is_empty()
+            || !self.outbound.rpcs.is_empty()
             || !self.pending_content.is_empty()
             || !self.pending_teleports.is_empty()
             || host.replication_progress().1 != 0
@@ -271,8 +271,8 @@ impl PlayerListener {
         {
             return;
         }
-        self.pending_rpcs
-            .extend(self.pending_intro_presentation.drain(..));
+        self.outbound
+            .extend_rpcs(self.pending_intro_presentation.drain(..));
     }
 }
 

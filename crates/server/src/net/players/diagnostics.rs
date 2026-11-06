@@ -77,9 +77,9 @@ impl PlayerListener {
                 })
                 .collect(),
             owned_queues: [
-                self.pending.len(),
-                self.pending_entries.len(),
-                self.pending_rpcs.len() + self.pending_intro_presentation.len(),
+                self.outbound.sections.len(),
+                self.outbound.entries.len(),
+                self.outbound.rpcs.len() + self.pending_intro_presentation.len(),
                 self.pending_content.len(),
                 self.pending_speedwalls.len(),
                 self.story_pending.len(),
@@ -289,7 +289,7 @@ mod tests {
             ));
             assert_eq!(listener.unsupported_rpcs, 3);
             assert_eq!(listener.refused, 0);
-            assert!(listener.pending_rpcs.is_empty());
+            assert!(listener.outbound.rpcs.is_empty());
         });
         assert_eq!(output.matches("WARN").count(), 2, "{output}");
         for value in [

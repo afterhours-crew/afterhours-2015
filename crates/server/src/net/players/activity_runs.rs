@@ -778,11 +778,12 @@ impl PlayerListener {
     }
 
     fn queue_activity_calls(&mut self, calls: Vec<nfs_world::participants::HostRpc>) {
-        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len()) {
+        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
+        {
             tracing::warn!(calls = calls.len(), "activity calls dropped; queue full");
             return;
         }
-        self.pending_rpcs.extend(calls);
+        self.outbound.extend_rpcs(calls);
     }
 
     /// The participant-in-game-mode notifications of a running activity:
@@ -848,10 +849,11 @@ impl PlayerListener {
             }
         }
         next.retain(|_, on| *on);
-        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len()) {
+        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
+        {
             return Ok(());
         }
-        self.pending_rpcs.extend(calls);
+        self.outbound.extend_rpcs(calls);
         self.activity_runs.modes = next;
         Ok(())
     }
@@ -869,21 +871,22 @@ impl PlayerListener {
                 && self.entered(p)
         });
         if !entered
-            || !self.pending_entries.is_empty()
-            || !self.pending.is_empty()
+            || !self.outbound.entries.is_empty()
+            || !self.outbound.sections.is_empty()
             || self.session_backlog >= MAX_PENDING
         {
             return Ok(());
         }
         let mut sent = self.activity_runs.sent.clone();
         let calls = content.update(self.players.objects(), completed, &mut sent)?;
-        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len()) {
+        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
+        {
             return Ok(());
         }
         for call in &calls {
             call.encode()?;
         }
-        self.pending_rpcs.extend(calls);
+        self.outbound.extend_rpcs(calls);
         self.activity_runs.sent = sent;
         Ok(())
     }

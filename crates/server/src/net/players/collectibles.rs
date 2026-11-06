@@ -211,7 +211,7 @@ impl PlayerListener {
                 entries.push((modes::section_of(vec![record], vec![]), vec![]));
             }
         }
-        if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len()) {
+        if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
             return Ok(());
         }
         self.players = players;
@@ -695,8 +695,8 @@ impl PlayerListener {
                 && self.entered(p)
         });
         if !entered
-            || !self.pending_entries.is_empty()
-            || !self.pending.is_empty()
+            || !self.outbound.entries.is_empty()
+            || !self.outbound.sections.is_empty()
             || self.session_backlog >= MAX_PENDING
         {
             return Ok(());
@@ -707,7 +707,8 @@ impl PlayerListener {
         let pass = self.offer_calls(&content, &inside, &collected, &velocity)?;
         calls.extend(pass.calls);
         let offered = pass.offered;
-        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len()) {
+        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
+        {
             return Ok(());
         }
         let mut players = self.players.clone();
@@ -734,14 +735,14 @@ impl PlayerListener {
                 deleted,
             });
         }
-        if sections.len() > MAX_PENDING.saturating_sub(self.pending.len()) {
+        if sections.len() > MAX_PENDING.saturating_sub(self.outbound.sections.len()) {
             return Ok(());
         }
         for call in &calls {
             call.encode()?;
         }
-        self.pending_rpcs.extend(calls);
-        self.pending.extend(sections);
+        self.outbound.extend_rpcs(calls);
+        self.outbound.extend_sections(sections);
         self.players = players;
         self.collectibles.sent = sent;
         self.collectibles.offered = offered;

@@ -168,9 +168,16 @@ fn movie_fade_waits_for_publication_and_capacity_failure_keeps_the_movie_unchang
         );
         assert!(
             listener
-                .pending_rpcs
+                .outbound
+                .rpcs
                 .iter()
-                .chain(listener.pending_entries.iter().flat_map(|(_, calls)| calls))
+                .chain(
+                    listener
+                        .outbound
+                        .entries
+                        .iter()
+                        .flat_map(|(_, calls)| calls)
+                )
                 .all(|call| !matches!(call, HostRpc::Event(f) if f.target.ghost == fade))
         );
         assert_eq!(
@@ -210,9 +217,9 @@ fn movie_fade_waits_for_publication_and_capacity_failure_keeps_the_movie_unchang
         // drained publication state. Full replay checks the real session loop.
         listener.release_intro_presentation(&empty_session);
         assert!(listener.pending_intro_presentation.is_empty());
-        assert_eq!(listener.pending_rpcs.len(), 2);
+        assert_eq!(listener.outbound.rpcs.len(), 2);
         listener.release_intro_presentation(&empty_session);
-        assert_eq!(listener.pending_rpcs.len(), 2);
+        assert_eq!(listener.outbound.rpcs.len(), 2);
     });
 }
 fn finished_movie() -> (PlayerListener, u16) {
@@ -230,8 +237,8 @@ fn finished_movie() -> (PlayerListener, u16) {
     ));
     let world = listener.players.objects().snapshot();
     listener
-        .pending
-        .resize(MAX_PENDING, super::super::super::returning::empty_section());
+        .outbound
+        .resize_sections(MAX_PENDING, super::super::super::returning::empty_section());
     tick_with_normal_presentation(&mut listener).unwrap();
     assert!(listener.intro_movies.is_empty());
     assert_eq!(listener.players.objects().snapshot(), world);
@@ -243,15 +250,23 @@ fn finished_movie() -> (PlayerListener, u16) {
     );
     assert!(!listener.participants.in_free_roam().contains(&participant));
     let before = listener.intro_movies[&participant].sequence().unwrap();
-    assert_eq!(listener.pending.iter().flat_map(|s| &s.records).count(), 1);
+    assert_eq!(
+        listener
+            .outbound
+            .sections
+            .iter()
+            .flat_map(|s| &s.records)
+            .count(),
+        1
+    );
     drain(&mut listener);
     tick_with_normal_presentation(&mut listener).unwrap();
-    assert!(listener.pending.is_empty());
+    assert!(listener.outbound.sections.is_empty());
     let done = native_completion(Completed {
         sequence: before,
         participant,
     });
-    listener.pending_rpcs.resize(
+    listener.outbound.resize_rpcs(
         nfs_world::session::MAX_RPC_QUEUE,
         HostRpc::Participant(nfs_world::participants::Notification {
             endpoint,
@@ -281,7 +296,8 @@ fn finished_movie() -> (PlayerListener, u16) {
     );
     assert_eq!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .filter(|r| matches!(r, HostRpc::Movie(_)))
             .count(),
@@ -289,7 +305,7 @@ fn finished_movie() -> (PlayerListener, u16) {
     );
     drain(&mut listener);
     assert!(send(&mut listener, 29, 47, done.span()));
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     assert!(!send(
         &mut listener,
         30,
@@ -301,8 +317,8 @@ fn finished_movie() -> (PlayerListener, u16) {
         nfs_world::fmv::Phase::Playing
     );
     listener
-        .pending
-        .resize(MAX_PENDING, super::super::super::returning::empty_section());
+        .outbound
+        .resize_sections(MAX_PENDING, super::super::super::returning::empty_section());
     let world = listener.players.objects().snapshot();
     assert!(!send(
         &mut listener,
@@ -337,14 +353,14 @@ fn finished_movie() -> (PlayerListener, u16) {
         47,
         request(endpoint, participant, 3).span()
     ));
-    assert!(listener.pending.is_empty());
+    assert!(listener.outbound.sections.is_empty());
     let done = native_completion(Completed {
         sequence: after,
         participant,
     });
     assert!(send(&mut listener, 32, 47, done.span()));
     assert!(
-        matches!(listener.pending_rpcs.front(),Some(HostRpc::Actor(binding)) if binding.actor==replacement && binding.participant==participant)
+        matches!(listener.outbound.rpcs.front(),Some(HostRpc::Actor(binding)) if binding.actor==replacement && binding.participant==participant)
     );
     assert_eq!(
         listener.participants.stage(participant),
@@ -357,8 +373,8 @@ fn finished_movie() -> (PlayerListener, u16) {
     drain(&mut listener);
     assert!(send(&mut listener, 33, 47, done.span()));
     tick_with_normal_presentation(&mut listener).unwrap();
-    assert!(listener.pending.is_empty());
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.sections.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     assert_eq!(
         listener
             .players
@@ -481,7 +497,10 @@ fn second_race_reuses_the_selected_car_and_rolls_back_relocation_under_pressure(
             basis: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
             speed: 0.,
         };
-        listener.pending_teleports.resize(MAX_PENDING, (0, dummy));
+        let barrier = listener.outbound.barrier();
+        listener
+            .pending_teleports
+            .resize(MAX_PENDING, (0, dummy, barrier));
         let before = listener.players.objects().snapshot();
         tick_with_normal_presentation(&mut listener).unwrap();
         assert_eq!(
@@ -694,8 +713,8 @@ fn return_drive_started_with(
     drain(&mut listener);
     let snapshot = listener.players.objects().snapshot();
     listener
-        .pending
-        .resize(MAX_PENDING, super::super::super::returning::empty_section());
+        .outbound
+        .resize_sections(MAX_PENDING, super::super::super::returning::empty_section());
     tick_with_normal_presentation(&mut listener).unwrap();
     assert_eq!(listener.players.objects().snapshot(), snapshot);
     assert_eq!(
@@ -709,7 +728,7 @@ fn return_drive_started_with(
     assert_eq!(listener.intro_modes[&participant].0.ghost, old);
     listener.world_cars.insert(car, (participant, true));
     tick_with_normal_presentation(&mut listener).unwrap();
-    let started: Vec<HostRpc> = listener.pending_rpcs.iter().copied().collect();
+    let started: Vec<HostRpc> = listener.outbound.rpcs.iter().copied().collect();
     assert_eq!(
         listener.participants.intro_chapter(participant),
         Some(Chapter::ReturnDrive)
@@ -732,8 +751,8 @@ fn return_drive_started_with(
     drain(&mut listener);
     tick_with_normal_presentation(&mut listener).unwrap();
     assert_eq!(listener.players.objects().snapshot(), snapshot);
-    assert!(listener.pending.is_empty());
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.sections.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     (listener, participant, car, started)
 }
 
@@ -799,7 +818,7 @@ fn return_drive_launch_waits_for_the_clients_launcher_answer() {
             47,
             request(endpoint, participant, 6).span()
         ));
-        let answered: Vec<HostRpc> = listener.pending_rpcs.iter().copied().collect();
+        let answered: Vec<HostRpc> = listener.outbound.rpcs.iter().copied().collect();
         assert_eq!(mode_calls(&answered), 1);
         assert_eq!(answered.len(), 1);
         drain(&mut listener);
@@ -812,14 +831,14 @@ fn return_drive_launch_waits_for_the_clients_launcher_answer() {
             request(endpoint, participant, 6).span()
         ));
         assert_eq!(
-            mode_calls(&listener.pending_rpcs.iter().copied().collect::<Vec<_>>()),
+            mode_calls(&listener.outbound.rpcs.iter().copied().collect::<Vec<_>>()),
             0
         );
         drain(&mut listener);
         listener.world_ms += 10_000;
         tick_with_normal_presentation(&mut listener).unwrap();
         assert_eq!(
-            mode_calls(&listener.pending_rpcs.iter().copied().collect::<Vec<_>>()),
+            mode_calls(&listener.outbound.rpcs.iter().copied().collect::<Vec<_>>()),
             0
         );
     });
@@ -835,17 +854,17 @@ fn return_drive_launches_at_the_handshake_deadline_without_an_answer() {
         listener.world_ms += deadline_ms - 1_000;
         tick_with_normal_presentation(&mut listener).unwrap();
         assert_eq!(
-            mode_calls(&listener.pending_rpcs.iter().copied().collect::<Vec<_>>()),
+            mode_calls(&listener.outbound.rpcs.iter().copied().collect::<Vec<_>>()),
             0
         );
         listener.world_ms += 1_000;
         tick_with_normal_presentation(&mut listener).unwrap();
-        let launched: Vec<HostRpc> = listener.pending_rpcs.iter().copied().collect();
+        let launched: Vec<HostRpc> = listener.outbound.rpcs.iter().copied().collect();
         assert_eq!(mode_calls(&launched), 1);
         drain(&mut listener);
         tick_with_normal_presentation(&mut listener).unwrap();
         assert_eq!(
-            mode_calls(&listener.pending_rpcs.iter().copied().collect::<Vec<_>>()),
+            mode_calls(&listener.outbound.rpcs.iter().copied().collect::<Vec<_>>()),
             0
         );
     });
@@ -942,7 +961,7 @@ fn finished_diner() -> (PlayerListener, u16) {
         request(endpoint, participant, 3).span()
     ));
     assert!(matches!(
-        listener.pending_rpcs.back(),
+        listener.outbound.rpcs.back(),
         Some(HostRpc::Actor(_))
     ));
     let after = listener.intro_movies[&participant].sequence().unwrap();
@@ -956,9 +975,9 @@ fn finished_diner() -> (PlayerListener, u16) {
     assert_eq!(listener.players.objects().snapshot(), snapshot);
     listener.world_ms = started + 3999;
     tick_with_normal_presentation(&mut listener).unwrap();
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     listener.world_ms = started + 4000;
-    listener.pending_rpcs.resize(
+    listener.outbound.resize_rpcs(
         nfs_world::session::MAX_RPC_QUEUE,
         HostRpc::Participant(nfs_world::participants::Notification {
             endpoint,
@@ -971,7 +990,7 @@ fn finished_diner() -> (PlayerListener, u16) {
     drain(&mut listener);
     tick_with_normal_presentation(&mut listener).unwrap();
     assert!(
-        matches!(listener.pending_rpcs.front(), Some(HostRpc::SequenceStop(stop)) if stop.sequence == after)
+        matches!(listener.outbound.rpcs.front(), Some(HostRpc::SequenceStop(stop)) if stop.sequence == after)
     );
     assert_eq!(
         listener.participants.stage(participant),
@@ -979,11 +998,12 @@ fn finished_diner() -> (PlayerListener, u16) {
     );
     drain(&mut listener);
     tick_with_normal_presentation(&mut listener).unwrap();
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     assert!(send(&mut listener, 36, 47, done.span()));
     assert!(
         !listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .any(|c| matches!(c, HostRpc::Actor(_)))
     );
@@ -997,8 +1017,8 @@ fn finished_diner() -> (PlayerListener, u16) {
     );
     drain(&mut listener);
     tick_with_normal_presentation(&mut listener).unwrap();
-    assert!(listener.pending.is_empty());
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.sections.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     (listener, participant)
 }
 
@@ -1021,7 +1041,7 @@ fn movie_start_leaves_the_activity_volumes_once_sent() {
                 .filter(|rpc| matches!(rpc, HostRpc::GameMode(c) if c.method == method))
                 .count()
         };
-        listener.pending_rpcs.push_back(HostRpc::Participant(
+        listener.outbound.push_rpc(HostRpc::Participant(
             nfs_world::participants::Notification {
                 endpoint: alive,
                 participant,

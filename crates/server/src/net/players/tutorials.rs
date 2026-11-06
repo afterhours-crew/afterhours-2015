@@ -56,8 +56,8 @@ impl PlayerListener {
             return Ok(());
         };
         if self.session_backlog >= MAX_PENDING
-            || !self.pending_entries.is_empty()
-            || self.pending.len() >= MAX_PENDING
+            || !self.outbound.entries.is_empty()
+            || self.outbound.sections.len() >= MAX_PENDING
         {
             return Ok(());
         }
@@ -228,9 +228,9 @@ impl PlayerListener {
         if calls.len() > nfs_world::session::MAX_RPC_QUEUE {
             return Err(replication::Error::Bound);
         }
-        if sections.len() > MAX_PENDING.saturating_sub(self.pending.len())
+        if sections.len() > MAX_PENDING.saturating_sub(self.outbound.sections.len())
             || calls.len()
-                > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len())
+                > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
         {
             return Ok(());
         }
@@ -238,8 +238,8 @@ impl PlayerListener {
         self.tutorials = sessions;
         self.tutorial_samples = samples;
         self.story_pending = story;
-        self.pending.extend(sections);
-        self.pending_rpcs.extend(calls);
+        self.outbound.extend_sections(sections);
+        self.outbound.extend_rpcs(calls);
         Ok(())
     }
 
@@ -296,12 +296,13 @@ impl PlayerListener {
             calls.extend(content.update(self.players.objects(), before, state, values)?);
             boxes.extend(content.entry_box(values).map(|on| (participant, on)));
         }
-        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len()) {
+        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
+        {
             return Ok(());
         }
         self.chapter_sent = sent;
         self.chapter_objectives = Some(now);
-        self.pending_rpcs.extend(calls);
+        self.outbound.extend_rpcs(calls);
         for (participant, enabled) in boxes {
             self.participants.set_entry_box(participant, enabled);
         }

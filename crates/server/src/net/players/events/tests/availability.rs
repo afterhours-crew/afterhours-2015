@@ -25,7 +25,7 @@ fn setup() -> Harness {
     let mut h = Harness::new();
     restart::configure(&mut h);
     h.listener.event_state = State::default();
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.rpcs.clear();
     h.listener.progression = Some(Arc::new(
         crate::progression::Content::from_json(&crate::progression::tests::combined()).unwrap(),
     ));
@@ -106,8 +106,8 @@ fn projection_failure_blocks_stale_start_under_backpressure_and_remains_in_healt
         h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()].area[1];
     h.listener.persistent = None;
     h.listener
-        .pending_entries
-        .push_back((returning::empty_section(), vec![]));
+        .outbound
+        .push_entry((returning::empty_section(), vec![]));
     h.listener.advance_event_discovery().unwrap();
     assert!(!h.listener.event_available(&h.content, h.participant));
     // A direct stale start is denied even before queued removal can publish.
@@ -129,7 +129,7 @@ fn projection_failure_blocks_stale_start_under_backpressure_and_remains_in_healt
         .unwrap();
     assert!(state.entries[&h.participant].race.is_none());
     assert!(out.records.is_empty());
-    h.listener.pending_entries.clear();
+    h.listener.outbound.entries.clear();
     h.run(1300, vec![]);
     assert!(
         h.listener.event_state.entries[&h.participant]

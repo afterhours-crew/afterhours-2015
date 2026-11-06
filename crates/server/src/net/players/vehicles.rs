@@ -66,7 +66,7 @@ impl PlayerListener {
                 participant,
             )?;
             let sections = Self::binding_sections(records)?;
-            if sections.len() > MAX_PENDING.saturating_sub(self.pending_entries.len()) {
+            if sections.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
                 break;
             }
             self.queue_entries(sections.into_iter().map(|section| (section, Vec::new())));

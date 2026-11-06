@@ -443,9 +443,9 @@ async fn equip_commit_updates_repository_live_car_and_return_inventory_only_once
     let saved_car = &saved.items[&ItemId::new(1).unwrap()];
     assert!(saved_car.sub_items.contains(&ItemId::new(7).unwrap()));
     assert!(!saved_car.sub_items.contains(&ItemId::new(6).unwrap()));
-    assert_eq!(listener.pending.len(), 1);
-    assert_eq!(listener.pending[0].records[0].id, car);
-    assert!(listener.pending_rpcs.is_empty()); // no fabricated success RPC
+    assert_eq!(listener.outbound.sections.len(), 1);
+    assert_eq!(listener.outbound.sections[0].records[0].id, car);
+    assert!(listener.outbound.rpcs.is_empty()); // no fabricated success RPC
     let inventory = listener.inventory.as_ref().unwrap().clone();
     listener
         .population
@@ -468,7 +468,7 @@ async fn equip_commit_updates_repository_live_car_and_return_inventory_only_once
     jobs.start(&mut listener, 5, Timestamp(5));
     assert!(jobs.completed(&mut listener).await);
     assert_eq!(repo.snapshot(account).unwrap(), saved);
-    assert_eq!(listener.pending.len(), 1);
+    assert_eq!(listener.outbound.sections.len(), 1);
 }
 
 #[test]
@@ -556,7 +556,7 @@ async fn invalid_equipment_presentation_fails_before_any_inventory_write() {
     jobs.start(&mut listener, 3, Timestamp(3));
     assert!(!jobs.completed(&mut listener).await);
     assert_eq!(repo.snapshot(account).unwrap(), before);
-    assert!(listener.pending.is_empty());
+    assert!(listener.outbound.sections.is_empty());
     assert!(listener.pending_content.is_empty());
 }
 
@@ -587,7 +587,9 @@ async fn visual_rim_edit_refreshes_mesh_and_appearance_without_replacing_the_rea
             .mesh_level("wheel/upgrade")
             .is_ok()
     );
-    let replication::Update::Vehicle { fields, .. } = &listener.pending[0].records[0].update else {
+    let replication::Update::Vehicle { fields, .. } =
+        &listener.outbound.sections[0].records[0].update
+    else {
         panic!()
     };
     assert!(
@@ -661,7 +663,7 @@ async fn handling_cancel_and_combined_save_refresh_parts_notification_and_chassi
         .unwrap();
     assert_eq!(settings.tuning[26], 7);
     assert_eq!(settings.tuning[31], 10);
-    assert_eq!(listener.pending.len(), 1);
+    assert_eq!(listener.outbound.sections.len(), 1);
     assert_eq!(saved.tables, before.tables);
 }
 

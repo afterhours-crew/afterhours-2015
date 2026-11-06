@@ -80,7 +80,7 @@ fn purchased_instance_refreshes_live_snapshot_and_bank_without_equipping() {
         Err(replication::Error::Shape)
     );
     assert_eq!(listener.inventory.as_ref().unwrap().items, before.items);
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     let notices = listener
         .purchase_notifications(&after, crate::net::items::tests::item_bindings(&jobs))
         .unwrap();
@@ -101,7 +101,7 @@ fn purchased_instance_refreshes_live_snapshot_and_bank_without_equipping() {
     assert_eq!(after.items[&7].owner, 1);
     assert_eq!(after.items[&7].state, OWNED);
     assert!(
-        matches!(listener.pending_rpcs.back(), Some(nfs_world::participants::HostRpc::Bank(balance)) if balance.amount == 40)
+        matches!(listener.outbound.rpcs.back(), Some(nfs_world::participants::HostRpc::Bank(balance)) if balance.amount == 40)
     );
     // A committed retry refreshes the same snapshot and never changes the car.
     listener

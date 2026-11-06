@@ -41,7 +41,7 @@ impl PlayerListener {
                 );
             }
             let (rpc, _) = self.held_alive.remove(&participant).expect("listed");
-            self.pending_rpcs.push_back(rpc);
+            self.outbound.push_rpc(rpc);
             self.alive_released_ms.insert(participant, self.world_ms);
         }
     }
@@ -67,13 +67,19 @@ impl PlayerListener {
     /// Membership follows the current owned lifecycle. Keep it behind all
     /// completion creations/binding refreshes and retain it under backpressure.
     pub(super) fn advance_world_activation(&mut self) -> Result<(), replication::Error> {
-        // Plain motion and map snapshots are no barrier (see `flush_owned`).
-        if !self.pending_entries.is_empty()
-            || !self.pending.iter().all(nfs_world::session::snapshots_only)
-            || !self.pending_binding_refreshes.is_empty()
-        {
+        if !self.pending_binding_refreshes.is_empty() {
             return Ok(());
         }
+        // It follows the output queued when it was first due, not output
+        // queued since: waiting for queues that later inflow refills held it
+        // indefinitely (E1282). Plain motion and map snapshots are no barrier.
+        let barrier = *self
+            .activation_barrier
+            .get_or_insert_with(|| self.outbound.barrier());
+        if !self.outbound.passed(barrier) {
+            return Ok(());
+        }
+        self.activation_barrier = None;
         self.release_held_alive();
         // Deactivation currently retires all configured volumes at return
         // start. Separate later sublevel retirement is not modeled here.
@@ -115,7 +121,7 @@ impl PlayerListener {
                 && self.participants.intro_chapter(participant).is_none()
                 && self.spawn_points.subscribed(participant);
             let capacity = nfs_world::session::MAX_RPC_QUEUE
-                .saturating_sub(self.pending_rpcs.len())
+                .saturating_sub(self.outbound.rpcs.len())
                 .saturating_sub(if clearing { 2 } else { 0 });
             // Scripted intro driving shares world membership, but owns its
             // presentation through the authored story sequences. Its objects
@@ -182,22 +188,23 @@ impl PlayerListener {
                 if clearing {
                     // Clear the spawn subscription before the leave batch.
                     let clear = self.spawn_clear(participant)?;
-                    self.pending_rpcs.extend(clear);
+                    self.outbound.extend_rpcs(clear);
                 }
-                self.pending_rpcs.extend(
+                self.outbound.extend_rpcs(
                     replies
                         .into_iter()
                         .map(nfs_world::participants::HostRpc::WorldActivation),
                 );
             }
             if presenting {
-                self.pending_rpcs.extend(events);
+                self.outbound.extend_rpcs(events);
                 self.free_roam_presented.insert(participant);
                 self.alive_released_ms.remove(&participant);
             }
             if presenting || suspended {
-                self.pending_rpcs
-                    .extend(spawn_presence.map(nfs_world::participants::HostRpc::SpawnOccupied));
+                self.outbound.extend_rpcs(
+                    spawn_presence.map(nfs_world::participants::HostRpc::SpawnOccupied),
+                );
                 self.spawn_points = spawn_points;
             }
         }
@@ -252,7 +259,7 @@ mod timing_tests {
         listener.world_ms = 90;
         listener.release_held_alive();
         assert!(listener.held_alive.is_empty());
-        assert_eq!(listener.pending_rpcs.iter().collect::<Vec<_>>(), [&alive]);
+        assert_eq!(listener.outbound.rpcs.iter().collect::<Vec<_>>(), [&alive]);
         assert_eq!(listener.alive_released_ms.get(&7), Some(&90));
     }
 
@@ -432,7 +439,7 @@ mod tests {
             Outcome::Advanced(_)
         ));
         listener.advance_world_activation().unwrap();
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
         let exit = listener.participants.exit_bindings().unwrap();
         for (e, m) in [
             (exit.exit_request, 0),
@@ -447,7 +454,7 @@ mod tests {
                 Outcome::Advanced(_)
             ));
             listener.advance_world_activation().unwrap();
-            assert!(listener.pending_rpcs.is_empty());
+            assert!(listener.outbound.rpcs.is_empty());
         }
         assert!(matches!(
             listener.participants.arrived(participant),
@@ -460,21 +467,19 @@ mod tests {
             setup: None,
             records: vec![],
         };
-        listener
-            .pending_entries
-            .push_back((section.clone(), vec![]));
+        listener.outbound.push_entry((section.clone(), vec![]));
         listener.advance_world_activation().unwrap();
-        assert!(listener.pending_rpcs.is_empty());
-        listener.pending_entries.clear();
-        listener.pending.push_back(section);
+        assert!(listener.outbound.rpcs.is_empty());
+        listener.outbound.entries.clear();
+        listener.outbound.push_section(section);
         listener.advance_world_activation().unwrap();
-        assert!(listener.pending_rpcs.is_empty());
-        listener.pending.clear();
+        assert!(listener.outbound.rpcs.is_empty());
+        listener.outbound.sections.clear();
         listener
             .pending_binding_refreshes
             .push_back((100, participant));
         listener.advance_world_activation().unwrap();
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
         listener.pending_binding_refreshes.clear();
         let occupied =
             nfs_world::participants::HostRpc::Participant(nfs_world::participants::Notification {
@@ -483,35 +488,36 @@ mod tests {
                 call: nfs_world::participants::Call::Enter,
             });
         listener
-            .pending_rpcs
-            .resize(nfs_world::session::MAX_RPC_QUEUE - 4, occupied);
+            .outbound
+            .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE - 4, occupied);
         let before = listener.world_activation.clone();
         let before_spawn = listener.spawn_points.clone();
         listener.advance_world_activation().unwrap();
         assert_eq!(listener.world_activation, before);
         assert_eq!(listener.spawn_points, before_spawn);
         assert!(listener.free_roam_presented.is_empty());
-        listener.pending_rpcs.clear();
+        listener.outbound.rpcs.clear();
         listener.advance_world_activation().unwrap();
-        assert_eq!(listener.pending_rpcs.len(), 5);
+        assert_eq!(listener.outbound.rpcs.len(), 5);
         assert!(
             listener
-                .pending_rpcs
+                .outbound
+                .rpcs
                 .iter()
                 .take(3)
                 .all(|r| matches!(r, nfs_world::participants::HostRpc::WorldActivation(_)))
         );
         assert!(
-            matches!(listener.pending_rpcs.get(3),Some(nfs_world::participants::HostRpc::Event(e)) if e.event == 17)
+            matches!(listener.outbound.rpcs.get(3),Some(nfs_world::participants::HostRpc::Event(e)) if e.event == 17)
         );
         assert!(
-            matches!(listener.pending_rpcs.back(),Some(nfs_world::participants::HostRpc::SpawnOccupied(f)) if f.enabled)
+            matches!(listener.outbound.rpcs.back(),Some(nfs_world::participants::HostRpc::SpawnOccupied(f)) if f.enabled)
         );
         listener.advance_world_activation().unwrap();
-        assert_eq!(listener.pending_rpcs.len(), 5);
-        listener.pending_rpcs.clear();
+        assert_eq!(listener.outbound.rpcs.len(), 5);
+        listener.outbound.rpcs.clear();
         listener.advance_world_activation().unwrap();
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
         assert_eq!(
             listener
                 .world_activation
@@ -527,25 +533,25 @@ mod tests {
         for _ in 0..3 {
             listener.participants.crashed(participant).unwrap();
             let before = listener.spawn_points.clone();
-            listener.pending_rpcs = std::iter::repeat_n(
-                nfs_world::participants::HostRpc::Participant(assign),
+            listener.outbound.rpcs.clear();
+            listener.outbound.resize_rpcs(
                 nfs_world::session::MAX_RPC_QUEUE - 3,
-            )
-            .collect();
+                nfs_world::participants::HostRpc::Participant(assign),
+            );
             listener.advance_world_activation().unwrap();
             assert_eq!(listener.spawn_points, before);
-            listener.pending_rpcs.clear();
+            listener.outbound.rpcs.clear();
             listener.advance_world_activation().unwrap();
             assert_eq!(listener.spawn_points.assigned(participant), Some(1));
-            assert!(!listener.pending_rpcs.iter().any(|r| matches!(
+            assert!(!listener.outbound.rpcs.iter().any(|r| matches!(
                 r, nfs_world::participants::HostRpc::Participant(n)
                     if n.call == nfs_world::participants::Call::Leave
             )));
             assert!(matches!(
-                listener.pending_rpcs.back(),
+                listener.outbound.rpcs.back(),
                 Some(nfs_world::participants::HostRpc::SpawnOccupied(f)) if !f.enabled
             ));
-            listener.pending_rpcs.clear();
+            listener.outbound.rpcs.clear();
             // Repeated callbacks are still accepted under the same token;
             // their notification remains hidden until driving is restored.
             for method in [
@@ -562,10 +568,10 @@ mod tests {
             listener.participants.recovered(participant).unwrap();
             listener.advance_world_activation().unwrap();
             assert!(matches!(
-                listener.pending_rpcs.back(),
+                listener.outbound.rpcs.back(),
                 Some(nfs_world::participants::HostRpc::SpawnOccupied(f)) if f.enabled
             ));
-            listener.pending_rpcs.clear();
+            listener.outbound.rpcs.clear();
         }
         let returning = nfs_world::participants::ReturnBindings::from_records(&records, 502)
             .unwrap()
@@ -579,12 +585,228 @@ mod tests {
             ));
         }
         listener.advance_world_activation().unwrap();
-        assert!(listener.pending_rpcs.iter().any(|r| matches!(
+        assert!(listener.outbound.rpcs.iter().any(|r| matches!(
             r, nfs_world::participants::HostRpc::Participant(n)
                 if n.call == nfs_world::participants::Call::Leave && n.endpoint == assign.endpoint
         )));
-        listener.pending_rpcs.clear();
+        listener.outbound.rpcs.clear();
         listener.advance_world_activation().unwrap();
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
+    }
+
+    /// The setup of the test above up to the participant's arrival in free
+    /// roam, for tests that start there.
+    fn arrived_in_free_roam() -> PlayerListener {
+        let mut startup = vec![Kind::RpcReferences; 117];
+        startup[0] = Kind::Noop;
+        let mut garage = vec![Kind::Rpc; 28];
+        garage[0] = Kind::Noop;
+        let profiles = Content::new(vec![
+            (
+                501,
+                nfs_world::replication::sublevel::gameplay::profile().unwrap(),
+            ),
+            (502, Profile::new(false, &startup).unwrap()),
+            (503, Profile::new(false, &garage).unwrap()),
+            (
+                504,
+                Profile::new(false, &[Kind::Noop, Kind::Rpc, Kind::RpcBool]).unwrap(),
+            ),
+        ])
+        .unwrap();
+        let mut listener = PlayerListener::new(101);
+        let creations = profiles
+            .profiles()
+            .enumerate()
+            .map(|(i, (key, p))| {
+                ordinary::creation(
+                    (i + 1) as u16,
+                    key,
+                    None,
+                    Serial::new(0).unwrap(),
+                    &ordinary::unpopulated(p).unwrap(),
+                    &profiles,
+                )
+                .unwrap()
+            })
+            .collect();
+        let records = listener
+            .players
+            .create_scenes(&[1, 2, 3, 4], creations, &profiles)
+            .unwrap();
+        listener.spawn_points.bind(&records, 504).unwrap();
+        listener.participants.bind(&records, 501, 502).unwrap();
+        listener.participants.bind_exit(&records, 502, 503).unwrap();
+        listener.participants.bind_return(&records, 502).unwrap();
+        let site = |serializer| Site {
+            scene_key: 501,
+            serializer,
+        };
+        listener.world_activation = Some(
+            Activation::bind(
+                &records,
+                &Catalog {
+                    volumes: vec![site(5)],
+                    presence: site(19),
+                    streamed: site(47),
+                    location: site(28),
+                },
+            )
+            .unwrap(),
+        );
+        let player = listener
+            .players
+            .create(
+                HOST_SELECTOR as u8,
+                101,
+                Request {
+                    name: b"Driver".to_vec(),
+                    flag: false,
+                    slot: 0,
+                },
+            )
+            .unwrap()
+            .unwrap()
+            .id;
+        let participant = listener
+            .players
+            .join(HOST_SELECTOR as u8, 101, player)
+            .unwrap()
+            .unwrap()
+            .id;
+        let assign = listener.spawn_points.assign(participant, 1).unwrap();
+        listener
+            .spawn_points
+            .set_presentation_ready(participant, false)
+            .unwrap();
+        let crossing = |method: u32| {
+            let mut payload = BitWriter::new();
+            payload
+                .put(assign.endpoint.selector.into(), 9)
+                .put(method.into(), 32)
+                .put(1.0f64.to_bits(), 64)
+                .put(1, 32)
+                .align();
+            let mut crossing = BitWriter::new();
+            crossing
+                .put(0, 32)
+                .put(0, 32)
+                .put(2, 8)
+                .put(assign.endpoint.scene.into(), 13)
+                .put(participant.into(), 13)
+                .put(payload.bytes().len() as u64, 9)
+                .put_span(payload.span());
+            crossing
+        };
+        assert_eq!(
+            listener
+                .spawn_points
+                .receive(crossing(nfs_world::spawn_points::REQUEST).span(), |_| true),
+            Ok(Some(None))
+        );
+        let mut presentation = crate::garage_logic::tests::presentation_json();
+        presentation["free_roam"]["events"][0]["target"] =
+            serde_json::json!({"scene_content_key":501});
+        listener.logic = Some(std::sync::Arc::new(
+            crate::garage_logic::GarageLogic::from_json(&presentation).unwrap(),
+        ));
+        let bindings = Bindings::from_records(&records, 501, 502).unwrap().unwrap();
+        let request = |endpoint: nfs_world::participants::Endpoint, method: u64| {
+            let mut payload = BitWriter::new();
+            payload
+                .put(endpoint.selector.into(), 9)
+                .put(method, 32)
+                .align();
+            let mut body = BitWriter::new();
+            body.put(0, 32)
+                .put(0, 32)
+                .put(2, 8)
+                .put(endpoint.scene.into(), 13)
+                .put(participant.into(), 13)
+                .put(payload.bytes().len() as u64, 9)
+                .put_span(payload.span());
+            body
+        };
+        listener.participants.begin(participant).unwrap();
+        listener.participants.set_garage([None; 5]).unwrap();
+        listener
+            .participants
+            .receive(request(bindings.inventory, 3).span(), |_| true)
+            .unwrap();
+        listener.participants.take_garage_bindings();
+        listener.participants.finish_persistent(|_| true);
+        assert!(listener.participants.begin_progression(participant));
+        listener.participants.enter_garage_loading(participant);
+        assert!(matches!(
+            listener.participants.enter_customization(participant),
+            Outcome::Advanced(_)
+        ));
+        listener.advance_world_activation().unwrap();
+        assert!(listener.outbound.rpcs.is_empty());
+        let exit = listener.participants.exit_bindings().unwrap();
+        for (e, m) in [
+            (exit.exit_request, 0),
+            (exit.state_77, 3),
+            (exit.ready_request, 0),
+        ] {
+            assert!(matches!(
+                listener
+                    .participants
+                    .receive(request(e, m).span(), |_| true)
+                    .unwrap(),
+                Outcome::Advanced(_)
+            ));
+            listener.advance_world_activation().unwrap();
+            assert!(listener.outbound.rpcs.is_empty());
+        }
+        assert!(matches!(
+            listener.participants.arrived(participant),
+            Outcome::Advanced(_)
+        ));
+        listener
+    }
+
+    #[test]
+    fn activation_proceeds_after_its_barrier_under_continuous_lifecycle_inflow() {
+        let mut listener = arrived_in_free_roam();
+        // Unrelated lifecycle output fills the section queue, more keeps
+        // arriving every pass, and the session takes one item per 50 ms pass.
+        let noise = Section {
+            float_bits: None,
+            flag: false,
+            deleted: vec![9],
+            setup: None,
+            records: vec![],
+        };
+        listener
+            .outbound
+            .resize_sections(MAX_PENDING - 1, noise.clone());
+        let mut passes = 0;
+        loop {
+            listener.advance_world_activation().unwrap();
+            if listener
+                .outbound
+                .rpcs
+                .iter()
+                .any(|r| matches!(r, nfs_world::participants::HostRpc::WorldActivation(_)))
+            {
+                break;
+            }
+            passes += 1;
+            assert!(
+                passes <= MAX_PENDING + 1,
+                "activation still held after {passes} passes of 50 ms"
+            );
+            // One flush pass: the session takes the oldest item; new inflow
+            // belongs to the next pass.
+            listener.outbound.pop_lane();
+            listener.outbound.seal();
+            listener.outbound.push_section(noise.clone());
+        }
+        assert!(passes >= MAX_PENDING - 1, "it followed the earlier output");
+        assert!(
+            !listener.outbound.sections.is_empty(),
+            "later inflow still waits"
+        );
     }
 }

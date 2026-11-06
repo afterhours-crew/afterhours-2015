@@ -75,7 +75,7 @@ impl Harness {
             )
             .unwrap();
         listener.event_state = state;
-        listener.pending_rpcs.extend(out.rpcs);
+        listener.outbound.extend_rpcs(out.rpcs);
         Self {
             listener,
             participant,
@@ -118,9 +118,9 @@ impl Harness {
             .advance_events(now)
             .unwrap_or_else(|error| panic!("advance_events at {now}: {error:?}"));
         Delivered {
-            sections: self.listener.pending.drain(..).collect(),
-            rpcs: self.listener.pending_rpcs.drain(..).collect(),
-            entries: self.listener.pending_entries.drain(..).collect(),
+            sections: self.listener.outbound.sections.drain(..).collect(),
+            rpcs: self.listener.outbound.rpcs.drain(..).collect(),
+            entries: self.listener.outbound.entries.drain(..).collect(),
         }
     }
     fn race(&self) -> &Race {
@@ -224,21 +224,24 @@ fn invitation_initialization_retries_after_queue_pressure_and_tracks_human_joins
         };
         fields[3].clone()
     };
-    listener.pending = std::iter::repeat_n(returning::empty_section(), MAX_PENDING).collect();
+    listener.outbound.sections.clear();
+    listener
+        .outbound
+        .resize_sections(MAX_PENDING, returning::empty_section());
     listener.advance_events(1000).unwrap();
     assert_eq!(value(&listener), sublevel::Initial::BoolProperty(None));
-    listener.pending.clear();
+    listener.outbound.sections.clear();
     listener.advance_events(1100).unwrap();
     assert_eq!(
         value(&listener),
         sublevel::Initial::BoolProperty(Some(false))
     );
-    let delivered = listener.pending.pop_front().unwrap();
+    let delivered = listener.outbound.sections.pop_front().unwrap();
     assert_eq!(delivered.records.len(), 1);
     assert_eq!(delivered.records[0].id, scene);
-    assert!(listener.pending.is_empty());
+    assert!(listener.outbound.sections.is_empty());
     listener.advance_events(1200).unwrap();
-    assert!(listener.pending.is_empty());
+    assert!(listener.outbound.sections.is_empty());
 
     let player = listener
         .players
@@ -261,13 +264,16 @@ fn invitation_initialization_retries_after_queue_pressure_and_tracks_human_joins
         value(&listener),
         sublevel::Initial::BoolProperty(Some(true))
     );
-    assert_eq!(listener.pending.pop_front().unwrap().records[0].id, scene);
+    assert_eq!(
+        listener.outbound.sections.pop_front().unwrap().records[0].id,
+        scene
+    );
 }
 
 /// From the start area to the countdown's end; returns the harness at the race.
 fn started() -> Harness {
     let mut h = Harness::new();
-    let joined: Vec<HostRpc> = h.listener.pending_rpcs.drain(..).collect();
+    let joined: Vec<HostRpc> = h.listener.outbound.rpcs.drain(..).collect();
     // Eligibility notifications, the start-volume subscription, the free-roam
     // notification.
     assert!(matches!(
@@ -1038,7 +1044,7 @@ fn leaving_free_roam_mid_race_removes_every_event_object() {
 #[test]
 fn malformed_and_foreign_calls_change_nothing() {
     let mut h = Harness::new();
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.rpcs.clear();
     // A start crossing with the wrong argument size, a stranger's crossing, a
     // logic event on an unknown object: ignored, the event stays enabled.
     let short = rpc(&[h.scene(), h.participant], h.selector(2), 2, &[(0, 7)]);
@@ -1070,7 +1076,7 @@ fn malformed_and_foreign_calls_change_nothing() {
 #[test]
 fn an_unreported_intro_stops_after_the_fallback() {
     let mut h = Harness::new();
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.rpcs.clear();
     h.run(1_000, vec![h.start_crossing(2)]);
     let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
         .area
@@ -1109,7 +1115,7 @@ fn an_unreported_intro_stops_after_the_fallback() {
 #[test]
 fn a_restart_during_the_intro_releases_the_goals_and_drops_pending_flags() {
     let mut h = Harness::new();
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.rpcs.clear();
     h.run(1_000, vec![h.start_crossing(2)]);
     let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
         .area
@@ -1142,7 +1148,7 @@ fn a_participant_without_an_actor_still_races_without_goals() {
     let (players, _, participant) = fixture::world();
     let mut h = Harness::new();
     h.listener.players = players;
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.rpcs.clear();
     assert_eq!(h.participant, participant);
     h.run(1_000, vec![h.start_crossing(2)]);
     let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
@@ -1203,7 +1209,7 @@ fn a_time_trial_runs_without_countdown_sequence_standings_or_departure_calls() {
     }
     let content = event_logic::Content::new(trial, "SpeedWall_TimeTrial".into()).unwrap();
     let mut h = Harness::with(content);
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.rpcs.clear();
     h.run(1_000, vec![h.start_crossing(2)]);
     let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
         .area

@@ -139,7 +139,8 @@ impl Case {
     }
     fn levels(&self) -> Vec<u32> {
         self.listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .map(|rpc| {
                 let HostRpc::GameMode(call) = rpc else {
@@ -230,8 +231,8 @@ async fn full_queue_preserves_old_projection_and_retries_the_committed_level() {
         method: 0,
     });
     c.listener
-        .pending_rpcs
-        .resize(nfs_world::session::MAX_RPC_QUEUE, filler);
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, filler);
     assert_eq!(
         c.listener.awarded(&request, committed),
         Err(replication::Error::Bound)
@@ -242,7 +243,7 @@ async fn full_queue_preserves_old_projection_and_retries_the_committed_level() {
         generation
     );
     assert!(c.listener.scoring_state.dirty.is_empty());
-    c.listener.pending_rpcs.clear();
+    c.listener.outbound.rpcs.clear();
     let retry = c.commit(&request).await;
     assert!(retry.replayed);
     c.listener.awarded(&request, retry).unwrap();
@@ -296,7 +297,7 @@ async fn reconnect_initializes_the_stat_from_saved_level_without_repeating_the_c
     ));
     c.listener.players = players;
     c.listener.logic_ghosts = BTreeMap::from([(participant, ghosts)]);
-    c.listener.pending_rpcs.clear();
+    c.listener.outbound.rpcs.clear();
     let repeated = c.commit(&request).await;
     c.listener.awarded(&request, repeated).unwrap();
     assert!(c.levels().is_empty());

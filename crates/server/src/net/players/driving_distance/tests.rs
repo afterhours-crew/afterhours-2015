@@ -242,7 +242,8 @@ impl Case {
     fn publications(&mut self) -> Vec<(u16, u32)> {
         let ghost = self.listener.logic_ghosts[&self.participant][&8];
         self.listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .drain(..)
             .map(|call| {
                 let HostRpc::GameMode(call) = call else {
@@ -373,7 +374,7 @@ async fn retiring_logic_keeps_unsaved_distance_and_new_lifetime_reanchors() {
 
 impl Case {
     fn publications_retired(&mut self) -> Vec<HostRpc> {
-        self.listener.pending_rpcs.drain(..).collect()
+        self.listener.outbound.rpcs.drain(..).collect()
     }
 }
 
@@ -395,17 +396,19 @@ async fn full_publication_queue_retries_both_units_and_drops_calls_to_a_retired_
         )
         .unwrap(),
     );
-    c.listener.pending_rpcs =
-        std::iter::repeat_n(filler, nfs_world::session::MAX_RPC_QUEUE).collect();
+    c.listener.outbound.rpcs.clear();
+    c.listener
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, filler);
     c.tick(1000);
     assert_eq!(
         c.listener.distance.lifetimes[&c.participant].published,
         None
     );
-    c.listener.pending_rpcs.clear();
+    c.listener.outbound.rpcs.clear();
     c.tick(1000);
-    assert_eq!(c.listener.pending_rpcs.len(), 2);
-    c.listener.pending_rpcs.push_back(filler);
+    assert_eq!(c.listener.outbound.rpcs.len(), 2);
+    c.listener.outbound.push_rpc(filler);
     c.listener.players.remove_entities(&[ghost]).unwrap();
     c.listener
         .logic_ghosts
@@ -413,7 +416,10 @@ async fn full_publication_queue_retries_both_units_and_drops_calls_to_a_retired_
         .unwrap()
         .remove(&8);
     c.listener.prune_distance_publications();
-    assert_eq!(c.listener.pending_rpcs, VecDeque::from([filler]));
+    assert_eq!(
+        c.listener.outbound.rpcs.iter().copied().collect::<Vec<_>>(),
+        [filler]
+    );
     assert_eq!(c.metres(), 1800);
     assert_eq!(c.listener.distance.failures, 0);
 }
@@ -482,7 +488,7 @@ fn foreign_logic_or_writer_cannot_publish_or_acknowledge_owned_distance() {
         .insert(8, ghosts[&8]);
     c.move_to(1000, 2000.);
     assert_eq!(c.listener.distance.cumulative, 0);
-    assert!(c.listener.pending_rpcs.is_empty());
+    assert!(c.listener.outbound.rpcs.is_empty());
     assert!(c.listener.story_pending.is_empty());
     assert_eq!(c.listener.refused, 0);
     assert_eq!(
@@ -507,7 +513,7 @@ async fn an_explicit_teleport_drops_the_anchor_without_erasing_prior_uncommitted
     let mut c = case();
     c.move_to(0, 0.);
     c.move_to(1000, 100.);
-    c.listener.pending_teleports.push_back((
+    c.listener.push_teleport(
         1500,
         nfs_world::teleport::Command {
             endpoint: nfs_world::participants::Endpoint {
@@ -521,7 +527,7 @@ async fn an_explicit_teleport_drops_the_anchor_without_erasing_prior_uncommitted
             basis: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
             speed: 0.,
         },
-    ));
+    );
     c.move_to(1500, 20000.);
     c.listener.pending_teleports.clear();
     c.move_to(2000, 20000.);

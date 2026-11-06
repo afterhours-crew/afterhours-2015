@@ -330,8 +330,10 @@ fn selection_and_both_prompts_roll_back_together_under_queue_pressure() {
     h.run(1000, vec![h.start_crossing(2), crossing(&h, 12, true)]);
     let prompt = h.listener.event_state.entries[&h.participant].areas[&second.record_id()].area[1];
     let call = HostRpc::GameMode(h.content.flag_call(h.world(), 0, 0).unwrap());
-    h.listener.pending_rpcs =
-        std::iter::repeat_n(call, nfs_world::session::MAX_RPC_QUEUE).collect();
+    h.listener.outbound.rpcs.clear();
+    h.listener
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, call);
     h.listener
         .event_state
         .inputs
@@ -344,7 +346,7 @@ fn selection_and_both_prompts_roll_back_together_under_queue_pressure() {
     );
     assert!(h.world().get(prompt).is_some());
     assert_eq!(h.listener.event_state.inputs.len(), 1);
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.rpcs.clear();
     h.run(2000, vec![]);
     assert_eq!(h.race().event_id, second.record_id());
     assert!(h.listener.event_state.inputs.is_empty());

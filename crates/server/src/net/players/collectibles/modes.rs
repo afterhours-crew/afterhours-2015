@@ -383,7 +383,7 @@ impl PlayerListener {
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
-        if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len()) {
+        if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
             return Ok(());
         }
         self.players = players;
@@ -572,7 +572,7 @@ impl PlayerListener {
         };
         if self.collectibles.runs.contains_key(&(participant, key))
             || self.collectibles.runs.len() >= crate::collectibles::MAX_TRACKED
-            || self.pending_entries.len() >= MAX_PENDING
+            || self.outbound.entries.len() >= MAX_PENDING
         {
             return Ok(false);
         }
@@ -651,7 +651,7 @@ impl PlayerListener {
         };
         if self.collectibles.runs.contains_key(&(participant, key))
             || self.collectibles.runs.len() >= crate::collectibles::MAX_TRACKED
-            || self.pending_entries.len() >= MAX_PENDING
+            || self.outbound.entries.len() >= MAX_PENDING
         {
             return Ok(false);
         }
@@ -757,7 +757,7 @@ impl PlayerListener {
                 chunk.to_vec(),
             )?);
         }
-        if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len()) {
+        if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
             return Ok(false);
         }
         self.players = players;
@@ -818,7 +818,7 @@ impl PlayerListener {
         let Some(mut run) = self.collectibles.runs.get(&(participant, key)).cloned() else {
             return Ok(());
         };
-        if self.pending_entries.len() >= MAX_PENDING {
+        if self.outbound.entries.len() >= MAX_PENDING {
             return Ok(());
         }
         let mut players = self.players.clone();

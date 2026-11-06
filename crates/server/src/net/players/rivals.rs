@@ -96,7 +96,7 @@ impl PlayerListener {
         players: &Players,
         intro_modes: &prologue::Modes,
     ) -> Result<Option<Vec<crate::rival_content::population::Location>>, MapError> {
-        if !self.pending_entries.is_empty() {
+        if !self.outbound.entries.is_empty() {
             return Ok(None);
         }
         // Return context to the single bounded logger; do not log every frame.
@@ -187,7 +187,7 @@ impl PlayerListener {
             section.deleted = changes.deleted;
             entries.push((section, changes.calls));
         }
-        if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len())
+        if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len())
             || changes.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
         {
             return Ok(());
@@ -373,16 +373,16 @@ mod tests {
         // The final malformed RPC rolls back valid horn, nitrous, glass and motion.
         assert!(!deliver(&mut listener, &make_frame(0, true, true)));
         assert_eq!(listener.players.objects().snapshot(), snapshot);
-        assert!(listener.pending.is_empty() && listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.sections.is_empty() && listener.outbound.rpcs.is_empty());
         assert!(listener.glass.state(ids.vehicle).is_none());
         let valid = make_frame(0, true, false);
         listener
-            .pending
-            .resize(MAX_PENDING, returning::empty_section());
+            .outbound
+            .resize_sections(MAX_PENDING, returning::empty_section());
         assert!(!deliver(&mut listener, &valid));
         assert_eq!(listener.players.objects().snapshot(), snapshot);
         assert!(listener.glass.state(ids.vehicle).is_none());
-        listener.pending.clear();
+        listener.outbound.sections.clear();
         assert!(deliver(&mut listener, &valid));
         assert_eq!(
             listener
@@ -391,7 +391,7 @@ mod tests {
                 .unwrap(),
             sample.physics
         );
-        assert_eq!(listener.pending_rpcs.len(), 1);
+        assert_eq!(listener.outbound.rpcs.len(), 1);
         assert_eq!(listener.unsupported_rpcs, 0);
         let Update::Vehicle { fields, .. } =
             &listener.players.objects().get(ids.vehicle).unwrap().current
@@ -417,12 +417,12 @@ mod tests {
             1
         );
         let committed = listener.players.objects().snapshot();
-        listener.pending.clear();
-        listener.pending_rpcs.clear();
+        listener.outbound.sections.clear();
+        listener.outbound.rpcs.clear();
         // A repeated reliable frame must not repeat events or change state.
         assert!(deliver(&mut listener, &valid));
         assert_eq!(listener.players.objects().snapshot(), committed);
-        assert!(listener.pending.is_empty() && listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.sections.is_empty() && listener.outbound.rpcs.is_empty());
         // Five messages consumed sequence indices 0..4; the next frame turns all off.
         assert!(deliver(&mut listener, &make_frame(5, false, false)));
         let Update::Vehicle { fields, .. } =
@@ -568,9 +568,9 @@ mod tests {
                 .unwrap(),
             before
         );
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
         let valid = make_frame(0, false);
-        listener.pending_rpcs.resize(
+        listener.outbound.resize_rpcs(
             nfs_world::session::MAX_RPC_QUEUE,
             HostRpc::Event(nfs_world::logic::Fire {
                 event: 7,
@@ -590,7 +590,7 @@ mod tests {
                 .unwrap(),
             before
         );
-        listener.pending_rpcs.clear();
+        listener.outbound.rpcs.clear();
         assert!(deliver(&mut listener, &valid));
         assert_eq!(
             listener
@@ -605,7 +605,8 @@ mod tests {
         );
         assert_eq!(
             listener
-                .pending_rpcs
+                .outbound
+                .rpcs
                 .iter()
                 .filter_map(|rpc| match rpc {
                     HostRpc::Event(fire) => Some((fire.event, fire.player, fire.target)),
@@ -622,13 +623,13 @@ mod tests {
             ))
         );
         assert!(listener.world_cars.is_empty() && listener.pending_spawns.is_empty());
-        listener.pending.clear();
-        listener.pending_rpcs.clear();
+        listener.outbound.sections.clear();
+        listener.outbound.rpcs.clear();
         assert!(deliver(&mut listener, &valid));
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
         // A new report fires again; retirement immediately revokes event authority.
         assert!(deliver(&mut listener, &make_frame(3, false)));
-        assert_eq!(listener.pending_rpcs.len(), 3);
+        assert_eq!(listener.outbound.rpcs.len(), 3);
         listener
             .players
             .remove_ai_vehicle(connection, 100, key)
@@ -722,15 +723,15 @@ mod tests {
                         .unwrap(),
                     retained
                 );
-                assert_eq!(!listener.pending.is_empty(), echo);
-                listener.pending.clear();
+                assert_eq!(!listener.outbound.sections.is_empty(), echo);
+                listener.outbound.sections.clear();
             }
             listener.world_ms = 300;
             let packet = wire(5, 5.2);
             let before = listener.players.objects().snapshot();
             listener
-                .pending
-                .resize(MAX_PENDING, returning::empty_section());
+                .outbound
+                .resize_sections(MAX_PENDING, returning::empty_section());
             assert!(!listener.frame(Queued {
                 advertised: None,
                 frame: 300,
@@ -738,7 +739,7 @@ mod tests {
             }));
             assert_eq!(listener.players.objects().snapshot(), before);
             assert!(listener.scoring_state.reported.is_empty());
-            listener.pending.clear();
+            listener.outbound.sections.clear();
             assert!(listener.frame(Queued {
                 advertised: None,
                 frame: 300,
@@ -748,7 +749,7 @@ mod tests {
                 std::mem::take(&mut listener.scoring_state.reported),
                 BTreeSet::from([ids.vehicle])
             );
-            listener.pending.clear();
+            listener.outbound.sections.clear();
             // Retirement revokes delegation immediately. A repeated old input
             // cannot leave a scoring notification for the deleted car.
             listener
@@ -937,20 +938,20 @@ mod tests {
         assert!(!listener.disable_rivals());
         listener.advance_rivals(1).unwrap();
         assert_eq!(listener.rival_population.as_ref().unwrap().count(), 1);
-        assert!(listener.pending_entries.is_empty());
+        assert!(listener.outbound.entries.is_empty());
         listener.session_backlog = 0;
         listener.advance_rivals(2).unwrap();
         assert!(listener.movement_objects().is_empty());
-        assert_eq!(listener.pending_entries.len(), 3);
-        let (section, calls) = &listener.pending_entries[0];
+        assert_eq!(listener.outbound.entries.len(), 3);
+        let (section, calls) = &listener.outbound.entries[0];
         assert!(section.records.is_empty() && section.deleted.is_empty());
         assert!(
             matches!(calls.as_slice(), [nfs_world::participants::HostRpc::Participant(call), nfs_world::participants::HostRpc::WorldActivation(untrack)] if call.call == nfs_world::participants::Call::Leave && untrack.call == nfs_world::world_activation::Call::StreamedParticipantLeave)
         );
-        let (detach, calls) = &listener.pending_entries[1];
+        let (detach, calls) = &listener.outbound.entries[1];
         assert!(calls.is_empty() && detach.deleted.is_empty());
         assert_eq!(detach.records.len(), 2);
-        let (delete, calls) = &listener.pending_entries[2];
+        let (delete, calls) = &listener.outbound.entries[2];
         assert!(calls.is_empty() && delete.records.is_empty());
         assert_eq!(delete.deleted.len(), 4);
     }
@@ -977,10 +978,10 @@ mod tests {
         // A client frame may be handled before the creation entries drain;
         // frame records would then reach the client ahead of the participant.
         listener
-            .pending_entries
-            .push_back((returning::empty_section(), Vec::new()));
+            .outbound
+            .push_entry((returning::empty_section(), Vec::new()));
         assert_eq!(listener.rival_map(&world, &listener.intro_modes), Ok(None));
-        listener.pending_entries.clear();
+        listener.outbound.entries.clear();
         let entries = listener
             .rival_map(&world, &listener.intro_modes)
             .unwrap()

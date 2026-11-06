@@ -62,14 +62,14 @@ impl PlayerListener {
         self.advance_returns(world_ms);
         if let Some(returns) = &mut self.returns {
             let capacity =
-                nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len());
+                nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len());
             for stop in returns.poll_capacity(world_ms, capacity)? {
                 tracing::info!(
                     sequence = stop.sequence,
                     "garage entry cinematic finished; waiting for client completion"
                 );
-                self.pending_rpcs
-                    .push_back(nfs_world::participants::HostRpc::SequenceStop(stop));
+                self.outbound
+                    .push_rpc(nfs_world::participants::HostRpc::SequenceStop(stop));
             }
         }
         if let Some(arrivals) = self.arrivals.as_mut() {
@@ -86,12 +86,13 @@ impl PlayerListener {
                     world_ms,
                     "owned arrive sequence not reported; Stop queued after the fallback"
                 );
-                self.pending_rpcs
-                    .push_back(nfs_world::participants::HostRpc::SequenceStop(stop));
+                self.outbound
+                    .push_rpc(nfs_world::participants::HostRpc::SequenceStop(stop));
             }
         }
         let Some(mut sequences) = self.sequences.clone() else {
             self.world_ms = world_ms;
+            self.outbound.set_clock(world_ms);
             return Ok(());
         };
         // Readiness observed this tick starts its delay on this tick's clock.
@@ -120,7 +121,7 @@ impl PlayerListener {
             }
         }
         self.sequence_readiness = readiness.iter().map(|r| (r.participant, *r)).collect();
-        let capacity = nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len());
+        let capacity = nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len());
         let stops = sequences.poll(world_ms, capacity)?;
         for stop in &stops {
             let state = readiness.iter().find(|r| r.sequence == stop.sequence);
@@ -143,13 +144,14 @@ impl PlayerListener {
                 );
             }
         }
-        self.pending_rpcs.extend(
+        self.outbound.extend_rpcs(
             stops
                 .into_iter()
                 .map(nfs_world::participants::HostRpc::SequenceStop),
         );
         self.sequences = Some(sequences);
         self.world_ms = world_ms;
+        self.outbound.set_clock(world_ms);
         Ok(())
     }
     /// Queue the level root poll when due, once a participant has begun
@@ -159,7 +161,7 @@ impl PlayerListener {
         world_ms: u64,
     ) -> Result<(), replication::Error> {
         if !self.participants.has_participants()
-            || self.pending_rpcs.len() >= nfs_world::session::MAX_RPC_QUEUE
+            || self.outbound.rpcs.len() >= nfs_world::session::MAX_RPC_QUEUE
         {
             return Ok(());
         }
@@ -180,7 +182,7 @@ impl PlayerListener {
                 // The spawn presentation follows the client's zone report, not
                 // the assignment; see the spawn report handling.
                 if replies.len() + 1
-                    > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len())
+                    > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
                 {
                     // Keep the due poll and assignment together for the retry.
                     return Ok(());
@@ -199,7 +201,7 @@ impl PlayerListener {
         if polled || self.level_poll.endpoint().is_none() {
             let _ = Self::release_spawns(&mut self.pending_spawns, world_ms);
         }
-        self.pending_rpcs.extend(replies);
+        self.outbound.extend_rpcs(replies);
         Ok(())
     }
     /// Release the glass replies held for a world car one host frame after
@@ -222,18 +224,18 @@ impl PlayerListener {
                 self.persona,
                 participant,
             )?;
-            if self.pending_rpcs.len() + held + events.len() > nfs_world::session::MAX_RPC_QUEUE {
+            if self.outbound.rpcs.len() + held + events.len() > nfs_world::session::MAX_RPC_QUEUE {
                 return Ok(());
             }
             self.pending_settled.pop_front();
-            self.pending_rpcs.extend(events);
+            self.outbound.extend_rpcs(events);
             if let Some(fires) = self.held_glass.remove(&participant) {
                 tracing::info!(
                     participant,
                     replies = fires.len(),
                     "owned world car glass replies released"
                 );
-                self.pending_rpcs.extend(
+                self.outbound.extend_rpcs(
                     fires
                         .into_iter()
                         .map(nfs_world::participants::HostRpc::Event),
@@ -675,7 +677,8 @@ mod tests {
             }));
             assert_eq!(
                 listener
-                    .pending_rpcs
+                    .outbound
+                    .rpcs
                     .iter()
                     .filter(
                         |call| matches!(call, HostRpc::SequenceStop(stop) if stop.sequence == ghost)

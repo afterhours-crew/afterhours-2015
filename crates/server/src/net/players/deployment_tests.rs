@@ -102,34 +102,34 @@ fn garage_livery_cache_update_uses_owned_scene_and_reliable_reply_queue() {
     };
     assert!(send(&mut listener, 1));
     assert_eq!(listener.unsupported_rpcs, 0);
-    assert_eq!(listener.pending_rpcs.len(), 1);
+    assert_eq!(listener.outbound.rpcs.len(), 1);
     assert!(send(&mut listener, 1));
     assert_eq!(
-        listener.pending_rpcs.len(),
+        listener.outbound.rpcs.len(),
         1,
         "same reliable message is not applied twice"
     );
     assert!(send(&mut listener, 2));
     assert_eq!(
-        listener.pending_rpcs.len(),
+        listener.outbound.rpcs.len(),
         2,
         "a later update invalidates again"
     );
-    let notification = listener.pending_rpcs[0];
+    let notification = listener.outbound.rpcs[0];
     listener
-        .pending_rpcs
-        .resize(nfs_world::session::MAX_RPC_QUEUE, notification);
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, notification);
     assert!(!send(&mut listener, 3));
     assert_eq!(
-        listener.pending_rpcs.len(),
+        listener.outbound.rpcs.len(),
         nfs_world::session::MAX_RPC_QUEUE
     );
-    listener.pending_rpcs.clear();
+    listener.outbound.rpcs.clear();
     assert!(
         send(&mut listener, 3),
         "capacity refusal must preserve the input for retry"
     );
-    assert_eq!(listener.pending_rpcs.len(), 1);
+    assert_eq!(listener.outbound.rpcs.len(), 1);
 }
 
 #[test]
@@ -374,7 +374,7 @@ fn nitrous_acknowledgements_commit_with_the_reliable_queue_and_roll_back_when_fu
     };
     let first = make_frame(0, 0);
     let before = listener.players.objects().snapshot();
-    listener.pending.resize(
+    listener.outbound.resize_sections(
         MAX_PENDING,
         Section {
             float_bits: None,
@@ -390,8 +390,8 @@ fn nitrous_acknowledgements_commit_with_the_reliable_queue_and_roll_back_when_fu
         data: first.span()
     }));
     assert_eq!(listener.players.objects().snapshot(), before);
-    assert_eq!(listener.pending.len(), MAX_PENDING);
-    listener.pending.clear();
+    assert_eq!(listener.outbound.sections.len(), MAX_PENDING);
+    listener.outbound.sections.clear();
     for (sequence, method) in [(0, 0), (1, 1), (2, 0), (3, 1)] {
         let wire = make_frame(sequence, method);
         assert!(listener.frame(Queued {
@@ -399,8 +399,8 @@ fn nitrous_acknowledgements_commit_with_the_reliable_queue_and_roll_back_when_fu
             frame: sequence.into(),
             data: wire.span()
         }));
-        assert_eq!(listener.pending.len(), 1);
-        let section = listener.pending.pop_front().unwrap();
+        assert_eq!(listener.outbound.sections.len(), 1);
+        let section = listener.outbound.sections.pop_front().unwrap();
         nfs_world::session::replication_frame(&section, &[], 0).unwrap();
         let record = section.records.iter().find(|r| r.id == car).unwrap();
         let Update::Vehicle { fields, .. } = &record.update else {
@@ -420,7 +420,7 @@ fn nitrous_acknowledgements_commit_with_the_reliable_queue_and_roll_back_when_fu
             frame: sequence.into(),
             data: wire.span()
         }));
-        assert!(listener.pending.is_empty());
+        assert!(listener.outbound.sections.is_empty());
         assert_eq!(listener.players.objects().snapshot(), after);
     }
     assert_eq!(listener.unsupported_rpcs, 0);
@@ -593,7 +593,7 @@ fn sustained_driving_keeps_physics_and_minimap_in_one_bounded_frame() {
                 width: None,
                 axes: [None; 3],
             });
-            listener.pending.resize(MAX_PENDING, barrier);
+            listener.outbound.resize_sections(MAX_PENDING, barrier);
             let before = listener.players.objects().snapshot();
             assert!(!listener.frame(Queued {
                 advertised: None,
@@ -601,16 +601,21 @@ fn sustained_driving_keeps_physics_and_minimap_in_one_bounded_frame() {
                 data: wire.span(),
             }));
             assert_eq!(listener.players.objects().snapshot(), before);
-            assert_eq!(listener.pending.len(), MAX_PENDING);
-            listener.pending.clear();
+            assert_eq!(listener.outbound.sections.len(), MAX_PENDING);
+            // The refusal is counted under the bound that refused it.
+            assert_eq!(
+                listener.refusals()[&RefusalSite::Bound("sections")].count,
+                1
+            );
+            listener.outbound.sections.clear();
         }
         // A queue full of snapshots takes the next one into its tail instead
         // of refusing the client frame (E1282).
         let full_of_snapshots = step == 400;
         if full_of_snapshots {
             listener
-                .pending
-                .resize(MAX_PENDING, previous.clone().unwrap());
+                .outbound
+                .resize_sections(MAX_PENDING, previous.clone().unwrap());
         }
         assert!(listener.frame(Queued {
             advertised: None,
@@ -618,17 +623,17 @@ fn sustained_driving_keeps_physics_and_minimap_in_one_bounded_frame() {
             data: wire.span()
         }));
         if full_of_snapshots {
-            assert_eq!(listener.pending.len(), MAX_PENDING);
-            let tail = listener.pending.pop_back().unwrap();
-            listener.pending.clear();
-            listener.pending.push_back(tail);
+            assert_eq!(listener.outbound.sections.len(), MAX_PENDING);
+            let tail = listener.outbound.sections.pop_back().unwrap();
+            listener.outbound.sections.clear();
+            listener.outbound.push_section(tail);
         }
         assert_eq!(
-            listener.pending.len(),
+            listener.outbound.sections.len(),
             1,
             "report {step} must not amplify queued frames"
         );
-        let section = listener.pending.pop_front().unwrap();
+        let section = listener.outbound.sections.pop_front().unwrap();
         assert!(
             nfs_world::session::replication_frame(&section, &[], 0)
                 .unwrap()
@@ -684,8 +689,8 @@ fn sustained_driving_keeps_physics_and_minimap_in_one_bounded_frame() {
         frame: 600,
         data: empty.span()
     }));
-    assert_eq!(listener.pending.len(), 1);
-    let cleared = listener.pending.pop_front().unwrap();
+    assert_eq!(listener.outbound.sections.len(), 1);
+    let cleared = listener.outbound.sections.pop_front().unwrap();
     assert_eq!(cleared.records.len(), 2);
     assert_eq!(cleared.records[0].id, map);
     assert!(!cleared.records.iter().any(|r| r.id == car));
@@ -751,28 +756,26 @@ fn spawn_presentation_waits_for_capacity_with_poll_and_rejects_foreign_owner() {
         speed: 0.,
         basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
     };
-    listener
-        .pending_teleports
-        .push_back((50, teleport(participant, 300)));
+    listener.push_teleport(50, teleport(participant, 300));
     assert_eq!(listener.due_teleport(100), None);
     let filler = HostRpc::Participant(notification);
     listener
-        .pending_rpcs
-        .resize(nfs_world::session::MAX_RPC_QUEUE - 1, filler);
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE - 1, filler);
     let before = listener.level_poll.clone();
     listener.advance_level_poll(100).unwrap();
     assert_eq!(listener.level_poll, before);
     assert_eq!(listener.pending_spawns.len(), 1);
     assert_eq!(
-        listener.pending_rpcs.len(),
+        listener.outbound.rpcs.len(),
         nfs_world::session::MAX_RPC_QUEUE - 1
     );
-    listener.pending_rpcs.clear();
+    listener.outbound.rpcs.clear();
     listener.advance_level_poll(100).unwrap();
-    assert!(matches!(listener.pending_rpcs[0], HostRpc::LevelPoll(_)));
-    assert_eq!(listener.pending_rpcs[1], filler);
+    assert!(matches!(listener.outbound.rpcs[0], HostRpc::LevelPoll(_)));
+    assert_eq!(listener.outbound.rpcs[1], filler);
     // Spawn presentation waits for the zone report.
-    assert_eq!(listener.pending_rpcs.len(), 2);
+    assert_eq!(listener.outbound.rpcs.len(), 2);
     assert!(listener.pending_spawns.is_empty());
     assert_eq!(listener.due_teleport(100), None);
     assert_eq!(
@@ -780,29 +783,27 @@ fn spawn_presentation_waits_for_capacity_with_poll_and_rejects_foreign_owner() {
         None,
         "pending assignment must reach the host queue first"
     );
-    listener.pending_rpcs.clear();
+    listener.outbound.rpcs.clear();
     assert_eq!(
         listener.due_teleport(101),
         None,
         "bootstrap content and scenes also precede the command"
     );
     listener.pending_content.clear();
-    listener.pending.clear();
-    listener.pending_entries.clear();
+    listener.outbound.sections.clear();
+    listener.outbound.entries.clear();
     assert_eq!(listener.due_teleport(101), Some(teleport(participant, 300)));
     listener.teleport_sent();
-    listener
-        .pending_teleports
-        .push_back((200, teleport(participant + 1, 301)));
+    listener.push_teleport(200, teleport(participant + 1, 301));
     assert_eq!(listener.due_teleport(199), None);
     assert_eq!(
         listener.due_teleport(200),
         Some(teleport(participant + 1, 301))
     );
     listener.teleport_sent();
-    listener.pending_rpcs.clear();
+    listener.outbound.rpcs.clear();
     listener.advance_level_poll(101).unwrap();
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
 }
 
 #[test]
@@ -960,7 +961,7 @@ fn explicit_scene_roles_bind_atomically_and_reject_incomplete_or_changed_content
     assert!(invalid.validate_runtime().is_err());
     assert!(listener.initialize_world(&invalid).is_err());
     assert!(listener.players.objects().is_empty());
-    assert!(listener.pending.is_empty());
+    assert!(listener.outbound.sections.is_empty());
     listener.initialize_world(&content).unwrap();
     assert_eq!(listener.players.objects().len(), 16);
     assert!(matches!(
@@ -969,10 +970,10 @@ fn explicit_scene_roles_bind_atomically_and_reject_incomplete_or_changed_content
     ));
     assert_eq!(listener.roles, content.roles);
     let before = listener.players.objects().snapshot();
-    let queued = listener.pending.len();
+    let queued = listener.outbound.sections.len();
     assert!(listener.initialize_world(&content).is_err());
     assert_eq!(listener.players.objects().snapshot(), before);
-    assert_eq!(listener.pending.len(), queued);
+    assert_eq!(listener.outbound.sections.len(), queued);
     let mut other = PlayerListener::new(202);
     other.initialize_world(&content).unwrap();
     assert_eq!(other.players.objects().snapshot(), before);
@@ -1020,10 +1021,10 @@ fn garage_spawners_publish_after_their_owner_once_and_reject_foreign_or_invalid_
         vec![0, 1, 2]
     );
     let before = listener.players.objects().snapshot();
-    let queued = listener.pending.len();
+    let queued = listener.outbound.sections.len();
     assert!(listener.initialize_world(&content).is_err());
     assert_eq!(listener.players.objects().snapshot(), before);
-    assert_eq!(listener.pending.len(), queued);
+    assert_eq!(listener.outbound.sections.len(), queued);
     let mut other = PlayerListener::new(202);
     other.initialize_world(&content).unwrap();
     assert_eq!(other.players.objects().snapshot(), before);
@@ -1050,7 +1051,7 @@ fn garage_spawners_publish_after_their_owner_once_and_reject_foreign_or_invalid_
         let mut empty = PlayerListener::new(303);
         assert!(empty.initialize_world(&wrong).is_err());
         assert!(empty.players.objects().is_empty());
-        assert!(empty.pending.is_empty());
+        assert!(empty.outbound.sections.is_empty());
     }
 }
 
@@ -1197,9 +1198,9 @@ fn level_poll_binds_the_level_root_and_waits_for_a_participant() {
     listener.initialize_world(&content).unwrap();
     let scene = listener.players.objects().scene(gameplay).unwrap();
     assert_eq!(listener.level_poll.endpoint().unwrap().scene, scene);
-    let queued = listener.pending_rpcs.len();
+    let queued = listener.outbound.rpcs.len();
     listener.advance_level_poll(10_000).unwrap();
-    assert_eq!(listener.pending_rpcs.len(), queued);
+    assert_eq!(listener.outbound.rpcs.len(), queued);
 }
 
 #[test]
@@ -1208,7 +1209,7 @@ fn the_world_car_is_registered_when_garage_logic_records_follow_it() {
     let content = content();
     let mut listener = PlayerListener::new(101);
     listener.initialize_world(&content).unwrap();
-    let scenes: Vec<Record> = listener.pending[0]
+    let scenes: Vec<Record> = listener.outbound.sections[0]
         .records
         .iter()
         .take(2)
@@ -1400,7 +1401,7 @@ fn generated_trigger_is_enabled_and_bound_without_changing_boolean_defaults() {
     let mut listener = PlayerListener::new(101);
     listener.initialize_world(&content).unwrap();
     let key = content.roles.as_ref().unwrap().spawn_points.unwrap();
-    let scene = listener.pending.iter().flat_map(|s| &s.records).find(|r|
+    let scene = listener.outbound.sections.iter().flat_map(|s| &s.records).find(|r|
         matches!(&r.initial, Some(Initial::SubLevel { prefix, .. }) if prefix.content_key == key)).unwrap();
     let Some(Initial::SubLevel { fields, .. }) = &scene.initial else {
         panic!()
@@ -1532,8 +1533,8 @@ fn recreated_customization_timer_accepts_new_lifetime_without_reusing_old_measur
         if accepted {
             next_sequence.set((sequence + 1) & 127);
         }
-        listener.pending.clear();
-        listener.pending_rpcs.clear();
+        listener.outbound.sections.clear();
+        listener.outbound.rpcs.clear();
         accepted
     };
     for cycle in 0..3 {
@@ -1607,26 +1608,24 @@ fn completion_binding_refresh_waits_for_deadline_and_preserves_presentation_orde
         setup: None,
         records: vec![],
     };
-    listener
-        .pending_entries
-        .push_back((presentation.clone(), vec![]));
+    listener.outbound.push_entry((presentation.clone(), vec![]));
     listener
         .pending_binding_refreshes
         .push_back((100, participant));
     listener.advance_sequences(99).unwrap();
-    assert_eq!(listener.pending_entries.len(), 1);
+    assert_eq!(listener.outbound.entries.len(), 1);
     assert_eq!(listener.pending_binding_refreshes.len(), 1);
     listener.advance_sequences(100).unwrap();
     assert_eq!(
-        listener.pending_entries.pop_front().unwrap().0,
+        listener.outbound.entries.pop_front().unwrap().0,
         presentation
     );
-    let published = listener.pending_entries.pop_front().unwrap();
+    let published = listener.outbound.entries.pop_front().unwrap();
     assert_eq!(published.0.records, expected);
     assert!(published.1.is_empty());
     assert!(listener.pending_binding_refreshes.is_empty());
     listener.advance_sequences(200).unwrap();
-    assert!(listener.pending_entries.is_empty());
+    assert!(listener.outbound.entries.is_empty());
     assert_eq!(listener.players.objects().snapshot(), before);
 }
 
@@ -1642,24 +1641,24 @@ fn completion_binding_refresh_retains_due_work_under_backpressure_and_is_session
         records: vec![],
     };
     listener
-        .pending_entries
-        .resize(MAX_PENDING, (occupied, vec![]));
+        .outbound
+        .resize_entries(MAX_PENDING, (occupied, vec![]));
     listener
         .pending_binding_refreshes
         .push_back((100, participant));
     listener.advance_sequences(100).unwrap();
-    assert_eq!(listener.pending_entries.len(), MAX_PENDING);
+    assert_eq!(listener.outbound.entries.len(), MAX_PENDING);
     assert_eq!(listener.pending_binding_refreshes.len(), 1);
     other.advance_sequences(100).unwrap();
-    assert!(other.pending_entries.is_empty());
+    assert!(other.outbound.entries.is_empty());
     assert!(other.pending_binding_refreshes.is_empty());
-    listener.pending_entries.pop_front();
+    listener.outbound.entries.pop_front();
     listener.advance_sequences(101).unwrap();
-    assert_eq!(listener.pending_entries.len(), MAX_PENDING);
-    assert_eq!(listener.pending_entries.back().unwrap().0.records.len(), 2);
+    assert_eq!(listener.outbound.entries.len(), MAX_PENDING);
+    assert_eq!(listener.outbound.entries.back().unwrap().0.records.len(), 2);
     assert!(listener.pending_binding_refreshes.is_empty());
     assert!(listener.advance_sequences(100).is_err());
-    assert_eq!(listener.pending_entries.len(), MAX_PENDING);
+    assert_eq!(listener.outbound.entries.len(), MAX_PENDING);
 }
 
 #[test]
@@ -1689,15 +1688,20 @@ fn player_view_admission_rolls_back_when_full_and_retries_once_per_session() {
         })
     };
     let initial = listener.players.objects().snapshot();
-    let filler = listener.pending.front().unwrap().clone();
-    listener.pending.resize(MAX_PENDING, filler);
+    let filler = listener.outbound.sections.front().unwrap().clone();
+    listener.outbound.resize_sections(MAX_PENDING, filler);
     assert!(!deliver(&mut listener));
     assert_eq!(listener.players.objects().snapshot(), initial);
-    assert_eq!(listener.pending.len(), MAX_PENDING);
-    assert!(listener.pending_rpcs.is_empty());
-    listener.pending.clear();
+    assert_eq!(listener.outbound.sections.len(), MAX_PENDING);
+    assert!(listener.outbound.rpcs.is_empty());
+    listener.outbound.sections.clear();
     assert!(deliver(&mut listener));
-    let records: Vec<_> = listener.pending.iter().flat_map(|s| &s.records).collect();
+    let records: Vec<_> = listener
+        .outbound
+        .sections
+        .iter()
+        .flat_map(|s| &s.records)
+        .collect();
     let player_at = records
         .iter()
         .position(|r| matches!(r.initial, Some(replication::Initial::Player(_))))
@@ -1715,15 +1719,15 @@ fn player_view_admission_rolls_back_when_full_and_retries_once_per_session() {
             .owned_player_view(HOST_SELECTOR as u8, 101, player),
         Some(view.id)
     );
-    for section in &listener.pending {
+    for section in &listener.outbound.sections {
         assert!(section.encode().unwrap().len() <= nfs_world::application::OUTBOUND_FRAME_BITS);
     }
     let accepted = listener.players.objects().snapshot();
-    listener.pending.clear();
-    listener.pending_rpcs.clear();
+    listener.outbound.sections.clear();
+    listener.outbound.rpcs.clear();
     assert!(deliver(&mut listener));
     assert_eq!(listener.players.objects().snapshot(), accepted);
-    assert!(listener.pending.is_empty());
+    assert!(listener.outbound.sections.is_empty());
     let mut reconnected = PlayerListener::new(202);
     reconnected.initialize_world(&content()).unwrap();
     assert!(deliver(&mut reconnected));
@@ -1851,8 +1855,8 @@ fn late_world_reports_from_a_retired_participant_do_not_refuse_the_frame() {
             frame: 0,
             data: wire.span(),
         });
-        listener.pending.clear();
-        listener.pending_rpcs.clear();
+        listener.outbound.sections.clear();
+        listener.outbound.rpcs.clear();
         accepted
     };
     let players = listener.players.clone();
@@ -1912,22 +1916,23 @@ fn held_glass_replies_release_one_frame_after_the_spawn_report_within_capacity()
     listener.pending_settled.push_back((1_100, 40));
     listener.pending_settled.push_back((1_250, 41));
     listener.advance_settled(1_099).unwrap();
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
     assert_eq!(listener.pending_settled.len(), 2);
     // A full queue keeps the due release for the next tick.
     let filler = HostRpc::Event(fire(5, 999));
     listener
-        .pending_rpcs
-        .resize(nfs_world::session::MAX_RPC_QUEUE - 2, filler);
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE - 2, filler);
     listener.advance_settled(1_100).unwrap();
     assert_eq!(listener.pending_settled.len(), 2);
     assert_eq!(listener.held_glass.len(), 2);
-    listener.pending_rpcs.clear();
+    listener.outbound.rpcs.clear();
     listener.advance_settled(1_100).unwrap();
     assert_eq!(listener.pending_settled.len(), 1);
     assert_eq!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .map(|r| match r {
                 HostRpc::Event(f) => (f.event, f.target.ghost),
@@ -1940,11 +1945,11 @@ fn held_glass_replies_release_one_frame_after_the_spawn_report_within_capacity()
     listener.advance_settled(1_250).unwrap();
     assert!(listener.pending_settled.is_empty());
     assert!(listener.held_glass.is_empty());
-    assert_eq!(listener.pending_rpcs.len(), 4);
+    assert_eq!(listener.outbound.rpcs.len(), 4);
     // A settled participant whose replies were already released is a no-op.
     listener.pending_settled.push_back((1_300, 40));
     listener.advance_settled(1_300).unwrap();
-    assert_eq!(listener.pending_rpcs.len(), 4);
+    assert_eq!(listener.outbound.rpcs.len(), 4);
 }
 
 #[test]
@@ -2012,17 +2017,18 @@ fn settled_logic_precedes_glass_atomically_for_three_new_lifetimes() {
         let due = 100 + cycle * 1000;
         listener.pending_settled.push_back((due, participant));
         listener.advance_settled(due - 1).unwrap();
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
         listener
-            .pending_rpcs
-            .resize(nfs_world::session::MAX_RPC_QUEUE - 2, HostRpc::Event(fire));
+            .outbound
+            .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE - 2, HostRpc::Event(fire));
         listener.advance_settled(due).unwrap();
         assert_eq!(listener.pending_settled.len(), 1);
         assert!(listener.held_glass.contains_key(&participant));
-        listener.pending_rpcs.clear();
+        listener.outbound.rpcs.clear();
         listener.advance_settled(due).unwrap();
         let events = listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .map(|r| match r {
                 HostRpc::Event(f) => (f.event, f.target.ghost),
@@ -2031,8 +2037,8 @@ fn settled_logic_precedes_glass_atomically_for_three_new_lifetimes() {
             .collect::<Vec<_>>();
         assert_eq!(events, vec![(21, target), (20, target), (11, 700)]);
         listener.advance_settled(due + 1).unwrap();
-        assert_eq!(listener.pending_rpcs.len(), 3);
-        listener.pending_rpcs.clear();
+        assert_eq!(listener.outbound.rpcs.len(), 3);
+        listener.outbound.rpcs.clear();
         logic
             .produce(
                 Which::Returning,
@@ -2052,7 +2058,7 @@ fn settled_logic_precedes_glass_atomically_for_three_new_lifetimes() {
         Err(replication::Error::UnknownObject)
     );
     assert_eq!(listener.pending_settled.len(), 1);
-    assert!(listener.pending_rpcs.is_empty());
+    assert!(listener.outbound.rpcs.is_empty());
 }
 #[test]
 fn debug_hides_fire_on_the_main_root_in_installed_order_or_not_at_all() {

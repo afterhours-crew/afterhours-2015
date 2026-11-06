@@ -338,11 +338,13 @@ fn overtakes_refresh_both_presentations_on_authored_cadence_and_retry_under_pres
     assert!(hud(&early).is_empty());
     // A full queue cannot consume the refresh or mark unsent positions sent.
     let call = *baseline.rpcs.first().unwrap();
-    h.listener.pending_rpcs =
-        std::iter::repeat_n(call, nfs_world::session::MAX_RPC_QUEUE).collect();
+    h.listener.outbound.rpcs.clear();
+    h.listener
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, call);
     h.listener.advance_events(4300).unwrap();
     assert_eq!(h.race().ai.as_ref().unwrap().positions[&human], 2);
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.rpcs.clear();
     let changed = h.run(4301, vec![]);
     assert_eq!(
         positions(&changed),
@@ -424,14 +426,14 @@ fn event_racers_join_the_location_map_after_creation_and_survive_adoption_once()
     check(&h);
     // Creation sections must reach the client before any map references.
     h.listener
-        .pending_entries
-        .push_back((returning::empty_section(), Vec::new()));
+        .outbound
+        .push_entry((returning::empty_section(), Vec::new()));
     assert_eq!(
         h.listener
             .rival_map(&h.listener.players, &h.listener.intro_modes),
         Ok(None)
     );
-    h.listener.pending_entries.clear();
+    h.listener.outbound.entries.clear();
     check(&h);
 
     h.run(2100, vec![]);
@@ -618,8 +620,10 @@ fn opponent_outro_timeout_retries_atomically_and_releases_only_that_member() {
     h.run(34_199, vec![]);
     assert_eq!(h.race().ai.as_ref().unwrap().racers.members.len(), 2);
     let call = HostRpc::GameMode(h.content.scene_call(h.world(), 6, 0, None).unwrap());
-    h.listener.pending_rpcs =
-        std::iter::repeat_n(call, nfs_world::session::MAX_RPC_QUEUE).collect();
+    h.listener.outbound.rpcs.clear();
+    h.listener
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, call);
     let snapshot = h.world().snapshot();
     h.listener.advance_events(34_200).unwrap();
     assert_eq!(h.world().snapshot(), snapshot);
@@ -632,7 +636,7 @@ fn opponent_outro_timeout_retries_atomically_and_releases_only_that_member() {
             .delegated(&h.listener.players, HOST_SELECTOR as u8, 100,)
             .is_empty()
     );
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.rpcs.clear();
     let delivered = h.run(34_200, vec![]);
     let gm = h.race().game_mode;
     let p = Some(ai.ids.participant);
@@ -776,15 +780,17 @@ fn a_fault_preserves_delegation_until_cleanup_can_be_published() {
     let members = h.race().ai.as_ref().unwrap().racers.members.clone();
     let snapshot = h.world().snapshot();
     let call = HostRpc::GameMode(h.content.scene_call(h.world(), 6, 0, None).unwrap());
-    h.listener.pending_rpcs =
-        std::iter::repeat_n(call, nfs_world::session::MAX_RPC_QUEUE).collect();
+    h.listener.outbound.rpcs.clear();
+    h.listener
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, call);
     assert!(h.listener.disable_events());
     assert!(h.listener.event_suspended.contains(&h.participant));
     h.listener.advance_events(5000).unwrap();
     assert_eq!(h.world().snapshot(), snapshot);
     assert_eq!(h.listener.delegated_ai(&h.listener.players).len(), 2);
     assert!(h.listener.events.is_some());
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.rpcs.clear();
     let cleanup = h.run(5000, vec![]);
     assert!(cleanup.deleted().contains(&gm));
     assert!(h.listener.events.is_none());
@@ -812,8 +818,10 @@ fn a_full_rpc_queue_retries_grid_creation_without_consuming_keys_or_world_ids() 
     let prompt =
         h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()].area[1];
     let call = HostRpc::GameMode(h.content.scene_call(h.world(), 6, 0, None).unwrap());
-    h.listener.pending_rpcs =
-        std::iter::repeat_n(call, nfs_world::session::MAX_RPC_QUEUE).collect();
+    h.listener.outbound.rpcs.clear();
+    h.listener
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, call);
     h.listener
         .event_state
         .inputs
@@ -838,7 +846,7 @@ fn a_full_rpc_queue_retries_grid_creation_without_consuming_keys_or_world_ids() 
             .race
             .is_none()
     );
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.rpcs.clear();
     let delivered = h.run(2000, vec![]);
     let members = &h.race().ai.as_ref().unwrap().racers.members;
     assert_eq!(members[0].selection.car_key, crate::event_ai::KEY_START);

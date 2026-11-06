@@ -112,7 +112,7 @@ impl PlayerListener {
     pub(in crate::net) fn take_story(&mut self) -> Option<Request> {
         // Entry notifications and their referenced creations are ordering
         // barriers. Publish them before accepting the resulting durable step.
-        if !self.pending_entries.is_empty() || !self.pending.is_empty() {
+        if !self.outbound.entries.is_empty() || !self.outbound.sections.is_empty() {
             return None;
         }
         self.story_pending.pop_front()
@@ -302,7 +302,8 @@ impl PlayerListener {
                 calls.extend(active.completion_committed(mode, request.participant, objective)?);
             }
         }
-        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len()) {
+        if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
+        {
             return Err(replication::Error::Bound);
         }
         let mut population = self.population.clone();
@@ -518,10 +519,10 @@ impl PlayerListener {
                 deleted: output.deleted,
             });
         }
-        if sections.len() > MAX_PENDING.saturating_sub(self.pending.len())
+        if sections.len() > MAX_PENDING.saturating_sub(self.outbound.sections.len())
             || output.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
             || calls.len()
-                > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len())
+                > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
         {
             return Err(replication::Error::Bound);
         }
@@ -536,9 +537,9 @@ impl PlayerListener {
         self.scene_membership = scene_membership.session;
         self.selection = selection;
         self.selection_execution = states;
-        self.pending.extend(sections);
+        self.outbound.extend_sections(sections);
         self.pending_content.extend(output.messages);
-        self.pending_rpcs.extend(calls);
+        self.outbound.extend_rpcs(calls);
         self.population = population;
         self.inventory = inventory;
         self.persistent = Some(committed.loaded);
@@ -796,8 +797,8 @@ mod tests {
             method: 0,
         };
         listener
-            .pending_rpcs
-            .resize(nfs_world::session::MAX_RPC_QUEUE, HostRpc::Query(call));
+            .outbound
+            .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, HostRpc::Query(call));
         assert_eq!(
             listener.story_committed(&request, committed.clone()),
             Err(replication::Error::Bound)
@@ -806,13 +807,14 @@ mod tests {
             listener.persistent.as_ref().unwrap().generation(),
             loaded.generation()
         );
-        listener.pending_rpcs.clear();
+        listener.outbound.rpcs.clear();
         listener
             .story_committed(&request, committed.clone())
             .unwrap();
         assert_eq!(
             listener
-                .pending_rpcs
+                .outbound
+                .rpcs
                 .iter()
                 .map(|r| match r {
                     HostRpc::Query(c) => (c.selector, c.method),
@@ -822,9 +824,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(1, 0), (2, 2), (0, 1), (0, 7)]
         );
-        listener.pending_rpcs.clear();
+        listener.outbound.rpcs.clear();
         listener.story_committed(&request, committed).unwrap();
-        assert!(listener.pending_rpcs.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
         assert_eq!(
             listener.persistent.as_ref().unwrap().generation(),
             after.generation()

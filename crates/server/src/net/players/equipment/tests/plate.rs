@@ -35,7 +35,7 @@ async fn accepted_plate_saves_without_commit_and_leaves_preview_cancellable() {
     };
     assert_eq!(default_license_plate_text, *b"LOCAL\0\0\0");
     assert_eq!(window_tint, original_tint);
-    assert_eq!(listener.pending[0].records[0].id, car);
+    assert_eq!(listener.outbound.sections[0].records[0].id, car);
     let saved = repo.snapshot(account).unwrap();
     assert_eq!(saved.generation, before.generation + 1);
     assert_eq!(saved.tables, before.tables);
@@ -113,7 +113,7 @@ async fn stale_plate_submission_cannot_overwrite_an_external_account_change() {
     jobs.start(&mut listener, 4, Timestamp(4));
     assert!(!jobs.completed(&mut listener).await);
     assert_eq!(repo.snapshot(account).unwrap(), other);
-    assert!(listener.pending.is_empty());
+    assert!(listener.outbound.sections.is_empty());
     assert!(!jobs.working());
 }
 

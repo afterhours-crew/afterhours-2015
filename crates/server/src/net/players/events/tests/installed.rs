@@ -182,7 +182,7 @@ pub(super) fn harness(world: &World, content: Arc<event_logic::Content>) -> Harn
         )
         .unwrap();
     listener.event_state = state;
-    listener.pending_rpcs.extend(out.rpcs);
+    listener.outbound.extend_rpcs(out.rpcs);
     Harness {
         listener,
         participant: world.participant,

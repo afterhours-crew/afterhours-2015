@@ -135,7 +135,7 @@ fn spot_calls(h: &Harness, delivered: &Delivered, method: u32) -> Vec<usize> {
 fn race_start_reserves_all_spot_removals_or_retries_the_unchanged_transaction() {
     let mut h = Harness::new();
     configure(&mut h);
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.rpcs.clear();
     let initial = h.run(0, vec![]);
     assert_eq!(spot_calls(&h, &initial, 0).len(), COUNT);
     assert_eq!(members(&h), COUNT);
@@ -146,8 +146,10 @@ fn race_start_reserves_all_spot_removals_or_retries_the_unchanged_transaction() 
     let before_world = h.world().snapshot();
     let before_volumes = h.listener.world_volumes.clone();
     let dummy = initial.rpcs[0];
-    h.listener.pending_rpcs =
-        std::iter::repeat_n(dummy, nfs_world::session::MAX_RPC_QUEUE - 10).collect();
+    h.listener.outbound.rpcs.clear();
+    h.listener
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE - 10, dummy);
     let full = h.run(2000, vec![logic(START, area[1])]);
     assert!(full.created().is_empty());
     assert_eq!(h.world().snapshot(), before_world);
@@ -199,8 +201,10 @@ fn paid_finish_restores_at_host_release_before_delayed_client_leave() {
             .state_call(h.world(), gm, Gm::Root, 2, None, Arguments::None)
             .unwrap(),
     );
-    h.listener.pending_rpcs =
-        std::iter::repeat_n(dummy, nfs_world::session::MAX_RPC_QUEUE - 10).collect();
+    h.listener.outbound.rpcs.clear();
+    h.listener
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE - 10, dummy);
     let before = h.listener.world_volumes.clone();
     h.run(8400, vec![]);
     assert!(h.race().flags);
@@ -335,7 +339,7 @@ fn event_mode_withdraws_notification_gates_but_keeps_activity_main_volumes() {
             all: false,
         },
     ));
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.rpcs.clear();
     for held in [false, true, false] {
         h.listener
             .event_state
@@ -352,6 +356,6 @@ fn event_mode_withdraws_notification_gates_but_keeps_activity_main_volumes() {
         for &volume in &main {
             assert!(h.listener.world_volumes.member(h.participant, volume));
         }
-        h.listener.pending_rpcs.clear();
+        h.listener.outbound.rpcs.clear();
     }
 }

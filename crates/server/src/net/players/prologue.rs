@@ -149,7 +149,7 @@ impl PlayerListener {
             return Err(replication::Error::Unsupported);
         };
         if self.session_backlog >= MAX_PENDING
-            || !self.pending_entries.is_empty()
+            || !self.outbound.entries.is_empty()
             || !self.pending_intro_presentation.is_empty()
         {
             return Ok(());
@@ -246,8 +246,8 @@ impl PlayerListener {
                         && modes
                             .get(&participant)
                             .is_some_and(|m| m.2 == Chapter::SecondRace && m.0.has_left())
-                        && self.pending.is_empty()
-                        && self.pending_rpcs.is_empty() =>
+                        && self.outbound.sections.is_empty()
+                        && self.outbound.rpcs.is_empty() =>
                 {
                     let inventory = self
                         .inventory
@@ -344,8 +344,8 @@ impl PlayerListener {
                             .get(&participant)
                             .is_some_and(|m| m.phase() == nfs_world::fmv::Phase::Finished)
                         && modes.get(&participant).is_some_and(|m| m.0.has_left())
-                        && self.pending.is_empty()
-                        && self.pending_rpcs.is_empty() =>
+                        && self.outbound.sections.is_empty()
+                        && self.outbound.rpcs.is_empty() =>
                 {
                     opening.retire_completed(&players, owner)?;
                     let Outcome::Advanced(chain) =
@@ -373,7 +373,7 @@ impl PlayerListener {
                     calls.extend(chain.into_iter().map(HostRpc::Participant));
                 }
                 Some(Stage::IntroRelocating)
-                    if self.pending.is_empty() && self.pending_rpcs.is_empty() =>
+                    if self.outbound.sections.is_empty() && self.outbound.rpcs.is_empty() =>
                 {
                     let item = self
                         .inventory
@@ -412,8 +412,8 @@ impl PlayerListener {
                     teleports.push((self.world_ms, command));
                 }
                 Some(Stage::IntroSpawning)
-                    if self.pending.is_empty()
-                        && self.pending_rpcs.is_empty()
+                    if self.outbound.sections.is_empty()
+                        && self.outbound.rpcs.is_empty()
                         && self.pending_content.is_empty() =>
                 {
                     let Outcome::Advanced(chain) = participants.intro_teleport_begin(participant)
@@ -424,8 +424,8 @@ impl PlayerListener {
                 }
                 Some(Stage::IntroTeleporting)
                     if !cars.values().any(|(p, _)| *p == participant)
-                        && self.pending.is_empty()
-                        && self.pending_rpcs.is_empty()
+                        && self.outbound.sections.is_empty()
+                        && self.outbound.rpcs.is_empty()
                         && self.pending_content.is_empty() =>
                 {
                     if cars.len() >= MAX_WORLD_CARS {
@@ -825,15 +825,15 @@ impl PlayerListener {
             // This transaction can never fit, even after pressure clears.
             return Err(replication::Error::Bound);
         }
-        if sections.len() > MAX_PENDING.saturating_sub(self.pending.len())
+        if sections.len() > MAX_PENDING.saturating_sub(self.outbound.sections.len())
             || deferred_presentation.len()
                 > nfs_world::session::MAX_RPC_QUEUE
                     .saturating_sub(self.pending_intro_presentation.len())
-            || entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len())
+            || entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len())
             || teleports.len() > MAX_PENDING.saturating_sub(self.pending_teleports.len())
             || messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
             || calls.len()
-                > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len())
+                > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
         {
             return Ok(());
         }
@@ -893,13 +893,18 @@ impl PlayerListener {
         self.scene_membership = scene_membership.session;
         self.world_cars = cars;
         self.logic_ghosts = logic_ghosts;
-        self.pending.extend(sections);
+        self.outbound.extend_sections(sections);
         self.queue_entries(entries);
         self.pending_content.extend(messages);
-        self.pending_rpcs.extend(calls);
+        self.outbound.extend_rpcs(calls);
         self.pending_intro_presentation
             .extend(deferred_presentation);
-        self.pending_teleports.extend(teleports);
+        let barrier = self.outbound.barrier();
+        self.pending_teleports.extend(
+            teleports
+                .into_iter()
+                .map(|(at, command)| (at, command, barrier)),
+        );
         Ok(())
     }
     /// Rendering ends the black screen of an intro transfer: the two transfer

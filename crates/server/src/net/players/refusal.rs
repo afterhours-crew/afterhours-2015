@@ -50,12 +50,35 @@ pub(super) fn route_label(body: BitSpan<'_>) -> Option<RouteLabel> {
 }
 
 impl PlayerListener {
+    /// Count a refusal at `site` with the listener clock.
+    fn count_refusal(&mut self, site: RefusalSite) {
+        let now = self.world_ms;
+        self.refusals
+            .entry(site)
+            .and_modify(|count| {
+                count.count = count.count.saturating_add(1);
+                count.last_ms = now;
+            })
+            .or_insert(RefusalCount {
+                count: 1,
+                first_ms: now,
+                last_ms: now,
+            });
+    }
+    /// Refuse the current frame at a named site (a listener queue bound).
+    pub(super) fn refuse_at(&mut self, site: RefusalSite, error: replication::Error) -> bool {
+        self.refused += 1;
+        self.last_error = Some(error);
+        self.count_refusal(site);
+        false
+    }
     /// Refuse the current frame; `line` is the refusing site in `players.rs`.
     #[track_caller]
     pub(super) fn refuse(&mut self, error: replication::Error) -> bool {
         let site = std::panic::Location::caller();
         self.refused += 1;
         self.last_error = Some(error);
+        self.count_refusal(RefusalSite::Line(site.line()));
         if logged(self.refused) {
             tracing::warn!(
                 connection = self.unsupported.connection(),
@@ -73,6 +96,7 @@ impl PlayerListener {
         let site = std::panic::Location::caller();
         self.refused += 1;
         self.last_error = Some(error);
+        self.count_refusal(RefusalSite::Line(site.line()));
         if logged(self.refused) {
             match route_label(body) {
                 Some(route) => tracing::warn!(
@@ -102,6 +126,38 @@ impl PlayerListener {
 mod tests {
     use super::*;
     use nfs_world::bits::BitWriter;
+
+    #[test]
+    fn close_stats_count_refusals_per_bound() {
+        let mut listener = PlayerListener::new(7);
+        listener.world_ms = 1_000;
+        assert!(!listener.refuse_at(RefusalSite::Bound("sections"), replication::Error::Bound));
+        listener.world_ms = 1_500;
+        assert!(!listener.refuse_at(RefusalSite::Bound("sections"), replication::Error::Bound));
+        listener.world_ms = 2_000;
+        assert!(!listener.refuse_at(RefusalSite::Bound("rpcs"), replication::Error::Bound));
+        let line = line!() + 1;
+        assert!(!listener.refuse(replication::Error::Shape));
+        let count = |count, first_ms, last_ms| RefusalCount {
+            count,
+            first_ms,
+            last_ms,
+        };
+        assert_eq!(
+            listener.refusals().clone().into_iter().collect::<Vec<_>>(),
+            [
+                (RefusalSite::Bound("rpcs"), count(1, 2_000, 2_000)),
+                (RefusalSite::Bound("sections"), count(2, 1_000, 1_500)),
+                (RefusalSite::Line(line), count(1, 2_000, 2_000)),
+            ]
+        );
+        assert_eq!(listener.refused, 4);
+        // The close statistics print the listener.
+        let stats = format!("{listener:?}");
+        assert!(stats.contains("refusals"), "{stats}");
+        assert!(stats.contains("Bound(\"sections\")"), "{stats}");
+        assert!(stats.contains("Bound(\"rpcs\")"), "{stats}");
+    }
 
     #[test]
     fn refusals_are_logged_in_full_at_first_and_then_sampled() {

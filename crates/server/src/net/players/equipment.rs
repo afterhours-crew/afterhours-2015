@@ -320,7 +320,7 @@ impl PlayerListener {
             request.vehicle,
             presentation.body,
         )?;
-        if record.is_some() && self.pending.len() >= MAX_PENDING {
+        if record.is_some() && self.outbound.sections.len() >= MAX_PENDING {
             return Err(replication::Error::Bound);
         }
         if presentation.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len()) {
@@ -371,7 +371,7 @@ impl PlayerListener {
         self.persistent = Some(loaded);
         self.pending_content.extend(presentation.messages);
         if let Some(record) = record {
-            self.pending.push_back(Section {
+            self.outbound.push_section(Section {
                 float_bits: None,
                 flag: false,
                 deleted: vec![],

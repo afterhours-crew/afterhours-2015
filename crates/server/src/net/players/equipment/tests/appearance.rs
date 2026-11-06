@@ -71,7 +71,7 @@ async fn plate_submissions_and_tint_commit_preserve_order_and_later_equipment() 
     };
     assert_eq!(window_tint, 0.75f32.to_bits());
     assert_eq!(default_license_plate_text, *b"LOCAL12\0");
-    assert_eq!(listener.pending[0].records[0].id, car);
+    assert_eq!(listener.outbound.sections[0].records[0].id, car);
     let saved = repo.snapshot(account).unwrap();
     assert_eq!(
         &saved.items[&ItemId::new(1).unwrap()].derived[..24],
@@ -177,7 +177,7 @@ async fn livery_edit_paint_equip_and_commit_deliver_the_owned_inventory() {
     let saved = repo.snapshot(account).unwrap();
     assert_eq!(saved.generation, before.generation + 1);
     assert_eq!(saved.tables, before.tables);
-    assert_eq!(listener.pending[0].records[0].id, car);
+    assert_eq!(listener.outbound.sections[0].records[0].id, car);
     // An unrelated part change still constructs all components with this livery.
     accept(&mut listener, &wire(scene, player, Some(car), 0, 7)).unwrap();
     accept(&mut listener, &wire(scene, player, None, 5, 0)).unwrap();
@@ -292,7 +292,7 @@ async fn paint_size_and_tire_change_preserve_all_finishes_and_notify_live_vehicl
         saved.items[&ItemId::new(2).unwrap()],
         before.items[&ItemId::new(2).unwrap()]
     );
-    assert_eq!(listener.pending[0].records[0].id, car);
+    assert_eq!(listener.outbound.sections[0].records[0].id, car);
 
     // Regression: swapping tires must not reset previously saved rim appearance.
     accept(&mut listener, &wire(scene, player, Some(car), 0, 10)).unwrap();
@@ -338,7 +338,7 @@ async fn appearance_rejects_foreign_world_spare_and_out_of_range_size_without_wr
         jobs.start(&mut listener, 3, Timestamp(3));
         assert!(!jobs.completed(&mut listener).await);
         assert_eq!(repo.snapshot(account).unwrap(), before);
-        assert!(listener.pending.is_empty());
+        assert!(listener.outbound.sections.is_empty());
     }
     let (mut listener, mut jobs, repo, account, scene, player, car) = fixture();
     let before = repo.snapshot(account).unwrap();

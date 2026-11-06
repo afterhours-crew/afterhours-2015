@@ -24,9 +24,9 @@ pub(super) fn ai_departures(
 
 impl PlayerListener {
     pub(super) fn ai_busy(&self) -> bool {
-        !self.pending_entries.is_empty()
-            || !self.pending.is_empty()
-            || !self.pending_rpcs.is_empty()
+        !self.outbound.entries.is_empty()
+            || !self.outbound.sections.is_empty()
+            || !self.outbound.rpcs.is_empty()
             || !self.pending_content.is_empty()
             || self.session_backlog > 1
     }
@@ -150,7 +150,7 @@ impl PlayerListener {
             section.deleted = changes.deleted;
             entries.push((section, changes.calls));
         }
-        if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len()) {
+        if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
             return Ok(());
         }
         if let Some(ids) = changes.spawned {
@@ -302,27 +302,27 @@ mod tests {
             sample.physics
         );
         test_wire::flush(&mut listener, &mut host).unwrap();
-        assert!(listener.pending.is_empty() && listener.pending_entries.is_empty());
+        assert!(listener.outbound.sections.is_empty() && listener.outbound.entries.is_empty());
     }
 
     #[test]
     fn unpublished_traffic_backpressure_rolls_back_and_retry_keeps_creation_first() {
         let (mut listener, mut host, _, sample, wire) = unpublished_traffic();
-        let queued = listener.pending_entries.clone();
+        let queued = listener.outbound.entries.clone();
         let before = listener.players.objects().snapshot();
         listener
-            .pending_entries
-            .resize(MAX_PENDING, (returning::empty_section(), Vec::new()));
-        let blocked = listener.pending_entries.clone();
+            .outbound
+            .resize_entries(MAX_PENDING, (returning::empty_section(), Vec::new()));
+        let blocked = listener.outbound.entries.clone();
         assert!(!listener.frame(Queued {
             advertised: None,
             frame: 0,
             data: wire.span()
         }));
         assert_eq!(listener.players.objects().snapshot(), before);
-        assert_eq!(listener.pending_entries, blocked);
-        assert!(listener.pending.is_empty() && listener.pending_rpcs.is_empty());
-        listener.pending_entries = queued.clone();
+        assert_eq!(listener.outbound.entries, blocked);
+        assert!(listener.outbound.sections.is_empty() && listener.outbound.rpcs.is_empty());
+        listener.outbound.entries = queued.clone();
         assert!(listener.frame(Queued {
             advertised: None,
             frame: 0,
@@ -330,7 +330,8 @@ mod tests {
         }));
         assert_eq!(
             listener
-                .pending_entries
+                .outbound
+                .entries
                 .iter()
                 .take(queued.len())
                 .collect::<Vec<_>>(),
@@ -351,7 +352,7 @@ mod tests {
                 .unwrap(),
             sample.physics
         );
-        assert!(listener.pending.is_empty() && listener.pending_entries.is_empty());
+        assert!(listener.outbound.sections.is_empty() && listener.outbound.entries.is_empty());
     }
 
     #[test]
@@ -370,7 +371,7 @@ mod tests {
                 entity: 1,
             },
         });
-        listener.pending_rpcs.push_back(older);
+        listener.outbound.push_rpc(older);
         let mut deletion = returning::empty_section();
         deletion.deleted.push(car);
         listener.queue_entries([(deletion, Vec::new())]);
@@ -381,9 +382,9 @@ mod tests {
             frame: 0,
             data: empty.span()
         }));
-        assert_eq!(listener.pending_rpcs.front(), Some(&older));
+        assert_eq!(listener.outbound.rpcs.front(), Some(&older));
         test_wire::flush(&mut listener, &mut host).unwrap();
-        assert!(listener.pending_rpcs.is_empty() && listener.pending_entries.is_empty());
+        assert!(listener.outbound.rpcs.is_empty() && listener.outbound.entries.is_empty());
     }
 
     #[test]
@@ -448,21 +449,21 @@ mod tests {
         assert!(!listener.disable_traffic());
         listener.advance_traffic(1002).unwrap();
         assert_eq!(listener.traffic_population.as_ref().unwrap().count(), 1);
-        assert!(listener.pending_entries.is_empty());
+        assert!(listener.outbound.entries.is_empty());
         listener.session_backlog = 0;
         listener.advance_traffic(1003).unwrap();
         assert_eq!(listener.traffic_population.as_ref().unwrap().count(), 0);
         assert!(listener.movement_objects().is_empty());
-        assert_eq!(listener.pending_entries.len(), 3);
-        let (section, calls) = &listener.pending_entries[0];
+        assert_eq!(listener.outbound.entries.len(), 3);
+        let (section, calls) = &listener.outbound.entries[0];
         assert!(section.records.is_empty() && section.deleted.is_empty());
         assert!(
             matches!(calls.as_slice(), [nfs_world::participants::HostRpc::Participant(call), nfs_world::participants::HostRpc::WorldActivation(untrack)] if call.call == nfs_world::participants::Call::Leave && untrack.call == nfs_world::world_activation::Call::StreamedParticipantLeave)
         );
-        let (detach, before) = &listener.pending_entries[1];
+        let (detach, before) = &listener.outbound.entries[1];
         assert!(before.is_empty() && detach.deleted.is_empty());
         assert_eq!(detach.records.len(), 2);
-        let (delete, before) = &listener.pending_entries[2];
+        let (delete, before) = &listener.outbound.entries[2];
         assert!(before.is_empty() && delete.records.is_empty());
         assert_eq!(delete.deleted.len(), 4);
     }

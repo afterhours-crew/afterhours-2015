@@ -171,9 +171,12 @@ fn restart_waits_for_acknowledgements_resumes_and_can_start_again_without_a_rewa
     let p = h.participant;
     let target = h.race().logics[&Logic::Restart];
     // A blocked queue must retain both the request and its presentation state.
+    // The step waits for its own earlier entry only; an unrelated entry no
+    // longer holds it (E1282).
     h.listener
-        .pending_entries
-        .push_back((packed(Vec::new(), Vec::new()), Vec::new()));
+        .outbound
+        .push_entry((packed(Vec::new(), Vec::new()), Vec::new()));
+    h.listener.event_barrier = Some(h.listener.outbound.barrier());
     h.listener
         .event_state
         .inputs
@@ -184,7 +187,7 @@ fn restart_waits_for_acknowledgements_resumes_and_can_start_again_without_a_rewa
     assert_eq!(h.world().snapshot(), snapshot);
     assert_eq!(h.listener.logic_ghosts, roles);
     assert_eq!(h.race().exit, None);
-    h.listener.pending_entries.clear();
+    h.listener.outbound.entries.clear();
     let exiting = h.run(5000, vec![]);
     assert_eq!(
         exiting
@@ -216,8 +219,9 @@ fn restart_waits_for_acknowledgements_resumes_and_can_start_again_without_a_rewa
     h.run(5100, vec![]);
     let leave = h.leave();
     h.listener
-        .pending_entries
-        .push_back((packed(Vec::new(), Vec::new()), Vec::new()));
+        .outbound
+        .push_entry((packed(Vec::new(), Vec::new()), Vec::new()));
+    h.listener.event_barrier = Some(h.listener.outbound.barrier());
     h.listener.event_state.inputs.push_back(leave);
     let snapshot = h.world().snapshot();
     h.listener.advance_events(5200).unwrap();
@@ -233,7 +237,7 @@ fn restart_waits_for_acknowledgements_resumes_and_can_start_again_without_a_rewa
             .unwrap_or(0),
         0
     );
-    h.listener.pending_entries.clear();
+    h.listener.outbound.entries.clear();
     let left = h.run(5200, vec![]);
     assert_eq!(h.listener.participants.stage(p), Some(Stage::Relocating));
     assert!(h.listener.pending_teleports.is_empty());
@@ -471,7 +475,7 @@ fn a_restart_keeps_the_garage_zone_subscription_into_free_roam() {
         .set_presentation_ready(p, true)
         .unwrap();
     h.listener.advance_world_activation().unwrap();
-    h.listener.pending_rpcs.clear();
+    h.listener.outbound.rpcs.clear();
     // Every pass of the world loop also advances world activation.
     let mut sent = Vec::new();
     let mut pass = |h: &mut Harness, now: u64, inputs: Vec<Input>| {
@@ -479,7 +483,7 @@ fn a_restart_keeps_the_garage_zone_subscription_into_free_roam() {
         h.listener.advance_world_activation().unwrap();
         sent.extend(delivered.rpcs.iter().copied());
         sent.extend(delivered.entries.iter().flat_map(|e| e.1.iter().copied()));
-        sent.extend(h.listener.pending_rpcs.drain(..));
+        sent.extend(h.listener.outbound.rpcs.drain(..));
         delivered
     };
     let target = h.race().logics[&Logic::Restart];
@@ -562,4 +566,75 @@ fn a_restart_keeps_the_garage_zone_subscription_into_free_roam() {
         .unwrap();
     assert!(flag.enabled);
     assert_eq!(HostRpc::SpawnOccupied(flag).scene(), assign.endpoint.scene);
+}
+
+/// E1282 1a: a restart's relocation teleport and re-presentation follow the
+/// restart's own output, not unrelated output that keeps arriving. Every
+/// pass the session takes what was produced and new unrelated output waits;
+/// before, the teleport needed every listener queue empty and never left.
+#[test]
+fn restart_relocation_teleport_leaves_under_backlog() {
+    let mut h = started();
+    configure(&mut h);
+    let p = h.participant;
+    let noise = packed(Vec::new(), Vec::new());
+    assert!(!nfs_world::session::snapshots_only(&noise));
+    let pass = |h: &mut Harness, now: u64, inputs: Vec<Input>| {
+        let delivered = h.run(now, inputs);
+        h.listener.outbound.seal();
+        h.listener.outbound.push_section(noise.clone());
+        delivered
+    };
+    let target = h.race().logics[&Logic::Restart];
+    pass(&mut h, 5000, vec![logic(RESTART, target)]);
+    pass(&mut h, 5100, vec![]);
+    let leave = h.leave();
+    pass(&mut h, 5200, vec![leave]);
+    assert_eq!(h.listener.participants.stage(p), Some(Stage::Relocating));
+    let x = h.listener.participants.exit_bindings().unwrap();
+    let ack = || rpc(&[x.state_77.scene, p], x.state_77.selector, 3, &[(0, 7)]);
+    let ready = || {
+        rpc(
+            &[x.ready_request.scene, p],
+            x.ready_request.selector,
+            0,
+            &[(0, 7)],
+        )
+    };
+    pass(&mut h, 5300, vec![]);
+    pass(&mut h, 5400, vec![]);
+    assert!(
+        !h.listener.outbound.sections.is_empty(),
+        "later output waits"
+    );
+    let command = h
+        .listener
+        .due_teleport(5400)
+        .expect("the relocation leaves within its pass under backlog");
+    assert_eq!(command.position, [20., 3., -15.]);
+    h.listener.teleport_sent();
+    pass(&mut h, 5500, vec![ack()]);
+    let arrived = pass(&mut h, 5600, vec![ready()]);
+    let sequence = arrived
+        .entries
+        .iter()
+        .flat_map(|e| &e.0.records)
+        .find_map(|r| {
+            matches!(
+                &r.initial,
+                Some(nfs_world::replication::Initial::Entity { .. })
+            )
+            .then_some(r.id)
+        })
+        .unwrap();
+    let complete = h.completed(sequence);
+    pass(&mut h, 5700, vec![complete]);
+    let preparing = pass(&mut h, 5750, vec![]);
+    assert!(preparing.rpcs.iter().any(|rpc| matches!(
+        rpc, HostRpc::WorldActivation(n) if n.participant == Some(p)
+            && matches!(n.call, world_activation::Call::Subscribe { .. })
+    )));
+    pass(&mut h, 5800, vec![]);
+    assert_eq!(h.listener.participants.stage(p), Some(Stage::FreeRoam));
+    assert!(h.listener.pending_teleports.is_empty());
 }

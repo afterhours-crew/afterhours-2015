@@ -318,7 +318,7 @@ impl PlayerListener {
             }
         }
         let entries = ordered;
-        if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len()) {
+        if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
             tracing::warn!(
                 entries = entries.len(),
                 "activity replication dropped; entry queue full"
@@ -881,8 +881,8 @@ impl PlayerListener {
             // flush's, so it never holds the scoring and event advances
             // that wait for the entry queue; behind a pending entry (its
             // creation, perhaps) it keeps the entry order instead.
-            if self.pending_entries.is_empty() && self.pending.len() < MAX_PENDING {
-                self.pending.push_back(section(vec![record], vec![]));
+            if self.outbound.entries.is_empty() && self.outbound.sections.len() < MAX_PENDING {
+                self.outbound.push_section(section(vec![record], vec![]));
             } else {
                 self.queue_activity_entries(vec![(section(vec![record], vec![]), vec![])]);
             }

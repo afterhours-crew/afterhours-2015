@@ -115,13 +115,13 @@ fn setup(listener: &mut PlayerListener, player: u16, car: u16) -> u16 {
     participant
 }
 fn ack_cars(listener: &mut PlayerListener, participant: u16, wire: &mut Bindings) {
-    for section in listener.pending.drain(..) {
+    for section in listener.outbound.sections.drain(..) {
         // Exercise the same encoder and binding validation as Session's queue.
         // Checking only the updated listener state missed sale-only removals.
         nfs_world::session::replication_frame(&section, &[], 0).unwrap();
         wire.apply(&section).unwrap();
     }
-    for rpc in std::mem::take(&mut listener.pending_rpcs) {
+    for rpc in listener.outbound.rpcs.drain(..).collect::<Vec<_>>() {
         if let nfs_world::participants::HostRpc::Vehicle(binding) = rpc {
             listener
                 .population
@@ -303,7 +303,7 @@ async fn buy_switch_customize_and_sell_keep_durable_and_visible_cars_in_sync() {
         [Some(1), None, None, None, None]
     );
     assert_eq!(listener.inventory.as_ref().unwrap().items, before);
-    let stored_ghost = listener.pending.front().unwrap().deleted[0];
+    let stored_ghost = listener.outbound.sections.front().unwrap().deleted[0];
     ack_cars(&mut listener, participant, &mut wire);
     assert!(wire.get(stored_ghost).is_none());
     command(&mut listener, scene, participant, 5, 0, None);
@@ -363,7 +363,7 @@ async fn buy_switch_customize_and_sell_keep_durable_and_visible_cars_in_sync() {
         listener.inventory.as_ref().unwrap().items.items[&1],
         before.items[&1]
     );
-    let removal = listener.pending.front().unwrap();
+    let removal = listener.outbound.sections.front().unwrap();
     assert_eq!(removal.deleted.len(), 1);
     assert!(removal.records.is_empty());
     let sold_ghost = removal.deleted[0];

@@ -119,7 +119,7 @@ impl PlayerListener {
         let Some(mut crashes) = self.crashes.clone() else {
             return Ok(());
         };
-        let capacity = nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len());
+        let capacity = nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len());
         let stops = crashes.poll(world_ms, capacity)?;
         let mut players = self.players.clone();
         let mut participants = self.participants.clone();
@@ -128,7 +128,7 @@ impl PlayerListener {
         // Calls precede their entry's records. Keep the control release in a
         // separate earlier entry so Stop cannot overtake it at the wire edge.
         let arrival_capacity =
-            MAX_PENDING.saturating_sub(self.pending_entries.len() + self.session_backlog) / 2;
+            MAX_PENDING.saturating_sub(self.outbound.entries.len() + self.session_backlog) / 2;
         for stopped in crashes.poll_arrivals(&mut players, arrival_capacity)? {
             let records: Vec<_> = stopped.actor.into_iter().collect();
             entries.push((
@@ -148,7 +148,7 @@ impl PlayerListener {
         }
         // Enter-arrival notifications must leave before its sequence is created.
         // The session backlog includes entries already handed to the transport.
-        if self.pending_entries.is_empty() && self.session_backlog == 0 {
+        if self.outbound.entries.is_empty() && self.session_backlog == 0 {
             for owner in crashes.pending_arrivals() {
                 if entries.len() >= MAX_PENDING {
                     break;
@@ -180,7 +180,7 @@ impl PlayerListener {
             if !self.event_state.inputs.is_empty() {
                 continue;
             }
-            if self.pending_entries.len() + self.session_backlog + entries.len() >= MAX_PENDING {
+            if self.outbound.entries.len() + self.session_backlog + entries.len() >= MAX_PENDING {
                 break;
             }
             let presentation = Self::arrive_logic(
@@ -234,7 +234,7 @@ impl PlayerListener {
                 .collect::<Vec<_>>();
         presentation_entries.append(&mut entries);
         let entries = presentation_entries;
-        if entries.len() > MAX_PENDING.saturating_sub(self.pending_entries.len()) {
+        if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
             return Ok(());
         }
         for stop in &stops {
@@ -262,8 +262,8 @@ impl PlayerListener {
         self.scene_membership = scene_membership.session;
         self.logic_ghosts = ghosts;
         self.queue_entries(entries);
-        self.pending_rpcs
-            .extend(stops.into_iter().map(HostRpc::SequenceStop));
+        self.outbound
+            .extend_rpcs(stops.into_iter().map(HostRpc::SequenceStop));
         Ok(())
     }
 

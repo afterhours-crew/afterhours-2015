@@ -258,10 +258,10 @@ impl PlayerListener {
             rpcs.push(bank);
         }
         let has_section = !output.records.is_empty() || !output.deleted.is_empty();
-        if (has_section && self.pending.len() >= MAX_PENDING)
+        if (has_section && self.outbound.sections.len() >= MAX_PENDING)
             || output.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
             || rpcs.len()
-                > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len())
+                > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
         {
             return Err(replication::Error::Bound);
         }
@@ -274,9 +274,9 @@ impl PlayerListener {
         self.inventory = Some(inventory);
         self.persistent = Some(loaded);
         self.pending_content.extend(output.messages);
-        self.pending_rpcs.extend(rpcs);
+        self.outbound.extend_rpcs(rpcs);
         if has_section {
-            self.pending.push_back(Section {
+            self.outbound.push_section(Section {
                 float_bits: None,
                 flag: false,
                 deleted: output.deleted,

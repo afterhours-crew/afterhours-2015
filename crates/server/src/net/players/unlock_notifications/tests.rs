@@ -339,7 +339,10 @@ async fn worker_delivery_waits_for_commit_and_capacity_then_restores_and_reads_t
             18,
         )
         .unwrap();
-    listener.pending_rpcs = VecDeque::from(vec![filler; nfs_world::session::MAX_RPC_QUEUE]);
+    listener.outbound.rpcs.clear();
+    listener
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, filler);
     assert_eq!(
         listener.story_committed(&request, committed.clone()),
         Err(replication::Error::Bound)
@@ -356,13 +359,14 @@ async fn worker_delivery_waits_for_commit_and_capacity_then_restores_and_reads_t
             .unwrap()
             .is_empty()
     );
-    listener.pending_rpcs.clear();
+    listener.outbound.rpcs.clear();
     listener
         .story_committed(&request, committed.clone())
         .unwrap();
     let parts = |listener: &PlayerListener| {
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .filter_map(|r| match r {
                 HostRpc::GameMode(c) if c.method == 2 => match c.arguments {

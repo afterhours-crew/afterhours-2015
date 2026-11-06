@@ -89,8 +89,10 @@ fn full_output_queue_rolls_back_progress_and_leave_together() {
             )
             .unwrap(),
     );
-    h.listener.pending_rpcs =
-        std::iter::repeat_n(dummy, nfs_world::session::MAX_RPC_QUEUE).collect();
+    h.listener.outbound.rpcs.clear();
+    h.listener
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, dummy);
     h.run(8300, vec![]);
     assert_eq!(h.race().speedwall, frozen);
     assert!(!h.race().awaiting_leave);

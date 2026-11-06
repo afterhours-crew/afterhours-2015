@@ -345,10 +345,10 @@ fn return_handlers_publish_valid_frames_restore_loading_and_allow_three_exits() 
                 slots,
             });
             listener.advance_returns(requested_ms + RETURN_TEARDOWN_DELAY_MS - 1);
-            assert!(listener.pending_entries.is_empty());
+            assert!(listener.outbound.entries.is_empty());
             listener.advance_returns(requested_ms + RETURN_TEARDOWN_DELAY_MS);
             assert!(
-                listener.pending_entries.is_empty(),
+                listener.outbound.entries.is_empty(),
                 "teardown must await the owned confirmation"
             );
             let reached = nfs_world::logic::Message::Reached {
@@ -392,7 +392,7 @@ fn return_handlers_publish_valid_frames_restore_loading_and_allow_three_exits() 
                 crate::net::players::test_wire::flush(&mut listener, &mut transport).unwrap();
             }
             listener.advance_returns(requested_ms + RETURN_TEARDOWN_DELAY_MS);
-            assert_eq!(listener.pending_entries.len(), 1);
+            assert_eq!(listener.outbound.entries.len(), 1);
             assert!(listener.pending_returns[0].torn_down);
             // The entry sequence exists before the car is staged.
             assert!(
@@ -404,12 +404,12 @@ fn return_handlers_publish_valid_frames_restore_loading_and_allow_three_exits() 
                     .is_some()
             );
             listener.advance_returns(requested_ms + RETURN_STAGING_DELAY_MS - 1);
-            assert_eq!(listener.pending_entries.len(), 1);
+            assert_eq!(listener.outbound.entries.len(), 1);
             listener.advance_returns(requested_ms + RETURN_STAGING_DELAY_MS);
             assert!(listener.pending_returns.is_empty());
             // A car already shown in the garage needs no new content on its return.
             assert!(listener.pending_content.is_empty());
-            let entries: Vec<_> = listener.pending_entries.drain(..).collect();
+            let entries: Vec<_> = listener.outbound.entries.drain(..).collect();
             assert!(entries.len() >= 3, "{}", entries.len());
             players = listener.players.clone();
             population = listener.population.clone().unwrap();

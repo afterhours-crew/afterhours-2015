@@ -335,10 +335,10 @@ async fn authored_reward_and_story_report_have_separate_retryable_commit_boundar
     assert_eq!(award.event.as_ref().unwrap().position, 2);
     assert_eq!(award.credit, scores);
     let before = listener.persistent.clone().unwrap();
-    let calls = listener.pending_rpcs.len();
+    let calls = listener.outbound.rpcs.len();
     let credited = profile.credit_for_test(&award, Timestamp(6)).await.unwrap();
     assert_eq!(listener.active_invitations.result_won(30), None);
-    assert_eq!(listener.pending_rpcs.len(), calls);
+    assert_eq!(listener.outbound.rpcs.len(), calls);
     assert_eq!(
         listener.persistent.as_ref().unwrap().generation(),
         before.generation()
@@ -368,7 +368,8 @@ async fn authored_reward_and_story_report_have_separate_retryable_commit_boundar
     assert_eq!(repository.snapshot(account).unwrap(), saved);
     assert_eq!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .filter(|rpc| matches!(rpc, HostRpc::Query(c) if c.method == 2))
             .count(),
@@ -392,8 +393,8 @@ async fn authored_reward_and_story_report_have_separate_retryable_commit_boundar
         method: 0,
     });
     listener
-        .pending_rpcs
-        .resize(nfs_world::session::MAX_RPC_QUEUE, filler);
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE, filler);
     assert_eq!(
         listener.story_committed(&report, completed.clone()),
         Err(replication::Error::Bound)
@@ -402,7 +403,7 @@ async fn authored_reward_and_story_report_have_separate_retryable_commit_boundar
         listener.persistent.as_ref().unwrap().generation(),
         paid_generation
     );
-    listener.pending_rpcs.clear();
+    listener.outbound.rpcs.clear();
     listener.story_committed(&report, completed).unwrap();
     let completed_save = repository.snapshot(account).unwrap();
     assert!(
@@ -425,20 +426,21 @@ async fn authored_reward_and_story_report_have_separate_retryable_commit_boundar
     );
     assert_eq!(
         listener
-            .pending_rpcs
+            .outbound
+            .rpcs
             .iter()
             .filter(|rpc| matches!(rpc, HostRpc::Query(c) if c.method == 2))
             .count(),
         1
     );
-    let published = listener.pending_rpcs.len();
+    let published = listener.outbound.rpcs.len();
     listener
         .awarded(
             &award,
             profile.credit_for_test(&award, Timestamp(8)).await.unwrap(),
         )
         .unwrap();
-    assert_eq!(listener.pending_rpcs.len(), published);
+    assert_eq!(listener.outbound.rpcs.len(), published);
     assert_eq!(repository.snapshot(account).unwrap(), completed_save);
     listener
         .advance_active_invitations(listener.world_ms)

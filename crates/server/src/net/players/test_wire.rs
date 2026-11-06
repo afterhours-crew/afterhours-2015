@@ -57,16 +57,17 @@ pub(super) fn flush(
 /// (scenarios fill the queues with placeholders to simulate backpressure).
 pub(super) fn queued(listener: &super::PlayerListener) -> [usize; 3] {
     [
-        listener.pending.len(),
-        listener.pending_rpcs.len(),
-        listener.pending_entries.len(),
+        listener.outbound.sections.len(),
+        listener.outbound.rpcs.len(),
+        listener.outbound.entries.len(),
     ]
 }
 
 pub(super) fn assert_wire_ready(listener: &super::PlayerListener, before: [usize; 3]) {
-    let entries = || listener.pending_entries.iter().skip(before[2]);
+    let entries = || listener.outbound.entries.iter().skip(before[2]);
     let sections = listener
-        .pending
+        .outbound
+        .sections
         .iter()
         .skip(before[0])
         .chain(entries().map(|(section, _)| section));
@@ -78,7 +79,8 @@ pub(super) fn assert_wire_ready(listener: &super::PlayerListener, before: [usize
         deleted_now.extend(section.deleted.iter().copied());
     }
     let admitted = listener
-        .pending
+        .outbound
+        .sections
         .iter()
         .skip(before[0])
         .map(|section| (section, &[][..]))
@@ -93,7 +95,8 @@ pub(super) fn assert_wire_ready(listener: &super::PlayerListener, before: [usize
         );
     }
     let calls = listener
-        .pending_rpcs
+        .outbound
+        .rpcs
         .iter()
         .skip(before[1])
         .chain(entries().flat_map(|(_, calls)| calls));
