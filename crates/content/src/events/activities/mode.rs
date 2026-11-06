@@ -142,13 +142,14 @@ impl AssetIndex {
     /// channel binds through its own spawner (the launcher for the mode,
     /// the logic's spawner for a logic), never by channel asset alone.
     pub fn launched_mode(&mut self, launcher: discovery::Endpoint) -> Result<LaunchedMode, Error> {
-        Ok(self.compose(launcher)?.0)
+        Ok(self.compose(launcher, &[])?.0)
     }
 
     /// Resolve `activity`'s replicated composition ([`Self::launched_mode`]
     /// with the activity lifecycle roles and rows).
     pub fn activity_mode(&mut self, activity: &Activity) -> Result<ActivityMode, Error> {
-        let (launched, gm_sites) = self.compose(activity.launcher)?;
+        let gates: Vec<discovery::Endpoint> = activity.gates.iter().map(|g| g.volume).collect();
+        let (launched, gm_sites) = self.compose(activity.launcher, &gates)?;
         let LaunchedMode {
             scene,
             scene_content_key,
@@ -202,9 +203,13 @@ impl AssetIndex {
         })
     }
 
+    /// `gates`: the activity's drift-corner gate volumes, whose areas'
+    /// notification logics (`activitynotificationplb`, spawned for the
+    /// gate volume's members) join the scene-owned logics.
     fn compose(
         &mut self,
         launcher_at: discovery::Endpoint,
+        gates: &[discovery::Endpoint],
     ) -> Result<(LaunchedMode, Vec<Site>), Error> {
         let rules = Rules::from_json(&self.identity.participant_logic.to_json())?;
         let sequence_rules =
@@ -462,10 +467,32 @@ impl AssetIndex {
             })
         };
         let mut logics = vec![];
-        for node in scene_nodes.iter().filter(|n| {
-            rules.spawners.contains(&n.object.class)
-                && n.site.parents.starts_with(&launcher.parents)
-        }) {
+        for node in scene_nodes
+            .iter()
+            .filter(|n| rules.spawners.contains(&n.object.class))
+        {
+            // The instance's own spawners, and each of its gates' notification
+            // spawners (their areas are separate instances in the scene).
+            let gate = !gates.is_empty()
+                && node.object.class == super::SPAWNER
+                && graph.target_field(&node.site, LOGIC_BLUEPRINT)?.0 == super::NOTIFICATION_LOGIC
+                && {
+                    let mut found = false;
+                    for set in graph.links(&node.site, super::SPAWNER_SET)? {
+                        if let Ok((scene_key, serializer)) = scenes.endpoint(&mut graph, &set.site)
+                            && gates.contains(&discovery::Endpoint {
+                                scene_key,
+                                serializer,
+                            })
+                        {
+                            found = true;
+                        }
+                    }
+                    found
+                };
+            if !gate && !node.site.parents.starts_with(&launcher.parents) {
+                continue;
+            }
             logics.push(spawn(
                 &mut graph,
                 &mut scenes,

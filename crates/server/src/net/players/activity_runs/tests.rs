@@ -300,7 +300,8 @@ impl Harness {
     fn speed_run(&mut self, leg: u64) -> [Vec<(usize, u32)>; 3] {
         self.sample(still());
         self.inside(START, true);
-        let launch = self.advance(100);
+        // The launch logic first, the launch on its next check.
+        let launch = self.advance(200);
         let launch = self.calls(&launch);
         self.sample(Sample {
             forward: [0., 0., 1.],
@@ -537,7 +538,7 @@ async fn blocked_participants_and_disqualified_runs_record_nothing() {
         .members
         .insert((h.participant, site(START)));
     // Launch, then never reach the minimum speed: disqualified.
-    let launch = h.advance(100);
+    let launch = h.advance(200);
     assert_eq!(h.calls(&launch), [(GATE_FLAG, 1)]);
     let started = h.advance(4_100);
     assert_eq!(h.calls(&started).len(), 2);
@@ -1014,8 +1015,92 @@ fn installed_drift_core_runs_in_the_world_scoring_walk() {
     assert_eq!(listener.scoring_state.hosted.len(), 1);
 }
 
+/// The events scene's presence logics, constructed on the test scene
+/// (bundle 11 as installed; local indices of this fixture).
+fn presence(local_index: u16) -> nfs_content::participant_logic::Layout {
+    use nfs_content::participant_logic::{Channel, Field, Layout, Owner};
+    use nfs_world::replication::entity::{Kind, creation::Asset};
+    Layout {
+        asset: Asset {
+            bundle: 11,
+            type_id: 3404,
+            local_index,
+        },
+        catalog: vec![(3404, 42)],
+        scene_content_key: SCENE,
+        owner: Owner::Scene,
+        bus_count: 1,
+        fields: vec![
+            Field {
+                kind: Kind::Root,
+                channel: None,
+            },
+            Field {
+                kind: Kind::RpcReference,
+                channel: Some(Channel::Scene {
+                    content_key: SCENE,
+                    serializer: 80,
+                }),
+            },
+        ],
+    }
+}
+/// The fixture's in-game-mode and cooldown logics (type, local index).
+const IN_MODE: (u16, u16) = (3404, 41);
+const COOLDOWN: (u16, u16) = (3404, 40);
+
+/// The drift corner gate's notification logic (`activitynotificationplb`:
+/// root, the area's channel, its SyncedBool object 2), spawned for the gate
+/// volume's members (constructed; local index 2 as installed).
+fn gate_notification() -> nfs_content::events::activities::ModeLogic {
+    use nfs_content::events::{Binding, Field, Layout, activities::NOTIFICATION_LOGIC};
+    use nfs_world::replication::entity::{Kind, creation::Asset};
+    let field = |kind, class: &str, object, binding| Field {
+        kind,
+        class: class.into(),
+        asset: NOTIFICATION_LOGIC.into(),
+        object,
+        binding,
+        mirrors: None,
+    };
+    nfs_content::events::activities::ModeLogic {
+        layout: Layout {
+            blueprint: NOTIFICATION_LOGIC.into(),
+            asset: Asset {
+                bundle: 7,
+                type_id: 3404,
+                local_index: 2,
+            },
+            catalog: vec![(3399, 1), (3404, 12)],
+            bus_count: 2,
+            sub_id: 3,
+            occurrence: 0,
+            fields: vec![
+                field(Kind::Root, "ParticipantLogicEntityData", 1, None),
+                field(
+                    Kind::RpcReference,
+                    "LinkedSchematicChannelReferenceEntityData",
+                    19,
+                    Some(Binding::Scene {
+                        content_key: SCENE,
+                        serializer: 80,
+                    }),
+                ),
+                field(Kind::BoolProperty, "SyncedBoolEntityData", 2, None),
+            ],
+        },
+        owner: nfs_content::events::activities::LogicOwner::Scene,
+        sets: vec![(
+            "VolumeParticipantSetFilterEntityData".into(),
+            Some((SCENE, GATE)),
+        )],
+        screenshot: vec![],
+    }
+}
+
 /// The constructed activities with their replicated compositions on the
-/// test scene (`activities::replication::tests` shapes).
+/// test scene (`activities::replication::tests` shapes), the drift gate's
+/// notification logic and the presence logics.
 fn replicated() -> crate::activities::Content {
     use crate::activities::replication::{
         Modes,
@@ -1030,12 +1115,18 @@ fn replicated() -> crate::activities::Content {
         channel: 80,
     };
     let mut corner = drift_corner_mode(corner_key(), place(62));
+    corner.logics.push(gate_notification());
     for layout in std::iter::once(&mut corner.game_mode.layout)
         .chain(corner.logics.iter_mut().map(|l| &mut l.layout))
     {
         layout.asset.bundle = 8;
     }
-    content().with_modes(Modes::new(vec![speed_run_mode(run_key(), place(32)), corner]).unwrap())
+    content()
+        .with_modes(Modes::new(vec![speed_run_mode(run_key(), place(32)), corner]).unwrap())
+        .with_presence(crate::collectibles::Presence::InMode, presence(41))
+        .unwrap()
+        .with_presence(crate::collectibles::Presence::Cooldown, presence(40))
+        .unwrap()
 }
 
 /// A client RPC: references, selector, method and argument bits.
@@ -1072,8 +1163,22 @@ enum Out {
     Progress(u32, u32),
     Fire(u16, u32, u32),
     Begin(u16),
+    Other,
+}
+fn out(call: &HostRpc) -> Out {
+    match call {
+        HostRpc::GameMode(c) => match c.arguments {
+            Arguments::Progress { passed, next, .. } => Out::Progress(passed, next),
+            _ => Out::Call(c.target, c.selector, c.method, c.reference),
+        },
+        HostRpc::Event(f) => Out::Fire(f.target.ghost, f.target.entity, f.event),
+        HostRpc::Query(q) => Out::Begin(q.entity),
+        _ => Out::Other,
+    }
 }
 impl Harness {
+    /// The queued entries, drained, in order; each entry's calls after its
+    /// section's records and deletions.
     fn entries(&mut self) -> Vec<Out> {
         let mut out = vec![];
         for (section, calls) in self.listener.outbound.entries.drain(..) {
@@ -1089,25 +1194,70 @@ impl Harness {
             if !section.deleted.is_empty() {
                 out.push(Out::Deleted(section.deleted.clone()));
             }
-            for call in calls {
-                out.push(match call {
-                    HostRpc::GameMode(c) => match c.arguments {
-                        Arguments::Progress { passed, next, .. } => Out::Progress(passed, next),
-                        _ => Out::Call(c.target, c.selector, c.method, c.reference),
-                    },
-                    HostRpc::Event(f) => Out::Fire(f.target.ghost, f.target.entity, f.event),
-                    HostRpc::Query(q) => Out::Begin(q.entity),
-                    other => panic!("call kind {other:?}"),
-                });
-            }
+            out.extend(calls.iter().map(self::out));
         }
         out
+    }
+    /// The ids deleted by plain queued sections, drained.
+    fn deleted_sections(&mut self) -> Vec<u16> {
+        self.listener
+            .outbound
+            .sections
+            .drain(..)
+            .flat_map(|s| s.deleted)
+            .collect()
     }
     fn game_mode(&self) -> Option<u16> {
         self.listener
             .activity_runs
             .replication()
             .game_mode(self.participant)
+    }
+    fn replication(&self) -> &super::super::activity_modes::State {
+        self.listener.activity_runs.replication()
+    }
+    /// The participant's leave request on the released mode (`s0 m0 a7`).
+    fn leave_request(&self, gm: u16, participant: u16) -> nfs_world::bits::BitWriter {
+        client_call(&[gm, participant], 0, 0, &[(0, 7)])
+    }
+    fn send(&mut self, body: &nfs_world::bits::BitWriter) -> bool {
+        let Some(input) = self
+            .listener
+            .activity_mode_input(&self.listener.players, body.span())
+            .unwrap()
+        else {
+            return false;
+        };
+        self.listener.activity_runs.queue_mode_input(input);
+        true
+    }
+    /// The main logic's collision query selector (its field 2).
+    fn query_selector(&self, main: u16) -> u16 {
+        let Some(replication::Initial::Entity { fields, .. }) = self
+            .listener
+            .players
+            .objects()
+            .get(main)
+            .map(|o| &o.initial)
+        else {
+            panic!("main logic")
+        };
+        let replication::entity::Initial::RpcBool { rpc, value } = &fields[2] else {
+            panic!("query")
+        };
+        assert!(*value, "created querying");
+        rpc.selector
+    }
+    /// Advance in 100 ms steps until the run's result is queued for the
+    /// worker (the outro's end).
+    fn until_reported(&mut self) {
+        for _ in 0..80 {
+            if !self.listener.story_pending.is_empty() {
+                return;
+            }
+            self.advance(100);
+        }
+        panic!("no result reported")
     }
 }
 fn created(out: &[Out]) -> Vec<(u16, u16)> {
@@ -1127,21 +1277,34 @@ fn state_calls(out: &[Out], gm: u16) -> Vec<(u16, u32)> {
         })
         .collect()
 }
+fn deleted(out: &[Out]) -> Vec<u16> {
+    out.iter()
+        .flat_map(|o| match o {
+            Out::Deleted(ids) => ids.clone(),
+            _ => vec![],
+        })
+        .collect()
+}
 
-/// A speed run replicated start to finish on the event path: the launch
-/// logic presents the wrong-direction flag while the car faces away; the
-/// launch creates the game mode with the participant in the countdown, the
-/// launcher's call and the root's OnStarted row, then the countdown and
-/// leave logics; each state change calls the states and swaps their
-/// logics; checkpoints report progress; a first completion's outro takes
-/// the screenshot; the release waits for the client's leave, after which
-/// everything is deleted. Another participant's leave is not this run's.
+/// A speed run replicated start to finish, each transition one frame as
+/// E1285's official speed runs: the launch logic before the launch; the
+/// launch frame (game mode, in-game-mode logic, countdown, leave, restart
+/// and done-set logics; the launch logic deleted; no call), the launcher
+/// call and the started row behind calls queued since; the main state's
+/// start (countdown 1, waypoints 0, DNF deadline, the main logic created
+/// querying without a Begin); per checkpoint the deadline then the
+/// progress; the outro frame deleting main, leave and restart; the end
+/// frame after the commit with reporting, the screenshot and cooldown
+/// logics; the client's leave deleting the mode in the next frame without
+/// departure calls; the screenshot's 0.5 s and the cooldown's 10 s.
 #[tokio::test]
 async fn a_speed_run_is_replicated_on_the_event_path() {
-    let (_, _, empty) = crate::progression::tests::local();
+    let (repository, account, empty) = crate::progression::tests::local();
+    let profile = service(Arc::new(repository), account);
     let mut h = Harness::with(&empty, replicated());
     h.advance(100);
     h.entries();
+    h.listener.outbound.sections.clear();
     // Stopped in the start box, facing away: the launch logic, flag on.
     h.sample(Sample {
         forward: [0., 0., -1.],
@@ -1167,10 +1330,10 @@ async fn a_speed_run_is_replicated_on_the_event_path() {
         flag(&h),
         replication::entity::Initial::BoolProperty(Some(true))
     );
-    // Facing the course: launch.
+    // Facing the course: the launch, in one frame.
     h.sample(still());
-    h.advance(100);
-    // The flag clears on the replication queue, ahead of the entries.
+    let calls = h.advance(100);
+    // The flag clears on the replication queue, ahead of the entry.
     assert!(
         h.listener
             .outbound
@@ -1179,23 +1342,58 @@ async fn a_speed_run_is_replicated_on_the_event_path() {
             .any(|s| s.records.iter().any(|r| r.id == launch))
     );
     h.listener.outbound.sections.clear();
+    assert_eq!(h.listener.outbound.entries.len(), 1, "one launch frame");
     let launched = h.entries();
     let gm = h.game_mode().unwrap();
+    let in_mode = h.replication().in_mode(h.participant).unwrap();
     assert_eq!(launched[0], Out::Created(gm, (3399, 0)));
-    let world = h.listener.players.objects();
-    let launcher = world.scene_endpoint(SCENE, 32).unwrap();
-    assert_eq!(launched[1], Out::Call(launcher.0, launcher.1, 4, Some(gm)));
-    assert_eq!(launched[2], Out::Fire(gm, 1, 2));
-    // Countdown, leave and restart logics, then the launch logic goes and
-    // the done-set logic comes.
+    assert_eq!(launched[1], Out::Created(in_mode, IN_MODE));
     assert_eq!(
         created(&launched),
-        [(3399, 0), (3404, 9), (3404, 10), (3404, 8), (3404, 6)]
+        [
+            (3399, 0),
+            IN_MODE,
+            (3404, 9),
+            (3404, 10),
+            (3404, 8),
+            (3404, 6)
+        ]
     );
-    assert!(launched.contains(&Out::Deleted(vec![launch])));
+    assert!(deleted(&launched).contains(&launch));
+    assert!(
+        launched
+            .iter()
+            .all(|o| !matches!(o, Out::Call(..) | Out::Fire(..) | Out::Begin(..))),
+        "no call in the launch frame: {launched:?}"
+    );
+    let world = h.listener.players.objects();
+    let launcher = world.scene_endpoint(SCENE, 32).unwrap();
+    assert!(
+        !calls
+            .iter()
+            .map(out)
+            .any(|o| o == Out::Call(launcher.0, launcher.1, 4, Some(gm)))
+    );
+    // A call queued behind the launch frame (a membership change it
+    // caused) drains before the launcher's call and the started row.
+    let marker = *calls
+        .iter()
+        .find(|c| matches!(c, HostRpc::ModeNotification(_)))
+        .expect("the run's mode notification");
+    h.listener.outbound.push_rpc(marker);
+    let announced = h.advance(100);
+    assert_eq!(announced[0], marker);
+    assert_eq!(
+        announced[1..].iter().map(out).collect::<Vec<_>>(),
+        [
+            Out::Call(launcher.0, launcher.1, 4, Some(gm)),
+            Out::Fire(gm, 1, 2)
+        ]
+    );
+    assert!(h.advance(100).iter().all(|c| out(c) != Out::Fire(gm, 1, 2)));
     // The countdown holds the car: its scripted-input goal on the Actor,
     // controls in the native order throttle, steering, brake, handbrake.
-    let goals = h.listener.activity_runs.replication().goals(h.participant);
+    let goals = h.replication().goals(h.participant);
     let [goal] = goals.as_slice() else {
         panic!("one countdown goal")
     };
@@ -1208,102 +1406,133 @@ async fn a_speed_run_is_replicated_on_the_event_path() {
         (held.throttle, held.steering, held.brake, held.handbrake),
         (1f32.to_bits(), 0, 1f32.to_bits(), 1f32.to_bits())
     );
-    let countdown = h
-        .listener
-        .activity_runs
-        .replication()
-        .logic(h.participant, 2)
-        .unwrap();
-    // The countdown's end: countdown left, waypoints entered, the countdown
-    // logic swapped for the main logic, whose collision query begins.
+    let countdown = h.replication().logic(h.participant, 2).unwrap();
+    // The countdown's end, one frame: countdown left, waypoints entered,
+    // the DNF deadline (selector 11; no car blueprint here, so no car ID);
+    // the countdown logic and the goal deleted, the main logic created
+    // querying, and no Begin call.
     h.sample(Sample {
         forward: [0., 0., 1.],
         velocity: [0., 0., 30.],
         crashed: false,
     });
-    h.advance(4_100);
+    h.advance(4_000);
+    assert_eq!(h.listener.outbound.entries.len(), 1, "one start frame");
     let started = h.entries();
-    // Countdown left, waypoints entered, then the DNF deadline (selector 11).
     assert_eq!(state_calls(&started, gm), [(1, 1), (2, 0), (11, 0)]);
-    assert!(started.contains(&Out::Deleted(vec![countdown])));
-    // The countdown's end releases the car.
-    assert!(started.contains(&Out::Deleted(goals.clone())));
+    assert_eq!(deleted(&started), [countdown, *goal]);
     assert!(h.listener.players.objects().get(*goal).is_none());
     assert_eq!(created(&started), [(3404, 0)]);
-    let main = h
-        .listener
-        .activity_runs
-        .replication()
-        .logic(h.participant, 3)
-        .unwrap();
-    assert!(started.contains(&Out::Begin(main)));
-    // Checkpoints: progress, then the finish into the outro.
+    let main = h.replication().logic(h.participant, 3).unwrap();
+    h.query_selector(main);
+    assert!(!started.iter().any(|o| matches!(o, Out::Begin(_))));
+    // Checkpoints: the renewed deadline, then the progress.
     h.inside(START, false);
     h.advance(8_000);
+    h.entries();
     h.checkpoint(0);
     h.advance(100);
     let first = h.entries();
-    assert!(first.contains(&Out::Progress(0, 1)));
-    // Each crossing renews the DNF deadline.
+    let at = |o: &Out| first.iter().position(|x| x == o).unwrap();
+    assert!(at(&Out::Call(gm, 11, 0, Some(h.participant))) < at(&Out::Progress(0, 1)));
     assert_eq!(state_calls(&first, gm), [(11, 0)]);
     h.advance(8_000);
+    h.entries();
     h.checkpoint(1);
     h.advance(100);
+    // The finish: deadline and progress, then the outro frame (main, leave
+    // and restart logics deleted, the outro created), then its screenshot
+    // fire.
     let finished = h.entries();
-    assert!(finished.contains(&Out::Progress(1, 0)));
     assert_eq!(state_calls(&finished, gm), [(11, 0), (2, 1), (3, 0)]);
-    assert!(finished.contains(&Out::Deleted(vec![main])));
+    assert!(finished.contains(&Out::Progress(1, 0)));
     assert_eq!(created(&finished), [(3404, 4)]);
-    let outro = h
-        .listener
-        .activity_runs
-        .replication()
-        .logic(h.participant, 5)
-        .unwrap();
+    let outro = h.replication().logic(h.participant, 5).unwrap();
+    assert_eq!(deleted(&finished).len(), 3, "main, leave and restart");
+    assert!(deleted(&finished).contains(&main));
     assert!(
         finished.contains(&Out::Fire(outro, 1, 22)),
         "first completion"
     );
-    // The outro's end: reporting, final, and the root's release.
-    h.advance(5_100);
+    // The outro's end waits for the first completion's commit.
+    h.until_reported();
+    assert!(state_calls(&h.entries(), gm).is_empty());
+    let request = h.listener.take_story().unwrap();
+    let committed = profile
+        .story_for_test(&request, Timestamp(20))
+        .await
+        .unwrap();
+    h.listener.story_committed(&request, committed).unwrap();
+    h.advance(100);
+    assert_eq!(h.listener.outbound.entries.len(), 1, "one end frame");
     let ended = h.entries();
     assert_eq!(
         state_calls(&ended, gm),
         [(3, 1), (5, 0), (5, 1), (6, 0), (0, 1)]
     );
-    assert!(ended.contains(&Out::Deleted(vec![outro])));
-    // Another participant's leave is not this run's; this one's ends it.
-    let leave = |participant: u16| client_call(&[gm, participant], 0, 0, &[(0, 7)]);
-    let other = leave(h.participant + 1);
-    assert!(
-        h.listener
-            .activity_mode_input(&h.listener.players, other.span())
-            .unwrap()
-            .is_none()
-    );
-    let own = leave(h.participant);
-    let input = h
-        .listener
-        .activity_mode_input(&h.listener.players, own.span())
-        .unwrap()
+    let screenshot = h
+        .replication()
+        .screenshot(h.participant, run_key())
         .unwrap();
-    h.listener.activity_runs.queue_mode_input(input);
-    h.advance(100);
-    let left = h.entries();
-    assert_eq!(state_calls(&left, gm), [(0, 4), (7, 0), (6, 1)]);
-    let Some(Out::Deleted(gone)) = left.last() else {
-        panic!("deletion")
-    };
-    assert!(gone.contains(&gm));
+    let cooldown = h.replication().cooldown(h.participant).unwrap();
+    assert!(ended.contains(&Out::Created(screenshot, (3404, 3))));
+    assert!(ended.contains(&Out::Created(cooldown, COOLDOWN)));
+    assert_eq!(deleted(&ended), [outro, in_mode]);
+    // Another participant's leave is not this run's; this one's deletes the
+    // mode in a plain section of the next frame, without departure calls.
+    assert!(!h.send(&h.leave_request(gm, h.participant + 1)));
+    assert!(h.send(&h.leave_request(gm, h.participant)));
+    h.listener.outbound.sections.clear();
+    let calls = h.advance(100);
+    assert!(state_calls(&calls.iter().map(out).collect::<Vec<_>>(), gm).is_empty());
+    assert!(state_calls(&h.entries(), gm).is_empty());
+    assert_eq!(h.deleted_sections(), [gm]);
     assert!(h.listener.players.objects().get(gm).is_none());
     assert_eq!(h.game_mode(), None);
+    assert_eq!(h.replication().fallbacks(), 0);
+    // A repeated leave finds no mode.
+    assert!(!h.send(&h.leave_request(gm, h.participant)));
+    // The screenshot logic ends itself after 0.5 s, the cooldown after 10 s.
+    h.advance(300);
+    assert!(h.listener.players.objects().get(screenshot).is_some());
+    h.advance(200);
+    assert!(h.listener.players.objects().get(screenshot).is_none());
+    assert!(h.deleted_sections().contains(&screenshot));
+    h.advance(9_300);
+    assert!(h.listener.players.objects().get(cooldown).is_some());
+    h.advance(200);
+    assert!(h.listener.players.objects().get(cooldown).is_none());
+    assert!(h.deleted_sections().contains(&cooldown));
+    assert_eq!(h.replication().cooldown(h.participant), None);
 }
 
-/// A drift corner replicated with its main logic's collision query: the
-/// client's collision report disqualifies the run (the content's
-/// OnCollision transition), the disqualified state's logic replaces the
-/// main one, and without a leave request the released game mode is removed
-/// after the fallback.
+/// Pure order of the main state's start calls after its entry: the DNF
+/// deadline, then the car ID (E1285 SR-a..d).
+#[test]
+fn speed_run_start_and_checkpoint_call_order() {
+    use crate::activities::replication::Role;
+    assert_eq!(
+        super::super::activity_modes::main_start(Some(84.5), Some(77)),
+        [
+            (Role::Dnf, 0, Arguments::time(84.5)),
+            (Role::Main, 3, Arguments::Word(77))
+        ]
+    );
+    assert_eq!(
+        super::super::activity_modes::main_start(None, Some(77)),
+        [(Role::Main, 3, Arguments::Word(77))]
+    );
+    assert!(super::super::activity_modes::main_start(None, None).is_empty());
+}
+
+/// A drift corner replicated with its main logic's collision query: never
+/// a `driftcornerlaunchlogic` (E1285: 0 of 7 launches); the main logic
+/// created querying with the collisions prefab's flag false; chain updates
+/// carrying only the chain; the client's report (word 1, no context)
+/// disqualifies in one frame with the family's reason 1; a second report
+/// changes nothing; the disqualified state's end after 2.0 s swaps the
+/// presence logics; without the client's leave the mode goes after the
+/// fallback with a WARN, and without departure calls.
 #[tokio::test]
 async fn a_drift_corner_collision_report_disqualifies_and_the_mode_is_removed() {
     let (_, _, empty) = crate::progression::tests::local();
@@ -1314,32 +1543,58 @@ async fn a_drift_corner_collision_report_disqualifies_and_the_mode_is_removed() 
     let launched = h.entries();
     let gm = h.game_mode().unwrap();
     // Entering the gate facing it created the gate-set logic, leaving it
-    // the armed-set logic; the main state is the initial one: its logic
-    // comes with the mode.
+    // the armed-set logic; no launch logic; the main state is the initial
+    // one: its logic comes with the mode.
     let assets = created(&launched);
     assert_eq!(&assets[..2], [(3404, 5), (3404, 4)]);
+    assert!(!assets.contains(&(3404, 0)), "no drift launch logic");
     let at = assets.iter().position(|a| *a == (3399, 0)).unwrap();
-    assert_eq!(assets[at + 1..at + 3], [(3404, 1), (3404, 10)]);
-    let main = h
-        .listener
-        .activity_runs
-        .replication()
-        .logic(h.participant, 4)
-        .unwrap();
-    assert!(launched.contains(&Out::Begin(main)));
-    // The running chain reaches the main logic's synchronized value.
+    assert_eq!(
+        assets[at..],
+        [(3399, 0), IN_MODE, (3404, 1), (3404, 10), (3404, 8)]
+    );
+    let main = h.replication().logic(h.participant, 4).unwrap();
+    assert!(!launched.iter().any(|o| matches!(o, Out::Begin(_))));
+    let selector = h.query_selector(main);
+    let Some(replication::Initial::Entity { fields, .. }) =
+        h.listener.players.objects().get(main).map(|o| &o.initial)
+    else {
+        panic!("main logic")
+    };
+    assert_eq!(
+        fields[3..],
+        [
+            replication::entity::Initial::BoolProperty(Some(false)),
+            replication::entity::Initial::I32Property(Some(0)),
+            replication::entity::Initial::I32Property(Some(3_000)),
+            replication::entity::Initial::BoolProperty(Some(false)),
+        ]
+    );
+    // The running chain reaches the main logic: only the chain field.
     h.listener.outbound.sections.clear();
     h.drift(1_800, 0);
     h.advance(200);
-    let chain = h
+    let updates: Vec<replication::Record> = h
         .listener
         .outbound
         .sections
         .iter()
-        .flat_map(|s| &s.records)
+        .flat_map(|s| s.records.clone())
         .filter(|r| r.id == main)
-        .count();
-    assert_eq!(chain, 1, "one update for one change");
+        .collect();
+    let [update] = updates.as_slice() else {
+        panic!("one update for one change: {updates:?}")
+    };
+    let replication::Update::Entity { fields, .. } = &update.update else {
+        panic!("entity update")
+    };
+    let changed: Vec<usize> = fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.is_some())
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(changed, [4], "only the chain");
     h.advance(300);
     assert_eq!(
         h.listener
@@ -1353,40 +1608,164 @@ async fn a_drift_corner_collision_report_disqualifies_and_the_mode_is_removed() 
         "an unchanged chain sends nothing"
     );
     // The client reports a collision on the main logic's query.
-    let selector = {
-        let Some(replication::Initial::Entity { fields, .. }) =
-            h.listener.players.objects().get(main).map(|o| &o.initial)
-        else {
-            panic!("main logic")
-        };
-        let replication::entity::Initial::RpcBool { rpc, .. } = &fields[2] else {
-            panic!("query")
-        };
-        rpc.selector
-    };
-    let report = client_call(&[main, 0], selector, 0, &[(7, 32), (0, 7)]);
-    let input = h
-        .listener
-        .activity_mode_input(&h.listener.players, report.span())
-        .unwrap()
-        .unwrap();
-    h.listener.activity_runs.queue_mode_input(input);
+    let report = client_call(&[main, 0], selector, 0, &[(1, 32), (0, 7)]);
+    assert!(h.send(&report));
     h.advance(100);
+    assert_eq!(
+        h.listener.outbound.entries.len(),
+        1,
+        "one disqualified frame"
+    );
     let disqualified = h.entries();
     assert_eq!(state_calls(&disqualified, gm), [(2, 1), (6, 0)]);
-    assert!(disqualified.contains(&Out::Deleted(vec![main])));
-    assert!(created(&disqualified).contains(&(3404, 3)));
-    // The disqualified state's end: final and the release; no leave comes.
-    h.advance(2_100);
+    let leave = deleted(&disqualified);
+    assert_eq!(leave.len(), 2, "main and leave");
+    assert!(leave.contains(&main));
+    assert_eq!(created(&disqualified), [(3404, 3)]);
+    let dq = h.replication().logic(h.participant, 7).unwrap();
+    let Some(replication::Initial::Entity { fields, .. }) =
+        h.listener.players.objects().get(dq).map(|o| &o.initial)
+    else {
+        panic!("disqualified logic")
+    };
+    assert_eq!(
+        fields[2],
+        replication::entity::Initial::I32Property(Some(1)),
+        "CORNER FAILED"
+    );
+    // A second report finds no query.
+    assert!(!h.send(&report));
+    // The disqualified state's end: final and the release in one frame.
+    let in_mode = h.replication().in_mode(h.participant).unwrap();
+    h.advance(1_900);
+    assert!(state_calls(&h.entries(), gm).is_empty());
+    h.advance(200);
     let ended = h.entries();
     assert_eq!(state_calls(&ended, gm), [(6, 1), (1, 0), (0, 1)]);
+    assert_eq!(deleted(&ended), [dq, in_mode]);
+    let cooldown = h.replication().cooldown(h.participant).unwrap();
+    assert!(ended.contains(&Out::Created(cooldown, COOLDOWN)));
+    // No leave comes: the fallback removes the mode, counted.
     h.advance(9_000);
     assert!(h.listener.players.objects().get(gm).is_some());
-    h.advance(1_100);
-    let removed = h.entries();
-    assert_eq!(state_calls(&removed, gm), [(0, 4), (3, 0), (1, 1)]);
+    h.listener.outbound.sections.clear();
+    let calls = h.advance(1_100);
+    assert!(state_calls(&calls.iter().map(out).collect::<Vec<_>>(), gm).is_empty());
+    assert!(state_calls(&h.entries(), gm).is_empty());
+    assert!(h.deleted_sections().contains(&gm));
     assert!(h.listener.players.objects().get(gm).is_none());
+    assert_eq!(h.replication().fallbacks(), 1);
     assert!(h.listener.story_pending.is_empty());
+}
+
+/// A drift corner below its target: the outro's end skips result
+/// reporting and the screenshot (E1285 DC-c/e: `s18 m1, s1 m0, s0 m1`),
+/// still swapping the presence logics; the next run's launch frame deletes
+/// that cooldown logic (DC-e/f: in the next mode's creation frame).
+#[tokio::test]
+async fn a_missed_drift_corner_skips_reporting_and_its_cooldown_yields_to_the_next_run() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::with(&empty, replicated());
+    h.advance(100);
+    h.arm_and_enter();
+    h.entries();
+    let gm = h.game_mode().unwrap();
+    let in_mode = h.replication().in_mode(h.participant).unwrap();
+    h.drift(900, 0);
+    h.advance(200);
+    h.inside(CORNER, false);
+    h.advance(100);
+    let outro = h.entries();
+    assert_eq!(state_calls(&outro, gm), [(2, 1), (5, 0)]);
+    let outro_logic = h.replication().logic(h.participant, 6).unwrap();
+    assert!(!outro.iter().any(|o| matches!(o, Out::Fire(..))));
+    h.drift(0, 0);
+    h.advance(5_100);
+    let ended = h.entries();
+    assert_eq!(state_calls(&ended, gm), [(5, 1), (1, 0), (0, 1)]);
+    assert_eq!(deleted(&ended), [outro_logic, in_mode]);
+    let cooldown = h.replication().cooldown(h.participant).unwrap();
+    assert_eq!(created(&ended), [COOLDOWN]);
+    assert!(h.listener.story_pending.is_empty());
+    assert!(h.listener.take_award().is_none());
+    assert!(h.send(&h.leave_request(gm, h.participant)));
+    h.advance(100);
+    assert!(h.deleted_sections().contains(&gm));
+    // Out of the corner, armed again and back in within 10 s.
+    h.advance(500);
+    h.entries();
+    assert_eq!(h.arm_and_enter(), [(GATE_FLAG, 1)]);
+    let launched = h.entries();
+    assert!(deleted(&launched).contains(&cooldown));
+    assert!(h.listener.players.objects().get(cooldown).is_none());
+    assert_eq!(h.replication().cooldown(h.participant), None);
+    assert_ne!(h.game_mode(), Some(gm));
+}
+
+/// A collision report that arrives after the speed run's last crossing
+/// (E1285 SR-a: word 50, 505 ms after it) finds the main logic gone and
+/// does not disqualify: the run passes.
+#[tokio::test]
+async fn a_collision_report_after_the_main_phase_is_ignored() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::with(&empty, replicated());
+    h.drive_into_main();
+    let main = h.replication().logic(h.participant, 3).unwrap();
+    let selector = h.query_selector(main);
+    h.inside(START, false);
+    h.advance(8_000);
+    h.checkpoint(0);
+    h.advance(8_000);
+    h.checkpoint(1);
+    h.advance(100);
+    h.entries();
+    let report = client_call(&[main, 0], selector, 0, &[(50, 32), (0, 7)]);
+    assert!(!h.send(&report), "the query went with the main logic");
+    // Even a report queued before the main state's end changes nothing now.
+    h.listener
+        .activity_runs
+        .queue_mode_input(super::super::activity_modes::Input::Collision {
+            participant: h.participant,
+            value: 50,
+            reference: None,
+        });
+    h.advance(100);
+    let after = h.entries();
+    assert!(
+        !created(&after).contains(&(3404, 2)),
+        "no disqualified logic"
+    );
+    h.until_reported();
+    assert!(matches!(
+        h.listener.take_story().unwrap().action,
+        Action::Activity { .. }
+    ));
+}
+
+/// Leave requests: one before the release is ignored (the official client
+/// never sends one), another participant's is not this run's, and a
+/// repeated one after the deletion finds nothing; the in-run leave choice
+/// releases the mode, whose leave then deletes it.
+#[tokio::test]
+async fn repeated_early_and_foreign_acks_are_ignored() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::with(&empty, replicated());
+    let gm = h.drive_into_main();
+    assert!(h.send(&h.leave_request(gm, h.participant)));
+    h.advance(100);
+    assert!(h.listener.players.objects().get(gm).is_some(), "early");
+    assert_eq!(h.game_mode(), Some(gm));
+    assert!(!h.send(&h.leave_request(gm, h.participant + 1)));
+    assert!(h.choose(false));
+    h.advance(100);
+    h.entries();
+    assert!(!h.send(&h.leave_request(gm, h.participant + 1)));
+    assert!(h.send(&h.leave_request(gm, h.participant)));
+    h.listener.outbound.sections.clear();
+    h.advance(100);
+    assert_eq!(h.deleted_sections(), [gm]);
+    assert!(!h.send(&h.leave_request(gm, h.participant)));
+    assert_eq!(h.replication().fallbacks(), 0);
 }
 
 impl Harness {
@@ -1401,12 +1780,7 @@ impl Harness {
             "gameplay/gamemodes/leaveeventlogic"
         };
         let index = modes.logic_named(run_key(), blueprint).unwrap();
-        let Some(ghost) = self
-            .listener
-            .activity_runs
-            .replication()
-            .logic(self.participant, index)
-        else {
+        let Some(ghost) = self.replication().logic(self.participant, index) else {
             return false;
         };
         let message = nfs_world::logic::Message::Reached {
@@ -1429,7 +1803,7 @@ impl Harness {
         self.advance(100);
         self.sample(still());
         self.inside(START, true);
-        self.advance(100);
+        self.advance(200);
         self.sample(Sample {
             forward: [0., 0., 1.],
             velocity: [0., 0., 30.],
@@ -1443,33 +1817,31 @@ impl Harness {
 }
 
 /// The in-run leave choice ends a speed run the way the event path's
-/// abandon does: DNF-triggered (selector 12), waypoints left, Final, the
-/// root's abandon and release, the participant's logics deleted at once,
-/// no result; a repeated choice changes nothing; the client's leave then
-/// takes the abandoned departure order (root 7, Final 1, root state 0,
-/// root 4). The restart choice takes the same path without the abandon.
+/// abandon does, in one frame: DNF-triggered (selector 12), waypoints left,
+/// Final, the root's abandon and release, the participant's logics and the
+/// in-game-mode logic deleted, the cooldown logic created; no result; a
+/// repeated choice changes nothing; the client's leave then deletes the
+/// mode without departure calls. The restart choice takes the same path
+/// without the abandon.
 #[tokio::test]
 async fn in_run_choices_end_the_run_through_the_event_exit() {
     let (_, _, empty) = crate::progression::tests::local();
     let mut h = Harness::with(&empty, replicated());
     let gm = h.drive_into_main();
-    let main = h
-        .listener
-        .activity_runs
-        .replication()
-        .logic(h.participant, 3)
-        .unwrap();
+    let main = h.replication().logic(h.participant, 3).unwrap();
+    let in_mode = h.replication().in_mode(h.participant).unwrap();
     assert!(h.choose(false));
     h.advance(100);
+    assert_eq!(h.listener.outbound.entries.len(), 1, "one exit frame");
     let left = h.entries();
     assert_eq!(
         state_calls(&left, gm),
         [(12, 0), (2, 1), (6, 0), (0, 3), (0, 1)]
     );
-    let Some(Out::Deleted(gone)) = left.iter().find(|o| matches!(o, Out::Deleted(_))) else {
-        panic!("logics deleted")
-    };
-    assert!(gone.contains(&main));
+    let gone = deleted(&left);
+    assert!(gone.contains(&main) && gone.contains(&in_mode));
+    let cooldown = h.replication().cooldown(h.participant).unwrap();
+    assert!(left.contains(&Out::Created(cooldown, COOLDOWN)));
     assert_eq!(h.listener.activity_runs.running(h.participant), None);
     // The leave logic is gone with the others: a repeated choice finds no
     // logic, and a queued one does nothing.
@@ -1482,18 +1854,12 @@ async fn in_run_choices_end_the_run_through_the_event_exit() {
         });
     h.advance(100);
     assert!(state_calls(&h.entries(), gm).is_empty());
-    let leave = client_call(&[gm, h.participant], 0, 0, &[(0, 7)]);
-    let input = h
-        .listener
-        .activity_mode_input(&h.listener.players, leave.span())
-        .unwrap()
-        .unwrap();
-    h.listener.activity_runs.queue_mode_input(input);
-    h.advance(100);
-    assert_eq!(
-        state_calls(&h.entries(), gm),
-        [(0, 7), (6, 1), (7, 0), (0, 4)]
-    );
+    assert!(h.send(&h.leave_request(gm, h.participant)));
+    h.listener.outbound.sections.clear();
+    let calls = h.advance(100);
+    assert!(state_calls(&calls.iter().map(out).collect::<Vec<_>>(), gm).is_empty());
+    assert!(state_calls(&h.entries(), gm).is_empty());
+    assert_eq!(h.deleted_sections(), [gm]);
     assert!(h.listener.players.objects().get(gm).is_none());
     assert!(h.listener.story_pending.is_empty());
     assert!(h.listener.take_award().is_none());
@@ -1511,8 +1877,9 @@ async fn in_run_choices_end_the_run_through_the_event_exit() {
 
 /// Without a crossing the DNF deadline expires: the DNF transition's
 /// method 1, waypoints left, Final, the root's abandon and release; the
-/// activity runs again after the released mode goes, and a participant
-/// the connection no longer owns takes its replicated objects with it.
+/// activity runs again after the released mode goes, its launch frame
+/// deleting the earlier cooldown logic; a participant the connection no
+/// longer owns takes its replicated and presence objects with it.
 #[tokio::test]
 async fn the_dnf_time_out_ends_a_run_and_a_departed_participant_takes_its_objects() {
     let (_, _, empty) = crate::progression::tests::local();
@@ -1527,78 +1894,268 @@ async fn the_dnf_time_out_ends_a_run_and_a_departed_participant_takes_its_object
         [(11, 1), (2, 1), (6, 0), (0, 3), (0, 1)]
     );
     assert_eq!(h.listener.activity_runs.running(h.participant), None);
+    let cooldown = h.replication().cooldown(h.participant).unwrap();
     // Without the client's leave the released mode goes after the fallback;
     // the activity runs again (a repeat), then the connection no longer
     // owns the participant (its departure): its objects go with it.
     h.inside(START, false);
     h.advance(10_100);
     assert!(h.listener.players.objects().get(gm).is_none());
+    assert!(h.listener.players.objects().get(cooldown).is_none());
     let again = h.drive_into_main();
     assert_ne!(again, gm);
+    let in_mode = h.replication().in_mode(h.participant).unwrap();
     h.listener.persona ^= 1;
     h.advance(100);
     assert!(h.listener.players.objects().get(again).is_none());
+    assert!(h.listener.players.objects().get(in_mode).is_none());
     assert_eq!(h.game_mode(), None);
 }
 
-/// A committed first completion spawns the instance's screenshot logic
-/// (the persistence's `OnSet` sets its spawner's predicate) for the 0.5 s
-/// its own delay keeps it; a run that records nothing spawns none.
+/// A first completion whose commit does not come in time: the outro's end
+/// waits its bound, then goes without the screenshot logic (WARN), and a
+/// later commit creates none; a run that records nothing creates none.
 #[tokio::test]
-async fn a_committed_completion_spawns_the_screenshot_logic_for_half_a_second() {
-    let (repository, account, empty) = crate::progression::tests::local();
-    let profile = service(Arc::new(repository), account);
+async fn the_end_frame_without_a_commit_goes_without_the_screenshot_logic() {
+    let (_, _, empty) = crate::progression::tests::local();
     let mut h = Harness::with(&empty, replicated());
-    h.drive_into_main();
+    let gm = h.drive_into_main();
     h.inside(START, false);
     h.advance(8_000);
     h.checkpoint(0);
     h.advance(8_000);
     h.checkpoint(1);
-    h.advance(5_200);
-    // The replicated output goes first (the worker waits for it).
-    h.entries();
-    h.listener.outbound.sections.clear();
-    let request = h.listener.take_story().unwrap();
-    let screenshot = |h: &Harness| {
-        h.listener
-            .activity_runs
-            .replication()
-            .screenshot(h.participant, run_key())
-    };
     h.advance(100);
-    assert_eq!(screenshot(&h), None, "nothing before the commit");
+    h.entries();
+    h.until_reported();
+    let request = h.listener.take_story().unwrap();
+    h.listener.story_failed(&request);
+    h.advance(100);
+    assert!(state_calls(&h.entries(), gm).is_empty(), "still waiting");
+    h.advance(200);
+    let ended = h.entries();
+    assert_eq!(
+        state_calls(&ended, gm),
+        [(3, 1), (5, 0), (5, 1), (6, 0), (0, 1)]
+    );
+    assert!(!created(&ended).contains(&(3404, 3)));
+    assert!(created(&ended).contains(&COOLDOWN));
+    assert_eq!(h.replication().screenshot(h.participant, run_key()), None);
+    h.advance(1_000);
+    assert_eq!(h.replication().screenshot(h.participant, run_key()), None);
+}
+
+/// The committed "collected" notifications wait for the activity lane's
+/// own output only: under continuous unrelated section inflow (the
+/// session taking the oldest section each pass while a new one arrives)
+/// they still go out (race-stall addendum; the whole-queue gate held them
+/// for as long as any section waited).
+#[tokio::test]
+async fn collected_notifications_go_out_under_unrelated_section_inflow() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let profile = service(Arc::new(repository), account);
+    let mut h = Harness::new(&empty);
+    h.advance(100);
+    h.speed_run(8_000);
+    h.advance(5_100);
+    let request = h.listener.take_story().unwrap();
     let committed = profile
-        .story_for_test(&request, Timestamp(20))
+        .story_for_test(&request, Timestamp(10))
         .await
         .unwrap();
     h.listener.story_committed(&request, committed).unwrap();
-    h.entries();
-    h.advance(100);
-    let ghost = screenshot(&h).unwrap();
-    let Some(replication::Initial::Entity { prefix, .. }) =
-        h.listener.players.objects().get(ghost).map(|o| &o.initial)
-    else {
-        panic!("screenshot logic")
+    let unrelated = Section {
+        float_bits: None,
+        flag: false,
+        deleted: vec![0x1fff],
+        setup: None,
+        records: vec![],
     };
-    assert_eq!((prefix.asset.type_id, prefix.asset.local_index), (3404, 3));
-    assert_eq!(
-        prefix.blueprint,
-        h.listener.players.objects().scene(SCENE).unwrap()
+    let mut calls = vec![];
+    for _ in 0..5 {
+        // One flush pass: the session takes the oldest section, another
+        // arrives, the epoch ends.
+        h.listener.outbound.sections.pop_front();
+        h.listener.outbound.push_section(unrelated.clone());
+        h.listener.outbound.seal();
+        assert!(!h.listener.outbound.sections.is_empty());
+        calls.extend(h.advance(100));
+    }
+    assert!(
+        h.calls(&calls).contains(&(COLLECTED, 1)),
+        "{:?}",
+        h.calls(&calls)
     );
-    h.advance(300);
-    assert!(h.listener.players.objects().get(ghost).is_some());
-    h.advance(300);
-    assert!(h.listener.players.objects().get(ghost).is_none());
-    assert_eq!(screenshot(&h), None);
+}
+
+/// A car arriving stopped and facing the course: the launch logic comes
+/// first, then the launch frame on its next check deletes it (E1285: each
+/// official speed run's launch logic was deleted in its launch frame).
+#[tokio::test]
+async fn launch_logic_replicated_before_a_speed_run_launch() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::with(&empty, replicated());
+    h.advance(100);
+    h.entries();
+    h.sample(still());
+    h.inside(START, true);
+    h.advance(100);
+    let first = h.entries();
+    assert_eq!(created(&first), [(3404, 5)]);
+    let Out::Created(launch, _) = first[0] else {
+        panic!("launch logic")
+    };
+    assert_eq!(h.game_mode(), None);
+    assert_eq!(
+        h.replication().scene_logic(h.participant, run_key(), 0),
+        Some(launch)
+    );
+    h.advance(100);
+    let launched = h.entries();
+    assert!(h.game_mode().is_some());
+    assert!(deleted(&launched).contains(&launch));
+    assert_eq!(
+        h.replication().scene_logic(h.participant, run_key(), 0),
+        None
+    );
+    assert!(h.listener.players.objects().get(launch).is_none());
+}
+
+/// A drift corner gate's notification logic exists while the participant is
+/// inside the gate and in no mode; its flag is the facing test, sent at the
+/// creation and as a property update of that field alone when it changes
+/// (E1285: created true or false, later flipped); leaving the gate deletes
+/// it, and so does the launch frame (DC-a/d: deleted in the creation frame
+/// of the mode, with the add-to-set logic).
+#[tokio::test]
+async fn notification_logic_follows_the_gate_volume_and_facing() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::with(&empty, replicated());
+    h.advance(100);
+    h.entries();
+    h.listener.outbound.sections.clear();
+    let toward = Sample {
+        forward: [1., 0., 0.],
+        velocity: [20., 0., 0.],
+        crashed: false,
+    };
+    let away = Sample {
+        forward: [-1., 0., 0.],
+        velocity: [-20., 0., 0.],
+        crashed: false,
+    };
+    let flag = |h: &Harness, ghost: u16| {
+        let Some(replication::Initial::Entity { fields, .. }) =
+            h.listener.players.objects().get(ghost).map(|o| &o.initial)
+        else {
+            panic!("notification logic")
+        };
+        fields[2].clone()
+    };
+    let flag_updates = |h: &mut Harness, ghost: u16| -> Vec<Option<bool>> {
+        h.listener
+            .outbound
+            .sections
+            .drain(..)
+            .flat_map(|s| s.records)
+            .filter(|r| r.id == ghost && r.initial.is_none())
+            .map(|r| {
+                let replication::Update::Entity { fields, .. } = r.update else {
+                    panic!("entity update")
+                };
+                assert!(
+                    fields
+                        .iter()
+                        .enumerate()
+                        .all(|(i, f)| f.is_none() || i == 2)
+                );
+                match fields[2] {
+                    Some(replication::entity::Update::BoolProperty(v)) => v,
+                    ref other => panic!("flag update {other:?}"),
+                }
+            })
+            .collect()
+    };
+    // Entering the gate facing away: the logic, flag false; no add-to-set.
+    h.sample(away);
+    h.inside(GATE, true);
+    h.advance(100);
+    let entered = h.entries();
+    assert_eq!(created(&entered), [(3404, 2)]);
+    let Out::Created(notification, _) = entered[0] else {
+        panic!("notification")
+    };
+    assert_eq!(
+        flag(&h, notification),
+        replication::entity::Initial::BoolProperty(Some(false))
+    );
+    // Turning toward the gate inside it: the flag alone, and the gate set.
+    h.sample(toward);
+    h.advance(100);
+    assert_eq!(flag_updates(&mut h, notification), [Some(true)]);
+    let joined = h.entries();
+    assert!(created(&joined).contains(&(3404, 5)), "add-to-set");
+    // Turning away again: false, the set left (its logic deleted).
+    h.sample(away);
+    h.advance(100);
+    assert_eq!(flag_updates(&mut h, notification), [Some(false)]);
+    assert!(!deleted(&h.entries()).is_empty());
+    h.advance(100);
+    assert!(
+        flag_updates(&mut h, notification).is_empty(),
+        "no change, nothing sent"
+    );
+    // Leaving the gate deletes it.
+    h.inside(GATE, false);
+    h.advance(100);
+    assert!(deleted(&h.entries()).contains(&notification));
+    assert!(h.listener.players.objects().get(notification).is_none());
+    // Back in facing it, then into the corner: the launch frame deletes the
+    // notification and the add-to-set logic.
+    h.sample(toward);
+    h.inside(GATE, true);
+    h.advance(100);
+    let again = h.entries();
+    let Some(&Out::Created(notification, _)) = again
+        .iter()
+        .find(|o| matches!(o, Out::Created(_, (3404, 2))))
+    else {
+        panic!("notification again")
+    };
+    assert_eq!(
+        flag(&h, notification),
+        replication::entity::Initial::BoolProperty(Some(true))
+    );
+    let Some(&Out::Created(add, _)) = again
+        .iter()
+        .find(|o| matches!(o, Out::Created(_, (3404, 5))))
+    else {
+        panic!("add-to-set")
+    };
+    h.inside(CORNER, true);
+    h.advance(200);
+    let gm = h.game_mode().unwrap();
+    let launched = h.entries();
+    let frame = launched
+        .iter()
+        .position(|o| *o == Out::Created(gm, (3399, 0)))
+        .unwrap();
+    let gone = deleted(&launched[frame..]);
+    assert!(
+        gone.contains(&notification) && gone.contains(&add),
+        "{launched:?}"
+    );
+    assert!(h.listener.players.objects().get(notification).is_none());
 }
 
 /// Each replicated entry's calls go on the wire ahead of its section
 /// (`Host::queue_replication_after`), so a call may only name objects created
-/// by an earlier entry. The launch's launcher call and started event name
-/// the new game mode, and a logic's collision query names the logic: the
-/// session refused them ("entry transition", UnknownObject) and stopped the
-/// world on the installed game (restart lane, 2026-11-03).
+/// by an earlier entry. The launch's launcher call and started event named
+/// the new game mode, and a logic's collision query (no longer sent) named
+/// the logic: the session refused them ("entry transition", UnknownObject)
+/// and stopped the world on the installed game (restart lane, 2026-11-03).
+/// The one-frame launch and start entries carry no call on what they
+/// create; the launcher call and started row follow as plain calls.
 #[tokio::test]
 async fn a_launched_speed_run_is_admitted_by_the_session() {
     fn flush(h: &mut Harness, host: &mut nfs_world::session::Host) {

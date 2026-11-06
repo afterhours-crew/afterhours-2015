@@ -44,7 +44,8 @@ pub const DRIFT_CORNER_MAIN: &str = "gameplay/activities/driftcornermainstateplb
 pub const DRIFT_CORNER_OUTRO: &str = "gameplay/activities/driftcorneroutrostateplb";
 pub const DISQUALIFIED: &str = "gameplay/activities/disqualifiedstateplb";
 const ADD_TO_SET: &str = "gameplay/activities/addparticipanttosetlogic";
-const NOTIFICATION_LOGIC: &str = "gameplay/activities/activitynotificationplb";
+/// A notification area's participant logic (a drift corner's gates).
+pub const NOTIFICATION_LOGIC: &str = "gameplay/activities/activitynotificationplb";
 
 const VOLUME_FILTER: &str = "VolumeParticipantSetFilterEntityData";
 const NOTIFICATION: &str = "BoolPropertyClientNotificationEntityData";
@@ -140,10 +141,11 @@ pub struct Activity {
 
 /// A drift corner's arming gate: an `activitynotificationarea` instance.
 /// Its `activitynotificationplb`, spawned for each participant entering the
-/// gate volume, compares once at its init the car's forward with the area's
+/// gate volume, compares the car's forward with the area's
 /// `StartAreaDirection` forward (dot of the normalized vectors against
-/// cos(angle·π/180), GREATER_EQUAL) and adds the participant to the area's
-/// set; LESS or the logic's deinit (leaving the volume) removes it. The
+/// cos(angle·π/180), GREATER_EQUAL) while it lives and adds the participant
+/// to the area's set; LESS or the logic's deinit (leaving the volume)
+/// removes it. The
 /// union of the corner's gate sets arms the corner.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Gate {

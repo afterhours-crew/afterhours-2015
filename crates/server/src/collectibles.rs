@@ -344,7 +344,7 @@ impl Content {
 
 /// The creation codec of one spot logic layout (its scene bundle catalog and
 /// serializer profile).
-fn codec(
+pub(crate) fn codec(
     layout: &nfs_content::participant_logic::Layout,
 ) -> Result<nfs_world::replication::entity::creation::Content, Error> {
     use nfs_world::replication::entity::creation::{Catalog, Content as Codec};
@@ -397,7 +397,7 @@ impl Content {
     }
 }
 
-fn spawn_logic(
+pub(crate) fn spawn_logic(
     players: &mut nfs_world::replication::players::Players,
     layout: &nfs_content::participant_logic::Layout,
     codec: &nfs_world::replication::entity::creation::Content,

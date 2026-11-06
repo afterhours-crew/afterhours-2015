@@ -446,17 +446,26 @@ pub(crate) fn drift_corner_mode(key: u32, at: Place) -> ActivityMode {
         scene("gameplay/activities/addparticipanttosetlogic", 5),
         scene(nfs_content::events::activities::DRIFT_CORNER_TIMEOUT, 4),
         ModeLogic {
-            layout: logic(
-                DRIFT_CORNER_MAIN,
-                1,
-                channel,
-                vec![
-                    (Kind::RpcBool, "RaceVehicleCollisionQueryEntityData", 11),
-                    (Kind::I32Property, "SyncedIntEntityData", 4),
-                    (Kind::I32Property, "SyncedIntEntityData", 3),
-                    (Kind::BoolProperty, "SyncedBoolEntityData", 5),
-                ],
-            ),
+            layout: {
+                let mut layout = logic(
+                    DRIFT_CORNER_MAIN,
+                    1,
+                    channel,
+                    vec![
+                        (Kind::RpcBool, "RaceVehicleCollisionQueryEntityData", 11),
+                        (Kind::BoolProperty, "SyncedBoolEntityData", 1),
+                        (Kind::I32Property, "SyncedIntEntityData", 4),
+                        (Kind::I32Property, "SyncedIntEntityData", 3),
+                        (Kind::BoolProperty, "SyncedBoolEntityData", 5),
+                    ],
+                );
+                // The query and its flag are declared by the collisions
+                // sub-prefab, as in the installed layout.
+                for field in &mut layout.fields[2..4] {
+                    field.asset = "gameplay/scoring/driftscorecollisionslogicprefab".into();
+                }
+                layout
+            },
             owner: LogicOwner::State(2),
             sets: vec![],
             screenshot: vec![],
@@ -736,7 +745,8 @@ fn logics_bind_their_owner_and_present_only_host_values() {
         .unwrap();
     assert_eq!(property(&outro, 3), Initial::I32Property(Some(0)));
     assert_eq!(property(&outro, 7), Initial::BoolProperty(Some(false)));
-    // The disqualified logic's reason has no host source: absent.
+    // The disqualified logic's reason comes from the run's family: without
+    // one it is absent.
     let disqualified = modes
         .logic(11, 6, world, participant, Some(gm), &Facts::default())
         .unwrap();
@@ -778,14 +788,23 @@ fn a_drift_corner_presents_its_chain_target_and_banked_result() {
     let main = modes
         .logic(21, 4, world, participant, Some(gm), &facts)
         .unwrap();
+    // Created querying (E1285: `RpcBool true` on all seven drift main
+    // logics), the collisions prefab's flag false, then the chain, the
+    // target and the collected flag.
+    assert!(matches!(
+        property(&main, 2),
+        Initial::RpcBool { value: true, .. }
+    ));
     assert_eq!(
         initial(&main)[3..],
         [
+            Initial::BoolProperty(Some(false)),
             Initial::I32Property(Some(1_800)),
             Initial::I32Property(Some(3_000)),
             Initial::BoolProperty(Some(false)),
         ]
     );
+    assert_eq!(modes.collision_query(21, 4), Some(2));
     let outro = Facts {
         record: Some(Record::DriftCorner { score: 3_400 }),
         passed: Some(true),
@@ -812,6 +831,50 @@ fn a_drift_corner_presents_its_chain_target_and_banked_result() {
         Some(3)
     );
     assert_eq!(modes.owned(21, LogicOwner::State(2)), [4]);
+}
+
+/// The disqualified logic's SyncedInt is the reason the family's main state
+/// set: 0 for a speed run (`ID_HUD_RUN_FAILED`), 1 for a drift corner
+/// (`ID_HUD_CORNER_FAILED`; E1285 DC-d and DC-f created it with 1).
+#[test]
+fn disqualified_failed_kind_per_family() {
+    use nfs_content::events::activities::Family;
+    // The two constructed families on separate bundles (their local indices
+    // overlap).
+    let mut corner = drift_corner_mode(21, RACE_PLACE);
+    for layout in std::iter::once(&mut corner.game_mode.layout)
+        .chain(corner.logics.iter_mut().map(|l| &mut l.layout))
+    {
+        layout.asset.bundle = 8;
+    }
+    let modes = Modes::new(vec![speed_run_mode(11, RACE_PLACE), corner]).unwrap();
+    let (mut players, _, participant) = crate::event_logic::tests::world();
+    for (key, index, family, kind) in [
+        (11, 6, Family::SpeedRun, 0),
+        (21, 7, Family::DriftCorner, 1),
+    ] {
+        assert_eq!(
+            modes.layout(key, index).unwrap().blueprint,
+            nfs_content::events::activities::DISQUALIFIED
+        );
+        let creation = modes
+            .game_mode(key, players.objects(), participant, 1.)
+            .unwrap();
+        let gm = players
+            .spawn_entities(vec![creation], modes.creation_content())
+            .unwrap()
+            .remove(0)
+            .id;
+        let facts = Facts {
+            family: Some(family),
+            ..Facts::default()
+        };
+        let disqualified = modes
+            .logic(key, index, players.objects(), participant, Some(gm), &facts)
+            .unwrap();
+        assert_eq!(property(&disqualified, 2), Initial::I32Property(Some(kind)));
+        assert_eq!(modes.values(key, index, &facts), [(2, Value::Int(kind))]);
+    }
 }
 
 #[test]

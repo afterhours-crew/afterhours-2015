@@ -232,6 +232,8 @@ impl Driver {
     /// checkpoint every `leg` seconds.
     fn speed_run(&mut self, speed: f32, leg: f64) {
         self.cross(at(RUNS, 1), true);
+        // The launch logic exists first; its check launches a tick later.
+        assert!(self.tick().is_empty());
         assert_eq!(self.tick(), [Event::Launched { key: run_key() }]);
         self.sample = Some(moving(0.));
         let started = self.run_for(4.1);
@@ -280,6 +282,62 @@ fn a_standing_start_facing_the_course_launches_and_a_wrong_way_start_warns() {
     assert!(!facing([0., 0., 1.], [0., 0., 0.], 45.));
 }
 
+/// The launch logic is spawned for the launch set's members and checks on
+/// its own delay, so a car arriving stopped and facing launches on a check
+/// after the tick it joined the set (E1285: the logic existed 297–1,507 ms
+/// before each official launch); leaving the box or being blocked restarts
+/// the wait.
+#[test]
+fn a_speed_run_launches_on_the_check_after_joining_its_launch_set() {
+    let mut driver = Driver::new(5);
+    driver.cross(at(RUNS, 1), true);
+    assert!(driver.tick().is_empty());
+    assert_eq!(driver.runs.running(5), None);
+    driver.cross(at(RUNS, 1), false);
+    driver.cross(at(RUNS, 1), true);
+    assert!(driver.tick().is_empty(), "the wait restarts on re-entry");
+    driver.blocked = true;
+    assert!(driver.tick().is_empty());
+    driver.blocked = false;
+    assert!(driver.tick().is_empty(), "the wait restarts after a block");
+    assert_eq!(driver.tick(), [Event::Launched { key: run_key() }]);
+}
+
+/// The gate's facing test runs while the car is inside the gate, not only
+/// at its entry (E1285 DC-e: the add-to-set logic came 2.5 s after the
+/// gate's notification, without a new entry): turning to face it arms the
+/// corner, turning away leaves the gate's set and starts the armed time.
+#[test]
+fn a_gate_arms_while_the_car_faces_it_inside() {
+    let mut driver = Driver::new(5);
+    let away = Sample {
+        forward: [-1., 0., 0.],
+        velocity: [-20., 0., 0.],
+        crashed: false,
+    };
+    let toward = Sample {
+        forward: [1., 0., 0.],
+        velocity: [20., 0., 0.],
+        crashed: false,
+    };
+    driver.sample = Some(away);
+    driver.cross(at(CORNERS, 4), true);
+    driver.run_for(0.5);
+    let sets = |d: &Driver| d.runs.sets(&d.content, 5, corner_key(), d.now);
+    assert!(!sets(&driver).gated && !sets(&driver).armed);
+    driver.sample = Some(toward);
+    driver.tick();
+    assert!(sets(&driver).gated && sets(&driver).armed);
+    driver.sample = Some(away);
+    driver.tick();
+    assert!(!sets(&driver).gated, "facing away leaves the set");
+    assert!(sets(&driver).armed, "the armed time runs from there");
+    driver.cross(at(CORNERS, 4), false);
+    driver.run_for(1.);
+    driver.cross(at(CORNERS, 1), true);
+    assert_eq!(driver.run_for(0.1), [Event::Launched { key: corner_key() }]);
+}
+
 #[test]
 fn a_blocked_or_done_participant_does_not_launch_until_it_leaves_the_box() {
     let mut driver = Driver::new(5);
@@ -287,6 +345,7 @@ fn a_blocked_or_done_participant_does_not_launch_until_it_leaves_the_box() {
     driver.cross(at(RUNS, 1), true);
     assert!(driver.run_for(1.).is_empty());
     driver.blocked = false;
+    assert!(driver.tick().is_empty());
     assert_eq!(driver.tick(), [Event::Launched { key: run_key() }]);
     // Disqualified for never reaching the minimum speed, still in the box.
     driver.run_for(4.1 + 10.1);
@@ -298,6 +357,7 @@ fn a_blocked_or_done_participant_does_not_launch_until_it_leaves_the_box() {
     assert!(driver.run_for(1.).is_empty());
     driver.cross(at(RUNS, 1), false);
     driver.cross(at(RUNS, 1), true);
+    assert!(driver.tick().is_empty());
     assert_eq!(driver.tick(), [Event::Launched { key: run_key() }]);
 }
 
@@ -344,7 +404,7 @@ fn a_speed_run_inside_its_target_runs_countdown_route_outro_and_reports() {
 fn checkpoints_out_of_order_or_outside_the_main_state_are_ignored() {
     let mut driver = Driver::new(5);
     driver.cross(at(RUNS, 1), true);
-    driver.tick();
+    driver.run_for(0.07);
     // During the countdown the route is not enabled.
     assert!(driver.checkpoint(4).is_empty());
     driver.sample = Some(moving(30.));
@@ -424,7 +484,7 @@ fn speed_rules_and_collisions_disqualify_and_end_after_the_disqualified_state() 
     // Never reaching 27 m/s within 10 s.
     let mut slow = Driver::new(5);
     slow.cross(at(RUNS, 1), true);
-    slow.tick();
+    slow.run_for(0.07);
     slow.sample = Some(moving(26.9));
     slow.run_for(4.1 + 9.8);
     assert!(
@@ -445,7 +505,7 @@ fn speed_rules_and_collisions_disqualify_and_end_after_the_disqualified_state() 
     // Below 27 m/s for 6 s after reaching it; a short dip resets.
     let mut dip = Driver::new(5);
     dip.cross(at(RUNS, 1), true);
-    dip.tick();
+    dip.run_for(0.07);
     dip.sample = Some(moving(30.));
     dip.run_for(4.1 + 1.);
     dip.sample = Some(moving(20.));
@@ -464,7 +524,7 @@ fn speed_rules_and_collisions_disqualify_and_end_after_the_disqualified_state() 
     // A collision report disqualifies at once; checkpoints then do nothing.
     let mut hit = Driver::new(5);
     hit.cross(at(RUNS, 1), true);
-    hit.tick();
+    hit.run_for(0.07);
     hit.sample = Some(moving(30.));
     hit.run_for(4.1);
     assert_eq!(
@@ -619,8 +679,14 @@ fn two_participants_run_independently() {
         standing: &standing,
         drift: None,
     };
+    // The first check comes after the tick 5 joined the launch set.
+    assert!(
+        runs.tick(&content, 5, tick(1., still([0., 0., 1.])))
+            .unwrap()
+            .is_empty()
+    );
     let a = runs
-        .tick(&content, 5, tick(1., still([0., 0., 1.])))
+        .tick(&content, 5, tick(1.1, still([0., 0., 1.])))
         .unwrap();
     let b = runs.tick(&content, 6, tick(1., moving(10.))).unwrap();
     assert_eq!(a, [Event::Launched { key: run_key() }]);
@@ -1196,8 +1262,9 @@ fn installed_every_drift_corner_runs_start_to_finish() {
 /// replicated composition is prepared, and the synchronized values with a
 /// host source land on the installed fields of the kind they present: the
 /// launch logic's flag, the main logics' target and collected flag (and
-/// the drift chain), all six outro values; the disqualified logic's reason
-/// and the drift core's own flag have none.
+/// the drift chain and the collisions prefab's flag), all six outro values
+/// and the disqualified logic's family reason. Every main logic's query is
+/// created querying, the drift one from its collisions sub-prefab.
 #[test]
 fn installed_activity_modes_prepare_and_present_their_values() {
     let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
@@ -1216,6 +1283,13 @@ fn installed_activity_modes_prepare_and_present_their_values() {
     let content = Content::prepare(&mut index).unwrap();
     let modes = content.modes().expect("activity modes");
     assert_eq!(modes.len(), content.activities().len());
+    // The events scene's presence logics the runs swap at the release.
+    for kind in [
+        crate::collectibles::Presence::InMode,
+        crate::collectibles::Presence::Cooldown,
+    ] {
+        assert!(content.has_presence(kind), "{kind:?}");
+    }
     for activity in content.activities() {
         let mode = modes.mode(activity.key).unwrap();
         let (record, target) = match activity.family {
@@ -1237,15 +1311,18 @@ fn installed_activity_modes_prepare_and_present_their_values() {
             passed: Some(true),
             new_best: Some(true),
             event_rep: 500,
+            family: Some(activity.family),
+            facing: Some(true),
             ..Default::default()
         };
         for (index, logic) in mode.logics.iter().enumerate() {
             let expected = match logic.layout.blueprint.as_str() {
                 SPEED_RUN_LAUNCH => 1,
                 SPEED_RUN_MAIN => 2,
-                DRIFT_CORNER_MAIN => 3,
+                DRIFT_CORNER_MAIN => 4,
                 SPEED_RUN_OUTRO | DRIFT_CORNER_OUTRO => 6,
-                DISQUALIFIED => 0,
+                DISQUALIFIED => 1,
+                nfs_content::events::activities::NOTIFICATION_LOGIC => 1,
                 _ => 0,
             };
             assert_eq!(
@@ -1264,6 +1341,49 @@ fn installed_activity_modes_prepare_and_present_their_values() {
                 querying,
                 "{}",
                 logic.layout.blueprint
+            );
+            // The query (and, for drift corners, its flag) is declared by
+            // the source the replication keys on: created querying.
+            if let Some(query) = modes.collision_query(activity.key, index) {
+                let field = &logic.layout.fields[query];
+                let (asset, object) = match activity.family {
+                    Family::SpeedRun => (SPEED_RUN_MAIN, 39),
+                    Family::DriftCorner => ("gameplay/scoring/driftscorecollisionslogicprefab", 11),
+                };
+                assert_eq!((field.asset.as_str(), field.object), (asset, object));
+                if activity.family == Family::DriftCorner {
+                    let flag = &logic.layout.fields[query + 1];
+                    assert_eq!(
+                        (flag.kind, flag.asset.as_str(), flag.object),
+                        (nfs_world::replication::entity::Kind::BoolProperty, asset, 1)
+                    );
+                }
+            }
+        }
+        // Each drift-corner gate's notification logic: spawned for the gate
+        // volume, its SyncedBool object 2 the facing flag.
+        for gate in &activity.gates {
+            let index = modes
+                .gate_logic(activity.key, gate.volume)
+                .unwrap_or_else(|| panic!("{} gate notification", activity.id));
+            let layout = modes.layout(activity.key, index).unwrap();
+            assert_eq!(
+                layout.fields.iter().map(|f| f.kind).collect::<Vec<_>>(),
+                [
+                    nfs_world::replication::entity::Kind::Root,
+                    nfs_world::replication::entity::Kind::RpcReference,
+                    nfs_world::replication::entity::Kind::BoolProperty,
+                ]
+            );
+            assert_eq!(
+                modes.values(activity.key, index, &facts),
+                [(2, crate::event_logic::Value::Bool(true))]
+            );
+            eprintln!(
+                "{} gate notification {:?} sub {}",
+                activity.id,
+                (layout.asset.type_id, layout.asset.local_index),
+                layout.sub_id
             );
         }
         assert_eq!(mode.started.len(), 1, "{}", activity.id);

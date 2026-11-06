@@ -7,9 +7,10 @@
 //! on the path owned events use (`crate::event_logic`, E994–E997). Pure:
 //! the listener owns the lifecycle, timing and delivery.
 //!
-//! Grounding of each piece (no official capture launches an activity; the
-//! E1023/E1026/E1145 crossings into speed-run and drift-corner volumes were
-//! passes that launched nothing):
+//! Grounding of each piece (installed content, checked against E1285's
+//! eleven official activity runs: four speed runs and seven drift corners,
+//! passed, missed and disqualified, each mode's creation, state changes,
+//! release, the client's leave and the deletion):
 //! - Game mode: the activity sub-level registers the activity mode
 //!   (`GameModeEntityData` root, `SimpleGameModeLauncher`, the race's
 //!   `gamemodefinalstateprefab`, `resultreportingstate` and, for speed runs,
@@ -100,6 +101,10 @@ pub struct Facts {
     pub event_rep: i32,
     /// The drift core's running chain.
     pub chain: i32,
+    /// The run's family, for the values its family authors.
+    pub family: Option<nfs_content::events::activities::Family>,
+    /// A gate's notification logic: the car faces the gate (inside it).
+    pub facing: Option<bool>,
 }
 
 /// A synchronized value's source, by the field's declaring blueprint and
@@ -128,50 +133,72 @@ enum Shown {
     /// The drift core's chain output (`driftscorecorelogicprefab`
     /// -1360580279 into the main state's SyncedInt 4).
     Chain,
-    /// `RaceVehicleCollisionQuery`'s serializer: created querying, as the
-    /// scoring logics' query is; the main logic's init begins it.
+    /// `RaceVehicleCollisionQuery`'s serializer: created querying. The
+    /// query starts at the logic's init without a host call (speed run:
+    /// `2.ev-1635202463 -> 39.ev-1165191640`; drift corner's collisions
+    /// prefab: `7.ev-1433512622 -> 11.ev-1165191640`); E1285's eleven main
+    /// logics were all created `RpcBool true` and the host never sent
+    /// Begin on them.
     Querying,
+    /// The drift collisions prefab's SyncedBool (object 1 = its Bool 4,
+    /// default false; a report sets it and Delay 8 clears it 1 s later):
+    /// false at creation (E1285 7 of 7 drift main logics).
+    RecentCollision,
+    /// The disqualified logic's SyncedInt: the participant int
+    /// -645881920, which the main state set from its family's IntEntity
+    /// (speed run IntEntity 23 = 0, `ID_HUD_RUN_FAILED`; drift corner
+    /// IntEntity 32 = 1, `ID_HUD_CORNER_FAILED`; E1285 DC-d and DC-f: 1).
+    FailedKind,
+    /// `activitynotificationplb`'s SyncedBool (object 2): And of its Bool
+    /// 10 (true until its deinit) and Bool 9, which the facing compare of
+    /// the car's forward against the area's `StartAreaDirection` sets
+    /// (GREATER_EQUAL) and clears (LESS) for as long as the logic lives
+    /// (E1285: created true or false and flipped by later updates).
+    Facing,
 }
-/// (blueprint, object, source): each field is the blueprint's own object.
-const SHOWN: [(&str, usize, Shown); 20] = {
+/// The drift main logic's collision sub-prefab: its fields are declared
+/// there (installed layout: serializers 2 and 3 of `driftcornermainstateplb`).
+const DRIFT_COLLISIONS: &str = "gameplay/scoring/driftscorecollisionslogicprefab";
+/// (logic blueprint, declaring asset, object, source).
+const SHOWN: [(&str, &str, usize, Shown); 23] = {
     use Shown::*;
     use nfs_content::events::activities::{
-        DRIFT_CORNER_MAIN as DM, DRIFT_CORNER_OUTRO as DO, SPEED_RUN_LAUNCH as SL,
-        SPEED_RUN_MAIN as SM, SPEED_RUN_OUTRO as SO,
+        DISQUALIFIED as DQ, DRIFT_CORNER_MAIN as DM, DRIFT_CORNER_OUTRO as DO,
+        NOTIFICATION_LOGIC as NL, SPEED_RUN_LAUNCH as SL, SPEED_RUN_MAIN as SM,
+        SPEED_RUN_OUTRO as SO,
     };
     [
-        (SL, 2, WrongDirection),
-        (SM, 1, Collected),
-        (SM, 3, TargetSeconds),
-        (SM, 39, Querying),
-        (SO, 2, Result),
-        (SO, 3, Passed),
-        (SO, 4, EventRep),
-        (SO, 5, TargetValue),
-        (SO, 6, NewBest),
-        (SO, 7, Collected),
-        (DM, 3, TargetValue),
-        (DM, 4, Chain),
-        (DM, 5, Collected),
-        (DM, 11, Querying),
-        (DO, 2, Passed),
-        (DO, 3, Collected),
-        (DO, 4, EventRep),
-        (DO, 5, Result),
-        (DO, 6, NewBest),
-        (DO, 7, TargetValue),
+        (SL, SL, 2, WrongDirection),
+        (SM, SM, 1, Collected),
+        (SM, SM, 3, TargetSeconds),
+        (SM, SM, 39, Querying),
+        (SO, SO, 2, Result),
+        (SO, SO, 3, Passed),
+        (SO, SO, 4, EventRep),
+        (SO, SO, 5, TargetValue),
+        (SO, SO, 6, NewBest),
+        (SO, SO, 7, Collected),
+        (DM, DM, 3, TargetValue),
+        (DM, DM, 4, Chain),
+        (DM, DM, 5, Collected),
+        (DM, DRIFT_COLLISIONS, 11, Querying),
+        (DM, DRIFT_COLLISIONS, 1, RecentCollision),
+        (DO, DO, 2, Passed),
+        (DO, DO, 3, Collected),
+        (DO, DO, 4, EventRep),
+        (DO, DO, 5, Result),
+        (DO, DO, 6, NewBest),
+        (DO, DO, 7, TargetValue),
+        (DQ, DQ, 1, FailedKind),
+        (NL, NL, 2, Facing),
     ]
 };
 
 fn shown(blueprint: &str, field: &Field) -> Option<Shown> {
-    (field.asset == blueprint)
-        .then(|| {
-            SHOWN
-                .iter()
-                .find(|(b, o, _)| *b == blueprint && *o == field.object)
-                .map(|(_, _, s)| *s)
-        })
-        .flatten()
+    SHOWN
+        .iter()
+        .find(|(b, a, o, _)| *b == blueprint && *a == field.asset && *o == field.object)
+        .map(|(_, _, _, s)| *s)
 }
 
 fn value(shown: Shown, field: &Field, facts: &Facts) -> Option<Value> {
@@ -184,6 +211,12 @@ fn value(shown: Shown, field: &Field, facts: &Facts) -> Option<Value> {
         Shown::WrongDirection => Value::Bool(facts.wrong_direction),
         Shown::Collected => Value::Bool(facts.collected),
         Shown::Querying => Value::Bool(true),
+        Shown::RecentCollision => Value::Bool(false),
+        Shown::Facing => Value::Bool(facts.facing?),
+        Shown::FailedKind => Value::Int(match facts.family? {
+            nfs_content::events::activities::Family::SpeedRun => 0,
+            nfs_content::events::activities::Family::DriftCorner => 1,
+        }),
         Shown::TargetSeconds => match facts.target? {
             Target::SpeedRun { seconds, .. } => Value::Float(seconds),
             Target::DriftCorner { .. } => return None,
@@ -482,6 +515,22 @@ impl Modes {
             .logics
             .iter()
             .position(|l| l.owner == LogicOwner::Scene && l.layout.blueprint == blueprint)
+    }
+
+    /// The notification logic of the gate whose volume is `gate`, if the
+    /// instance spawns one for it.
+    pub fn gate_logic(
+        &self,
+        key: u32,
+        gate: nfs_content::events::discovery::Endpoint,
+    ) -> Option<usize> {
+        self.modes.get(&key)?.logics.iter().position(|l| {
+            l.owner == LogicOwner::Scene
+                && l.layout.blueprint == nfs_content::events::activities::NOTIFICATION_LOGIC
+                && l.sets
+                    .iter()
+                    .any(|(_, at)| *at == Some((gate.scene_key, gate.serializer)))
+        })
     }
 
     /// The serializer of a logic's collision query, if it has one.

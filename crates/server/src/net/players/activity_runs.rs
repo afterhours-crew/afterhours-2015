@@ -67,6 +67,9 @@ pub(super) struct State {
     /// Mode-notification values sent for activity runs, by participant and
     /// prologue notification index.
     modes: BTreeMap<(u16, usize), bool>,
+    /// A barrier after the activity lane's own last output: the committed
+    /// "collected" notifications wait for it, never for unrelated output.
+    output: Option<super::outbound::Stamp>,
     ordinal: u64,
     #[cfg(test)]
     pub(super) overrides: Option<Overrides>,
@@ -283,6 +286,7 @@ impl PlayerListener {
             .hosted
             .retain(|p, _| inputs.contains_key(p));
         state.seen.retain(|(p, _), _| inputs.contains_key(p));
+        let before = self.outbound.len();
         let result = self.advance_activity_runs(
             &mut state,
             &content,
@@ -295,6 +299,9 @@ impl PlayerListener {
             now,
         );
         self.activity_runs = state;
+        if self.outbound.len() != before {
+            self.activity_runs.output = Some(self.outbound.barrier());
+        }
         result?;
         self.advance_activity_modes(&content)?;
         self.advance_activity_notifications(&content, &completed)
@@ -859,7 +866,10 @@ impl PlayerListener {
     }
 
     /// The committed "collected" notifications and family counters, once a
-    /// participant entered and every ordered creation went out.
+    /// participant entered and the activity lane's own output went out (a
+    /// barrier taken after it: unrelated output queued since never holds
+    /// them, E1282's whole-queue class). A notification naming a scene
+    /// whose creation still waits is held by the outbound creation rule.
     fn advance_activity_notifications(
         &mut self,
         content: &crate::activities::Content,
@@ -871,12 +881,14 @@ impl PlayerListener {
                 && self.entered(p)
         });
         if !entered
-            || !self.outbound.entries.is_empty()
-            || !self.outbound.sections.is_empty()
-            || self.session_backlog >= MAX_PENDING
+            || self
+                .activity_runs
+                .output
+                .is_some_and(|barrier| !self.outbound.passed(barrier))
         {
             return Ok(());
         }
+        self.activity_runs.output = None;
         let mut sent = self.activity_runs.sent.clone();
         let calls = content.update(self.players.objects(), completed, &mut sent)?;
         if calls.len() > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())

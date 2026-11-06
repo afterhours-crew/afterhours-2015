@@ -18,7 +18,9 @@
 //! - Speed-run launch (`speedrunlaunchlogic`, checked every 0.01 s): stopped
 //!   (0.001 > |v|²) and facing (the normalized forwards' dot ≥ cos(45°·π/180)
 //!   of the trial area's `StartAreaDirection`) launches on the first check
-//!   both hold; stopped and not facing sets the wrong-direction SyncedBool.
+//!   both hold, a check after the tick the participant joined the launch
+//!   set (the logic exists first); stopped and not facing sets the
+//!   wrong-direction SyncedBool.
 //! - Speed run: countdown (4 s stopwatch) → main: the minimum speed (27)
 //!   must be reached within 10 s, and the car may not stay below it for 6 s
 //!   (both stopwatches of `speedrunmainstateplb`); a solid-world collision
@@ -32,8 +34,9 @@
 //!   state without a result.
 //! - Disqualified (2 s stopwatch, same crash pause) → final, no result.
 //! - Drift-corner arming (`activitynotificationplb` per gate): a participant
-//!   entering a gate while facing within its angle of the gate direction
-//!   joins that gate's set; the corner stays armed while in a gate set and
+//!   inside a gate while facing within its angle of the gate direction
+//!   is in that gate's set (tested continuously, not only at the entry);
+//!   the corner stays armed while in a gate set and
 //!   for 10 s after leaving the last one
 //!   (`removeparticipantfromsetaftertimeoutlogic`). Entering the corner while
 //!   armed launches after the launch delay (`driftcornerlaunchlogic`).
@@ -79,12 +82,27 @@ pub struct Content {
     /// The activities' replicated game modes and logics; None runs the host
     /// model without replicating it.
     modes: Option<std::sync::Arc<replication::Modes>>,
+    /// The events scene's presence logics a run's participant holds:
+    /// `participantingamemodelogic` from the launch to the release and
+    /// `participantincooldownlogic` from the release (E1285, 11 of 11
+    /// activity runs). Without them the run presents neither.
+    presence: BTreeMap<crate::collectibles::Presence, PresenceLayout>,
 }
+type PresenceLayout = (
+    nfs_content::participant_logic::Layout,
+    nfs_world::replication::entity::creation::Content,
+);
 impl PartialEq for Content {
     fn eq(&self, other: &Self) -> bool {
         self.content == other.content
             && self.cinematic == other.cinematic
             && self.modes == other.modes
+            && self.presence.keys().eq(other.presence.keys())
+            && self
+                .presence
+                .values()
+                .zip(other.presence.values())
+                .all(|(a, b)| a.0 == b.0)
             && match (&self.drift, &other.drift) {
                 (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -139,7 +157,59 @@ impl Content {
                 "cinematic collectible rules unavailable; prompts complete nothing"
             ),
         }
+        for (kind, blueprint) in [
+            (
+                crate::collectibles::Presence::InMode,
+                crate::event_logic::request::IN_GAME_MODE,
+            ),
+            (
+                crate::collectibles::Presence::Cooldown,
+                crate::event_logic::request::COOLDOWN,
+            ),
+        ] {
+            match index.participant_layout(
+                "levels/genesis01/events",
+                blueprint,
+                nfs_content::participant_logic::Owner::Scene,
+            ) {
+                Ok(layout) => prepared = prepared.with_presence(kind, layout)?,
+                Err(error) => tracing::warn!(
+                    %error,
+                    blueprint,
+                    "activity presence logic unavailable; runs present no presence logic"
+                ),
+            }
+        }
         Ok(prepared)
+    }
+    /// Install a presence logic layout (`Presence::InMode` or
+    /// `Presence::Cooldown`).
+    pub fn with_presence(
+        mut self,
+        kind: crate::collectibles::Presence,
+        layout: nfs_content::participant_logic::Layout,
+    ) -> Result<Self, crate::Failure> {
+        let codec =
+            crate::collectibles::codec(&layout).map_err(|_| crate::Failure::ProfileConfig)?;
+        self.presence.insert(kind, (layout, codec));
+        Ok(self)
+    }
+    #[cfg(test)]
+    pub fn has_presence(&self, kind: crate::collectibles::Presence) -> bool {
+        self.presence.contains_key(&kind)
+    }
+    /// Create the participant's presence logic of `kind`; None without its
+    /// layout or before its scene exists.
+    pub fn spawn_presence(
+        &self,
+        players: &mut nfs_world::replication::players::Players,
+        kind: crate::collectibles::Presence,
+        participant: u16,
+    ) -> Result<Option<nfs_world::replication::Record>, Error> {
+        let Some((layout, codec)) = self.presence.get(&kind) else {
+            return Ok(None);
+        };
+        crate::collectibles::spawn_logic(players, layout, codec, 1, participant)
     }
     pub fn new(content: nfs_content::events::activities::Content) -> Result<Self, crate::Failure> {
         content
@@ -150,6 +220,7 @@ impl Content {
             drift: None,
             cinematic: None,
             modes: None,
+            presence: BTreeMap::new(),
         })
     }
     pub fn with_cinematic(
@@ -556,6 +627,10 @@ struct Participant {
     gates: BTreeSet<(u32, usize)>,
     /// When the participant left a corner's last gate set.
     left: BTreeMap<u32, f64>,
+    /// Speed runs whose launch set the participant is in (inside the start
+    /// box, not blocked, not done), since when: the replicated launch logic
+    /// exists from then, and its check runs only after it.
+    launch_since: BTreeMap<u32, f64>,
     last: Option<f64>,
     crashed: bool,
 }
@@ -654,6 +729,13 @@ impl Runs {
             .take()
             .map(|r| r.key)
     }
+    /// Whether the participant is in the set of `key`'s gate `gate` (inside
+    /// it and facing it): its notification logic's flag.
+    pub fn in_gate(&self, participant: u16, key: u32, gate: usize) -> bool {
+        self.participants
+            .get(&participant)
+            .is_some_and(|p| p.gates.contains(&(key, gate)))
+    }
     /// Whether the speed run's wrong-direction flag is on for `key`.
     pub fn wrong_direction(&self, participant: u16, key: u32) -> bool {
         self.participants
@@ -694,6 +776,7 @@ impl Runs {
             let state = self.participant(participant)?;
             if !inside {
                 state.done.remove(&key);
+                state.launch_since.remove(&key);
                 if activity.family == Family::SpeedRun && state.wrong.remove(&key) {
                     out.push(Event::WrongDirection { key, on: false });
                 }
@@ -828,6 +911,11 @@ impl Runs {
                 .retain(|_, &mut left| now - left < f64::from(rules.armed_seconds));
         }
         let mut out = vec![];
+        if state.run.is_none() {
+            refresh_gates(content, state, &tick);
+        } else {
+            state.launch_since.clear();
+        }
         match state.run {
             None => launch(content, state, &tick, &mut out),
             Some(mut run) => {
@@ -844,7 +932,48 @@ impl Runs {
     }
 }
 
+/// The drift-corner gates' facing test runs for as long as the participant
+/// is inside a gate (`activitynotificationplb`: the CompareFloat of the
+/// forward against the area's direction feeds GREATER_EQUAL into the add
+/// and LESS into the removal of the area's set; E1285 DC-e joined the set
+/// 2.5 s after entering, without a new entry). Leaving the gate volume is
+/// the crossing's.
+fn refresh_gates(content: &Content, state: &mut Participant, tick: &Tick<'_>) {
+    let Some(sample) = tick.sample else {
+        return;
+    };
+    for activity in content.activities() {
+        let key = activity.key;
+        for (index, gate) in activity.gates.iter().enumerate() {
+            if !(tick.inside)(gate.volume) {
+                continue;
+            }
+            if facing(gate.direction[2], sample.forward, gate.facing_degrees) {
+                state.gates.insert((key, index));
+                state.left.remove(&key);
+            } else if state.gates.remove(&(key, index))
+                && state
+                    .gates
+                    .range((key, 0)..=(key, usize::MAX))
+                    .next()
+                    .is_none()
+            {
+                state.left.insert(key, tick.now);
+            }
+        }
+    }
+}
+
 fn launch(content: &Content, state: &mut Participant, tick: &Tick<'_>, out: &mut Vec<Event>) {
+    // The speed runs' launch sets this tick; leaving one restarts its wait.
+    state.launch_since.retain(|key, _| {
+        content.activity(*key).is_some_and(|a| {
+            a.family == Family::SpeedRun
+                && (tick.inside)(a.volume)
+                && !tick.blocked
+                && !state.done.contains(key)
+        })
+    });
     for activity in content.activities() {
         let key = activity.key;
         if !(tick.inside)(activity.volume) {
@@ -860,6 +989,12 @@ fn launch(content: &Content, state: &mut Participant, tick: &Tick<'_>, out: &mut
                 if tick.blocked || state.done.contains(&key) {
                     continue;
                 }
+                // The launch logic is spawned for the launch set's members
+                // and checks on its own repeating delay: never in the tick
+                // the participant joins the set (E1285: each speed run's
+                // launch logic existed 297–1,507 ms before its launch).
+                let since = *state.launch_since.entry(key).or_insert(tick.now);
+                let checked = tick.now - since >= f64::from(rules.check_seconds);
                 let stopped = rules.stopped_speed_squared > sample.speed_squared();
                 let facing = facing(
                     start[2],
@@ -875,7 +1010,8 @@ fn launch(content: &Content, state: &mut Participant, tick: &Tick<'_>, out: &mut
                     }
                     out.push(Event::WrongDirection { key, on: wrong });
                 }
-                if stopped && facing {
+                if stopped && facing && checked {
+                    state.launch_since.remove(&key);
                     if state.wrong.remove(&key) {
                         out.push(Event::WrongDirection { key, on: false });
                     }

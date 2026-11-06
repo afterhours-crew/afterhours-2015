@@ -10,37 +10,51 @@
 //! follows its events, and a refused creation or a full queue leaves the
 //! run on the host without its client presentation (logged).
 //!
-//! Order per run (the event path's, E994–E997, where the classes match):
+//! Every state change is one host frame (E1285, the eleven official
+//! activity runs: creations, deletions and calls of a transition share one
+//! frame; the calls name only the game mode):
 //! - launch: the game mode with the participant in its initial state, the
-//!   launcher's method 4 with the game mode and the root's `OnStarted` rows,
-//!   then the initial state's logics and the mode's leave and restart logics;
+//!   participant's in-game-mode logic, the initial state's logics, the
+//!   mode's leave and restart logics and the done-set logic created; the
+//!   launch logic, the gate's add-to-set logic and the participant's last
+//!   cooldown logic deleted; no call. The launcher's method 4 and the
+//!   root's `OnStarted` rows follow as plain calls from the next tick, so
+//!   they queue behind the membership changes the launch causes (official
+//!   +0.8–1.1 s, behind 126 membership leaves);
 //! - each state change: method 1 on the state left, method 0 on the state
-//!   entered, the left state's logics deleted and the entered state's
-//!   created (set-controlled spawners follow their set);
-//! - speed runs: Waypoints method 3 (the car ID) at the main state's start
-//!   and method 2 (progress) at each checkpoint;
-//! - the end: Final method 0 and the root's release (method 1); after the
-//!   client's leave request (or `RELEASE_FALLBACK_S` without one), the
-//!   root's method 4, the root state's method 0, Final method 1 and the
-//!   deletion of the game mode with its remaining logics;
+//!   entered (speed runs at the main state's start: then the DNF deadline,
+//!   then the car ID), the left state's logics deleted and the entered
+//!   state's created; leaving the main state for the outro or the
+//!   disqualified state also deletes the leave and restart logics;
+//! - speed-run checkpoints: the DNF deadline, then the progress;
+//! - the end (outro or disqualified stopwatch): the left state's method 1,
+//!   for a passed run result reporting's methods 0 and 1, Final method 0
+//!   and the root's release (method 1); the state's and the in-game-mode
+//!   logics deleted, the cooldown logic (and a first completion's
+//!   screenshot logic) created;
+//! - the client acknowledges the release with `s0 m0 [mode, participant]`
+//!   16–31 ms later (11 of 11), and the host deletes the mode one or two
+//!   frames after that. The official departure calls (root 7, Final 1, the
+//!   root state's 0, root 4) follow the deletion and name a deleted ghost,
+//!   which the client drops without effect (client trace: a call whose
+//!   reference resolves to null returns at 0x14411cb07); the session here
+//!   refuses calls to an unbound ghost, so they are not sent. Without the
+//!   acknowledgement the mode goes after `RELEASE_FALLBACK_S` with a WARN;
 //! - the countdown holds the car with the countdown's scripted-input AI
 //!   goal on the participant's Actor, released when the countdown ends;
 //! - the in-run leave and restart choices (the client's logic events on the
 //!   mode's `leaveeventlogic`/`restarteventlogic`, the event path's) and the
 //!   DNF time-out end the run the way the event path's exits do: the
 //!   DNF-triggered (or DNF) transition, the state left, Final, the root's
-//!   abandon and release, the participant's logics deleted at once;
-//! - a committed first completion spawns the instance's screenshot logic
-//!   (its predicate spawner follows the persistence's `OnSet`) for the
-//!   0.5 s its own delay keeps it.
+//!   abandon and release, the participant's logics deleted at once.
 use super::*;
 use crate::activities::{
     Event, Record, View,
     replication::{Facts, Modes, Role},
 };
-use nfs_content::events::activities::{
-    DRIFT_CORNER_LAUNCH, DRIFT_CORNER_TIMEOUT, LogicOwner, SPEED_RUN_LAUNCH,
-};
+use crate::collectibles::Presence;
+use crate::event_logic::Value;
+use nfs_content::events::activities::{DRIFT_CORNER_TIMEOUT, LogicOwner, SPEED_RUN_LAUNCH};
 use nfs_world::{
     game_mode::{Arguments, Leave},
     participants::HostRpc,
@@ -48,9 +62,19 @@ use nfs_world::{
 };
 
 /// Local policy: the game mode is removed this long after the root's
-/// release when the client sends no leave request (no capture holds an
-/// activity's departure).
+/// release when the client sends no leave request. The official client
+/// acknowledges the release 16–31 ms after it (E1285, 11 of 11 activity
+/// runs), so taking this path is a failure signal (WARN, `fallback=true`).
 const RELEASE_FALLBACK_S: f64 = 10.;
+/// Local policy: how long a first completion's end frame waits for the
+/// result's commit, which creates its screenshot logic in that frame (the
+/// official host's persistence is synchronous; ours answers through the
+/// account worker). On time-out the frame goes without it (WARN).
+const COMMIT_WAIT_S: f64 = 0.2;
+/// `participantincooldownlogic` lives 10 s, or until the participant's next
+/// game mode is created (E1285: deleted at release +10,000 ms, or in the
+/// next mode's creation frame in DC-c/e/f; the event path's `COOLDOWN_MS`).
+const COOLDOWN_S: f64 = 10.;
 /// Minimum interval between the drift chain's property updates (the
 /// scoring flush interval).
 const CHAIN_INTERVAL_S: f64 = 0.1;
@@ -62,7 +86,8 @@ const LEAVE_LOGIC: &str = "gameplay/gamemodes/leaveeventlogic";
 const SCREENSHOT_LOGIC: &str = "gameplay/activities/activityscreenshotlogic";
 /// `activityscreenshotlogic`'s Delay 5 (0.5 s from its init) sets its Bool
 /// false into the accessor on the screenshot channel's link -2135405960,
-/// the link its spawner's `TriggeredPredicate` reads: the logic ends itself.
+/// the link its spawner's `TriggeredPredicate` reads: the logic ends itself
+/// (E1285: 491–502 ms).
 const SCREENSHOT_SECONDS: f64 = 0.5;
 
 /// How a run left its game mode before its result.
@@ -80,7 +105,6 @@ enum Phase {
     Main,
     Outro,
     Disqualified,
-    Reporting,
     Final,
 }
 
@@ -92,7 +116,7 @@ struct Live {
     phase: Phase,
     /// Live logic ghosts by `ActivityMode::logics` index.
     logics: BTreeMap<usize, u16>,
-    /// The main logic's collision query.
+    /// The main logic's collision query, until its first report.
     collision: Option<ReportBinding>,
     /// When the root released the participant.
     released: Option<f64>,
@@ -104,6 +128,17 @@ struct Live {
     exit: Option<Exit>,
     /// The DNF transition's deadline while the main state runs.
     deadline: Option<f64>,
+    /// The participant's in-game-mode logic.
+    in_mode: Option<u16>,
+    /// The launch time, until the launcher call and the started rows went.
+    announce: Option<f64>,
+    /// The outro passed its target (its result is reported).
+    completed: bool,
+    /// A first completion: the end frame creates the screenshot logic.
+    first: bool,
+    /// The outro's or disqualified state's end, waiting until this time at
+    /// most for a first completion's commit.
+    ending: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -112,8 +147,12 @@ pub(super) enum Input {
         participant: u16,
         game_mode: u16,
     },
+    /// The main logic's collision query report: the firing evaluator's
+    /// weight (official: speed run 50, drift corner 1) and the object hit.
     Collision {
         participant: u16,
+        value: i32,
+        reference: Option<u16>,
     },
     /// The in-run menu's leave (false) or restart (true) choice.
     Choice {
@@ -129,10 +168,15 @@ pub(super) struct State {
     /// activity, logic index).
     scene: BTreeMap<(u16, u32, usize), u16>,
     inputs: VecDeque<Input>,
-    /// Reported results awaiting their commit, by activity.
-    completed_by: BTreeMap<u32, u16>,
     /// Live screenshot logics and when they end, by (participant, activity).
     screenshots: BTreeMap<(u16, u32), (u16, f64)>,
+    /// Each participant's live cooldown logic and when it ends.
+    cooldowns: BTreeMap<u16, (u16, f64)>,
+    /// The synchronized values each live activity logic was last given, by
+    /// ghost and serializer: updates carry only the changed fields.
+    sent: BTreeMap<u16, BTreeMap<usize, Value>>,
+    /// Game modes removed without the client's leave request.
+    fallbacks: u64,
 }
 impl State {
     pub(super) fn queue(&mut self, input: Input) {
@@ -162,6 +206,23 @@ impl State {
     pub(super) fn screenshot(&self, participant: u16, key: u32) -> Option<u16> {
         self.screenshots.get(&(participant, key)).map(|s| s.0)
     }
+    #[cfg(test)]
+    pub(super) fn in_mode(&self, participant: u16) -> Option<u16> {
+        self.live.get(&participant)?.in_mode
+    }
+    #[cfg(test)]
+    pub(super) fn cooldown(&self, participant: u16) -> Option<u16> {
+        self.cooldowns.get(&participant).map(|c| c.0)
+    }
+    #[cfg(test)]
+    pub(super) fn scene_logic(&self, participant: u16, key: u32, index: usize) -> Option<u16> {
+        self.scene.get(&(participant, key, index)).copied()
+    }
+    /// Game modes removed by the release fallback (each a missing leave).
+    #[cfg(test)]
+    pub(super) fn fallbacks(&self) -> u64 {
+        self.fallbacks
+    }
 }
 
 fn section(records: Vec<replication::Record>, deleted: Vec<u16>) -> Section {
@@ -178,6 +239,48 @@ fn section(records: Vec<replication::Record>, deleted: Vec<u16>) -> Section {
     }
 }
 
+/// The calls after the countdown's method 1 and the waypoints state's
+/// method 0 at the main state's start: the DNF deadline (method 0 with its
+/// time), then the car ID (E1285 SR-a..d at +4,001: `s2 m1, s7 m0, s8 m0,
+/// s7 m3`).
+pub(super) fn main_start(deadline: Option<f64>, car: Option<u32>) -> Vec<(Role, u32, Arguments)> {
+    deadline
+        .map(|deadline| (Role::Dnf, 0, Arguments::time(deadline)))
+        .into_iter()
+        .chain(car.map(|car| (Role::Main, 3, Arguments::Word(car))))
+        .collect()
+}
+
+/// The gate whose notification logic is `key`'s logic `index`, if any.
+fn gate_of(
+    content: &crate::activities::Content,
+    modes: &Modes,
+    key: u32,
+    index: usize,
+) -> Option<usize> {
+    content
+        .activity(key)?
+        .gates
+        .iter()
+        .position(|g| modes.gate_logic(key, g.volume) == Some(index))
+}
+
+/// A scene-owned logic's values: the run's, and for a gate's notification
+/// logic whether the participant faces the gate.
+fn scene_facts(
+    runs: &crate::activities::Runs,
+    content: &crate::activities::Content,
+    modes: &Modes,
+    participant: u16,
+    key: u32,
+    index: usize,
+) -> Facts {
+    Facts {
+        facing: gate_of(content, modes, key, index).map(|g| runs.in_gate(participant, key, g)),
+        ..facts(runs, content, participant, key, 0)
+    }
+}
+
 /// What a run's synchronized values present, from the host model.
 pub(super) fn facts(
     runs: &crate::activities::Runs,
@@ -190,6 +293,7 @@ pub(super) fn facts(
         wrong_direction: runs.wrong_direction(participant, key),
         event_rep: content.activity(key).map_or(0, |a| a.event_rep),
         chain,
+        family: content.activity(key).map(|a| a.family),
         ..Facts::default()
     };
     let Some(activity) = content.activity(key) else {
@@ -241,8 +345,12 @@ impl PlayerListener {
         for (&participant, run) in live {
             if let Some(binding) = &run.collision {
                 match binding.receive(players, HOST_SELECTOR as u8, self.persona, body, |_| true)? {
-                    Some(Report::Collision { .. }) => {
-                        return Ok(Some(Input::Collision { participant }));
+                    Some(Report::Collision { value, reference }) => {
+                        return Ok(Some(Input::Collision {
+                            participant,
+                            value,
+                            reference,
+                        }));
                     }
                     Some(_) => return Ok(None),
                     None => {}
@@ -252,6 +360,8 @@ impl PlayerListener {
         let Ok(Some(leave)) = Leave::decode(body) else {
             return Ok(None);
         };
+        // Keyed on this connection's own participant: another player's
+        // participant or mode is never this run's.
         Ok(live
             .iter()
             .find(|(p, run)| **p == leave.participant && run.game_mode == leave.game_mode)
@@ -296,9 +406,8 @@ impl PlayerListener {
     /// Queue `entries` when they fit; false (logged) when they do not.
     fn queue_activity_entries(&mut self, entries: Vec<(Section, Vec<HostRpc>)>) -> bool {
         // An entry's calls go on the wire ahead of its section, so a call
-        // naming an object its own entry creates (the launcher call and the
-        // started event on a new game mode, a logic's collision query) moves
-        // to an entry of its own right after the creation.
+        // naming an object its own entry creates (an outro's screenshot
+        // fire, say) moves to an entry of its own right after the creation.
         let mut ordered = Vec::with_capacity(entries.len());
         for (section, calls) in entries {
             let created: BTreeSet<u16> = section
@@ -320,6 +429,7 @@ impl PlayerListener {
         let entries = ordered;
         if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
             tracing::warn!(
+                producer = "activity replication",
                 entries = entries.len(),
                 "activity replication dropped; entry queue full"
             );
@@ -329,7 +439,58 @@ impl PlayerListener {
         true
     }
 
-    /// Create `indices` of `key` for `participant` in one entry each.
+    /// One transition's frame: its creations, deletions and calls as one
+    /// entry (E1285). An entry the session frame cannot carry is split,
+    /// the deletions and calls first, the creations packed after them.
+    fn activity_frame(
+        &mut self,
+        records: Vec<replication::Record>,
+        deleted: Vec<u16>,
+        calls: Vec<HostRpc>,
+    ) -> bool {
+        let whole = section(records.clone(), deleted.clone());
+        if entry_admitted(&whole, &calls) {
+            return self.queue_activity_entries(vec![(whole, calls)]);
+        }
+        tracing::debug!(
+            records = records.len(),
+            deleted = deleted.len(),
+            calls = calls.len(),
+            "activity frame split; larger than one session frame"
+        );
+        let mut entries = vec![];
+        let (mut held, mut gone, mut before) = (vec![], deleted, calls);
+        for record in records {
+            held.push(record);
+            if !entry_admitted(&section(held.clone(), gone.clone()), &before) && held.len() > 1 {
+                let record = held.pop().expect("pushed above");
+                entries.push((
+                    section(std::mem::take(&mut held), std::mem::take(&mut gone)),
+                    std::mem::take(&mut before),
+                ));
+                held.push(record);
+            }
+        }
+        entries.push((section(held, gone), before));
+        self.queue_activity_entries(entries)
+    }
+
+    /// Delete ghosts in a section of their own: it waits only for earlier
+    /// calls naming them (or the lane before it), not for unrelated calls.
+    fn queue_activity_deletion(&mut self, gone: Vec<u16>) {
+        if gone.is_empty() {
+            return;
+        }
+        if self.outbound.sections.len() < MAX_PENDING {
+            self.outbound.push_section(section(vec![], gone));
+        } else {
+            self.queue_activity_entries(vec![(section(vec![], gone), vec![])]);
+        }
+    }
+
+    /// Create `indices` of `key` for `participant`; the values each was
+    /// given are recorded for the later updates.
+    #[allow(clippy::too_many_arguments)]
     fn spawn_activity_logics(
         &mut self,
         modes: &Modes,
@@ -338,6 +499,7 @@ impl PlayerListener {
         participant: u16,
         game_mode: Option<u16>,
         facts: &Facts,
+        sent: &mut BTreeMap<u16, BTreeMap<usize, Value>>,
     ) -> Result<Vec<(usize, replication::Record)>, replication::Error> {
         let mut out = Vec::with_capacity(indices.len());
         for &index in indices {
@@ -353,40 +515,39 @@ impl PlayerListener {
                 .players
                 .spawn_entities(vec![creation], modes.creation_content())?
                 .remove(0);
+            sent.insert(
+                record.id,
+                modes.values(key, index, facts).into_iter().collect(),
+            );
             out.push((index, record));
         }
         Ok(out)
     }
 
-    /// The collision query's begin call on a new main logic, and its report
-    /// binding.
+    /// A new main logic's collision query: its report binding. The logic is
+    /// created querying and the query starts at its init (no Begin call:
+    /// E1285 sent none on any of eleven main logics).
     fn activity_collision(
         &self,
         modes: &Modes,
         key: u32,
         index: usize,
         ghost: u16,
-    ) -> Result<Option<(ReportBinding, HostRpc)>, replication::Error> {
+    ) -> Result<Option<ReportBinding>, replication::Error> {
         let Some(serializer) = modes.collision_query(key, index) else {
             return Ok(None);
         };
-        let binding = ReportBinding::new(&self.players, ghost, serializer, ReportKind::Collision)?;
-        let Some(replication::Initial::Entity { fields, .. }) =
-            self.players.objects().get(ghost).map(|o| &o.initial)
-        else {
-            return Err(replication::Error::UnknownObject);
-        };
-        let Some(replication::entity::Initial::RpcBool { rpc, .. }) = fields.get(serializer) else {
-            return Err(replication::Error::TypeMismatch);
-        };
-        let call = HostRpc::Query(nfs_world::participants::EntityCall {
-            entity: ghost,
-            selector: rpc.selector,
-            serial: rpc.serial,
-            method: nfs_world::scoring::collision::Command::Begin.method(),
-        });
-        call.encode().map_err(|_| replication::Error::Shape)?;
-        Ok(Some((binding, call)))
+        ReportBinding::new(&self.players, ghost, serializer, ReportKind::Collision).map(Some)
+    }
+
+    /// The participant's presence logic of `kind`, if the content has it.
+    fn activity_presence(
+        &mut self,
+        content: &crate::activities::Content,
+        kind: Presence,
+        participant: u16,
+    ) -> Result<Option<replication::Record>, replication::Error> {
+        content.spawn_presence(&mut self.players, kind, participant)
     }
 
     /// Replicate one host-model event of a participant's run.
@@ -409,101 +570,18 @@ impl PlayerListener {
                 };
                 if let Some(&ghost) = replicated.scene.get(&(participant, key, index)) {
                     let facts = facts(runs, content, participant, key, 0);
-                    self.update_activity_logic(modes, key, index, ghost, &facts)?;
+                    self.update_activity_logic(
+                        modes,
+                        key,
+                        index,
+                        ghost,
+                        &facts,
+                        &mut replicated.sent,
+                    )?;
                 }
             }
             Event::Launched { key } => {
-                let Some(roles) = modes.roles(key) else {
-                    return Ok(());
-                };
-                if replicated.live.contains_key(&participant) {
-                    return Err(replication::Error::Shape);
-                }
-                let world = self.players.objects();
-                let creation = modes.game_mode(key, world, participant, now)?;
-                let record = self
-                    .players
-                    .spawn_entities(vec![creation], modes.creation_content())?
-                    .remove(0);
-                let game_mode = record.id;
-                let mut calls = vec![HostRpc::GameMode(modes.launcher_call(
-                    key,
-                    self.players.objects(),
-                    game_mode,
-                )?)];
-                calls.extend(
-                    modes
-                        .started(key, game_mode)
-                        .into_iter()
-                        .map(HostRpc::Event),
-                );
-                let mut entries = vec![(section(vec![record], vec![]), calls)];
-                let initial = roles.countdown.unwrap_or(roles.main);
-                let mut indices = modes.owned(key, LogicOwner::State(initial));
-                indices.extend(modes.owned(key, LogicOwner::GameMode));
-                let facts = facts(runs, content, participant, key, 0);
-                let created = self.spawn_activity_logics(
-                    modes,
-                    key,
-                    &indices,
-                    participant,
-                    Some(game_mode),
-                    &facts,
-                )?;
-                let mut live = Live {
-                    key,
-                    game_mode,
-                    phase: if roles.countdown.is_some() {
-                        Phase::Countdown
-                    } else {
-                        Phase::Main
-                    },
-                    logics: BTreeMap::new(),
-                    collision: None,
-                    released: None,
-                    // A drift main logic is created with the chain at zero.
-                    chain: (roles.countdown.is_none()).then_some((0, now)),
-                    goals: vec![],
-                    exit: None,
-                    deadline: None,
-                };
-                // The countdown holds the car (its AI control's goal).
-                if let Some(countdown) = roles.countdown {
-                    let goals = modes.held(key, countdown)?;
-                    if !goals.is_empty() {
-                        let records = self.players.start_controlled_goals(
-                            HOST_SELECTOR as u8,
-                            self.persona,
-                            participant,
-                            goals,
-                        )?;
-                        live.goals = records[..records.len().saturating_sub(1)]
-                            .iter()
-                            .map(|r| r.id)
-                            .collect();
-                        entries.push((section(records, vec![]), vec![]));
-                    }
-                }
-                for (index, record) in created {
-                    let mut calls = vec![];
-                    if let Some((binding, call)) =
-                        self.activity_collision(modes, key, index, record.id)?
-                    {
-                        live.collision = Some(binding);
-                        calls.push(call);
-                    }
-                    live.logics.insert(index, record.id);
-                    entries.push((section(vec![record], vec![]), calls));
-                }
-                tracing::info!(
-                    participant,
-                    key,
-                    game_mode,
-                    logics = ?live.logics,
-                    "activity game mode created"
-                );
-                replicated.live.insert(participant, live);
-                self.queue_activity_entries(entries);
+                self.activity_launch(modes, runs, replicated, content, participant, key, now)?;
             }
             Event::Started { key } => {
                 let car = self
@@ -518,28 +596,22 @@ impl PlayerListener {
                 if live.key != key || live.phase != Phase::Countdown {
                     return Ok(());
                 }
-                let mut extra = vec![];
-                match car {
-                    Some(car) => extra.push((Role::Main, 3, Arguments::Word(car))),
-                    None => tracing::warn!(
+                let deadline = modes.dnf_timeout(key).map(|t| now + f64::from(t));
+                if car.is_none() {
+                    tracing::warn!(
                         participant,
                         key,
                         "speed-run car without a blueprint; car ID not sent"
-                    ),
+                    );
                 }
-                // The DNF transition's deadline (the race form: after the
-                // waypoints calls, method 0 with the deadline's time).
-                let deadline = modes.dnf_timeout(key).map(|t| now + f64::from(t));
-                if let Some(deadline) = deadline {
-                    extra.push((Role::Dnf, 0, Arguments::time(deadline)));
-                }
+                let extra = main_start(deadline, car);
                 self.activity_state_change(
                     modes,
                     runs,
                     content,
                     replicated,
                     participant,
-                    (Role::Countdown, Phase::Countdown),
+                    Role::Countdown,
                     (Role::Main, Phase::Main),
                     extra,
                 )?;
@@ -559,25 +631,9 @@ impl PlayerListener {
                 if live.key != key || checkpoints == 0 || passed == 0 {
                     return Ok(());
                 }
-                // The race form (`race_progress`): the checkpoint crossed,
-                // the next one (wrapping), the seconds since the main
-                // state's start and the lap the next one belongs to.
-                let next = passed % checkpoints;
-                let call = modes.state_call(
-                    key,
-                    self.players.objects(),
-                    live.game_mode,
-                    Role::Main,
-                    2,
-                    Some(participant),
-                    Arguments::Progress {
-                        passed: (passed - 1) as u32,
-                        next: next as u32,
-                        seconds: (time_ms as f32 / 1000.).to_bits(),
-                        lap: 1 + u32::from(next == 0),
-                    },
-                )?;
-                let mut calls = vec![HostRpc::GameMode(call)];
+                let mut calls = vec![];
+                // The renewed DNF deadline first, then the progress (E1285:
+                // every crossing's `s8 m0` precedes its `s7 m2`).
                 let deadline = live
                     .deadline
                     .and(modes.dnf_timeout(key))
@@ -593,6 +649,24 @@ impl PlayerListener {
                         Arguments::time(deadline),
                     )?));
                 }
+                // The race form (`race_progress`): the checkpoint crossed,
+                // the next one (wrapping), the seconds since the main
+                // state's start and the lap the next one belongs to.
+                let next = passed % checkpoints;
+                calls.push(HostRpc::GameMode(modes.state_call(
+                    key,
+                    self.players.objects(),
+                    live.game_mode,
+                    Role::Main,
+                    2,
+                    Some(participant),
+                    Arguments::Progress {
+                        passed: (passed - 1) as u32,
+                        next: next as u32,
+                        seconds: (time_ms as f32 / 1000.).to_bits(),
+                        lap: 1 + u32::from(next == 0),
+                    },
+                )?));
                 if let Some(live) = replicated.live.get_mut(&participant) {
                     live.deadline = deadline;
                 }
@@ -611,15 +685,21 @@ impl PlayerListener {
                     content,
                     replicated,
                     participant,
-                    (Role::Main, Phase::Main),
+                    Role::Main,
                     (Role::Outro, Phase::Outro),
                     vec![],
                 )?;
                 // A first completion's outro takes the screenshot (Math 47:
-                // passed and not collected before, CompareBool 21 OnTrue).
+                // passed and not collected before, CompareBool 21 OnTrue),
+                // and its end creates the screenshot logic.
                 let facts = facts(runs, content, participant, key, 0);
-                if facts.passed == Some(true) && !facts.collected {
-                    let live = &replicated.live[&participant];
+                let first = facts.passed == Some(true) && !facts.collected;
+                let live = replicated
+                    .live
+                    .get_mut(&participant)
+                    .ok_or(replication::Error::Shape)?;
+                live.first = first;
+                if first {
                     let mut fires = vec![];
                     for (&index, &ghost) in &live.logics {
                         fires.extend(modes.screenshot(key, index, ghost));
@@ -640,8 +720,8 @@ impl PlayerListener {
                     return Ok(());
                 }
                 let from = match live.phase {
-                    Phase::Countdown => (Role::Countdown, Phase::Countdown),
-                    Phase::Main => (Role::Main, Phase::Main),
+                    Phase::Countdown => Role::Countdown,
+                    Phase::Main => Role::Main,
                     _ => return Ok(()),
                 };
                 self.activity_state_change(
@@ -656,77 +736,191 @@ impl PlayerListener {
                 )?;
             }
             Event::Completed { key, .. } => {
-                // The commit's `OnSet` spawns the screenshot logic.
-                replicated.completed_by.insert(key, participant);
-                let Some(live) = replicated.live.get(&participant) else {
-                    return Ok(());
-                };
-                if live.key != key || live.phase != Phase::Outro {
-                    return Ok(());
+                if let Some(live) = replicated.live.get_mut(&participant)
+                    && live.key == key
+                    && live.phase == Phase::Outro
+                {
+                    live.completed = true;
                 }
-                self.activity_state_change(
-                    modes,
-                    runs,
-                    content,
-                    replicated,
-                    participant,
-                    (Role::Outro, Phase::Outro),
-                    (Role::Reporting, Phase::Reporting),
-                    vec![],
-                )?;
             }
             Event::Missed { .. } => {}
             Event::Ended { key } => {
-                let Some(live) = replicated.live.get(&participant) else {
+                let Some(live) = replicated.live.get_mut(&participant) else {
                     return Ok(());
                 };
-                if live.key != key {
+                if live.key != key || live.phase == Phase::Final || live.ending.is_some() {
                     return Ok(());
                 }
-                let from = match live.phase {
-                    Phase::Countdown => (Role::Countdown, Phase::Countdown),
-                    Phase::Main => (Role::Main, Phase::Main),
-                    Phase::Outro => (Role::Outro, Phase::Outro),
-                    Phase::Disqualified => (Role::Disqualified, Phase::Disqualified),
-                    Phase::Reporting => (Role::Reporting, Phase::Reporting),
-                    Phase::Final => return Ok(()),
-                };
-                self.activity_state_change(
-                    modes,
-                    runs,
-                    content,
-                    replicated,
-                    participant,
-                    from,
-                    (Role::Final, Phase::Final),
-                    vec![],
-                )?;
-                // The root releases the participant; its leave follows.
-                let live = replicated
-                    .live
-                    .get_mut(&participant)
-                    .ok_or(replication::Error::Shape)?;
-                let call = modes.state_call(
-                    key,
-                    self.players.objects(),
-                    live.game_mode,
-                    Role::Root,
-                    1,
-                    None,
-                    Arguments::None,
-                )?;
-                live.released = Some(now);
-                self.queue_activity_entries(vec![(
-                    section(vec![], vec![]),
-                    vec![HostRpc::GameMode(call)],
-                )]);
+                // The end frame goes from the replication pass of this tick,
+                // or, for a first completion, once its result is committed.
+                live.ending = Some(
+                    now + if live.completed && live.first {
+                        COMMIT_WAIT_S
+                    } else {
+                        0.
+                    },
+                );
             }
         }
         Ok(())
     }
 
-    /// Leave one state and enter another: the calls, then the left state's
-    /// logics deleted and the entered state's created.
+    /// The launch frame (E1285, all eleven runs: one host frame).
+    #[allow(clippy::too_many_arguments)]
+    fn activity_launch(
+        &mut self,
+        modes: &Modes,
+        runs: &crate::activities::Runs,
+        replicated: &mut State,
+        content: &crate::activities::Content,
+        participant: u16,
+        key: u32,
+        now: f64,
+    ) -> Result<(), replication::Error> {
+        let Some(roles) = modes.roles(key) else {
+            return Ok(());
+        };
+        if replicated.live.contains_key(&participant) {
+            return Err(replication::Error::Shape);
+        }
+        let world = self.players.objects();
+        let creation = modes.game_mode(key, world, participant, now)?;
+        let record = self
+            .players
+            .spawn_entities(vec![creation], modes.creation_content())?
+            .remove(0);
+        let game_mode = record.id;
+        let mut records = vec![record];
+        let mut deleted = vec![];
+        // The participant's previous cooldown yields to the new mode.
+        if let Some((cooldown, _)) = replicated.cooldowns.remove(&participant)
+            && self.players.objects().get(cooldown).is_some()
+        {
+            deleted.push(cooldown);
+        }
+        let in_mode = self.activity_presence(content, Presence::InMode, participant)?;
+        let in_mode_id = in_mode.as_ref().map(|r| r.id);
+        records.extend(in_mode);
+        let initial = roles.countdown.unwrap_or(roles.main);
+        let mut indices = modes.owned(key, LogicOwner::State(initial));
+        indices.extend(modes.owned(key, LogicOwner::GameMode));
+        let facts = facts(runs, content, participant, key, 0);
+        let created = self.spawn_activity_logics(
+            modes,
+            key,
+            &indices,
+            participant,
+            Some(game_mode),
+            &facts,
+            &mut replicated.sent,
+        )?;
+        let mut live = Live {
+            key,
+            game_mode,
+            phase: if roles.countdown.is_some() {
+                Phase::Countdown
+            } else {
+                Phase::Main
+            },
+            logics: BTreeMap::new(),
+            collision: None,
+            released: None,
+            // A drift main logic is created with the chain at zero.
+            chain: (roles.countdown.is_none()).then_some((0, now)),
+            goals: vec![],
+            exit: None,
+            deadline: None,
+            in_mode: in_mode_id,
+            announce: Some(now),
+            completed: false,
+            first: false,
+            ending: None,
+        };
+        for (index, record) in created {
+            if let Some(binding) = self.activity_collision(modes, key, index, record.id)? {
+                live.collision = Some(binding);
+            }
+            live.logics.insert(index, record.id);
+            records.push(record);
+        }
+        // The done set's logic comes with the launch; the launch set's and
+        // the gate set's logics go (E1285: `speedrunlaunchlogic`,
+        // `activitynotificationplb` and `addparticipanttosetlogic` deleted
+        // in the launch frame).
+        if let Some(index) = modes.scene_logic(key, REMOVE_ON_EXIT)
+            && !replicated.scene.contains_key(&(participant, key, index))
+        {
+            for (index, record) in self.spawn_activity_logics(
+                modes,
+                key,
+                &[index],
+                participant,
+                None,
+                &facts,
+                &mut replicated.sent,
+            )? {
+                replicated
+                    .scene
+                    .insert((participant, key, index), record.id);
+                records.push(record);
+            }
+        }
+        let leaving: Vec<(u16, u32, usize)> = replicated
+            .scene
+            .keys()
+            .copied()
+            .filter(|&(p, k, index)| {
+                p == participant
+                    && ((k == key
+                        && [SPEED_RUN_LAUNCH, ADD_TO_SET]
+                            .iter()
+                            .any(|b| modes.scene_logic(key, b) == Some(index)))
+                        || gate_of(content, modes, k, index).is_some())
+            })
+            .collect();
+        for at in leaving {
+            if let Some(ghost) = replicated.scene.remove(&at)
+                && self.players.objects().get(ghost).is_some()
+            {
+                deleted.push(ghost);
+            }
+        }
+        // The countdown holds the car (its AI control's goal).
+        if let Some(countdown) = roles.countdown {
+            let goals = modes.held(key, countdown)?;
+            if !goals.is_empty() {
+                let held = self.players.start_controlled_goals(
+                    HOST_SELECTOR as u8,
+                    self.persona,
+                    participant,
+                    goals,
+                )?;
+                live.goals = held[..held.len().saturating_sub(1)]
+                    .iter()
+                    .map(|r| r.id)
+                    .collect();
+                records.extend(held);
+            }
+        }
+        if !deleted.is_empty() {
+            self.players.remove_entities(&deleted)?;
+        }
+        tracing::info!(
+            participant,
+            key,
+            game_mode,
+            logics = ?live.logics,
+            in_mode = ?live.in_mode,
+            deleted = ?deleted,
+            "activity game mode created"
+        );
+        replicated.live.insert(participant, live);
+        self.activity_frame(records, deleted, vec![]);
+        Ok(())
+    }
+
+    /// Leave one state and enter another, as one frame: the calls, the left
+    /// state's logics deleted and the entered state's created.
     #[allow(clippy::too_many_arguments)]
     fn activity_state_change(
         &mut self,
@@ -735,7 +929,7 @@ impl PlayerListener {
         content: &crate::activities::Content,
         replicated: &mut State,
         participant: u16,
-        (from, _): (Role, Phase),
+        from: Role,
         (to, phase): (Role, Phase),
         extra: Vec<(Role, u32, Arguments)>,
     ) -> Result<(), replication::Error> {
@@ -781,10 +975,16 @@ impl PlayerListener {
             Role::Final => Some(roles.final_state),
             Role::Root | Role::RootState | Role::Dnf | Role::DnfTriggered => None,
         };
-        let leaving: Vec<usize> = state_of(from)
+        let mut leaving: Vec<usize> = state_of(from)
             .map(|s| modes.owned(key, LogicOwner::State(s)))
             .unwrap_or_default();
-        let gone: Vec<u16> = leaving
+        // The main state's end also ends the in-run choices (E1285: the
+        // leave and restart logics deleted in the outro's and the
+        // disqualified state's creation frame).
+        if from == Role::Main && matches!(to, Role::Outro | Role::Disqualified) {
+            leaving.extend(modes.owned(key, LogicOwner::GameMode));
+        }
+        let mut gone: Vec<u16> = leaving
             .iter()
             .filter_map(|i| live.logics.remove(i))
             .collect();
@@ -806,13 +1006,15 @@ impl PlayerListener {
         let entering: Vec<usize> = state_of(to)
             .map(|s| modes.owned(key, LogicOwner::State(s)))
             .unwrap_or_default();
-        let mut entries = vec![(section(vec![], vec![]), calls)];
+        let mut records = vec![];
+        gone.retain(|g| self.players.objects().get(*g).is_some());
         if !gone.is_empty() {
             self.players.remove_entities(&gone)?;
-            entries.push((section(vec![], gone), vec![]));
         }
-        if let Some(entry) = self.release_activity_goals(participant, goals) {
-            entries.push(entry);
+        // The release deletes the goals itself.
+        if let Some((cleared, goals)) = self.release_activity_goals(participant, goals) {
+            records.push(cleared);
+            gone.extend(goals);
         }
         let facts = facts(runs, content, participant, key, 0);
         let created = self.spawn_activity_logics(
@@ -822,26 +1024,158 @@ impl PlayerListener {
             participant,
             Some(game_mode),
             &facts,
+            &mut replicated.sent,
         )?;
         let live = replicated
             .live
             .get_mut(&participant)
             .ok_or(replication::Error::Shape)?;
         for (index, record) in created {
-            let mut calls = vec![];
-            if let Some((binding, call)) = self.activity_collision(modes, key, index, record.id)? {
+            if let Some(binding) = self.activity_collision(modes, key, index, record.id)? {
                 live.collision = Some(binding);
-                calls.push(call);
             }
             live.logics.insert(index, record.id);
-            entries.push((section(vec![record], vec![]), calls));
+            records.push(record);
         }
         tracing::info!(participant, key, ?from, ?to, "activity state changed");
-        self.queue_activity_entries(entries);
+        self.activity_frame(records, gone, calls);
         Ok(())
     }
 
-    /// Property updates for a live logic's synchronized values.
+    /// The run's end frame (E1285, one host frame each): the state left
+    /// (method 1), result reporting's methods 0 and 1 for a passed outro,
+    /// Final method 0 and the root's release; the state's remaining logics
+    /// and the in-game-mode logic deleted; the cooldown logic, and a
+    /// committed first completion's screenshot logic, created.
+    #[allow(clippy::too_many_arguments)]
+    fn activity_end(
+        &mut self,
+        modes: &Modes,
+        runs: &crate::activities::Runs,
+        content: &crate::activities::Content,
+        replicated: &mut State,
+        participant: u16,
+        committed: bool,
+        now: f64,
+    ) -> Result<(), replication::Error> {
+        let live = replicated
+            .live
+            .get_mut(&participant)
+            .ok_or(replication::Error::Shape)?;
+        let (key, gm) = (live.key, live.game_mode);
+        let world = self.players.objects();
+        let p = Some(participant);
+        let call = |role, method, reference| {
+            modes
+                .state_call(key, world, gm, role, method, reference, Arguments::None)
+                .map(HostRpc::GameMode)
+        };
+        let mut calls = vec![];
+        match live.phase {
+            Phase::Countdown => calls.push(call(Role::Countdown, 1, p)?),
+            Phase::Main => calls.push(call(Role::Main, 1, p)?),
+            Phase::Outro => calls.push(call(Role::Outro, 1, p)?),
+            Phase::Disqualified => calls.push(call(Role::Disqualified, 1, p)?),
+            Phase::Final => return Ok(()),
+        }
+        if live.phase == Phase::Outro && live.completed {
+            calls.push(call(Role::Reporting, 0, p)?);
+            calls.push(call(Role::Reporting, 1, p)?);
+        }
+        calls.push(call(Role::Final, 0, p)?);
+        calls.push(call(Role::Root, 1, None)?);
+        let screenshot = live.phase == Phase::Outro && live.completed && live.first;
+        let mut gone: Vec<u16> = std::mem::take(&mut live.logics).into_values().collect();
+        gone.extend(live.in_mode.take());
+        let goals = std::mem::take(&mut live.goals);
+        live.collision = None;
+        live.deadline = None;
+        live.ending = None;
+        live.phase = Phase::Final;
+        live.released = Some(now);
+        let mut records = vec![];
+        gone.retain(|g| self.players.objects().get(*g).is_some());
+        if !gone.is_empty() {
+            self.players.remove_entities(&gone)?;
+        }
+        // The release deletes the goals itself.
+        if let Some((cleared, goals)) = self.release_activity_goals(participant, goals) {
+            records.push(cleared);
+            gone.extend(goals);
+        }
+        if screenshot {
+            if committed {
+                records.extend(self.activity_screenshot(
+                    modes,
+                    runs,
+                    content,
+                    replicated,
+                    participant,
+                    key,
+                    now,
+                )?);
+            } else {
+                tracing::warn!(
+                    producer = "activity end",
+                    participant,
+                    key,
+                    reason = "first completion not committed in time",
+                    "activity screenshot logic not created"
+                );
+            }
+        }
+        if let Some(record) = self.activity_presence(content, Presence::Cooldown, participant)? {
+            replicated
+                .cooldowns
+                .insert(participant, (record.id, now + COOLDOWN_S));
+            records.push(record);
+        }
+        tracing::info!(participant, key, game_mode = gm, deleted = ?gone, "activity released");
+        self.activity_frame(records, gone, calls);
+        Ok(())
+    }
+
+    /// A committed first completion's screenshot logic (its predicate
+    /// spawner follows the persistence's `OnSet`), for its 0.5 s.
+    #[allow(clippy::too_many_arguments)]
+    fn activity_screenshot(
+        &mut self,
+        modes: &Modes,
+        runs: &crate::activities::Runs,
+        content: &crate::activities::Content,
+        replicated: &mut State,
+        participant: u16,
+        key: u32,
+        now: f64,
+    ) -> Result<Option<replication::Record>, replication::Error> {
+        let Some(index) = modes.scene_logic(key, SCREENSHOT_LOGIC) else {
+            return Ok(None);
+        };
+        if replicated.screenshots.contains_key(&(participant, key)) {
+            return Ok(None);
+        }
+        let facts = facts(runs, content, participant, key, 0);
+        let created = self.spawn_activity_logics(
+            modes,
+            key,
+            &[index],
+            participant,
+            None,
+            &facts,
+            &mut replicated.sent,
+        )?;
+        Ok(created.into_iter().next().map(|(_, record)| {
+            replicated
+                .screenshots
+                .insert((participant, key), (record.id, now + SCREENSHOT_SECONDS));
+            record
+        }))
+    }
+
+    /// Property updates for a live logic's synchronized values: only the
+    /// fields whose value changed since the logic was last given one
+    /// (E1285: a drift chain update carries only the chain, DC-c's target
+    /// update only the target).
     fn update_activity_logic(
         &mut self,
         modes: &Modes,
@@ -849,10 +1183,15 @@ impl PlayerListener {
         index: usize,
         ghost: u16,
         facts: &Facts,
+        sent: &mut BTreeMap<u16, BTreeMap<usize, Value>>,
     ) -> Result<(), replication::Error> {
-        use crate::event_logic::Value;
         use replication::entity::Update as EntityUpdate;
-        let values = modes.values(key, index, facts);
+        let given = sent.entry(ghost).or_default();
+        let values: Vec<(usize, Value)> = modes
+            .values(key, index, facts)
+            .into_iter()
+            .filter(|(serializer, value)| given.get(serializer) != Some(value))
+            .collect();
         if values.is_empty() {
             return Ok(());
         }
@@ -864,19 +1203,20 @@ impl PlayerListener {
         let binding = binding.clone();
         let count = modes.layout(key, index).map_or(0, |l| l.fields.len());
         let mut fields = vec![None; count];
-        for (serializer, value) in values {
+        for (serializer, value) in &values {
             *fields
-                .get_mut(serializer)
-                .ok_or(replication::Error::Bound)? = Some(match value {
+                .get_mut(*serializer)
+                .ok_or(replication::Error::Bound)? = Some(match *value {
                 Value::Bool(v) => EntityUpdate::BoolProperty(Some(v)),
                 Value::Int(v) => EntityUpdate::I32Property(Some(v)),
                 Value::Float(v) => EntityUpdate::FloatProperty(Some(v.to_bits())),
             });
         }
-        if let Some(record) = self
+        let changed = self
             .players
-            .change(ghost, replication::Update::Entity { binding, fields })?
-        {
+            .change(ghost, replication::Update::Entity { binding, fields })?;
+        given.extend(values);
+        if let Some(record) = changed {
             // A value change rides the replication queue like the scoring
             // flush's, so it never holds the scoring and event advances
             // that wait for the entry queue; behind a pending entry (its
@@ -890,9 +1230,10 @@ impl PlayerListener {
         Ok(())
     }
 
-    /// Per tick: the activity instances' set-controlled logics follow their
-    /// sets, the drift chain's value, queued client inputs and the release
-    /// fallback.
+    /// Per tick: client inputs, the launch announcements, the runs' ends,
+    /// the release fallback, the presence and screenshot logics' ends, the
+    /// drift chain's value and the activity instances' set-controlled
+    /// logics.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn advance_activity_replication(
         &mut self,
@@ -913,30 +1254,53 @@ impl PlayerListener {
         // leave ends a released game mode.
         while let Some(input) = replicated.inputs.pop_front() {
             match input {
-                Input::Collision { participant } => {
-                    events.extend(
-                        runs.collision(content, participant)
-                            .into_iter()
-                            .map(|e| (participant, e)),
+                Input::Collision {
+                    participant,
+                    value,
+                    reference,
+                } => {
+                    // One report per main logic: the binding goes with it.
+                    let Some(live) = replicated
+                        .live
+                        .get_mut(&participant)
+                        .filter(|l| l.collision.is_some())
+                    else {
+                        tracing::debug!(participant, value, "activity collision report ignored");
+                        continue;
+                    };
+                    live.collision = None;
+                    let reported = runs.collision(content, participant);
+                    tracing::info!(
+                        participant,
+                        value,
+                        ?reference,
+                        disqualified = !reported.is_empty(),
+                        "activity collision reported"
                     );
+                    events.extend(reported.into_iter().map(|e| (participant, e)));
                 }
                 Input::Choice {
                     participant,
                     restart,
                 } => {
                     let exit = if restart { Exit::Restart } else { Exit::Leave };
-                    self.activity_exit(modes, runs, replicated, participant, exit, now)?;
+                    self.activity_exit(modes, runs, content, replicated, participant, exit, now)?;
                 }
                 Input::Leave {
                     participant,
                     game_mode,
                 } => {
-                    if replicated
-                        .live
-                        .get(&participant)
-                        .is_some_and(|l| l.game_mode == game_mode && l.released.is_some())
-                    {
-                        self.activity_left(modes, replicated, participant)?;
+                    match replicated.live.get(&participant) {
+                        Some(live) if live.game_mode == game_mode && live.released.is_some() => {
+                            self.activity_left(replicated, participant, false)?;
+                        }
+                        // Before the release (the official client never
+                        // sends one), or a repeat after the deletion.
+                        _ => tracing::debug!(
+                            participant,
+                            game_mode,
+                            "activity leave request ignored; no released mode"
+                        ),
                     }
                 }
             }
@@ -949,46 +1313,64 @@ impl PlayerListener {
             .map(|(&p, _)| p)
             .collect();
         for participant in expired {
-            self.activity_exit(modes, runs, replicated, participant, Exit::TimedOut, now)?;
+            self.activity_exit(
+                modes,
+                runs,
+                content,
+                replicated,
+                participant,
+                Exit::TimedOut,
+                now,
+            )?;
         }
-        // Committed first completions: the screenshot logic, for its 0.5 s.
-        let committed: Vec<(u32, u16)> = replicated
-            .completed_by
+        // The launcher learns its game mode and the root's `OnStarted`
+        // rows fire, from the tick after the launch frame.
+        let announced: Vec<u16> = replicated
+            .live
             .iter()
-            .filter(|(key, _)| completed.contains(key))
-            .map(|(&k, &p)| (k, p))
+            .filter(|(_, l)| l.announce.is_some_and(|at| now > at))
+            .map(|(&p, _)| p)
             .collect();
-        for (key, participant) in committed {
-            replicated.completed_by.remove(&key);
-            let Some(index) = modes.scene_logic(key, SCREENSHOT_LOGIC) else {
-                continue;
-            };
-            if replicated.screenshots.contains_key(&(participant, key)) {
-                continue;
-            }
-            let facts = facts(runs, content, participant, key, 0);
-            let created =
-                self.spawn_activity_logics(modes, key, &[index], participant, None, &facts)?;
-            for (_, record) in created {
-                replicated
-                    .screenshots
-                    .insert((participant, key), (record.id, now + SCREENSHOT_SECONDS));
-                self.queue_activity_entries(vec![(section(vec![record], vec![]), vec![])]);
-            }
-        }
-        let ended: Vec<(u16, u32)> = replicated
-            .screenshots
-            .iter()
-            .filter(|(_, (_, until))| now >= *until)
-            .map(|(&k, _)| k)
-            .collect();
-        for k in ended {
-            if let Some((ghost, _)) = replicated.screenshots.remove(&k)
-                && self.players.objects().get(ghost).is_some()
+        for participant in announced {
+            let live = &replicated.live[&participant];
+            let (key, gm) = (live.key, live.game_mode);
+            let mut calls = vec![HostRpc::GameMode(modes.launcher_call(
+                key,
+                self.players.objects(),
+                gm,
+            )?)];
+            calls.extend(modes.started(key, gm).into_iter().map(HostRpc::Event));
+            if calls.len()
+                > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
             {
-                self.players.remove_entities(&[ghost])?;
-                self.queue_activity_entries(vec![(section(vec![], vec![ghost]), vec![])]);
+                continue;
             }
+            self.outbound.extend_rpcs(calls);
+            if let Some(live) = replicated.live.get_mut(&participant) {
+                live.announce = None;
+            }
+        }
+        // The runs' ends: at once, or a first completion once committed.
+        let ending: Vec<(u16, bool)> = replicated
+            .live
+            .iter()
+            .filter_map(|(&p, l)| {
+                let until = l.ending?;
+                let committed = completed.contains(&l.key);
+                let wanted = l.completed && l.first;
+                (!wanted || committed || now >= until).then_some((p, committed))
+            })
+            .collect();
+        for (participant, committed) in ending {
+            self.activity_end(
+                modes,
+                runs,
+                content,
+                replicated,
+                participant,
+                committed,
+                now,
+            )?;
         }
         let fallback: Vec<u16> = replicated
             .live
@@ -997,11 +1379,36 @@ impl PlayerListener {
             .map(|(&p, _)| p)
             .collect();
         for participant in fallback {
+            replicated.fallbacks = replicated.fallbacks.saturating_add(1);
             tracing::warn!(
+                producer = "activity release",
                 participant,
+                fallback = true,
+                reason = "no leave request",
                 "activity game mode without a leave request; removed"
             );
-            self.activity_left(modes, replicated, participant)?;
+            self.activity_left(replicated, participant, true)?;
+        }
+        // Presence and screenshot logics that ended.
+        let mut ended = vec![];
+        replicated.cooldowns.retain(|_, (ghost, until)| {
+            let keep = now < *until;
+            if !keep {
+                ended.push(*ghost);
+            }
+            keep
+        });
+        replicated.screenshots.retain(|_, (ghost, until)| {
+            let keep = now < *until;
+            if !keep {
+                ended.push(*ghost);
+            }
+            keep
+        });
+        ended.retain(|g| self.players.objects().get(*g).is_some());
+        if !ended.is_empty() {
+            self.players.remove_entities(&ended)?;
+            self.queue_activity_deletion(ended);
         }
         // The drift main logic's chain.
         let chains: Vec<(u16, u32, usize, u16, i32)> = replicated
@@ -1021,7 +1428,7 @@ impl PlayerListener {
             .collect();
         for (participant, key, index, ghost, value) in chains {
             let facts = facts(runs, content, participant, key, value);
-            self.update_activity_logic(modes, key, index, ghost, &facts)?;
+            self.update_activity_logic(modes, key, index, ghost, &facts, &mut replicated.sent)?;
             if let Some(live) = replicated.live.get_mut(&participant) {
                 live.chain = Some((value, now));
             }
@@ -1039,38 +1446,87 @@ impl PlayerListener {
         let departed: Vec<u16> = replicated
             .live
             .keys()
+            .chain(replicated.cooldowns.keys())
+            .chain(replicated.screenshots.keys().map(|(p, _)| p))
             .copied()
             .filter(|p| !participants.contains(p))
+            .collect::<BTreeSet<u16>>()
+            .into_iter()
             .collect();
         for participant in departed {
+            let mut gone = vec![];
             if let Some(live) = replicated.live.remove(&participant) {
-                let mut gone: Vec<u16> = live.logics.values().copied().collect();
+                gone.extend(live.logics.values().copied());
+                gone.extend(live.goals.iter().copied());
+                gone.extend(live.in_mode);
                 gone.push(live.game_mode);
-                gone.retain(|g| self.players.objects().get(*g).is_some());
-                if !gone.is_empty() {
-                    self.players.remove_entities(&gone)?;
-                    self.queue_activity_entries(vec![(section(vec![], gone), vec![])]);
-                }
             }
+            gone.extend(replicated.cooldowns.remove(&participant).map(|c| c.0));
+            replicated.screenshots.retain(|(p, _), (ghost, _)| {
+                let keep = *p != participant;
+                if !keep {
+                    gone.push(*ghost);
+                }
+                keep
+            });
+            gone.retain(|g| self.players.objects().get(*g).is_some());
+            if !gone.is_empty() {
+                tracing::info!(participant, deleted = ?gone, "activity objects of a departed participant deleted");
+                self.players.remove_entities(&gone)?;
+                self.queue_activity_deletion(gone);
+            }
+        }
+        // The gates' notification flags follow the facing test while the
+        // participant stays inside (leaving deletes the logic below).
+        let flags: Vec<(u16, u32, usize, u16)> = replicated
+            .scene
+            .iter()
+            .filter(|&(&(p, key, index), _)| {
+                gate_of(content, modes, key, index)
+                    .and_then(|g| content.activity(key)?.gates.get(g))
+                    .is_some_and(|gate| inside(p, gate.volume))
+            })
+            .map(|(&(p, key, index), &ghost)| (p, key, index, ghost))
+            .collect();
+        for (participant, key, index, ghost) in flags {
+            let facts = scene_facts(runs, content, modes, participant, key, index);
+            self.update_activity_logic(modes, key, index, ghost, &facts, &mut replicated.sent)?;
         }
         let mut wanted: BTreeSet<(u16, u32, usize)> = BTreeSet::new();
         for &participant in &participants {
+            let in_mode = replicated.live.contains_key(&participant);
             for activity in content.activities() {
                 let key = activity.key;
                 let sets = runs.sets(content, participant, key, now);
-                let launch = inside(participant, activity.volume)
+                // `driftcornerlaunchlogic` is server-only (no synchronized,
+                // RPC or client-realm entity; E1285: 0 of 7 drift launches
+                // replicated it): the host model runs its delay.
+                let launch = activity.family == nfs_content::events::activities::Family::SpeedRun
+                    && inside(participant, activity.volume)
                     && !blocked(participant)
-                    && !sets.done
-                    && (activity.family == nfs_content::events::activities::Family::SpeedRun
-                        || sets.armed);
+                    && !sets.done;
                 for (blueprint, member) in [
                     (SPEED_RUN_LAUNCH, launch),
-                    (DRIFT_CORNER_LAUNCH, launch),
                     (REMOVE_ON_EXIT, sets.done),
-                    (ADD_TO_SET, sets.gated),
+                    // Deleted with the launch (the notification's deinit
+                    // leaves the area set); back when the participant's
+                    // mode is gone and it still faces the gate.
+                    (ADD_TO_SET, sets.gated && !in_mode),
                     (DRIFT_CORNER_TIMEOUT, sets.armed),
                 ] {
                     if member && let Some(index) = modes.scene_logic(key, blueprint) {
+                        wanted.insert((participant, key, index));
+                    }
+                }
+                // Each gate's notification logic while the participant is
+                // inside it and not in a mode (E1285: created on the gate's
+                // entry, deleted on its exit and in the launch frame).
+                for gate in &activity.gates {
+                    if inside(participant, gate.volume)
+                        && !blocked(participant)
+                        && !in_mode
+                        && let Some(index) = modes.gate_logic(key, gate.volume)
+                    {
                         wanted.insert((participant, key, index));
                     }
                 }
@@ -1098,9 +1554,16 @@ impl PlayerListener {
             if replicated.scene.contains_key(&(participant, key, index)) {
                 continue;
             }
-            let facts = facts(runs, content, participant, key, 0);
-            let created =
-                self.spawn_activity_logics(modes, key, &[index], participant, None, &facts)?;
+            let facts = scene_facts(runs, content, modes, participant, key, index);
+            let created = self.spawn_activity_logics(
+                modes,
+                key,
+                &[index],
+                participant,
+                None,
+                &facts,
+                &mut replicated.sent,
+            )?;
             for (index, record) in created {
                 replicated
                     .scene
@@ -1108,63 +1571,53 @@ impl PlayerListener {
                 self.queue_activity_entries(vec![(section(vec![record], vec![]), vec![])]);
             }
         }
+        // The values given to logics that no longer exist.
+        let world = self.players.objects();
+        replicated
+            .sent
+            .retain(|ghost, _| world.get(*ghost).is_some());
         Ok(events)
     }
 
-    /// The client left the released game mode: the departure calls, then
-    /// the game mode and its remaining logics deleted.
+    /// The client acknowledged the release (or the fallback ran): the game
+    /// mode and its remaining logics deleted in a section of their own, in
+    /// the next frame the lane allows (E1285: +102…+201 ms after the
+    /// release). No departure call: see the module comment.
     fn activity_left(
         &mut self,
-        modes: &Modes,
         replicated: &mut State,
         participant: u16,
+        fallback: bool,
     ) -> Result<(), replication::Error> {
         let Some(live) = replicated.live.remove(&participant) else {
             return Ok(());
         };
-        let world = self.players.objects();
-        let p = Some(participant);
-        let (key, gm) = (live.key, live.game_mode);
-        let call = |role, method, reference| {
-            modes
-                .state_call(key, world, gm, role, method, reference, Arguments::None)
-                .map(HostRpc::GameMode)
-        };
-        // The event path's departure calls: a completed run's, or an
-        // abandoned, restarted or timed-out one's.
-        let calls = if live.exit.is_none() {
-            vec![
-                call(Role::Root, 4, p)?,
-                call(Role::RootState, 0, p)?,
-                call(Role::Final, 1, p)?,
-            ]
-        } else {
-            vec![
-                call(Role::Root, 7, None)?,
-                call(Role::Final, 1, p)?,
-                call(Role::RootState, 0, p)?,
-                call(Role::Root, 4, p)?,
-            ]
-        };
         let mut gone: Vec<u16> = live.logics.values().copied().collect();
-        gone.push(gm);
+        gone.extend(live.in_mode);
+        gone.push(live.game_mode);
         gone.retain(|g| self.players.objects().get(*g).is_some());
         self.players.remove_entities(&gone)?;
-        tracing::info!(participant, key, game_mode = gm, deleted = ?gone, exit = ?live.exit, "activity game mode left");
-        self.queue_activity_entries(vec![
-            (section(vec![], vec![]), calls),
-            (section(vec![], gone), vec![]),
-        ]);
+        tracing::info!(
+            participant,
+            key = live.key,
+            game_mode = live.game_mode,
+            deleted = ?gone,
+            exit = ?live.exit,
+            fallback,
+            "activity game mode left"
+        );
+        self.queue_activity_deletion(gone);
         Ok(())
     }
 
     /// Release the countdown's goals: the Actor's cleared record and the
-    /// goals' deletion, as one entry (the event path's release).
+    /// goals to delete, for the frame that releases them (the event path's
+    /// release).
     fn release_activity_goals(
         &mut self,
         participant: u16,
         goals: Vec<u16>,
-    ) -> Option<(Section, Vec<HostRpc>)> {
+    ) -> Option<(replication::Record, Vec<u16>)> {
         if goals.is_empty() {
             return None;
         }
@@ -1174,9 +1627,15 @@ impl PlayerListener {
             participant,
             &goals,
         ) {
-            Ok(cleared) => Some((section(vec![cleared], goals), vec![])),
+            Ok(cleared) => Some((cleared, goals)),
             Err(error) => {
-                tracing::warn!(participant, ?error, ?goals, "activity goals not released");
+                tracing::warn!(
+                    producer = "activity replication",
+                    participant,
+                    ?error,
+                    ?goals,
+                    "activity goals not released"
+                );
                 None
             }
         }
@@ -1187,13 +1646,17 @@ impl PlayerListener {
     /// transition (method 0) for a choice or the DNF transition (method 1)
     /// for the time-out, method 1 on the countdown or main state left,
     /// Final method 0, the root's abandon (method 3) unless restarting and
-    /// its release (method 1); the participant's logics and goals go at
-    /// once and the game mode stays until the client leaves it. A repeated
-    /// choice, or one after the release, changes nothing.
+    /// its release (method 1); in the same frame the participant's logics
+    /// and goals go and, as at every official release, the in-game-mode
+    /// logic gives way to the cooldown logic. The game mode stays until the
+    /// client leaves it. A repeated choice, or one after the release,
+    /// changes nothing.
+    #[allow(clippy::too_many_arguments)]
     fn activity_exit(
         &mut self,
         modes: &Modes,
         runs: &mut crate::activities::Runs,
+        content: &crate::activities::Content,
         replicated: &mut State,
         participant: u16,
         exit: Exit,
@@ -1202,7 +1665,7 @@ impl PlayerListener {
         let Some(live) = replicated.live.get_mut(&participant) else {
             return Ok(());
         };
-        if live.exit.is_some() || live.released.is_some() {
+        if live.exit.is_some() || live.released.is_some() || live.ending.is_some() {
             return Ok(());
         }
         let (key, gm) = (live.key, live.game_mode);
@@ -1230,7 +1693,7 @@ impl PlayerListener {
         }
         calls.push(call(Role::Root, 1, None)?);
         let mut gone: Vec<u16> = std::mem::take(&mut live.logics).into_values().collect();
-        gone.retain(|g| self.players.objects().get(*g).is_some());
+        gone.extend(live.in_mode.take());
         let goals = std::mem::take(&mut live.goals);
         live.collision = None;
         live.deadline = None;
@@ -1238,16 +1701,24 @@ impl PlayerListener {
         live.released = Some(now);
         live.phase = Phase::Final;
         runs.abort(participant);
-        self.players.remove_entities(&gone)?;
-        let mut entries = vec![(section(vec![], vec![]), calls)];
+        let mut records = vec![];
+        gone.retain(|g| self.players.objects().get(*g).is_some());
         if !gone.is_empty() {
-            entries.push((section(vec![], gone), vec![]));
+            self.players.remove_entities(&gone)?;
         }
-        if let Some(entry) = self.release_activity_goals(participant, goals) {
-            entries.push(entry);
+        // The release deletes the goals itself.
+        if let Some((cleared, goals)) = self.release_activity_goals(participant, goals) {
+            records.push(cleared);
+            gone.extend(goals);
+        }
+        if let Some(record) = self.activity_presence(content, Presence::Cooldown, participant)? {
+            replicated
+                .cooldowns
+                .insert(participant, (record.id, now + COOLDOWN_S));
+            records.push(record);
         }
         tracing::info!(participant, key, ?exit, "activity exit chosen");
-        self.queue_activity_entries(entries);
+        self.activity_frame(records, gone, calls);
         Ok(())
     }
 }
