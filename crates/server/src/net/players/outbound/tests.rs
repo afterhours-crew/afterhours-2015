@@ -225,6 +225,59 @@ fn a_snapshot_never_joins_a_tail_across_a_later_entry() {
     assert_eq!(order, ["section", "entry", "section"]);
 }
 
+#[test]
+fn output_produced_after_following_entries_waits_for_an_entry_of_the_same_epoch() {
+    let mut outbound = Outbound::default();
+    outbound.push_entry((section(vec![created(9)], vec![]), vec![]));
+    // Within the entry's epoch a section produced now would sort before it,
+    // and a call would not wait for it.
+    let mut same_epoch = outbound.clone();
+    same_epoch.push_section(section(vec![changed(9)], vec![]));
+    same_epoch.push_rpc(fire(9, 1));
+    assert!(matches!(same_epoch.lane_head(), Some(LaneHead::Section(_))));
+    assert_ne!(
+        same_epoch.rpc_blocker().map(|blocker| blocker.kind),
+        Some("entry")
+    );
+    // A client frame's output follows it.
+    outbound.follow_entries();
+    outbound.push_section(section(vec![changed(9)], vec![]));
+    outbound.push_rpc(fire(9, 1));
+    assert!(matches!(outbound.lane_head(), Some(LaneHead::Entry(_))));
+    assert_eq!(outbound.rpc_blocker().unwrap().kind, "entry");
+    let order: Vec<_> = std::iter::from_fn(|| {
+        let ready = outbound.ready(true, true)?;
+        match ready {
+            Ready::Lane => {
+                let kind = match outbound.lane_head()? {
+                    LaneHead::Section(_) => "section",
+                    LaneHead::Entry(_) => "entry",
+                };
+                outbound.pop_lane();
+                Some(kind)
+            }
+            Ready::Rpc => {
+                outbound.rpcs.pop_front();
+                Some("rpc")
+            }
+        }
+    })
+    .collect();
+    assert_eq!(order, ["entry", "section", "rpc"]);
+    // Entries of earlier epochs already precede it: no new epoch.
+    let mut outbound = Outbound::default();
+    outbound.push_entry((section(vec![changed(9)], vec![]), vec![]));
+    outbound.seal();
+    let barrier = outbound.barrier();
+    outbound.follow_entries();
+    assert_eq!(outbound.barrier(), barrier);
+    // Without waiting entries nothing changes either.
+    let mut outbound = Outbound::default();
+    let barrier = outbound.barrier();
+    outbound.follow_entries();
+    assert_eq!(outbound.barrier(), barrier);
+}
+
 /// A deterministic generator for the seeded cases (no new dependency).
 struct Seeded(u64);
 impl Seeded {

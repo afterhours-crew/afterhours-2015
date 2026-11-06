@@ -3629,26 +3629,16 @@ impl Listener for PlayerListener {
         }
         // Earlier transitions may own objects whose creation has not yet
         // reached the host. All output from this later frame must follow
-        // those entries, including motion and callbacks naming the objects.
-        // Keep older replication/RPC queues in place: their calls may need to
-        // precede a deletion in one of the earlier entries.
-        if !self.outbound.entries.is_empty() {
-            let mut ordered = Vec::new();
-            for section in sections.drain(..).chain(deferred_sections.drain(..)) {
-                match admitted_entries(section, Vec::new()) {
-                    Ok(batch) => ordered.extend(batch),
-                    Err(error) => return self.refuse(error),
-                }
-            }
-            if !responses.is_empty() {
-                match admitted_entries(returning::empty_section(), std::mem::take(&mut responses)) {
-                    Ok(batch) => ordered.extend(batch),
-                    Err(error) => return self.refuse(error),
-                }
-            }
-            ordered.extend(entries);
-            entries = ordered;
-        }
+        // those entries, including motion and callbacks naming the objects:
+        // its sections queue behind them in the section/entry FIFO and its
+        // calls wait for them (see `outbound`). Older replication/RPC queues
+        // stay in place: their calls may need to precede a deletion in one
+        // of the earlier entries. The frame's output keeps its kinds; turned
+        // into entries, as the flush once needed, every client frame became
+        // a barrier for later calls while one entry waited, and with the
+        // session full the entries outgrew their bound and refused client
+        // frames while race answers waited behind them.
+        self.outbound.follow_entries();
         let section_slots = self
             .outbound
             .section_slots(sections.iter().chain(&deferred_sections));

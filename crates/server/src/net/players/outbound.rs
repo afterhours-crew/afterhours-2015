@@ -170,6 +170,11 @@ impl<T> Lane<T> {
     pub(in crate::net) fn front_stamp(&self) -> Option<Stamp> {
         self.items.front().map(|stamped| stamped.stamp)
     }
+    /// Every item's stamp, front first.
+    #[cfg(test)]
+    pub(in crate::net) fn stamps(&self) -> Vec<Stamp> {
+        self.items.iter().map(|stamped| stamped.stamp).collect()
+    }
     fn back_stamp(&self) -> Option<Stamp> {
         self.items.back().map(|stamped| stamped.stamp)
     }
@@ -255,6 +260,18 @@ impl Outbound {
     pub(in crate::net) fn seal(&mut self) {
         debug_assert!(self.epoch < u64::MAX, "outbound epoch overflow");
         self.epoch = self.epoch.saturating_add(1);
+    }
+    /// Make output produced from now on follow every waiting entry. Within
+    /// one epoch a section sorts before an entry produced earlier and a call
+    /// does not wait for it, so an entry of the current epoch ends it.
+    pub(in crate::net) fn follow_entries(&mut self) {
+        if self
+            .entries
+            .back_stamp()
+            .is_some_and(|stamp| stamp.epoch == self.epoch)
+        {
+            self.seal();
+        }
     }
     /// The clock recorded with items produced from now on.
     pub(in crate::net) fn set_clock(&mut self, now_ms: u64) {

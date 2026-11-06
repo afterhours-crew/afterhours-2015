@@ -310,32 +310,36 @@ mod tests {
         let (mut listener, mut host, _, sample, wire) = unpublished_traffic();
         let queued = listener.outbound.entries.clone();
         let before = listener.players.objects().snapshot();
+        // The frame's motion takes a section slot behind the queued
+        // creation (it no longer becomes an entry), so a full section queue
+        // refuses it.
         listener
             .outbound
-            .resize_entries(MAX_PENDING, (returning::empty_section(), Vec::new()));
-        let blocked = listener.outbound.entries.clone();
+            .resize_sections(MAX_PENDING, returning::empty_section());
+        let blocked = listener.outbound.sections.clone();
         assert!(!listener.frame(Queued {
             advertised: None,
             frame: 0,
             data: wire.span()
         }));
         assert_eq!(listener.players.objects().snapshot(), before);
-        assert_eq!(listener.outbound.entries, blocked);
-        assert!(listener.outbound.sections.is_empty() && listener.outbound.rpcs.is_empty());
-        listener.outbound.entries = queued.clone();
+        assert_eq!(listener.outbound.sections, blocked);
+        assert_eq!(listener.outbound.entries, queued);
+        assert!(listener.outbound.rpcs.is_empty());
+        listener.outbound.sections.clear();
         assert!(listener.frame(Queued {
             advertised: None,
             frame: 0,
             data: wire.span()
         }));
-        assert_eq!(
-            listener
-                .outbound
-                .entries
-                .iter()
-                .take(queued.len())
-                .collect::<Vec<_>>(),
-            queued.iter().collect::<Vec<_>>()
+        assert_eq!(listener.outbound.entries, queued);
+        assert!(!listener.outbound.sections.is_empty());
+        assert!(
+            matches!(
+                listener.outbound.lane_head(),
+                Some(crate::net::players::outbound::LaneHead::Entry(_))
+            ),
+            "the creation leaves first"
         );
         test_wire::flush(&mut listener, &mut host).unwrap();
         // A repeated sample after publication follows the ordinary queue path.

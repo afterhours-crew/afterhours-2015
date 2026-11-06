@@ -365,17 +365,42 @@ fn scene_change(h: &Harness, scene: u16) -> Section {
     .remove(0)
 }
 
-/// E1282 1a: race answers must not wait for unrelated lifecycle output.
-/// Lifecycle inflow runs all race long (state changes standing in for pacing
-/// and waypoint-goal progress every 250 ms; traffic-like entries every
-/// 333 ms outside the backlog window), and from 10 s to 20 s a producer
-/// keeps the listener's section queue near its bound with unrelated
-/// non-coalescible sections at 30 per second, so the session queue sits at
-/// its bound. Crossings inside that window are answered within the bound;
-/// before, notifications waited for a section queue that later inflow kept
-/// non-empty (20.7 s and 20.1 s live).
-#[test]
-fn race_progress_reaches_the_wire_under_lifecycle_inflow_and_a_full_session() {
+/// The load of one lifecycle flow run (offsets in ms from the start).
+struct Lifecycle {
+    /// While a producer adds unrelated non-coalescible sections, up to one
+    /// per client frame, so the session queue sits at its bound.
+    backlog: std::ops::Range<u64>,
+    /// The listener section queue depth the producer keeps.
+    depth: usize,
+    /// Whether traffic-like entries keep coming during the backlog.
+    entries_in_backlog: bool,
+    /// One more entry (a crash-like transition) at this offset.
+    entry_at: Option<u64>,
+}
+
+/// What a lifecycle flow run measured.
+struct Measured {
+    /// Each crossing's racer and its delay to the wire.
+    answered: Vec<(u16, u64)>,
+    racers: Vec<u16>,
+    forced: usize,
+    entries_made: usize,
+    entries_left: usize,
+    session_full: usize,
+    /// The most entries the listener held at once.
+    peak_entries: usize,
+    outbound: (usize, usize, usize),
+}
+
+/// Thirty seconds of a race with client frames every 33 ms (the human and
+/// its delegated opponent at about 55 m/s), crossings every 2 s alternating
+/// between them, scene state changes standing in for pacing and
+/// waypoint-goal progress every 250 ms, traffic-like entries every 350 ms
+/// and the `load`'s backlog. Every crossing must be answered on the wire
+/// within the bound, no client frame may be refused, the session must keep
+/// sending queued notifications, and entries leave in production order,
+/// never ahead of an earlier section.
+fn lifecycle_flow(load: Lifecycle) -> Measured {
     let mut h = harness_with_map();
     let p = h.participant;
     let opponent = h.race().ai.as_ref().unwrap().racers.members[0].ids;
@@ -396,26 +421,31 @@ fn race_progress_reaches_the_wire_under_lifecycle_inflow_and_a_full_session() {
         .collect();
     assert!(unrelated.len() >= 4, "{unrelated:?}");
     let start = now0.div_ceil(1000) * 1000;
-    let backlog = (start + 10_000)..(start + 20_000);
-    let mut crossings = vec![
-        (
-            start + 12_000,
-            h.checkpoint(6, (start + 12_000) as f64 / 1000.),
-            p,
-        ),
-        (
-            start + 15_000,
-            ai::checkpoint(&h, opponent.vehicle, 6, (start + 15_000) as f64 / 1000.),
-            opponent.participant,
-        ),
-    ];
+    let backlog = (start + load.backlog.start)..(start + load.backlog.end);
+    let mut crossings: Vec<_> = (1..15u64)
+        .map(|n| {
+            let at = start + n * 2_000;
+            let seconds = at as f64 / 1000.;
+            if n % 2 == 1 {
+                (at, h.checkpoint(6, seconds), p)
+            } else {
+                (
+                    at,
+                    ai::checkpoint(&h, opponent.vehicle, 6, seconds),
+                    opponent.participant,
+                )
+            }
+        })
+        .collect();
+    let racers: Vec<u16> = crossings.iter().map(|(_, _, racer)| *racer).collect();
     crossings.reverse();
     let mut waiting: Option<(u64, u16)> = None;
     let mut answered = Vec::new();
     let mut last_rpc_send = start;
-    let mut entries_made = 0;
+    let (mut entries_made, mut entries_left) = (0, 0);
     let mut forced = 0;
     let mut session_full = 0;
+    let mut peak_entries = 0;
     let mut frame = 0u32;
     let mut next_tick = start;
     let mut now = start;
@@ -450,12 +480,18 @@ fn race_progress_reaches_the_wire_under_lifecycle_inflow_and_a_full_session() {
                 frame: frame as u16,
                 data: wire.span(),
             }),
-            "client frame {frame} refused at {now} ms: {:?}",
-            h.listener.last_error
+            "client frame {frame} refused at {now} ms: {:?} (listener {:?} \
+             sections/entries/calls, refusals {:?})",
+            h.listener.last_error,
+            h.listener.outbound.len(),
+            h.listener.refusals,
         );
-        // The backlog producer: unrelated sections at 30 per second, keeping
-        // room for the client's frames as producers check their own bound.
-        if backlog.contains(&now) && h.listener.outbound.sections.len() + 4 < MAX_PENDING {
+        // The backlog producer: unrelated sections, keeping its queue depth
+        // (and so room for the client's frames, as producers check their
+        // own bound).
+        let (sections, entries, _) = h.listener.outbound.len();
+        peak_entries = peak_entries.max(entries);
+        if backlog.contains(&now) && sections < load.depth {
             let change = scene_change(&h, unrelated[3]);
             h.listener.outbound.push_section(change);
             forced += 1;
@@ -471,14 +507,36 @@ fn race_progress_reaches_the_wire_under_lifecycle_inflow_and_a_full_session() {
                 let change = scene_change(&h, unrelated[1 + (offset / 250 % 2) as usize]);
                 h.listener.outbound.push_section(change);
             }
-            if offset.is_multiple_of(350) && !backlog.contains(&next_tick) {
+            if offset.is_multiple_of(350)
+                && (load.entries_in_backlog || !backlog.contains(&next_tick))
+            {
                 let change = scene_change(&h, unrelated[0]);
                 h.listener.queue_entries([(change, Vec::new())]);
                 entries_made += 1;
             }
+            if load.entry_at == Some(offset) {
+                let change = scene_change(&h, unrelated[2]);
+                h.listener.queue_entries([(change, Vec::new())]);
+                entries_made += 1;
+            }
             h.listener.advance_events(next_tick).unwrap();
+            let entries_before = h.listener.outbound.entries.stamps();
             crate::net::players::test_wire::flush(&mut h.listener, &mut host)
                 .unwrap_or_else(|refused| panic!("flush refused at {next_tick}: {refused:?}"));
+            // Entries leave from the front, each after every section
+            // produced before it.
+            let entries_after = h.listener.outbound.entries.stamps();
+            let left = entries_before.len() - entries_after.len();
+            assert_eq!(entries_before[left..], entries_after[..]);
+            if let Some(last) = entries_before[..left].last()
+                && let Some(section) = h.listener.outbound.sections.stamps().first()
+            {
+                assert!(
+                    section > last,
+                    "an entry left ahead of an earlier section at {next_tick} ms"
+                );
+            }
+            entries_left += left;
             if host.replication_progress().1 == nfs_world::session::MAX_REPLICATION_QUEUE {
                 session_full += 1;
             }
@@ -518,26 +576,143 @@ fn race_progress_reaches_the_wire_under_lifecycle_inflow_and_a_full_session() {
         }
         now += FRAME_MS;
     }
-    eprintln!(
-        "lifecycle flow: crossing latencies {answered:?}, {forced} backlog sections, \
-         {entries_made} entries, {session_full} ticks with a full session"
-    );
-    assert_eq!(h.listener.refused, 0);
-    assert_eq!(
-        answered.iter().map(|(racer, _)| *racer).collect::<Vec<_>>(),
-        [p, opponent.participant]
-    );
-    assert!(forced >= 100, "{forced} backlog sections");
+    assert_eq!(h.listener.refused, 0, "{:?}", h.listener.refusals);
+    Measured {
+        answered,
+        racers,
+        forced,
+        entries_made,
+        entries_left,
+        session_full,
+        peak_entries,
+        outbound: h.listener.outbound.len(),
+    }
+}
+
+impl Measured {
+    fn report(&self, name: &str) {
+        eprintln!(
+            "{name}: crossing latencies {:?}, {} backlog sections, {} entries made, \
+             {} left, peak {} waiting, {} ticks with a full session, left over {:?}",
+            self.answered,
+            self.forced,
+            self.entries_made,
+            self.entries_left,
+            self.peak_entries,
+            self.session_full,
+            self.outbound
+        );
+    }
+    /// Every crossing was answered (the bound is checked as it runs).
+    fn answered_every_crossing(&self) {
+        assert_eq!(
+            self.answered
+                .iter()
+                .map(|(racer, _)| *racer)
+                .collect::<Vec<_>>(),
+            self.racers
+        );
+    }
+}
+
+/// E1282 1a: race answers must not wait for unrelated lifecycle output.
+/// From 10 s to 20 s a producer keeps the listener's section queue near its
+/// bound with unrelated non-coalescible sections at up to 30 per second, so
+/// the session queue sits at its bound. Crossings in that window are
+/// answered within the bound; before, notifications waited for a section
+/// queue that later inflow kept non-empty (20.7 s and 20.1 s live).
+/// Traffic-like entries pause in that window: an entry is a barrier for
+/// every later call, so one produced behind a lane this deep holds the next
+/// answer for the lane's length (see the single-entry case below).
+#[test]
+fn race_progress_reaches_the_wire_under_lifecycle_inflow_and_a_full_session() {
+    let measured = lifecycle_flow(Lifecycle {
+        backlog: 10_000..20_000,
+        depth: MAX_PENDING - 4,
+        entries_in_backlog: false,
+        entry_at: None,
+    });
+    measured.report("lifecycle flow");
+    measured.answered_every_crossing();
     assert!(
-        session_full >= 100,
-        "{session_full} ticks with a full session"
+        measured.forced >= 100,
+        "{} backlog sections",
+        measured.forced
     );
-    // Ten seconds after the backlog, everything has drained in order.
-    let (sections, entries, calls) = h.listener.outbound.len();
+    assert!(
+        measured.session_full >= 100,
+        "{} ticks with a full session",
+        measured.session_full
+    );
+    // Ten seconds after the backlog, every entry made has left, in order.
+    assert_eq!(measured.entries_left, measured.entries_made);
+    let (sections, entries, calls) = measured.outbound;
     assert!(
         sections < 4 && entries < 4 && calls < 4,
         "{sections} {entries} {calls}"
     );
+}
+
+/// Traffic-like entries keep coming every 350 ms while the session sits at
+/// its bound for the whole race and the listener lane stays shallow: each
+/// entry leaves within a few ticks, crossings are answered within the bound,
+/// and the entries do not accumulate.
+#[test]
+fn race_progress_reaches_the_wire_while_entries_flow_into_a_full_session() {
+    let measured = lifecycle_flow(Lifecycle {
+        backlog: 0..30_000,
+        depth: 3,
+        entries_in_backlog: true,
+        entry_at: None,
+    });
+    measured.report("entry flow");
+    measured.answered_every_crossing();
+    assert!(
+        measured.session_full >= 400,
+        "{} ticks with a full session",
+        measured.session_full
+    );
+    assert!(
+        measured.entries_made >= 80,
+        "{} entries",
+        measured.entries_made
+    );
+    assert!(
+        measured.peak_entries <= 2,
+        "{} entries",
+        measured.peak_entries
+    );
+    assert!(measured.entries_made - measured.entries_left <= 1);
+}
+
+/// One entry waiting behind a deep lane must not turn the client's later
+/// frames into entries. A crash-like entry joins a listener lane near its
+/// bound while the session is full; it leaves after the lane ahead of it.
+/// When a frame's motion and calls became entries while any entry waited,
+/// every 33 ms frame queued one more entry behind it than the 50 ms tick
+/// could take, the entries reached their bound and refused client frames,
+/// and race answers waited behind the chain.
+#[test]
+fn a_waiting_entry_does_not_chain_client_frames_behind_it() {
+    let measured = lifecycle_flow(Lifecycle {
+        backlog: 10_000..20_000,
+        depth: MAX_PENDING - 4,
+        entries_in_backlog: false,
+        entry_at: Some(12_100),
+    });
+    measured.report("single entry flow");
+    measured.answered_every_crossing();
+    assert!(
+        measured.session_full >= 100,
+        "{} ticks with a full session",
+        measured.session_full
+    );
+    assert!(
+        measured.peak_entries <= 6,
+        "{} entries",
+        measured.peak_entries
+    );
+    assert_eq!(measured.entries_left, measured.entries_made);
 }
 
 /// Traffic, rival and crash entries no longer freeze the event step: it
