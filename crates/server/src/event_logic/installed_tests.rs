@@ -388,6 +388,15 @@ fn installed_story_results_complete_by_their_authored_result_paths() {
         .unwrap();
     assert_eq!(won.tag, crate::progression::results::POSITION_TAG);
     assert_eq!(won.any, [(Compare::Equal, 1)]);
+    // Obj05's fork sends `build_01_obj05_pho_feedback01_goodresult_over200_01`
+    // on a win and `..._badresult_under180_01` otherwise.
+    let mut hashes: Vec<_> = rule(2_727_428_630_761_356_406)
+        .feedback
+        .iter()
+        .map(|f| f.hash)
+        .collect();
+    hashes.sort_unstable();
+    assert_eq!(hashes, [225_512_963, 788_635_815]);
 }
 
 /// The drift families' score and result-analysis logics compile from the

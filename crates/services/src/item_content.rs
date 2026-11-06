@@ -11,6 +11,7 @@
 //! V8 explicitly opts in supported body-kit offers and their owned child trees.
 //! V9 adds explicit owned REP rewards; older formats grant no such items.
 //! V10 adds explicit car offers; older formats never infer purchasable cars.
+//! V11 adds story unlocks: parts an authored objective completion offers.
 //! No format accepts captured
 //! instances, player ids or reply envelopes.
 use crate::{ContentError, SUPPORTED_BUILD_SHA256 as BUILD};
@@ -32,6 +33,7 @@ pub const FITMENT_VERSION: u8 = 7;
 pub const BODY_KIT_VERSION: u8 = 8;
 pub const REP_REWARD_VERSION: u8 = 9;
 pub const CAR_OWNERSHIP_VERSION: u8 = 10;
+pub const STORY_UNLOCK_VERSION: u8 = 11;
 pub const MAX_STORE_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -103,7 +105,7 @@ impl ItemContent {
     }
     pub fn from_json(value: &Value) -> Result<Self, ContentError> {
         if value["version"].as_u64().is_some_and(|v| {
-            (u64::from(INVENTORY_VERSION)..=u64::from(CAR_OWNERSHIP_VERSION)).contains(&v)
+            (u64::from(INVENTORY_VERSION)..=u64::from(STORY_UNLOCK_VERSION)).contains(&v)
         }) {
             return Self::inventory_from_json(value);
         }
@@ -186,6 +188,9 @@ impl ItemContent {
         }
         if version >= CAR_OWNERSHIP_VERSION {
             expected.push("car_offers");
+        }
+        if version >= STORY_UNLOCK_VERSION {
+            expected.push("story_unlocks");
         }
         fields(value, &expected)?;
         if value["format"] != FORMAT || value["build_sha256"] != BUILD {
@@ -344,6 +349,28 @@ impl ItemContent {
                     .map_err(|_| ContentError::Invalid)?,
             );
         }
+        if version >= STORY_UNLOCK_VERSION {
+            let rows = value["story_unlocks"]
+                .as_array()
+                .filter(|r| r.len() <= MAX_COLLECTION)
+                .ok_or(ContentError::Invalid)?;
+            let rows = rows
+                .iter()
+                .map(|row| {
+                    fields(row, &["definition", "objective"])?;
+                    Ok((
+                        row["objective"].as_u64().ok_or(ContentError::Invalid)?,
+                        guid(&row["definition"])?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, ContentError>>()?;
+            item_unlocks = Some(
+                item_unlocks
+                    .ok_or(ContentError::Invalid)?
+                    .with_story(&inventory, rows)
+                    .map_err(|_| ContentError::Invalid)?,
+            );
+        }
         let body_kits = if version >= BODY_KIT_VERSION {
             guids(&value["body_kits"])?
         } else {
@@ -362,9 +389,9 @@ impl ItemContent {
                     || (definition.class == DefinitionClass::BodyKitItemData
                         && body_kits.contains(guid)))
                     || (!definition.flags.purchasable
-                        && !item_unlocks
-                            .as_ref()
-                            .is_some_and(|p| p.requirements().contains_key(guid)))
+                        && !item_unlocks.as_ref().is_some_and(|p| {
+                            p.requirements().contains_key(guid) || p.is_story(guid)
+                        }))
                 {
                     return Err(ContentError::Invalid);
                 }
@@ -577,6 +604,20 @@ impl ItemContent {
                         .collect::<Vec<_>>()
                 );
             }
+            if let Some(story) = self
+                .purchase_offers
+                .as_ref()
+                .and_then(|o| o.item_unlocks())
+                .and_then(|p| p.story())
+            {
+                document["version"] = json!(STORY_UNLOCK_VERSION);
+                document["story_unlocks"] = json!(
+                    story
+                        .iter()
+                        .map(|(o, g)| json!({"definition":hex(g),"objective":o}))
+                        .collect::<Vec<_>>()
+                );
+            }
             return document;
         }
         let definitions: Vec<_> = self
@@ -723,6 +764,78 @@ mod tests {
                 .item_unlocks()
                 .unwrap()
                 .rewards()
+                .is_none()
+        );
+    }
+    #[test]
+    fn v11_story_unlocks_make_story_parts_valid_offers_and_round_trip() {
+        let mut value = inventory_document();
+        value["version"] = json!(STORY_UNLOCK_VERSION);
+        value["initial_definitions"] = json!([]);
+        value["definitions"][0]["class"] = json!("IntakeManifoldItemData");
+        value["definitions"][0]["quantity"] = json!(1);
+        value["definitions"][0]["flags"]["requires_owner"] = json!(true);
+        value["definitions"][0]["flags"]["purchasable"] = json!(false);
+        for name in [
+            "body_kits",
+            "vehicle_scopes",
+            "part_locations",
+            "item_unlocks",
+            "fitment_restrictions",
+            "rep_rewards",
+            "car_offers",
+        ] {
+            value[name] = json!([]);
+        }
+        value["category_unlocks"] = Value::Null;
+        value["purchase_offers"] = json!(["11111111111111111111111111111111"]);
+        value["purchase_requirements"] =
+            json!([{"definition":"11111111111111111111111111111111","minimum_rep_score":0}]);
+        value["story_unlocks"] = json!([{"definition":"11111111111111111111111111111111","objective":2_320_741_721_389_474_841u64}]);
+        let parsed = ItemContent::from_json(&value).unwrap();
+        assert_eq!(parsed.to_json(), value);
+        let unlocks = parsed.purchase_offers().unwrap().item_unlocks().unwrap();
+        assert!(unlocks.is_story(&[0x11; 16]));
+        assert_eq!(
+            unlocks
+                .story_grants(2_320_741_721_389_474_841)
+                .collect::<Vec<_>>(),
+            [&[0x11; 16]]
+        );
+        for mutation in 0..9 {
+            let mut bad = value.clone();
+            match mutation {
+                0 => {
+                    bad.as_object_mut().unwrap().remove("story_unlocks");
+                }
+                // An offer of a story-only part needs its story row.
+                1 => bad["story_unlocks"] = json!([]),
+                2 => bad["story_unlocks"][0]["definition"] = json!("22".repeat(16)),
+                3 => bad["definitions"][0]["flags"]["purchasable"] = json!(true),
+                4 => {
+                    let row = bad["story_unlocks"][0].clone();
+                    bad["story_unlocks"].as_array_mut().unwrap().push(row);
+                }
+                5 => bad["purchase_requirements"][0]["minimum_rep_score"] = json!(25),
+                6 => bad["story_unlocks"][0]["objective"] = json!(0),
+                7 => bad["version"] = json!(CAR_OWNERSHIP_VERSION),
+                _ => bad["initial_definitions"] = json!(["11111111111111111111111111111111"]),
+            }
+            assert!(ItemContent::from_json(&bad).is_err(), "mutation {mutation}");
+        }
+        // Version 10 documents load unchanged, without a story set.
+        value["version"] = json!(CAR_OWNERSHIP_VERSION);
+        value.as_object_mut().unwrap().remove("story_unlocks");
+        value["definitions"][0]["flags"]["purchasable"] = json!(true);
+        let parsed = ItemContent::from_json(&value).unwrap();
+        assert_eq!(parsed.to_json(), value);
+        assert!(
+            parsed
+                .purchase_offers()
+                .unwrap()
+                .item_unlocks()
+                .unwrap()
+                .story()
                 .is_none()
         );
     }

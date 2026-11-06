@@ -47,8 +47,14 @@ impl Policy {
         categories: Option<&crate::category_unlocks::Policy>,
         parts: Option<&crate::item_unlocks::Policy>,
     ) -> Result<(), Error> {
+        // Story offers announce their part like REP offers do.
         if self.controller != categories.map(|p| p.controller)
-            || parts.is_none_or(|p| p.requirements.keys().any(|g| !self.parts.contains_key(g)))
+            || parts.is_none_or(|p| {
+                p.requirements
+                    .keys()
+                    .chain(p.story().into_iter().flatten().map(|(_, g)| g))
+                    .any(|g| !self.parts.contains_key(g))
+            })
         {
             return Err(Error::Config);
         }
@@ -89,6 +95,21 @@ impl Policy {
             parts,
             rules,
         })
+    }
+
+    /// The part's ItemData id and every part message its first offer sends
+    /// (a part rule fires when the id's membership equals `include`).
+    pub fn part_messages(&self, guid: &Guid) -> Option<(u32, Vec<u32>)> {
+        let id = *self.parts.get(guid)?;
+        let hashes = self
+            .rules
+            .iter()
+            .filter_map(|(&hash, rule)| match rule {
+                Trigger::Part { include, ids } if ids.contains(&id) == *include => Some(hash),
+                _ => None,
+            })
+            .collect();
+        Some((id, hashes))
     }
 
     pub fn pending(&self, table: Option<&Table>) -> Result<Vec<Pending>, Error> {

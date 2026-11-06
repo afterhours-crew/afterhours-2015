@@ -283,6 +283,7 @@ fn sqlite_restart_and_inventory_reply_preserve_exact_grants() {
         None,
         None,
         Some(&policy()),
+        None,
     )
     .unwrap()
     .unwrap();
@@ -424,4 +425,167 @@ fn concurrent_grants_converge_and_invalid_policies_fail_closed() {
     }
     let bad = Policy::new(&catalog(), [([2; 16], 24)]).unwrap();
     assert!(offers().with_item_unlocks(bad).is_err());
+}
+
+/// The catalog above plus one story-only part, `[4; 16]`.
+fn story_catalog() -> InventoryCatalog {
+    let base = catalog();
+    let part = Definition {
+        class: DefinitionClass::IntakeManifoldItemData,
+        ..base.definition(&[2; 16]).unwrap().clone()
+    };
+    InventoryCatalog::new(
+        base.definitions()
+            .map(|(g, d)| (*g, d.clone()))
+            .chain([([4; 16], part)]),
+        vec![[1; 16]],
+    )
+    .unwrap()
+}
+fn story_policy() -> Policy {
+    policy()
+        .with_story(&story_catalog(), [(77, [4; 16])])
+        .unwrap()
+}
+fn story_offers() -> purchase::Offers {
+    let catalog = story_catalog();
+    purchase::Offers::new([[2; 16], [3; 16], [4; 16]])
+        .unwrap()
+        .with_vehicle_scopes(&catalog, [([1; 16], vec![[2; 16], [3; 16], [4; 16]])])
+        .unwrap()
+        .with_part_policy(&catalog, [], [([2; 16], 25), ([3; 16], 50), ([4; 16], 0)])
+        .unwrap()
+        .with_item_unlocks(story_policy())
+        .unwrap()
+}
+
+#[test]
+fn a_story_grant_is_an_ownerless_offer_buyable_only_once_granted() {
+    let repo = MemoryRepository::default();
+    let catalog = story_catalog();
+    let other = score(&repo, account(2), 0);
+    let before = score(&repo, account(1), 0);
+    let request = PurchaseRequest {
+        sequence: 3,
+        owner: 10,
+        selection: PurchaseSelection::Definitions(vec![[4; 16]]),
+    };
+    // Not granted: a story-only part is not for sale, whatever the REP.
+    assert_eq!(
+        purchase::buy(
+            &repo,
+            account(1),
+            &catalog,
+            &story_offers(),
+            &request,
+            Timestamp(3)
+        )
+        .err(),
+        Some(purchase::Error::Rejected(purchase::Reason::Offer))
+    );
+    let policy = story_policy();
+    assert!(
+        policy
+            .story_operations(&before, &catalog, 78)
+            .unwrap()
+            .is_empty()
+    );
+    let ops = policy.story_operations(&before, &catalog, 77).unwrap();
+    let [Op::SetTable(_, _), Op::Insert(record)] = ops.as_slice() else {
+        panic!("{ops:?}")
+    };
+    // The official shape (E1026 flow 9): owner 0, state 4, the definition's
+    // prices and default derived bytes, no children.
+    assert_eq!(
+        (
+            record.definition.0,
+            record.owner,
+            record.state,
+            record.buy_price,
+            record.sell_price,
+            record.derived.clone()
+        ),
+        ([4; 16], None, items::PURCHASABLE, 19, 9, vec![])
+    );
+    assert!(record.default_items.is_empty() && record.sub_items.is_empty());
+    // Ids come from the shared purchase allocator, past every existing item.
+    assert!(record.id > *before.items.keys().next_back().unwrap());
+    repo.apply(
+        account(1),
+        &Batch {
+            id: 5000 + before.generation,
+            expected_generation: before.generation,
+            ops,
+        },
+        Timestamp(3),
+    )
+    .unwrap();
+    let granted = repo.snapshot(account(1)).unwrap();
+    assert!(Policy::granted(&granted, &[4; 16]));
+    // Already offered: nothing more.
+    assert!(
+        policy
+            .story_operations(&granted, &catalog, 77)
+            .unwrap()
+            .is_empty()
+    );
+    let offer = granted
+        .items
+        .values()
+        .find(|i| i.definition.0 == [4; 16])
+        .unwrap()
+        .id;
+    let bought = purchase::buy(
+        &repo,
+        account(1),
+        &catalog,
+        &story_offers(),
+        &PurchaseRequest {
+            selection: PurchaseSelection::Items(vec![offer.get()]),
+            ..request
+        },
+        Timestamp(4),
+    )
+    .unwrap();
+    // Owned instance plus an atomic re-offer (E1285 470.123/471.123 s).
+    assert_eq!(bought.items.items[&offer.get()].owner, 10);
+    assert_eq!(bought.items.items[&offer.get()].state, items::OWNED);
+    assert_eq!(bought.snapshot.items.len(), granted.items.len() + 1);
+    assert!(Policy::granted(&bought.snapshot, &[4; 16]));
+    assert!(
+        policy
+            .story_operations(&bought.snapshot, &catalog, 77)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(repo.snapshot(account(2)).unwrap(), other);
+}
+
+#[test]
+fn story_rows_follow_the_offer_contract_and_stay_apart_from_rep_unlocks() {
+    let catalog = story_catalog();
+    for rows in [
+        vec![(77, [2; 16])], // a REP unlock
+        vec![(77, [1; 16])], // the car, an initial definition
+        vec![(77, [9; 16])], // unknown
+        vec![(0, [4; 16])],  // no objective
+        vec![(77, [4; 16]), (77, [4; 16])],
+    ] {
+        assert!(policy().with_story(&catalog, rows).is_err());
+    }
+    let too_many = (0..=MAX_STORY_PER_OBJECTIVE).map(|_| (77, [4; 16]));
+    assert!(policy().with_story(&catalog, too_many).is_err());
+    // Two objectives may each grant the definition.
+    let policy = policy()
+        .with_story(&catalog, [(78, [4; 16]), (77, [4; 16])])
+        .unwrap();
+    assert_eq!(policy.story().unwrap(), [(78, [4; 16]), (77, [4; 16])]);
+    // A story offer must carry no REP requirement of its own.
+    let bad = purchase::Offers::new([[2; 16], [3; 16], [4; 16]])
+        .unwrap()
+        .with_vehicle_scopes(&catalog, [([1; 16], vec![[2; 16], [3; 16], [4; 16]])])
+        .unwrap()
+        .with_part_policy(&catalog, [], [([2; 16], 25), ([3; 16], 50), ([4; 16], 5)])
+        .unwrap();
+    assert!(bad.with_item_unlocks(story_policy()).is_err());
 }

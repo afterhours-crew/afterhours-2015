@@ -319,11 +319,12 @@ pub fn answer_load_with_policy(
     unlocks: Option<&crate::category_unlocks::Policy>,
 ) -> Result<Option<Reply>, Error> {
     answer_load_with_unlocks(
-        request, repository, account, catalog, first_id, now, tables, unlocks, None,
+        request, repository, account, catalog, first_id, now, tables, unlocks, None, None,
     )
 }
 
-/// Reconcile category and item grants before exposing the final inventory.
+/// Reconcile category and item grants, then story offers completed before
+/// their grant existed, before exposing the final inventory.
 #[allow(clippy::too_many_arguments)]
 pub fn answer_load_with_unlocks(
     request: &[u8],
@@ -335,6 +336,7 @@ pub fn answer_load_with_unlocks(
     tables: Option<&crate::persistent::Catalog>,
     unlocks: Option<&crate::category_unlocks::Policy>,
     items: Option<&crate::item_unlocks::Policy>,
+    story: Option<crate::story::unlocks::AtLoad<'_>>,
 ) -> Result<Option<Reply>, Error> {
     let request = Request::decode(request)?;
     if request.operation != items::LOAD_INVENTORY {
@@ -356,7 +358,23 @@ pub fn answer_load_with_unlocks(
         Some(policy) => policy.ensure(repository, account, catalog, snapshot, now)?,
         None => snapshot,
     };
-    let persistent = if unlocks.is_some() || items.is_some() {
+    let reconcile = story.is_some();
+    let snapshot = match story {
+        Some(load) => {
+            let (snapshot, dropped) = load.story.ensure_unlocks(
+                repository,
+                account,
+                catalog,
+                load.unlocks,
+                snapshot,
+                now,
+            )?;
+            load.dropped.extend(dropped);
+            snapshot
+        }
+        None => snapshot,
+    };
+    let persistent = if unlocks.is_some() || items.is_some() || reconcile {
         tables
             .map(|t| t.view(&snapshot).map(std::sync::Arc::new))
             .transpose()?

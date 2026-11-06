@@ -14,12 +14,25 @@
 use crate::Error;
 use crate::scan::Assets;
 use nfs_frostbite::ebx::{Fields, Object, Value};
-use nfs_services::item_content::{CAR_OWNERSHIP_VERSION, FORMAT, ItemContent};
+use nfs_services::item_content::{FORMAT, ItemContent, STORY_UNLOCK_VERSION};
 use nfs_world_core::items::{DefinitionClass, Layout};
 use serde_json::{Value as Json, json};
 
 pub const ITEM_SYSTEM: &str = "items/gameitemsystem";
 const PLATE_TEXT_BYTES: usize = 8;
+/// Mission chapters whose objective completions offer story parts. All
+/// sixteen authored part grants are content; only build01's objectives can
+/// complete at the current story point.
+pub const STORY_CHAPTERS: [&str; 7] = [
+    "gameplay/progression/missionchapters/build01",
+    "gameplay/progression/missionchapters/build02",
+    "gameplay/progression/missionchapters/build03",
+    "gameplay/progression/missionchapters/build04",
+    "gameplay/progression/missionchapters/build05",
+    "gameplay/progression/missionchapters/build06",
+    "gameplay/progression/missionchapters/build07",
+];
+mod story_unlocks;
 mod unlocks;
 
 enum Slot {
@@ -377,7 +390,8 @@ fn fitment_restrictions(object: &Object) -> Result<Option<Json>, Error> {
 }
 
 /// Build the canonical `nfs-item-definitions` document with explicit kit offers.
-pub fn build(assets: &mut Assets) -> Result<Vec<u8>, Error> {
+/// `stable` is the build's objective stable-identity link port.
+pub fn build(assets: &mut Assets, stable: u32) -> Result<Vec<u8>, Error> {
     let thresholds = nfs_services::reputation::Thresholds::from_json(
         &serde_json::from_slice(&crate::reputation::build(assets)?)
             .map_err(|_| Error::Content("REP thresholds encoding".into()))?,
@@ -398,6 +412,23 @@ pub fn build(assets: &mut Assets) -> Result<Vec<u8>, Error> {
     let mut restrictions = Vec::new();
     let mut body_kits = Vec::new();
     let item_unlocks = unlocks::items(assets, &thresholds)?;
+    // Synthetic installations may have no progression graph.
+    let story = if assets.named("CategoryUnlockControllerItemData").is_empty() {
+        Vec::new()
+    } else {
+        story_unlocks::story_unlocks(assets, &STORY_CHAPTERS, stable)?
+    };
+    let story_definitions: std::collections::BTreeSet<_> =
+        story.iter().map(|row| row.definition).collect();
+    if story_definitions
+        .iter()
+        .any(|guid| item_unlocks.contains_key(guid))
+    {
+        return Err(Error::Content(
+            "a story part is also a REP item unlock".into(),
+        ));
+    }
+    let mut offered_story = std::collections::BTreeSet::new();
     for value in system
         .fields
         .get("Items")
@@ -438,8 +469,13 @@ pub fn build(assets: &mut Assets) -> Result<Vec<u8>, Error> {
                     .ok_or_else(|| missing(&object.class, "exported GUID"))?,
             ));
         }
+        let story_part = object.guid.is_some_and(|g| story_definitions.contains(&g));
+        if story_part {
+            offered_story.extend(object.guid);
+        }
         if kit
             || initial_offer(&object)?
+            || story_part
             || object.guid.is_some_and(|g| item_unlocks.contains_key(&g))
         {
             let level = word(&object.fields, &object.class, "UnlocksAtRepLevel")?;
@@ -456,9 +492,22 @@ pub fn build(assets: &mut Assets) -> Result<Vec<u8>, Error> {
         definitions.push(definition(assets, &object)?);
     }
     let initial = references(assets, &system, "Inventory")?;
+    // Every story part is an installed item-system definition and never part
+    // of the starting inventory.
+    if offered_story != story_definitions
+        || initial.iter().any(|g| {
+            story
+                .iter()
+                .any(|r| json!(nfs_frostbite::hex(&r.definition)) == *g)
+        })
+    {
+        return Err(Error::Content(
+            "story part outside the item system or in the initial inventory".into(),
+        ));
+    }
     let document = json!({
         "format": FORMAT,
-        "version": CAR_OWNERSHIP_VERSION,
+        "version": STORY_UNLOCK_VERSION,
         "build_sha256": nfs_services::SUPPORTED_BUILD_SHA256,
         "definitions": definitions,
         "initial_definitions": initial,
@@ -472,6 +521,7 @@ pub fn build(assets: &mut Assets) -> Result<Vec<u8>, Error> {
         "category_unlocks":unlocks::build(assets, &thresholds)?,
         "rep_rewards":unlocks::rewards(assets, &thresholds)?,
         "item_unlocks": item_unlocks.iter().map(|(g, (_, s))| json!({"definition":nfs_frostbite::hex(g),"minimum_rep_score":s})).collect::<Vec<_>>(),
+        "story_unlocks": story.iter().map(|r| json!({"definition":nfs_frostbite::hex(&r.definition),"objective":r.objective})).collect::<Vec<_>>(),
     });
     // The consuming loader validates classes, layouts, references and bounds;
     // its export is the canonical form written to the cache.

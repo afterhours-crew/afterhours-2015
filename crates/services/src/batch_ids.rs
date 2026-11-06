@@ -52,6 +52,9 @@ pub const NARRATIVE_FOLD: u64 = 1 << 48;
 pub const ACTIVITIES: u64 = 3 << 47;
 /// Reserved: parts-inbox claims (collectibles lane).
 pub const CLAIM: u64 = 1 << 49;
+/// Login repair of story offers completed before their grant existed
+/// (`story::unlocks`). It sits between the claims and the collectibles.
+pub const STORY_UNLOCK_RECONCILE: u64 = 5 << 47;
 /// Reserved: collected spots (collectibles lane).
 pub const COLLECTIBLES: u64 = 1 << 50;
 /// Driving distance statistic.
@@ -84,11 +87,12 @@ pub const STORY_OPERATIONS: u64 = 3 << 60;
 pub const SESSION_CREDITS: u64 = 1 << 63;
 
 /// Every generation-keyed namespace, for the registry's own checks.
-pub const GENERATION_KEYED: [(&str, u64); 17] = [
+pub const GENERATION_KEYED: [(&str, u64); 18] = [
     ("event screenshot", EVENT_SCREENSHOT),
     ("narrative fold", NARRATIVE_FOLD),
     ("activities", ACTIVITIES),
     ("claim", CLAIM),
+    ("story unlock reconcile", STORY_UNLOCK_RECONCILE),
     ("collectibles", COLLECTIBLES),
     ("driving distance", DRIVING_DISTANCE),
     ("map points", MAP_POINTS),

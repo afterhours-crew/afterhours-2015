@@ -188,10 +188,13 @@ fn installed_fitment_restrictions_round_trip_and_reject_unknown_targets() {
         if valid {
             let items = ItemContent::load(&prepared.unwrap().path(Kind::ItemContent)).unwrap();
             let json = items.to_json();
+            // The builder writes format 11; a synthetic installation has no
+            // mission chapters, so no story parts.
             assert_eq!(
                 json["version"],
-                nfs_services::item_content::CAR_OWNERSHIP_VERSION
+                nfs_services::item_content::STORY_UNLOCK_VERSION
             );
+            assert_eq!(json["story_unlocks"], serde_json::json!([]));
             assert_eq!(json["rep_rewards"], serde_json::json!([]));
             assert_eq!(
                 json["fitment_restrictions"],

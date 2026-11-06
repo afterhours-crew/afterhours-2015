@@ -140,6 +140,9 @@ pub struct Service {
     car_offers: Option<Arc<nfs_services::garage::Offers>>,
     category_unlocks: Option<Arc<nfs_services::category_unlocks::Policy>>,
     unlock_notifications: Option<Arc<nfs_services::messages::unlocks::Policy>>,
+    /// The story catalog whose completed objectives the inventory load
+    /// repairs (story offers granted before this server modelled them).
+    story: Option<Arc<crate::progression::Content>>,
     records: Option<Arc<dyn nfs_storage::records::Repository>>,
     /// Narrative record ID to standard event ID of the prepared events.
     narrative_events: Option<Arc<std::collections::BTreeMap<u32, u32>>>,
@@ -155,6 +158,7 @@ impl Service {
             car_offers: None,
             category_unlocks: None,
             unlock_notifications: None,
+            story: None,
             records: None,
             narrative_events: None,
             workers: Arc::new(Semaphore::new(WORKERS)),
@@ -263,6 +267,12 @@ impl Profile {
             .map_err(|_| crate::Failure::ProfileConfig)?;
         self.service.unlock_notifications = Some(Arc::new(policy));
         Ok(self)
+    }
+
+    /// Repair story offers at each inventory load (E1288 story rewards).
+    pub fn with_story_progression(mut self, progression: Arc<crate::progression::Content>) -> Self {
+        self.service.story = Some(progression);
+        self
     }
 
     /// Correct race-event and sprint records an earlier build kept under a
@@ -825,6 +835,32 @@ impl Profile {
                         previous: None,
                     }));
                 }
+                let item_unlocks = service
+                    .offers
+                    .as_ref()
+                    .and_then(|offers| offers.item_unlocks());
+                let story = service
+                    .story
+                    .as_deref()
+                    .map(|progression| progression.catalog.story_policy(progression.settings));
+                let mut dropped = Vec::new();
+                let at_load = match (&story, item_unlocks) {
+                    (Some(policy), Some(items)) => Some(nfs_services::story::unlocks::AtLoad {
+                        story: policy,
+                        unlocks: nfs_services::story::unlocks::Unlocks {
+                            items,
+                            messages: service.unlock_notifications.as_deref(),
+                            capacity: service
+                                .story
+                                .as_deref()
+                                .and_then(|p| p.messages.as_ref())
+                                .and_then(|m| m.unlocks.as_ref())
+                                .map_or(0, |d| d.dynamic_capacity),
+                        },
+                        dropped: &mut dropped,
+                    }),
+                    _ => None,
+                };
                 let reply = inventory::answer_load_with_unlocks(
                     &request,
                     service.repository.as_ref(),
@@ -834,12 +870,19 @@ impl Profile {
                     now,
                     service.persistent.as_deref(),
                     service.category_unlocks.as_deref(),
-                    service
-                        .offers
-                        .as_ref()
-                        .and_then(|offers| offers.item_unlocks()),
+                    item_unlocks,
+                    at_load,
                 )
                 .map_err(Error::Inventory)?;
+                for (hash, part) in dropped {
+                    warn!(
+                        producer = "story unlock reconcile",
+                        reason = "dynamic inbox full",
+                        hash,
+                        part,
+                        "story part message not stored; its offer and claim are"
+                    );
+                }
                 reply
                     .map(|reply| {
                         let items = nfs_world::items::Envelope::decode(&reply.bytes)

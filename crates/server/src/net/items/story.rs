@@ -483,13 +483,14 @@ impl Profile {
                             let operation = policy
                                 .next_operation(&snapshot)
                                 .map_err(|e| Error::Inventory(e.into()))?;
+                            let effects = story_grants(&service, &snapshot, objective, &state)?;
                             let prepared = policy
                                 .complete(
                                     &snapshot,
                                     snapshot.generation,
                                     operation,
                                     objective,
-                                    vec![],
+                                    effects,
                                 )
                                 .map_err(|e| Error::Inventory(e.into()))?;
                             let nfs_services::story::Prepared::Mutation(batch) = prepared else {
@@ -538,6 +539,52 @@ impl Profile {
         .await
         .map_err(|_| Error::Deadline)?
     }
+}
+
+/// The story parts `objective`'s completion offers, with their unlock-message
+/// intent, for the completion's own transaction (E1288 story rewards). The
+/// chapter grant is `CompareBool(Completed).OnTrue -> PerformTransaction`
+/// (installed build01–build07); officially each grant is one ownerless
+/// PURCHASABLE record and its `unlockmessage` follows 6.6–6.7 s later (E1026
+/// flow 9 269.891/276.593 s, 809.698/816.293 s, 1,677.601/1,684.296 s). A
+/// completion whose ledger already claimed a reward, or that predates the
+/// ledger, grants nothing here; login reconciliation owns those.
+fn story_grants(
+    service: &super::Service,
+    snapshot: &nfs_storage::Snapshot,
+    objective: u64,
+    state: &nfs_services::story::Milestone,
+) -> Result<Vec<nfs_storage::Op>, Error> {
+    let Some(unlocks) = service.offers.as_ref().and_then(|o| o.item_unlocks()) else {
+        return Ok(vec![]);
+    };
+    if state.reward_claimed || state.existing {
+        return Ok(vec![]);
+    }
+    let grants = unlocks
+        .story_operations(snapshot, &service.catalog, objective)
+        .map_err(Error::Inventory)?;
+    let mut effects = grants.clone();
+    if let Some(notifications) = service.unlock_notifications.as_deref()
+        && !grants.is_empty()
+    {
+        effects.extend(
+            notifications
+                .operations(
+                    snapshot,
+                    &service.catalog,
+                    &nfs_storage::Batch {
+                        // A planning batch only; the completion's own
+                        // operation key commits it.
+                        id: 1,
+                        expected_generation: snapshot.generation,
+                        ops: grants,
+                    },
+                )
+                .map_err(Error::Inventory)?,
+        );
+    }
+    Ok(effects)
 }
 
 /// What a server start did with an account whose intro is unfinished. The
@@ -925,6 +972,171 @@ mod tests {
         rebound.story(&request, Timestamp(12)).await.unwrap();
         rebound.story(&next, Timestamp(13)).await.unwrap();
         assert_eq!(repository.snapshot(account).unwrap(), saved);
+    }
+
+    /// Objective 30 offers the story part `[7; 16]` (ItemData id 0x700d755b).
+    fn story_service(
+        repository: Arc<nfs_storage::MemoryRepository>,
+    ) -> (Service, Arc<InventoryCatalog>) {
+        use nfs_world::items::{Definition, DefinitionClass, DefinitionFlags, Derived};
+        let catalog = Arc::new(
+            InventoryCatalog::new(
+                [(
+                    [7; 16],
+                    Definition {
+                        class: DefinitionClass::CylinderHeadsItemData,
+                        buy_price: 1200,
+                        sell_price: 780,
+                        quantity: 1,
+                        ownership_level: nfs_world::items::OwnershipLevel::Claimable,
+                        flags: DefinitionFlags {
+                            requires_owner: true,
+                            ..Default::default()
+                        },
+                        sub_items: vec![],
+                        additional_items: vec![],
+                        default_derived: Some(Derived::Empty),
+                    },
+                )],
+                vec![],
+            )
+            .unwrap(),
+        );
+        let unlocks = nfs_services::item_unlocks::Policy::new(&catalog, [])
+            .unwrap()
+            .with_story(&catalog, [(30, [7; 16])])
+            .unwrap();
+        let offers = nfs_services::purchase::Offers::new([[7; 16]])
+            .unwrap()
+            .with_vehicle_scopes(&catalog, [])
+            .unwrap()
+            .with_part_policy(&catalog, [], [([7; 16], 0)])
+            .unwrap()
+            .with_item_unlocks(unlocks)
+            .unwrap();
+        (
+            Service::new(repository, catalog.clone())
+                .with_persistent(Arc::new(crate::progression::tests::tables()))
+                .with_purchase_offers(offers),
+            catalog,
+        )
+    }
+    fn part_messages() -> nfs_services::messages::unlocks::Policy {
+        nfs_services::messages::unlocks::Policy::new(
+            None,
+            std::collections::BTreeMap::from([([7; 16], 0x700d_755b)]),
+            std::collections::BTreeMap::from([(
+                226_242_923,
+                nfs_services::messages::unlocks::Trigger::Part {
+                    include: false,
+                    ids: Default::default(),
+                },
+            )]),
+        )
+        .unwrap()
+    }
+
+    /// E1026 flow 9: a story objective's completion sends one Items change
+    /// notification whose only record is the part's ownerless PURCHASABLE
+    /// offer (82/98 bytes there), and its `unlockmessage` follows from a
+    /// durable intent committed with the completion.
+    #[tokio::test]
+    async fn a_story_completion_offers_its_part_with_its_message_intent_once() {
+        let (repository, account, _) = crate::progression::tests::local();
+        let repository = Arc::new(repository);
+        let (service, catalog) = story_service(repository.clone());
+        let profile = service
+            .bind(account)
+            .with_unlock_notifications(part_messages())
+            .unwrap();
+        let mut request = Request {
+            participant: 19,
+            player_index: 6,
+            progression: progression(),
+            action: Action::Complete { objective: 10 },
+        };
+        for objective in [10, 20] {
+            request.action = Action::Complete { objective };
+            let committed = profile.story(&request, Timestamp(9)).await.unwrap();
+            assert!(committed.notifications.is_empty());
+        }
+        request.action = Action::Complete { objective: 30 };
+        let committed = profile.story(&request, Timestamp(10)).await.unwrap();
+        let [notification] = committed.notifications.as_slice() else {
+            panic!("{:?}", committed.notifications.len())
+        };
+        let change =
+            nfs_world::items::ChangeNotification::decode(notification, catalog.bindings()).unwrap();
+        assert_eq!(change.player_index, 6);
+        assert!(change.removed.roots.is_empty());
+        let [root] = change.added.roots.as_slice() else {
+            panic!()
+        };
+        let record = &change.added.items[root];
+        assert_eq!(
+            (
+                record.definition,
+                record.owner,
+                record.state,
+                record.buy_price,
+                record.sell_price
+            ),
+            ([7; 16], 0, nfs_world::items::PURCHASABLE, 1200, 780)
+        );
+        let saved = repository.snapshot(account).unwrap();
+        let pending = part_messages()
+            .pending(saved.tables.get(&crate::persistent::key(
+                nfs_services::messages::unlocks::TABLE,
+            )))
+            .unwrap();
+        assert_eq!(
+            pending,
+            [nfs_services::messages::unlocks::Pending {
+                hash: 226_242_923,
+                signal: saved.generation,
+                part: Some(0x700d_755b),
+            }]
+        );
+        let policy = request
+            .progression
+            .catalog
+            .story_policy(request.progression.settings);
+        assert!(policy.objective(&saved, 30).unwrap().reward_claimed);
+        // Exact retries and a rebound worker grant nothing more.
+        let repeated = profile.story(&request, Timestamp(11)).await.unwrap();
+        assert!(repeated.notifications.is_empty());
+        service
+            .bind(account)
+            .story(&request, Timestamp(12))
+            .await
+            .unwrap();
+        assert_eq!(repository.snapshot(account).unwrap(), saved);
+    }
+
+    /// A completion of an objective without authored story parts commits as
+    /// before: no records, no intent.
+    #[tokio::test]
+    async fn a_completion_without_story_parts_grants_nothing() {
+        let (repository, account, _) = crate::progression::tests::local();
+        let repository = Arc::new(repository);
+        let (service, _) = story_service(repository.clone());
+        let profile = service
+            .bind(account)
+            .with_unlock_notifications(part_messages())
+            .unwrap();
+        let request = Request {
+            participant: 19,
+            player_index: 6,
+            progression: progression(),
+            action: Action::Complete { objective: 10 },
+        };
+        let committed = profile.story(&request, Timestamp(9)).await.unwrap();
+        assert!(committed.notifications.is_empty());
+        let saved = repository.snapshot(account).unwrap();
+        assert!(saved.items.is_empty());
+        assert!(!saved.tables.contains_key(&crate::persistent::key(
+            nfs_services::messages::unlocks::TABLE
+        )));
     }
 
     #[tokio::test]

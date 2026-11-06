@@ -151,13 +151,23 @@ impl Offers {
                 return Err(Error::Rejected(Reason::Offer));
             }
         }
+        // A story part is an offer with no REP requirement of its own; its
+        // grant at the objective's completion is the unlock.
+        for (_, guid) in policy.story().into_iter().flatten() {
+            if !self.definitions.contains(guid) || parts.minimum_rep_scores.get(guid) != Some(&0) {
+                return Err(Error::Rejected(Reason::Offer));
+            }
+        }
         self.item_unlocks = Some(policy);
         Ok(self)
     }
+    /// REP and story parts are offered only once granted; buying one
+    /// re-offers it atomically (E1285 470.123/471.123 s: the story exhaust
+    /// manifold was bought and offered again at once).
     pub(super) fn requires_item_unlock(&self, guid: &Guid) -> bool {
         self.item_unlocks
             .as_ref()
-            .is_some_and(|p| p.requirements().contains_key(guid))
+            .is_some_and(|p| p.requirements().contains_key(guid) || p.is_story(guid))
     }
     pub fn part_policy(&self) -> Option<&PartPolicy> {
         self.part_policy.as_ref()

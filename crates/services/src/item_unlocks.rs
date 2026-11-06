@@ -4,18 +4,27 @@
 
 //! Durable REP unlocks create offers and explicitly authored owned wrap/decal
 //! rewards. Neither path equips a car or invents a reward from catalog presence.
+//! Story unlocks (item content format 11) create the same offers when an
+//! authored objective completes (E1026 flow 9: one ownerless PURCHASABLE record
+//! per chapter grant, prices and derived bytes from the definition).
 use crate::{inventory, persistent::key, purchase};
 use nfs_storage::{
     AccountId, Batch, DefinitionGuid, InventoryRepository, ItemId, ItemRecord, Op, Snapshot,
     Timestamp, tables::Value,
 };
 use nfs_world_core::items::{self, Guid, InventoryCatalog};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Story definitions one objective may grant.
+pub const MAX_STORY_PER_OBJECTIVE: usize = 16;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Policy {
     pub(crate) requirements: BTreeMap<Guid, i32>,
     rewards: Option<BTreeMap<Guid, i32>>,
+    /// `(objective, definition)` in authored order; `None` before format 11.
+    story: Option<Vec<(u64, Guid)>>,
+    story_definitions: BTreeSet<Guid>,
 }
 impl Policy {
     /// Only explicit, supported leaf unlocks from the installed REP graph.
@@ -48,7 +57,86 @@ impl Policy {
         Ok(Self {
             requirements: rows,
             rewards: None,
+            story: None,
+            story_definitions: BTreeSet::new(),
         })
+    }
+    /// Authored chapter grants: the same offer contract as a REP unlock,
+    /// disjoint from the REP requirements and rewards.
+    pub fn with_story(
+        mut self,
+        catalog: &InventoryCatalog,
+        rows: impl IntoIterator<Item = (u64, Guid)>,
+    ) -> Result<Self, nfs_storage::Error> {
+        let mut story = Vec::new();
+        let mut definitions = BTreeSet::new();
+        let mut per_objective = BTreeMap::<u64, usize>::new();
+        for (objective, guid) in rows {
+            let d = catalog
+                .definition(&guid)
+                .map_err(|_| nfs_storage::Error::Config)?;
+            let count = per_objective.entry(objective).or_default();
+            *count += 1;
+            if story.len() >= items::MAX_COLLECTION
+                || objective == 0
+                || *count > MAX_STORY_PER_OBJECTIVE
+                || !purchase::part_class(d.class)
+                || d.quantity != 1
+                || d.flags.purchasable
+                || d.flags.deprecated
+                || !d.flags.requires_owner
+                || d.flags.uses_scope
+                || !d.sub_items.is_empty()
+                || !d.additional_items.is_empty()
+                || d.default_derived.is_none()
+                || catalog.initial_definitions().contains(&guid)
+                || self.requirements.contains_key(&guid)
+                || self.rewards.as_ref().is_some_and(|r| r.contains_key(&guid))
+                || story.contains(&(objective, guid))
+            {
+                return Err(nfs_storage::Error::Config);
+            }
+            definitions.insert(guid);
+            story.push((objective, guid));
+        }
+        self.story = Some(story);
+        self.story_definitions = definitions;
+        Ok(self)
+    }
+    /// `(objective, definition)` rows in authored order, from format 11.
+    pub fn story(&self) -> Option<&[(u64, Guid)]> {
+        self.story.as_deref()
+    }
+    pub fn is_story(&self, guid: &Guid) -> bool {
+        self.story_definitions.contains(guid)
+    }
+    /// The definitions `objective` grants, in authored order.
+    pub fn story_grants(&self, objective: u64) -> impl Iterator<Item = &Guid> {
+        self.story
+            .iter()
+            .flatten()
+            .filter(move |(o, _)| *o == objective)
+            .map(|(_, g)| g)
+    }
+    /// The offers `objective`'s completion adds: one ownerless PURCHASABLE
+    /// record per authored definition not already offered, with the shared
+    /// purchase ID allocation, for the completion's own transaction.
+    pub fn story_operations(
+        &self,
+        snapshot: &Snapshot,
+        catalog: &InventoryCatalog,
+        objective: u64,
+    ) -> Result<Vec<Op>, inventory::Error> {
+        let missing: Vec<_> = self
+            .story_grants(objective)
+            .filter(|guid| !Self::granted(snapshot, guid))
+            .map(|guid| (*guid, items::PURCHASABLE))
+            .collect();
+        if missing.is_empty() {
+            return Ok(Vec::new());
+        }
+        inventory::collection(snapshot, catalog.bindings())?;
+        Self::insert(snapshot, catalog, missing)
     }
     pub fn requirements(&self) -> &BTreeMap<Guid, i32> {
         &self.requirements
@@ -149,6 +237,13 @@ impl Policy {
         if missing.is_empty() {
             return Ok(Vec::new());
         }
+        Self::insert(snapshot, catalog, missing)
+    }
+    fn insert(
+        snapshot: &Snapshot,
+        catalog: &InventoryCatalog,
+        missing: Vec<(Guid, u8)>,
+    ) -> Result<Vec<Op>, inventory::Error> {
         let (first, allocation) = purchase::reserve_ids(snapshot, missing.len())?;
         let mut ops = vec![allocation];
         for (offset, (guid, state)) in missing.into_iter().enumerate() {

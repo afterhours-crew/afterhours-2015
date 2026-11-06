@@ -484,6 +484,7 @@ fn sqlite_restart_retains_scores_level_unlocks_and_retry_result() {
             Some(&fixture.tables),
             Some(&fixture.categories),
             Some(&fixture.items),
+            None,
         )
         .unwrap()
         .unwrap();
