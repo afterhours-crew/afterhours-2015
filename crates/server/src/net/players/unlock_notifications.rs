@@ -20,6 +20,22 @@ impl State {
     pub(super) fn failed(&mut self, hash: u32, signal: u64) {
         self.queued.remove(&(hash, signal));
     }
+    /// Everything ready and not yet in flight, in expiry order, now marked
+    /// in flight: one delivery job, so messages that expire together leave
+    /// in one frame (official: one datagram row per level, E1026 flow 9).
+    fn due(&mut self) -> Option<Vec<(u32, u64)>> {
+        let rows: Vec<_> = self
+            .ready
+            .iter()
+            .copied()
+            .filter(|row| !self.queued.contains(row))
+            .collect();
+        if rows.is_empty() {
+            return None;
+        }
+        self.queued.extend(rows.iter().copied());
+        Some(rows)
+    }
     pub(super) fn seed(
         &mut self,
         content: &crate::messages::Content,
@@ -100,23 +116,36 @@ impl State {
             );
         }
         self.clock = Some(world_ms);
-        let current: BTreeMap<_, _> = rows.iter().map(|p| (p.hash, p.signal)).collect();
+        let current: BTreeMap<_, _> = rows.iter().map(|p| (p.hash, (p.signal, p.order))).collect();
+        // Rules one commit started are scheduled in the order of the grant
+        // events that started them (ties: content order). The delay list keeps
+        // its append order, so at a two-item level the category message
+        // expires before the part message, and the reverse at a one-item
+        // level (E1026 flow 9 levels 2-6).
+        let mut changed = Vec::new();
         for (index, rule) in content.notifications.iter().enumerate() {
-            let id = index as u16;
             let value = current.get(&rule.hash).copied();
-            if value != self.pending.get(&rule.hash).copied() {
-                self.ready.retain(|(hash, _)| *hash != rule.hash);
-                self.queued.retain(|(hash, _)| *hash != rule.hash);
-                match value {
-                    Some(signal) => {
-                        delays.replace_owned(id, rule.delay.as_secs_f32(), (rule.hash, signal))
-                    }
-                    None => delays.cancel_owned(id),
-                }
-                .map_err(|_| replication::Error::Shape)?;
+            if value.map(|(signal, _)| signal) != self.pending.get(&rule.hash).copied() {
+                changed.push((value.map_or(0, |(_, order)| order), index, value, rule));
             }
         }
-        self.pending = current;
+        changed.sort_by_key(|&(order, index, ..)| (order, index));
+        for (_, index, value, rule) in changed {
+            let id = index as u16;
+            self.ready.retain(|(hash, _)| *hash != rule.hash);
+            self.queued.retain(|(hash, _)| *hash != rule.hash);
+            match value {
+                Some((signal, _)) => {
+                    delays.replace_owned(id, rule.delay.as_secs_f32(), (rule.hash, signal))
+                }
+                None => delays.cancel_owned(id),
+            }
+            .map_err(|_| replication::Error::Shape)?;
+        }
+        self.pending = current
+            .into_iter()
+            .map(|(hash, (signal, _))| (hash, signal))
+            .collect();
         Ok(())
     }
 }
@@ -163,20 +192,17 @@ impl PlayerListener {
         let mut next = self.unlock_notifications.clone();
         next.seed(content, loaded)?;
         next.advance(delivery, &rows, world_ms)?;
-        let capacity = MAX_PENDING.saturating_sub(self.story_pending.len());
-        let mut jobs = vec![];
-        for &(hash, signal) in &next.ready {
-            if jobs.len() < capacity && next.queued.insert((hash, signal)) {
-                jobs.push(Request {
-                    participant,
-                    player_index: u32::from(player_index),
-                    progression: progression.clone(),
-                    action: Action::UnlockMessage { hash, signal },
-                });
-            }
+        if self.story_pending.len() < MAX_PENDING
+            && let Some(rows) = next.due()
+        {
+            self.story_pending.push_back(Request {
+                participant,
+                player_index: u32::from(player_index),
+                progression: progression.clone(),
+                action: Action::UnlockMessage { rows },
+            });
         }
         self.unlock_notifications = next;
-        self.story_pending.extend(jobs);
         Ok(())
     }
 }

@@ -411,7 +411,7 @@ pub fn build(assets: &mut Assets, stable: u32) -> Result<Vec<u8>, Error> {
     let mut purchase_requirements = Vec::new();
     let mut restrictions = Vec::new();
     let mut body_kits = Vec::new();
-    let item_unlocks = unlocks::items(assets, &thresholds)?;
+    let (item_unlocks, item_unlock_order) = unlocks::items(assets, &thresholds)?;
     // Synthetic installations may have no progression graph.
     let story = if assets.named("CategoryUnlockControllerItemData").is_empty() {
         Vec::new()
@@ -520,7 +520,8 @@ pub fn build(assets: &mut Assets, stable: u32) -> Result<Vec<u8>, Error> {
         "purchase_requirements":purchase_requirements,
         "category_unlocks":unlocks::build(assets, &thresholds)?,
         "rep_rewards":unlocks::rewards(assets, &thresholds)?,
-        "item_unlocks": item_unlocks.iter().map(|(g, (_, s))| json!({"definition":nfs_frostbite::hex(g),"minimum_rep_score":s})).collect::<Vec<_>>(),
+        // Authored grant order (format 11 keeps the list order).
+        "item_unlocks": item_unlock_order.iter().map(|g| json!({"definition":nfs_frostbite::hex(g),"minimum_rep_score":item_unlocks[g].1})).collect::<Vec<_>>(),
         "story_unlocks": story.iter().map(|r| json!({"definition":nfs_frostbite::hex(&r.definition),"objective":r.objective})).collect::<Vec<_>>(),
     });
     // The consuming loader validates classes, layouts, references and bounds;

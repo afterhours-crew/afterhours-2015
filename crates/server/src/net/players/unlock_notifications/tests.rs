@@ -39,6 +39,7 @@ fn committed_signal_replaces_delay_but_property_change_does_not_and_ready_waits(
         hash: 17,
         signal: 5,
         part: Some(100),
+        order: 0,
     };
     state.advance(&content, &[first], 1000).unwrap();
     state
@@ -78,11 +79,13 @@ fn independent_senders_keep_order_and_fresh_session_restarts_pending_delay() {
             hash: 17,
             signal: 5,
             part: Some(100),
+            order: 0,
         },
         Pending {
             hash: 18,
             signal: 5,
             part: None,
+            order: 1,
         },
     ];
     let mut old = State::default();
@@ -98,6 +101,58 @@ fn independent_senders_keep_order_and_fresh_session_restarts_pending_delay() {
         old.ready.is_empty(),
         "session/account timer instances are isolated"
     );
+}
+
+/// E1026 flow 9 levels 2-6: both messages of a level leave 6.5-6.8 s after
+/// the credit, in one row; at a two-item level the category message comes
+/// first, at a one-item level the part message.
+#[test]
+fn one_commit_schedules_its_rules_in_event_order_and_delivers_them_together() {
+    let mut content = delivery();
+    for notification in &mut content.notifications {
+        notification.delay = std::time::Duration::from_millis(6500);
+    }
+    let level = |part_order, category_order| {
+        [
+            Pending {
+                hash: 17,
+                signal: 5,
+                part: Some(100),
+                order: part_order,
+            },
+            Pending {
+                hash: 18,
+                signal: 5,
+                part: None,
+                order: category_order,
+            },
+        ]
+    };
+    for (rows, expected) in [
+        // Two parts: part, controller, part again.
+        (level(2, 1), [(18, 5), (17, 5)]),
+        // One part: part, controller.
+        (level(0, 1), [(17, 5), (18, 5)]),
+    ] {
+        for start in [1000, 50] {
+            // A fresh state is a restart: the full delay runs again.
+            let mut state = State::default();
+            state.advance(&content, &rows, start).unwrap();
+            state.advance(&content, &rows, start + 6499).unwrap();
+            assert!(state.ready.is_empty());
+            assert_eq!(state.due(), None);
+            state.advance(&content, &rows, start + 6500).unwrap();
+            assert_eq!(state.ready, expected);
+            // Both rows leave in one job, once.
+            assert_eq!(state.due(), Some(expected.to_vec()));
+            assert_eq!(state.due(), None);
+            // A failed job releases its rows for the next attempt.
+            for (hash, signal) in expected {
+                state.failed(hash, signal);
+            }
+            assert_eq!(state.due(), Some(expected.to_vec()));
+        }
+    }
 }
 
 struct Failable {
@@ -292,7 +347,9 @@ async fn worker_delivery_waits_for_commit_and_capacity_then_restores_and_reads_t
         participant,
         player_index: 0,
         progression: progression.clone(),
-        action: Action::UnlockMessage { hash: 17, signal },
+        action: Action::UnlockMessage {
+            rows: vec![(17, signal)],
+        },
     };
     listener
         .advance_unlock_notifications(listener.world_ms)
@@ -309,7 +366,12 @@ async fn worker_delivery_waits_for_commit_and_capacity_then_restores_and_reads_t
         .advance_unlock_notifications(listener.world_ms)
         .unwrap();
     let request = listener.take_story().unwrap();
-    assert_eq!(request.action, Action::UnlockMessage { hash: 17, signal });
+    assert_eq!(
+        request.action,
+        Action::UnlockMessage {
+            rows: vec![(17, signal)]
+        }
+    );
     let before = repository.snapshot(account).unwrap();
     repository.fail.store(true, Ordering::SeqCst);
     assert!(
@@ -400,8 +462,7 @@ async fn worker_delivery_waits_for_commit_and_capacity_then_restores_and_reads_t
     let second_signal = intent(repository.as_ref(), account, 100, None);
     let mut second = request.clone();
     second.action = Action::UnlockMessage {
-        hash: 17,
-        signal: second_signal,
+        rows: vec![(17, second_signal)],
     };
     let committed = profile
         .story_for_test(&second, Timestamp(15))

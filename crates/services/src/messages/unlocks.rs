@@ -37,6 +37,10 @@ pub struct Pending {
     /// Property-only changes retain this value, so they do not reset the timer.
     pub signal: u64,
     pub part: Option<u32>,
+    /// Position, within the committing transaction, of the grant event that
+    /// last (re)triggered this rule (row version 2; version 1 rows read 0).
+    /// Rules started by one commit are scheduled in this order.
+    pub order: u16,
 }
 
 impl Policy {
@@ -131,6 +135,15 @@ impl Policy {
     /// Evaluate only changes actually proposed by the authoritative grant policy.
     /// The order is the item-operation order, preserving the listener's property
     /// updates even when its count gate or the sender's filter suppresses an event.
+    ///
+    /// Grant events take the official order (E1026 flow 9 levels 2-6; E1285
+    /// 2,486.628/2,487.226 s): the first new part, the category controller's
+    /// change, then the remaining parts. Each started rule records its event's
+    /// position. At a two-item level the second part re-triggers the part rule
+    /// after the controller, so the category message precedes the part message,
+    /// which carries the second part (L3 `236bb051`, L5 `41d61bb8`); at a
+    /// one-item level the part message comes first. Why the native host sends
+    /// its files in this order is not established.
     pub fn operations(
         &self,
         snapshot: &Snapshot,
@@ -149,6 +162,8 @@ impl Policy {
         let signal = snapshot.generation.checked_add(1).ok_or(Error::Bounds)?;
         let mut after = snapshot.clone();
         after.items = nfs_storage::port::transition(&snapshot.items, grants)?;
+        let mut categories = Vec::new();
+        let mut controller = false;
         if self
             .rules
             .values()
@@ -156,22 +171,18 @@ impl Policy {
         {
             let before_mask = self.mask(snapshot, catalog)?;
             let after_mask = self.mask(&after, catalog)?;
+            controller = before_mask != after_mask;
             for (&hash, rule) in &self.rules {
                 if let Trigger::Categories { mask } = rule
                     && before_mask & mask != *mask
                     && after_mask & mask == *mask
                 {
-                    rows.insert(
-                        hash,
-                        Pending {
-                            hash,
-                            signal,
-                            part: None,
-                        },
-                    );
+                    categories.push(hash);
                 }
             }
         }
+        // Part events: every new offer, in item-operation order.
+        let mut parts = Vec::new();
         let mut items = snapshot.items.clone();
         for op in &grants.ops {
             let record = match op {
@@ -204,6 +215,29 @@ impl Policy {
                 })
                 .count()
                 == 1;
+            parts.push((id, first));
+        }
+        let position = |value: usize| u16::try_from(value).map_err(|_| Error::Bounds);
+        // The controller's change follows the first part; with no part it
+        // is the first event.
+        let controller_order = position(usize::from(!parts.is_empty()))?;
+        for hash in categories {
+            rows.insert(
+                hash,
+                Pending {
+                    hash,
+                    signal,
+                    part: None,
+                    order: controller_order,
+                },
+            );
+        }
+        for (index, (id, first)) in parts.into_iter().enumerate() {
+            let order = position(if index == 0 {
+                0
+            } else {
+                index + usize::from(controller)
+            })?;
             for (&hash, rule) in &self.rules {
                 if let Trigger::Part { include, ids } = rule {
                     // Input properties update before the listener's first-item gate.
@@ -217,6 +251,7 @@ impl Policy {
                                 hash,
                                 signal,
                                 part: Some(id),
+                                order,
                             },
                         );
                     }
@@ -257,6 +292,7 @@ impl Policy {
 }
 
 /// Decode the private versioned table; no pending row is silently discarded.
+/// Version 1 rows, written before the event order existed, read as order 0.
 pub fn pending(table: Option<&Table>) -> Result<Vec<Pending>, Error> {
     let Some(table) = table else {
         return Ok(vec![]);
@@ -271,7 +307,7 @@ pub fn pending(table: Option<&Table>) -> Result<Vec<Pending>, Error> {
         .map(|(&hash, row)| {
             let hash = u32::try_from(hash).map_err(|_| Error::Invalid)?;
             let (
-                Some(Value::Int(1)),
+                Some(Value::Int(version @ (1 | 2))),
                 Some(Value::String(signal)),
                 Some(Value::Int(kind)),
                 Some(Value::Int(part)),
@@ -284,8 +320,19 @@ pub fn pending(table: Option<&Table>) -> Result<Vec<Pending>, Error> {
             else {
                 return Err(Error::Invalid);
             };
+            let order = match (*version, row.get(&key("Order"))) {
+                (1, None) => 0,
+                (2, Some(Value::Int(order))) => {
+                    u16::try_from(*order).map_err(|_| Error::Invalid)?
+                }
+                _ => return Err(Error::Invalid),
+            };
             let number: u64 = signal.parse().map_err(|_| Error::Invalid)?;
-            if hash == 0 || row.len() != 4 || number == 0 || number.to_string() != *signal {
+            if hash == 0
+                || row.len() != 3 + *version as usize
+                || number == 0
+                || number.to_string() != *signal
+            {
                 return Err(Error::Invalid);
             }
             let part = match (*kind, *part) {
@@ -297,6 +344,7 @@ pub fn pending(table: Option<&Table>) -> Result<Vec<Pending>, Error> {
                 hash,
                 signal: number,
                 part,
+                order,
             })
         })
         .collect()
@@ -310,10 +358,11 @@ fn store(rows: impl IntoIterator<Item = Pending>) -> Result<Table, Error> {
                 (
                     u64::from(p.hash),
                     [
-                        (key("Version"), Value::Int(1)),
+                        (key("Version"), Value::Int(2)),
                         (key("Signal"), Value::String(p.signal.to_string())),
                         (key("Kind"), Value::Int(i32::from(p.part.is_some()))),
                         (key("Part"), Value::Int(p.part.unwrap_or(0) as i32)),
+                        (key("Order"), Value::Int(i32::from(p.order))),
                     ]
                     .into(),
                 )

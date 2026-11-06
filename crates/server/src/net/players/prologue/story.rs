@@ -191,9 +191,13 @@ impl PlayerListener {
         // waited; publish that winner, not the losing request's proposed hash.
         if let Some(messages) = &request.progression.messages {
             use crate::net::items::story::Action;
-            let announcement = match request.action {
-                Action::UnlockMessage { hash, .. } => {
-                    let delivery = messages.unlocks.as_ref().ok_or(replication::Error::Shape)?;
+            if let Action::UnlockMessage { rows } = &request.action {
+                // Every row of the job, in its expiry order, in this one call
+                // list: a level's category and part messages share a frame.
+                let delivery = messages.unlocks.as_ref().ok_or(replication::Error::Shape)?;
+                let old = messages.dynamic_identities(before)?;
+                let new_rows = messages.dynamic_identities(&committed.loaded)?;
+                for &(hash, _) in rows {
                     let rule = delivery
                         .notifications
                         .iter()
@@ -204,8 +208,7 @@ impl PlayerListener {
                         nfs_content::messages::unlocks::Trigger::Part { .. }
                     ) {
                         unlock_notifications.seed(messages, before)?;
-                        let old = messages.dynamic_identities(before)?;
-                        for new in messages.dynamic_identities(&committed.loaded)? {
+                        for new in &new_rows {
                             if new.row.hash == hash
                                 && !old.iter().any(|r| {
                                     r.row.index == new.row.index
@@ -219,19 +222,30 @@ impl PlayerListener {
                                     &new.row,
                                     false,
                                 )?);
-                                unlock_notifications.added(new);
+                                unlock_notifications.added(new.clone());
                             }
                         }
-                        None
                     } else {
-                        Some((
-                            messages
-                                .manager(rule.manager)
-                                .ok_or(replication::Error::Shape)?,
-                            vec![hash],
-                        ))
+                        let manager = messages
+                            .manager(rule.manager)
+                            .ok_or(replication::Error::Shape)?;
+                        let held = |loaded: &crate::persistent::Loaded| {
+                            nfs_services::messages::rows(loaded.tables(), manager.table())
+                                .map(|rows| {
+                                    rows.into_iter().map(|r| r.hash).collect::<BTreeSet<_>>()
+                                })
+                                .map_err(|_| replication::Error::Shape)
+                        };
+                        if !held(before)?.contains(&hash)
+                            && held(&committed.loaded)?.contains(&hash)
+                        {
+                            calls.push(messages.added(self.players.objects(), manager, hash)?);
+                        }
                     }
                 }
+            }
+            let announcement = match request.action {
+                Action::UnlockMessage { .. } => None,
                 Action::Message { hash, manager } => Some((manager, vec![hash])),
                 // A donor car's message, committed with its part: the donor
                 // senders use the underground manager (channel link 0xf54f2db0).

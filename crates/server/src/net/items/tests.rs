@@ -617,8 +617,11 @@ fn record(id: u64, state: u8) -> items::Item {
     }
 }
 
+/// E1026 flow 9: a two-item level sends item, controller, item (level 3:
+/// 260.196, 260.792, 261.393 s), a one-item level item, controller. Each new
+/// record has its own change notification (E926).
 #[test]
-fn credit_announces_each_new_record_then_each_changed_root() {
+fn credit_announces_the_first_new_record_then_each_changed_root_then_the_rest() {
     let bindings = catalog();
     let bindings = bindings.bindings();
     let before = items::Collection {
@@ -643,14 +646,33 @@ fn credit_announces_each_new_record_then_each_changed_root() {
     let (sent, unannounced) = credit_notifications(2, &before, &after, bindings).unwrap();
     assert_eq!(unannounced, 0);
     assert_eq!(sent.len(), 4);
-    for (bytes, id) in sent[..3].iter().zip([5, 4, 6]) {
+    for (bytes, id) in [&sent[0], &sent[2], &sent[3]].into_iter().zip([5, 4, 6]) {
         let change = items::ChangeNotification::decode(bytes, bindings).unwrap();
         assert_eq!(change.player_index, 2);
         assert_eq!(change.added, after.for_roots(vec![id]).unwrap());
         assert_eq!(change.removed, items::Collection::default());
     }
-    let update = items::UpdateNotification::decode(&sent[3], bindings).unwrap();
+    let update = items::UpdateNotification::decode(&sent[1], bindings).unwrap();
     assert_eq!(update.items, after.for_roots(vec![1]).unwrap());
+    // One new record: record, controller.
+    let mut single = before.clone();
+    single.items.get_mut(&1).unwrap().buy_price = 1;
+    single.roots.push(5);
+    single.items.insert(5, record(5, items::PURCHASABLE));
+    let (sent, _) = credit_notifications(2, &before, &single, bindings).unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        items::ChangeNotification::decode(&sent[0], bindings)
+            .unwrap()
+            .added,
+        single.for_roots(vec![5]).unwrap()
+    );
+    assert_eq!(
+        items::UpdateNotification::decode(&sent[1], bindings)
+            .unwrap()
+            .items,
+        single.for_roots(vec![1]).unwrap()
+    );
     // Many grants share a bounded number of notifications; removals are
     // never described.
     let mut many = before.clone();

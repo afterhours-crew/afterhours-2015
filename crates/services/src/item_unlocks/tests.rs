@@ -589,3 +589,30 @@ fn story_rows_follow_the_offer_contract_and_stay_apart_from_rep_unlocks() {
         .unwrap();
     assert!(bad.with_item_unlocks(story_policy()).is_err());
 }
+
+/// E1026 level 3 announces its first authored item before the category
+/// controller and its second after it, so grants keep the authored order of
+/// the requirement list, not GUID order.
+#[test]
+fn grants_follow_the_authored_requirement_order() {
+    let repo = MemoryRepository::default();
+    let eligible = score(&repo, account(1), 50);
+    let policy = Policy::new(&catalog(), [([3; 16], 25), ([2; 16], 25)]).unwrap();
+    assert_eq!(
+        policy.ordered_requirements().collect::<Vec<_>>(),
+        [(&[3; 16], &25), (&[2; 16], &25)]
+    );
+    let inserted: Vec<_> = policy
+        .operations(&eligible, &catalog())
+        .unwrap()
+        .into_iter()
+        .filter_map(|op| match op {
+            Op::Insert(record) => Some((record.id, record.definition.0)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(inserted.len(), 2);
+    assert_eq!(inserted[0].1, [3; 16]);
+    assert_eq!(inserted[1].1, [2; 16]);
+    assert!(inserted[0].0 < inserted[1].0);
+}

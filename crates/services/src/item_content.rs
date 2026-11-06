@@ -558,8 +558,7 @@ impl ItemContent {
                     document["version"] = json!(ITEM_UNLOCK_VERSION);
                     document["item_unlocks"] = json!(
                         unlocks
-                            .requirements()
-                            .iter()
+                            .ordered_requirements()
                             .map(|(g, s)| json!({"definition":hex(g),"minimum_rep_score":s}))
                             .collect::<Vec<_>>()
                     );

@@ -405,8 +405,10 @@ impl PlayerListener {
         if let crate::net::items::story::Action::Activity { key, .. } = request.action {
             self.activity_runs.failed(key);
         }
-        if let crate::net::items::story::Action::UnlockMessage { hash, signal } = request.action {
-            self.unlock_notifications.failed(hash, signal);
+        if let crate::net::items::story::Action::UnlockMessage { rows } = &request.action {
+            for &(hash, signal) in rows {
+                self.unlock_notifications.failed(hash, signal);
+            }
         }
         if let crate::net::items::story::Action::Tutorial { key } = request.action
             && let Some(content) = self.tutorial_content()

@@ -9,12 +9,17 @@ fn versioned_pending_table_rejects_ambiguous_or_unbounded_state() {
         hash: u32::MAX,
         signal: u64::MAX,
         part: Some(u32::MAX),
+        order: u16::MAX,
     };
     let table = store([row]).unwrap();
     assert_eq!(pending(Some(&table)).unwrap(), [row]);
     for (column, value) in [
         ("Version", Value::Int(0)),
-        ("Version", Value::Int(2)),
+        ("Version", Value::Int(1)),
+        ("Version", Value::Int(3)),
+        ("Order", Value::Int(-1)),
+        ("Order", Value::Int(65_536)),
+        ("Order", Value::String("0".into())),
         ("Signal", Value::String("01".into())),
         ("Signal", Value::String("0".into())),
         ("Signal", Value::String("18446744073709551616".into())),
@@ -40,6 +45,32 @@ fn versioned_pending_table_rejects_ambiguous_or_unbounded_state() {
 }
 
 #[test]
+fn version_one_rows_read_with_order_zero_and_are_rewritten_as_version_two() {
+    let row = Pending {
+        hash: 7,
+        signal: 9,
+        part: Some(3),
+        order: 0,
+    };
+    let mut legacy = store([row]).unwrap();
+    let cells = legacy.rows.get_mut(&7).unwrap();
+    cells.insert(key("Version"), Value::Int(1));
+    cells.remove(&key("Order"));
+    assert_eq!(pending(Some(&legacy)).unwrap(), [row]);
+    assert_eq!(
+        store(pending(Some(&legacy)).unwrap()).unwrap().rows[&7][&key("Version")],
+        Value::Int(2)
+    );
+    // A version 1 row has no order column.
+    legacy
+        .rows
+        .get_mut(&7)
+        .unwrap()
+        .insert(key("Order"), Value::Int(0));
+    assert!(pending(Some(&legacy)).is_err());
+}
+
+#[test]
 fn configuration_and_restored_rows_must_describe_the_same_senders_and_parts() {
     let rule = Trigger::Part {
         include: false,
@@ -50,6 +81,7 @@ fn configuration_and_restored_rows_must_describe_the_same_senders_and_parts() {
         hash: 100,
         signal: 5,
         part: Some(200),
+        order: 0,
     };
     assert_eq!(policy.pending(Some(&store([row]).unwrap())).unwrap(), [row]);
     for bad in [

@@ -165,10 +165,11 @@ pub(super) fn build(assets: &mut Assets, thresholds: &Thresholds) -> Result<Json
     Ok(json!({"controller":nfs_frostbite::hex(&controller),"requirements":requirements}))
 }
 
+/// `(item, level, REP score, event-edge index)` per authored REP item grant.
 fn item_rules(
     objects: &[Object],
     thresholds: &Thresholds,
-) -> Result<Vec<(Pointer, u32, i32)>, Error> {
+) -> Result<Vec<(Pointer, u32, i32, usize)>, Error> {
     transaction_rules(
         objects,
         thresholds,
@@ -181,7 +182,7 @@ fn transaction_rules(
     thresholds: &Thresholds,
     class: &str,
     field: &str,
-) -> Result<Vec<(Pointer, u32, i32)>, Error> {
+) -> Result<Vec<(Pointer, u32, i32, usize)>, Error> {
     let root = objects
         .first()
         .filter(|o| o.class == "ParticipantLogicBlueprint")
@@ -199,14 +200,18 @@ fn transaction_rules(
         let matches: Vec<_> = events
             .iter()
             .copied()
-            .filter(|e| {
+            .enumerate()
+            .filter(|(_, e)| {
                 ptr(e, "Target").ok() == Some(i) && port(e, "SourceEvent").ok() == Some(1653725917)
             })
             .collect();
-        if matches.is_empty() {
-            continue;
-        }
-        let edge = unique(matches.into_iter())?;
+        let [(index, edge)] = matches.as_slice() else {
+            if matches.is_empty() {
+                continue;
+            }
+            return Err(bad("ambiguous unlock edge"));
+        };
+        let (index, edge) = (*index, *edge);
         if port(edge, "TargetEvent")? != 0xa9392790 {
             return Err(bad("item unlock event"));
         }
@@ -218,7 +223,7 @@ fn transaction_rules(
             .as_pointer()
             .filter(|p| matches!(p, Pointer::Import { .. }))
             .ok_or_else(|| bad("item unlock reference"))?;
-        rows.push((pointer, level, score));
+        rows.push((pointer, level, score, index));
         if rows.len() > nfs_world_core::items::MAX_COLLECTION {
             return Err(bad("item unlock bound"));
         }
@@ -226,20 +231,30 @@ fn transaction_rules(
     Ok(rows)
 }
 
-pub(super) fn items(
-    assets: &mut Assets,
-    thresholds: &Thresholds,
-) -> Result<std::collections::BTreeMap<[u8; 16], (u32, i32)>, Error> {
+/// REP item grants: `(level, score)` per definition, and the definitions in
+/// authored order.
+type ItemGrants = (
+    std::collections::BTreeMap<[u8; 16], (u32, i32)>,
+    Vec<[u8; 16]>,
+);
+
+/// REP item grants with their level and score, and their authored order: a
+/// level's `CompareIntRange.InRange` fans out in event-connection order
+/// (installed level 3: edges #122 then #123), which is the order the grants
+/// are planned in.
+pub(super) fn items(assets: &mut Assets, thresholds: &Thresholds) -> Result<ItemGrants, Error> {
     let mut result = std::collections::BTreeMap::new();
     // Synthetic installations may have no progression graph.
     if assets.named("CategoryUnlockControllerItemData").is_empty() {
-        return Ok(result);
+        return Ok((result, Vec::new()));
     }
-    let rules = item_rules(
+    let mut rules = item_rules(
         assets.objects("gameplay/progression/unlocksparticipantlogic")?,
         thresholds,
     )?;
-    for (pointer, level, score) in rules {
+    rules.sort_by_key(|rule| rule.3);
+    let mut order = Vec::new();
+    for (pointer, level, score, _) in rules {
         let (_, object) = assets.resolve(Some(pointer))?;
         if number(&object.fields, "UnlocksAtRepLevel")? != level
             || get(&object.fields, "UnlockCriteriaDescriptionID")?.as_str()
@@ -254,8 +269,9 @@ pub(super) fn items(
         if result.insert(guid, (level, score)).is_some() {
             return Err(bad("duplicate item unlock"));
         }
+        order.push(guid);
     }
-    Ok(result)
+    Ok((result, order))
 }
 
 pub(super) fn rewards(assets: &mut Assets, thresholds: &Thresholds) -> Result<Json, Error> {
@@ -269,7 +285,7 @@ pub(super) fn rewards(assets: &mut Assets, thresholds: &Thresholds) -> Result<Js
         "AwardedItem",
     )?;
     let mut rewards = std::collections::BTreeMap::new();
-    for (pointer, _, score) in rules {
+    for (pointer, _, score, _) in rules {
         let (_, object) = assets.resolve(Some(pointer))?;
         if !matches!(
             object.class.as_str(),
@@ -390,6 +406,48 @@ mod tests {
         )]);
         assert!(rules(&invalid, &thresholds).is_err());
     }
+    /// The grant's authored position is its event-edge index (the order the
+    /// level's comparison fans out), not the object order.
+    #[test]
+    fn item_grants_report_their_event_edge_position() {
+        let thresholds = Thresholds::new(vec![0, 10, 25]).unwrap();
+        let mut objects = fixture();
+        objects[1].class = "UnlockItemTransactionEntityData".into();
+        let pointer = Pointer::Import {
+            partition: [4; 16],
+            instance: [5; 16],
+        };
+        objects[1].fields = f(vec![("UnlockedItem", Value::Pointer(pointer))]);
+        let Value::Array(events) = &mut objects[0].fields.0[1].1 else {
+            panic!()
+        };
+        let Value::Struct(edge) = &mut events[0] else {
+            panic!()
+        };
+        edge.0
+            .iter_mut()
+            .find(|(k, _)| k == "TargetEvent")
+            .unwrap()
+            .1 = Value::Struct(f(vec![("Id", Value::UInt32(0xa9392790))]));
+        // An unrelated edge first: the grant is the second connection.
+        let unrelated = Value::Struct(f(vec![
+            ("Source", p(2)),
+            ("Target", p(3)),
+            (
+                "SourceEvent",
+                Value::Struct(f(vec![("Id", Value::UInt32(7))])),
+            ),
+            (
+                "TargetEvent",
+                Value::Struct(f(vec![("Id", Value::UInt32(8))])),
+            ),
+        ]));
+        events.insert(0, unrelated);
+        assert_eq!(
+            item_rules(&objects, &thresholds).unwrap(),
+            [(pointer, 3, 25, 1)]
+        );
+    }
     #[test]
     fn item_grants_require_the_rep_edge_and_correct_transaction_event() {
         let thresholds = Thresholds::new(vec![0, 10, 25]).unwrap();
@@ -413,7 +471,7 @@ mod tests {
             .1 = Value::Struct(f(vec![("Id", Value::UInt32(0xa9392790))]));
         assert_eq!(
             item_rules(&objects, &thresholds).unwrap(),
-            [(pointer, 3, 25)]
+            [(pointer, 3, 25, 0)]
         );
         let mut wrong = objects.clone();
         wrong[4].class = "IntEntityData".into();
@@ -442,7 +500,7 @@ mod tests {
                 "AwardedItem"
             )
             .unwrap(),
-            [(pointer, 3, 25)]
+            [(pointer, 3, 25, 0)]
         );
         assert!(
             transaction_rules(

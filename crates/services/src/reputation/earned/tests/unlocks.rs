@@ -59,15 +59,18 @@ fn unlock_notifications_commit_with_rewards_and_survive_failed_and_repeated_writ
     assert_eq!(
         pending(&saved),
         [
+            // One part and the controller: the part event comes first.
             Pending {
                 hash: 101,
                 signal: saved.generation,
-                part: None
+                part: None,
+                order: 1,
             },
             Pending {
                 hash: 201,
                 signal: saved.generation,
-                part: Some(202)
+                part: Some(202),
+                order: 0,
             },
         ]
     );
@@ -146,6 +149,16 @@ fn multi_threshold_grants_coalesce_and_filtered_updates_sample_the_latest_part()
                     saved.generation
                 }
             );
+            // E1026 two-item levels: first part, controller, second part.
+            // The controller's categories take position 1; a part rule the
+            // second part re-triggers takes position 2 (category message
+            // first), one it only updates keeps the first part's 0.
+            if !split {
+                assert_eq!(
+                    rows.iter().map(|p| p.order).collect::<Vec<_>>(),
+                    [1, 1, 1, if exclude_last { 0 } else { 2 }]
+                );
+            }
         }
     }
 }
@@ -191,7 +204,8 @@ fn owned_copy_suppresses_first_unlock_event_but_still_changes_pending_attachment
         Pending {
             hash: 201,
             signal: mid.generation,
-            part: Some(303)
+            part: Some(303),
+            order: 0,
         }
     );
     assert_eq!(

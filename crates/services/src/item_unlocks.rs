@@ -21,6 +21,8 @@ pub const MAX_STORY_PER_OBJECTIVE: usize = 16;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Policy {
     pub(crate) requirements: BTreeMap<Guid, i32>,
+    /// The requirements in authored order, the order grants are planned in.
+    order: Vec<Guid>,
     rewards: Option<BTreeMap<Guid, i32>>,
     /// `(objective, definition)` in authored order; `None` before format 11.
     story: Option<Vec<(u64, Guid)>>,
@@ -33,6 +35,7 @@ impl Policy {
         requirements: impl IntoIterator<Item = (Guid, i32)>,
     ) -> Result<Self, nfs_storage::Error> {
         let mut rows = BTreeMap::new();
+        let mut order = Vec::new();
         for (guid, score) in requirements {
             let d = catalog
                 .definition(&guid)
@@ -53,9 +56,11 @@ impl Policy {
             {
                 return Err(nfs_storage::Error::Config);
             }
+            order.push(guid);
         }
         Ok(Self {
             requirements: rows,
+            order,
             rewards: None,
             story: None,
             story_definitions: BTreeSet::new(),
@@ -141,6 +146,10 @@ impl Policy {
     pub fn requirements(&self) -> &BTreeMap<Guid, i32> {
         &self.requirements
     }
+    /// The requirements in their authored (document) order.
+    pub fn ordered_requirements(&self) -> impl Iterator<Item = (&Guid, &i32)> {
+        self.order.iter().map(|g| (g, &self.requirements[g]))
+    }
     pub fn rewards(&self) -> Option<&BTreeMap<Guid, i32>> {
         self.rewards.as_ref()
     }
@@ -214,9 +223,10 @@ impl Policy {
             _ => return Err(nfs_storage::Error::Config.into()),
         };
         inventory::collection(snapshot, catalog.bindings())?;
+        // Authored order: a two-item level's first item is announced before
+        // the category controller, its second after it (E1026 level 3).
         let missing: Vec<_> = self
-            .requirements
-            .iter()
+            .ordered_requirements()
             .filter(|(guid, minimum)| score >= **minimum && !Self::granted(snapshot, guid))
             .map(|(guid, _)| (*guid, items::PURCHASABLE))
             .chain(

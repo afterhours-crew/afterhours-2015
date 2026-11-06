@@ -63,26 +63,32 @@ const EXCHANGE_MS: u64 = 60_000;
 /// Separate notifications per kind and credit; more changes share them.
 const MAX_SEPARATE: usize = 16;
 
-/// Notifications for what a committed credit changed, in the official order
-/// (E926): every new record in its own change notification (one per part a
-/// level-up unlocked), then every changed root (the category unlock
-/// controller) in its own update notification. Also returns the changed
-/// roots no notification describes: removals, which a credit never makes,
-/// and updates beyond the bound.
+/// Notifications for what a committed credit changed, in the official order:
+/// every new record in its own change notification (one per part a level-up
+/// unlocked, E926) and every changed root (the category unlock controller)
+/// in its own update notification, the first new record before the changed
+/// roots and the others after them (E1026 flow 9 levels 3 and 5: item,
+/// controller, item at 260.196/260.792/261.393 s and 1,021.506 s; one-item
+/// levels item, controller). Also returns the changed roots no notification
+/// describes: removals, which a credit never makes, and updates beyond the
+/// bound.
 fn credit_notifications(
     player_index: u32,
     before: &nfs_world::items::Collection,
     after: &nfs_world::items::Collection,
     catalog: &nfs_world::items::Catalog,
 ) -> Result<(Vec<Vec<u8>>, usize), nfs_world::items::Error> {
-    let added = after.changes_since(before)?.added.len();
-    notifications_with(
-        player_index,
-        before,
-        after,
-        catalog,
-        added.div_ceil(MAX_SEPARATE).max(1),
-    )
+    let new = after.changes_since(before)?.added.len();
+    let per = new.div_ceil(MAX_SEPARATE).max(1);
+    let (mut notifications, unannounced) =
+        notifications_with(player_index, before, after, catalog, per)?;
+    let added = new.div_ceil(per);
+    let changed = notifications.len() - added;
+    if added > 1 && changed > 0 {
+        // [a0, a1.., c..] -> [a0, c.., a1..]
+        notifications[1..].rotate_left(added - 1);
+    }
+    Ok((notifications, unannounced))
 }
 
 /// Notifications for a story award: every new record in one change

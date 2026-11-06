@@ -37,9 +37,11 @@ pub(in crate::net) enum Action {
         manager: crate::messages::Manager,
         read: bool,
     },
+    /// Durable unlock intents whose delays expired together, in their
+    /// expiry order, delivered as one job so their announcements share a
+    /// world frame (official: one datagram row per level, E1026 flow 9).
     UnlockMessage {
-        hash: u32,
-        signal: u64,
+        rows: Vec<(u32, u64)>,
     },
     DynamicMessageRead {
         identity: nfs_services::messages::dynamic::Identity,
@@ -166,57 +168,66 @@ impl Profile {
                         ref writer,
                         cumulative,
                     } => writer.checkpoint(&service, account, cumulative, now)?,
-                    Action::UnlockMessage { hash, signal } => {
+                    Action::UnlockMessage { ref rows } => {
                         let content = request.progression.messages.as_ref().ok_or(Error::Worker)?;
                         let delivery = content.unlocks.as_ref().ok_or(Error::Worker)?;
-                        let rule = delivery
-                            .notifications
-                            .iter()
-                            .find(|n| n.hash == hash)
-                            .ok_or(Error::Worker)?;
-                        let manager = content.manager(rule.manager).ok_or(Error::Worker)?;
                         let notification_policy = content
                             .unlock_policy()
                             .map_err(|_| Error::Worker)?
                             .ok_or(Error::Worker)?;
+                        if rows.is_empty() || rows.len() > delivery.notifications.len() {
+                            return Err(Error::Worker);
+                        }
                         let mut result = None;
-                        for _ in 0..8 {
-                            let snapshot = service
-                                .repository
-                                .snapshot(account)
-                                .map_err(|e| Error::Inventory(e.into()))?;
-                            let pending = notification_policy
-                                .pending(snapshot.tables.get(&crate::persistent::key(
-                                    nfs_services::messages::unlocks::TABLE,
-                                )))
-                                .map_err(|e| Error::Inventory(e.into()))?;
-                            let Some(row) = pending
-                                .into_iter()
-                                .find(|r| r.hash == hash && r.signal == signal)
-                            else {
-                                result = Some(snapshot);
-                                break;
-                            };
-                            let bytes = row
-                                .part
-                                .map(|item_data_id| {
-                                    nfs_world::messages::CarPartAttachment { item_data_id }
-                                        .encode()
-                                        .to_vec()
-                                })
-                                .unwrap_or_default();
-                            let batch = nfs_services::messages::unlocks::deliver(
-                                &snapshot,
-                                row,
-                                manager.table(),
-                                delivery.dynamic_capacity,
-                                &bytes,
-                            )
-                            .map_err(|e| Error::Inventory(e.into()))?
-                            .ok_or(Error::Worker)?;
-                            match service.repository.apply(account, &batch, now) {
-                                Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
-                                Err(e) => return Err(Error::Inventory(e.into())),
+                        for &(hash, signal) in rows {
+                            let rule = delivery
+                                .notifications
+                                .iter()
+                                .find(|n| n.hash == hash)
+                                .ok_or(Error::Worker)?;
+                            let manager = content.manager(rule.manager).ok_or(Error::Worker)?;
+                            result = None;
+                            for _ in 0..8 {
+                                let snapshot = service
+                                    .repository
+                                    .snapshot(account)
+                                    .map_err(|e| Error::Inventory(e.into()))?;
+                                let pending = notification_policy
+                                    .pending(snapshot.tables.get(&crate::persistent::key(
+                                        nfs_services::messages::unlocks::TABLE,
+                                    )))
+                                    .map_err(|e| Error::Inventory(e.into()))?;
+                                let Some(row) = pending
+                                    .into_iter()
+                                    .find(|r| r.hash == hash && r.signal == signal)
+                                else {
+                                    result = Some(snapshot);
+                                    break;
+                                };
+                                let bytes = row
+                                    .part
+                                    .map(|item_data_id| {
+                                        nfs_world::messages::CarPartAttachment { item_data_id }
+                                            .encode()
+                                            .to_vec()
+                                    })
+                                    .unwrap_or_default();
+                                let batch = nfs_services::messages::unlocks::deliver(
+                                    &snapshot,
+                                    row,
+                                    manager.table(),
+                                    delivery.dynamic_capacity,
+                                    &bytes,
+                                )
+                                .map_err(|e| Error::Inventory(e.into()))?
+                                .ok_or(Error::Worker)?;
+                                match service.repository.apply(account, &batch, now) {
+                                    Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
+                                    Err(e) => return Err(Error::Inventory(e.into())),
+                                }
+                            }
+                            if result.is_none() {
+                                return Err(Error::Inventory(nfs_storage::Error::Conflict.into()));
                             }
                         }
                         result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
@@ -1095,6 +1106,7 @@ mod tests {
                 hash: 226_242_923,
                 signal: saved.generation,
                 part: Some(0x700d_755b),
+                order: 0,
             }]
         );
         let policy = request
