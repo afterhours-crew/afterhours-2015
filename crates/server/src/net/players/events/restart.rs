@@ -10,11 +10,20 @@ use nfs_world::participants::{Call, Lifecycle, Notification};
 #[derive(Clone, Copy, Debug)]
 enum Phase {
     Requested,
+    /// Free roam left; the startup chain waits one frame for the exits.
+    Left(u64),
     Leaving(u64),
     Sending(u64),
-    Teleporting { deadline: u64 },
-    Loading { deadline: u64 },
-    Arriving { sequence: u16, deadline: u64 },
+    Teleporting {
+        deadline: u64,
+    },
+    Loading {
+        deadline: u64,
+    },
+    Arriving {
+        sequence: u16,
+        deadline: u64,
+    },
     Resuming(u64),
 }
 #[derive(Clone, Debug)]
@@ -37,6 +46,19 @@ impl Instance {
             destination,
             phase: Phase::Requested,
             bindings: None,
+        }
+    }
+
+    /// A relocation waiting for its client without a bound (tests).
+    #[cfg(test)]
+    pub(super) fn waiting(
+        event_id: u32,
+        car: u16,
+        destination: nfs_content::events::restart::Destination,
+    ) -> Self {
+        Self {
+            phase: Phase::Teleporting { deadline: u64::MAX },
+            ..Self::new(event_id, car, destination)
         }
     }
 
@@ -199,7 +221,7 @@ pub(super) fn input(
                 ],
             );
             instance.phase = Phase::Loading {
-                deadline: now.saturating_add(180_000),
+                deadline: now.saturating_add(REPLY_MS),
             };
         }
         Phase::Loading { .. } if refs[0] == b.ready.scene && selector == b.ready.selector => {
@@ -248,7 +270,7 @@ pub(super) fn input(
                 .push((packed(presentation.records, presentation.deleted), events));
             instance.phase = Phase::Arriving {
                 sequence,
-                deadline: now.saturating_add(30_000),
+                deadline: now.saturating_add(ARRIVAL_MS),
             };
         }
         Phase::Arriving { sequence, .. } if refs[0] == sequence => {
@@ -286,12 +308,116 @@ pub(super) fn input(
     Ok(true)
 }
 
+/// A client that never acknowledges the teleport, never reports ready or
+/// never completes the arrival does not keep its participant relocating, and
+/// does not end the session: after the bound the participant returns to free
+/// roam where it is, with the driving presentation restored (local policy;
+/// no official relocation missed a reply).
+#[allow(clippy::too_many_arguments)]
+fn recover(
+    listener: &PlayerListener,
+    players: &mut Players,
+    participants: &mut Lifecycle,
+    participant: u16,
+    instance: &Instance,
+    deadline: u64,
+    now: u64,
+    out: &mut Out,
+) -> Result<(), replication::Error> {
+    let b = instance.bindings.ok_or(replication::Error::Shape)?;
+    let (from, reason, sequence) = match instance.phase {
+        Phase::Teleporting { .. } => (
+            b.teleport,
+            "the client never acknowledged the teleport",
+            None,
+        ),
+        Phase::Loading { .. } => (b.wait, "the client never reported ready", None),
+        Phase::Arriving { sequence, .. } => (
+            b.arrive,
+            "the client never completed the arrival",
+            Some(sequence),
+        ),
+        _ => return Err(replication::Error::Shape),
+    };
+    let mut records = Vec::new();
+    let mut deleted = Vec::new();
+    let mut events = Vec::new();
+    match sequence {
+        // The arrival already released the loading presentation.
+        Some(sequence) => {
+            participants.state_operation(
+                nfs_world::participants::membership::Operation::Complete {
+                    participant,
+                    state: b.arrive,
+                },
+            );
+            if players.objects().get(sequence).is_some() {
+                players.remove_entities(&[sequence])?;
+                deleted.push(sequence);
+            }
+        }
+        None => {
+            let arrival = presentation(
+                listener,
+                crate::garage_logic::Which::InWorldArrival,
+                players,
+                participant,
+                out,
+            )?;
+            records.extend(arrival.records);
+            deleted.extend(arrival.deleted);
+            events.extend(arrival.events);
+        }
+    }
+    let arrived = presentation(
+        listener,
+        crate::garage_logic::Which::Arrived,
+        players,
+        participant,
+        out,
+    )?;
+    records.extend(arrived.records);
+    deleted.extend(arrived.deleted);
+    events.extend(arrived.events);
+    participants.finish_relocation(participant)?;
+    participants.state_path(participant, &[from, b.free]);
+    // A teleport still waiting in the queue would move the car later.
+    out.withdrawn_teleports.push(participant);
+    let mut rpcs: Vec<HostRpc> = events.into_iter().map(HostRpc::Event).collect();
+    rpcs.extend(calls(
+        participant,
+        &[(from, Call::Leave), (b.free, Call::Enter)],
+    ));
+    out.entries.push((packed(records, deleted), rpcs));
+    tracing::warn!(
+        participant,
+        producer = "event restart",
+        reason,
+        waited_ms = now.saturating_sub(deadline) + bound(instance.phase),
+        "owned event restart recovered to free roam at the current position"
+    );
+    Ok(())
+}
+
+/// How long each relocation phase waits for its client reply.
+fn bound(phase: Phase) -> u64 {
+    match phase {
+        Phase::Arriving { .. } => ARRIVAL_MS,
+        _ => REPLY_MS,
+    }
+}
+/// The teleport acknowledgement and the ready report each get this long
+/// (local policy; E994: 0.92 s and 5.13 s).
+const REPLY_MS: u64 = 180_000;
+/// The arrival's completion gets this long (local policy; E994: 1.02 s).
+const ARRIVAL_MS: u64 = 30_000;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn advance(
+    listener: &PlayerListener,
     players: &mut Players,
     participants: &mut Lifecycle,
     state: &mut State,
-    persona: u64,
     now: u64,
     out: &mut Out,
 ) -> Result<Vec<u16>, replication::Error> {
@@ -300,7 +426,9 @@ pub(super) fn advance(
     }
     let mut done = Vec::new();
     for (&participant, instance) in &mut state.restarts {
-        if !players.owns_participant(HOST_SELECTOR as u8, persona, participant) {
+        // Participants belong to this connection's session; its state ends
+        // with the session, so a foreign participant here is a fault.
+        if !players.owns_participant(HOST_SELECTOR as u8, listener.persona, participant) {
             return Err(replication::Error::UnknownObject);
         }
         match instance.phase {
@@ -318,19 +446,34 @@ pub(super) fn advance(
                 let b = Bindings::new(players, prefix.content_key)?;
                 participants.begin_relocation(participant)?;
                 participants.state_path(participant, &[b.free, b.pre, b.leave]);
+                // Free roam is left first and the participant's volume exits
+                // follow it; the startup chain comes after them (E994: STARTUP
+                // c2 m1 at +1.381 s, 150 exits, c115 m0/m1 and c85 m0 at
+                // +2.583 s). The leave is a plain call: the volume exits that
+                // leaving free roam produces are calls queued after it, and the
+                // entry with the rest of the chain waits for every call queued
+                // before it.
+                out.rpcs
+                    .extend(calls(participant, &[(b.free, Call::Leave)]));
+                instance.bindings = Some(b);
+                instance.phase = Phase::Left(now.saturating_add(FOLLOW_MS));
+                tracing::info!(participant, "owned event restart leaving world");
+            }
+            Phase::Left(at) if now >= at => {
+                // One host frame later: the start-area and world volume exits
+                // of the participant's departure from free roam (the next
+                // passes) are queued, and this entry follows them.
+                let b = instance.bindings.ok_or(replication::Error::Shape)?;
                 publish(
                     out,
                     participant,
                     &[
-                        (b.free, Call::Leave),
                         (b.pre, Call::Enter),
                         (b.pre, Call::Leave),
                         (b.leave, Call::Enter),
                     ],
                 );
-                instance.bindings = Some(b);
                 instance.phase = Phase::Leaving(now.saturating_add(FOLLOW_MS));
-                tracing::info!(participant, "owned event restart leaving world");
             }
             Phase::Leaving(at) if now >= at => {
                 let b = instance.bindings.ok_or(replication::Error::Shape)?;
@@ -355,7 +498,7 @@ pub(super) fn advance(
                 command.encode()?;
                 out.teleports.push(command);
                 instance.phase = Phase::Teleporting {
-                    deadline: now.saturating_add(180_000),
+                    deadline: now.saturating_add(REPLY_MS),
                 };
             }
             Phase::Teleporting { deadline }
@@ -363,7 +506,17 @@ pub(super) fn advance(
             | Phase::Arriving { deadline, .. }
                 if now >= deadline =>
             {
-                return Err(replication::Error::Shape);
+                recover(
+                    listener,
+                    players,
+                    participants,
+                    participant,
+                    instance,
+                    deadline,
+                    now,
+                    out,
+                )?;
+                done.push(participant);
             }
             Phase::Resuming(at) if now >= at => {
                 let b = instance.bindings.ok_or(replication::Error::Shape)?;

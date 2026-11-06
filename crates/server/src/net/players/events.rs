@@ -350,6 +350,16 @@ impl State {
                 })
     }
 
+    /// From the Restart choice until the participant is back in free roam.
+    pub(super) fn restarting(&self, participant: u16) -> bool {
+        self.restarts.contains_key(&participant)
+            || self
+                .entries
+                .get(&participant)
+                .and_then(|e| e.race.as_ref())
+                .is_some_and(|race| race.exit == Some(Exit::Restart))
+    }
+
     pub(super) fn event_id(&self, participant: u16) -> Option<u32> {
         self.entries
             .get(&participant)
@@ -412,6 +422,9 @@ struct Out {
     registrations: Option<crate::vehicle_content::registrations::Registry>,
     rivals: Option<crate::rival_content::population::Population>,
     teleports: Vec<nfs_world::teleport::Command>,
+    /// Participants whose unsent teleports are withdrawn (a relocation
+    /// that ended without its client).
+    withdrawn_teleports: Vec<u16>,
     speedwalls: Vec<nfs_world::speedwall::Progress>,
     story: Vec<crate::net::items::story::Request>,
     // Clone only when a presentation lifecycle changes; commit with the world
@@ -1079,10 +1092,10 @@ impl PlayerListener {
             }
         }
         for participant in restart::advance(
+            self,
             &mut players,
             &mut participants,
             &mut state,
-            self.persona,
             now_ms,
             &mut out,
         )? {
@@ -1198,6 +1211,8 @@ impl PlayerListener {
         self.outbound.extend_rpcs(out.rpcs);
         self.queue_entries(out.entries);
         let barrier = self.outbound.barrier();
+        self.pending_teleports
+            .retain(|(_, c, _)| !out.withdrawn_teleports.contains(&c.participant));
         self.pending_teleports
             .extend(out.teleports.into_iter().map(|c| (now_ms, c, barrier)));
         for request in completions {
@@ -1320,17 +1335,32 @@ impl PlayerListener {
                 }
             }
         }
+        // A restart's relocation leaves free roam without leaving the event:
+        // the selected participant set (starting and telemetry children) of
+        // the first launch stays until the accept replaces it (E994:
+        // eventstartinglogic 695 and its telemetry child live from the launch
+        // to the restarted accept at +16.295 s, row 7843).
+        let relocating = !state.failed && state.restarts.contains_key(&participant);
+        let mut kept = None;
         if let Some(entry) = state.entries.get_mut(&participant) {
             let mut gone: Vec<u16> = entry
                 .areas
                 .values_mut()
                 .flat_map(|area| area.area.drain(..).chain(area.filters.drain(..)))
                 .collect();
-            gone.extend(
-                std::mem::take(&mut entry.selected_children)
-                    .into_values()
-                    .flatten(),
-            );
+            if relocating {
+                kept = Some(Entry {
+                    selected_children: std::mem::take(&mut entry.selected_children),
+                    selected: entry.selected,
+                    ..Entry::default()
+                });
+            } else {
+                gone.extend(
+                    std::mem::take(&mut entry.selected_children)
+                        .into_values()
+                        .flatten(),
+                );
+            }
             if let Some(mut race) = entry.race.take() {
                 let content = catalog
                     .get(race.event_id)
@@ -1364,6 +1394,9 @@ impl PlayerListener {
         // A late report sent before the client applied the unsubscription finds
         // no entry and changes nothing (E838's pattern for world volumes).
         state.entries.remove(&participant);
+        if let Some(entry) = kept.filter(|e| !e.selected_children.is_empty()) {
+            state.entries.insert(participant, entry);
+        }
         state.steps.retain(|(_, p, _)| *p != participant);
         tracing::info!(participant, "owned event start volume released");
         Ok(())
@@ -1532,6 +1565,21 @@ impl PlayerListener {
                             (Exit::Abandon, leave)
                         };
                         if wanted != Some(target.ghost) || exiting {
+                            return Ok(());
+                        }
+                        // One relocation per participant at a time, within the
+                        // session bound: a further request changes nothing.
+                        if exit == Exit::Restart
+                            && (state.restarts.contains_key(&participant)
+                                || state.restarts.len() >= MAX_ENTRIES)
+                        {
+                            tracing::warn!(
+                                participant,
+                                producer = "event restart",
+                                reason = "a relocation is already running or the bound is reached",
+                                running = state.restarts.len(),
+                                "owned event restart refused"
+                            );
                             return Ok(());
                         }
                         self.event_exit(
@@ -3385,12 +3433,21 @@ impl PlayerListener {
             // Late state exits seen after a deletion must not be moved before
             // it, where they would act on a still-live game mode.
             Some(Exit::Completed) => {}
+            // The same holds for a restart and an abandon (E994: mode deleted
+            // 84 ms and 87 ms after the client's leave, rows 7025 and 10031;
+            // Final m1, Main m0 and root m4 follow 0.80 s later to the deleted
+            // object, rows 7066 and 10078, with root m7 in 7066). The client drops a
+            // call whose target is gone without effect (E1288 client trace:
+            // the apply step 0x14411c9a0 returns on a null object at
+            // 0x14411cb07), so the official calls never act; sent before the
+            // deletion they would. None is sent.
+            Some(Exit::Restart | Exit::Abandon) => {}
             None => {
                 calls.push(call(Gm::Root, 4, p)?);
                 calls.push(call(Gm::Main, 0, p)?);
                 calls.push(call(Gm::Final, 1, p)?);
             }
-            Some(Exit::Restart | Exit::Abandon | Exit::TimedOut) => {
+            Some(Exit::TimedOut) => {
                 calls.push(call(Gm::Root, 7, None)?);
                 calls.push(call(Gm::Final, 1, p)?);
                 calls.push(call(Gm::Main, 0, p)?);
@@ -3439,6 +3496,18 @@ impl PlayerListener {
         gone.push(game_mode);
         gone.retain(|g| players.objects().get(*g).is_some());
         players.remove_entities(&gone)?;
+        if matches!(race.exit, Some(Exit::Restart | Exit::Abandon)) {
+            // The deletion goes in the next frame (E994: 84 ms and 87 ms after
+            // the leave), as a section. It waits only for earlier calls that
+            // name the deleted objects (the exit's mode states), not for the
+            // unrelated volume calls still queued from the exit, which held
+            // the deletion as an entry for 850 ms. The checkpoint disables
+            // name only their scenes.
+            out.rpcs.extend(calls.into_iter().map(HostRpc::GameMode));
+            out.deleted.extend(gone.iter().copied());
+            tracing::info!(participant, game_mode, deleted = ?gone, exit = ?race.exit, "owned event game mode left");
+            return Ok(());
+        }
         // Calls on the deleted objects precede the deletion in the same frame,
         // fifteen notifications per frame at most.
         let mut calls: Vec<HostRpc> = calls.into_iter().map(HostRpc::GameMode).collect();

@@ -1400,6 +1400,12 @@ impl PlayerListener {
             {
                 continue;
             }
+            // A Restart retires the participant's data acquisition with the
+            // choice (E994 row 7001, +0.105 s, with the event logics); the
+            // arrival back in free roam starts it again (+11.191 s).
+            if self.event_state.restarting(participant) {
+                continue;
+            }
             let race = has_event
                 .then(|| self.event_driving_style(participant))
                 .flatten();

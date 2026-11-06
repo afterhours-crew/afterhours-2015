@@ -1067,14 +1067,20 @@ fn restart_and_leave_choices_exit_through_the_dnf_transition() {
         assert_eq!(calls[calls.len() - 4], (gm, 0, 1, None));
         assert_eq!(calls[calls.len() - 3..], h.flags(1)[..3]);
         let left = h.run(5_200, vec![h.leave()]);
-        let HostRpc::GameMode(first) = left.entries[0].1[0] else {
-            panic!("final call")
-        };
-        assert_eq!(
-            (first.target, first.selector, first.method, first.reference),
-            (gm, 0, 7, None)
+        // E994: the mode is deleted in the frame after the leave; root m7,
+        // Final m1, Main m0 and root m4 only follow to the deleted object
+        // (rows 7066 and 10078), where the client drops them. None precedes
+        // the deletion, and the deletion is a section that unrelated queued
+        // calls cannot hold.
+        assert!(left.sections.iter().any(|s| s.deleted.contains(&gm)));
+        assert!(left.entries.iter().all(|e| !e.0.deleted.contains(&gm)));
+        assert!(
+            left.rpcs
+                .iter()
+                .chain(left.entries.iter().flat_map(|e| &e.1))
+                .all(|rpc| !matches!(rpc, HostRpc::GameMode(c) if c.target == gm)),
+            "no call on the leaving mode"
         );
-        assert!(left.entries[0].0.deleted.contains(&gm));
         assert!(
             h.listener.scoring_state.pending_awards.is_empty(),
             "no rewards"

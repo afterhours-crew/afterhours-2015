@@ -161,10 +161,11 @@ fn restart_populates_the_destination_while_rendering_is_still_loading() {
     assert!(h.listener.ai_focus().unwrap().is_empty());
     h.run(5300, vec![]);
     h.run(5400, vec![]);
+    h.run(5500, vec![]);
     assert!(h.listener.ai_focus().unwrap().is_empty());
     let x = h.listener.participants.exit_bindings().unwrap();
     h.run(
-        5500,
+        5600,
         vec![rpc(
             &[x.state_77.scene, p],
             x.state_77.selector,
