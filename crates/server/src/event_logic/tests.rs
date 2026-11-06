@@ -175,7 +175,7 @@ fn game_mode() -> Layout {
         None,
     ));
     fields.push(field(
-        Kind::RpcSet64,
+        Kind::RpcEventOutroPlayers,
         "EventOutroPlayerProviderEntityData",
         "eventresultpresentationprefab",
         1,
@@ -1159,16 +1159,15 @@ fn game_mode_binds_the_gameplay_endpoints_route_and_starting_participant() {
             .iter()
             .any(|f| matches!(f, Initial::RpcGuid { guid: None, .. }))
     );
+    // The outro provider starts with the empty form, bits `1 0` (E1288).
     assert_eq!(
         creation.body.updates.get(
             fields
                 .iter()
-                .position(|f| matches!(f, Initial::RpcSet64 { .. }))
+                .position(|f| matches!(f, Initial::RpcEventOutroPlayers(_)))
                 .unwrap()
         ),
-        Some(&Some(Update::Set64(Some(sublevel::Set64 {
-            entries: None
-        }))))
+        Some(&Some(Update::EventOutroPlayers(Some(None))))
     );
     assert!(content.game_mode(world, participant, f64::NAN).is_err());
 }

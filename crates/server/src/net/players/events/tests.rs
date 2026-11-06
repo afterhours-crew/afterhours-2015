@@ -652,6 +652,66 @@ fn a_win_runs_the_official_order_and_pays_once() {
     assert_eq!(cooled.deleted().len(), 1);
 }
 
+/// E1288: every official single-human event carries only the outro player
+/// provider's empty form (bits `1 0`), which the client ignores. From the race to
+/// the game mode's deletion the host keeps that form and sends no full update.
+#[test]
+fn single_human_event_never_sends_a_full_outro_update() {
+    use nfs_world::replication::{Update as Wire, entity::Update as Field};
+    type Outro = Option<Option<nfs_world::replication::entity::OutroPlayers>>;
+    fn outro(update: &Wire) -> Vec<Outro> {
+        match update {
+            Wire::Entity { fields, .. } => fields
+                .iter()
+                .filter_map(|field| match field {
+                    Some(Field::EventOutroPlayers(value)) => Some(value.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => vec![],
+        }
+    }
+    let mut h = started();
+    let gm = h.race().game_mode;
+    let current = |h: &Harness| h.world().get(gm).map(|object| outro(&object.current));
+    assert_eq!(current(&h), Some(vec![Some(None)]));
+    let mut sent = Vec::new();
+    let mut keep = |h: &Harness, delivered: Delivered| {
+        for section in delivered
+            .sections
+            .iter()
+            .chain(delivered.entries.iter().map(|e| &e.0))
+        {
+            section.encode().unwrap();
+            sent.extend(section.records.iter().flat_map(|r| outro(&r.update)));
+        }
+        if let Some(fields) = current(h) {
+            assert_eq!(fields, vec![Some(None)]);
+        }
+    };
+    let delivered = h.run(6_000, vec![h.checkpoint(6, 30.)]);
+    keep(&h, delivered);
+    let delivered = h.run(7_000, vec![h.checkpoint(7, 60.)]);
+    keep(&h, delivered);
+    assert_eq!(h.race().phase, Phase::Outro);
+    let delivered = h.run(7_200, vec![]);
+    keep(&h, delivered);
+    let sequence = h.race().sequence.unwrap().1;
+    let delivered = h.run(8_000, vec![logic(OUTRO_READY, sequence)]);
+    keep(&h, delivered);
+    let delivered = h.run(8_100, vec![h.completed(sequence)]);
+    keep(&h, delivered);
+    let delivered = h.run(8_300, vec![]);
+    keep(&h, delivered);
+    let delivered = h.run(8_400, vec![h.leave()]);
+    keep(&h, delivered);
+    assert_eq!(current(&h), None, "the game mode is deleted");
+    assert!(
+        sent.iter().all(|value| value == &Some(None)),
+        "only the empty form: {sent:?}"
+    );
+}
+
 /// E1280: at the human's finish the host puts the Actor under the outro's
 /// authored wander and speed-limit goals (consecutive allocation serials, the
 /// Actor's first flag set with both) and releases it when the outro completes.

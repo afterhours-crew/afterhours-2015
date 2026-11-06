@@ -112,6 +112,66 @@ fn installed_invite_profiles_preserve_channels_and_rpc_order() {
     );
 }
 
+/// E1288: the outro player provider's client update reader (`0x1443e0340`) is
+/// not the set reader the game-group provider uses (`0x1443e04f0`).
+#[test]
+fn outro_player_provider_has_its_own_serializer_kind() {
+    use crate::graph::tests::{Memory, local};
+    let rules = crate::BuildIdentity::supported().participant_logic;
+    assert_eq!(
+        rules.classes["EventOutroPlayerProviderEntityData"],
+        Some(Kind::RpcEventOutroPlayers)
+    );
+    assert_eq!(
+        rules.classes["GameGroupPlayerProviderEntityData"],
+        Some(Kind::RpcSet64)
+    );
+    let json = rules.to_json();
+    assert_eq!(
+        json["classes"]["EventOutroPlayerProviderEntityData"],
+        "rpc_event_outro_players"
+    );
+    assert_eq!(Rules::from_json(&json).unwrap(), rules);
+    // Scene profiles have their own kinds; the participant-logic name is not one.
+    assert_eq!(
+        nfs_world::replication::sublevel::Kind::from_name("rpc_event_outro_players"),
+        None
+    );
+    let mut memory = Memory::default();
+    let classes = [
+        "ParticipantLogicEntityData",
+        "EventOutroPlayerProviderEntityData",
+        "GameGroupPlayerProviderEntityData",
+        "SyncedBoolEntityData",
+    ];
+    memory.put(
+        "a",
+        0,
+        "ParticipantLogicBlueprint",
+        &[
+            ("Flags", Value::UInt16(1)),
+            (
+                "Objects",
+                Value::Array((1..=classes.len()).map(local).collect()),
+            ),
+        ],
+    );
+    for (index, class) in classes.iter().enumerate() {
+        memory.put("a", index + 1, class, &[]);
+    }
+    let nodes = Graph::new(&mut memory).read(Site::root("a")).unwrap();
+    let (_, fields) = shape(&nodes, &rules).unwrap();
+    assert_eq!(
+        fields.iter().map(|(_, kind)| *kind).collect::<Vec<_>>(),
+        [
+            Kind::Root,
+            Kind::RpcEventOutroPlayers,
+            Kind::RpcSet64,
+            Kind::BoolProperty
+        ]
+    );
+}
+
 #[test]
 fn server_pacing_node_preserves_neighboring_replication_fields() {
     use crate::graph::tests::{Memory, local};

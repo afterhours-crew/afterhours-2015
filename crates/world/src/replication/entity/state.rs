@@ -15,6 +15,11 @@ pub struct State {
     initial: Vec<Initial>,
     /// The last set update of each `RpcSet64` field, by serializer index.
     sets: std::collections::BTreeMap<usize, Option<crate::replication::sublevel::Set64>>,
+    /// The last full update of each `RpcEventOutroPlayers` field, by serializer
+    /// index. The empty form leaves it in place: the client reader returns on a
+    /// clear flag without storing anything (`0x1443e037a`), unlike the set reader,
+    /// which clears first. Only a new entity (deletion or recreation) resets it.
+    outro: std::collections::BTreeMap<usize, super::OutroPlayers>,
     sequence_references: std::collections::BTreeMap<usize, super::VehicleSequenceUpdate>,
 }
 impl State {
@@ -91,6 +96,7 @@ impl State {
             profile,
             initial,
             sets: Default::default(),
+            outro: Default::default(),
             sequence_references: Default::default(),
         };
         result.apply(creation.body.updates)?;
@@ -126,6 +132,7 @@ impl State {
         .encode(&self.profile)?;
         let mut initial = self.initial.clone();
         let mut sets = self.sets.clone();
+        let mut outro = self.outro.clone();
         let mut sequence_references = self.sequence_references.clone();
         for (index, (value, update)) in initial.iter_mut().zip(updates).enumerate() {
             match (value, update) {
@@ -134,6 +141,12 @@ impl State {
                 }
                 (Initial::RpcSet64(_), Some(Update::Set64(next))) => {
                     sets.insert(index, next);
+                }
+                (
+                    Initial::RpcEventOutroPlayers(_),
+                    Some(Update::EventOutroPlayers(Some(Some(next)))),
+                ) => {
+                    outro.insert(index, next);
                 }
                 (Initial::BoolProperty(value), Some(Update::BoolProperty(Some(next)))) => {
                     *value = Some(next)
@@ -153,6 +166,7 @@ impl State {
         }
         self.initial = initial;
         self.sets = sets;
+        self.outro = outro;
         self.sequence_references = sequence_references;
         Ok(())
     }
@@ -182,6 +196,10 @@ impl State {
                     | Kind::WaypointList
                     | Kind::RpcGuid => Update::Noop,
                     Kind::RpcSet64 => Update::Set64(self.sets.get(&index).cloned().flatten()),
+                    // A field never set snapshots as the empty form (bits `1 0`).
+                    Kind::RpcEventOutroPlayers => {
+                        Update::EventOutroPlayers(Some(self.outro.get(&index).cloned()))
+                    }
                     Kind::VehicleSequenceRoot => Update::VehicleSequence(
                         self.sequence_references
                             .get(&index)

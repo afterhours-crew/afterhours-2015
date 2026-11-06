@@ -57,6 +57,12 @@ pub enum Kind {
     /// RPC whose update is the scene codec's optional set: an optional 7-bit-count list
     /// of 64-bit values, low word first.
     RpcSet64,
+    /// Event outro player provider (client update reader `0x1443e0340`): creation
+    /// is the common RPC (`0x144426e10`); the update is a gate bit and a flag bit,
+    /// then u8 `a`, u8 `b` and four 8-bit-count lists: ranked humans and ranked AI
+    /// as (13-bit participant reference, i32), unranked humans and unranked AI as
+    /// 13-bit participant references. A flag of 0 leaves the client unchanged.
+    RpcEventOutroPlayers,
     /// RPC initialization and an optional Boolean update.
     RpcBoolUpdate,
     /// RPC initialization; independent byte, participant and Boolean updates.
@@ -71,6 +77,8 @@ pub enum Kind {
     RpcPursuitResult,
 }
 
+mod outro;
+pub use outro::{MAX_OUTRO_LIST, OutroPlayers};
 mod pursuit;
 pub use pursuit::{
     ChaseUpdate, FineSnapshot, PursuitResultSnapshot, PursuitResultUpdate, TargetVisibilityUpdate,
@@ -227,6 +235,7 @@ pub enum Initial {
         guid: Option<[u8; 16]>,
     },
     RpcSet64(Rpc),
+    RpcEventOutroPlayers(Rpc),
     RpcBoolUpdate(Rpc),
     RpcChaseUpdate(Rpc),
     RpcCopFineTracker {
@@ -266,6 +275,7 @@ impl Initial {
             Self::WaypointList { .. } => Kind::WaypointList,
             Self::RpcGuid { .. } => Kind::RpcGuid,
             Self::RpcSet64(_) => Kind::RpcSet64,
+            Self::RpcEventOutroPlayers(_) => Kind::RpcEventOutroPlayers,
             Self::RpcBoolUpdate(_) => Kind::RpcBoolUpdate,
             Self::RpcChaseUpdate(_) => Kind::RpcChaseUpdate,
             Self::RpcCopFineTracker { .. } => Kind::RpcCopFineTracker,
@@ -295,6 +305,7 @@ impl Initial {
             | Self::WaypointList { rpc, .. }
             | Self::RpcGuid { rpc, .. }
             | Self::RpcSet64(rpc)
+            | Self::RpcEventOutroPlayers(rpc)
             | Self::RpcBoolUpdate(rpc)
             | Self::RpcChaseUpdate(rpc)
             | Self::RpcCopFineTracker { rpc, .. }
@@ -320,6 +331,9 @@ pub enum Update {
     StringProperty(Option<Vec<u8>>),
     /// The scene codec's optional set of 64-bit values.
     Set64(Option<super::sublevel::Set64>),
+    /// Outer `None`: gate 0. `Some(None)`: the empty form (gate 1, flag 0), which
+    /// the client ignores. `Some(Some(_))`: a full replacement of all four lists.
+    EventOutroPlayers(Option<Option<OutroPlayers>>),
     VehicleSequence(VehicleSequenceUpdate),
     Chase(ChaseUpdate),
     CopFineTracker(Option<i8>),
@@ -402,6 +416,7 @@ impl Update {
                 | (Self::I32Property(_), Kind::I32Property)
                 | (Self::StringProperty(_), Kind::StringProperty)
                 | (Self::Set64(_), Kind::RpcSet64)
+                | (Self::EventOutroPlayers(_), Kind::RpcEventOutroPlayers)
                 | (Self::VehicleSequence(_), Kind::VehicleSequenceRoot)
                 | (Self::Chase(_), Kind::RpcChaseUpdate)
                 | (Self::CopFineTracker(_), Kind::RpcCopFineTracker)
@@ -658,6 +673,7 @@ impl Body {
                         })?,
                     },
                     Kind::RpcSet64 => Initial::RpcSet64(read_rpc(&mut r)?),
+                    Kind::RpcEventOutroPlayers => Initial::RpcEventOutroPlayers(read_rpc(&mut r)?),
                     Kind::RpcBoolUpdate => Initial::RpcBoolUpdate(read_rpc(&mut r)?),
                     Kind::RpcChaseUpdate => Initial::RpcChaseUpdate(read_rpc(&mut r)?),
                     Kind::RpcCopFineTracker => Initial::RpcCopFineTracker {
@@ -701,6 +717,9 @@ impl Body {
                     | Kind::WaypointList
                     | Kind::RpcGuid => Update::Noop,
                     Kind::RpcSet64 => Update::Set64(read_set64(&mut r)?),
+                    Kind::RpcEventOutroPlayers => {
+                        Update::EventOutroPlayers(outro::read_update(&mut r)?)
+                    }
                     Kind::VehicleSequenceRoot => {
                         Update::VehicleSequence(VehicleSequenceUpdate::read(&mut r)?)
                     }
@@ -935,6 +954,7 @@ impl Body {
                         })?;
                     }
                     Initial::RpcSet64(rpc)
+                    | Initial::RpcEventOutroPlayers(rpc)
                     | Initial::RpcBoolUpdate(rpc)
                     | Initial::RpcChaseUpdate(rpc)
                     | Initial::RpcCopMapUpdate(rpc)
@@ -972,6 +992,7 @@ impl Body {
                         w.optional(v, |w, v| w.string(v, 10, MAX_STRING_BYTES))?
                     }
                     Update::Set64(set) => write_set64(&mut w, set)?,
+                    Update::EventOutroPlayers(value) => outro::write_update(&mut w, value)?,
                     Update::VehicleSequence(value) => value.write(&mut w)?,
                     Update::Chase(value) => value.write(&mut w)?,
                     Update::CopFineTracker(value) => {
@@ -993,6 +1014,8 @@ impl Body {
 mod float_tests;
 #[cfg(test)]
 mod game_mode_tests;
+#[cfg(test)]
+mod outro_tests;
 #[cfg(test)]
 mod pursuit_result_tests;
 #[cfg(test)]

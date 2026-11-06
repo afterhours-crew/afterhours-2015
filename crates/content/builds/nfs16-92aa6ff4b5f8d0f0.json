@@ -1419,7 +1419,7 @@
       "EventDetailsChannelReferenceEntityData": "channel",
       "EventDetailsInfoAccessorEntityData": null,
       "EventInfoPresentationDataCollectorEntityData": "rpc_references",
-      "EventOutroPlayerProviderEntityData": "rpc_set64",
+      "EventOutroPlayerProviderEntityData": "rpc_event_outro_players",
       "EventOutroPresentationDataCollectorEntityData": null,
       "EventStartPromptSenderEntityData": null,
       "FadeEntityData": null,

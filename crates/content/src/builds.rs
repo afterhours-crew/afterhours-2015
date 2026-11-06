@@ -272,9 +272,14 @@ mod tests {
             bad["launchers"] = names;
             assert!(scene_rules(&bad).is_err());
         }
-        let mut bad = base.clone();
-        bad["classes"]["SyntheticRpc"] = serde_json::json!("future");
-        assert!(scene_rules(&bad).is_err());
+        // A participant-logic kind name (E1288) is not a scene kind.
+        for class in ["SyntheticRpc", "SyntheticBool"] {
+            for name in ["future", "rpc_event_outro_players"] {
+                let mut bad = base.clone();
+                bad["classes"][class] = serde_json::json!(name);
+                assert!(scene_rules(&bad).is_err());
+            }
+        }
         let mut bad = base.clone();
         bad["classes"]["Bad/Class"] = serde_json::Value::Null;
         assert!(scene_rules(&bad).is_err());

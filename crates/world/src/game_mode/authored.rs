@@ -59,6 +59,7 @@ impl Blueprint {
                         | Kind::WaypointList
                         | Kind::RpcGuid
                         | Kind::RpcSet64
+                        | Kind::RpcEventOutroPlayers
                 )
             })
         {
@@ -157,13 +158,16 @@ impl Blueprint {
                 },
                 Kind::RpcGuid => Initial::RpcGuid { rpc, guid: None },
                 Kind::RpcSet64 => Initial::RpcSet64(rpc),
+                Kind::RpcEventOutroPlayers => Initial::RpcEventOutroPlayers(rpc),
                 _ => return Err(Error::Unsupported),
             };
             initial.push(field);
-            updates.push(Some(if *kind == Kind::RpcSet64 {
-                Update::Set64(Some(Set64 { entries: None }))
-            } else {
-                Update::Noop
+            // Both carry the empty form at creation, bits `1 0`, as every official
+            // single-human event does (E1288). No full outro form is produced here.
+            updates.push(Some(match kind {
+                Kind::RpcSet64 => Update::Set64(Some(Set64 { entries: None })),
+                Kind::RpcEventOutroPlayers => Update::EventOutroPlayers(Some(None)),
+                _ => Update::Noop,
             }));
         }
         Ok(Creation {
@@ -245,6 +249,40 @@ mod tests {
                 c.body
             );
         }
+    }
+    /// The outro provider was decoded with the set layout before E1288. Its new
+    /// kind must leave local play's creation bit-identical: the same RPC identity
+    /// and the empty form `1 0`, also through the owned state's snapshot.
+    #[test]
+    fn game_mode_creation_bits_are_unchanged() {
+        use crate::replication::entity::{
+            creation::{Catalog, Content},
+            state::State,
+        };
+        let set = blueprint();
+        let mut kinds = set.profile().kinds().to_vec();
+        *kinds.last_mut().unwrap() = Kind::RpcEventOutroPlayers;
+        let outro = Blueprint::new(set.asset, set.embedded_bus, set.bus_count, &kinds).unwrap();
+        let channel = |_| Ok((43, 17));
+        let before = set.creation(instance(), channel).unwrap();
+        let after = outro.creation(instance(), channel).unwrap();
+        assert_eq!(
+            after.body.updates[5],
+            Some(Update::EventOutroPlayers(Some(None)))
+        );
+        let bits = after.body.encode(outro.profile()).unwrap();
+        assert_eq!(bits, before.body.encode(set.profile()).unwrap());
+        assert_eq!(after.prefix, before.prefix);
+        let content = Content::new(
+            vec![Catalog::new(2, &[(6, 2)]).unwrap()],
+            vec![(outro.asset, outro.profile().clone())],
+        )
+        .unwrap();
+        let snapshot = State::new(after.clone(), &content, |_| true)
+            .unwrap()
+            .snapshot();
+        assert_eq!(snapshot, after);
+        assert_eq!(snapshot.body.encode(outro.profile()).unwrap(), bits);
     }
     #[test]
     fn invalid_context_and_binding_fail_without_a_partial_creation() {
