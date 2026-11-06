@@ -1501,3 +1501,88 @@ fn the_walk_pose_is_the_keyframed_step_towards_the_report() {
         assert!((reached - reported).abs() > 1e-4, "the report itself");
     });
 }
+
+/// E1288 C4 scope (regression): a free-roam crash moves the participant out
+/// of free roam, so the scoring pass retires its acquisition and driving-style
+/// sessions with the root disable. No rule names a crash: an all-zero bank
+/// there queues no zero group and no keeper call, as before. The event
+/// start's retire of the same session still queues its group.
+#[test]
+fn a_free_roam_crash_retire_sends_no_zero_group() {
+    crate::net::players::test_wire::with_native_padding(|| {
+        use crate::scoring::Which;
+        let (mut listener, owner) = setup();
+        let p = owner.participant;
+        // The constructed scoring participants live on scene 101.
+        let scenes =
+            Content::new(vec![(101, Profile::new(false, &[Kind::Noop]).unwrap())]).unwrap();
+        let (key, profile) = scenes.profiles().next().unwrap();
+        let creation = ordinary::creation(
+            50,
+            key,
+            None,
+            Serial::new(0).unwrap(),
+            &ordinary::unpopulated(profile).unwrap(),
+            &scenes,
+        )
+        .unwrap();
+        listener
+            .players
+            .create_scenes(&[50], vec![creation], &scenes)
+            .unwrap();
+        let vehicle = car(&mut listener, owner);
+        listener.world_cars.insert(vehicle, (p, true));
+        listener.free_roam_presented.insert(p);
+        listener.scoring = Some(std::sync::Arc::new(
+            crate::scoring::tests::content_with_free_roam_cells(),
+        ));
+        let running = |listener: &PlayerListener| -> Vec<Which> {
+            listener
+                .scoring_state
+                .live
+                .get(&p)
+                .map(|l| l.entities.iter().map(|e| e.which).collect())
+                .unwrap_or_default()
+        };
+        let clear = |listener: &mut PlayerListener| {
+            listener.outbound.sections.clear();
+            listener.outbound.rpcs.clear();
+            listener.outbound.entries.clear();
+        };
+        clear(&mut listener);
+        listener.advance_scoring(1_000).unwrap();
+        assert_eq!(running(&listener), [Which::Acquisition, Which::Scoring]);
+        clear(&mut listener);
+        listener.participants.crashed(p).unwrap();
+        listener.advance_scoring(1_100).unwrap();
+        assert!(running(&listener).is_empty(), "both sessions retired");
+        assert!(listener.scoring_state.zero_banks.is_empty());
+        assert!(listener.scoring_state.pending_awards.is_empty());
+        assert!(listener.take_award().is_none());
+        let calls = listener
+            .outbound
+            .rpcs
+            .iter()
+            .chain(&listener.scoring_state.held_rpcs)
+            .filter(|rpc| {
+                matches!(
+                    rpc,
+                    HostRpc::GameMode(call)
+                        if matches!(call.arguments, nfs_world::game_mode::Arguments::ScoreAward { .. })
+                )
+            })
+            .count();
+        assert_eq!(calls, 0, "no keeper call at a wreck");
+        // Back in free roam the sessions start again; an event start retires
+        // the driving-style session and that retire queues its zero group.
+        listener.participants.recovered(p).unwrap();
+        clear(&mut listener);
+        listener.advance_scoring(1_200).unwrap();
+        assert_eq!(running(&listener), [Which::Acquisition, Which::Scoring]);
+        listener
+            .retire_event_free_roam_scoring(&BTreeSet::from([p]), 1_300)
+            .unwrap();
+        assert_eq!(running(&listener), [Which::Acquisition]);
+        assert_eq!(listener.scoring_state.zero_banks.len(), 1);
+    });
+}

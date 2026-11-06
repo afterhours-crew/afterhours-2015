@@ -302,6 +302,12 @@ pub(super) struct State {
     pub held: BTreeSet<u64>,
     pub held_rpcs: VecDeque<HostRpc>,
     pub held_since_ms: u64,
+    /// `held_rpcs` holds a committed credit's calls, waiting for a held
+    /// batch banked after it. Calls committed or released after that credit
+    /// (a zero bank, a credit that is not held) queue behind them, so the
+    /// keeper totals leave in commit order: the client overwrites its stored
+    /// total with each call's (E1288 C4).
+    pub held_committed: bool,
     /// The world's one delay order: every scoring session of every participant
     /// here (acquisition, driving style, event and AI) appends to it, and each
     /// world tick walks it once (native: one delay list per realm, 2026-11-02
@@ -570,9 +576,45 @@ struct Collected {
     replies: Vec<HostRpc>,
     awards: Vec<(u16, Award)>,
     /// Participants whose driving-style session was retired with the root
-    /// disable, which banks every category; an all-zero bank still sends
-    /// its group.
+    /// disable in one of the contexts E1288 C4 names (`zero_bank_retire`);
+    /// an all-zero bank of theirs still sends its group.
     retired: BTreeSet<u16>,
+}
+
+/// Whether a root-disable retire of `which` sends its group when the bank is
+/// all 0 (E1288 C4 scope: finish, event-start free-roam retire, abandon,
+/// garage entry; official zero groups follow those deletions). The finish
+/// and the event start's own step mark their retires themselves; in the
+/// scoring pass these are named:
+/// - the event's own driving-style session ending (abandon or DNF exit, and
+///   a Restart, which retires it the same way);
+/// - the free-roam session of a participant whose event started;
+/// - the free-roam session at garage entry (the return's stages).
+///
+/// No rule names a free-roam crash, a relocation or a departure: their
+/// all-zero banks send nothing, as before (free-roam driving unchanged).
+fn zero_bank_retire(
+    which: Which,
+    stage: Option<nfs_world::participants::Stage>,
+    in_event: bool,
+) -> bool {
+    use nfs_world::participants::Stage;
+    let Some(stage) = stage else {
+        // Departed: nothing to call.
+        return false;
+    };
+    if which.is_event() {
+        return true;
+    }
+    which == Which::Scoring
+        && (in_event
+            || matches!(
+                stage,
+                Stage::ReturningToGarage
+                    | Stage::LoadingGarage
+                    | Stage::EntryBlocked
+                    | Stage::Customization
+            ))
 }
 
 #[derive(Clone, Copy)]
@@ -741,6 +783,99 @@ mod plan_tests {
             (5, vec![(Which::Acquisition, 30), (Which::Scoring, 31)]),
         ]);
         assert_eq!(plan(&both, &mixed), (vec![], vec![]));
+    }
+}
+
+#[cfg(test)]
+mod zero_bank_tests {
+    use super::*;
+    use nfs_world::participants::Stage;
+
+    /// E1288 C4 scope: only the named root-disable retires send an all-zero
+    /// group. A free-roam crash retires the free-roam session too, but no
+    /// rule names it (regression: every wreck sent six zero calls).
+    #[test]
+    fn only_the_named_retires_send_a_zero_group() {
+        let free = Some(Stage::FreeRoam);
+        // Event start: the free-roam session of a participant now in an event.
+        assert!(zero_bank_retire(Which::Scoring, free, true));
+        // Garage entry: the return's stages.
+        for stage in [
+            Stage::ReturningToGarage,
+            Stage::LoadingGarage,
+            Stage::EntryBlocked,
+            Stage::Customization,
+        ] {
+            assert!(zero_bank_retire(Which::Scoring, Some(stage), false));
+        }
+        // Abandon, DNF exit and Restart retire the event's own session.
+        for which in [Which::Event, Which::EventFor(7)] {
+            assert!(zero_bank_retire(which, free, true));
+            assert!(zero_bank_retire(which, free, false));
+        }
+        // Not named: a free-roam crash, a relocation, presentation changes.
+        for stage in [
+            Stage::Crashing,
+            Stage::Relocating,
+            Stage::FreeRoam,
+            Stage::ReturnPrompted,
+            Stage::Arriving,
+        ] {
+            assert!(!zero_bank_retire(Which::Scoring, Some(stage), false));
+        }
+        // Data acquisition and drift score logics bank no driving style.
+        for which in [Which::Acquisition, Which::EventLogic(7), Which::Ai] {
+            assert!(!zero_bank_retire(which, Some(Stage::LoadingGarage), true));
+        }
+        // A departed participant has nothing to call.
+        assert!(!zero_bank_retire(Which::Event, None, true));
+        assert!(!zero_bank_retire(Which::Scoring, None, true));
+    }
+
+    fn zero(keeper: u32, participant: u16) -> Award {
+        Award {
+            keeper,
+            participant: u64::from(participant),
+            amount: 0,
+        }
+    }
+
+    /// O4 (kept by C4): a mid-session bank of all zeros queues nothing; the
+    /// same bank from a named retire queues its zero group.
+    #[test]
+    fn a_mid_session_zero_bank_sends_nothing() {
+        let content = crate::scoring::tests::content();
+        let mut listener = PlayerListener::new(806_588_082);
+        let periodic = Collected {
+            awards: vec![(4, zero(10, 4)), (4, zero(15, 4))],
+            ..Collected::default()
+        };
+        let players = listener.players.clone();
+        let state = listener.scoring_state.clone();
+        listener
+            .finish_scoring(&content, players, state, periodic, 1_000)
+            .unwrap();
+        assert!(listener.scoring_state.zero_banks.is_empty());
+        assert!(listener.scoring_state.pending_awards.is_empty());
+        assert!(listener.outbound.rpcs.is_empty());
+        let retire = Collected {
+            awards: vec![(4, zero(10, 4))],
+            retired: BTreeSet::from([4]),
+            ..Collected::default()
+        };
+        let players = listener.players.clone();
+        let state = listener.scoring_state.clone();
+        listener
+            .finish_scoring(&content, players, state, retire, 1_100)
+            .unwrap();
+        assert_eq!(
+            listener.scoring_state.zero_banks,
+            [ZeroBank {
+                participant: 4,
+                after: 0
+            }]
+        );
+        assert!(listener.scoring_state.pending_awards.is_empty());
     }
 }
 
@@ -1227,9 +1362,6 @@ impl PlayerListener {
         collected
             .awards
             .extend(output.awards.into_iter().map(|award| (participant, award)));
-        if which == Which::Scoring || which.is_event() {
-            collected.retired.insert(participant);
-        }
         state.dirty.remove(&entity.ghost);
         if !which.event_owned() {
             players.remove_entities(&[entity.ghost])?;
@@ -1471,6 +1603,7 @@ impl PlayerListener {
             self.outbound.push_section(packed(records, deleted));
         }
         let held = std::mem::take(&mut self.scoring_state.held_rpcs);
+        self.scoring_state.held_committed = false;
         tracing::info!(
             calls = held.len(),
             "held scoring output released with the commit"
@@ -1650,6 +1783,13 @@ impl PlayerListener {
                 now_ms,
                 &mut collected,
             )?;
+            if zero_bank_retire(
+                which,
+                self.participants.stage(participant),
+                self.event_suspended.contains(&participant),
+            ) {
+                collected.retired.insert(participant);
+            }
         }
         for target in opening {
             self.open(&content, &players, &mut state, target, now_ms)?;
@@ -1890,6 +2030,7 @@ impl PlayerListener {
                 now_ms,
                 &mut collected,
             )?;
+            collected.retired.insert(participant);
         }
         self.finish_scoring(&content, players, state, collected, now_ms)
     }
@@ -1930,6 +2071,7 @@ impl PlayerListener {
             now_ms,
             &mut collected,
         )?;
+        collected.retired.insert(participant);
         self.finish_scoring(&content, players, state, collected, now_ms)
     }
 
@@ -2370,11 +2512,22 @@ impl PlayerListener {
                 calls = calls.len(),
                 "owned scoring zero bank sent"
             );
-            // Every batch still held was banked after this one, and so was
-            // every held call: the group goes ahead of them.
-            self.outbound.extend_rpcs(calls);
+            // Every credit taken before this bank has committed. A committed
+            // credit whose calls still wait for a later held batch goes first:
+            // the group queues behind it and leaves with the held output.
+            self.push_committed_calls(calls);
         }
         true
+    }
+
+    /// Queue committed calls that are not a held batch's own: behind any
+    /// earlier committed credit's held calls, else at once.
+    fn push_committed_calls(&mut self, calls: Vec<HostRpc>) {
+        if self.scoring_state.held_committed {
+            self.scoring_state.held_rpcs.extend(calls);
+        } else {
+            self.outbound.extend_rpcs(calls);
+        }
     }
 
     /// A zero bank's six keeper calls: amount 0, the committed totals.
@@ -2765,8 +2918,9 @@ impl PlayerListener {
         }
         if held {
             self.scoring_state.held_rpcs.extend(committed_calls);
+            self.scoring_state.held_committed = true;
         } else {
-            self.outbound.extend_rpcs(committed_calls);
+            self.push_committed_calls(committed_calls);
         }
         if request.event.is_some() {
             self.event_credit_committed(request.participant, request.batch_id);

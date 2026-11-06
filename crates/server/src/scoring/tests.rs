@@ -115,6 +115,40 @@ pub(crate) fn content() -> Content {
     .unwrap()
 }
 
+/// `content()` whose acquisition and free-roam participants can be created
+/// on a world with scene 101: their synced values and query outputs have
+/// cells, as the installed programs do.
+pub(crate) fn content_with_free_roam_cells() -> Content {
+    use nfs_world::scoring::properties::{Definition, Kind as Cell, Port};
+    let mut installed = content().installed().clone();
+    for part in [&mut installed.acquisition, &mut installed.scoring] {
+        let program = Arc::make_mut(&mut part.program);
+        for (node, kind, value) in [
+            (1, Cell::Float, Value::Float(0.)),
+            (2, Cell::Boolean, Value::Boolean(false)),
+        ] {
+            program.cells.push(Definition {
+                kind,
+                initial: Some(value),
+                ports: vec![Port {
+                    node,
+                    field: synced::OUT,
+                }],
+                listeners: vec![],
+            });
+        }
+        for field in [0xad59_4576, 0x445f_266b, 0xd70a_7f0c, 0xd887_31d6] {
+            program.cells.push(Definition {
+                kind: Cell::Float,
+                initial: Some(Value::Float(0.)),
+                ports: vec![Port { node: 3, field }],
+                listeners: vec![],
+            });
+        }
+    }
+    Content::new(Arc::new(installed)).unwrap()
+}
+
 fn ai() -> nfs_content::scoring::ai_deployment::Deployment {
     nfs_content::scoring::ai_deployment::Deployment {
         participant: participant(2),

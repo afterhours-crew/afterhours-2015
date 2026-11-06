@@ -686,3 +686,119 @@ async fn activity_completion_sends_one_total_call() {
     let p = Some(c.participant);
     assert_eq!(c.adopt(&request).await, [(c.total(), p, 1_550, 500)]);
 }
+
+/// C4 (review regression): a zero bank, or a credit that is not held,
+/// committed while an earlier held credit's calls still wait for a later
+/// held batch queues behind those calls; the wire keeps commit order and no
+/// keeper total goes down. Queue: B1 (held), zero bank, C (not held),
+/// B2 (held).
+#[tokio::test]
+async fn calls_after_a_held_credit_wait_behind_its_held_calls() {
+    let mut c = case();
+    let b1 = c.driving(1, 100, 100, 0);
+    let b2 = c.driving(2, 50, 0, 50);
+    let activity = AwardRequest {
+        credit: Scores {
+            total: 500,
+            build: 0,
+            crew: 0,
+            outlaw: 0,
+            speed: 0,
+            style: 0,
+        },
+        grants: vec![Grant::rep(500)],
+        ..c.driving(3, 0, 0, 0)
+    };
+    let state = &mut c.listener.scoring_state;
+    state.held.insert(b1.batch_id);
+    state.held.insert(b2.batch_id);
+    state.pending_awards.push_back(b1.clone());
+    state
+        .zero_banks
+        .push_back(crate::net::players::scoring::ZeroBank {
+            participant: c.participant,
+            after: 1,
+        });
+    state.pending_awards.push_back(activity.clone());
+    state.pending_awards.push_back(b2.clone());
+    let outbound = |c: &Case| scores(&c.listener.outbound.rpcs.iter().cloned().collect::<Vec<_>>());
+    let held = |c: &Case| {
+        scores(
+            &c.listener
+                .scoring_state
+                .held_rpcs
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
+    };
+    let p = Some(c.participant);
+    let [t, crew, outlaw, build, speed, style] = c.group_order();
+    let group = |total: u32,
+                 amount: u32,
+                 style_total: u32,
+                 style_amount: u32,
+                 speed_total: u32,
+                 speed_amount: u32| {
+        vec![
+            (t, p, total, amount),
+            (crew, p, 0, 0),
+            (outlaw, p, 0, 0),
+            (build, p, 0, 0),
+            (speed, p, speed_total, speed_amount),
+            (style, p, style_total, style_amount),
+        ]
+    };
+    // B1 commits; B2 is still held, so B1's group waits. The zero bank is
+    // now due and queues behind it, not ahead of it on the wire.
+    let taken = c.listener.take_award().unwrap();
+    assert_eq!(taken.batch_id, b1.batch_id);
+    let committed = c.commit(&b1).await;
+    c.listener.awarded(&b1, committed).unwrap();
+    assert!(outbound(&c).is_empty());
+    let b1_group = group(100, 100, 0, 0, 100, 100);
+    let zero_group = group(100, 0, 0, 0, 100, 0);
+    assert_eq!(held(&c), [b1_group.clone(), zero_group.clone()].concat());
+    assert!(c.listener.scoring_state.zero_banks.is_empty());
+    // C is not held, but it follows B1 and the zero group.
+    let taken = c.listener.take_award().unwrap();
+    assert_eq!(taken.batch_id, activity.batch_id);
+    let committed = c.commit(&activity).await;
+    c.listener.awarded(&activity, committed).unwrap();
+    assert!(outbound(&c).is_empty());
+    let activity_call = vec![(t, p, 600, 500)];
+    assert_eq!(
+        held(&c),
+        [b1_group.clone(), zero_group.clone(), activity_call.clone()].concat()
+    );
+    // B2's commit releases everything, in commit order.
+    let taken = c.listener.take_award().unwrap();
+    assert_eq!(taken.batch_id, b2.batch_id);
+    let committed = c.commit(&b2).await;
+    c.listener.awarded(&b2, committed).unwrap();
+    assert!(held(&c).is_empty());
+    assert!(c.listener.scoring_state.held.is_empty());
+    let b2_group = group(650, 50, 50, 50, 100, 0);
+    let wire = outbound(&c);
+    assert_eq!(
+        wire,
+        [b1_group, zero_group, activity_call, b2_group].concat()
+    );
+    let mut last: BTreeMap<u16, u32> = BTreeMap::new();
+    for (selector, _, total, _) in wire {
+        assert!(last.get(&selector).is_none_or(|&t| t <= total));
+        last.insert(selector, total);
+    }
+    // Nothing is held any more: the next credit goes out at once.
+    let next = c.driving(4, 5, 5, 0);
+    c.listener
+        .scoring_state
+        .pending_awards
+        .push_back(next.clone());
+    c.listener.outbound.rpcs.clear();
+    let taken = c.listener.take_award().unwrap();
+    let committed = c.commit(&taken).await;
+    c.listener.awarded(&taken, committed).unwrap();
+    assert_eq!(outbound(&c).len(), 6);
+    assert!(held(&c).is_empty());
+}
