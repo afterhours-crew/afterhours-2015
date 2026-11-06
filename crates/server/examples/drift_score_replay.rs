@@ -1198,6 +1198,9 @@ mod oracle_e1285 {
         Category::Style,
     ];
 
+    /// One award of a bank: category name, keeper and amount.
+    type BankAward = (String, u64, i64);
+
     /// Both variables unset: the test returns. Set but unreadable, or of
     /// another format: the test fails rather than passing silently.
     fn load() -> Option<(String, Json)> {
@@ -1220,8 +1223,8 @@ mod oracle_e1285 {
         let abs = tolerance["abs"].as_f64().ok_or("tolerance abs")?;
         let rel = tolerance["rel"].as_f64().ok_or("tolerance rel")?;
         let mut chain: Vec<(i64, f64)> = Vec::new();
-        // Award groups in output order: (time, [(category, keeper, amount)]).
-        let mut banks: Vec<(f64, Vec<(String, u64, i64)>)> = Vec::new();
+        // Award groups in output order, each at one time.
+        let mut banks: Vec<(f64, Vec<BankAward>)> = Vec::new();
         for r in records.iter().filter(|r| r["session"] == "driving") {
             let Some(t) = r["t_ms"].as_f64() else {
                 continue;
