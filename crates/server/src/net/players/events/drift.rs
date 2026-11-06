@@ -72,8 +72,10 @@ impl PlayerListener {
     }
 
     /// A drift contest's timer end: the human and every opponent are ranked
-    /// by score (ties keep the human ahead), the opponents finish in rank
-    /// order, then the human (official E1026 029_nar: 4th of 4 lost, 1st won).
+    /// by score, descending (`driftcontesteventresultanalysislogic` #41
+    /// SortAndRank, `SortOrder_Descending`, `UseTieBreaker false`; E1026
+    /// 029_nar: 3 of 3 official placings follow the score order, 4th of 4
+    /// lost, 1st won), the opponents finish in rank order, then the human.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn event_contest_end(
         &self,
@@ -97,12 +99,15 @@ impl PlayerListener {
             .iter()
             .flat_map(|g| g.racers.members.iter().map(|m| m.ids.participant))
             .collect();
-        let mut ranking: Vec<(i32, bool, u16)> = members
-            .iter()
-            .map(|&p| (opponents.get(&p).copied().unwrap_or(0), false, p))
-            .chain(std::iter::once((human, true, participant)))
-            .collect();
-        ranking.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        // Join order: the race progress roster (the human who launched the
+        // contest, then the opponents in spawn order).
+        let roster: Vec<u16> = match race.progress.as_ref() {
+            Some(progress) => progress.participants().iter().map(|p| p.id).collect(),
+            None => std::iter::once(participant)
+                .chain(members.iter().copied())
+                .collect(),
+        };
+        let ranking = contest_ranking(participant, human, &roster, &opponents)?;
         // Everyone leaves the pacing group (the human too, as a finish
         // crossing would release it) and the opponents leave the route.
         for &(_, is_human, racer) in &ranking {
@@ -153,6 +158,50 @@ impl PlayerListener {
             completions,
         )
     }
+}
+
+/// The contest's placing: every participant of the contest in join order
+/// (`roster`), each opponent without a stored score at 0, ranked by
+/// `integers::rank` (descending, one-based, stable), with no preference for
+/// the human. Equal scores keep join order: a hypothesis until the native
+/// `UseTieBreaker false` rank is traced (E1288 O3), so every tie is logged.
+/// Returns (score, is_human, participant) in rank order.
+pub(super) fn contest_ranking(
+    human_participant: u16,
+    human: i32,
+    roster: &[u16],
+    opponents: &BTreeMap<u16, i32>,
+) -> Result<Vec<(i32, bool, u16)>, replication::Error> {
+    if roster.iter().filter(|&&p| p == human_participant).count() != 1 {
+        return Err(replication::Error::Shape);
+    }
+    let roster: Vec<(i32, bool, u16)> = roster
+        .iter()
+        .map(|&p| {
+            if p == human_participant {
+                (human, true, p)
+            } else {
+                (opponents.get(&p).copied().unwrap_or(0), false, p)
+            }
+        })
+        .collect();
+    let values: Vec<i32> = roster.iter().map(|r| r.0).collect();
+    let ranks =
+        nfs_world::scoring::integers::rank(&values).map_err(|_| replication::Error::Bound)?;
+    let mut ranked: Vec<(i32, (i32, bool, u16))> = ranks.into_iter().zip(roster).collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    let ranking: Vec<(i32, bool, u16)> = ranked.into_iter().map(|(_, r)| r).collect();
+    for group in ranking.chunk_by(|a, b| a.0 == b.0) {
+        if group.len() > 1 {
+            tracing::info!(
+                participant = human_participant,
+                score = group[0].0,
+                tied = ?group.iter().map(|r| r.2).collect::<Vec<_>>(),
+                "tie: drift contest placing at an equal score keeps join order (untraced, E1288 O3)"
+            );
+        }
+    }
+    Ok(ranking)
 }
 
 /// Standings slots of a drift contest's score logic.
@@ -341,6 +390,52 @@ impl PlayerListener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn placing(roster: &[u16], human: i32, opponents: &[(u16, i32)]) -> Vec<(i32, bool, u16)> {
+        contest_ranking(1, human, roster, &opponents.iter().copied().collect()).unwrap()
+    }
+    fn position(ranking: &[(i32, bool, u16)]) -> usize {
+        ranking.iter().position(|r| r.1).unwrap() + 1
+    }
+
+    /// E1288: the contest placing follows the score, descending (content
+    /// #41; 3 of 3 official E1026 contests). The official numbers are used
+    /// as plain integers: 107 against 16,707, 16,492 and 3,535 placed 4th;
+    /// 46,644 (the last banked value at the awards creation; the final
+    /// 49,383 ranks the same) against 17,438, 16,900 and 3,930 placed 1st.
+    #[test]
+    fn drift_contest_ranking_has_no_human_bias() {
+        let roster = [1, 598, 601, 604];
+        let lost = placing(&roster, 107, &[(598, 16_707), (601, 16_492), (604, 3_535)]);
+        assert_eq!(position(&lost), 4);
+        assert_eq!(
+            lost.iter().map(|r| r.2).collect::<Vec<_>>(),
+            [598, 601, 604, 1]
+        );
+        for human in [46_644, 49_383] {
+            let won = placing(
+                &roster,
+                human,
+                &[(598, 17_438), (601, 16_900), (604, 3_930)],
+            );
+            assert_eq!(position(&won), 1);
+        }
+        // Opponents without a stored score enter at 0: the human's 0 is one
+        // of four placings, not 1 of 1.
+        let empty = placing(&roster, 0, &[]);
+        assert_eq!(empty.len(), 4);
+        assert!(empty.iter().all(|r| r.0 == 0));
+        // An exact tie keeps join order (hypothesis, E1288 O3), whoever
+        // joined first; the human gets no preference.
+        assert_eq!(position(&empty), 1);
+        let joined_later = placing(&[598, 601, 1, 604], 0, &[]);
+        assert_eq!(position(&joined_later), 3);
+        let tied = placing(&[598, 1, 601], 500, &[(598, 500), (601, 900)]);
+        assert_eq!(tied.iter().map(|r| r.2).collect::<Vec<_>>(), [601, 598, 1]);
+        // The roster must hold the human exactly once.
+        assert!(contest_ranking(1, 0, &[598, 601], &BTreeMap::new()).is_err());
+        assert!(contest_ranking(1, 0, &[1, 1], &BTreeMap::new()).is_err());
+    }
 
     #[test]
     fn standings_start_with_the_opponents_and_send_only_changed_slots() {
