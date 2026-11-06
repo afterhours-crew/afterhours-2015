@@ -153,6 +153,77 @@ pub(in crate::net::players) struct EndFrame {
     pub deleted: Vec<u16>,
 }
 
+/// What `donor_hud` did with a donor car's HUD values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::net::players) enum Hud {
+    /// Queued as a section.
+    Sent,
+    /// The section queue is full; a later pass sends them.
+    Deferred,
+    /// No live HUD (or not a donor car): nothing to update.
+    None,
+}
+
+/// An acknowledgement fallback a spot-mode pass took (reported only when
+/// the pass is committed).
+#[derive(Debug)]
+enum Fallback {
+    /// The stopped sequence was never answered.
+    Sequence {
+        participant: u16,
+        key: u32,
+        game_mode: Option<u16>,
+        sequence: u16,
+        waited_ms: u64,
+    },
+    /// The ended mode was never acknowledged.
+    Mode {
+        participant: u16,
+        key: u32,
+        game_mode: u16,
+        waited_ms: u64,
+    },
+}
+
+impl Fallback {
+    fn report(&self) {
+        match *self {
+            Self::Sequence {
+                participant,
+                key,
+                game_mode,
+                sequence,
+                waited_ms,
+            } => tracing::warn!(
+                producer = "collectible cinematic end",
+                reason = "sequence answer missing",
+                fallback = "sequence acknowledgement",
+                participant,
+                key,
+                game_mode = ?game_mode,
+                sequence,
+                waited_ms,
+                "collectible sequence not answered; cinematic ended after the fallback"
+            ),
+            Self::Mode {
+                participant,
+                key,
+                game_mode,
+                waited_ms,
+            } => tracing::warn!(
+                producer = "collectible game mode",
+                reason = "acknowledgement missing",
+                fallback = "mode acknowledgement",
+                participant,
+                key,
+                game_mode,
+                waited_ms,
+                "collectible game mode not acknowledged; deleted after the fallback"
+            ),
+        }
+    }
+}
+
 /// Output of one pass in production order: an entry, or calls that follow
 /// every entry before them as ordinary notifications (`follow_entries`).
 pub(in crate::net::players) enum Out {
@@ -342,7 +413,9 @@ impl PlayerListener {
         let mut calls = vec![];
         let mut gone = vec![];
         let mut changed = vec![];
-        let mut fallbacks = 0u64;
+        // Reported once the pass is committed: a pass that does not fit is
+        // discarded and repeated, and must not log or count it again.
+        let mut fallbacks: Vec<Fallback> = vec![];
         let mut split = vec![];
         let due: Vec<(u16, u32)> = runs
             .iter()
@@ -388,20 +461,13 @@ impl PlayerListener {
                     Some(at) if world_ms < at + SEQUENCE_END_DELAY_MS => continue,
                     Some(_) => {}
                     None if world_ms < stopped + SEQUENCE_ACK_FALLBACK_MS => continue,
-                    None => {
-                        fallbacks += 1;
-                        tracing::warn!(
-                            producer = "collectible cinematic end",
-                            reason = "sequence answer missing",
-                            fallback = "sequence acknowledgement",
-                            participant = id.0,
-                            key = id.1,
-                            game_mode = ?run.game_mode,
-                            sequence = ghost,
-                            waited_ms = world_ms.saturating_sub(stopped),
-                            "collectible sequence not answered; cinematic ended after the fallback"
-                        );
-                    }
+                    None => fallbacks.push(Fallback::Sequence {
+                        participant: id.0,
+                        key: id.1,
+                        game_mode: run.game_mode,
+                        sequence: ghost,
+                        waited_ms: world_ms.saturating_sub(stopped),
+                    }),
                 }
             }
             let mut frame = self.cinematic_end(modes, &mut players, run, id)?;
@@ -452,17 +518,12 @@ impl PlayerListener {
                 && (run.acked || world_ms >= at + ACK_FALLBACK_MS)
             {
                 if !run.acked {
-                    fallbacks += 1;
-                    tracing::warn!(
-                        producer = "collectible game mode",
-                        reason = "acknowledgement missing",
-                        fallback = "mode acknowledgement",
+                    fallbacks.push(Fallback::Mode {
                         participant,
                         key,
-                        game_mode = gm,
-                        waited_ms = world_ms.saturating_sub(at.saturating_sub(DELETE_DELAY_MS)),
-                        "collectible game mode not acknowledged; deleted after the fallback"
-                    );
+                        game_mode: gm,
+                        waited_ms: world_ms.saturating_sub(at.saturating_sub(DELETE_DELAY_MS)),
+                    });
                 }
                 if !run.goals.is_empty() {
                     changed.push(players.release_controlled_goals(
@@ -540,7 +601,13 @@ impl PlayerListener {
         self.collectibles.cooldowns = cooldowns;
         self.collectibles.sounds = sounds;
         self.collectibles.mode_notified = mode_notified;
-        self.collectibles.fallbacks = self.collectibles.fallbacks.saturating_add(fallbacks);
+        self.collectibles.fallbacks = self
+            .collectibles
+            .fallbacks
+            .saturating_add(fallbacks.len() as u64);
+        for fallback in &fallbacks {
+            fallback.report();
+        }
         self.world_volumes = volumes;
         self.activity_inside
             .retain(|(p, site), _| self.world_volumes.member(*p, *site));
@@ -794,6 +861,8 @@ impl PlayerListener {
             (participant, key),
             Run::new(gm, logic_ghost, Phase::Crediting),
         );
+        // This frame carries the HUD's values; an older deferred one is moot.
+        self.collectibles.huds.remove(&(participant, key));
         if let Some(ghost) = message_ghost {
             self.message_logic_created(participant, key, ghost);
         }
@@ -839,34 +908,88 @@ impl PlayerListener {
         ) else {
             return Ok(());
         };
-        let Some(spot) = content.spot(key) else {
-            return Ok(());
-        };
-        if spot.family != Family::DonorCar || self.outbound.sections.len() >= MAX_PENDING {
+        if content
+            .spot(key)
+            .is_none_or(|spot| spot.family != Family::DonorCar)
+        {
             return Ok(());
         }
         let collected = stored(&loaded)?;
-        let mut players = self.players.clone();
-        let Some(record) = self.spot_hud_update(
-            &content,
-            &mut players,
-            (participant, key),
-            collected.contains(&key),
-            content.family_count(spot.family, &collected),
-        )?
+        if self.donor_hud(&content, (participant, key), false, &collected, true)? == Hud::Sent {
+            tracing::warn!(
+                producer = "collectible donor commit",
+                reason = "commit failed",
+                participant,
+                key,
+                "donor car HUD returned to its committed values"
+            );
+        }
+        Ok(())
+    }
+
+    /// Update the participant's live HUD on donor car `key` to the accepted
+    /// values (collected, family count with the spot) or to the committed
+    /// ones (`accepted` false). While the section queue is full the values
+    /// wait for a later pass (`State::huds`, applied by
+    /// `advance_collectibles`); `first` logs that deferral once.
+    pub(in crate::net::players) fn donor_hud(
+        &mut self,
+        content: &crate::collectibles::Content,
+        (participant, key): (u16, u32),
+        accepted: bool,
+        collected: &BTreeSet<u32>,
+        first: bool,
+    ) -> Result<Hud, replication::Error> {
+        let Some(spot) = content
+            .spot(key)
+            .filter(|spot| spot.family == Family::DonorCar)
         else {
-            return Ok(());
+            self.collectibles.huds.remove(&(participant, key));
+            return Ok(Hud::None);
         };
-        tracing::warn!(
-            producer = "collectible donor commit",
-            reason = "commit failed",
-            participant,
-            key,
-            "donor car HUD returned to its committed values"
-        );
+        let count = content.family_count(spot.family, collected);
+        let held = collected.contains(&key);
+        let (flag, count) = if accepted {
+            (true, if held { count } else { count.saturating_add(1) })
+        } else {
+            (held, count)
+        };
+        if self.outbound.sections.len() >= MAX_PENDING {
+            let waiting = self.collectibles.huds.contains_key(&(participant, key));
+            if !waiting && self.collectibles.huds.len() >= crate::collectibles::MAX_TRACKED {
+                tracing::warn!(
+                    producer = "collectible donor hud",
+                    reason = "section queue and deferred updates full",
+                    participant,
+                    key,
+                    accepted,
+                    "donor car HUD update dropped"
+                );
+                return Err(replication::Error::Bound);
+            }
+            if first {
+                tracing::warn!(
+                    producer = "collectible donor hud",
+                    reason = "section queue full",
+                    participant,
+                    key,
+                    accepted,
+                    "donor car HUD update deferred to a later pass"
+                );
+            }
+            self.collectibles.huds.insert((participant, key), accepted);
+            return Ok(Hud::Deferred);
+        }
+        let mut players = self.players.clone();
+        let record =
+            self.spot_hud_update(content, &mut players, (participant, key), flag, count)?;
+        self.collectibles.huds.remove(&(participant, key));
+        let Some(record) = record else {
+            return Ok(Hud::None);
+        };
         self.players = players;
         self.outbound.push_section(section_of(vec![record], vec![]));
-        Ok(())
+        Ok(Hud::Sent)
     }
 
     /// A vista or urbex spot's accepted prompt (E1285, 16/16): in the next
@@ -969,6 +1092,9 @@ impl PlayerListener {
         {
             deleted.push(cooldown);
         }
+        // The participant's gate notification logics go here too (below,
+        // once the cinematic's leaves are staged), before the spot logics.
+        let gates_at = deleted.len();
         // The spot's speed check and HUD go in the creation frame (E1285,
         // vista/urbex creations checked: deleted with the mode's creation;
         // the spot-logic pass skips the participant until the mode is gone).
@@ -991,6 +1117,31 @@ impl PlayerListener {
             &mut volumes,
             participant,
         )?;
+        // The participant's live gate notification logics
+        // (`activitynotificationplb`) whose gate the cinematic leaves go in
+        // the creation frame (E1285 vista 1: deleted with the mode's
+        // creation, before the speed check and HUD), not one frame later in
+        // the activities lane's pass. Only those the activities lane would
+        // delete anyway (the gate volume no longer holds the participant).
+        let gates: Vec<((u16, u32, usize), u16)> = self
+            .progression
+            .as_ref()
+            .and_then(|p| p.activities.as_deref())
+            .map(|activities| {
+                self.activity_runs.replication().left_gate_notifications(
+                    activities,
+                    participant,
+                    &|site| volumes.member(participant, site),
+                )
+            })
+            .unwrap_or_default();
+        let gate_ghosts: Vec<u16> = gates
+            .iter()
+            .map(|&(_, ghost)| ghost)
+            .filter(|&ghost| players.objects().get(ghost).is_some())
+            .collect();
+        players.remove_entities(&gate_ghosts)?;
+        deleted.splice(gates_at..gates_at, gate_ghosts);
         // The offer withdrawal comes directly after the leave of the spot's
         // own volume (E1285: vista 1, 2, 3, 6 and urbex 1), not after the
         // launcher; the offer pass then has nothing left to withdraw.
@@ -1029,6 +1180,10 @@ impl PlayerListener {
         self.world_volumes = volumes;
         self.activity_inside
             .retain(|(p, site), _| self.world_volumes.member(*p, *site));
+        let forgotten: Vec<(u16, u32, usize)> = gates.into_iter().map(|(at, _)| at).collect();
+        self.activity_runs
+            .replication_mut()
+            .forget_scene_logics(&forgotten);
         self.queue_collectible_output(out);
         Ok(true)
     }

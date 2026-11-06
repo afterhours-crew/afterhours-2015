@@ -2219,6 +2219,96 @@ fn a_failed_donor_commit_reverts_its_hud() {
     assert_eq!(reverted.records[0].id, hud);
     assert_eq!(hud_fields(&reverted.records[0]), (Some(false), Some(0)));
     assert!(listener.collectibles.requested().is_empty());
+    // A retried accept on the still live mode shows the accept on the HUD
+    // again (the mode frame's `(true, n + 1)`) and requests the commit; the
+    // mode is not created a second time.
+    listener.collectibles.accept(participant, donor);
+    listener.advance_cinematics(&content, &none, 1_200).unwrap();
+    assert!(listener.outbound.entries.is_empty(), "no second mode");
+    let shown = listener.outbound.sections.pop_front().unwrap();
+    assert_eq!(shown.records.len(), 1);
+    assert_eq!(shown.records[0].id, hud);
+    assert_eq!(hud_fields(&shown.records[0]), (Some(true), Some(1)));
+    assert!(listener.outbound.sections.is_empty(), "shown once");
+    assert!(listener.collectibles.requested().contains(&donor));
+    let retried = listener.take_story().unwrap();
+    assert!(matches!(retried.action, Action::Collect { key } if key == donor));
+}
+
+/// Log lines `run` writes through `tracing` (WARN and above included).
+fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
+    #[derive(Clone, Default)]
+    struct Lines(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .without_time()
+        .with_max_level(tracing::Level::WARN)
+        .finish();
+    let out = tracing::subscriber::with_default(subscriber, run);
+    let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    (out, text)
+}
+
+/// A failed donor commit whose revert finds the section queue full is not
+/// dropped: it logs the deferral (producer and reason) and goes on a later
+/// pass with the committed values.
+#[test]
+fn a_donor_hud_revert_waits_for_room_in_the_section_queue() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let (content, donor) = donor_content();
+    install(&mut listener, &content);
+    let none = BTreeSet::new();
+    spot_logics_for(&mut listener, &content, participant, donor, &none);
+    let hud = listener.collectibles.logics[&(participant, donor, Logic::Hud)];
+    listener.collectibles.offer_for_test(participant, donor);
+    listener.world_ms = 1_000;
+    listener.collectibles.accept(participant, donor);
+    listener.advance_cinematics(&content, &none, 1_000).unwrap();
+    listener.outbound.entries.clear();
+    let request = listener.take_story().unwrap();
+    listener
+        .outbound
+        .resize_sections(MAX_PENDING, modes::section_of(vec![], vec![]));
+    let ((), logs) = logged(|| listener.story_failed(&request));
+    assert_eq!(listener.outbound.sections.len(), MAX_PENDING);
+    assert!(
+        logs.contains("WARN")
+            && logs.contains("collectible donor hud")
+            && logs.contains("section queue full")
+            && logs.contains("deferred"),
+        "{logs}"
+    );
+    // The next pass with room sends the committed values.
+    listener.outbound.sections.clear();
+    listener.advance_collectibles(1_100).unwrap();
+    let reverted = listener.outbound.sections.pop_front().unwrap();
+    assert_eq!(reverted.records.len(), 1);
+    assert_eq!(reverted.records[0].id, hud);
+    assert!(reverted.records[0].initial.is_none(), "an update");
+    assert_eq!(hud_fields(&reverted.records[0]), (Some(false), Some(0)));
+    // Sent once.
+    listener.outbound.sections.clear();
+    listener.advance_collectibles(1_150).unwrap();
+    assert!(
+        listener
+            .outbound
+            .sections
+            .iter()
+            .flat_map(|s| &s.records)
+            .all(|r| r.id != hud || r.initial.is_some())
+    );
 }
 
 /// The vista of `content()` with its cinematic mode (the constructed
@@ -3108,6 +3198,48 @@ fn a_cinematic_without_its_sequence_answer_ends_after_the_fallback() {
     assert_eq!(listener.collectibles.fallbacks(), 1);
 }
 
+/// A fallback pass that does not fit the queues is discarded and repeated:
+/// it neither logs nor counts its fallback until the pass is committed, then
+/// once.
+#[test]
+fn a_backpressured_fallback_is_reported_once_when_its_pass_is_committed() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let (content, vista) = vista_content(false);
+    install(&mut listener, &content);
+    let none = BTreeSet::new();
+    listener.world_ms = 1_000;
+    listener.collectibles.accept(participant, vista);
+    listener.advance_cinematics(&content, &none, 1_000).unwrap();
+    entries(&mut listener);
+    listener.outbound.rpcs.clear();
+    listener
+        .advance_spot_modes(&content, &none, &[], 7_000)
+        .unwrap();
+    entries(&mut listener);
+    let full = (modes::section_of(vec![], vec![]), vec![]);
+    listener.outbound.resize_entries(MAX_PENDING, full);
+    let mut warned = 0;
+    for at in [17_000, 17_050, 17_100] {
+        let (result, logs) = logged(|| listener.advance_spot_modes(&content, &none, &[], at));
+        result.unwrap();
+        warned += logs.matches("collectible sequence not answered").count();
+    }
+    assert_eq!(warned, 0, "a discarded pass reports nothing");
+    assert_eq!(listener.collectibles.fallbacks(), 0);
+    listener.outbound.entries.clear();
+    let (result, logs) = logged(|| listener.advance_spot_modes(&content, &none, &[], 17_150));
+    result.unwrap();
+    assert_eq!(
+        logs.matches("collectible sequence not answered").count(),
+        1,
+        "{logs}"
+    );
+    assert!(logs.contains("WARN") && logs.contains("collectible cinematic end"));
+    assert_eq!(entries(&mut listener).len(), 1, "the end frame");
+    assert_eq!(listener.collectibles.fallbacks(), 1);
+}
+
 /// Two participants on one spot: A's cinematic deletes only A's speed check
 /// and HUD and withdraws only A's offer; B's stay.
 #[test]
@@ -3153,6 +3285,230 @@ fn two_participants_cinematic_and_offers_are_isolated() {
         .filter(|c| matches!(c, HostRpc::ModeNotification(n) if !n.enabled))
         .count();
     assert_eq!(withdrawals, 1);
+}
+
+/// Two participants on one donor car (T14): A's accept updates only A's
+/// live HUD; B's HUD gets no record and keeps its values.
+#[test]
+fn a_donor_accept_updates_only_the_accepting_participants_hud() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, a) = setup(&empty);
+    let (content, donor) = donor_content();
+    install(&mut listener, &content);
+    let b = second_participant(&mut listener);
+    let none = BTreeSet::new();
+    let both = BTreeSet::from([(a, donor), (b, donor)]);
+    let mut players = listener.players.clone();
+    spot_logic_changes(
+        &content,
+        &mut players,
+        &mut listener.collectibles.logics,
+        &mut listener.collectibles.message_until,
+        [(Logic::SpeedCheck, &both), (Logic::Hud, &both)],
+        (&none, 900),
+    )
+    .unwrap();
+    listener.players = players;
+    let ours = listener.collectibles.logics[&(a, donor, Logic::Hud)];
+    let theirs = listener.collectibles.logics[&(b, donor, Logic::Hud)];
+    assert_ne!(ours, theirs);
+    listener.outbound.entries.clear();
+    listener.outbound.sections.clear();
+    listener.world_ms = 1_000;
+    listener.collectibles.accept(a, donor);
+    listener.advance_cinematics(&content, &none, 1_000).unwrap();
+    let updates: Vec<_> = listener
+        .outbound
+        .entries
+        .iter()
+        .map(|(section, _)| section)
+        .chain(listener.outbound.sections.iter())
+        .flat_map(|section| &section.records)
+        .filter(|record| record.initial.is_none())
+        .collect();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].id, ours);
+    assert_eq!(hud_fields(updates[0]), (Some(true), Some(1)));
+    assert!(
+        listener
+            .outbound
+            .entries
+            .iter()
+            .flat_map(|(section, _)| &section.deleted)
+            .all(|&ghost| ghost != theirs)
+    );
+    assert!(listener.players.objects().get(theirs).is_some());
+    assert!(!listener.collectibles.runs.contains_key(&(b, donor)));
+    assert_eq!(
+        listener.collectibles.logics.get(&(b, donor, Logic::Hud)),
+        Some(&theirs)
+    );
+}
+
+/// An `activitynotificationplb` gate notification logic on `gate`
+/// (constructed: root, the area's channel, its SyncedBool; the gate volume's
+/// set filter), as the activities lane spawns it for the gate's members.
+fn gate_notification_logic(
+    gate: nfs_content::events::discovery::Endpoint,
+) -> nfs_content::events::activities::ModeLogic {
+    use nfs_content::events::{Binding, Field, Layout, activities::NOTIFICATION_LOGIC};
+    use nfs_world::replication::entity::{Kind, creation::Asset};
+    let field = |kind, class: &str, object, binding| Field {
+        kind,
+        class: class.into(),
+        asset: NOTIFICATION_LOGIC.into(),
+        object,
+        binding,
+        mirrors: None,
+    };
+    nfs_content::events::activities::ModeLogic {
+        layout: Layout {
+            blueprint: NOTIFICATION_LOGIC.into(),
+            asset: Asset {
+                bundle: 7,
+                type_id: 3404,
+                local_index: 2,
+            },
+            catalog: vec![(3399, 1), (3404, 12)],
+            bus_count: 2,
+            sub_id: 3,
+            occurrence: 0,
+            fields: vec![
+                field(Kind::Root, "ParticipantLogicEntityData", 1, None),
+                field(
+                    Kind::RpcReference,
+                    "LinkedSchematicChannelReferenceEntityData",
+                    19,
+                    Some(Binding::Scene {
+                        content_key: gate.scene_key,
+                        serializer: 80,
+                    }),
+                ),
+                field(Kind::BoolProperty, "SyncedBoolEntityData", 2, None),
+            ],
+        },
+        owner: nfs_content::events::activities::LogicOwner::Scene,
+        sets: vec![(
+            "VolumeParticipantSetFilterEntityData".into(),
+            Some((gate.scene_key, gate.serializer)),
+        )],
+        screenshot: vec![],
+    }
+}
+
+/// E1285 vista 1 creation frame (`-1997 DELETE activitynotificationplb
+/// #1472` with the mode's creation, before the speed check and HUD): the
+/// cinematic deletes the participant's live gate notification logic of a
+/// gate the cinematic leaves, in its creation section, and the activities
+/// lane forgets it; a gate the participant stays in and another
+/// participant's logic stay.
+#[test]
+fn cinematic_creation_frame_deletes_the_left_gate_notification() {
+    use crate::activities::replication::{
+        Modes as ActivityModes,
+        tests::{RACE_PLACE, drift_corner_mode},
+    };
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    let (content, vista) = vista_content(true);
+    cinematic_world(&mut listener, participant, &content, &[15, 59]);
+    // The drift corner's gates: one on spot membership 59 (the cinematic
+    // leaves it), one on activity volume 112 (the participant stays).
+    let mut source = crate::activities::tests::activities();
+    for (index, activity) in source.activities.iter_mut().enumerate() {
+        activity.volume = site(110 + index);
+    }
+    let corner = source
+        .activities
+        .iter_mut()
+        .find(|a| a.family == nfs_content::events::activities::Family::DriftCorner)
+        .unwrap();
+    let template = corner.gates[0].clone();
+    corner.gates = [59, 112]
+        .map(|index| nfs_content::events::activities::Gate {
+            volume: site(index),
+            ..template.clone()
+        })
+        .to_vec();
+    let corner_key = corner.key;
+    let mut mode = drift_corner_mode(corner_key, RACE_PLACE);
+    let first = mode.logics.len();
+    mode.logics.push(gate_notification_logic(site(59)));
+    mode.logics.push(gate_notification_logic(site(112)));
+    let activities = crate::activities::Content::new(source)
+        .unwrap()
+        .with_modes(ActivityModes::new(vec![mode]).unwrap());
+    let modes = activities.modes().unwrap();
+    assert_eq!(modes.gate_logic(corner_key, site(59)), Some(first));
+    assert_eq!(modes.gate_logic(corner_key, site(112)), Some(first + 1));
+    let mut progression = (**listener.progression.as_ref().unwrap()).clone();
+    progression.activities = Some(Arc::new(activities));
+    listener.progression = Some(Arc::new(progression));
+    let b = second_participant(&mut listener);
+    // Stand-in live logics for the activities lane's map (any live entity:
+    // the collectible lane deletes by ghost).
+    let mut players = listener.players.clone();
+    let mut live = || {
+        content
+            .spawn_presence(
+                &mut players,
+                crate::collectibles::Presence::Cooldown,
+                participant,
+            )
+            .unwrap()
+            .unwrap()
+            .id
+    };
+    let (left, stays, others) = (live(), live(), live());
+    listener.players = players;
+    let replication = listener.activity_runs.replication_mut();
+    replication.insert_scene_logic_for_test(participant, corner_key, first, left);
+    replication.insert_scene_logic_for_test(participant, corner_key, first + 1, stays);
+    replication.insert_scene_logic_for_test(b, corner_key, first, others);
+    let none = BTreeSet::new();
+    spot_logics_for(&mut listener, &content, participant, vista, &none);
+    let speed_check = listener.collectibles.logics[&(participant, vista, Logic::SpeedCheck)];
+    let hud = listener.collectibles.logics[&(participant, vista, Logic::Hud)];
+    listener.collectibles.offer_for_test(participant, vista);
+    listener.outbound.rpcs.clear();
+    listener.outbound.entries.clear();
+    listener.outbound.sections.clear();
+    listener.world_ms = 1_000;
+    listener.collectibles.accept(participant, vista);
+    listener.advance_cinematics(&content, &none, 1_000).unwrap();
+    let (section, _) = listener.outbound.entries.pop_front().unwrap();
+    assert_eq!(
+        section.deleted,
+        [left, speed_check, hud],
+        "the gate notification before the spot logics"
+    );
+    assert!(listener.players.objects().get(left).is_none());
+    assert!(!listener.world_volumes.member(participant, site(59)));
+    assert!(listener.world_volumes.member(participant, site(112)));
+    let replication = listener.activity_runs.replication();
+    assert_eq!(
+        replication.scene_logic(participant, corner_key, first),
+        None
+    );
+    assert_eq!(
+        replication.scene_logic(participant, corner_key, first + 1),
+        Some(stays)
+    );
+    assert_eq!(replication.scene_logic(b, corner_key, first), Some(others));
+    for ghost in [stays, others] {
+        assert!(listener.players.objects().get(ghost).is_some());
+    }
+    // Without the activities lane's logic the frame is unchanged.
+    let (_, _, empty) = crate::progression::tests::local();
+    let (mut listener, participant) = setup(&empty);
+    cinematic_world(&mut listener, participant, &content, &[15, 59]);
+    spot_logics_for(&mut listener, &content, participant, vista, &none);
+    listener.outbound.entries.clear();
+    listener.world_ms = 1_000;
+    listener.collectibles.accept(participant, vista);
+    listener.advance_cinematics(&content, &none, 1_000).unwrap();
+    let (section, _) = listener.outbound.entries.pop_front().unwrap();
+    assert_eq!(section.deleted.len(), 2, "speed check and HUD only");
 }
 
 /// A second participant of this connection.

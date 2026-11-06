@@ -60,6 +60,10 @@ pub(super) struct State {
     output: Option<super::outbound::Stamp>,
     /// Spot modes that ended through an acknowledgement fallback.
     fallbacks: u64,
+    /// Donor car HUD values that found the section queue full, sent on a
+    /// later pass: (participant, spot key) -> accepted (collected, count
+    /// with the spot) or the committed values (a failed commit's revert).
+    huds: BTreeMap<(u16, u32), bool>,
     /// Test velocities by participant, in place of an owned car.
     #[cfg(test)]
     pub(super) velocities: BTreeMap<u16, [f32; 3]>,
@@ -367,6 +371,16 @@ impl PlayerListener {
             };
             match spot.family {
                 Family::DonorCar => {
+                    // A retried accept after a failed commit: the mode is
+                    // still live, and its HUD went back to the committed
+                    // values (`collectible_commit_failed`).
+                    let retry =
+                        self.collectibles
+                            .runs
+                            .get(&(participant, key))
+                            .is_some_and(|run| {
+                                run.phase == modes::Phase::Crediting && run.game_mode.is_some()
+                            });
                     // A replicated donor car's mode and message logic go out
                     // before the commit (E1285).
                     if !collected.contains(&key) && !self.collectibles.requested.contains(&key) {
@@ -380,10 +394,25 @@ impl PlayerListener {
                             break;
                         }
                     }
-                    if self.collect(participant, key, collected)?
-                        && let Some(run) = self.collectibles.runs.get_mut(&(participant, key))
-                    {
-                        run.phase = modes::Phase::Crediting;
+                    if self.collect(participant, key, collected)? {
+                        if let Some(run) = self.collectibles.runs.get_mut(&(participant, key)) {
+                            run.phase = modes::Phase::Crediting;
+                        }
+                        // The HUD shows the accept again, as the mode's
+                        // creation frame did (E1285 8/8 `(true, n + 1)`).
+                        if retry
+                            && let Err(error) =
+                                self.donor_hud(content, (participant, key), true, collected, true)
+                        {
+                            tracing::warn!(
+                                ?error,
+                                producer = "collectible donor accept",
+                                reason = "HUD update refused",
+                                participant,
+                                key,
+                                "retried donor car accept left its HUD unchanged"
+                            );
+                        }
                     }
                 }
                 Family::Vista | Family::Urbex => {
@@ -704,6 +733,27 @@ impl PlayerListener {
             }
         }
         self.advance_cinematics(&content, &collected, world_ms)?;
+        // Donor HUD values that found the section queue full go now.
+        let deferred: Vec<((u16, u32), bool)> = self
+            .collectibles
+            .huds
+            .iter()
+            .map(|(&id, &accepted)| (id, accepted))
+            .collect();
+        for (id, accepted) in deferred {
+            if let Err(error) = self.donor_hud(&content, id, accepted, &collected, false) {
+                self.collectibles.huds.remove(&id);
+                tracing::warn!(
+                    ?error,
+                    producer = "collectible donor hud",
+                    reason = "deferred update refused",
+                    participant = id.0,
+                    key = id.1,
+                    accepted,
+                    "deferred donor car HUD update dropped"
+                );
+            }
+        }
         self.advance_collectible_sounds(&content)?;
         // Nothing reaches the client before a participant entered.
         let entered = self.players.player_participants().any(|p| {

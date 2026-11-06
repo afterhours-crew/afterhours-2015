@@ -78,6 +78,9 @@ impl State {
     pub(super) fn replication(&self) -> &super::activity_modes::State {
         &self.replication
     }
+    pub(super) fn replication_mut(&mut self) -> &mut super::activity_modes::State {
+        &mut self.replication
+    }
     pub(super) fn queue_mode_input(&mut self, input: super::activity_modes::Input) {
         self.replication.queue(input);
     }

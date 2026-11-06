@@ -223,6 +223,50 @@ impl State {
     pub(super) fn fallbacks(&self) -> u64 {
         self.fallbacks
     }
+    /// A scene logic outside a game mode, as this lane's pass leaves it.
+    #[cfg(test)]
+    pub(super) fn insert_scene_logic_for_test(
+        &mut self,
+        participant: u16,
+        key: u32,
+        index: usize,
+        ghost: u16,
+    ) {
+        self.scene.insert((participant, key, index), ghost);
+    }
+    /// `participant`'s live gate notification logics
+    /// (`activitynotificationplb`) whose gate volume `member` no longer
+    /// holds. This lane's next pass would delete them; a collectible
+    /// cinematic deletes them in its creation frame instead (E1285 vista 1:
+    /// deleted with the mode's creation), through `forget_scene_logics`.
+    pub(super) fn left_gate_notifications(
+        &self,
+        content: &crate::activities::Content,
+        participant: u16,
+        member: &dyn Fn(nfs_content::events::discovery::Endpoint) -> bool,
+    ) -> Vec<((u16, u32, usize), u16)> {
+        let Some(modes) = content.modes() else {
+            return vec![];
+        };
+        self.scene
+            .iter()
+            .filter(|&(&(p, key, index), _)| {
+                p == participant
+                    && gate_of(content, modes, key, index)
+                        .and_then(|g| content.activity(key)?.gates.get(g))
+                        .is_some_and(|gate| !member(gate.volume))
+            })
+            .map(|(&at, &ghost)| (at, ghost))
+            .collect()
+    }
+    /// Forget scene logics another lane deleted.
+    pub(super) fn forget_scene_logics(&mut self, keys: &[(u16, u32, usize)]) {
+        for at in keys {
+            if let Some(ghost) = self.scene.remove(at) {
+                self.sent.remove(&ghost);
+            }
+        }
+    }
 }
 
 fn section(records: Vec<replication::Record>, deleted: Vec<u16>) -> Section {
