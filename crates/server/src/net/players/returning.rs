@@ -415,20 +415,24 @@ impl PlayerListener {
     /// deletion frame, 99-187 ms after the entry sequence's deletion (E1288:
     /// career 298.117 s and 1,127.014 s, E1285 2,355.126 s); this entry
     /// deletes both, so the revoke follows the sequence's deletion by 0 ms.
-    /// `world_cars` is the map after the car's removal.
+    /// A completion entry already carrying fifteen calls keeps them, and the
+    /// car's deletion goes with the revoke in a following entry
+    /// ([`with_world_car_revoke`]). `world_cars` is the map after the car's
+    /// removal.
     pub(super) fn with_garage_entry_revoke(
-        mut entry: Entry,
+        entry: Entry,
+        car: u16,
         spawn_points: &mut nfs_world::spawn_points::SpawnPoints,
         world_cars: &BTreeMap<u16, (u16, bool)>,
         participant: u16,
-    ) -> Result<Entry, replication::Error> {
-        entry.1.extend(Self::garage_entry_revoke(
+    ) -> Result<Vec<Entry>, replication::Error> {
+        let revoke = Self::garage_entry_revoke(
             spawn_points,
             world_cars,
             participant,
             "garage return completed",
-        )?);
-        Ok(entry)
+        )?;
+        with_world_car_revoke(vec![entry], car, revoke)
     }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_return_call(

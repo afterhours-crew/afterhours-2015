@@ -471,6 +471,50 @@ pub(super) fn defer_deletions(entries: &mut Vec<(Section, Vec<nfs_world::partici
         entries.push((deletions, Vec::new()));
     }
 }
+
+/// Put a garage-entry revoke of the garage-zone (SpawnPoints) assignment in
+/// the entry that deletes the world car `car` (SpawnPoints SPEC C1: the
+/// official host revokes in the world car's deletion frame). It closes that
+/// entry's calls when it still fits there. When that entry is full, the
+/// car's deletion leaves it and goes last with the revoke alone, as the
+/// official intro garage entry splits them: the fifteen-call chain with the
+/// entry sequence's deletion at career 298.018 s, the car's deletion with
+/// the revoke 99 ms later at 298.117 s (E1288). Appending the revoke as a
+/// sixteenth call sent it in a later call-only entry, after the car's
+/// deletion. Entries are unchanged without a revoke.
+pub(super) fn with_world_car_revoke(
+    mut entries: Vec<(Section, Vec<nfs_world::participants::HostRpc>)>,
+    car: u16,
+    revoke: Option<nfs_world::participants::HostRpc>,
+) -> Result<Vec<(Section, Vec<nfs_world::participants::HostRpc>)>, replication::Error> {
+    let Some(revoke) = revoke else {
+        return Ok(entries);
+    };
+    let Some((section, calls)) = entries
+        .iter_mut()
+        .find(|(section, _)| section.deleted.contains(&car))
+    else {
+        tracing::error!(
+            world_car = car,
+            "garage-zone revoke refused: no entry deletes the world car"
+        );
+        return Err(replication::Error::UnknownObject);
+    };
+    calls.push(revoke);
+    if entry_admitted(section, calls) {
+        return Ok(entries);
+    }
+    calls.pop();
+    section.deleted.retain(|&id| id != car);
+    let mut deletion = returning::empty_section();
+    deletion.deleted = vec![car];
+    let calls = vec![revoke];
+    if !entry_admitted(&deletion, &calls) {
+        return Err(replication::Error::Bound);
+    }
+    entries.push((deletion, calls));
+    Ok(entries)
+}
 impl PlayerListener {
     /// What the world loop is carrying, for its periodic timing summary:
     /// traffic and rival participants, AI and player scoring sessions, world
@@ -2669,21 +2713,23 @@ impl Listener for PlayerListener {
                 ) {
                     Ok(Some(mut out)) => {
                         scheduled_returns.extend(out.pending.take());
+                        let mut car_revoke = None;
                         if let Some((participant, removed)) = out.removed {
                             if world_cars.remove(&removed).is_none() {
                                 return self.refuse_rpc(replication::Error::UnknownObject, body);
                             }
                             // The intro keeps its spawn assignment through the
-                            // return cinematic; the garage entry revokes it with
-                            // the car (career start 298117 and 1127014 ms),
-                            // without a flag change (C2).
+                            // return cinematic; the garage entry revokes it in
+                            // the entry that deletes the car (career start
+                            // 298117 and 1127014 ms), without a flag change
+                            // (C2). It is placed once the entries are sized.
                             match Self::garage_entry_revoke(
                                 &mut spawn_points,
                                 &world_cars,
                                 participant,
                                 "intro garage entry",
                             ) {
-                                Ok(revoke) => out.output.calls.extend(revoke),
+                                Ok(revoke) => car_revoke = Some((removed, revoke)),
                                 Err(error) => return self.refuse_rpc(error, body),
                             }
                             if let Some(crashes) = &mut crashes {
@@ -2715,11 +2761,16 @@ impl Listener for PlayerListener {
                             // Records split to frame size with the deletions on
                             // the first section (E1186: one packed entry with
                             // installed content refused every resent completion).
-                            match Self::garage_entries(
+                            let entries = Self::garage_entries(
                                 out.output.records,
                                 out.output.deleted,
                                 out.output.calls,
-                            ) {
+                            )
+                            .and_then(|entries| match car_revoke {
+                                Some((car, revoke)) => with_world_car_revoke(entries, car, revoke),
+                                None => Ok(entries),
+                            });
+                            match entries {
                                 Ok(entries) => exit_entries.extend(entries),
                                 Err(error) => return self.refuse_rpc(error, body),
                             }
@@ -2882,13 +2933,14 @@ impl Listener for PlayerListener {
                         };
                         // The drive-in revoke goes in this entry, which
                         // deletes the world car, not at the client's request.
-                        let entry = match Self::with_garage_entry_revoke(
+                        let entries = match Self::with_garage_entry_revoke(
                             entry,
+                            removed,
                             &mut spawn_points,
                             &world_cars,
                             participant,
                         ) {
-                            Ok(entry) => entry,
+                            Ok(entries) => entries,
                             Err(error) => return self.refuse_rpc(error, body),
                         };
                         if let Some(crashes) = &mut crashes {
@@ -2898,7 +2950,7 @@ impl Listener for PlayerListener {
                             }
                         }
                         completed_returns.push((participant, removed));
-                        exit_entries.push(entry);
+                        exit_entries.extend(entries);
                         continue;
                     }
                     Ok(None) => {}

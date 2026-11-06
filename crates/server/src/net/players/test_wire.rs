@@ -10,6 +10,32 @@ pub(super) fn client_padding() -> u64 {
     CLIENT_PADDING.get()
 }
 
+/// A client zone report (REQUEST or RELEASE) on the SpawnPoints endpoint.
+pub(super) fn zone_report(
+    endpoint: nfs_world::participants::Endpoint,
+    participant: u16,
+    method: u32,
+    token: u32,
+) -> nfs_world::bits::BitWriter {
+    let mut payload = nfs_world::bits::BitWriter::new();
+    payload
+        .put(endpoint.selector.into(), 9)
+        .put(method.into(), 32)
+        .put(6.0f64.to_bits(), 64)
+        .put(token.into(), 32)
+        .align();
+    let mut request = nfs_world::bits::BitWriter::new();
+    request
+        .put(0, 32)
+        .put(0, 32)
+        .put(2, 8)
+        .put(endpoint.scene.into(), 13)
+        .put(participant.into(), 13)
+        .put(payload.bytes().len() as u64, 9)
+        .put_span(payload.span());
+    request
+}
+
 /// A real world session for queue tests: the flush and its admission run on
 /// it exactly as in the world loop (synthetic key and MAC template).
 pub(super) fn session_host() -> nfs_world::session::Host {

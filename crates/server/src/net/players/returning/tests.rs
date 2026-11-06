@@ -334,6 +334,10 @@ fn return_handlers_publish_valid_frames_restore_loading_and_allow_three_exits() 
             listener.vehicles = Some(std::sync::Arc::new(content.clone()));
             listener.returns = Some(returns.clone());
             listener.logic_ghosts = ghosts.clone();
+            // The return runs with the live garage-zone assignment and the
+            // world car it belongs to.
+            listener.spawn_points = spawn_points.clone();
+            listener.world_cars = world_cars.clone();
             // Stage 1 inside the request's transaction: without garage logic, no event.
             let first = PlayerListener::begin_return(
                 &mut listener.players,
@@ -430,18 +434,23 @@ fn return_handlers_publish_valid_frames_restore_loading_and_allow_three_exits() 
             assert!(listener.pending_content.is_empty());
             let entries: Vec<_> = listener.outbound.entries.drain(..).collect();
             assert!(entries.len() >= 3, "{}", entries.len());
-            // Nothing of the return before the car's deletion touches the
-            // garage zone (C1: no revoke at the request, teardown or staging).
+            // The return handlers before the car's deletion (the confirmation
+            // frames, teardown and staging) leave the bound garage zone alone:
+            // no call, no flag, the assignment live. (The request-side revoke
+            // of the old activation pass is covered by the activation test.)
             assert!(
                 !entries
                     .iter()
                     .flat_map(|(_, rpcs)| rpcs)
+                    .chain(listener.outbound.rpcs.iter())
                     .any(|rpc| matches!(
                         rpc,
                         HostRpc::Participant(n) if n.endpoint == zone.assign
                     ) || matches!(rpc, HostRpc::SpawnOccupied(_)))
             );
-            assert!(spawn_points.subscribed(participant));
+            assert!(listener.spawn_points.subscribed(participant));
+            assert_eq!(listener.spawn_points, spawn_points);
+            assert_eq!(listener.world_cars, world_cars);
             players = listener.players.clone();
             population = listener.population.clone().unwrap();
             returns = listener.returns.clone().unwrap();
@@ -564,25 +573,28 @@ fn return_handlers_publish_valid_frames_restore_loading_and_allow_three_exits() 
             let before = spawn_points.clone();
             let unchanged = PlayerListener::with_garage_entry_revoke(
                 (section.clone(), rpcs.clone()),
+                car,
                 &mut spawn_points,
                 &world_cars,
                 participant,
             )
             .unwrap();
-            assert_eq!(unchanged, (section.clone(), rpcs.clone()));
+            assert_eq!(unchanged, [(section.clone(), rpcs.clone())]);
             assert_eq!(spawn_points, before);
             // With the car removed, the revoke closes the entry that deletes
             // the car and the entry sequence (the official world car deletion
             // frame), after every other call, with no flag change.
             let mut remaining = world_cars.clone();
             remaining.remove(&removed);
-            let (section, rpcs) = PlayerListener::with_garage_entry_revoke(
+            let revoked = PlayerListener::with_garage_entry_revoke(
                 (section, rpcs),
+                car,
                 &mut spawn_points,
                 &remaining,
                 participant,
             )
             .unwrap();
+            let [(section, rpcs)] = <[_; 1]>::try_from(revoked).unwrap();
             assert!(section.deleted.contains(&car));
             assert!(section.deleted.contains(&entry_sequence));
             assert_eq!(

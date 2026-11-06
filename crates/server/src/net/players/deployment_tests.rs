@@ -1316,8 +1316,20 @@ fn the_garage_entry_revoke_needs_the_world_car_gone_and_changes_no_flag() {
         Ok(None)
     );
     let assign = spawn.assign(40, 1).unwrap();
-    // The car occupies the zone: the client's flag is on.
+    // The car occupies the zone: the client's current-token report turned
+    // the flag on.
     spawn.set_presentation_ready(40, true).unwrap();
+    let report = crate::net::players::test_wire::zone_report(
+        assign.endpoint,
+        40,
+        nfs_world::spawn_points::REQUEST,
+        1,
+    );
+    let on = spawn
+        .receive(report.span(), |id| id == 40)
+        .unwrap()
+        .unwrap();
+    assert!(on.is_some_and(|flag| flag.enabled));
     // Guard: while the participant still has its world car (an event, a
     // Restart, an abandon, fast travel) nothing is revoked.
     let cars = BTreeMap::from([(300, (40, true)), (301, (41, true))]);
@@ -1328,8 +1340,10 @@ fn the_garage_entry_revoke_needs_the_world_car_gone_and_changes_no_flag() {
     );
     assert_eq!(spawn, before);
     // Another participant's car does not hold this one's revoke, which is
-    // one notification and no flag change.
+    // one notification and no flag change although the zone was occupied
+    // (the model drops the occupancy; nothing for it goes on the wire).
     let others = BTreeMap::from([(301, (41, true))]);
+    assert!(spawn.clone().revoke(40).unwrap().unwrap().flag_left_on);
     let Ok(Some(HostRpc::Participant(n))) =
         PlayerListener::garage_entry_revoke(&mut spawn, &others, 40, "test")
     else {

@@ -738,26 +738,7 @@ fn garage_zone(h: &mut Harness) -> Endpoint {
     assign.endpoint
 }
 
-/// A client zone report (REQUEST or RELEASE) on the SpawnPoints endpoint.
-fn zone_report(endpoint: Endpoint, participant: u16, method: u32, token: u32) -> BitWriter {
-    let mut payload = BitWriter::new();
-    payload
-        .put(endpoint.selector.into(), 9)
-        .put(method.into(), 32)
-        .put(6.0f64.to_bits(), 64)
-        .put(token.into(), 32)
-        .align();
-    let mut request = BitWriter::new();
-    request
-        .put(0, 32)
-        .put(0, 32)
-        .put(2, 8)
-        .put(endpoint.scene.into(), 13)
-        .put(participant.into(), 13)
-        .put(payload.bytes().len() as u64, 9)
-        .put_span(payload.span());
-    request
-}
+use crate::net::players::test_wire::zone_report;
 
 /// The flag a zone report produces.
 fn zone_flag(

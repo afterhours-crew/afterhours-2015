@@ -1629,7 +1629,13 @@ fn ready_for_selection_with_return_confirmation(
     assert!(!send(&mut listener, 15, 47, complete.span()));
     assert!(listener.players.objects().get(vehicle).is_some());
     drain(&mut listener);
+    // With a bound garage zone the intro car is assigned and occupies it (the
+    // client's flag is on); the garage entry revokes it with the car.
+    let zone = confirm_return.then(|| bind_garage_zone(&mut listener, participant));
     assert!(send(&mut listener, 15, 47, complete.span()));
+    if let Some(zone) = zone {
+        assert_intro_entry_revokes_with_the_car(&listener, zone, participant, vehicle, entry);
+    }
     assert_eq!(
         listener
             .outbound
@@ -2395,6 +2401,219 @@ fn assert_no_call_after_its_deletion(entries: &[(Section, Vec<HostRpc>)]) {
             assert!(deleted.insert(id), "object {id} deleted twice");
         }
     }
+}
+
+/// A constructed garage-zone (SpawnPoints) scene in the listener's world,
+/// bound, with `participant` assigned token 1 and inside the zone (its flag
+/// on). Returns the assignment endpoint.
+fn bind_garage_zone(listener: &mut PlayerListener, participant: u16) -> Endpoint {
+    const KEY: u32 = 0x5A0E_5004;
+    let profile = [Kind::Noop, Kind::Rpc, Kind::RpcBool];
+    let scenes =
+        sublevel::Content::new(vec![(KEY, Profile::new(false, &profile).unwrap())]).unwrap();
+    let id = (6000..8000u16)
+        .find(|&id| listener.players.objects().get(id).is_none())
+        .unwrap();
+    let creation = sublevel::ordinary::creation(
+        id,
+        KEY,
+        None,
+        Serial::new(0).unwrap(),
+        &sublevel::ordinary::unpopulated(scenes.profile(KEY).unwrap()).unwrap(),
+        &scenes,
+    )
+    .unwrap();
+    listener
+        .players
+        .create_scenes(&[id], vec![creation], &scenes)
+        .unwrap();
+    let records = listener.players.objects().snapshot();
+    assert!(listener.spawn_points.bind(&records, KEY).unwrap());
+    let zone = listener.spawn_points.bindings().unwrap().assign;
+    listener.spawn_points.assign(participant, 1).unwrap();
+    let report = crate::net::players::test_wire::zone_report(
+        zone,
+        participant,
+        nfs_world::spawn_points::REQUEST,
+        1,
+    );
+    let flag = listener
+        .spawn_points
+        .receive(report.span(), |id| id == participant)
+        .unwrap()
+        .unwrap();
+    assert!(flag.is_some_and(|f| f.enabled), "the zone flag is on");
+    zone
+}
+
+/// C1 and C2 on the intro garage entry: exactly one entry deletes the world
+/// car and it carries the garage-zone revoke; the revoke is sent once and no
+/// call changes the zone flag.
+fn assert_intro_entry_revokes_with_the_car(
+    listener: &PlayerListener,
+    zone: Endpoint,
+    participant: u16,
+    car: u16,
+    entry_sequence: u16,
+) {
+    let revoke = HostRpc::Participant(nfs_world::participants::Notification {
+        endpoint: zone,
+        participant,
+        call: nfs_world::participants::Call::Leave,
+    });
+    let deleting: Vec<_> = listener
+        .outbound
+        .entries
+        .iter()
+        .filter(|(section, _)| section.deleted.contains(&car))
+        .collect();
+    let [(_, calls)] = deleting.as_slice() else {
+        panic!("one entry deletes the world car: {deleting:?}");
+    };
+    assert!(
+        calls.contains(&revoke),
+        "the car's entry revokes: {calls:?}"
+    );
+    let all = || {
+        listener
+            .outbound
+            .rpcs
+            .iter()
+            .chain(listener.outbound.entries.iter().flat_map(|(_, c)| c))
+    };
+    assert_eq!(
+        all()
+            .filter(|c| matches!(c, HostRpc::Participant(n) if n.endpoint == zone))
+            .count(),
+        1
+    );
+    assert!(!all().any(|c| matches!(c, HostRpc::SpawnOccupied(_))));
+    assert!(!listener.spawn_points.subscribed(participant));
+    // The entry sequence is deleted in this entry or an earlier one.
+    let sequence_at = listener
+        .outbound
+        .entries
+        .iter()
+        .position(|(section, _)| section.deleted.contains(&entry_sequence))
+        .unwrap();
+    let car_at = listener
+        .outbound
+        .entries
+        .iter()
+        .position(|(section, _)| section.deleted.contains(&car))
+        .unwrap();
+    assert!(sequence_at <= car_at);
+}
+
+/// C1 on a full garage entry (E1288 review of the intro entry: the 15-call
+/// chain, game-mode and presence calls filled the deleting entry and an
+/// appended revoke went out in a later call-only entry, after the car's
+/// deletion). The revoke goes with the car's deletion: in the same entry when
+/// it fits, otherwise the car's deletion leaves the full entry and goes last
+/// with the revoke alone, as the official intro entry splits them (career
+/// 298.018 s chain and sequence deletion, 298.117 s car and revoke).
+#[test]
+fn a_garage_entry_revoke_goes_with_the_world_cars_deletion() {
+    let record = |id: u16| replication::Record {
+        id,
+        initial: Some(replication::Initial::Actor(replication::ActorInit {
+            participant: 7,
+            flag_a: true,
+            flag_b: true,
+            word_a: 4,
+            word_b: 65535,
+        })),
+        update: replication::Update::Actor(replication::ActorUpdate::default()),
+    };
+    let call = |i: u16| {
+        HostRpc::Participant(nfs_world::participants::Notification {
+            endpoint: Endpoint {
+                scene: 2,
+                selector: i,
+                serial: Serial::new(1).unwrap(),
+            },
+            participant: 7,
+            call: nfs_world::participants::Call::Enter,
+        })
+    };
+    let zone = Endpoint {
+        scene: 11,
+        selector: 1,
+        serial: Serial::new(0).unwrap(),
+    };
+    let revoke = HostRpc::Participant(nfs_world::participants::Notification {
+        endpoint: zone,
+        participant: 7,
+        call: nfs_world::participants::Call::Leave,
+    });
+    let (sequence, logic, car) = (251u16, 252u16, 228u16);
+    let deleted = vec![sequence, logic, car];
+    let records: Vec<_> = (1..=4u16).map(record).collect();
+    let full: Vec<_> = (0..15u16).map(call).collect();
+    // The defect: the revoke appended as a sixteenth call left the entry
+    // that deletes the car.
+    let mut appended = full.clone();
+    appended.push(revoke);
+    let old = PlayerListener::garage_entries(records.clone(), deleted.clone(), appended).unwrap();
+    let old_car = old
+        .iter()
+        .position(|(s, _)| s.deleted.contains(&car))
+        .unwrap();
+    assert!(!old[old_car].1.contains(&revoke));
+    let entries =
+        PlayerListener::garage_entries(records.clone(), deleted.clone(), full.clone()).unwrap();
+    let entries = crate::net::players::with_world_car_revoke(entries, car, Some(revoke)).unwrap();
+    let deleting: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, (s, _))| s.deleted.contains(&car))
+        .collect();
+    let [(car_at, (car_section, car_calls))] = deleting.as_slice() else {
+        panic!("one entry deletes the car: {entries:?}");
+    };
+    assert_eq!(*car_at, entries.len() - 1, "the car's deletion goes last");
+    assert_eq!(car_calls, &[revoke], "the revoke alone, first in its frame");
+    assert_eq!(car_section.deleted, [car]);
+    assert!(car_section.records.is_empty());
+    // The full entry keeps the chain and the sequence's deletion.
+    assert_eq!(entries[0].0.deleted, [sequence, logic]);
+    assert_eq!(entries[0].1, full);
+    assert_eq!(
+        entries[0]
+            .0
+            .records
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+    let fits = crate::net::players::entry_admitted;
+    for (section, calls) in &entries {
+        assert!(fits(section, calls));
+    }
+    assert_no_call_after_its_deletion(&entries);
+    // Room left: the revoke closes the entry that deletes the car, which
+    // keeps every deletion (the drive-in completion's single entry).
+    let short: Vec<_> = (0..10u16).map(call).collect();
+    let entries =
+        PlayerListener::garage_entries(records.clone(), deleted.clone(), short.clone()).unwrap();
+    let one =
+        crate::net::players::with_world_car_revoke(entries.clone(), car, Some(revoke)).unwrap();
+    assert_eq!(one.len(), entries.len());
+    assert_eq!(one[0].0.deleted, deleted);
+    assert_eq!(one[0].1.last(), Some(&revoke));
+    assert_eq!(one[0].1[..10], short[..]);
+    // No revoke: the entries are unchanged.
+    assert_eq!(
+        crate::net::players::with_world_car_revoke(entries.clone(), car, None).unwrap(),
+        entries
+    );
+    // A revoke without the car's deletion is refused, not sent elsewhere.
+    let without = PlayerListener::garage_entries(records, vec![sequence], short).unwrap();
+    assert_eq!(
+        crate::net::players::with_world_car_revoke(without, car, Some(revoke)),
+        Err(replication::Error::UnknownObject)
+    );
 }
 
 /// A split that carries calls past the first entry keeps the first entry's
