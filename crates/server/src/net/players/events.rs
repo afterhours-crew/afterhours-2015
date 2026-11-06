@@ -100,6 +100,10 @@ const OUTRO_COMPLETION_MS: u64 = 2_000;
 /// in request order (E997: Collectibles 0.6 s and Activities 0.9 s after Events and
 /// UI in every official attempt; observed host timing, not traced to content).
 const FLAG_DELAYS_MS: [u64; 5] = [0, 0, 0, 600, 900];
+/// The SpeedWall categories with a durable own row (E1288 2050/20 stat sets).
+const SPRINT_WALL: &str = "SpeedWall_SprintRace";
+const TIME_TRIAL_WALL: &str = "SpeedWall_TimeTrial";
+const DRIFT_CONTEST_WALL: &str = "SpeedWall_DriftContest";
 pub(super) const MAX_INPUTS: usize = 64;
 const MAX_STEPS: usize = 64;
 const MAX_ENTRIES: usize = 16;
@@ -3070,10 +3074,14 @@ impl PlayerListener {
         {
             return Err(replication::Error::Shape);
         }
-        // The record's COMP follows the family (E1284 census of the official
-        // EVEN rows): a sprint its 0-based placing, circuits and drift
-        // contests 1, time and drift trials 0. The placing is the finish's
-        // Speedwall position, the value the live progress carries.
+        // The record's COMP follows the family (E1288 census of the final
+        // official Amy Hard 2050/71 reply, 282 rows, and E1026): a constant
+        // per family, circuits and drift contests 1, time and drift trials 0.
+        // Every official sprint row holds 0 (14 of 14), so a sprint's
+        // "0-based best placing" is the current rule only: no official sprint
+        // row other than 0 was observed, nor a second place recorded as 1
+        // (E1288 O6). The placing is the finish's Speedwall position, the
+        // value the live progress carries.
         let speedwall_position = content.speedwall_position(finish)?;
         let position = match content.record_completion() {
             event_logic::RecordCompletion::Position => speedwall_position
@@ -3081,23 +3089,54 @@ impl PlayerListener {
                 .ok_or(replication::Error::Bound)?,
             event_logic::RecordCompletion::Constant(value) => value,
         };
-        // The durable speed-wall row is the sprint table
-        // (`nfs_services::speedwall::Sprint`, SpeedWall_SprintRace only).
-        // Other families keep their live Speedwall progress and commit the
-        // completion without a durable row instead of failing the credit.
+        // The durable speed-wall row in the layout of the event's wall, by
+        // its SpeedWall category (E1288: the official 2050/20 rows carry REP
+        // and Time on sprint and time-trial walls, REP, Score and Position
+        // on drift-contest walls). The category, not the mode family, names
+        // the wall: the time-trial mode also launches drift-trial and drag
+        // events. Other walls (circuit, drift trial, ...) keep their live
+        // Speedwall progress and commit the completion without a durable row
+        // instead of failing the credit: their official stat sets are not
+        // decoded yet (E1288 O4).
         let speedwall = match progress {
-            Some(p) if content.family() == event_logic::Family::Sprint => {
+            Some(p) => {
                 if p.position != speedwall_position {
                     return Err(replication::Error::Shape);
                 }
-                Some(nfs_services::speedwall::Sprint {
-                    time_ms: finish.race_ms as u32,
-                    rep: f32::from_bits(p.rep_bits) as i32,
-                    vehicle: String::from_utf8(p.vehicle.clone())
-                        .expect("installed vehicle token is UTF-8"),
-                })
+                let rep = f32::from_bits(p.rep_bits) as i32;
+                let vehicle =
+                    String::from_utf8(p.vehicle.clone()).map_err(|_| replication::Error::Shape)?;
+                match content.category() {
+                    SPRINT_WALL | TIME_TRIAL_WALL => Some(
+                        nfs_services::speedwall::Sprint {
+                            time_ms: u32::try_from(finish.race_ms)
+                                .map_err(|_| replication::Error::Bound)?,
+                            rep,
+                            vehicle,
+                        }
+                        .into(),
+                    ),
+                    DRIFT_CONTEST_WALL => Some(
+                        nfs_services::speedwall::DriftContest {
+                            score: f32::from_bits(p.score_bits) as i32,
+                            rep,
+                            position: p.position,
+                            vehicle,
+                        }
+                        .into(),
+                    ),
+                    category => {
+                        tracing::info!(
+                            participant,
+                            category,
+                            event = content.standard_event(),
+                            "owned event completion has no durable speed-wall row for this wall"
+                        );
+                        None
+                    }
+                }
             }
-            _ => None,
+            None => None,
         };
         Ok(Some(AwardRequest {
             participant,

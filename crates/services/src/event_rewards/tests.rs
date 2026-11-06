@@ -222,11 +222,14 @@ fn sprint_speedwall_shares_reward_retry_key_without_crediting_driving_rep_twice(
     let who = account(9);
     let initial = fixture.initialize(&repo, who);
     let mut finish = completion(101, 1);
-    finish.speedwall = Some(crate::speedwall::Sprint {
-        time_ms: 123_000,
-        rep: 13_000,
-        vehicle: "ID_CAR_TEST".into(),
-    });
+    finish.speedwall = Some(
+        crate::speedwall::Sprint {
+            time_ms: 123_000,
+            rep: 13_000,
+            vehicle: "ID_CAR_TEST".into(),
+        }
+        .into(),
+    );
     let batch = prepare(&fixture.policy(), &initial, &finish).unwrap();
     repo.apply(who, &batch, Timestamp(10)).unwrap();
     assert!(repo.apply(who, &batch, Timestamp(11)).unwrap().replayed);
@@ -243,13 +246,81 @@ fn sprint_speedwall_shares_reward_retry_key_without_crediting_driving_rep_twice(
     assert_eq!(state.rows()[0].floats[0].1, 13_000f32.to_bits());
     assert_eq!(state.rows()[0].floats[1].1, 123_000f32.to_bits());
     let mut invalid = completion(102, 0);
-    invalid.speedwall = Some(crate::speedwall::Sprint {
-        time_ms: 1,
-        rep: -1,
-        vehicle: "BAD".into(),
-    });
+    invalid.speedwall = Some(
+        crate::speedwall::Sprint {
+            time_ms: 1,
+            rep: -1,
+            vehicle: "BAD".into(),
+        }
+        .into(),
+    );
     assert!(prepare(&fixture.policy(), &after, &invalid).is_err());
     assert_eq!(repo.snapshot(who).unwrap(), after);
+}
+
+/// E1288: time-trial and drift-contest walls hold an own row too (the
+/// official 2050/20 replies carry one for every family). Each layout commits
+/// only under the record kinds of its walls.
+#[test]
+fn time_trial_and_drift_contest_rows_commit_with_their_record_kind() {
+    let fixture = Fixture::new();
+    let repo = MemoryRepository::default();
+    let who = account(10);
+    let initial = fixture.initialize(&repo, who);
+    let contest = crate::speedwall::DriftContest {
+        score: 42_000,
+        rep: 11_000,
+        position: 2,
+        vehicle: "ID_CAR_TEST".into(),
+    };
+    let mut wrong = completion(111, 1);
+    wrong.speedwall = Some(contest.clone().into());
+    assert!(prepare(&fixture.policy(), &initial, &wrong).is_err());
+    let mut finish = completion(112, 1);
+    finish.event_id = 1_379_704_676;
+    finish.kind = "SpeedWall_DriftContest".into();
+    finish.speedwall = Some(contest.into());
+    let batch = prepare(&fixture.policy(), &initial, &finish).unwrap();
+    repo.apply(who, &batch, Timestamp(12)).unwrap();
+    assert!(repo.apply(who, &batch, Timestamp(13)).unwrap().replayed);
+    let mut trial = completion(113, 0);
+    trial.event_id = 1_156_712_148;
+    trial.kind = "SpeedWall_TimeTrial".into();
+    trial.speedwall = Some(
+        crate::speedwall::Sprint {
+            time_ms: 98_000,
+            rep: 7_000,
+            vehicle: "ID_CAR_TEST".into(),
+        }
+        .into(),
+    );
+    let after = repo.snapshot(who).unwrap();
+    let batch = prepare(&fixture.policy(), &after, &trial).unwrap();
+    repo.apply(who, &batch, Timestamp(14)).unwrap();
+    let after = repo.snapshot(who).unwrap();
+    let current = crate::speedwall::Current::from_snapshot(who, &after).unwrap();
+    let state = crate::speedwall::State::new(who, vec![])
+        .unwrap()
+        .with_current(&current)
+        .unwrap();
+    let walls: Vec<_> = state
+        .rows()
+        .iter()
+        .filter(|r| r.stat_type == 0)
+        .map(|r| (r.speed_wall_id, r.integers.clone()))
+        .collect();
+    assert_eq!(
+        walls,
+        [
+            (1_156_712_148, vec![("Attempts".into(), 1)]),
+            (
+                1_379_704_676,
+                vec![("Attempts".into(), 1), ("Position".into(), 2)]
+            ),
+        ]
+    );
+    let events = awards::State::load(&after).unwrap().events;
+    assert_eq!(events.len(), 2, "one race-event record each");
 }
 
 #[test]

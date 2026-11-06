@@ -2,8 +2,19 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Local sprint records share the rewards transaction. They use an account-owned
-//! versioned table, separate from the optional read-only imported wall document.
+//! Local speed-wall records share the rewards transaction. They use
+//! account-owned versioned tables, separate from the optional read-only
+//! imported wall document. Each wall's own row carries the stat set the
+//! official in-game replies (`2050/20`) carry for its family (E1288, the stat
+//! maps of every row of the Amy Hard replies):
+//!
+//! - sprint, time trial and speed run: floats `REP`, `Time`; integer
+//!   `Attempts`; strings `SecondaryVehicle`, `Vehicle` ([`Sprint`]);
+//! - drift contest: floats `REP`, `Score`; integers `Attempts`, `Position`;
+//!   the same strings ([`DriftContest`]).
+//!
+//! A wall keeps one layout; both tables together hold at most
+//! `MAX_ROWS / 2` walls (each wall is listed for two stat types).
 use super::{MAX_ROWS, MAX_VALUE_BYTES, Row};
 use crate::{ContentError, persistent::key};
 use nfs_storage::{
@@ -22,6 +33,17 @@ const COLUMNS: [&str; 7] = [
     "SecondaryVehicle",
     "EventId",
 ];
+const DRIFT_TABLE: &str = "AfterhoursDriftContestSpeedwalls";
+const DRIFT_COLUMNS: [&str; 8] = [
+    "Version",
+    "Attempts",
+    "Position",
+    "REP",
+    "Score",
+    "Vehicle",
+    "SecondaryVehicle",
+    "EventId",
+];
 
 /// Imported own-row records remain a baseline; owned attempt counts are deltas
 /// against that read-only document, so repeated queries do not add them again.
@@ -36,6 +58,7 @@ pub(super) fn combine(base: &Row, owned: &Row) -> Result<Row, ContentError> {
     for (stat, vehicle, high) in [
         ("REP", "Vehicle", true),
         ("Time", "SecondaryVehicle", false),
+        ("Score", "SecondaryVehicle", true),
     ] {
         let Some(old) = get(base, stat) else {
             continue;
@@ -61,6 +84,18 @@ pub(super) fn combine(base: &Row, owned: &Row) -> Result<Row, ContentError> {
             }
         }
     }
+    // A drift contest's best placing keeps the low result.
+    if let Some(&(_, old)) = base.integers.iter().find(|(k, _)| k == "Position") {
+        let new = result
+            .integers
+            .iter_mut()
+            .find(|(k, _)| k == "Position")
+            .ok_or(ContentError::Invalid)?;
+        if old < 1 {
+            return Err(ContentError::Invalid);
+        }
+        new.1 = new.1.min(old);
+    }
     let old = base
         .integers
         .iter()
@@ -78,12 +113,59 @@ pub(super) fn combine(base: &Row, owned: &Row) -> Result<Row, ContentError> {
     Ok(result)
 }
 
+/// One completion's statistics on a REP and Time wall: a sprint, a time
+/// trial (E1288: the official time-trial rows carry the sprint's stat set)
+/// or a speed run.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Sprint {
     pub time_ms: u32,
     /// Total race REP, including driving credits already banked while racing.
     pub rep: i32,
     pub vehicle: String,
+}
+
+/// One completion's statistics on a drift contest's wall.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DriftContest {
+    /// The contest's final drift score.
+    pub score: i32,
+    /// Total event REP, as for a sprint.
+    pub rep: i32,
+    /// One-based placing, the value the live Speedwall progress carries.
+    pub position: u32,
+    pub vehicle: String,
+}
+
+/// A completion's durable speed-wall statistics, by wall layout.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Record {
+    Sprint(Sprint),
+    DriftContest(DriftContest),
+}
+impl From<Sprint> for Record {
+    fn from(value: Sprint) -> Self {
+        Self::Sprint(value)
+    }
+}
+impl From<DriftContest> for Record {
+    fn from(value: DriftContest) -> Self {
+        Self::DriftContest(value)
+    }
+}
+impl Record {
+    /// The race-event record types whose walls use this layout.
+    pub fn kinds(&self) -> &'static [&'static str] {
+        match self {
+            Self::Sprint(_) => &["SpeedWall_SprintRace", "SpeedWall_TimeTrial"],
+            Self::DriftContest(_) => &["SpeedWall_DriftContest"],
+        }
+    }
+    pub fn prepare(&self, snapshot: &Snapshot, event: u32) -> Result<Op, Error> {
+        match self {
+            Self::Sprint(record) => record.prepare(snapshot, event),
+            Self::DriftContest(record) => record.prepare(snapshot, event),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -118,6 +200,23 @@ fn text<'a>(row: &'a BTreeMap<u32, Value>, name: &str) -> Result<&'a str, Error>
         _ => Err(Error::Config),
     }
 }
+fn validate_drift(id: u64, row: &BTreeMap<u32, Value>) -> Result<(), Error> {
+    if u32::try_from(id).is_err()
+        || row.len() != DRIFT_COLUMNS.len()
+        || DRIFT_COLUMNS.iter().any(|c| !row.contains_key(&key(c)))
+        || integer(row, "Version")? != 1
+        || integer(row, "Attempts")? < 1
+        || integer(row, "Position")? < 1
+        || integer(row, "EventId")? as u32 != id as u32
+    {
+        return Err(Error::Config);
+    }
+    float(row, "REP")?;
+    float(row, "Score")?;
+    text(row, "Vehicle")?;
+    text(row, "SecondaryVehicle")?;
+    Ok(())
+}
 fn validate(id: u64, row: &BTreeMap<u32, Value>) -> Result<(), Error> {
     if u32::try_from(id).is_err()
         || row.len() != COLUMNS.len()
@@ -134,20 +233,36 @@ fn validate(id: u64, row: &BTreeMap<u32, Value>) -> Result<(), Error> {
     text(row, "SecondaryVehicle")?;
     Ok(())
 }
-fn table(snapshot: &Snapshot) -> Result<Table, Error> {
-    let table = snapshot
-        .tables
-        .get(&key(TABLE))
-        .cloned()
-        .unwrap_or_default();
+fn load(
+    snapshot: &Snapshot,
+    name: &str,
+    check: fn(u64, &BTreeMap<u32, Value>) -> Result<(), Error>,
+) -> Result<Table, Error> {
+    let table = snapshot.tables.get(&key(name)).cloned().unwrap_or_default();
     table.validate()?;
     if table.rows.len() > MAX_ROWS / 2 {
         return Err(Error::Bounds);
     }
     for (&id, row) in &table.rows {
-        validate(id, row)?;
+        check(id, row)?;
     }
     Ok(table)
+}
+fn table(snapshot: &Snapshot) -> Result<Table, Error> {
+    load(snapshot, TABLE, validate)
+}
+fn drift_table(snapshot: &Snapshot) -> Result<Table, Error> {
+    load(snapshot, DRIFT_TABLE, validate_drift)
+}
+/// A wall keeps one layout, and both tables together stay within the bound.
+fn check_walls(this: &Table, other: &Table, event: u32) -> Result<(), Error> {
+    if other.rows.contains_key(&u64::from(event)) {
+        return Err(Error::Config);
+    }
+    if this.rows.len() + other.rows.len() > MAX_ROWS / 2 {
+        return Err(Error::Bounds);
+    }
+    Ok(())
 }
 
 impl Sprint {
@@ -159,6 +274,7 @@ impl Sprint {
             return Err(Error::Invalid);
         }
         let mut table = table(snapshot)?;
+        let other = drift_table(snapshot)?;
         let prior = table.rows.get(&u64::from(event));
         let rep = self.rep as f32;
         let time = self.time_ms as f32;
@@ -196,11 +312,75 @@ impl Sprint {
             (key("SecondaryVehicle"), Value::String(secondary.to_owned())),
         ]);
         table.rows.insert(u64::from(event), row);
-        if table.rows.len() > MAX_ROWS / 2 {
-            return Err(Error::Bounds);
-        }
+        check_walls(&table, &other, event)?;
         table.validate()?;
         Ok(Op::SetTable(key(TABLE), table))
+    }
+}
+
+impl DriftContest {
+    /// REP and Score keep the high result, with `Vehicle` and
+    /// `SecondaryVehicle` respectively (the sprint's pairing: REP with
+    /// `Vehicle`, the family's own stat with `SecondaryVehicle`; inferred),
+    /// and Position the low result. Attempts count completions; the caller's
+    /// completion batch makes the increment retry-safe, as for sprints.
+    pub fn prepare(&self, snapshot: &Snapshot, event: u32) -> Result<Op, Error> {
+        let position = i32::try_from(self.position).map_err(|_| Error::Invalid)?;
+        if self.score < 0 || self.rep < 0 || position < 1 || !valid_name(&self.vehicle) {
+            return Err(Error::Invalid);
+        }
+        let other = table(snapshot)?;
+        let mut table = drift_table(snapshot)?;
+        let rep = self.rep as f32;
+        let score = self.score as f32;
+        let (attempts, best_rep, best_score, best_position, vehicle, secondary) =
+            match table.rows.get(&u64::from(event)) {
+                None => (
+                    1,
+                    rep,
+                    score,
+                    position,
+                    self.vehicle.as_str(),
+                    self.vehicle.as_str(),
+                ),
+                Some(old) => {
+                    let old_rep = float(old, "REP")?;
+                    let old_score = float(old, "Score")?;
+                    (
+                        integer(old, "Attempts")?
+                            .checked_add(1)
+                            .ok_or(Error::Bounds)?,
+                        rep.max(old_rep),
+                        score.max(old_score),
+                        position.min(integer(old, "Position")?),
+                        if rep > old_rep {
+                            self.vehicle.as_str()
+                        } else {
+                            text(old, "Vehicle")?
+                        },
+                        if score > old_score {
+                            self.vehicle.as_str()
+                        } else {
+                            text(old, "SecondaryVehicle")?
+                        },
+                    )
+                }
+            };
+        let row = BTreeMap::from([
+            (key("Version"), Value::Int(1)),
+            (key("EventId"), Value::Int(event as i32)),
+            (key("Attempts"), Value::Int(attempts)),
+            (key("Position"), Value::Int(best_position)),
+            (key("REP"), Value::Float(best_rep.to_bits())),
+            (key("Score"), Value::Float(best_score.to_bits())),
+            (key("Vehicle"), Value::String(vehicle.to_owned())),
+            (key("SecondaryVehicle"), Value::String(secondary.to_owned())),
+        ]);
+        validate_drift(u64::from(event), &row)?;
+        table.rows.insert(u64::from(event), row);
+        check_walls(&table, &other, event)?;
+        table.validate()?;
+        Ok(Op::SetTable(key(DRIFT_TABLE), table))
     }
 }
 
@@ -267,6 +447,12 @@ pub fn fold_narrative(
 impl Current {
     pub fn from_snapshot(account: AccountId, snapshot: &Snapshot) -> Result<Self, ContentError> {
         let table = table(snapshot).map_err(|_| ContentError::Invalid)?;
+        let drift = drift_table(snapshot).map_err(|_| ContentError::Invalid)?;
+        if table.rows.len() + drift.rows.len() > MAX_ROWS / 2
+            || drift.rows.keys().any(|id| table.rows.contains_key(id))
+        {
+            return Err(ContentError::Invalid);
+        }
         let mut rows = Vec::new();
         for (event, row) in table.rows {
             let event = event as u32;
@@ -307,6 +493,45 @@ impl Current {
                             text(&row, "Vehicle")
                                 .map_err(|_| ContentError::Invalid)?
                                 .to_owned(),
+                        ),
+                    ]),
+                });
+            }
+        }
+        let invalid = |_| ContentError::Invalid;
+        for (event, row) in drift.rows {
+            for stat_type in [0, 1] {
+                rows.push(Row {
+                    speed_wall_id: event as u32,
+                    stat_type,
+                    rank: 1,
+                    rating_bits: 0,
+                    total_count: 1,
+                    integers: vec![
+                        (
+                            "Attempts".into(),
+                            integer(&row, "Attempts").map_err(invalid)?,
+                        ),
+                        (
+                            "Position".into(),
+                            integer(&row, "Position").map_err(invalid)?,
+                        ),
+                    ],
+                    floats: vec![
+                        ("REP".into(), float(&row, "REP").map_err(invalid)?.to_bits()),
+                        (
+                            "Score".into(),
+                            float(&row, "Score").map_err(invalid)?.to_bits(),
+                        ),
+                    ],
+                    strings: Some(vec![
+                        (
+                            "SecondaryVehicle".into(),
+                            text(&row, "SecondaryVehicle").map_err(invalid)?.to_owned(),
+                        ),
+                        (
+                            "Vehicle".into(),
+                            text(&row, "Vehicle").map_err(invalid)?.to_owned(),
                         ),
                     ]),
                 });

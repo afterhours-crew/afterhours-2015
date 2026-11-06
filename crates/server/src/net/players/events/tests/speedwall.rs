@@ -353,6 +353,86 @@ fn speedwall_progress_precedes_the_mode_deletion() {
     assert!(h.listener.players.objects().get(gm).is_none());
 }
 
+/// E1288: the official in-game walls (2050/20) hold an own row for every
+/// family, with the stat set of the wall's SpeedWall category: REP and Time
+/// on sprint and time-trial walls, REP, Score and Position on drift-contest
+/// walls. A completion commits the row of its wall; walls whose stat set is
+/// not decoded yet (circuit, drift trial) commit without one.
+#[test]
+fn completions_carry_the_durable_row_of_their_wall() {
+    use nfs_services::speedwall::{DriftContest, Record, Sprint};
+    let finish = Finish {
+        race_ms: 98_000,
+        position: 2,
+        participants: 4,
+        score: Some(42_000),
+    };
+    let sprint = |rep| -> Option<Record> {
+        Some(
+            Sprint {
+                time_ms: 98_000,
+                rep,
+                vehicle: "ID_CAR_TEST".into(),
+            }
+            .into(),
+        )
+    };
+    for (category, expected) in [
+        ("SpeedWall_SprintRace", sprint(11_000)),
+        ("SpeedWall_TimeTrial", sprint(11_000)),
+        (
+            "SpeedWall_DriftContest",
+            Some(
+                DriftContest {
+                    score: 42_000,
+                    rep: 11_000,
+                    position: 2,
+                    vehicle: "ID_CAR_TEST".into(),
+                }
+                .into(),
+            ),
+        ),
+        ("SpeedWall_CircuitRace", None),
+        ("SpeedWall_DriftTrial", None),
+    ] {
+        let h =
+            Harness::with(event_logic::Content::new(fixture::event(), category.into()).unwrap());
+        let progress = nfs_world::speedwall::Progress {
+            score_bits: 42_000f32.to_bits(),
+            time_ms_bits: 98_000f32.to_bits(),
+            rep_bits: 11_000f32.to_bits(),
+            position: h.content.speedwall_position(finish).unwrap(),
+            event_id: h.content.speedwall_event(),
+            vehicle: b"ID_CAR_TEST".to_vec(),
+        };
+        let request = h
+            .listener
+            .event_completion(&h.content, h.participant, 1, finish, 0, Some(&progress))
+            .unwrap()
+            .unwrap();
+        let completion = request.event.unwrap();
+        assert_eq!(completion.kind, category);
+        assert_eq!(completion.speedwall, expected, "{category}");
+        // A progress that disagrees with the finish is refused.
+        let wrong = nfs_world::speedwall::Progress {
+            position: progress.position + 1,
+            ..progress.clone()
+        };
+        assert!(
+            h.listener
+                .event_completion(&h.content, h.participant, 1, finish, 0, Some(&wrong))
+                .is_err()
+        );
+        // Without progress (no vehicle content) nothing is recorded.
+        let bare = h
+            .listener
+            .event_completion(&h.content, h.participant, 1, finish, 0, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bare.event.unwrap().speedwall, None);
+    }
+}
+
 /// A listener whose owned car has installed vehicle information, as the
 /// configured runtime resolves the raced car for Speedwall progress.
 fn raced_listener() -> (PlayerListener, u16) {

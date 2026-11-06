@@ -202,9 +202,13 @@ impl Family {
     pub fn ranked(self) -> bool {
         matches!(self, Self::Sprint | Self::Circuit)
     }
-    /// The account's 2050/71 `COMP` value this family records (E1284 census
-    /// of all official EVEN replies, 273 rows): circuit and drift contest 1,
-    /// time and drift trials 0, sprints their 0-based best position.
+    /// The account's 2050/71 `COMP` value this family records (E1288 census
+    /// of the final official Amy Hard 2050/71 reply, 282 rows, and E1026): a
+    /// constant per speed-wall kind, circuit and drift contest 1, time and
+    /// drift trials 0. Sprints record their 0-based best position: every
+    /// observed official sprint row is 0 (14 of 14) and no second place
+    /// recorded as 1 was ever seen, so this is the current rule, not an
+    /// observation (E1288 O6). A time-attack family would record 1.
     pub fn record_completion(self) -> RecordCompletion {
         match self {
             Self::Sprint => RecordCompletion::Position,

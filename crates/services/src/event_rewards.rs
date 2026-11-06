@@ -76,8 +76,9 @@ pub struct Completion {
     pub rep: reputation::Scores,
     /// The completion's retry key, stable across retries of this completion.
     pub batch_id: u64,
-    /// Optional completed sprint statistics, committed with its rewards/record.
-    pub speedwall: Option<crate::speedwall::Sprint>,
+    /// Optional completed speed-wall statistics in the layout of the event's
+    /// wall, committed with its rewards and record.
+    pub speedwall: Option<crate::speedwall::Record>,
 }
 
 /// Prepare the completion from one initialized account snapshot (persistent tables
@@ -163,7 +164,7 @@ pub fn prepare(
     }
     ops.extend(state.operations().map_err(|_| nfs_storage::Error::Bounds)?);
     if let Some(record) = &completion.speedwall {
-        if completion.kind != "SpeedWall_SprintRace" {
+        if !record.kinds().contains(&completion.kind.as_str()) {
             return Err(nfs_storage::Error::Config.into());
         }
         ops.push(record.prepare(snapshot, completion.event_id)?);

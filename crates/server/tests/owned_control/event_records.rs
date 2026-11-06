@@ -149,11 +149,14 @@ impl Account {
             cash: 2000,
             rep,
             batch_id,
-            speedwall: Some(speedwall::Sprint {
-                time_ms: 147_062,
-                rep: 9000,
-                vehicle: "ID_CAR_CONSTRUCTED".into(),
-            }),
+            speedwall: Some(
+                speedwall::Sprint {
+                    time_ms: 147_062,
+                    rep: 9000,
+                    vehicle: "ID_CAR_CONSTRUCTED".into(),
+                }
+                .into(),
+            ),
         };
         let policy = reputation::earned::Policy {
             tables: &self.tables,

@@ -78,7 +78,7 @@ fn record(
 ) {
     let mut finish = completion(batch, position);
     finish.event_id = event;
-    finish.speedwall = wall;
+    finish.speedwall = wall.map(Into::into);
     commit(
         repo,
         who,

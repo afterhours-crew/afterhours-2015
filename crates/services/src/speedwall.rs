@@ -13,8 +13,9 @@
 //! current persona and display name of the connection, never a stored
 //! identity. A supported query without an owned row answers `AUTOLOG_ERR_NOT_FOUND`.
 //! Unknown stat types and queries for other personas remain unsupported.
-//! Completed sprint records overlay the optional imported baseline from the
-//! current account snapshot, so queries never retain a startup-only result view.
+//! Completed sprint, time-trial, speed-run and drift-contest records overlay
+//! the optional imported baseline from the current account snapshot, so
+//! queries never retain a startup-only result view.
 use crate::{ContentError, SUPPORTED_BUILD_SHA256};
 use nfs_fire2::{Fields, Frame};
 use nfs_protocol::autolog::{
@@ -35,7 +36,7 @@ pub const MAX_KEY_BYTES: usize = 64;
 pub const MAX_VALUE_BYTES: usize = 256;
 pub const MAX_NAME_BYTES: usize = 32;
 pub mod records;
-pub use records::{Current, Sprint};
+pub use records::{Current, DriftContest, Record, Sprint};
 pub const MAX_BODY_BYTES: usize = 4096;
 /// The observed relation of the account's own row.
 pub const SELF_RELATION: i32 = 1;
