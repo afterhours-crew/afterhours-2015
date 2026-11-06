@@ -1171,7 +1171,7 @@ fn out(call: &HostRpc) -> Out {
             Arguments::Progress { passed, next, .. } => Out::Progress(passed, next),
             _ => Out::Call(c.target, c.selector, c.method, c.reference),
         },
-        HostRpc::Event(f) => Out::Fire(f.target.ghost, f.target.entity, f.event),
+        HostRpc::Event(f) => Out::Fire(f.target.ghost, f.target.entity, f.event()),
         HostRpc::Query(q) => Out::Begin(q.entity),
         _ => Out::Other,
     }

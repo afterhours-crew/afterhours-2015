@@ -268,3 +268,74 @@ fn the_donut_mode_starts_its_participant_in_state_a_and_its_logics_bind_their_ow
     assert_eq!((root.selector, root.method, root.reference), (0, 7, None));
     assert!(modes.game_mode(key + 1, world, participant, 1.).is_err());
 }
+
+/// The installed donor mode's lifecycle shape (`donorcargamemode`): the
+/// initial `UpdateableParticipantStateEntityData` at serializer 2 and the
+/// transition into the `GameModeStateEntityData` at serializer 1.
+pub(crate) fn donor_mode() -> LaunchedMode {
+    let mut mode = donut_mode();
+    mode.game_mode.layout.fields[2].class = "UpdateableParticipantStateEntityData".into();
+    let lifecycle = &mut mode.game_mode.lifecycle;
+    lifecycle.initial = 2;
+    lifecycle.final_state = 1;
+    lifecycle.transitions[0].sources[0].serializer = 2;
+    lifecycle.transitions[0].target = Some(State {
+        serializer: 1,
+        port: 0,
+    });
+    mode
+}
+
+/// Official E1285, 8/8 donor-car mode creations: the root lists no
+/// participant and sets its flag, the participant is only in selector 1;
+/// the donut mode keeps `[P]`, false and its initial state.
+#[test]
+fn donor_mode_root_holds_no_participant_and_sets_its_flag() {
+    let mut spot = spot();
+    spot.mode = Some(donor_mode());
+    let key = spot.key;
+    let modes = Modes::new(&[spot]).unwrap();
+    let (players, _, participant) = crate::event_logic::tests::world();
+    let world = players.objects();
+    assert_eq!(modes.donor_state(key), Some(1));
+    let mode = modes
+        .donor_game_mode(key, world, participant, 2542.0)
+        .unwrap();
+    let fields = initial(&mode);
+    let Initial::GameModeRoot(root) = &fields[0] else {
+        panic!("root")
+    };
+    assert!(root.participants.is_empty());
+    assert!(root.flag);
+    let members: Vec<_> = fields
+        .iter()
+        .filter_map(|f| match f {
+            Initial::RpcReferences { rpc, references } => Some((rpc.selector, references.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(members, [(1, vec![participant]), (2, vec![])]);
+    mode.encode(modes.creation_content().unwrap()).unwrap();
+    // The donut mode is unchanged: [P], false, its initial state.
+    let donut = Modes::new(&[self::spot()]).unwrap();
+    let mode = donut.game_mode(key, world, participant, 1.).unwrap();
+    let Initial::GameModeRoot(root) = &initial(&mode)[0] else {
+        panic!("root")
+    };
+    assert_eq!(
+        (root.participants.clone(), root.flag),
+        (vec![participant], false)
+    );
+    // A mode without a transition into a state has no donor state.
+    let mut spot = self::spot();
+    spot.mode
+        .as_mut()
+        .unwrap()
+        .game_mode
+        .lifecycle
+        .transitions
+        .clear();
+    let modes = Modes::new(&[spot]).unwrap();
+    assert_eq!(modes.donor_state(key), None);
+    assert!(modes.donor_game_mode(key, world, participant, 1.).is_err());
+}

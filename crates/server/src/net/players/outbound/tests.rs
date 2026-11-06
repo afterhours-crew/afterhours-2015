@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 fn fire(ghost: u16, event: u32) -> HostRpc {
     HostRpc::Event(Fire {
-        event,
+        events: nfs_world::logic::Events::one(event),
         player: None,
         target: EntityRef { ghost, entity: 1 },
     })
@@ -445,7 +445,7 @@ fn ordering_property_holds_for_seeded_interleavings() {
                         let HostRpc::Event(f) = outbound.rpcs.pop_front().unwrap() else {
                             unreachable!()
                         };
-                        left.push(f.event);
+                        left.push(f.event());
                         rpcs -= 1;
                     }
                 }

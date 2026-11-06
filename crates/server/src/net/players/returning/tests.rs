@@ -333,7 +333,7 @@ fn return_handlers_publish_valid_frames_restore_loading_and_allow_three_exits() 
                 requested_ms,
                 torn_down: false,
                 confirmation: Some(nfs_world::logic::Fire {
-                    event: 33,
+                    events: nfs_world::logic::Events::one(33),
                     player: None,
                     target: nfs_world::logic::EntityRef {
                         ghost: scene,
@@ -505,7 +505,7 @@ fn return_confirmation_rejects_foreign_slots_accounts_and_identities() {
     let (players, _, participant) = crate::event_logic::tests::world();
     let persona = crate::event_logic::tests::PERSONA;
     let expected = nfs_world::logic::Fire {
-        event: 33,
+        events: nfs_world::logic::Events::one(33),
         player: None,
         target: nfs_world::logic::EntityRef {
             ghost: 100,

@@ -795,7 +795,7 @@ fn timed_context_triggers_fire_once_at_their_deadlines_and_gated_ones_only_while
             .iter()
             .filter_map(|c| match c {
                 HostRpc::Event(f) if f.target.ghost == parent && f.target.entity == 3 => {
-                    Some(f.event)
+                    Some(f.event())
                 }
                 _ => None,
             })

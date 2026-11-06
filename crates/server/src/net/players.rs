@@ -90,7 +90,17 @@ pub(super) fn describe_host_rpc(rpc: &nfs_world::participants::HostRpc) -> Strin
             "participant{}@{}/{}:{:?}",
             n.participant, n.endpoint.scene, n.endpoint.selector, n.call
         ),
-        HostRpc::Event(f) => format!("fire{}@{}e{}", f.event, f.target.ghost, f.target.entity),
+        HostRpc::Event(f) => format!(
+            "fire{}@{}e{}",
+            f.events
+                .as_slice()
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+            f.target.ghost,
+            f.target.entity
+        ),
         HostRpc::Vehicle(b) => format!(
             "vehicle{}@{}/{}p{}",
             b.vehicle, b.endpoint.scene, b.endpoint.selector, b.participant
@@ -320,7 +330,7 @@ fn debug_hide_fires(
         .iter()
         .map(|&(bus, ordinal)| {
             let fire = nfs_world::logic::Fire {
-                event: ordinal,
+                events: nfs_world::logic::Events::one(ordinal),
                 player: None,
                 target: nfs_world::logic::EntityRef { ghost, entity: bus },
             };

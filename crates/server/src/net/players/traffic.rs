@@ -368,7 +368,7 @@ mod tests {
         let (mut listener, mut host, car, _, _) = unpublished_traffic();
         test_wire::flush(&mut listener, &mut host).unwrap();
         let older = HostRpc::Event(Fire {
-            event: 7,
+            events: nfs_world::logic::Events::one(7),
             player: Some(0),
             target: EntityRef {
                 ghost: car,

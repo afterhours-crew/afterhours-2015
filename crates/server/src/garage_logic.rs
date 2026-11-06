@@ -116,7 +116,7 @@ fn presentation_fire(
         return Err(replication::Error::UnknownObject);
     }
     let fire = Fire {
-        event,
+        events: nfs_world::logic::Events::one(event),
         player: None,
         target: EntityRef { ghost, entity },
     };
@@ -1540,7 +1540,7 @@ impl GarageLogic {
         if let Some(fade) = self.fade_capture().and_then(|id| ghosts.get(&id)) {
             output
                 .events
-                .retain(|fire| fire.target.ghost != *fade || fire.event != 2);
+                .retain(|fire| fire.target.ghost != *fade || fire.event() != 2);
         }
         for event in &self.intro_spawn.events {
             let EventTarget::Capture(capture) = event.target else {
@@ -1926,7 +1926,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(expected.target.ghost, ghosts[&277]);
         assert_eq!(expected.target.entity, 1);
-        assert_eq!(expected.event, 33);
+        assert_eq!(expected.event(), 33);
         for (key, value) in [("capture_id", 291), ("entity", 0), ("event", 0x200_0000)] {
             let mut invalid = v.clone();
             invalid["return_confirmation"][key] = json!(value);
@@ -2026,7 +2026,7 @@ pub(crate) mod tests {
         assert!(out.deleted.is_empty());
         assert_eq!(out.records.len(), 1);
         assert_eq!(
-            out.events.iter().map(|e| e.event).collect::<Vec<_>>(),
+            out.events.iter().map(|e| e.event()).collect::<Vec<_>>(),
             vec![19]
         );
         assert!(ghosts.contains_key(&295));
@@ -2055,7 +2055,10 @@ pub(crate) mod tests {
             (Which::InWorldArrival, vec![24]),
         ] {
             let events = logic.events(phase, &players, &ghosts).unwrap();
-            assert_eq!(events.iter().map(|e| e.event).collect::<Vec<_>>(), expected);
+            assert_eq!(
+                events.iter().map(|e| e.event()).collect::<Vec<_>>(),
+                expected
+            );
             assert!(events.iter().all(|e| e.target.ghost == target));
         }
         assert_eq!(players.objects().snapshot(), before);
@@ -2300,7 +2303,7 @@ pub(crate) mod tests {
             .unwrap();
         assert!(vehicles.records.is_empty() && vehicles.deleted.is_empty());
         assert_eq!(vehicles.events.len(), 1);
-        assert_eq!(vehicles.events[0].event, 2);
+        assert_eq!(vehicles.events[0].event(), 2);
         let entry = logic
             .produce(Which::Entry, &mut players, participant, &mut ghosts)
             .unwrap();
@@ -2310,7 +2313,7 @@ pub(crate) mod tests {
             entry.events,
             vec![
                 Fire {
-                    event: 3,
+                    events: nfs_world::logic::Events::one(3),
                     player: None,
                     target: EntityRef {
                         ghost: ghosts[&277],
@@ -2318,7 +2321,7 @@ pub(crate) mod tests {
                     }
                 },
                 Fire {
-                    event: 144,
+                    events: nfs_world::logic::Events::one(144),
                     player: None,
                     target: EntityRef {
                         ghost: gameplay,
@@ -2704,7 +2707,7 @@ pub(crate) mod tests {
             spawn
                 .events
                 .iter()
-                .map(|f| (f.target.ghost, f.target.entity, f.event))
+                .map(|f| (f.target.ghost, f.target.entity, f.event()))
                 .collect::<Vec<_>>(),
             [(ghosts[&340], 2, 9), (ghosts[&340], 1, 17)]
         );
@@ -2793,7 +2796,7 @@ pub(crate) mod tests {
                 .present_events(Which::Spawn, &players, &ghosts)
                 .unwrap()
                 .iter()
-                .map(|f| (f.target.ghost, f.event))
+                .map(|f| (f.target.ghost, f.event()))
                 .collect::<Vec<_>>(),
             [(ghosts[&277], 2)]
         );
@@ -2820,7 +2823,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(
             roam.iter()
-                .map(|f| (f.target.ghost, f.event))
+                .map(|f| (f.target.ghost, f.event()))
                 .collect::<Vec<_>>(),
             [(hud, 19), (hud, 17), (hud, 12), (fade, 0)]
         );
@@ -2837,7 +2840,7 @@ pub(crate) mod tests {
             requested
                 .events
                 .iter()
-                .map(|f| (f.target.ghost, f.event))
+                .map(|f| (f.target.ghost, f.event()))
                 .collect::<Vec<_>>(),
             [(request, 3)]
         );
@@ -2862,7 +2865,7 @@ pub(crate) mod tests {
             returning
                 .events
                 .iter()
-                .map(|f| (f.target.ghost, f.event))
+                .map(|f| (f.target.ghost, f.event()))
                 .collect::<Vec<_>>(),
             [(fade, 1)]
         );
@@ -2892,7 +2895,7 @@ pub(crate) mod tests {
                 .fade(&players, &ghosts, &[2, 3])
                 .unwrap()
                 .iter()
-                .map(|f| (f.target, f.event))
+                .map(|f| (f.target, f.event()))
                 .collect::<Vec<_>>(),
             [
                 (

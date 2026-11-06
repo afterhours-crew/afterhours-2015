@@ -111,6 +111,37 @@ fn installed_collectible_presentation_is_bound_to_its_authored_owners() {
             "{} categories",
             spot.id
         );
+        if spot.family == Family::DonorCar {
+            // Official E1285, 8/8 donor creations: the participant in
+            // selector 1, the `GameModeStateEntityData` the initial state's
+            // transition enters.
+            assert_eq!(
+                content.modes().donor_state(spot.key),
+                Some(1),
+                "{}",
+                spot.id
+            );
+            assert_eq!(
+                mode.game_mode.layout.fields[1].class, "GameModeStateEntityData",
+                "{}",
+                spot.id
+            );
+        }
+        // Every HUD logic has the collected flag and family count fields.
+        if let Some(hud) = &spot.logics.hud {
+            let kinds: Vec<_> = hud.layout.fields.iter().map(|f| f.kind).collect();
+            for kind in [
+                nfs_world::replication::entity::Kind::BoolProperty,
+                nfs_world::replication::entity::Kind::I32Property,
+            ] {
+                assert_eq!(
+                    kinds.iter().filter(|k| **k == kind).count(),
+                    1,
+                    "{} HUD {kind:?}",
+                    spot.id
+                );
+            }
+        }
         if !matches!(spot.family, Family::Vista | Family::Urbex) {
             continue;
         }

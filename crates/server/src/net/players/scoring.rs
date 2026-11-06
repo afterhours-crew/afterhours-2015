@@ -302,7 +302,7 @@ mod flush_tests {
 
     fn fire() -> nfs_world::participants::HostRpc {
         nfs_world::participants::HostRpc::Event(nfs_world::logic::Fire {
-            event: 3,
+            events: nfs_world::logic::Events::one(3),
             player: None,
             target: nfs_world::logic::EntityRef {
                 ghost: 337,
@@ -675,7 +675,7 @@ fn remote_fires(
     for remote in &emission.connections {
         match bus_entities.get(usize::from(remote.bus)).copied().flatten() {
             Some(entity) => fires.push(Fire {
-                event: u32::from(remote.index),
+                events: nfs_world::logic::Events::one(u32::from(remote.index)),
                 player: None,
                 target: EntityRef {
                     ghost,
@@ -1053,7 +1053,7 @@ impl PlayerListener {
                     participant,
                     ?which,
                     source = ?emission.source,
-                    row = fire.event,
+                    row = fire.event(),
                     entity = fire.target.entity,
                     ghost = fire.target.ghost,
                     "scoring remote row fired"
@@ -2452,13 +2452,13 @@ mod remote_tests {
         assert_eq!(fires.len(), 2);
         assert_eq!(
             (
-                fires[0].event,
+                fires[0].event(),
                 fires[0].target.ghost,
                 fires[0].target.entity
             ),
             (27, 598, 3)
         );
-        assert_eq!((fires[1].event, fires[1].target.entity), (37, 5));
+        assert_eq!((fires[1].event(), fires[1].target.entity), (37, 5));
         assert!(fires.iter().all(|f| f.player.is_none()));
         // A bus beyond the table is also counted, never fired.
         let beyond = RemoteEmission {

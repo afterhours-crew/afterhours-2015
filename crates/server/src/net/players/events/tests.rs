@@ -487,7 +487,7 @@ fn started() -> Harness {
 }
 fn telemetry_fire(telemetry: u16) -> HostRpc {
     HostRpc::Event(nfs_world::logic::Fire {
-        event: 2,
+        events: nfs_world::logic::Events::one(2),
         player: None,
         target: EntityRef {
             ghost: telemetry,

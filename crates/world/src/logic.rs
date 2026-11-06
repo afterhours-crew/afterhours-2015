@@ -176,16 +176,69 @@ impl Message {
     }
 }
 
+/// The most events one host fire carries. The official host combines two
+/// rows in one fire (E1285, 16/16 cinematic sequence stops: `events: [2, 6]`
+/// on the test sequence's entity 1); the message itself allows `MAX_EVENTS`.
+pub const MAX_FIRE_EVENTS: usize = 4;
+
+/// The event rows of one host fire, in wire order: one to
+/// [`MAX_FIRE_EVENTS`], kept inline so a fire stays `Copy`. Unused slots are
+/// always zero, so equality compares the rows only.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Events {
+    len: u8,
+    values: [u32; MAX_FIRE_EVENTS],
+}
+impl Events {
+    /// One event row.
+    pub fn one(event: u32) -> Self {
+        let mut values = [0; MAX_FIRE_EVENTS];
+        values[0] = event;
+        Self { len: 1, values }
+    }
+    /// Several event rows; none or more than [`MAX_FIRE_EVENTS`] is refused.
+    pub fn new(events: &[u32]) -> Result<Self, Error> {
+        if events.is_empty() || events.len() > MAX_FIRE_EVENTS {
+            return Err(Error::Bound);
+        }
+        let mut values = [0; MAX_FIRE_EVENTS];
+        values[..events.len()].copy_from_slice(events);
+        Ok(Self {
+            len: events.len() as u8,
+            values,
+        })
+    }
+    pub fn as_slice(&self) -> &[u32] {
+        &self.values[..usize::from(self.len)]
+    }
+    /// The first row (every fire has one).
+    pub fn first(&self) -> u32 {
+        self.values[0]
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Fire {
-    pub event: u32,
+    pub events: Events,
     pub player: Option<i32>,
     pub target: EntityRef,
 }
 impl Fire {
+    /// A fire of one event row.
+    pub fn single(event: u32, player: Option<i32>, target: EntityRef) -> Self {
+        Self {
+            events: Events::one(event),
+            player,
+            target,
+        }
+    }
+    /// The first event row; a single-row fire's only one.
+    pub fn event(&self) -> u32 {
+        self.events.first()
+    }
     pub fn message(self) -> Message {
         Message::Fire {
-            events: vec![self.event],
+            events: self.events.as_slice().to_vec(),
             player: self.player,
             target: self.target,
         }
@@ -225,6 +278,50 @@ mod tests {
         let mut trailing = expected.encode().unwrap();
         trailing.put(0, 1);
         assert!(Message::decode(86, trailing.span()).is_err());
+    }
+    /// The official cinematic stop fires rows 2 and 6 in one message (E1285,
+    /// 16/16): count 2, both rows, then the target; every partial read fails.
+    #[test]
+    fn logic_fire_with_two_events_round_trips_and_bounds() {
+        let target = EntityRef {
+            ghost: 900,
+            entity: 1,
+        };
+        let fire = Fire {
+            events: Events::new(&[2, 6]).unwrap(),
+            player: None,
+            target,
+        };
+        assert_eq!(fire.events.as_slice(), [2, 6]);
+        assert_eq!(fire.event(), 2);
+        let bits = fire.encode().unwrap();
+        assert_eq!(bits.span().read_u32(32, 32).unwrap(), 2, "event count");
+        assert_eq!(bits.span().read_u32(64, 32).unwrap(), 2);
+        assert_eq!(bits.span().read_u32(96, 32).unwrap(), 6);
+        assert_eq!(
+            Message::decode(86, bits.span()),
+            Ok(Message::Fire {
+                events: vec![2, 6],
+                player: None,
+                target
+            })
+        );
+        for cut in 0..bits.span().len() {
+            assert!(Message::decode(86, bits.span().slice(0, cut).unwrap()).is_err());
+        }
+        // One row is the existing single fire, bit for bit.
+        assert_eq!(
+            Fire::single(2, None, target).encode().unwrap(),
+            Message::Fire {
+                events: vec![2],
+                player: None,
+                target
+            }
+            .encode()
+            .unwrap()
+        );
+        assert_eq!(Events::new(&[1, 2, 3, 4]).unwrap().as_slice(), [1, 2, 3, 4]);
+        assert_ne!(Events::new(&[2, 6]).unwrap(), Events::one(2));
     }
     #[test]
     fn player_context_unknown_events_and_entity_indices_are_preserved() {
@@ -306,6 +403,8 @@ mod tests {
             .encode(),
             Err(Error::Bound)
         );
+        assert_eq!(Events::new(&[]), Err(Error::Bound));
+        assert_eq!(Events::new(&[1; MAX_FIRE_EVENTS + 1]), Err(Error::Bound));
         for reason in 18..=31 {
             let mut bad = BitWriter::new();
             bad.put(reason, 5).put(0, 10);

@@ -75,7 +75,7 @@ impl PendingReturn {
             return false;
         };
         if expected.target != *target
-            || expected.event != *event
+            || expected.event() != *event
             || players.local_slot(HOST_SELECTOR as u8, persona, self.participant) != Some(*player)
         {
             return false;

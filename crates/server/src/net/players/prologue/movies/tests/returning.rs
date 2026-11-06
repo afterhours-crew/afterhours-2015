@@ -548,10 +548,9 @@ fn final_composite_is_owned_and_completion_survives_frame_ordering_and_queue_pre
                 .any(|r| matches!(r,HostRpc::GameMode(c) if c.target==canceller && c.method==1))
         );
         // The shutdown comparison's networked row follows the mode's calls.
-        let row =
-            listener.outbound.rpcs.iter().position(
-                |r| matches!(r, HostRpc::Event(f) if f.target.entity == 11 && f.event == 0),
-            );
+        let row = listener.outbound.rpcs.iter().position(
+            |r| matches!(r, HostRpc::Event(f) if f.target.entity == 11 && f.event() == 0),
+        );
         let last_mode_call = listener
             .outbound
             .rpcs

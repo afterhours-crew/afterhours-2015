@@ -508,7 +508,7 @@ mod tests {
                 .all(|r| matches!(r, nfs_world::participants::HostRpc::WorldActivation(_)))
         );
         assert!(
-            matches!(listener.outbound.rpcs.get(3),Some(nfs_world::participants::HostRpc::Event(e)) if e.event == 17)
+            matches!(listener.outbound.rpcs.get(3),Some(nfs_world::participants::HostRpc::Event(e)) if e.event() == 17)
         );
         assert!(
             matches!(listener.outbound.rpcs.back(),Some(nfs_world::participants::HostRpc::SpawnOccupied(f)) if f.enabled)

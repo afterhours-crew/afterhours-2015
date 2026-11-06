@@ -392,6 +392,15 @@ impl PlayerListener {
         self.distance_failed(&request.action);
         if let crate::net::items::story::Action::Collect { key } = request.action {
             self.collectibles.failed(key);
+            if let Err(error) = self.collectible_commit_failed(request.participant, key) {
+                tracing::warn!(
+                    ?error,
+                    producer = "collectible donor commit",
+                    reason = "HUD revert refused",
+                    key,
+                    "collectible HUD not reverted after a failed commit"
+                );
+            }
         }
         if let crate::net::items::story::Action::Activity { key, .. } = request.action {
             self.activity_runs.failed(key);

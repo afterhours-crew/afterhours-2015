@@ -1367,7 +1367,7 @@ fn ready_for_selection_with_return_confirmation(
         );
         let confirm = nfs_world::logic::Message::Reached {
             target: expected.target,
-            event: expected.event,
+            event: expected.event(),
             player: 0,
         }
         .encode()
@@ -1431,7 +1431,7 @@ fn ready_for_selection_with_return_confirmation(
                     .flat_map(|(_, calls)| calls)
             )
             .filter(|r| matches!(r, HostRpc::Event(f)
-                if f.target.entity == 2 && f.event == 16 && f.player.is_none()))
+                if f.target.entity == 2 && f.event() == 16 && f.player.is_none()))
             .count(),
         1
     );
@@ -1734,7 +1734,7 @@ fn ready_for_selection_with_return_confirmation(
     assert!(listener.players.objects().get(waiting).is_none());
     assert!(listener.selection.ghost(participant).is_some());
     assert!(listener.selection_execution.contains_key(&participant));
-    assert_eq!(listener.outbound.rpcs.iter().filter(|r| matches!(r, HostRpc::Event(f) if f.event == 7 && Some(f.target.ghost) == listener.selection.ghost(participant))).count(), 1);
+    assert_eq!(listener.outbound.rpcs.iter().filter(|r| matches!(r, HostRpc::Event(f) if f.event() == 7 && Some(f.target.ghost) == listener.selection.ghost(participant))).count(), 1);
     let selected = listener.players.objects().snapshot();
     drain(&mut listener);
     tick_with_normal_presentation(&mut listener).unwrap();
@@ -2425,7 +2425,7 @@ fn split_entries_never_call_an_object_an_earlier_entry_deleted() {
     };
     let fire = |ghost: u16| {
         HostRpc::Event(nfs_world::logic::Fire {
-            event: 2,
+            events: nfs_world::logic::Events::one(2),
             player: None,
             target: nfs_world::logic::EntityRef { ghost, entity: 1 },
         })

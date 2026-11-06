@@ -94,7 +94,7 @@ impl Context<'_> {
         let fade = logic.fade_capture().and_then(|c| ghosts.get(&c)).copied();
         if !events
             .iter()
-            .any(|f| f.event == VIEW_WORLD && Some(f.target.ghost) == fade)
+            .any(|f| f.event() == VIEW_WORLD && Some(f.target.ghost) == fade)
         {
             events.extend(logic.fade(self.players, ghosts, &[VIEW_WORLD])?);
         }
@@ -136,7 +136,7 @@ pub(super) fn present_with_driving_tail(
         // can construct that fire before the membership notification; keep
         // its semantic dependency instead of inheriting that vector order.
         if let HostRpc::Event(fire) = *call
-            && fire.event == HIDE_WORLD
+            && fire.event() == HIDE_WORLD
             && calls.iter().any(|c| matches!(c, HostRpc::Participant(n)
                 if n.endpoint == intro.alive && n.call == Call::Leave
                     && ctx.participants.intro_chapter(n.participant) == Some(Chapter::ReturnDrive)
@@ -283,8 +283,8 @@ mod tests {
 
     fn label(fade: u16, hud: u16, call: &HostRpc) -> String {
         match call {
-            HostRpc::Event(f) if f.target.ghost == fade => format!("fade:{}", f.event),
-            HostRpc::Event(f) if f.target.ghost == hud => format!("hud:{}", f.event),
+            HostRpc::Event(f) if f.target.ghost == fade => format!("fade:{}", f.event()),
+            HostRpc::Event(f) if f.target.ghost == hud => format!("hud:{}", f.event()),
             HostRpc::Participant(n) => format!("{:?}", n.call),
             other => format!("{other:?}"),
         }
@@ -327,9 +327,9 @@ mod tests {
         let intro = listener.participants.intro_bindings().unwrap();
         let life = listener.participants.lifecycle_bindings().unwrap();
         let label = |call: &HostRpc| match call {
-            HostRpc::Event(f) if f.target.ghost == fade => format!("fade:{}", f.event),
+            HostRpc::Event(f) if f.target.ghost == fade => format!("fade:{}", f.event()),
             HostRpc::Event(f) if f.target.ghost == transfer => {
-                format!("xfer:{}:{}", f.target.entity, f.event)
+                format!("xfer:{}:{}", f.target.entity, f.event())
             }
             HostRpc::Participant(n) => format!("{:?}", n.call),
             other => format!("{other:?}"),
@@ -583,7 +583,7 @@ mod tests {
                     ghost: fade,
                     entity: 1,
                 },
-                event: 77,
+                events: nfs_world::logic::Events::one(77),
                 player: None,
             }),
         ];

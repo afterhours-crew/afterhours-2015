@@ -209,7 +209,7 @@ impl Content {
         let Some((layout, codec)) = self.presence.get(&kind) else {
             return Ok(None);
         };
-        crate::collectibles::spawn_logic(players, layout, codec, 1, participant)
+        crate::collectibles::spawn_logic(players, layout, codec, 1, participant, |_| None)
     }
     pub fn new(content: nfs_content::events::activities::Content) -> Result<Self, crate::Failure> {
         content

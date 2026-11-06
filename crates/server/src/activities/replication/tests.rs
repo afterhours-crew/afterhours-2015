@@ -638,7 +638,7 @@ fn the_game_mode_starts_its_participant_in_the_initial_state_on_its_route() {
     assert_eq!(
         modes.started(11, gm),
         [Fire {
-            event: 2,
+            events: nfs_world::logic::Events::one(2),
             player: None,
             target: EntityRef {
                 ghost: gm,
@@ -646,7 +646,7 @@ fn the_game_mode_starts_its_participant_in_the_initial_state_on_its_route() {
             }
         }]
     );
-    assert_eq!(modes.screenshot(11, 5, 40)[0].event, 22);
+    assert_eq!(modes.screenshot(11, 5, 40)[0].event(), 22);
     assert!(modes.screenshot(11, 3, 40).is_empty());
     assert!(modes.game_mode(12, world, participant, 1.).is_err());
 }

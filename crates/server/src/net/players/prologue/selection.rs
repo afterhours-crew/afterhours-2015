@@ -364,7 +364,7 @@ impl State {
             };
             effects.calls.extend(events.into_iter().map(|event| {
                 HostRpc::Event(nfs_world::logic::Fire {
-                    event,
+                    events: nfs_world::logic::Events::one(event),
                     target,
                     player,
                 })

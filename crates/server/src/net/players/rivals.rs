@@ -573,7 +573,7 @@ mod tests {
         listener.outbound.resize_rpcs(
             nfs_world::session::MAX_RPC_QUEUE,
             HostRpc::Event(nfs_world::logic::Fire {
-                event: 7,
+                events: nfs_world::logic::Events::one(7),
                 player: Some(3),
                 target: EntityRef {
                     ghost: ids.vehicle,
@@ -609,7 +609,7 @@ mod tests {
                 .rpcs
                 .iter()
                 .filter_map(|rpc| match rpc {
-                    HostRpc::Event(fire) => Some((fire.event, fire.player, fire.target)),
+                    HostRpc::Event(fire) => Some((fire.event(), fire.player, fire.target)),
                     _ => None,
                 })
                 .collect::<Vec<_>>(),

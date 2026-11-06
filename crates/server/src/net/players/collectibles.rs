@@ -55,6 +55,14 @@ pub(super) struct State {
     cooldowns: BTreeMap<u16, (u16, u64)>,
     /// Scene mode gates published by the cinematic owner.
     mode_notified: BTreeMap<(u16, usize), bool>,
+    /// A barrier after the lane's own last output: the committed collected
+    /// notifications and counters wait for it, never for unrelated output.
+    output: Option<super::outbound::Stamp>,
+    /// Spot modes that ended through an acknowledgement fallback.
+    fallbacks: u64,
+    /// Test velocities by participant, in place of an owned car.
+    #[cfg(test)]
+    pub(super) velocities: BTreeMap<u16, [f32; 3]>,
 }
 
 impl State {
@@ -79,6 +87,12 @@ impl State {
     }
     pub(super) fn failed(&mut self, key: u32) {
         self.requested.remove(&key);
+    }
+    /// Spot modes (and cinematic ends) that went through an
+    /// acknowledgement fallback.
+    #[cfg(test)]
+    pub(super) fn fallbacks(&self) -> u64 {
+        self.fallbacks
     }
     #[cfg(test)]
     pub(super) fn requested(&self) -> &BTreeSet<u32> {
@@ -317,6 +331,10 @@ impl PlayerListener {
     /// The owned velocity of the participant's ready car, or `None` without
     /// one.
     fn owned_velocity(&self, participant: u16) -> Option<[f32; 3]> {
+        #[cfg(test)]
+        if let Some(velocity) = self.collectibles.velocities.get(&participant) {
+            return Some(*velocity);
+        }
         let (&car, _) = self
             .world_cars
             .iter()
@@ -357,7 +375,7 @@ impl PlayerListener {
                         }
                         if content.modes().mode(key).is_some()
                             && !self.collectibles.runs.contains_key(&(participant, key))
-                            && !self.donor_launch(content, participant, key)?
+                            && !self.donor_launch(content, participant, key, collected)?
                         {
                             break;
                         }
@@ -687,22 +705,34 @@ impl PlayerListener {
         }
         self.advance_cinematics(&content, &collected, world_ms)?;
         self.advance_collectible_sounds(&content)?;
-        // The client learns the committed state once a participant entered
-        // and every ordered creation went out.
+        // Nothing reaches the client before a participant entered.
         let entered = self.players.player_participants().any(|p| {
             self.players
                 .owns_participant(HOST_SELECTOR as u8, self.persona, p)
                 && self.entered(p)
         });
-        if !entered
-            || !self.outbound.entries.is_empty()
-            || !self.outbound.sections.is_empty()
-            || self.session_backlog >= MAX_PENDING
-        {
+        if !entered {
             return Ok(());
         }
+        // The committed collected notifications and counters follow the
+        // lane's own last output (a barrier taken after it); unrelated
+        // output queued since never holds them (E1282's whole-queue class).
+        // A call naming a scene whose creation still waits is held by the
+        // outbound creation rule.
         let mut sent = self.collectibles.sent.clone();
-        let mut calls = content.update(self.players.objects(), &collected, &mut sent)?;
+        let mut calls = if self
+            .collectibles
+            .output
+            .is_none_or(|barrier| self.outbound.passed(barrier))
+        {
+            content.update(self.players.objects(), &collected, &mut sent)?
+        } else {
+            vec![]
+        };
+        // The offers and the spot logics follow the participants' published
+        // memberships at once, also while a cinematic's rejoins still drain
+        // (E1285 16/16: the speed check and HUD come back 0.17-0.20 s after
+        // the client's re-entry, the re-offer behind the queued gates).
         let velocity = |participant| self.owned_velocity(participant);
         let pass = self.offer_calls(&content, &inside, &collected, &velocity)?;
         calls.extend(pass.calls);
@@ -723,7 +753,7 @@ impl PlayerListener {
                 (Logic::SpeedCheck, &pass.checking),
                 (Logic::Hud, &pass.slow),
             ],
-            world_ms,
+            (&collected, world_ms),
         )?;
         let mut sections = split_scenes(records, nfs_world::application::OUTBOUND_FRAME_BITS - 96)?;
         if !deleted.is_empty() {
@@ -741,8 +771,12 @@ impl PlayerListener {
         for call in &calls {
             call.encode()?;
         }
+        let produced = !calls.is_empty() || !sections.is_empty();
         self.outbound.extend_rpcs(calls);
         self.outbound.extend_sections(sections);
+        if produced {
+            self.collectibles.output = Some(self.outbound.barrier());
+        }
         self.players = players;
         self.collectibles.sent = sent;
         self.collectibles.offered = offered;
@@ -770,8 +804,9 @@ impl PlayerListener {
         ) else {
             return Ok(None);
         };
+        let collected = stored(after)?;
         if stored(before)?.contains(&key)
-            || !stored(after)?.contains(&key)
+            || !collected.contains(&key)
             || self
                 .collectibles
                 .logics
@@ -780,7 +815,13 @@ impl PlayerListener {
             return Ok(None);
         }
         Ok(content
-            .spawn(players, key, Logic::Message, request.participant)?
+            .spawn(
+                players,
+                key,
+                Logic::Message,
+                request.participant,
+                &collected,
+            )?
             .map(|record| (key, record)))
     }
 
@@ -805,16 +846,17 @@ impl PlayerListener {
 use crate::collectibles::Logic;
 
 /// Bring the live spot logics to what is wanted: speed-check and HUD logics
-/// for the given (participant, spot) sets, message logics until their
-/// lifetime ran; a departed participant's logics go. Returns the creations
-/// and the deleted ghosts.
+/// for the given (participant, spot) sets (a HUD created with its collected
+/// flag and family count from the committed `collected`), message logics
+/// until their lifetime ran; a departed participant's logics go. Returns
+/// the creations and the deleted ghosts.
 fn spot_logic_changes(
     content: &crate::collectibles::Content,
     players: &mut Players,
     logics: &mut BTreeMap<(u16, u32, Logic), u16>,
     until: &mut BTreeMap<u16, u64>,
     wanted: [(Logic, &BTreeSet<(u16, u32)>); 2],
-    world_ms: u64,
+    (collected, world_ms): (&BTreeSet<u32>, u64),
 ) -> Result<(Vec<nfs_world::replication::Record>, Vec<u16>), replication::Error> {
     let mut deleted = vec![];
     let live: Vec<_> = logics.iter().map(|(&k, &g)| (k, g)).collect();
@@ -843,7 +885,7 @@ fn spot_logic_changes(
             {
                 continue;
             }
-            if let Some(record) = content.spawn(players, key, logic, participant)? {
+            if let Some(record) = content.spawn(players, key, logic, participant, collected)? {
                 logics.insert((participant, key, logic), record.id);
                 records.push(record);
             }

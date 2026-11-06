@@ -172,7 +172,7 @@ impl Content {
         let Some((layout, codec)) = self.presence.get(&kind) else {
             return Ok(None);
         };
-        spawn_logic(players, layout, codec, 1, participant)
+        spawn_logic(players, layout, codec, 1, participant, |_| None)
     }
     /// Each spot's launched game mode and logics.
     pub fn modes(&self) -> &modes::Modes {
@@ -370,17 +370,42 @@ impl Content {
         self.content.message_seconds
     }
 
+    /// How many spots of `family` the committed `collected` table holds.
+    pub fn family_count(&self, family: Family, collected: &BTreeSet<u32>) -> i32 {
+        self.content
+            .spots
+            .iter()
+            .filter(|s| s.family == family && collected.contains(&s.key))
+            .count() as i32
+    }
+
+    /// A spot HUD's (collected flag, family count) from the committed
+    /// table: official E1285, every `collectibleshudlogic` creation (34/34
+    /// completions and 16/16 re-creations after a cinematic) carries
+    /// `BoolProperty(Some(collected))` and `I32Property(Some(count))`. A spot
+    /// requested but not committed counts as not collected.
+    pub fn hud_values(&self, key: u32, collected: &BTreeSet<u32>) -> Option<(bool, i32)> {
+        let spot = self.spot(key)?;
+        Some((
+            collected.contains(&key),
+            self.family_count(spot.family, collected),
+        ))
+    }
+
     /// Create one spot logic for `participant`: an entity creation with the
     /// spot scene as blueprint, the spawner's sub-ID and its channel
     /// references on the scene's serializers (E1285: e.g. Donut_009's message
-    /// logic, blueprint D2_Donuts, sub-ID 17). `None` when the spot has no
-    /// such logic or its scene does not exist yet.
+    /// logic, blueprint D2_Donuts, sub-ID 17). The HUD logic carries its
+    /// collected flag and family count from `collected` (`hud_values`; its
+    /// Bool and I32 fields matched by kind). `None` when the spot has no such
+    /// logic or its scene does not exist yet.
     pub fn spawn(
         &self,
         players: &mut nfs_world::replication::players::Players,
         key: u32,
         logic: Logic,
         participant: u16,
+        collected: &BTreeSet<u32>,
     ) -> Result<Option<nfs_world::replication::Record>, Error> {
         let (Some(spot), Some(codec)) = (self.spot(key), self.codecs.get(&(key, logic))) else {
             return Ok(None);
@@ -390,10 +415,37 @@ impl Content {
             Logic::SpeedCheck => &spot.logics.speed_check,
             Logic::Hud => &spot.logics.hud,
         };
-        let Some(logic) = layout else {
+        let Some(layout) = layout else {
             return Ok(None);
         };
-        spawn_logic(players, &logic.layout, codec, logic.sub_id, participant)
+        let hud = match logic {
+            Logic::Hud => self.hud_values(key, collected),
+            _ => None,
+        };
+        spawn_logic(
+            players,
+            &layout.layout,
+            codec,
+            layout.sub_id,
+            participant,
+            |kind| hud_value(hud, kind),
+        )
+    }
+}
+
+/// A HUD field's value by its kind: the Bool is the collected flag, the
+/// I32 the family count (`collectibleshudlogic` and `donuthudlogic` order
+/// these fields differently).
+pub(crate) fn hud_value(
+    hud: Option<(bool, i32)>,
+    kind: nfs_world::replication::entity::Kind,
+) -> Option<crate::event_logic::Value> {
+    use nfs_world::replication::entity::Kind;
+    let (collected, count) = hud?;
+    match kind {
+        Kind::BoolProperty => Some(crate::event_logic::Value::Bool(collected)),
+        Kind::I32Property => Some(crate::event_logic::Value::Int(count)),
+        _ => None,
     }
 }
 
@@ -403,6 +455,7 @@ pub(crate) fn spawn_logic(
     codec: &nfs_world::replication::entity::creation::Content,
     sub_id: u32,
     participant: u16,
+    value: impl Fn(nfs_world::replication::entity::Kind) -> Option<crate::event_logic::Value>,
 ) -> Result<Option<nfs_world::replication::Record>, Error> {
     use nfs_content::events::Binding;
     use nfs_content::participant_logic::Channel;
@@ -421,7 +474,7 @@ pub(crate) fn spawn_logic(
             },
             Channel::Participant { serializer } => Binding::Participant { serializer },
         });
-        (f.kind, binding, None)
+        (f.kind, binding, value(f.kind))
     });
     let creation = crate::event_logic::logic_creation_fields(
         layout.asset,

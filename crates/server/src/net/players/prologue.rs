@@ -317,7 +317,7 @@ impl PlayerListener {
                     let launched = launch.is_some_and(|launch| {
                         output.calls.iter().any(|c| {
                             matches!(c, HostRpc::Event(f)
-                            if f.event == launch.ordinal && f.target.entity == launch.bus)
+                            if f.event() == launch.ordinal && f.target.entity == launch.bus)
                         })
                     });
                     calls.extend(output.calls);
@@ -743,7 +743,7 @@ impl PlayerListener {
                                     };
                                     calls.extend(events.into_iter().map(|event| {
                                         HostRpc::Event(nfs_world::logic::Fire {
-                                            event,
+                                            events: nfs_world::logic::Events::one(event),
                                             player,
                                             target,
                                         })

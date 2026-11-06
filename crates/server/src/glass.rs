@@ -79,7 +79,7 @@ impl Glass {
             return Err(Error::Bound);
         }
         let fire = Fire {
-            event,
+            events: nfs_world::logic::Events::one(event),
             player: Some(i32::from(owner.runtime_index)),
             target,
         };
@@ -114,7 +114,7 @@ mod tests {
                 player: 0,
             };
             let output = glass.receive(owner, &input).unwrap();
-            assert_eq!(output.event, expected);
+            assert_eq!(output.event(), expected);
             assert_eq!(output.player, Some(4));
             assert_eq!(glass.receive(owner, &input).unwrap(), output);
         }
@@ -140,7 +140,7 @@ mod tests {
                     &input
                 )
                 .unwrap()
-                .event,
+                .event(),
             6
         );
         assert_eq!(

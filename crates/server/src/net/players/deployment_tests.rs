@@ -1904,7 +1904,7 @@ fn held_glass_replies_release_one_frame_after_the_spawn_report_within_capacity()
         .initialize_world(&content_with(Some(&SPAWN_LAYOUT)))
         .unwrap();
     let fire = |event, ghost| Fire {
-        event,
+        events: nfs_world::logic::Events::one(event),
         player: Some(3),
         target: EntityRef { ghost, entity: 2 },
     };
@@ -1935,7 +1935,7 @@ fn held_glass_replies_release_one_frame_after_the_spawn_report_within_capacity()
             .rpcs
             .iter()
             .map(|r| match r {
-                HostRpc::Event(f) => (f.event, f.target.ghost),
+                HostRpc::Event(f) => (f.event(), f.target.ghost),
                 _ => panic!("event expected"),
             })
             .collect::<Vec<_>>(),
@@ -2006,7 +2006,7 @@ fn settled_logic_precedes_glass_atomically_for_three_new_lifetimes() {
         assert_ne!(previous, Some(target));
         listener.logic_ghosts.insert(participant, ghosts.clone());
         let fire = Fire {
-            event: 11,
+            events: nfs_world::logic::Events::one(11),
             player: Some(0),
             target: EntityRef {
                 ghost: 700,
@@ -2031,7 +2031,7 @@ fn settled_logic_precedes_glass_atomically_for_three_new_lifetimes() {
             .rpcs
             .iter()
             .map(|r| match r {
-                HostRpc::Event(f) => (f.event, f.target.ghost),
+                HostRpc::Event(f) => (f.event(), f.target.ghost),
                 _ => panic!("expected event"),
             })
             .collect::<Vec<_>>();
@@ -2069,7 +2069,7 @@ fn debug_hides_fire_on_the_main_root_in_installed_order_or_not_at_all() {
         fires,
         vec![
             HostRpc::Event(Fire {
-                event: 9,
+                events: nfs_world::logic::Events::one(9),
                 player: None,
                 target: EntityRef {
                     ghost: 361,
@@ -2077,7 +2077,7 @@ fn debug_hides_fire_on_the_main_root_in_installed_order_or_not_at_all() {
                 },
             }),
             HostRpc::Event(Fire {
-                event: 4,
+                events: nfs_world::logic::Events::one(4),
                 player: None,
                 target: EntityRef {
                     ghost: 361,

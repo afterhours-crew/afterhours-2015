@@ -325,9 +325,14 @@ impl PlayerListener {
             }
             _ => None,
         };
+        // A spot credit's deletions go with its end calls (E1285): the
+        // donut's participant logic in the commit's record section, the
+        // donor car's mode and logic in one entry with the calls that name
+        // them (the launcher; an entry's calls run before its deletions).
+        let mut credit_deleted = vec![];
         if let Some((_, _, frame)) = &spot_credit {
             output.records.extend(frame.records.iter().cloned());
-            output.deleted.extend(frame.deleted.iter().copied());
+            credit_deleted.extend(frame.deleted.iter().copied());
         }
         let message_logic = self.spawn_message_logic(&mut players, request, &committed.loaded)?;
         if let Some((_, record)) = &message_logic {
@@ -510,6 +515,33 @@ impl PlayerListener {
         for section in &mut sections {
             section.setup = Some(Setup::RawEscape([0; 3]));
         }
+        let named: BTreeSet<u16> = calls.iter().flat_map(|call| call.objects()).collect();
+        let mut credit_entries = vec![];
+        if credit_deleted.iter().any(|ghost| named.contains(ghost)) {
+            let mut section = super::super::returning::empty_section();
+            section.deleted = credit_deleted;
+            credit_entries = admitted_entries(section, std::mem::take(&mut calls))?;
+        } else if !credit_deleted.is_empty() {
+            // The participant logic leaves in the datagram of the end calls
+            // (E1285 donut ends; the root's `s0 m3` then stays absent, 29/29).
+            match sections.first_mut() {
+                Some(first) => {
+                    let kept = first.deleted.len();
+                    first.deleted.extend(&credit_deleted);
+                    if !entry_admitted(first, &[]) {
+                        first.deleted.truncate(kept);
+                        tracing::warn!(
+                            producer = "collectible credit",
+                            reason = "record section full",
+                            deleted = ?credit_deleted,
+                            "spot credit deletion split from its record section"
+                        );
+                        output.deleted.extend(credit_deleted);
+                    }
+                }
+                None => output.deleted.extend(credit_deleted),
+            }
+        }
         if !output.deleted.is_empty() {
             sections.push(Section {
                 float_bits: None,
@@ -518,6 +550,9 @@ impl PlayerListener {
                 records: vec![],
                 deleted: output.deleted,
             });
+        }
+        if credit_entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
+            return Err(replication::Error::Bound);
         }
         if sections.len() > MAX_PENDING.saturating_sub(self.outbound.sections.len())
             || output.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
@@ -540,6 +575,7 @@ impl PlayerListener {
         self.outbound.extend_sections(sections);
         self.pending_content.extend(output.messages);
         self.outbound.extend_rpcs(calls);
+        self.queue_entries(credit_entries);
         self.population = population;
         self.inventory = inventory;
         self.persistent = Some(committed.loaded);

@@ -196,7 +196,7 @@ fn restart_waits_for_acknowledgements_resumes_and_can_start_again_without_a_rewa
             .iter()
             .flat_map(|e| &e.1)
             .filter_map(|rpc| match rpc {
-                HostRpc::Event(fire) => Some(fire.event),
+                HostRpc::Event(fire) => Some(fire.event()),
                 _ => None,
             })
             .collect::<Vec<_>>(),
@@ -311,7 +311,7 @@ fn restart_waits_for_acknowledgements_resumes_and_can_start_again_without_a_rewa
         .iter()
         .find(|e| !e.0.records.is_empty())
         .unwrap();
-    assert!(matches!(&arrival_entry.1[0], HostRpc::Event(fire) if fire.event == 24));
+    assert!(matches!(&arrival_entry.1[0], HostRpc::Event(fire) if fire.event() == 24));
     assert_eq!(
         arrival_entry.1.len(),
         3,

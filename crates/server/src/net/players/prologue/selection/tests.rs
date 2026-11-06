@@ -353,7 +353,7 @@ fn selected_reward(handoff: bool, reuse: bool) -> (PlayerListener, u16) {
             .outbound
             .rpcs
             .iter()
-            .filter(|r| matches!(r, HostRpc::Event(f) if f.event == 11))
+            .filter(|r| matches!(r, HostRpc::Event(f) if f.event() == 11))
             .count(),
         1
     );

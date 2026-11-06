@@ -48,7 +48,7 @@ impl Active {
                     ghost: next.parent,
                     entity: row.bus,
                 },
-                event: row.ordinal,
+                events: nfs_world::logic::Events::one(row.ordinal),
                 player: None,
             };
             fire.encode().map_err(|_| Error::Shape)?;

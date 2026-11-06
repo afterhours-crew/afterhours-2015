@@ -2172,7 +2172,7 @@ impl PlayerListener {
                 }
                 let (event, entity) = content.telemetry_start_fire()?;
                 out.rpcs.push(HostRpc::Event(nfs_world::logic::Fire {
-                    event,
+                    events: nfs_world::logic::Events::one(event),
                     player: None,
                     target: nfs_world::logic::EntityRef {
                         ghost: telemetry,

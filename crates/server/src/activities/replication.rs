@@ -591,7 +591,7 @@ impl Modes {
 fn fires(rows: &[RemoteEvent], ghost: u16) -> Vec<Fire> {
     rows.iter()
         .map(|row| Fire {
-            event: u32::from(row.index),
+            events: nfs_world::logic::Events::one(u32::from(row.index)),
             player: None,
             target: EntityRef {
                 ghost,

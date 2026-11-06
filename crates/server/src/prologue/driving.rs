@@ -447,7 +447,7 @@ impl Active {
                         ghost: parent,
                         entity: event.bus,
                     },
-                    event: event.ordinal,
+                    events: nfs_world::logic::Events::one(event.ordinal),
                     player: None,
                 }));
             }
@@ -660,7 +660,7 @@ impl Active {
                         ghost: parent,
                         entity: event.bus,
                     },
-                    event: event.ordinal,
+                    events: nfs_world::logic::Events::one(event.ordinal),
                     player: None,
                 }));
                 active.pending_launch = Some((launch, seconds + LAUNCH_HANDSHAKE_SECONDS));

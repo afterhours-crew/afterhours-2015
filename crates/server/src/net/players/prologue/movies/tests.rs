@@ -143,7 +143,7 @@ fn movie_fade_waits_for_publication_and_capacity_failure_keeps_the_movie_unchang
                 ghost: fade,
                 entity: 1,
             },
-            event: 2,
+            events: nfs_world::logic::Events::one(2),
             player: None,
         });
         listener
@@ -185,7 +185,7 @@ fn movie_fade_waits_for_publication_and_capacity_failure_keeps_the_movie_unchang
                 .pending_intro_presentation
                 .iter()
                 .map(|call| match call {
-                    HostRpc::Event(f) => f.event,
+                    HostRpc::Event(f) => f.event(),
                     _ => panic!("expected a fade event"),
                 })
                 .collect::<Vec<_>>(),
@@ -764,7 +764,7 @@ fn mode_calls(calls: &[HostRpc]) -> usize {
 }
 fn launch_fire(calls: &[HostRpc]) -> Option<u16> {
     calls.iter().find_map(|c| match c {
-        HostRpc::Event(fire) if fire.target.entity == 8 && fire.event == 7 => {
+        HostRpc::Event(fire) if fire.target.entity == 8 && fire.event() == 7 => {
             Some(fire.target.ghost)
         }
         _ => None,

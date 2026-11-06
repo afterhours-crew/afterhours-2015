@@ -156,6 +156,54 @@ impl Modes {
         )
     }
 
+    /// The state a donor car's mode holds the participant in at its
+    /// creation: the target of the initial state's transition (content
+    /// `donorcargamemode`: transition #12 from the
+    /// `UpdateableParticipantStateEntityData` #17 to the
+    /// `GameModeStateEntityData` #5). Official E1285, 8/8 donor creations:
+    /// the participant is in selector 1 and selector 2 is empty; the
+    /// installed test checks that this resolves to selector 1.
+    pub fn donor_state(&self, key: u32) -> Option<usize> {
+        let (_, target) = self.states(key)?;
+        let target = target?;
+        let fields = &self.modes.get(&key)?.game_mode.layout.fields;
+        (fields.get(target)?.kind == nfs_world::replication::entity::Kind::RpcReferences)
+            .then_some(target)
+    }
+
+    /// A donor car's game mode (official E1285, 8/8 creations): its root
+    /// lists no participant and sets its flag (`participants: []`, flag
+    /// true; the donut mode has `[P]` and false), and the participant is in
+    /// the [`Self::donor_state`].
+    pub fn donor_game_mode(
+        &self,
+        key: u32,
+        world: &World,
+        participant: u16,
+        start_seconds: f64,
+    ) -> Result<Creation, Error> {
+        let state = self.donor_state(key).ok_or(Error::Unsupported)?;
+        let mut creation = self.game_mode_holding(
+            key,
+            world,
+            participant,
+            start_seconds,
+            BTreeSet::from([state]),
+        )?;
+        let Some(nfs_world::replication::entity::Initial::GameModeRoot(root)) = creation
+            .body
+            .initial
+            .as_mut()
+            .and_then(|fields| fields.first_mut())
+        else {
+            return Err(Error::Shape);
+        };
+        root.participants.clear();
+        root.flag = true;
+        creation.encode(self.creation_content()?)?;
+        Ok(creation)
+    }
+
     /// The states that hold the participant when a cinematic mode is
     /// created (E1285, 16/16 vista and urbex creations: the
     /// `ParticipantSequenceSpawnerGameModeState` and the

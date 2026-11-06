@@ -126,7 +126,7 @@ impl PlayerListener {
         // Each intro return stops the driving chapter's sounds.
         for &(bus, ordinal) in &content.return_events {
             let fire = nfs_world::logic::Fire {
-                event: ordinal,
+                events: nfs_world::logic::Events::one(ordinal),
                 player: None,
                 target: nfs_world::logic::EntityRef {
                     ghost: parent,

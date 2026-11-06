@@ -249,7 +249,7 @@ fn context_rows_fire_on_changes_of_the_held_categories_only() {
         out.calls
             .iter()
             .map(|c| match c {
-                HostRpc::Event(f) => (f.target.ghost, f.target.entity, f.event),
+                HostRpc::Event(f) => (f.target.ghost, f.target.entity, f.event()),
                 _ => panic!("a logic fire"),
             })
             .collect()
@@ -608,7 +608,7 @@ fn a_distance_check_commits_when_driven_far_enough_and_prompts_otherwise() {
                 .calls
                 .iter()
                 .map(|c| match c {
-                    HostRpc::Event(f) => (f.target.ghost, f.target.entity, f.event),
+                    HostRpc::Event(f) => (f.target.ghost, f.target.entity, f.event()),
                     _ => panic!(),
                 })
                 .collect();

@@ -418,7 +418,7 @@ impl Session {
                 out.calls.extend(check.prompt.iter().map(|&(bus, ordinal)| {
                     HostRpc::Event(Fire {
                         target: EntityRef { ghost, entity: bus },
-                        event: ordinal,
+                        events: nfs_world::logic::Events::one(ordinal),
                         player: None,
                     })
                 }));
@@ -441,7 +441,7 @@ impl Session {
             out.calls.extend(rows.iter().map(|&(bus, ordinal)| {
                 HostRpc::Event(Fire {
                     target: EntityRef { ghost, entity: bus },
-                    event: ordinal,
+                    events: nfs_world::logic::Events::one(ordinal),
                     player: None,
                 })
             }));

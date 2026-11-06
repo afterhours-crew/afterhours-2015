@@ -1108,7 +1108,7 @@ fn entry_messages_precede_deletion_in_one_frame_with_atomic_backpressure() {
         records: vec![],
     };
     let event = HostRpc::Event(crate::logic::Fire {
-        event: 3,
+        events: crate::logic::Events::one(3),
         player: None,
         target: crate::logic::EntityRef {
             ghost: 1,
@@ -1139,7 +1139,7 @@ fn entry_messages_precede_deletion_in_one_frame_with_atomic_backpressure() {
             ghost: 2,
             entity: 1,
         },
-        event: 3,
+        events: crate::logic::Events::one(3),
         player: None,
     });
     assert!(
@@ -1638,7 +1638,7 @@ fn waiting_rpc_preserves_its_motion_boundary_without_disabling_later_coalescing(
             ghost: 1,
             entity: 0,
         },
-        event: 7,
+        events: crate::logic::Events::one(7),
         player: None,
     });
     host.queue_replication(snapshot(1, 1)).unwrap();
@@ -1708,7 +1708,7 @@ fn pending_notifications_fence_motion_once_without_disabling_batching() {
             ghost: 20,
             entity: 1,
         },
-        event: 3,
+        events: crate::logic::Events::one(3),
         player: None,
     });
     host.queue_replication(snapshot(1, 1)).unwrap();
@@ -2775,7 +2775,7 @@ fn deferred_rpc_window_pressure_retains_order_and_sends_once_after_real_ack() {
             ghost: 1,
             entity: 1,
         },
-        event: 123,
+        events: crate::logic::Events::one(123),
         player: None,
     });
     host.queue_rpc(rpc).unwrap();
@@ -3052,7 +3052,7 @@ fn a_multiframe_publication_keeps_rpc_order_across_early_creations_and_queue_pre
                     ghost: if index == 20 { 2 } else { 1 },
                     entity: 1,
                 },
-                event: index as u32,
+                events: crate::logic::Events::one(index as u32),
                 player: None,
             })
         })
@@ -3191,7 +3191,7 @@ fn ordered_content_barrier(target: u8, payload: &[u8]) {
                 ghost: 1,
                 entity: 1,
             },
-            event,
+            events: crate::logic::Events::one(event),
             player: None,
         })
     };
