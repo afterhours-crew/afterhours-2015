@@ -4,6 +4,7 @@
 use super::*;
 use nfs_world::{
     nitrous_fuel::{Boosts, Configuration, Curve, Fuel},
+    replication::vehicle::orientation::keyframe_step,
     scoring::{
         delay,
         events::{Connection, Delivery, Endpoint},
@@ -254,6 +255,66 @@ fn legacy_activation_does_not_accept_a_future_lagged_sample() {
     assert!(riders[0].accept_until(100.).unwrap());
     assert_eq!(riders[0].next, 1);
     CAPTURE.with(|c| c.borrow_mut().take());
+}
+
+/// A rotation about the vertical axis.
+fn yaw(angle: f32) -> [f32; 4] {
+    [0., (angle / 2.).sin(), 0., (angle / 2.).cos()]
+}
+
+/// The arrival rule of the research export, `ceil(k * 1000 / 30) - 1`.
+fn arrival(k: u64) -> u64 {
+    (k * 1000).div_ceil(30) - 1
+}
+
+/// Arrival-timed samples are first held at their own grid tick k for every
+/// phase of k modulo 3, never at k - 1, and the keyframed pose then steps
+/// from the newest sample at or before (k - 1) * 1000 / 30. A sample exactly
+/// on an integer grid time (k divisible by 3) is also held at k; the export
+/// avoids that boundary.
+#[test]
+fn arrival_timed_samples_are_held_at_their_own_grid_tick() {
+    let at = |t_ms: u64, angle: f32| {
+        let mut s = sample(t_ms, 10.);
+        s.quaternion = yaw(angle);
+        s.position = [t_ms as f32, 0., 0.];
+        s
+    };
+    for k in (30..36).chain(74_748..74_754) {
+        // Newest at or before (k - 1) * 1000 / 30, then one after it.
+        let (from, decoy) = (arrival(k - 1), (k - 1) * 1000 / 30 + 1);
+        let target = arrival(k);
+        assert!(from < decoy && decoy < target, "k {k}");
+        let samples = vec![
+            at(from - 10, 0.),
+            at(from, 0.2),
+            at(decoy, 0.4),
+            at(target, 0.9),
+        ];
+        let mut held = rider();
+        held.nitrous = None;
+        held.samples = samples.clone();
+        held.accept_until(walk_ms(0., k - 1)).unwrap();
+        assert_eq!(held.next, 2, "k {k}: held at k - 1");
+        held.accept_until(walk_ms(0., k)).unwrap();
+        assert_eq!(held.next, 4, "k {k}: not held at k");
+        // One tick later the pose reads the target, keyframed from `from`.
+        let pose = pose(&samples, 3, walk_ms(0., k + 1)).unwrap();
+        let expected = keyframe_step(yaw(0.2), yaw(0.9));
+        assert_eq!(pose, (expected, samples[3].position), "k {k}");
+        for other in [0., 0.4] {
+            assert_ne!(keyframe_step(yaw(other), yaw(0.9)), expected);
+        }
+        if k % 3 == 0 {
+            let mut exact = rider();
+            exact.nitrous = None;
+            exact.samples = vec![at(k * 1000 / 30, 0.)];
+            exact.accept_until(walk_ms(0., k - 1)).unwrap();
+            assert_eq!(exact.next, 0, "k {k}: exact time held at k - 1");
+            exact.accept_until(walk_ms(0., k)).unwrap();
+            assert_eq!(exact.next, 1, "k {k}: exact time not held at k");
+        }
+    }
 }
 
 #[test]

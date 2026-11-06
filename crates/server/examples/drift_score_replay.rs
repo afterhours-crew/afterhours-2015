@@ -57,7 +57,7 @@ use nfs_world::{
     scoring::{
         delay::Sequence,
         donut,
-        interpreter::{Category, Inputs, Output, Session, walk_delays},
+        interpreter::{Award, Category, Inputs, Output, Session, walk_delays},
         participant_sets::Change,
         program::Program,
         road_network::Network,
@@ -225,12 +225,40 @@ fn names(program: &Program) -> Arc<Vec<String>> {
     )
 }
 
+/// The output record of one synchronized node change.
+fn synced_record(
+    t_ms: f64,
+    participant: u64,
+    session: &str,
+    (node, name): (u16, &str),
+    value: &Value,
+) -> serde_json::Value {
+    json!({"t_ms": t_ms, "participant": participant, "session": session,
+           "node": node, "name": name, "value": format!("{value:?}")})
+}
+
+/// The output record of one keeper award with its category.
+fn award_record(
+    t_ms: f64,
+    participant: u64,
+    session: &str,
+    award: &Award,
+    category: Option<Category>,
+) -> serde_json::Value {
+    json!({"t_ms": t_ms, "participant": participant, "session": session,
+           "award": award.amount, "keeper": award.keeper,
+           "category": category.map(|c| format!("{c:?}"))})
+}
+
 fn print(t_ms: f64, run: &Running, out: &Output) {
     for (node, value) in &out.synced {
-        emit(
-            json!({"t_ms": t_ms, "participant": run.participant, "session": run.name,
-                   "node": node, "name": run.names[usize::from(*node)], "value": format!("{value:?}")}),
-        );
+        emit(synced_record(
+            t_ms,
+            run.participant,
+            &run.name,
+            (*node, &run.names[usize::from(*node)]),
+            value,
+        ));
     }
     for write in &out.participant_properties {
         emit(
@@ -239,11 +267,13 @@ fn print(t_ms: f64, run: &Running, out: &Output) {
         );
     }
     for award in &out.awards {
-        emit(
-            json!({"t_ms": t_ms, "participant": run.participant, "session": run.name,
-                   "award": award.amount, "keeper": award.keeper,
-                   "category": run.categories.get(&award.keeper).map(|c| format!("{c:?}"))}),
-        );
+        emit(award_record(
+            t_ms,
+            run.participant,
+            &run.name,
+            award,
+            run.categories.get(&award.keeper).copied(),
+        ));
     }
 }
 
@@ -417,6 +447,11 @@ fn activate_legacy(
         }
     }
     Ok(())
+}
+
+/// The time of world walk `tick` on the grid that starts at `origin_ms`.
+fn walk_ms(origin_ms: f64, tick: u64) -> f64 {
+    origin_ms + tick as f64 * TICK_MS
 }
 
 fn previous_tick(begin: u64, origin_ms: f64) -> u64 {
@@ -631,7 +666,7 @@ fn replay(game_dir: &str, spec: &Spec) -> Result<(), Failure> {
         let mut tick = previous_tick(begin, spec.tick_origin_ms);
         loop {
             tick += 1;
-            let now_ms = spec.tick_origin_ms + tick as f64 * TICK_MS;
+            let now_ms = walk_ms(spec.tick_origin_ms, tick);
             if now_ms > end as f64 {
                 break;
             }
@@ -980,7 +1015,8 @@ mod oracle {
         ))
     }
 
-    fn run(game: &str, oracle: &Json, settings: Settings) -> Vec<Json> {
+    /// Replay the oracle's inline spec and return the output records.
+    pub(super) fn run(game: &str, oracle: &Json, settings: Settings) -> Vec<Json> {
         SETTINGS.with(|s| *s.borrow_mut() = settings);
         CAPTURE.with(|c| *c.borrow_mut() = Some(Vec::new()));
         let spec: Spec = serde_json::from_value(oracle["spec"].clone()).unwrap();
@@ -988,7 +1024,8 @@ mod oracle {
         CAPTURE.with(|c| c.borrow_mut().take().unwrap())
     }
 
-    fn number(record: &Json) -> Option<f64> {
+    /// The numeric value of a synchronized-change record.
+    pub(super) fn number(record: &Json) -> Option<f64> {
         let value = record["value"].as_str()?;
         let inner = value.split_once('(')?.1.strip_suffix(')')?;
         inner.parse().ok()
@@ -1105,6 +1142,8 @@ mod oracle {
         let Some((game, oracle)) = load() else {
             return;
         };
+        // Gate receipts require this line: a silent return is not a pass.
+        println!("oracle executed: E914 admissible arrival bounds");
         let records = run(&game, &oracle, Settings::default());
         check(&records, &oracle).unwrap();
     }
@@ -1116,6 +1155,7 @@ mod oracle {
         let Some((game, oracle)) = load() else {
             return;
         };
+        println!("oracle executed: E914 negative control without the keyframe step");
         let settings = Settings {
             pose: Some("report".into()),
             ..Settings::default()
@@ -1123,5 +1163,339 @@ mod oracle {
         let records = run(&game, &oracle, settings);
         let error = check(&records, &oracle).expect_err("the oracle must reject it");
         assert!(error.contains("ours"), "{error}");
+    }
+}
+
+/// E1285 oracle (free-roam REP with a donut, official capture E1285). Runs
+/// only with `AFTERHOURS_GAME_DIR` (installed content) and
+/// `AFTERHOURS_E1285_ORACLE`: a local file of format `e1285-rep-oracle-v1`
+/// built by the research lane (never part of this repository). It holds the
+/// arrival-timed replay spec (one admissible arrival of every report: each
+/// published host row acknowledged the report it used), the measurement
+/// tolerance, every drift chain's observed host ticks as
+/// `[grid tick, official, lo, hi]`, and the official integers of the five REP
+/// banks per category. Chain values are judged within
+/// `max(abs, rel * |official|)`; bank integers, their count and order with
+/// zero tolerance. The official tolerance leaves every banked chain's integer
+/// unchanged; that margin check belongs to the research lane.
+#[cfg(test)]
+mod oracle_e1285 {
+    use super::oracle::{number, run};
+    use super::*;
+    use serde_json::Value as Json;
+
+    const FORMAT: &str = "e1285-rep-oracle-v1";
+    /// The drift chain: the curve output of the drift scorer (node 50).
+    const CHAIN: (&str, u64) = ("simpledriftscoringlogic:7", 50);
+    /// One bank awards each of these categories once, in the oracle's names
+    /// (`banks_<lower-case category>`).
+    const CATEGORIES: [Category; 6] = [
+        Category::Total,
+        Category::Crew,
+        Category::Outlaw,
+        Category::Build,
+        Category::Speed,
+        Category::Style,
+    ];
+
+    /// Both variables unset: the test returns. Set but unreadable, or of
+    /// another format: the test fails rather than passing silently.
+    fn load() -> Option<(String, Json)> {
+        let game = std::env::var("AFTERHOURS_GAME_DIR").ok()?;
+        let path = std::env::var("AFTERHOURS_E1285_ORACLE").ok()?;
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("E1285 oracle {path}: {e}"));
+        let oracle: Json =
+            serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("E1285 oracle {path}: {e}"));
+        assert_eq!(oracle["format"], FORMAT, "E1285 oracle {path}");
+        Some((game, oracle))
+    }
+
+    /// Every check the oracle asserts, in order: chain values, then banks.
+    /// The first failure is returned, naming the chain and tick or the bank
+    /// and category.
+    fn check(records: &[Json], oracle: &Json) -> Result<(), String> {
+        let origin = oracle["spec"]["tick_origin_ms"].as_f64().unwrap_or(0.0);
+        let tick = |t_ms: f64| ((t_ms - origin) / TICK_MS).round() as i64;
+        let tolerance = &oracle["tolerance"];
+        let abs = tolerance["abs"].as_f64().ok_or("tolerance abs")?;
+        let rel = tolerance["rel"].as_f64().ok_or("tolerance rel")?;
+        let mut chain: Vec<(i64, f64)> = Vec::new();
+        // Award groups in output order: (time, [(category, keeper, amount)]).
+        let mut banks: Vec<(f64, Vec<(String, u64, i64)>)> = Vec::new();
+        for r in records.iter().filter(|r| r["session"] == "driving") {
+            let Some(t) = r["t_ms"].as_f64() else {
+                continue;
+            };
+            if r["name"] == CHAIN.0
+                && r["node"] == CHAIN.1
+                && let Some(v) = number(r)
+            {
+                chain.push((tick(t), v));
+            }
+            if let Some(amount) = r["award"].as_i64() {
+                let award = (
+                    r["category"].as_str().unwrap_or("none").to_owned(),
+                    r["keeper"].as_u64().ok_or("award keeper")?,
+                    amount,
+                );
+                match banks.last_mut() {
+                    Some((at, group)) if *at == t => group.push(award),
+                    Some((at, _)) if *at > t => {
+                        return Err(format!("award at {t} ms after a bank at {at} ms"));
+                    }
+                    _ => banks.push((t, vec![award])),
+                }
+            }
+        }
+        for c in oracle["chains"].as_array().ok_or("chains")? {
+            for row in c["ticks"].as_array().ok_or("ticks")? {
+                let h = row[0].as_i64().ok_or("tick")?;
+                let [official, lo, hi] = [1, 2, 3].map(|i| row[i].as_f64().unwrap_or(f64::NAN));
+                let tol = (rel * official.abs()).max(abs);
+                if !(lo - tol <= official && official <= hi + tol) {
+                    return Err(format!(
+                        "oracle chain {} tick {h}: official {official} outside [{lo}, {hi}]",
+                        c["chain"]
+                    ));
+                }
+                // Our latest value at or before the observed host tick.
+                let ours = chain
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| *k <= h)
+                    .map_or(0.0, |(_, v)| *v);
+                if (ours - official).abs() > tol {
+                    return Err(format!(
+                        "chain {} tick {h}: ours {ours} against official {official} \
+                         (tolerance {tol})",
+                        c["chain"]
+                    ));
+                }
+            }
+        }
+        let mut expected = Vec::new();
+        for category in CATEGORIES {
+            let key = format!("banks_{}", format!("{category:?}").to_lowercase());
+            let values: Vec<i64> = oracle[&key]
+                .as_array()
+                .ok_or_else(|| format!("oracle {key}"))?
+                .iter()
+                .map(|v| v.as_i64().ok_or_else(|| format!("oracle {key} value")))
+                .collect::<Result<_, _>>()?;
+            expected.push((format!("{category:?}"), values));
+        }
+        let count = expected[0].1.len();
+        if expected.iter().any(|(_, values)| values.len() != count) {
+            return Err("oracle bank arrays differ in length".into());
+        }
+        if banks.len() != count {
+            return Err(format!("{} banks against official {count}", banks.len()));
+        }
+        for (i, (at, group)) in banks.iter().enumerate() {
+            let mut keepers: Vec<u64> = group.iter().map(|(_, k, _)| *k).collect();
+            keepers.sort_unstable();
+            keepers.dedup();
+            if keepers.len() != group.len() || group.len() != CATEGORIES.len() {
+                return Err(format!(
+                    "bank {i} at {at} ms: {} awards to {} keepers, not one per category",
+                    group.len(),
+                    keepers.len()
+                ));
+            }
+            for (category, values) in &expected {
+                let official = values[i];
+                let ours: Vec<i64> = group
+                    .iter()
+                    .filter(|(c, _, _)| c == category)
+                    .map(|(_, _, amount)| *amount)
+                    .collect();
+                if ours != [official] {
+                    return Err(format!(
+                        "bank {i} {category} at {at} ms: ours {ours:?} against official {official}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e1285_replays_the_official_chains_and_banks() {
+        let Some((game, oracle)) = load() else {
+            return;
+        };
+        println!("oracle executed: E1285 chains and banks");
+        let records = run(&game, &oracle, Settings::default());
+        check(&records, &oracle).unwrap();
+        // Negative control: one Style point more in bank 0 must be refused.
+        let mut wrong = oracle.clone();
+        wrong["banks_style"][0] = json!(oracle["banks_style"][0].as_i64().unwrap() + 1);
+        let error = check(&records, &wrong).expect_err("the bank check must reject it");
+        assert!(error.starts_with("bank 0 Style"), "{error}");
+    }
+
+    /// Negative control: without the keyframed body step (the report's own
+    /// pose), an observed chain tick leaves the tolerance.
+    #[test]
+    fn e1285_oracle_rejects_the_pose_without_the_keyframe_step() {
+        let Some((game, oracle)) = load() else {
+            return;
+        };
+        println!("oracle executed: E1285 negative control without the keyframe step");
+        let settings = Settings {
+            pose: Some("report".into()),
+            ..Settings::default()
+        };
+        let records = run(&game, &oracle, settings);
+        let error = check(&records, &oracle).expect_err("the oracle must reject it");
+        assert!(error.starts_with("chain "), "{error}");
+    }
+
+    /// Negative control: the pose of the newest report (no one-tick lag).
+    #[test]
+    fn e1285_oracle_rejects_the_pose_without_the_lag() {
+        let Some((game, oracle)) = load() else {
+            return;
+        };
+        println!("oracle executed: E1285 negative control without the pose lag");
+        let settings = Settings {
+            pose: Some("latest".into()),
+            ..Settings::default()
+        };
+        let records = run(&game, &oracle, settings);
+        check(&records, &oracle).expect_err("the oracle must reject it");
+    }
+
+    // Portable checks of the oracle rules on constructed records.
+
+    /// One chain observed at host ticks 10, 12 and 15, and two banks.
+    fn constructed() -> Json {
+        json!({"format": FORMAT, "spec": {"tick_origin_ms": 0.0},
+               "tolerance": {"abs": 1e-3, "rel": 1e-5},
+               "chains": [{"chain": 0, "ticks": [[10, 0.0, 0.0, 1.0], [12, 2.5, 1.0, 4.0],
+                                                 [15, 300.0, 200.0, 400.0]]}],
+               "banks_total": [120, 7], "banks_crew": [0, 0], "banks_outlaw": [0, 0],
+               "banks_build": [20, 0], "banks_speed": [0, 0], "banks_style": [100, 7]})
+    }
+
+    fn chain_at(tick: u64, session: &str, value: f32) -> Json {
+        let node = u16::try_from(CHAIN.1).unwrap();
+        synced_record(
+            walk_ms(0.0, tick),
+            1,
+            session,
+            (node, CHAIN.0),
+            &Value::Float(value),
+        )
+    }
+
+    /// Amounts in `CATEGORIES` order: Total, Crew, Outlaw, Build, Speed, Style.
+    fn bank(t_ms: f64, amounts: [i32; 6]) -> Vec<Json> {
+        (0u32..)
+            .zip(CATEGORIES.into_iter().zip(amounts))
+            .map(|(i, (category, amount))| {
+                let award = Award {
+                    keeper: 100 + i,
+                    participant: 1,
+                    amount,
+                };
+                award_record(t_ms, 1, "driving", &award, Some(category))
+            })
+            .collect()
+    }
+
+    fn records() -> Vec<Json> {
+        let mut records = vec![
+            chain_at(9, "driving", 0.0),
+            chain_at(12, "driving", 2.5004),
+            // Another session's node of the same name is not the chain.
+            chain_at(12, "acquisition", 50.0),
+            // After tick 12; superseded before tick 15.
+            chain_at(13, "driving", 9.0),
+            // Within the relative term only: |300.002 - 300| > 1e-3.
+            chain_at(14, "driving", 300.002),
+        ];
+        records.extend(bank(1000.0, [120, 0, 0, 20, 0, 100]));
+        records.extend(bank(2000.0, [7, 0, 0, 0, 0, 7]));
+        records
+    }
+
+    #[test]
+    fn e1285_check_accepts_tolerated_chain_values_and_exact_banks() {
+        assert_eq!(check(&records(), &constructed()), Ok(()));
+    }
+
+    #[test]
+    fn e1285_check_names_the_chain_tick_outside_the_tolerance() {
+        let mut off = records();
+        off[1] = chain_at(12, "driving", 2.502);
+        let error = check(&off, &constructed()).unwrap_err();
+        assert!(error.starts_with("chain 0 tick 12: ours"), "{error}");
+        // A value after the observed tick does not count for it.
+        let mut late = records();
+        late.remove(1);
+        let error = check(&late, &constructed()).unwrap_err();
+        assert!(error.starts_with("chain 0 tick 12: ours 0 "), "{error}");
+        // Without the relative term the 300 value is outside.
+        let mut absolute = constructed();
+        absolute["tolerance"]["rel"] = json!(0.0);
+        let error = check(&records(), &absolute).unwrap_err();
+        assert!(error.starts_with("chain 0 tick 15: ours"), "{error}");
+        // An oracle whose official value lies outside its own bounds.
+        let mut inconsistent = constructed();
+        inconsistent["chains"][0]["ticks"][1][3] = json!(2.0);
+        let error = check(&records(), &inconsistent).unwrap_err();
+        assert!(error.starts_with("oracle chain 0 tick 12"), "{error}");
+    }
+
+    #[test]
+    fn e1285_check_rejects_bank_integers_off_by_one() {
+        for (key, bank, name) in [
+            ("banks_style", 1, "Style"),
+            ("banks_build", 0, "Build"),
+            ("banks_crew", 1, "Crew"),
+        ] {
+            let mut oracle = constructed();
+            let value = oracle[key][bank].as_i64().unwrap();
+            oracle[key][bank] = json!(value + 1);
+            let error = check(&records(), &oracle).unwrap_err();
+            assert!(
+                error.starts_with(&format!("bank {bank} {name} ")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn e1285_check_rejects_missing_extra_incomplete_or_unordered_banks() {
+        let mut missing = records();
+        missing.truncate(missing.len() - 6);
+        let error = check(&missing, &constructed()).unwrap_err();
+        assert_eq!(error, "1 banks against official 2");
+        let mut extra = records();
+        extra.extend(bank(3000.0, [0; 6]));
+        let error = check(&extra, &constructed()).unwrap_err();
+        assert_eq!(error, "3 banks against official 2");
+        // A second award to one keeper in a group.
+        let mut repeated = records();
+        repeated.push(repeated[repeated.len() - 1].clone());
+        let error = check(&repeated, &constructed()).unwrap_err();
+        assert!(error.contains("7 awards to 6 keepers"), "{error}");
+        // A category missing from a group.
+        let mut incomplete = records();
+        incomplete.pop();
+        let error = check(&incomplete, &constructed()).unwrap_err();
+        assert!(error.contains("5 awards to 5 keepers"), "{error}");
+        // A bank's award after a later one.
+        let mut unordered = records();
+        let late = unordered.remove(unordered.len() - 7);
+        unordered.push(late);
+        let error = check(&unordered, &constructed()).unwrap_err();
+        assert!(error.starts_with("award at 1000 ms after"), "{error}");
+        // Oracle arrays must describe the same banks.
+        let mut short = constructed();
+        short["banks_speed"] = json!([0]);
+        let error = check(&records(), &short).unwrap_err();
+        assert_eq!(error, "oracle bank arrays differ in length");
     }
 }
