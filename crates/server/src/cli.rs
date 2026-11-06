@@ -958,12 +958,19 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         "sideskirts", "taillights", "tirebombing", "trunklid", "wingmirror",
                     ].map(|name| format!("gameplay/progression/messages/unlockmessages/{name}"))).collect())?;
                     let chapters = index.chapter_messages(&nfs_server::messages::CHAPTER_SELECTION)?;
+                    let reminders = index.reminder_messages(
+                        &nfs_server::messages::REMINDERS
+                            .iter()
+                            .map(|name| (*name).to_owned())
+                            .collect(),
+                    )?;
                     nfs_server::messages::Content::prepare(&mut index)?
                         .with_active(invitations)?
                         .with_power(vec![power])?
                         .with_result(vec![result])?
                         .with_unlocks(unlocks)?
-                        .with_chapters(chapters)
+                        .with_chapters(chapters)?
+                        .with_reminders(reminders)
                 })();
                 let tutorials = nfs_server::tutorials::Content::prepare(&mut index);
                 let chapters = nfs_server::chapter_notifications::Content::prepare(&mut index);

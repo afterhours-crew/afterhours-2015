@@ -128,6 +128,8 @@ pub enum AiStream {
     Rival = 1,
     TrafficStart = 2,
     TrafficCar = 3,
+    /// Phone reminder delays (`net::players::active_invitations::reminders`).
+    Reminder = 4,
 }
 
 impl AiRandom {

@@ -160,4 +160,57 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
     assert!(sent.contains(&(25_623_918, 2_727_428_630_761_356_406, normal)));
     assert!(sent.contains(&(1_467_366_508, 2_805_556_753_615_123_311, normal)));
     assert_eq!(sent.len(), 3);
+    // The gated reminders: unconnected overrides, RandomFloat(1200, 1800),
+    // gate = objective active and one of its invitations read.
+    let reminders = index
+        .reminder_messages(&REMINDERS.iter().map(|name| (*name).to_owned()).collect())
+        .unwrap();
+    let mut hashes: Vec<_> = reminders.iter().map(|r| r.hash).collect();
+    hashes.sort_unstable();
+    assert_eq!(hashes, [1_554_746_319, 1_646_830_351, 2_103_489_534]);
+    use nfs_content::progression::conditions::Fact;
+    for reminder in &reminders {
+        assert_eq!((reminder.min, reminder.max), (1200., 1800.));
+        let facts: Vec<_> = reminder.gate.facts().collect();
+        let active: Vec<_> = facts
+            .iter()
+            .filter_map(|f| match f {
+                Fact::Active(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let read = facts
+            .iter()
+            .filter(|f| matches!(f, Fact::MessageRead { .. }))
+            .count();
+        let (objective, invitations) = match reminder.hash {
+            // build01 Obj04 reminder: the three Obj04 invitations.
+            1_646_830_351 => (2_838_912_880_632_049_317, 3),
+            // build01 Obj05 reminder: build_05_obj04_pho_invite_01.
+            1_554_746_319 => (2_727_428_630_761_356_406, 1),
+            // speed01 Obj1 high-REP reminder: the two Obj1 invitations.
+            _ => (2_740_464_867_844_456_122, 2),
+        };
+        assert_eq!(active, [objective], "{}", reminder.hash);
+        assert_eq!(read, invitations, "{}", reminder.hash);
+        // Open only with the objective active and an invitation read.
+        let open = |active: bool, read: bool| {
+            reminder
+                .gate
+                .evaluate(|f| {
+                    Some(match f {
+                        Fact::Active(_) => active,
+                        Fact::MessageRead { .. } => read,
+                        _ => false,
+                    })
+                })
+                .unwrap()
+        };
+        assert!(open(true, true) && !open(true, false) && !open(false, true));
+    }
+    let content = Content::prepare(&mut index)
+        .unwrap()
+        .with_reminders(reminders)
+        .unwrap();
+    assert_eq!(content.reminders.len(), 3);
 }

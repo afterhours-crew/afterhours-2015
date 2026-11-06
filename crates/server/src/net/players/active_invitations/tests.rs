@@ -72,6 +72,7 @@ pub(super) fn messages() -> crate::messages::Content {
         unlocks: None,
         unrestored: Default::default(),
         chapters: Default::default(),
+        reminders: vec![],
     }
     .with_active(vec![Invitation {
         objective: 30,
@@ -501,4 +502,170 @@ fn power_choice_latches_before_queueing_and_preserves_missing_invalid_and_delaye
     assert!(pending.hash.is_none());
     pending.select(&tiny, 101, None).unwrap();
     assert_eq!(pending.hash, Some(HASH));
+}
+
+/// A gated reminder end to end on one session: the invitation is sent when
+/// objective 30 becomes active, the reminder arms only once that invitation
+/// is read (committed), and its message is queued once at the drawn
+/// deadline, 1200-1800 s of world time later.
+#[tokio::test]
+async fn a_reminder_follows_its_read_invitation_after_the_drawn_delay() {
+    use nfs_content::progression::conditions::{Condition, Fact};
+    const REMINDER: u32 = HASH + 1;
+    let (mut listener, participant, _) = setup();
+    let (repository, account, snapshot) = crate::progression::tests::local();
+    let mut content = messages();
+    content.catalog = Catalog::new(
+        3,
+        [(HASH, 10), (REMINDER, 11)]
+            .into_iter()
+            .map(|(hash, flat)| {
+                (
+                    (format!("constructed/{hash}"), 0),
+                    Message {
+                        name: format!("constructed/{hash}"),
+                        hash,
+                        flat,
+                        persisted: true,
+                    },
+                )
+            })
+            .collect(),
+    )
+    .unwrap();
+    let content = content
+        .with_reminders(vec![nfs_content::messages::reminders::Reminder {
+            hash: REMINDER,
+            manager: 3,
+            gate: Condition::all(&[
+                Fact::Active(30),
+                Fact::MessageRead {
+                    hash: HASH,
+                    manager: 3,
+                },
+            ])
+            .unwrap(),
+            min: 1200.,
+            max: 1800.,
+        }])
+        .unwrap();
+    let progression = Arc::new(
+        crate::progression::Content::from_json(&crate::progression::tests::combined())
+            .unwrap()
+            .with_messages(content),
+    );
+    let mut definition = crate::progression::tests::table_definition();
+    for table in definition["tables"].as_array_mut().unwrap() {
+        if table["name"] == "StaticMessage" {
+            table["columns"] = serde_json::json!([
+                {"name":"Asset","key":crate::persistent::key("Asset"),"value_type":"int","default":"0"},
+                {"name":"Read","key":crate::persistent::key("Read"),"value_type":"int","default":"0"}
+            ]);
+        }
+    }
+    let tables = Arc::new(crate::persistent::Catalog::from_json(&definition).unwrap());
+    let profile = crate::net::items::Service::new(
+        Arc::new(repository),
+        Arc::new(nfs_world::items::InventoryCatalog::new([], vec![]).unwrap()),
+    )
+    .with_persistent(tables.clone())
+    .bind(account);
+    listener.progression = Some(progression.clone());
+    listener.persistent = Some(Arc::new(tables.view(&snapshot).unwrap()));
+    let mut request = Request {
+        participant,
+        player_index: 0,
+        progression: progression.clone(),
+        action: Action::Complete { objective: 10 },
+    };
+    for objective in [10, 20] {
+        request.action = Action::Complete { objective };
+        listener.persistent = Some(
+            profile
+                .story_for_test(&request, Timestamp(10))
+                .await
+                .unwrap()
+                .loaded,
+        );
+    }
+    let restored = progression
+        .catalog
+        .restore(listener.persistent.as_ref().unwrap(), progression.settings)
+        .unwrap();
+    let scene = listener.players.objects().scene(909).unwrap();
+    for branch in [Branch::Intro, Branch::Main] {
+        let creation = progression
+            .construction
+            .build(
+                branch,
+                restored.branch(branch),
+                participant,
+                scene,
+                |_, _| {
+                    Some(crate::progression::entities::SceneEndpoint {
+                        ghost: scene,
+                        selector: 1,
+                    })
+                },
+            )
+            .unwrap();
+        listener
+            .players
+            .spawn_entities(vec![creation], progression.construction.content())
+            .unwrap();
+    }
+    let start = listener.world_ms;
+    listener.advance_active_invitations(start).unwrap();
+    let invitation = listener.take_story().unwrap();
+    assert_eq!(
+        invitation.action,
+        Action::Message {
+            hash: HASH,
+            manager: Manager::Normal
+        }
+    );
+    assert!(listener.take_story().is_none());
+    listener.persistent = Some(
+        profile
+            .story_for_test(&invitation, Timestamp(11))
+            .await
+            .unwrap()
+            .loaded,
+    );
+    // Sent but unread: no reminder, however long the session runs.
+    listener.advance_active_invitations(start + 10).unwrap();
+    listener
+        .advance_active_invitations(start + 3_600_000)
+        .unwrap();
+    assert!(listener.take_story().is_none());
+    request.action = Action::MessageRead {
+        hash: HASH,
+        manager: Manager::Normal,
+        read: true,
+    };
+    listener.persistent = Some(
+        profile
+            .story_for_test(&request, Timestamp(12))
+            .await
+            .unwrap()
+            .loaded,
+    );
+    let read_at = start + 3_600_000 + 50;
+    listener.advance_active_invitations(read_at).unwrap();
+    let deadline = listener.active_invitations.reminders[&(Manager::Normal, REMINDER)].deadline_ms;
+    assert!((read_at + 1_200_000..=read_at + 1_800_000).contains(&deadline));
+    listener.advance_active_invitations(deadline - 1).unwrap();
+    assert!(listener.take_story().is_none());
+    listener.advance_active_invitations(deadline).unwrap();
+    assert_eq!(
+        listener.take_story().unwrap().action,
+        Action::Message {
+            hash: REMINDER,
+            manager: Manager::Normal
+        }
+    );
+    listener
+        .advance_active_invitations(deadline + 60_000)
+        .unwrap();
+    assert!(listener.take_story().is_none());
 }

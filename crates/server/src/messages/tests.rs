@@ -58,6 +58,7 @@ fn content() -> Content {
         unlocks: None,
         unrestored: Default::default(),
         chapters: Default::default(),
+        reminders: vec![],
     }
 }
 

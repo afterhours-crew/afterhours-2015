@@ -623,6 +623,7 @@ fn donor_messages() -> crate::messages::Content {
         unlocks: None,
         unrestored: Default::default(),
         chapters: Default::default(),
+        reminders: vec![],
     }
 }
 

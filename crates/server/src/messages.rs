@@ -75,6 +75,15 @@ pub const STORY_DELAYS: [(&str, &[u64]); 6] = [
         &[2_385_863_765_285_810_382],
     ),
 ];
+/// Gated reminders (`missionprefabs/reminderswitchgated`) a session can reach
+/// from the two-win save: Amy's drift-contest reminder (gate: Obj04 active and
+/// one of its three invitations read), her Obj05 reminder and the speed
+/// chapter's high-REP reminder (E1026 flow 9 1,557.994 s).
+pub const REMINDERS: [&str; 3] = [
+    "gameplay/progression/messages/build_01_obj04_pho_reminder_01",
+    "gameplay/progression/messages/build_01_obj05_pho_reminder_01",
+    "gameplay/progression/messages/speed_01_obj01_pho_reminder_highrep_01",
+];
 /// Unique invitations sent directly by an objective's `IsActive`: Amy's
 /// first invitation (build01 Obj01), her Obj05 invitation (sent when the
 /// sprint becomes active, 120 s after a top-two drift contest; E1026 flow 9
@@ -130,6 +139,8 @@ pub struct Content {
     /// Mission-chapter senders after the intro (objective gates, threshold
     /// forks, count gates), each compiled strictly from installed content.
     pub chapters: nfs_content::messages::chapters::Chapters,
+    /// Gated reminders, each sent once after its random world-time delay.
+    pub reminders: Vec<nfs_content::messages::reminders::Reminder>,
 }
 
 impl Content {
@@ -153,6 +164,7 @@ impl Content {
             unlocks: None,
             unrestored: std::collections::BTreeSet::new(),
             chapters: Default::default(),
+            reminders: vec![],
         })
     }
     pub fn with_unrestored(mut self, hashes: std::collections::BTreeSet<u32>) -> Self {
@@ -309,6 +321,39 @@ impl Content {
                 part,
             },
         )?))
+    }
+    /// Reminders of durable, known messages on known managers, once each.
+    pub fn with_reminders(
+        mut self,
+        reminders: Vec<nfs_content::messages::reminders::Reminder>,
+    ) -> Result<Self, nfs_content::Error> {
+        let mut unique = std::collections::BTreeSet::new();
+        if reminders.len() > 64 {
+            return Err(nfs_content::Error::Content("reminder bound".into()));
+        }
+        for reminder in &reminders {
+            if self.manager(reminder.manager).is_none()
+                || !self
+                    .catalog
+                    .by_hash(reminder.hash)
+                    .is_some_and(|m| m.persisted)
+                || !unique.insert((reminder.manager, reminder.hash))
+                || !(reminder.min.is_finite()
+                    && reminder.max.is_finite()
+                    && (0. ..=reminder.max).contains(&reminder.min))
+                || reminder.gate.facts().any(|fact| {
+                    matches!(
+                        fact,
+                        nfs_content::progression::conditions::Fact::MessageRead { manager, .. }
+                            if self.manager(manager).is_none()
+                    )
+                })
+            {
+                return Err(nfs_content::Error::Content("invalid reminder".into()));
+            }
+        }
+        self.reminders = reminders;
+        Ok(self)
     }
     pub fn with_active(
         mut self,

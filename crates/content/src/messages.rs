@@ -19,6 +19,7 @@ pub mod active;
 pub mod chapters;
 mod conditional;
 pub mod power;
+pub mod reminders;
 pub mod result;
 pub mod unlocks;
 

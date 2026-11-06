@@ -8,6 +8,7 @@ use crate::{
     net::items::story::{Action, Request},
     progression::Branch,
 };
+mod reminders;
 mod result;
 
 #[derive(Clone, Debug, Default)]
@@ -23,6 +24,8 @@ pub(super) struct State {
     thresholds: BTreeMap<(Manager, u64), (u32, bool)>,
     /// Count gates whose comparison completes their objective (queued once).
     completing: BTreeSet<u64>,
+    /// Running reminder delays of this session (`reminders`).
+    reminders: BTreeMap<(Manager, u32), reminders::Timer>,
 }
 
 /// A server-owned participant integer read from committed account state.
@@ -102,6 +105,7 @@ impl PlayerListener {
             && chapters.gated.is_empty()
             && chapters.thresholds.is_empty()
             && chapters.counts.is_empty()
+            && content.reminders.is_empty()
         {
             return Ok(());
         }
@@ -231,6 +235,39 @@ impl PlayerListener {
             next.wanted = wanted;
             next.queued.retain(|key| !held.contains(key));
             next.generation = Some(loaded.generation());
+            let objectives = restored.branch(Branch::Main).objectives();
+            let read = |manager: Manager, hash: u32| match manager {
+                Manager::Normal => normal.iter().any(|r| r.hash == hash && r.read),
+                Manager::Underground => underground.iter().any(|r| r.hash == hash && r.read),
+            };
+            let ai_random = &self.ai_random;
+            reminders::reconcile(
+                &mut next.reminders,
+                content,
+                &held,
+                |fact| {
+                    use nfs_content::progression::conditions::Fact;
+                    match fact {
+                        Fact::Active(id) => objectives.get(&id).map(|o| o.active && !o.completed),
+                        Fact::Completed(id) => objectives.get(&id).map(|o| o.completed),
+                        Fact::MessageRead { hash, manager } => {
+                            content.manager(manager).map(|m| read(m, hash))
+                        }
+                        Fact::PositiveInt(_) => None,
+                    }
+                },
+                world_ms,
+                // The session's injected randomness at this world tick; the
+                // native seed of these TrueRandom=false draws is not known.
+                |reminder| {
+                    let seed = ai_random.word(
+                        world_ms,
+                        crate::seeds::AiStream::Reminder,
+                        u64::from(reminder.hash),
+                    );
+                    nfs_world::scoring::random_float::draw(seed, reminder.min, reminder.max).ok()
+                },
+            )?;
             for plan in &content.power {
                 let manager = content
                     .manager(plan.manager())
@@ -303,6 +340,18 @@ impl PlayerListener {
             })
             .collect::<Vec<_>>();
         next.queued.extend(selected);
+        for (manager, hash) in reminders::due(
+            &mut next.reminders,
+            world_ms,
+            capacity.saturating_sub(jobs.len()),
+        ) {
+            jobs.push(Request {
+                participant,
+                player_index: u32::from(player_index),
+                progression: progression.clone(),
+                action: Action::Message { hash, manager },
+            });
+        }
         for (&(manager, objective), (hash, queued)) in &mut next.thresholds {
             if !*queued && jobs.len() < capacity {
                 jobs.push(Request {
