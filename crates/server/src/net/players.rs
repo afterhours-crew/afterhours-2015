@@ -203,6 +203,12 @@ pub(super) struct PlayerListener {
     /// Each with the outbound barrier it waits for (its producer's output).
     pending_teleports: VecDeque<(u64, nfs_world::teleport::Command, outbound::Stamp)>,
     pub(super) pending_speedwalls: VecDeque<nfs_world::speedwall::Progress>,
+    /// The session's content count once the last queued Speedwall progress
+    /// has been sent. Until then the event step waits, so the participant's
+    /// leave and its game-mode deletion cannot overtake a progress that still
+    /// waits in the session behind earlier notifications (E1288: official
+    /// registry 93 in the outro-end frame, before the mode deletion, 7 of 7).
+    pub(super) speedwall_unsent: Option<usize>,
     /// World clock at which each participant's spawn assignment was queued.
     /// The teleport waits for it: the client adopts the assigned spawn id
     /// only when the assignment precedes its spawn-zone report, and the
@@ -1130,6 +1136,7 @@ impl PlayerListener {
             pending_settled: VecDeque::new(),
             pending_teleports: VecDeque::new(),
             pending_speedwalls: VecDeque::new(),
+            speedwall_unsent: None,
             spawn_released: BTreeMap::new(),
             pending_binding_refreshes: VecDeque::new(),
             pending_returns: VecDeque::new(),

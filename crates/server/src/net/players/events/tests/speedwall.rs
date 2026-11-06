@@ -116,6 +116,243 @@ fn full_output_queue_rolls_back_progress_and_leave_together() {
     );
 }
 
+/// A session that has received this world, and its clock.
+fn session(h: &Harness) -> (nfs_world::session::Host, u64) {
+    use nfs_world::replication::Initial;
+    let snapshot = h.listener.players.objects().snapshot();
+    let levels: Vec<u16> = snapshot
+        .iter()
+        .filter_map(|record| match &record.initial {
+            Some(Initial::SubLevel { prefix, .. }) => Some(prefix.level_id),
+            _ => None,
+        })
+        .collect();
+    let (mut host, mut clock) = nfs_world::session::testing::sending_host(levels);
+    for section in
+        split_scenes(snapshot, nfs_world::application::OUTBOUND_FRAME_BITS - 104).unwrap()
+    {
+        host.queue_replication(section).unwrap();
+    }
+    while host.replication_progress().1 > 0 {
+        clock += 50;
+        host.poll(clock);
+        assert!(clock < 10_000, "the world snapshot drains");
+    }
+    (host, clock)
+}
+
+/// One world-loop pass: events at `now`, the flush with the Speedwall
+/// handoff, then the session's send 50 ms later on its own clock.
+fn pass(
+    h: &mut Harness,
+    host: &mut nfs_world::session::Host,
+    clock: &mut u64,
+    now: u64,
+    inputs: Vec<Input>,
+) {
+    h.listener.world_ms = now;
+    h.listener.event_state.inputs.extend(inputs);
+    h.listener
+        .advance_events(now)
+        .unwrap_or_else(|error| panic!("advance_events at {now}: {error:?}"));
+    crate::net::players::test_wire::flush_with_speedwalls(&mut h.listener, host)
+        .unwrap_or_else(|error| panic!("flush at {now}: {error}"));
+    *clock += 50;
+    host.poll(*clock);
+}
+
+/// The synthetic sprint finished with a Speedwall progress, and a session
+/// holding its world; the credit is committed when `committed`.
+fn finished_on_the_wire(committed: bool) -> (Harness, nfs_world::session::Host, u64, u16, u64) {
+    let mut h = started();
+    h.run(6000, vec![h.checkpoint(6, 30.)]);
+    h.run(7000, vec![h.checkpoint(7, 60.)]);
+    h.run(7200, vec![]);
+    let event = h.content.record_id();
+    let batch = h.race().credit_batch.unwrap();
+    let race = h
+        .listener
+        .event_state
+        .entries
+        .get_mut(&h.participant)
+        .unwrap()
+        .race
+        .as_mut()
+        .unwrap();
+    race.speedwall = Some(nfs_world::speedwall::Progress {
+        score_bits: 0,
+        time_ms_bits: (race.finish.unwrap().race_ms as f32).to_bits(),
+        rep_bits: 9000f32.to_bits(),
+        position: race.finish.unwrap().position as u32,
+        event_id: event,
+        vehicle: b"ID_CAR_TEST".to_vec(),
+    });
+    if committed {
+        h.listener.event_credit_committed(h.participant, batch);
+    }
+    let (host, clock) = session(&h);
+    let outro = h.race().sequence.unwrap().1;
+    (h, host, clock, outro, batch)
+}
+
+/// E1288: every official human finish sent the speed-wall progress
+/// (registry 93) in the outro-end frame, with the cooldown's creation and
+/// before the game mode's deletion (E1026, 7 of 7). Ours sent it 1.0 s after
+/// the outro's end and after the mode deletion: it was produced with the
+/// final-state calls and waited in the session behind them while the
+/// client's leave deleted the mode.
+#[test]
+fn speedwall_progress_precedes_the_mode_deletion() {
+    // Credit committed before the outro ends: the progress leaves with it.
+    let (mut h, mut host, mut clock, outro, _) = finished_on_the_wire(true);
+    let gm = h.race().game_mode;
+    pass(
+        &mut h,
+        &mut host,
+        &mut clock,
+        8000,
+        vec![logic(OUTRO_READY, outro)],
+    );
+    let (replicated, _) = host.replication_progress();
+    let (content, _) = host.content_progress();
+    h.listener.world_ms = 8100;
+    h.listener.event_state.inputs.push_back(h.completed(outro));
+    h.listener.advance_events(8100).unwrap();
+    assert_eq!(
+        h.listener.pending_speedwalls.len(),
+        1,
+        "the progress is produced at the outro's end"
+    );
+    let cooldown = h.listener.event_state.cooldowns.back().unwrap().1;
+    assert!(
+        h.listener
+            .outbound
+            .sections
+            .iter()
+            .any(|s| s.records.iter().any(|r| r.id == cooldown)),
+        "with the cooldown's creation"
+    );
+    crate::net::players::test_wire::flush_with_speedwalls(&mut h.listener, &mut host).unwrap();
+    assert!(
+        h.listener.pending_speedwalls.is_empty(),
+        "handed over in the cooldown's flush"
+    );
+    let (sent, queued) = host.replication_progress();
+    assert!(sent + queued > replicated, "the cooldown section is queued");
+    let (sent, queued) = host.content_progress();
+    assert!(sent + queued > content, "and the progress after it");
+    assert!(!h.race().awaiting_leave, "before the final states");
+    clock += 50;
+    host.poll(clock);
+    // The final states follow; the client's leave then deletes the mode, by
+    // then the progress is on the wire.
+    let mut now = 8150;
+    while !h.race().awaiting_leave {
+        pass(&mut h, &mut host, &mut clock, now, vec![]);
+        now += 50;
+        assert!(now < 9000, "the final states follow");
+    }
+    assert_eq!(host.content_progress().1, 0, "the progress was sent first");
+    let leave = h.leave();
+    pass(&mut h, &mut host, &mut clock, now, vec![leave]);
+    assert!(
+        h.listener.event_state.entries[&h.participant]
+            .race
+            .is_none(),
+        "the leave deletes the mode"
+    );
+    assert!(h.listener.players.objects().get(gm).is_none());
+    assert!(h.listener.speedwall_unsent.is_none());
+
+    // Credit committed only after the outro's end: the final states wait for
+    // it and carry the progress; the client's leave then waits until the
+    // session has sent the progress, which waits behind earlier calls.
+    let (mut h, mut host, mut clock, outro, batch) = finished_on_the_wire(false);
+    let gm = h.race().game_mode;
+    pass(
+        &mut h,
+        &mut host,
+        &mut clock,
+        8000,
+        vec![logic(OUTRO_READY, outro)],
+    );
+    let completed = h.completed(outro);
+    pass(&mut h, &mut host, &mut clock, 8100, vec![completed]);
+    assert!(h.listener.pending_speedwalls.is_empty());
+    assert!(
+        h.race().speedwall.is_some(),
+        "uncommitted: the progress waits"
+    );
+    pass(&mut h, &mut host, &mut clock, 8300, vec![]);
+    pass(&mut h, &mut host, &mut clock, 8400, vec![]);
+    assert!(
+        !h.race().awaiting_leave,
+        "the final states wait for the credit"
+    );
+    assert!(h.race().speedwall.is_some());
+    // Earlier notifications fill the session's queue.
+    let dummy = HostRpc::GameMode(
+        h.content
+            .state_call(h.world(), gm, Gm::Root, 2, None, Arguments::None)
+            .unwrap(),
+    );
+    for _ in 0..90 {
+        host.queue_rpc(dummy).unwrap();
+    }
+    h.listener.event_credit_committed(h.participant, batch);
+    pass(&mut h, &mut host, &mut clock, 8500, vec![]);
+    assert!(h.race().awaiting_leave);
+    assert!(h.listener.pending_speedwalls.is_empty());
+    assert!(
+        host.content_progress().1 > 0,
+        "the progress waits in the session"
+    );
+    let mut inputs = vec![h.leave()];
+    let mut now = 8550;
+    let mut waited = 0;
+    loop {
+        // The world loop learns that the session sent the progress in its
+        // flush, so the step of that pass still waits.
+        let unsent = host.content_progress().1 > 0 || h.listener.speedwall_unsent.is_some();
+        pass(
+            &mut h,
+            &mut host,
+            &mut clock,
+            now,
+            std::mem::take(&mut inputs),
+        );
+        if h.listener.event_state.entries[&h.participant]
+            .race
+            .is_none()
+        {
+            assert!(
+                !unsent,
+                "the leave went through at {now} ms before the progress"
+            );
+            break;
+        }
+        assert!(
+            unsent,
+            "the leave waits only for the unsent progress: at {now} content {:?}, \
+             mark {:?}, inputs {}, queues {:?}, session calls {:?}",
+            host.content_progress(),
+            h.listener.speedwall_unsent,
+            h.listener.event_state.inputs.len(),
+            crate::net::players::test_wire::queued(&h.listener),
+            host.rpc_progress(),
+        );
+        waited += 1;
+        now += 50;
+        assert!(
+            now < 10_000,
+            "the leave goes through once the progress is sent"
+        );
+    }
+    assert!(waited > 0, "the leave waited for the progress");
+    assert_eq!(host.content_progress().1, 0, "the progress left first");
+    assert!(h.listener.players.objects().get(gm).is_none());
+}
+
 /// A listener whose owned car has installed vehicle information, as the
 /// configured runtime resolves the raced car for Speedwall progress.
 fn raced_listener() -> (PlayerListener, u16) {

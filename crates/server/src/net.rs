@@ -994,8 +994,29 @@ fn queue_owned(
             }
         }
     }
-    // A reliable boundary after result reporting prevents a later mode
-    // deletion from overtaking its Speedwall handoff under queue pressure.
+    queue_speedwalls(listener, host, connection)
+}
+
+/// Hand the listener's Speedwall progress to the session after everything
+/// already queued there, and note when the session has sent it.
+///
+/// A reliable boundary after result reporting prevents a later mode
+/// deletion from overtaking its Speedwall handoff under queue pressure. In
+/// the session a progress waits for every notification queued before it,
+/// while later replication does not wait for the progress, so the event
+/// step (and with it the client's leave and the mode deletion) also waits
+/// until the session has sent it (`PlayerListener::speedwall_unsent`).
+fn queue_speedwalls(
+    listener: &mut players::PlayerListener,
+    host: &mut Host,
+    connection: u32,
+) -> Result<(), WorldEnd> {
+    if listener
+        .speedwall_unsent
+        .is_some_and(|mark| host.content_progress().0 >= mark)
+    {
+        listener.speedwall_unsent = None;
+    }
     while listener.pending_content.is_empty()
         && listener.outbound.sections.is_empty()
         && listener.outbound.rpcs.is_empty()
@@ -1013,6 +1034,7 @@ fn queue_owned(
         };
         match host.queue_content_after_replication(nfs_world::speedwall::CONTENT_TARGET, &bytes) {
             Ok(chunks) => {
+                let (sent, queued) = host.content_progress();
                 info!(
                     connection,
                     chunks,
@@ -1020,6 +1042,7 @@ fn queue_owned(
                     "owned Speedwall progress queued"
                 );
                 listener.pending_speedwalls.pop_front();
+                listener.speedwall_unsent = Some(sent + queued);
             }
             Err(nfs_world::session::Error::Application(application::Error::Window)) => break,
             Err(error) => {

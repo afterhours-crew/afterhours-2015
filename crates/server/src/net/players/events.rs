@@ -23,7 +23,8 @@
 //! - each checkpoint in route order: progress and a new DNF deadline; the last one
 //!   finishes the race: results logics, the outro sequence and the durable rewards;
 //! - outro played, or its authored 30 s server delay passed (E1288): Stop,
-//!   completion; free-roam scoring resumes, the cooldown logic; then the final states with the in-event flags cleared; the
+//!   completion; the committed speed-wall progress, free-roam scoring
+//!   resumes, the cooldown logic; then the final states with the in-event flags cleared; the
 //!   client's leave then deletes the game mode and disables the checkpoints;
 //! - restart, leave or a passed DNF deadline: the DNF-triggered exit, the same leave.
 //!
@@ -766,10 +767,15 @@ impl PlayerListener {
         // The step waits only for its own last entries or Speedwall handoff:
         // traffic, rival and crash entries queued since never freeze a race,
         // as waiting for every entry did under sustained backlog (E1282).
+        // A Speedwall progress also holds the step until the session has
+        // sent it: in the session it waits for every notification queued
+        // before it, which a later game-mode deletion would not (E1288:
+        // ours reached the client 250 ms after the mode deletion).
         if self
             .event_barrier
             .is_some_and(|barrier| !self.outbound.passed(barrier))
             || !self.pending_speedwalls.is_empty()
+            || self.speedwall_unsent.is_some()
         {
             return Ok(());
         }
@@ -2310,6 +2316,8 @@ impl PlayerListener {
                         .push_back((now_ms + FOLLOW_MS, participant, Step::Ending));
                     return Ok(());
                 }
+                // A progress whose credit committed after the outro's end
+                // (normally it left with that end, `event_outro_done`).
                 if let Some(progress) = race.speedwall.take() {
                     out.speedwalls.push(progress);
                 }
@@ -3158,6 +3166,15 @@ impl PlayerListener {
             .remove(0);
         state.cooldowns.push_back((now_ms + COOLDOWN_MS, record.id));
         out.records.push(record);
+        // The speed-wall progress (registry 93) leaves with the outro's end:
+        // every official human finish sent it in the outro-end frame, with
+        // the cooldown's creation and 0.17-0.20 s before the game mode's
+        // deletion (E1288, E1026 7 of 7). The panel reads committed results
+        // only; an uncommitted credit leaves it to `Step::Ending`, which
+        // waits for the commit.
+        if race.credit_batch.is_none() || race.credit_committed {
+            out.speedwalls.extend(race.speedwall.take());
+        }
         suspended.remove(&participant);
         state
             .steps

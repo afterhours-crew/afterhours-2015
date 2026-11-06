@@ -49,6 +49,15 @@ pub(super) fn flush(
         .map_err(|refused| (refused.queue, refused.error, refused.entry))
 }
 
+/// The world loop's flush followed by its Speedwall handoff.
+pub(super) fn flush_with_speedwalls(
+    listener: &mut super::PlayerListener,
+    host: &mut nfs_world::session::Host,
+) -> Result<(), String> {
+    flush(listener, host).map_err(|refused| format!("{refused:?}"))?;
+    crate::net::queue_speedwalls(listener, host, 1).map_err(|end| format!("{end:?}"))
+}
+
 /// Everything a scenario left for the world host must be sendable: the host
 /// closes the session on a section or call it cannot encode (E1180), on a
 /// section or entry the session does not admit once stamped (E1186, E1188),
