@@ -369,7 +369,81 @@ async fn the_gate_objective_completion_commits_false() {
     assert!(s.listener.outbound.rpcs.len() > calls);
 }
 
-/// A commit applied elsewhere (a credit that completes an objective, say)
+/// The modelled values of the committed state the session holds; every
+/// input is answerable.
+fn committed_values(s: &Session) -> BTreeMap<usize, bool> {
+    let values = s
+        .progression
+        .synced_bools(s.listener.persistent.as_deref().unwrap())
+        .unwrap();
+    assert!(values.unavailable.is_empty(), "{values:?}");
+    values.values
+}
+
+/// The read flag of `hash`'s rows in `table` of the committed state.
+fn read_rows(s: &Session, table: &str, hash: u32) -> Vec<bool> {
+    nfs_services::messages::rows(s.listener.persistent.as_deref().unwrap().tables(), table)
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.hash == hash)
+        .map(|row| row.read)
+        .collect()
+}
+
+/// Synced bools 2.2: a gate's `In1` is the MessageRead of a sender on one
+/// manager, so the same hash read on the other (underground) manager's
+/// table opens nothing; its `In2` is the objective's IsActive, so the gate
+/// closes when the objective completes although the read stays stored.
+#[tokio::test]
+async fn a_gate_reads_only_its_own_managers_table_and_closes_with_its_objective() {
+    let mut s = session().await;
+    let underground = crate::messages::Manager::Underground;
+    s.adopt(Action::Message {
+        hash: INVITE,
+        manager: underground,
+    })
+    .await;
+    s.adopt(Action::MessageRead {
+        hash: INVITE,
+        manager: underground,
+        read: true,
+    })
+    .await;
+    assert_eq!(
+        read_rows(&s, nfs_services::messages::UNDERGROUND, INVITE),
+        [true]
+    );
+    assert_eq!(
+        read_rows(&s, nfs_services::messages::STATIC, INVITE),
+        [false]
+    );
+    assert_eq!(
+        committed_values(&s),
+        BTreeMap::from([(GATE, false), (EITHER, false)])
+    );
+    // The gate's own manager: both gates open.
+    s.adopt(Session::read(INVITE)).await;
+    assert_eq!(
+        committed_values(&s),
+        BTreeMap::from([(GATE, true), (EITHER, true)])
+    );
+    // The objective completes; the read stays, the gates close.
+    s.adopt(Action::Complete {
+        objective: OBJECTIVE,
+    })
+    .await;
+    assert_eq!(
+        read_rows(&s, nfs_services::messages::STATIC, INVITE),
+        [true]
+    );
+    assert_eq!(
+        committed_values(&s),
+        BTreeMap::from([(GATE, false), (EITHER, false)])
+    );
+}
+
+/// A committed state adopted without its own synced-bool pass (a story
+/// result refused because a newer generation was adopted first, say)
 /// reaches the ghost once on the listener's next pass for that generation.
 #[tokio::test]
 async fn a_commit_made_elsewhere_reaches_the_ghost_once_per_generation() {

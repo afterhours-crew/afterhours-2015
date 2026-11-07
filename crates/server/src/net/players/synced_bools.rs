@@ -143,8 +143,11 @@ impl PlayerListener {
     /// Bring every owned participant's main progression root to the values
     /// of the committed generation, once per generation. A story commit has
     /// sent its own update already (`story_committed`), so this finds no
-    /// change then; it covers commits made elsewhere (a credit that
-    /// completes an objective). Queue pressure defers the whole step.
+    /// change then; it covers a generation adopted without that pass (a
+    /// story result refused because a credit's newer generation was adopted
+    /// first). Credits themselves change no gate input: they complete no
+    /// objective (an event's story objective completes through the story
+    /// worker) and read no message. Queue pressure defers the whole step.
     pub(super) fn advance_synced_bools(&mut self) -> Result<(), replication::Error> {
         let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {
             return Ok(());
