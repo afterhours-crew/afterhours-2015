@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-const MAX_EXECUTABLE_BYTES: u64 = 512 << 20;
+pub(crate) const MAX_EXECUTABLE_BYTES: u64 = 512 << 20;
 
 /// The bytes covered by an input digest.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,7 +48,7 @@ pub struct Fingerprint {
     pub inputs: Vec<Input>,
 }
 
-fn hash_file(root: &Path, relative: &str, limit: u64) -> Result<Option<Input>, Error> {
+pub(crate) fn hash_file(root: &Path, relative: &str, limit: u64) -> Result<Option<Input>, Error> {
     let path = root.join(relative);
     let mut file = match std::fs::File::open(&path) {
         Ok(file) => file,

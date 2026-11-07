@@ -76,8 +76,7 @@ fn invite_local_nodes_preserve_neighboring_serializer_indices() {
 
 #[test]
 fn installed_invite_profiles_preserve_channels_and_rpc_order() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     let mut index =
@@ -1005,8 +1004,7 @@ fn prestige_objectives_keep_flag_serializers_and_decoration_rules_add_none() {
 /// family, which already ruled the class out of their profiles.
 #[test]
 fn installed_decoration_rule_holders_prepare() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     const RULE: &str = "MapGenericPoiDecorationRuleEntityData";

@@ -20,8 +20,7 @@ const BUILD_FMV02: u64 = 2_487_719_897_360_022_866;
 /// save's ledger was written for.
 #[test]
 fn installed_fmv_invitation_build01_composite_and_catalog_resolve() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     let mut index =
@@ -153,8 +152,7 @@ fn installed_fmv_invitation_build01_composite_and_catalog_resolve() {
 #[test]
 fn installed_main_synced_bools_pin_the_wire_fields_and_the_build01_gate() {
     use crate::progression::{Branch, Content, conditions::Fact, entities::Identity};
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     let mut index =

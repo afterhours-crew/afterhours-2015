@@ -112,8 +112,7 @@ mod tests {
 
     #[test]
     fn installed_event_notifications_share_authored_membership_without_visibility_gating() {
-        let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-            eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        let Some(dir) = crate::installed_fixture::game_dir() else {
             return;
         };
         let mut index =

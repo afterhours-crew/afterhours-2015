@@ -417,8 +417,7 @@ fn content_validation_refuses_duplicates_and_mismatched_keys() {
 /// family in its parent scene.
 #[test]
 fn installed_spots_and_counters_match_the_census() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     let mut index =
@@ -941,8 +940,7 @@ fn validation_refuses_offers_without_prompts_and_cinematics_without_a_delay() {
 #[test]
 fn installed_spot_launchers_resolve_their_game_modes() {
     use crate::events::activities::LogicOwner;
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     let mut index =

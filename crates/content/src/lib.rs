@@ -27,6 +27,8 @@ mod executable;
 mod fingerprint;
 pub mod garage;
 mod graph;
+#[cfg(any(test, feature = "synthetic"))]
+pub mod installed_fixture;
 mod items;
 mod licenses;
 pub mod logic_events;

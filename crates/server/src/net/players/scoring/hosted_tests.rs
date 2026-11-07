@@ -525,8 +525,7 @@ const SLIDE: (f32, f32) = (10.973_022, 0.462_644_43);
 #[test]
 fn installed_free_roam_drift_chain_moves_every_second_walk_after_its_edge() {
     use nfs_world::scoring::interpreter::Vehicle;
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
         return;
     };
     let mut index = nfs_content::assets::AssetIndex::open(

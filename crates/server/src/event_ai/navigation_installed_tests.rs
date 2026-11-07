@@ -14,10 +14,7 @@ use std::path::Path;
 const STEP: f32 = 10.;
 
 fn index() -> Option<AssetIndex> {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
-        return None;
-    };
+    let dir = nfs_content::installed_fixture::game_dir()?;
     Some(AssetIndex::open(Path::new(&dir), &Options::default()).unwrap())
 }
 

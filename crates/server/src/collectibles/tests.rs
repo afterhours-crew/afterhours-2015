@@ -19,7 +19,7 @@ pub(crate) const FAMILY_VISTAS: u32 = 1_871_381_291;
 /// launcher and scene spawner, including both cinematic families.
 #[test]
 fn installed_collectible_presentation_is_bound_to_its_authored_owners() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
         return;
     };
     let mut index = nfs_content::assets::AssetIndex::open(

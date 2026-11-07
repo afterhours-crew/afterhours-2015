@@ -28,7 +28,7 @@ pub(crate) struct Installed {
     pub roster: Vec<Entry>,
 }
 
-static INSTALLED: OnceLock<Option<Mutex<Installed>>> = OnceLock::new();
+static INSTALLED: OnceLock<Mutex<Installed>> = OnceLock::new();
 
 fn load(game: PathBuf) -> Installed {
     let cache = std::env::var_os("AFTERHOURS_CONTENT_CACHE")
@@ -66,19 +66,16 @@ fn load(game: PathBuf) -> Installed {
     }
 }
 
-/// The shared installation, or None (test skipped) without a game directory.
+/// The shared installation, or None (test skipped) without a game directory
+/// (`nfs_content::installed_fixture::game_dir` prints the skip text).
 pub(crate) fn installed() -> Option<MutexGuard<'static, Installed>> {
-    INSTALLED
-        .get_or_init(|| {
-            let game = std::env::var_os("AFTERHOURS_GAME_DIR")?;
-            Some(Mutex::new(load(PathBuf::from(game))))
-        })
-        .as_ref()
-        .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()))
-        .or_else(|| {
-            eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
-            None
-        })
+    let game = nfs_content::installed_fixture::game_dir()?;
+    Some(
+        INSTALLED
+            .get_or_init(|| Mutex::new(load(game)))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+    )
 }
 
 impl Installed {
@@ -109,6 +106,27 @@ impl Installed {
             .map(|e| e.id.clone())
             .collect()
     }
+}
+
+/// The server test process writes the installed-content marker exactly once
+/// for the supported build, however many installed tests opened the
+/// directory (the readiness gate counts it in the installed test log).
+#[test]
+fn installed_marker_is_written_exactly_once_in_the_server_test_process() {
+    use nfs_content::installed_fixture::{game_dir, marker, markers_written, parse_marker};
+    let Some(dir) = game_dir() else {
+        return;
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| assert_eq!(game_dir().as_deref(), Some(dir.as_path())));
+        }
+    });
+    assert_eq!(markers_written(), 1);
+    let line = parse_marker(marker().expect("the supported build writes the marker")).unwrap();
+    assert_eq!(line.dir, dir.display().to_string());
+    assert_eq!(line.nfs16_sha256, nfs_services::SUPPORTED_BUILD_SHA256);
+    assert_eq!(line.builder_revision, nfs_content::BUILDER_REVISION);
 }
 
 #[test]

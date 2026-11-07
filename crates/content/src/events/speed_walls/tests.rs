@@ -141,8 +141,7 @@ fn speed_wall_stats_parse_methods_types_and_flags() {
 /// activity records on it.
 #[test]
 fn installed_speed_walls_fall_into_the_four_authored_layouts() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     let mut index =

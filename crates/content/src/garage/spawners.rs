@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn installed_garage_spawners_are_owned_disabled_direct_objects() {
-        let Some(game) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        let Some(game) = crate::installed_fixture::game_dir() else {
             return;
         };
         let mut index =

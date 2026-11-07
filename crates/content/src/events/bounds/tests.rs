@@ -23,8 +23,7 @@ const IDENTITY: [[f32; 3]; 3] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
 
 #[test]
 fn installed_event_start_boxes_resolve_from_their_own_authored_filters() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     let mut index =

@@ -153,8 +153,7 @@ mod tests {
 
     #[test]
     fn installed_pursuit_sequence_profile_is_derived_without_hypotheses() {
-        let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-            eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        let Some(dir) = crate::installed_fixture::game_dir() else {
             return;
         };
         let mut index =
@@ -175,8 +174,7 @@ mod tests {
 
     #[test]
     fn installed_nocops_profile_preserves_rpc_fields_and_channels() {
-        let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-            eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        let Some(dir) = crate::installed_fixture::game_dir() else {
             return;
         };
         let mut index =

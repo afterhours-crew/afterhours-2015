@@ -1299,8 +1299,7 @@ fn notifications_send_counters_once_and_each_completed_activity_as_its_scene_exi
 /// than its target reports nothing.
 #[test]
 fn installed_every_speed_run_runs_start_to_finish() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
         return;
     };
     let mut index = nfs_content::assets::AssetIndex::open(
@@ -1491,8 +1490,7 @@ fn installed_every_speed_run_runs_start_to_finish() {
 /// cadence the chain accumulates on is not settled (families lane, round 2).
 #[test]
 fn installed_drift_corner_core_chains_and_banks_a_slide() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
         return;
     };
     let mut index = nfs_content::assets::AssetIndex::open(
@@ -1569,8 +1567,7 @@ fn installed_drift_corner_core_chains_and_banks_a_slide() {
 #[test]
 fn drift_scorer_first_step_runs_start_and_the_launch_tick() {
     use nfs_world::scoring::interpreter::{Inputs, Session};
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
         return;
     };
     let mut index = nfs_content::assets::AssetIndex::open(
@@ -1644,8 +1641,7 @@ fn drift_scorer_first_step_runs_start_and_the_launch_tick() {
 /// nothing. Scores are parameterised: the core's cadence is not settled.
 #[test]
 fn installed_every_drift_corner_runs_start_to_finish() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
         return;
     };
     let mut index = nfs_content::assets::AssetIndex::open(
@@ -1799,8 +1795,7 @@ fn installed_every_drift_corner_runs_start_to_finish() {
 /// created querying, the drift one from its collisions sub-prefab.
 #[test]
 fn installed_activity_modes_prepare_and_present_their_values() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
         return;
     };
     use nfs_content::events::activities::{
@@ -1994,8 +1989,7 @@ fn installed_activity_modes_prepare_and_present_their_values() {
 /// series.
 #[test]
 fn installed_drift_corner_chain_shares_the_world_walk_with_free_roam_scoring() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
         return;
     };
     use nfs_world::scoring::{
@@ -2105,8 +2099,7 @@ fn installed_drift_corner_chain_shares_the_world_walk_with_free_roam_scoring() {
 /// volumes are not assigned", restart lane 2026-11-03).
 #[test]
 fn installed_activity_volumes_are_all_assigned() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
         return;
     };
     let mut index = nfs_content::assets::AssetIndex::open(

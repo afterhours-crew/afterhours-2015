@@ -398,8 +398,7 @@ fn activity_classes_have_no_participant_serializer() {
 /// the authored rules.
 #[test]
 fn installed_activities_match_the_census() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     let mut index =
@@ -514,8 +513,7 @@ fn installed_activities_match_the_census() {
 #[test]
 fn installed_speed_run_notification_areas_carry_the_speed_run_text() {
     const NOTIFICATION_TEXT: u32 = -1_055_509_650i32 as u32;
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     let mut index =
@@ -559,8 +557,7 @@ fn installed_speed_run_notification_areas_carry_the_speed_run_text() {
 /// output and banked property.
 #[test]
 fn installed_drift_corner_score_compiles() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     let mut index =
@@ -587,8 +584,7 @@ fn installed_drift_corner_score_compiles() {
 fn installed_activity_event_rep_credits_total() {
     /// `ScoreContext` link to its keeper channel reference.
     const SCORE_CONTEXT_KEEPER: u32 = 1_073_677_875;
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     let mut index =
@@ -645,8 +641,7 @@ fn installed_activity_event_rep_credits_total() {
 /// and spawned logics, registered by its own sub-level.
 #[test]
 fn installed_activity_modes_resolve() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     let mut index =

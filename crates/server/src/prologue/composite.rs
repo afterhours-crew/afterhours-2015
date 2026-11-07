@@ -401,8 +401,7 @@ mod tests {
     /// 4, build01 composite; story-save 5.7.4/5.7.5 lifted).
     #[test]
     fn installed_build01_garage_composite_prepares_with_its_invitation() {
-        let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-            eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        let Some(dir) = nfs_content::installed_fixture::game_dir() else {
             return;
         };
         let mut index =

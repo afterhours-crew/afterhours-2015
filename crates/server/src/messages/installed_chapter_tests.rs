@@ -22,8 +22,7 @@ const SPEED_LISTS: u32 = 731_330_297;
 
 #[test]
 fn installed_chapter_senders_and_their_delay_objectives_resolve() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
         return;
     };
     let mut index = AssetIndex::open(Path::new(&dir), &Options::default()).unwrap();

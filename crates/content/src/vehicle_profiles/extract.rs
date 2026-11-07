@@ -261,8 +261,7 @@ mod tests {
 
     #[test]
     fn installed_suspension_profiles_keep_rpc_and_authored_order() {
-        let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-            eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        let Some(dir) = crate::installed_fixture::game_dir() else {
             return;
         };
         let mut index =

@@ -960,8 +960,7 @@ async fn cinematic_prompts_complete_their_spots_on_the_authored_schedule() {
 /// same tick is not a bank (priming only the queries made one: 107).
 #[test]
 fn installed_drift_core_runs_in_the_world_scoring_walk() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
         return;
     };
     let mut index = nfs_content::assets::AssetIndex::open(

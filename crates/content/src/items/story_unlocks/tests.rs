@@ -263,8 +263,7 @@ fn a_duplicate_grant_and_an_unnamed_vehicle_are_refused() {
 /// that offers every one of them.
 #[test]
 fn installed_story_parts_are_the_sixteen_chapter_grants() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     let mut index =
@@ -313,8 +312,7 @@ fn installed_story_parts_are_the_sixteen_chapter_grants() {
 /// 0x24e30274.
 #[test]
 fn installed_story_parts_each_have_a_part_message() {
-    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
-        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+    let Some(dir) = crate::installed_fixture::game_dir() else {
         return;
     };
     let mut index =
