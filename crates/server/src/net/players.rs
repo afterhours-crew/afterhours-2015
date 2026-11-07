@@ -34,6 +34,7 @@ mod driving_distance;
 mod equipment;
 mod events;
 mod garage;
+mod garage_composite;
 mod recommendations;
 pub(super) use equipment::EquipmentRequest;
 pub(super) use garage::{GarageOperation, GarageRequest};
@@ -195,6 +196,8 @@ pub(super) struct PlayerListener {
     active_invitations: active_invitations::State,
     unlock_notifications: unlock_notifications::State,
     intro_composites: prologue::finale::Composites,
+    /// Main-story garage composites by participant (`garage_composite`).
+    garage_composites: prologue::finale::Composites,
     intro_modes: prologue::Modes,
     intro_movies: prologue::movies::Movies,
     vehicles: Option<std::sync::Arc<GarageContent>>,
@@ -861,6 +864,20 @@ impl PlayerListener {
                 replies.extend(if intro {
                     participants.enter_intro_with_actor(binding)?
                 } else {
+                    // The boot load enters BeginGarageState too (official
+                    // E1026 37,989 ms): the composite gate is read there.
+                    let enabled = garage_composite::enabled_at_boot(progression, loaded, &restored)
+                        .unwrap_or_else(|error| {
+                            tracing::warn!(
+                                producer = "garage composite",
+                                reason = "gate unavailable",
+                                ?error,
+                                participant,
+                                "garage composite not selected at the boot garage entry"
+                            );
+                            false
+                        });
+                    participants.set_composite_enabled(participant, enabled);
                     participants.enter_garage_with_actor(binding)?
                 });
                 // After EnteredGame: hide every objective chapter's debug print
@@ -1227,6 +1244,7 @@ impl PlayerListener {
             active_invitations: active_invitations::State::default(),
             unlock_notifications: unlock_notifications::State::default(),
             intro_composites: BTreeMap::new(),
+            garage_composites: BTreeMap::new(),
             intro_modes: BTreeMap::new(),
             intro_movies: BTreeMap::new(),
             vehicles: None,
@@ -1837,6 +1855,11 @@ impl Listener for PlayerListener {
         let mut intro_modes = self.intro_modes.clone();
         let mut intro_movies = self.intro_movies.clone();
         let mut intro_composites = self.intro_composites.clone();
+        let mut garage_composites = self.garage_composites.clone();
+        let composite_content = self
+            .progression
+            .as_ref()
+            .and_then(|p| p.garage_composite.clone());
         let mut unsupported_logic = 0;
         let mut event_inputs = Vec::new();
         let mut collectible_accepts = Vec::new();
@@ -1893,6 +1916,30 @@ impl Listener for PlayerListener {
                     )?
                 {
                     continue;
+                }
+                if let Some(composite) = &composite_content {
+                    if prologue::finale::signal_with(
+                        Some(&composite.0),
+                        &mut garage_composites,
+                        &players,
+                        self.persona,
+                        &message,
+                        &mut responses,
+                    )? {
+                        continue;
+                    }
+                    // Official content would complete the objective on any
+                    // Composite leave while enabled; this server completes it
+                    // only after a selected, played composite (E1288 round 4
+                    // build01 composite, recorded divergence).
+                    if garage_composite::is_completion(&composite.0, &players, &message) {
+                        tracing::warn!(
+                            producer = "garage composite",
+                            reason = "no active composite sequence",
+                            "garage composite completion signal refused"
+                        );
+                        continue;
+                    }
                 }
                 if let nfs_world::logic::Message::Reached { target, .. } = &message
                     && let Some(owner) = selection.owner(target.ghost)
@@ -2477,6 +2524,29 @@ impl Listener for PlayerListener {
                         return self.refuse_rpc(error, body);
                     }
                 }
+            }
+            // A garage composite's native completion: Composite leave, then
+            // the ordinary garage logic entry (career 1,247,625 and
+            // 1,247,825 ms).
+            match garage_composite::input(
+                &mut garage_composites,
+                &mut players,
+                &mut participants,
+                self.logic.as_deref(),
+                &mut logic_ghosts,
+                self.persona,
+                body,
+            ) {
+                Ok(Some((records, deleted, calls))) => {
+                    deferred_sections.extend(match prologue::movies::sections(records, deleted) {
+                        Ok(sections) => sections,
+                        Err(error) => return self.refuse_rpc(error, body),
+                    });
+                    responses.extend(calls);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => return self.refuse_rpc(error, body),
             }
             if let Some(content) = self.prologue.as_deref() {
                 match prologue::finale::input(
@@ -3589,6 +3659,43 @@ impl Listener for PlayerListener {
                 if !sequences.is_complete(participant) {
                     continue;
                 }
+                if participants.composite_selected(participant) {
+                    // The load selected the garage composite at its
+                    // BeginGarageState Enter: hold Composite State for it.
+                    let (Some(composite), Some(seconds)) =
+                        (&composite_content, self.event_seconds(self.world_ms))
+                    else {
+                        continue;
+                    };
+                    let owner = nfs_world::sequences::Owner {
+                        connection: HOST_SELECTOR as u8,
+                        persona: self.persona,
+                        participant,
+                    };
+                    match garage_composite::start(
+                        &composite.0,
+                        &mut garage_composites,
+                        &mut players,
+                        &mut participants,
+                        sequences,
+                        owner,
+                        seconds,
+                    ) {
+                        Ok(Some((section, replies))) => {
+                            if !entry_admitted(&section, &replies) {
+                                return self.refuse(replication::Error::Bound);
+                            }
+                            tracing::info!(
+                                participant,
+                                "owned waiting-for-garage sequence completed; garage composite holds Composite State"
+                            );
+                            entries.push((section, replies));
+                        }
+                        Ok(None) => blocked.push(participant),
+                        Err(error) => return self.refuse(error),
+                    }
+                    continue;
+                }
                 match participants.enter_customization(participant) {
                     nfs_world::participants::Outcome::Advanced(chain) => {
                         entered.push(participant);
@@ -3914,6 +4021,7 @@ impl Listener for PlayerListener {
         self.intro_modes = intro_modes;
         self.intro_movies = intro_movies;
         self.intro_composites = intro_composites;
+        self.garage_composites = garage_composites;
         self.pending_intro_presentation
             .extend(deferred_presentation);
         for (participant, key) in collectible_accepts {

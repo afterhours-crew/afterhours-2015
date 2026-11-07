@@ -40,6 +40,10 @@ impl PlayerListener {
             .inspect_err(|error| {
                 tracing::warn!(?error, world_ms, "active story invitation update rejected");
             })?;
+        self.advance_garage_composites(world_ms)
+            .inspect_err(|error| {
+                tracing::warn!(?error, world_ms, "garage composite update rejected");
+            })?;
         self.advance_unlock_notifications(world_ms)
             .inspect_err(|error| {
                 tracing::warn!(?error, world_ms, "unlock notification update rejected");

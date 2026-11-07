@@ -39,7 +39,18 @@ impl Content {
         parent: Asset,
         capability: &str,
     ) -> Result<Self, nfs_content::Error> {
-        let data = composite::extract(index, capability)?;
+        Self::prepare_in(index, parent, capability, composite::Root::Intro)
+    }
+    /// A composite mission of `capability` under the participant-logic root
+    /// `owner`, whose ghost asset is `parent` (the prologue: the intro root;
+    /// build01: the main progression root, E1288 research round 4).
+    pub fn prepare_in(
+        index: &mut AssetIndex,
+        parent: Asset,
+        capability: &str,
+        owner: composite::Root,
+    ) -> Result<Self, nfs_content::Error> {
+        let data = composite::extract_in(index, capability, owner)?;
         let signals = sequences::direct_stop_signals(index, &data.sequence.blueprint)?;
         if signals.is_empty() {
             return Err(nfs_content::Error::Content(
@@ -65,6 +76,13 @@ impl Content {
             parent,
             fallback_seconds,
         })
+    }
+    /// Whether `ghost` is a root entity of the participant-logic asset the
+    /// completion signal addresses.
+    pub fn is_parent(&self, players: &Players, ghost: u16) -> bool {
+        matches!(players.objects().get(ghost).map(|o| &o.initial),
+            Some(Initial::Entity { prefix, fields }) if prefix.asset == self.parent
+                && matches!(fields.first(), Some(entity::Initial::Root { .. })))
     }
 }
 #[derive(Clone, Debug)]
@@ -375,5 +393,57 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+    /// Installed content (gated on `AFTERHOURS_GAME_DIR`; skipped without
+    /// it): build01's garage composite prepares as the server prepares it at
+    /// start, with the FMV invitation that enables it (E1288 research round
+    /// 4, build01 composite; story-save 5.7.4/5.7.5 lifted).
+    #[test]
+    fn installed_build01_garage_composite_prepares_with_its_invitation() {
+        let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+            eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+            return;
+        };
+        let mut index =
+            AssetIndex::open(std::path::Path::new(&dir), &nfs_content::Options::default()).unwrap();
+        let parent = Asset {
+            bundle: 4,
+            type_id: 8,
+            local_index: 0,
+        };
+        let content = Content::prepare_in(
+            &mut index,
+            parent,
+            crate::messages::OUT_DRIVING_COMPOSITE,
+            composite::Root::Main,
+        )
+        .unwrap();
+        assert_eq!(content.data.objective, 2_487_719_897_360_022_866);
+        assert_eq!(
+            (
+                content.data.completion.entity,
+                content.data.completion.event
+            ),
+            (64, 21_758_796)
+        );
+        assert!(content.fallback_seconds > 0. && content.fallback_seconds <= 600.);
+        // The prepared content round-trips through its validated form.
+        let json = serde_json::to_string(&content).unwrap();
+        let back: Content = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.data, content.data);
+        let senders = index
+            .out_driving_messages(
+                &crate::messages::OUT_DRIVING
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect(),
+            )
+            .unwrap();
+        assert_eq!(senders.len(), 1);
+        assert_eq!(senders[0].objective, content.data.objective);
+        crate::messages::Content::prepare(&mut index)
+            .unwrap()
+            .with_out_driving(senders)
+            .unwrap();
     }
 }

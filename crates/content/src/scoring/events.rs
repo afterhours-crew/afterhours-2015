@@ -16,6 +16,27 @@ use std::collections::BTreeMap;
 /// Scene topology includes linked shape data and client-only reference nodes.
 /// Its inventory bound is independent of the executable per-graph node bound.
 pub const MAX_SCENE_NODES: usize = crate::scenes::MAX_GRAPH_OBJECTS;
+/// Node bound of a participant-logic topology that is read only for
+/// identities (EventSync bindings, completion paths) and never built into a
+/// dispatcher. The installed main progression root composes 7,638 nodes
+/// (6,953 graph rows plus 685 prefab interfaces) with its largest EventSync
+/// node at index 6,936 (E1288 research round 4, build01 composite 1.2);
+/// 8,192 is the smallest power of two above both. Executable graphs keep
+/// [`events::MAX_NODES`]; the connection budget stays
+/// [`events::MAX_CONNECTIONS`] (that root visits 14,997 rows).
+pub const MAX_TOPOLOGY_NODES: usize = 8_192;
+
+/// Which bounds and rows a composition read uses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Scope {
+    /// A graph that may be built into a dispatcher: the executable bounds.
+    Executable,
+    /// A participant-logic root read only for identities: the larger node
+    /// bound, the executable connection budget.
+    Topology,
+    /// A scene inventory, including linked shape data.
+    Scene,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize, serde::Deserialize)]
 pub struct Identity {
@@ -222,7 +243,20 @@ pub(crate) fn read<S: Source>(source: &mut S, blueprint: &str) -> Result<Composi
 /// A separately owned scene retains its enclosing subworld occurrence path.
 /// Its root interface has no local parent; the scene owner binds that boundary.
 pub(crate) fn read_at<S: Source>(source: &mut S, root: Site) -> Result<Composition, Error> {
-    read_scoped(source, root, false)
+    read_scoped(source, root, Scope::Executable)
+}
+
+/// The composition [`read`] gives, under [`MAX_TOPOLOGY_NODES`]. The result
+/// is for identity lookups only: its dispatcher refuses more than
+/// [`events::MAX_NODES`] nodes.
+pub(crate) fn read_topology<S: Source>(
+    source: &mut S,
+    blueprint: &str,
+) -> Result<Composition, Error> {
+    if blueprint.is_empty() || blueprint.len() > 512 {
+        return Err(bad("scoring blueprint name"));
+    }
+    read_scoped(source, Site::root(blueprint), Scope::Topology)
 }
 
 /// Scene links can address data that is not constructed from Objects (for
@@ -232,15 +266,16 @@ pub(crate) fn read_scene<S: Source>(source: &mut S, root: Site) -> Result<Compos
     read_scoped(
         &mut crate::graph::scenes::ServerScene { source },
         root,
-        true,
+        Scope::Scene,
     )
 }
 
-fn read_scoped<S: Source>(source: &mut S, root: Site, scene: bool) -> Result<Composition, Error> {
-    let limit = if scene {
-        MAX_SCENE_NODES
-    } else {
-        events::MAX_NODES
+fn read_scoped<S: Source>(source: &mut S, root: Site, scope: Scope) -> Result<Composition, Error> {
+    let scene = scope == Scope::Scene;
+    let limit = match scope {
+        Scope::Executable => events::MAX_NODES,
+        Scope::Topology => MAX_TOPOLOGY_NODES,
+        Scope::Scene => MAX_SCENE_NODES,
     };
     let mut graph = Graph::new(source);
     let rows = graph.read(root.clone())?;
@@ -442,6 +477,12 @@ impl AssetIndex {
     /// boundaries. Does not validate node semantics or activate participants.
     pub fn scoring_events(&mut self, blueprint: &str) -> Result<Composition, Error> {
         read(&mut self.assets, blueprint)
+    }
+    /// The same topology under [`MAX_TOPOLOGY_NODES`], for identity lookups
+    /// in a participant-logic root that is not executed from this read (the
+    /// main progression root's composite completion signal).
+    pub fn scoring_topology(&mut self, blueprint: &str) -> Result<Composition, Error> {
+        read_topology(&mut self.assets, blueprint)
     }
 }
 

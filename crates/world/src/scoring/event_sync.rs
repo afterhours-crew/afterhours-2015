@@ -28,27 +28,45 @@ pub struct Router {
     ghost: u16,
     nodes: BTreeMap<(u32, u32), u16>,
 }
-impl Router {
-    pub fn new(ghost: u16, bindings: &[Binding]) -> Result<Self, Error> {
-        if ghost == 0 || ghost > 8191 || bindings.len() > MAX_NODES {
+/// The identity table of `bindings` whose nodes lie below `max_nodes`.
+fn table(bindings: &[Binding], max_nodes: usize) -> Result<BTreeMap<(u32, u32), u16>, Error> {
+    if bindings.len() > max_nodes {
+        return Err(Error::Bound);
+    }
+    let mut nodes = BTreeMap::new();
+    for binding in bindings {
+        if binding.entity == 0
+            || binding.entity > 0x7ff_ffff
+            || binding.event > 0x1ff_ffff
+            || usize::from(binding.node) >= max_nodes
+        {
             return Err(Error::Bound);
         }
-        let mut nodes = BTreeMap::new();
-        for binding in bindings {
-            if binding.entity == 0
-                || binding.entity > 0x7ff_ffff
-                || binding.event > 0x1ff_ffff
-                || usize::from(binding.node) >= MAX_NODES
-            {
-                return Err(Error::Bound);
-            }
-            if nodes
-                .insert((binding.entity, binding.event), binding.node)
-                .is_some()
-            {
-                return Err(Error::InvalidGraph);
-            }
+        if nodes
+            .insert((binding.entity, binding.event), binding.node)
+            .is_some()
+        {
+            return Err(Error::InvalidGraph);
         }
+    }
+    Ok(nodes)
+}
+
+/// Validate the wire identities of a non-executable topology's bindings
+/// (the same checks as [`Router::new`]) under its own node bound, without
+/// building a router. A participant-logic root read only for identities can
+/// place an EventSync above [`MAX_NODES`] (installed main progression: node
+/// 6,936).
+pub fn validate(bindings: &[Binding], max_nodes: usize) -> Result<(), Error> {
+    table(bindings, max_nodes).map(drop)
+}
+
+impl Router {
+    pub fn new(ghost: u16, bindings: &[Binding]) -> Result<Self, Error> {
+        if ghost == 0 || ghost > 8191 {
+            return Err(Error::Bound);
+        }
+        let nodes = table(bindings, MAX_NODES)?;
         Ok(Self { ghost, nodes })
     }
     /// `players` is the sending connection's validated local-player table.
@@ -134,5 +152,37 @@ mod tests {
         }
         assert!(Router::new(41, &[bindings[0]; 2]).is_err());
         assert!(Router::new(0, &bindings).is_err());
+    }
+    #[test]
+    fn topology_validation_has_its_own_node_bound_and_the_router_keeps_the_executable_one() {
+        let high = Binding {
+            entity: 64,
+            event: 21_758_796,
+            node: 6936,
+        };
+        assert_eq!(Router::new(1, &[high]).unwrap_err(), Error::Bound);
+        validate(&[high], 8192).unwrap();
+        assert_eq!(validate(&[high], 6936), Err(Error::Bound));
+        assert_eq!(validate(&[high, high], 8192), Err(Error::InvalidGraph));
+        assert_eq!(validate(&[high; 2], 1), Err(Error::Bound));
+        for bad in [
+            Binding { entity: 0, ..high },
+            Binding {
+                entity: 0x800_0000,
+                ..high
+            },
+            Binding {
+                event: 0x200_0000,
+                ..high
+            },
+        ] {
+            assert_eq!(validate(&[bad], 8192), Err(Error::Bound));
+        }
+        let low = Binding { node: 4095, ..high };
+        assert!(Router::new(1, &[low]).is_ok());
+        assert_eq!(
+            Router::new(1, &vec![low; MAX_NODES + 1]).unwrap_err(),
+            Error::Bound
+        );
     }
 }

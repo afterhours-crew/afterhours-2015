@@ -92,12 +92,23 @@ pub fn extract_in(
 ) -> Result<Composite, Error> {
     let located = locate(index, capability, owner)?;
     let progression = index.identity.progression.clone();
-    let blueprint = match owner {
-        Root::Intro => &progression.intro,
-        Root::Main => &progression.main,
+    let (composition, signals) = match owner {
+        Root::Intro => {
+            let blueprint = &progression.intro;
+            let composition = index.scoring_events(blueprint)?;
+            let signals = index.scoring_event_sync(blueprint, &composition)?;
+            (composition, signals)
+        }
+        // The main root composes 7,638 nodes, beyond the executable bound;
+        // only its identities are needed here, so it is read as topology
+        // (E1288 research round 4, build01 composite 1.2).
+        Root::Main => {
+            let blueprint = &progression.main;
+            let composition = index.scoring_topology(blueprint)?;
+            let signals = index.scoring_topology_event_sync(blueprint, &composition)?;
+            (composition, signals)
+        }
     };
-    let composition = index.scoring_events(blueprint)?;
-    let signals = index.scoring_event_sync(blueprint, &composition)?;
     Ok(Composite {
         objective: located.objective,
         sequence: located.sequence,

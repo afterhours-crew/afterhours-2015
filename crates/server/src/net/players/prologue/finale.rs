@@ -13,6 +13,25 @@ pub(in crate::net::players) fn signal(
     message: &nfs_world::logic::Message,
     calls: &mut Vec<HostRpc>,
 ) -> Result<bool, replication::Error> {
+    signal_with(
+        content.final_composite.as_ref(),
+        composites,
+        players,
+        persona,
+        message,
+        calls,
+    )
+}
+
+/// [`signal`] for the composites of one prepared `composite` content.
+pub(in crate::net::players) fn signal_with(
+    composite: Option<&crate::prologue::composite::Content>,
+    composites: &mut Composites,
+    players: &Players,
+    persona: u64,
+    message: &nfs_world::logic::Message,
+    calls: &mut Vec<HostRpc>,
+) -> Result<bool, replication::Error> {
     let nfs_world::logic::Message::Reached { target, .. } = message else {
         return Ok(false);
     };
@@ -22,10 +41,7 @@ pub(in crate::net::players) fn signal(
         }
         if target.ghost == active.ghost() {
             if let Some(stop) = active.signal(
-                content
-                    .final_composite
-                    .as_ref()
-                    .ok_or(replication::Error::Unsupported)?,
+                composite.ok_or(replication::Error::Unsupported)?,
                 players,
                 message,
             )? {
@@ -46,6 +62,26 @@ pub(in crate::net::players) fn input(
     participants: &mut Lifecycle,
     persona: u64,
     body: BitSpan<'_>,
+) -> Result<Option<Output>, replication::Error> {
+    input_with(
+        composites,
+        players,
+        participants,
+        persona,
+        body,
+        Lifecycle::intro_final_composite_complete,
+    )
+}
+
+/// [`input`] whose native completion advances the participant with
+/// `complete` (the prologue's final composite or an ordinary garage load's).
+pub(in crate::net::players) fn input_with(
+    composites: &mut Composites,
+    players: &mut Players,
+    participants: &mut Lifecycle,
+    persona: u64,
+    body: BitSpan<'_>,
+    complete: fn(&mut Lifecycle, u16) -> Outcome,
 ) -> Result<Option<Output>, replication::Error> {
     if composites.is_empty() {
         return Ok(None);
@@ -78,9 +114,7 @@ pub(in crate::net::players) fn input(
     let Some(deleted) = active.completed(players, call)? else {
         return Ok(Some((vec![], vec![])));
     };
-    let Outcome::Advanced(chain) =
-        participants.intro_final_composite_complete(active.owner().participant)
-    else {
+    let Outcome::Advanced(chain) = complete(participants, active.owner().participant) else {
         return Err(replication::Error::Shape);
     };
     Ok(Some((

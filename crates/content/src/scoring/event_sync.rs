@@ -16,6 +16,17 @@ fn read<S: Source>(
     blueprint: &str,
     composition: &Composition,
 ) -> Result<Vec<Binding>, Error> {
+    read_bounded(source, blueprint, composition, None)
+}
+
+/// `topology` is the node bound of a composition read only for identities
+/// (`events::MAX_TOPOLOGY_NODES`); `None` validates as the executable router.
+fn read_bounded<S: Source>(
+    source: &mut S,
+    blueprint: &str,
+    composition: &Composition,
+    topology: Option<usize>,
+) -> Result<Vec<Binding>, Error> {
     if composition.buses.len() != composition.bus_entities.len() {
         return Err(bad("event sync bus table"));
     }
@@ -50,7 +61,11 @@ fn read<S: Source>(
         });
     }
     // Validate identity collisions independently of the eventual instance ghost.
-    nfs_world::scoring::event_sync::Router::new(1, &bindings).map_err(|e| bad(&e.to_string()))?;
+    match topology {
+        None => nfs_world::scoring::event_sync::Router::new(1, &bindings).map(drop),
+        Some(max_nodes) => nfs_world::scoring::event_sync::validate(&bindings, max_nodes),
+    }
+    .map_err(|e| bad(&e.to_string()))?;
     Ok(bindings)
 }
 impl AssetIndex {
@@ -60,6 +75,21 @@ impl AssetIndex {
         composition: &Composition,
     ) -> Result<Vec<Binding>, Error> {
         read(&mut self.assets, blueprint, composition)
+    }
+    /// EventSync identities of a [`AssetIndex::scoring_topology`]
+    /// composition, validated under `events::MAX_TOPOLOGY_NODES` (the
+    /// installed main progression places one at node 6,936).
+    pub fn scoring_topology_event_sync(
+        &mut self,
+        blueprint: &str,
+        composition: &Composition,
+    ) -> Result<Vec<Binding>, Error> {
+        read_bounded(
+            &mut self.assets,
+            blueprint,
+            composition,
+            Some(super::events::MAX_TOPOLOGY_NODES),
+        )
     }
 }
 
@@ -116,5 +146,71 @@ mod tests {
         assert!(read(&mut source, "a", &composition).is_err());
         composition.bus_entities.clear();
         assert!(read(&mut source, "a", &composition).is_err());
+    }
+    /// The executable router refuses an EventSync at node 4,096 or above; a
+    /// topology read (E1288 round 4 build01 composite: main progression's
+    /// largest EventSync node is 6,936) validates under its own bound.
+    #[test]
+    fn a_topology_composition_validates_event_sync_nodes_above_the_executable_bound() {
+        use super::super::events::{MAX_TOPOLOGY_NODES, Node};
+        let mut source = Memory::default();
+        source.put(
+            "a",
+            0,
+            "ParticipantLogicBlueprint",
+            &[("Objects", Value::Array(vec![local(1)]))],
+        );
+        source.put(
+            "a",
+            1,
+            "EventSyncEntityData",
+            &[("Flags", Value::UInt32(0x0000_0040))],
+        );
+        let root = Identity {
+            asset: "a".into(),
+            index: 0,
+            instances: vec![],
+        };
+        let filler = |index| Node {
+            identity: Identity {
+                asset: "filler".into(),
+                index,
+                instances: vec![],
+            },
+            class: "test".into(),
+            listeners: None,
+            forward: None,
+        };
+        let mut nodes: Vec<_> = (0..nfs_world::scoring::events::MAX_NODES)
+            .map(filler)
+            .collect();
+        nodes.push(Node {
+            identity: Identity {
+                index: 1,
+                ..root.clone()
+            },
+            class: "EventSyncEntityData".into(),
+            listeners: None,
+            forward: None,
+        });
+        let composition = Composition {
+            nodes,
+            buses: vec![root],
+            bus_entities: vec![Some(64)],
+            connections: vec![],
+            properties: vec![],
+            links: vec![],
+        };
+        assert!(read(&mut source, "a", &composition).is_err());
+        let expected = vec![Binding {
+            entity: 64,
+            event: 64,
+            node: 4096,
+        }];
+        assert_eq!(
+            read_bounded(&mut source, "a", &composition, Some(MAX_TOPOLOGY_NODES)).unwrap(),
+            expected
+        );
+        assert!(read_bounded(&mut source, "a", &composition, Some(4096)).is_err());
     }
 }

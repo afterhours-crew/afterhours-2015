@@ -91,6 +91,70 @@ fn scene_topology_inventory_has_a_separate_finite_bound_from_executable_graphs()
     );
 }
 
+/// The installed main progression root composes 7,638 nodes, beyond the
+/// executable bound (E1288 round 4 build01 composite 1.2): its identity read
+/// has its own node bound, keeps the executable connection budget and adds
+/// no scene link rows.
+#[test]
+fn participant_logic_topology_has_its_own_node_bound_and_the_executable_budget() {
+    let mut memory = Memory::default();
+    for index in 1..=MAX_TOPOLOGY_NODES {
+        memory.put("logic", index, "BoolEntityData", &[]);
+    }
+    let root = |memory: &mut Memory, count: usize, events: Vec<Value>| {
+        memory.put(
+            "logic",
+            0,
+            "ParticipantLogicBlueprint",
+            &[
+                ("Objects", Value::Array((1..count).map(local).collect())),
+                ("Interface", Value::Pointer(Pointer::Null)),
+                ("EventConnections", Value::Array(events)),
+                ("PropertyConnections", Value::Array(vec![])),
+                ("LinkConnections", Value::Array(vec![])),
+                ("Flags", Value::UInt16(0)),
+            ],
+        );
+    };
+    // 7,638 nodes (the root and 7,637 objects), as installed.
+    root(&mut memory, 7_638, vec![edge(1, 10, 7_637, 12, 3)]);
+    assert!(
+        read(&mut memory, "logic")
+            .unwrap_err()
+            .to_string()
+            .contains("event node bound 4096")
+    );
+    let topology = read_topology(&mut memory, "logic").unwrap();
+    assert_eq!(topology.nodes.len(), 7_638);
+    assert_eq!(topology.connections.len(), 1);
+    assert_eq!(topology.connections[0].target.node, 7_637);
+    assert!(topology.dispatcher().is_err());
+    root(&mut memory, MAX_TOPOLOGY_NODES, vec![]);
+    assert_eq!(
+        read_topology(&mut memory, "logic").unwrap().nodes.len(),
+        MAX_TOPOLOGY_NODES
+    );
+    root(&mut memory, MAX_TOPOLOGY_NODES + 1, vec![]);
+    assert!(
+        read_topology(&mut memory, "logic")
+            .unwrap_err()
+            .to_string()
+            .contains("event node bound 8192")
+    );
+    root(
+        &mut memory,
+        8,
+        vec![edge(1, 10, 2, 12, 3); events::MAX_CONNECTIONS + 1],
+    );
+    assert!(
+        read_topology(&mut memory, "logic")
+            .unwrap_err()
+            .to_string()
+            .contains("composition connection bound 16384")
+    );
+    assert!(read_topology(&mut memory, "").is_err());
+}
+
 #[test]
 fn client_widget_children_do_not_enter_the_server_scene_graph() {
     let mut memory = setup();

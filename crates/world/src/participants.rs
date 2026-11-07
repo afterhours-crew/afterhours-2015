@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_PARTICIPANTS: usize = 128;
 
+mod garage_composite;
 pub mod intro;
 pub mod membership;
 
@@ -252,6 +253,9 @@ pub enum Stage {
     IntroCarSelection,
     IntroComposite,
     LoadingGarage,
+    /// A selected garage composite sequence holds Composite State until its
+    /// native completion (the career intro instance held it 112.4 s).
+    GarageComposite,
     EntryBlocked,
     Customization,
     /// Garage exit requested; the client loads the world (startup state 77).
@@ -483,6 +487,12 @@ pub struct Lifecycle {
     /// seg03 and E1026 1118.936 s, answered in 300-408 ms). While the box is
     /// enabled its automatic request on approach is only the prompt.
     entry_box_off: BTreeSet<u16>,
+    /// Participants whose garage composite mission is enabled, as the owner
+    /// last reported from committed state (`garage_composite`).
+    composite_enabled: BTreeSet<u16>,
+    /// Participants whose current garage load selected the composite at its
+    /// BeginGarageState Enter (`garage_composite`).
+    composite_selected: BTreeSet<u16>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Outcome {
@@ -597,6 +607,9 @@ impl Lifecycle {
             Stage::IntroEnteringGarage => Stage::IntroLoadingGarage,
             _ => return Outcome::Repeated,
         };
+        let ordinary = *stage == Stage::LoadingGarage;
+        // BeginGarageState is entered below: the garage composite selection.
+        self.select_composite(participant, ordinary);
         let mut path = vec![r.sequence];
         path.extend(r.finishing);
         path.extend([b.begin_garage, b.loading_garage]);
@@ -760,6 +773,8 @@ impl Lifecycle {
             return Vec::new();
         }
         *stage = Stage::LoadingGarage;
+        // BeginGarageState is entered below: the garage composite selection.
+        self.select_composite(participant, true);
         self.membership.path(
             participant,
             &[
@@ -840,6 +855,11 @@ impl Lifecycle {
             return Outcome::Repeated;
         };
         if *stage != Stage::LoadingGarage {
+            return Outcome::Repeated;
+        }
+        if self.composite_selected.contains(&participant) {
+            // Composite State is held for the selected sequence; its owner
+            // advances the participant (`garage_composite_ready`).
             return Outcome::Repeated;
         }
         let entry = self.entries.get(&participant).copied().unwrap_or_default();

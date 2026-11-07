@@ -1037,3 +1037,172 @@ fn the_return_rebinds_the_car_slot_with_its_item_and_tags_the_empty_slots() {
         .is_err()
     );
 }
+
+/// E1288 research round 4, build01 composite: the garage composite is
+/// selected at the BeginGarageState Enter of an enabled participant, holds
+/// Composite State instead of passing it in one frame, and is left on its
+/// owner's completion before the teleport and customization.
+#[test]
+fn a_selected_garage_composite_holds_composite_state_until_its_completion() {
+    let b = bindings();
+    let mut model = ready();
+    model.set_composite_enabled(8, true);
+    loading_garage(&mut model, 8);
+    loading_garage(&mut model, 9);
+    assert!(model.composite_selected(8));
+    assert!(!model.composite_selected(9));
+    // Held: no one-frame Composite pass for the selected participant.
+    let before = model.clone();
+    assert_eq!(model.enter_customization(8), Outcome::Repeated);
+    assert_eq!(model, before);
+    assert_eq!(model.stage(8), Some(Stage::LoadingGarage));
+    // Another participant's ordinary load is unchanged.
+    assert!(matches!(model.enter_customization(9), Outcome::Advanced(c) if c.len() == 6));
+    assert_eq!(
+        model.garage_composite_ready(9, b.composite),
+        Outcome::Unsupported
+    );
+    let before = model.clone();
+    assert_eq!(
+        model.garage_composite_ready(8, b.customization),
+        Outcome::Unsupported
+    );
+    assert_eq!(model.garage_composite_complete(8), Outcome::Unsupported);
+    assert_eq!(model, before);
+    let selector = |outcome: Outcome| {
+        let Outcome::Advanced(chain) = outcome else {
+            panic!("advanced: {outcome:?}");
+        };
+        chain
+            .iter()
+            .map(|n| {
+                assert!(n.encode().is_ok());
+                assert_eq!(n.participant, 8);
+                (n.endpoint.selector, n.call.method())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        selector(model.garage_composite_ready(8, b.composite)),
+        [(b.loading_garage.selector, 1), (b.composite.selector, 0)]
+    );
+    assert_eq!(model.stage(8), Some(Stage::GarageComposite));
+    assert!(model.waiting_garage().is_empty());
+    assert!(!model.in_customization().contains(&8));
+    assert_eq!(
+        model.garage_composite_ready(8, b.composite),
+        Outcome::Repeated
+    );
+    assert_eq!(model.enter_customization(8), Outcome::Repeated);
+    assert_eq!(
+        selector(model.garage_composite_complete(8)),
+        [
+            (b.composite.selector, 1),
+            (b.initial_teleport.selector, 0),
+            (b.initial_teleport.selector, 1),
+            (b.customization.selector, 0),
+        ]
+    );
+    assert_eq!(model.stage(8), Some(Stage::Customization));
+    assert!(!model.composite_selected(8));
+    assert_eq!(model.garage_composite_complete(8), Outcome::Repeated);
+    assert_eq!(model.in_customization(), vec![8, 9]);
+}
+
+#[test]
+fn a_disabled_or_blocked_garage_composite_selects_nothing_or_blocks_like_customization() {
+    let b = bindings();
+    let mut model = ready();
+    model.set_composite_enabled(8, true);
+    model.set_composite_enabled(8, false);
+    loading_garage(&mut model, 8);
+    assert!(!model.composite_selected(8));
+    assert_eq!(
+        model.garage_composite_ready(8, b.composite),
+        Outcome::Unsupported
+    );
+    assert!(matches!(model.enter_customization(8), Outcome::Advanced(c) if c.len() == 6));
+    let mut model = ready();
+    model.set_composite_enabled(8, true);
+    loading_garage(&mut model, 8);
+    model
+        .set_entry(
+            8,
+            Entry {
+                pending_videos: 1,
+                pending_item_updates: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        model.garage_composite_ready(8, b.composite),
+        Outcome::Unsupported
+    );
+    assert_eq!(model.stage(8), Some(Stage::EntryBlocked));
+}
+
+/// The mission has no once-only latch: each ordinary BeginGarageState Enter
+/// re-reads the gate, so a later enabled return selects again and a return
+/// after the gate closed selects nothing. The gate is read at the entry
+/// only: opening it inside a load does not select that load (the recorded
+/// divergence, official content would complete on the Composite leave).
+#[test]
+fn every_enabled_begin_garage_entry_selects_and_only_at_the_entry() {
+    let b = bindings();
+    let mut model = ready();
+    let ep = |selector| Endpoint {
+        scene: 4,
+        selector,
+        serial: Serial::new(2).unwrap(),
+    };
+    model.returning = Some(ReturnBindings {
+        request: ep(100),
+        free_roam: ep(1),
+        preparing: [61, 63, 65, 73].map(ep),
+        sequence: ep(67),
+        finishing: [68, 70, 60].map(ep),
+    });
+    loading_garage(&mut model, 8);
+    // Opened inside the boot load: this load is not selected.
+    model.set_composite_enabled(8, true);
+    assert!(!model.composite_selected(8));
+    assert!(matches!(model.enter_customization(8), Outcome::Advanced(_)));
+    let ret = |model: &mut Lifecycle| {
+        model.stages.insert(8, Stage::ReturningToGarage);
+        let Outcome::Advanced(chain) = model.returned_to_garage(8) else {
+            panic!("return");
+        };
+        assert!(
+            chain
+                .iter()
+                .any(|n| n.endpoint == b.begin_garage && n.call == Call::Enter)
+        );
+    };
+    for _ in 0..2 {
+        ret(&mut model);
+        assert!(model.composite_selected(8));
+        assert_eq!(model.enter_customization(8), Outcome::Repeated);
+        assert!(matches!(
+            model.garage_composite_ready(8, b.composite),
+            Outcome::Advanced(_)
+        ));
+        // Closing the gate inside the load keeps this load's selection.
+        model.set_composite_enabled(8, false);
+        assert!(model.composite_selected(8));
+        assert!(matches!(
+            model.garage_composite_complete(8),
+            Outcome::Advanced(_)
+        ));
+        model.set_composite_enabled(8, true);
+    }
+    model.set_composite_enabled(8, false);
+    ret(&mut model);
+    assert!(!model.composite_selected(8));
+    assert!(matches!(model.enter_customization(8), Outcome::Advanced(c) if c.len() == 6));
+    // The prologue's own garage return never selects it.
+    model.set_composite_enabled(8, true);
+    model.stages.insert(8, Stage::IntroEnteringGarage);
+    assert!(matches!(model.returned_to_garage(8), Outcome::Advanced(_)));
+    assert_eq!(model.stage(8), Some(Stage::IntroLoadingGarage));
+    assert!(!model.composite_selected(8));
+}

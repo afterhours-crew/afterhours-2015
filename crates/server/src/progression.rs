@@ -240,7 +240,22 @@ pub struct Content {
     /// goes through the account worker before any new objective is published.
     pub objective_delays: Vec<nfs_content::progression::delays::Delay>,
     pub objective_results: Vec<nfs_content::progression::results::Completion>,
+    /// The main-story garage composite video mission (installed build01,
+    /// the only completer of `BuildFMV02`), attached only together with the
+    /// out-driving invitation that enables it (E1288 story-save 5.7.4/5.7.5,
+    /// research round 4 build01 composite).
+    pub garage_composite: Option<GarageComposite>,
 }
+/// The shared garage composite content, compared by identity (it holds a
+/// float fallback timer).
+#[derive(Clone, Debug)]
+pub struct GarageComposite(pub std::sync::Arc<crate::prologue::composite::Content>);
+impl PartialEq for GarageComposite {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for GarageComposite {}
 /// The shared tutorial content, compared by identity (it holds float delays).
 #[derive(Clone, Debug)]
 pub struct Tutorials(pub std::sync::Arc<crate::tutorials::Content>);
@@ -295,6 +310,28 @@ impl Content {
         self.messages = Some(std::sync::Arc::new(messages));
         self
     }
+    /// Attach the main-story garage composite after the messages: its
+    /// objective must be a main objective with an out-driving invitation
+    /// (that invitation's read enables the mission).
+    pub fn with_garage_composite(
+        mut self,
+        composite: crate::prologue::composite::Content,
+    ) -> Result<Self, Failure> {
+        let objective = composite.data.objective;
+        if !self
+            .catalog
+            .objective_ids(Branch::Main)
+            .contains(&objective)
+            || !self
+                .messages
+                .as_ref()
+                .is_some_and(|m| m.out_driving.iter().any(|s| s.objective == objective))
+        {
+            return Err(Failure::ProfileConfig);
+        }
+        self.garage_composite = Some(GarageComposite(std::sync::Arc::new(composite)));
+        Ok(self)
+    }
     /// Attach the installed debug-print Hide events (bounded).
     pub fn with_debug_hides(mut self, hides: Vec<(u32, u32)>) -> Result<Self, Failure> {
         if hides.len() > MAX_DEBUG_HIDES {
@@ -330,6 +367,7 @@ impl Content {
             activities: None,
             objective_delays: Vec::new(),
             objective_results: Vec::new(),
+            garage_composite: None,
         }
     }
 }

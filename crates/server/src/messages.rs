@@ -96,6 +96,9 @@ pub const REMINDERS: [&str; 3] = [
 /// composite video mission, the only completer of `BuildFMV02`; the server
 /// registers the sender only together with that mission.
 pub const OUT_DRIVING: [&str; 1] = ["gameplay/progression/messages/build_01_pho_invitefmv_01"];
+/// The capability whose composite video mission the [`OUT_DRIVING`]
+/// invitation enables (progression `#17`; E1288 research round 4).
+pub const OUT_DRIVING_COMPOSITE: &str = "gameplay/progression/missionchapters/build01";
 pub const ACTIVE_INVITATIONS: [&str; 3] = [
     "gameplay/progression/messages/build_01_obj01_pho_invite_01",
     "gameplay/progression/messages/build_05_obj04_pho_invite_01",
