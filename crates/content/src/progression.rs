@@ -18,7 +18,7 @@ use crate::graph;
 mod rules;
 #[cfg(test)]
 mod tests;
-pub(crate) use extract::build;
+pub use extract::build;
 pub use rules::Rules;
 const BUILD: &str = nfs_services::SUPPORTED_BUILD_SHA256;
 pub const FORMAT: &str = "nfs-progression-entities";

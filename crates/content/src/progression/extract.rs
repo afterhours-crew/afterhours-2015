@@ -398,7 +398,9 @@ fn bindings(
     }
     Ok(result)
 }
-pub(crate) fn build(index: &mut AssetIndex, fingerprint: &str) -> Result<Vec<u8>, Error> {
+/// The `progression_content` output of one installation (the bytes the
+/// install-content cache stores and the server loads).
+pub fn build(index: &mut AssetIndex, fingerprint: &str) -> Result<Vec<u8>, Error> {
     let rules = Rules::from_json(&index.identity.progression.to_json())?;
     let scene_rules = index.identity.scenes.clone();
     let startup = index.startup_entries(&scene_rules.level)?;

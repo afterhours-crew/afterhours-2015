@@ -453,9 +453,31 @@ mod tests {
             .unwrap();
         assert_eq!(senders.len(), 1);
         assert_eq!(senders[0].objective, content.data.objective);
-        crate::messages::Content::prepare(&mut index)
+        let messages = crate::messages::Content::prepare(&mut index)
             .unwrap()
             .with_out_driving(senders)
             .unwrap();
+        // The startup attachment (cli.rs): the installation's prepared
+        // progression content (format 2), its messages with the out-driving
+        // sender, then the composite, gated on main ghost field 150.
+        let bytes = nfs_content::progression::build(&mut index, &"00".repeat(32)).unwrap();
+        let progression =
+            crate::progression::Content::from_json(&serde_json::from_slice(&bytes).unwrap())
+                .unwrap()
+                .with_messages(messages)
+                .with_garage_composite(content)
+                .unwrap();
+        assert_eq!(progression.garage_composite.as_ref().unwrap().1, 150);
+        // A fresh account: every modelled gate's inputs are answerable from
+        // the installed messages (no field falls back to unavailable), and
+        // every gate is closed.
+        let (_, _, snapshot) = crate::progression::tests::local();
+        let loaded = crate::progression::synced_bools::tests::tables()
+            .view(&snapshot)
+            .unwrap();
+        let values = progression.synced_bools(&loaded).unwrap();
+        assert!(values.unavailable.is_empty(), "{:?}", values.unavailable);
+        assert_eq!(values.values.len(), 108);
+        assert!(values.values.values().all(|value| !value));
     }
 }
