@@ -1,0 +1,220 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The racers' departures when a Restart or an abandon ends the human's game
+//! mode (restart-rest SPEC §5 changes 5-6, §6.1 tests 5-7), on the AI
+//! fixture of `ai`.
+use super::ai::{harness, race};
+use super::*;
+
+/// One racer's departure in queue order: game-mode calls naming it
+/// (`'m'`, selector, method), its STARTUP live-state call (`'s'`) and its
+/// reset-volume call (`'v'`).
+fn departure(delivered: &Delivered, gm: u16, racer: u16) -> Vec<(char, u16, u32)> {
+    delivered
+        .rpcs
+        .iter()
+        .filter_map(|rpc| match rpc {
+            HostRpc::GameMode(c) if c.target == gm && c.reference == Some(racer) => {
+                Some(('m', c.selector, c.method))
+            }
+            HostRpc::Participant(n) if n.participant == racer => Some(('s', 0, n.call.method())),
+            HostRpc::WorldActivation(n) if n.participant == Some(racer) => Some(('v', 0, 0)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The expected departure: the nine mode calls, with the live-state and
+/// reset-volume leaves between the parts at a Restart.
+fn expected_departure(h: &Harness, restart: bool) -> Vec<(char, u16, u32)> {
+    let mode = |state: Gm, method| {
+        h.content
+            .has_state(state)
+            .then(|| ('m', h.content.state(state) as u16, method))
+    };
+    let mut calls: Vec<_> = [
+        mode(Gm::Waypoints, 1),
+        mode(Gm::Positions, 0),
+        mode(Gm::DnfState, 0),
+        mode(Gm::DnfState, 1),
+        mode(Gm::Final, 0),
+        Some(('m', 0, 3)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if restart {
+        calls.extend([('s', 0, 1), ('v', 0, 0)]);
+    }
+    calls.extend(
+        [mode(Gm::Final, 1), mode(Gm::Main, 0), Some(('m', 0, 4))]
+            .into_iter()
+            .flatten(),
+    );
+    calls
+}
+
+/// Publish constructed positions before the choice: racer i at i + 2, the
+/// human third.
+fn publish_positions(h: &mut Harness) -> BTreeMap<u16, u16> {
+    let p = h.participant;
+    let grid = h
+        .listener
+        .event_state
+        .entries
+        .get_mut(&p)
+        .unwrap()
+        .race
+        .as_mut()
+        .unwrap()
+        .ai
+        .as_mut()
+        .unwrap();
+    let racers: Vec<u16> = grid
+        .racers
+        .members
+        .iter()
+        .map(|m| m.ids.participant)
+        .collect();
+    for (i, racer) in racers.iter().enumerate() {
+        grid.positions.insert(*racer, i as u16 + 2);
+    }
+    grid.positions.insert(p, 3);
+    grid.positions.clone()
+}
+
+fn position(delivered: &Delivered, h: &Harness, gm: u16, who: u16) -> Option<(u32, bool)> {
+    let selector = h.content.state(Gm::Positions) as u16;
+    delivered.rpcs.iter().find_map(|rpc| match rpc {
+        HostRpc::GameMode(c)
+            if c.target == gm && c.selector == selector && c.reference == Some(who) =>
+        {
+            match c.arguments {
+                Arguments::EventPosition { position, active } => Some((position, active)),
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
+
+/// SPEC restart-rest §6.1 test 5 (R5, R6, R7; E994 rows 7001-7030, E1023
+/// 25/25 rivals): at a Restart every racer gets its eleven departure calls
+/// with its last position, inactive; its actor and car go in the choice
+/// pass; its participant stays until the game mode's deletion and goes in
+/// that section; nothing joins the roaming population.
+#[test]
+fn restart_departs_and_removes_racers() {
+    let mut h = harness();
+    race(&mut h);
+    super::restart::configure(&mut h);
+    let gm = h.race().game_mode;
+    let members = h.race().ai.as_ref().unwrap().racers.members.clone();
+    assert!(!members.is_empty());
+    let positions = publish_positions(&mut h);
+    let target = h.race().logics[&Logic::Restart];
+    let chosen = h.run(5000, vec![logic(RESTART, target)]);
+    for member in &members {
+        let racer = member.ids.participant;
+        assert_eq!(
+            departure(&chosen, gm, racer),
+            expected_departure(&h, true),
+            "racer {racer}"
+        );
+        assert_eq!(
+            position(&chosen, &h, gm, racer),
+            Some((positions[&racer].into(), false))
+        );
+        assert!(chosen.deleted().contains(&member.ids.actor));
+        assert!(chosen.deleted().contains(&member.ids.vehicle));
+        assert!(h.world().get(racer).is_some(), "the participant stays");
+    }
+    assert!(h.race().ai.as_ref().unwrap().racers.members.is_empty());
+    assert!(
+        h.listener
+            .event_state
+            .delegated(&h.listener.players, h.listener.persona)
+            .is_empty()
+    );
+    let owned = h
+        .listener
+        .players
+        .ai_participants(HOST_SELECTOR as u8, h.listener.persona)
+        .unwrap();
+    assert!(
+        members
+            .iter()
+            .all(|m| owned.iter().all(|o| o.participant != m.ids.participant)),
+        "not adopted, not roaming"
+    );
+    h.run(5100, vec![]);
+    let left = h.run(5200, vec![h.leave()]);
+    let section = left
+        .sections
+        .iter()
+        .find(|s| s.deleted.contains(&gm))
+        .expect("the mode's deletion");
+    for member in &members {
+        assert!(
+            section.deleted.contains(&member.ids.participant),
+            "with the mode"
+        );
+        assert!(h.world().get(member.ids.participant).is_none());
+    }
+    assert_eq!(h.listener.event_state.restarts.len(), 1);
+}
+
+/// SPEC restart-rest §6.1 test 6 (R5a; E994 abandon rows 10008-10026,
+/// E1023 abandon 28158): an abandon sends the nine mode calls per racer,
+/// with no live-state or reset-volume leave, deletes nothing and leaves the
+/// racers to the roaming population as before.
+#[test]
+fn abandon_departs_racers_and_keeps_them_adopted() {
+    let mut h = harness();
+    race(&mut h);
+    super::restart::configure(&mut h);
+    let gm = h.race().game_mode;
+    let members = h.race().ai.as_ref().unwrap().racers.members.clone();
+    let target = h.race().logics[&Logic::Leave];
+    let chosen = h.run(5000, vec![logic(LEAVE, target)]);
+    for member in &members {
+        assert_eq!(
+            departure(&chosen, gm, member.ids.participant),
+            expected_departure(&h, false)
+        );
+        assert!(!chosen.deleted().contains(&member.ids.actor));
+        assert!(!chosen.deleted().contains(&member.ids.vehicle));
+    }
+    assert!(h.race().ai.as_ref().unwrap().racers.members.is_empty());
+    h.run(5100, vec![]);
+    let left = h.run(5200, vec![h.leave()]);
+    for member in &members {
+        assert!(!left.deleted().contains(&member.ids.participant));
+        assert!(h.world().get(member.ids.actor).is_some(), "roaming on");
+    }
+    assert!(h.listener.event_state.restarts.is_empty());
+}
+
+/// SPEC restart-rest §6.1 test 7 (R6; E994 12/12, E1023 30/30): the racers'
+/// and the human's departure positions are their last published ones, at a
+/// Restart and at an abandon (the human's was 1).
+#[test]
+fn departure_positions_carry_the_current_position() {
+    for (event, which) in [(RESTART, Logic::Restart), (LEAVE, Logic::Leave)] {
+        let mut h = harness();
+        race(&mut h);
+        super::restart::configure(&mut h);
+        let p = h.participant;
+        let gm = h.race().game_mode;
+        let positions = publish_positions(&mut h);
+        let target = h.race().logics[&which];
+        let chosen = h.run(5000, vec![logic(event, target)]);
+        for (&who, &at) in positions.iter().filter(|(who, _)| **who != p) {
+            assert_eq!(position(&chosen, &h, gm, who), Some((at.into(), false)));
+        }
+        let exits = h.run(5100, vec![]);
+        assert_eq!(position(&exits, &h, gm, p), Some((3, false)), "{event}");
+    }
+}

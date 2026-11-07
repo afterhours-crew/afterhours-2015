@@ -182,6 +182,7 @@ impl PlayerListener {
         self.players = players;
         self.participants = participants;
         self.scene_membership = scene_membership.session;
+        self.published_membership = scene_membership.published;
         self.logic_ghosts = logic_ghosts;
         self.intro_movies.insert(participant, active);
         self.outbound.extend_sections(sections);

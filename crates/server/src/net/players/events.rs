@@ -834,13 +834,13 @@ impl PlayerListener {
                     && (self.free_roam_presented.contains(p) || self.held_alive.contains_key(p))
             })
             .chain(self.crashing_event_participants().filter(|_| !state.failed))
-            // Official restart restores event subscriptions before the final
-            // FreeRoam entry. Do not wait for that entry's presentation marker,
-            // nor drop them while the session has not sent it yet: leaving
-            // would unsubscribe the start areas and delete the launch's
-            // eventstartinglogic, which E994 keeps until the restarted accept
-            // (+16.295 s, row 7843).
-            .chain(state.restart_resuming().filter(|_| !state.failed))
+            // A restarting participant keeps its start areas until STARTUP
+            // c85 m0 is queued and has them again once c79 m1 is (E994:
+            // events exits after c85 m0, Enters after c79 m1 and before the
+            // final FreeRoam entry), not with the stage. The part keeps the
+            // launch's eventstartinglogic, which E994 keeps until the
+            // restarted accept (+16.295 s, row 7843).
+            .chain(state.restart_in_areas().filter(|_| !state.failed))
             .chain(state.resumed.iter().copied().filter(|_| !state.failed))
             .collect();
         if state.failed {
@@ -954,6 +954,39 @@ impl PlayerListener {
                     step,
                     now_ms,
                     now,
+                    &mut out,
+                )?;
+            }
+            // A chosen restart whose client never left the game mode: the
+            // input lock and the loading screen exist from the choice, so the
+            // host leaves the mode itself and the relocation proceeds
+            // (local policy, `restart::CHOSEN_MS`). Only after the exits
+            // went out (root c0 m1 asks the client to leave).
+            for (participant, deadline) in state.chosen_expired(now_ms) {
+                let Some(race) = state
+                    .entries
+                    .get(&participant)
+                    .and_then(|e| e.race.as_ref())
+                else {
+                    continue;
+                };
+                if !race.awaiting_leave {
+                    continue;
+                }
+                let content = state.content(&catalog, participant)?;
+                tracing::warn!(
+                    participant,
+                    producer = "event restart",
+                    reason = "the client never left the restarted game mode",
+                    waited_ms = now_ms.saturating_sub(deadline) + restart::CHOSEN_MS,
+                    "owned event restart left the game mode at its bound"
+                );
+                self.event_left(
+                    content,
+                    &mut players,
+                    &mut state,
+                    participant,
+                    now_ms,
                     &mut out,
                 )?;
             }
@@ -1127,10 +1160,14 @@ impl PlayerListener {
                     .is_some()
             },
         );
+        // The published view as queued before this pass: STARTUP calls this
+        // pass produces are entries that rank after its calls, so the
+        // volumes they release follow them in the next pass (E994: the
+        // Alive families' Enters after c2 m0, 3/3).
         self.project_world_spots(
             &mut world_volumes,
             &players,
-            scene_membership.session.as_ref(),
+            self.published_membership.as_ref(),
             &state,
         )?;
         if let Some(content) = self.prologue.as_deref() {
@@ -1197,6 +1234,7 @@ impl PlayerListener {
         }
         self.participants = participants;
         self.scene_membership = scene_membership.session;
+        self.published_membership = scene_membership.published;
         self.event_state = state;
         self.world_volumes = world_volumes;
         self.activity_inside
@@ -1226,7 +1264,7 @@ impl PlayerListener {
         let barrier = self.outbound.barrier();
         // A restart's relocation follows this pass's output (`restart`).
         for instance in self.event_state.restarts.values_mut() {
-            instance.leave_committed(barrier);
+            instance.pass_committed(barrier);
         }
         self.pending_teleports
             .retain(|(_, c, _)| !out.withdrawn_teleports.contains(&c.participant));
@@ -1398,7 +1436,10 @@ impl PlayerListener {
                     .get(race.event_id)
                     .ok_or(replication::Error::UnknownObject)?;
                 let event = content.event();
-                self.event_ai_stop(players, &mut race, out)?;
+                self.event_ai_stop(content, players, &mut race, None, out)?;
+                // Racers of a chosen restart whose mode never left.
+                out.deleted
+                    .extend(self.event_ai_departed(players, &mut race)?);
                 gone.extend(race.logics.values());
                 gone.extend(race.scene);
                 gone.extend(race.sequence.map(|(_, g, _)| g));
@@ -2603,6 +2644,22 @@ impl PlayerListener {
                     }
                     Phase::Outro => {}
                 }
+                // A Restart or an abandon carries the participant's last
+                // published race position (E994 12/12; E1023 the last value
+                // before its own Waypoints m1, 30/30), 1 if none was
+                // published. A DNF deadline keeps 1 (not observed).
+                let position = if matches!(exit, Exit::Restart | Exit::Abandon) {
+                    race.ai
+                        .as_ref()
+                        .and_then(|grid| grid.positions.get(&participant).copied())
+                        .unwrap_or(match (race.phase, race.ai.is_some()) {
+                            // The race start publishes 0 for a grid, 1 alone.
+                            (Phase::Racing, true) => 0,
+                            _ => 1,
+                        })
+                } else {
+                    1
+                };
                 out.rpcs.extend(
                     content
                         .optional_state_call(
@@ -2612,7 +2669,7 @@ impl PlayerListener {
                             0,
                             p,
                             Arguments::EventPosition {
-                                position: 1,
+                                position: position.into(),
                                 active: false,
                             },
                         )?
@@ -3364,6 +3421,26 @@ impl PlayerListener {
         } else {
             exit
         };
+        if exit == Exit::Restart {
+            let car = state
+                .entries
+                .get(&participant)
+                .and_then(|e| e.race.as_ref())
+                .ok_or(replication::Error::Shape)?
+                .car;
+            if self.world_cars.get(&car) != Some(&(participant, true)) {
+                return Err(replication::Error::UnknownObject);
+            }
+            restart::choose(
+                players,
+                &self.participants,
+                content,
+                state,
+                participant,
+                car,
+                now_ms,
+            )?;
+        }
         let race = state
             .entries
             .get_mut(&participant)
@@ -3387,7 +3464,7 @@ impl PlayerListener {
         } else {
             None
         };
-        self.event_ai_stop(players, race, out)?;
+        self.event_ai_stop(content, players, race, Some(exit), out)?;
         // The participant's event logics go at once; the game mode stays until the
         // client leaves it (E994: Events, sound, telemetry, restart, leave and
         // racing logics deleted at the choice).
@@ -3463,25 +3540,18 @@ impl PlayerListener {
             .ok_or(replication::Error::Shape)?;
         let mut race = entry.race.take().ok_or(replication::Error::Shape)?;
         if race.exit == Some(Exit::Restart) {
-            if self.world_cars.get(&race.car) != Some(&(participant, true)) {
-                return Err(replication::Error::UnknownObject);
+            // The relocation was recorded at the choice; it starts now.
+            if !state
+                .restarts
+                .get_mut(&participant)
+                .is_some_and(restart::Instance::promote)
+            {
+                return Err(replication::Error::Shape);
             }
-            if state.restarts.len() >= MAX_ENTRIES || state.restarts.contains_key(&participant) {
-                return Err(replication::Error::Bound);
-            }
-            let destinations = content
-                .event()
-                .restart
-                .as_ref()
-                .ok_or(replication::Error::Unsupported)?;
-            let cursor = state.restart_cursor.entry(content.record_id()).or_default();
-            let destination = *destinations.get(*cursor).ok_or(replication::Error::Shape)?;
-            *cursor = (*cursor + 1) % destinations.len();
-            state.restarts.insert(
-                participant,
-                restart::Instance::new(content.record_id(), race.car, destination),
-            );
         }
+        // A restart's racers left at the choice; their participants go with
+        // the game mode (E1023: in the mode's frame, 4/4; never before it).
+        let departed = self.event_ai_departed(players, &mut race)?;
         let racers = self.event_ai_depart(content, players, &mut race, now_ms, out)?;
         release_goals(
             players,
@@ -3577,7 +3647,8 @@ impl PlayerListener {
             // name only their scenes.
             out.rpcs.extend(calls.into_iter().map(HostRpc::GameMode));
             out.deleted.extend(gone.iter().copied());
-            tracing::info!(participant, game_mode, deleted = ?gone, exit = ?race.exit, "owned event game mode left");
+            out.deleted.extend(departed.iter().copied());
+            tracing::info!(participant, game_mode, deleted = ?gone, ?departed, exit = ?race.exit, "owned event game mode left");
             return Ok(());
         }
         // Calls on the deleted objects precede the deletion in the same frame,
@@ -3589,7 +3660,9 @@ impl PlayerListener {
                 .saturating_sub(nfs_world::session::MAX_EAGER_NOTIFICATIONS),
         );
         out.rpcs.extend(calls);
-        out.entries.push((packed(Vec::new(), gone.clone()), tail));
+        // Departed racers exist only after a Restart (above); kept complete.
+        let deleted = gone.iter().chain(&departed).copied().collect();
+        out.entries.push((packed(Vec::new(), deleted), tail));
         tracing::info!(participant, game_mode, deleted = ?gone, exit = ?race.exit, "owned event game mode left");
         Ok(())
     }

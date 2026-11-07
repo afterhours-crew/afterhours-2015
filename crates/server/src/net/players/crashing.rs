@@ -260,6 +260,7 @@ impl PlayerListener {
         self.players = players;
         self.participants = participants;
         self.scene_membership = scene_membership.session;
+        self.published_membership = scene_membership.published;
         self.logic_ghosts = ghosts;
         self.queue_entries(entries);
         self.outbound

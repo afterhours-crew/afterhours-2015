@@ -101,6 +101,9 @@ pub(super) struct Slot {
     actor: u16,
     managers: Managers,
     car: Option<u64>,
+    /// The car and actor are gone (`retire_ai_vehicle`); only the participant
+    /// remains until `remove_ai_slot`.
+    departed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -189,7 +192,9 @@ impl Players {
         }
         let mut result = Vec::new();
         for (&(c, p, key), slot) in &self.ai_slots {
-            if (c, p) != (connection, persona) {
+            // A departed racer keeps only its participant until the game
+            // mode's deletion; it has no actor or role any more.
+            if (c, p) != (connection, persona) || slot.departed {
                 continue;
             }
             let car = slot
@@ -459,6 +464,7 @@ impl Players {
                 actor: ids.actor,
                 managers,
                 car: None,
+                departed: false,
             },
         );
         Ok(Some(SlotCreated {
@@ -484,6 +490,9 @@ impl Players {
             .ai_slots
             .get(&(connection, persona, slot))
             .ok_or(Error::UnknownObject)?;
+        if owner.departed {
+            return Err(Error::Shape);
+        }
         if owner.car.is_some() || car == 0 || self.ai.contains_key(&(connection, persona, car)) {
             return Err(Error::DuplicateObject);
         }
@@ -551,6 +560,73 @@ impl Players {
                 .map(|i| (key, i.clone()))
         });
         let mut next = self.objects.clone();
+        let result = if owner.departed {
+            // Car, actor, live state and managers went with the departure.
+            let mut result = Removed::default();
+            for (&entity, &participant) in &self.ai_entities {
+                if participant == owner.participant {
+                    next.remove(entity)?;
+                    result.deleted.push(entity);
+                }
+            }
+            next.remove(owner.participant)?;
+            result.deleted.push(owner.participant);
+            result
+        } else {
+            self.retire(
+                &mut next,
+                connection,
+                persona,
+                Retired {
+                    participant: owner.participant,
+                    actor: owner.actor,
+                    vehicle: car.as_ref().map(|(_, i)| i.ids.vehicle),
+                    goals: car
+                        .as_ref()
+                        .map(|(_, i)| i.goals.clone())
+                        .unwrap_or_default(),
+                    alive: Some(owner.managers),
+                    tracked: car.is_some().then_some(owner.managers),
+                    keep_participant: false,
+                },
+            )?
+        };
+        self.objects = next;
+        if let Some((key, _)) = car {
+            self.ai.remove(&(connection, persona, key));
+        }
+        self.ai_slots.remove(&(connection, persona, slot));
+        self.ai_entities
+            .retain(|id, _| !result.deleted.contains(id));
+        Ok(result)
+    }
+
+    /// A racer leaving a restarted event: its car (with goals) and actor go,
+    /// it leaves the live state, the reset volumes, the managers and the
+    /// session's map, and its participant stays until `remove_ai_slot`. The
+    /// official host deletes a restart's rival actors in the choice frame and
+    /// their participants with the game mode (E994 rows 7001 and 7030; E1023
+    /// four restarts, the participants in the mode's frame).
+    pub fn retire_ai_vehicle(
+        &mut self,
+        connection: u8,
+        persona: u64,
+        slot: u64,
+    ) -> Result<Removed, Error> {
+        let owner = self
+            .ai_slots
+            .get(&(connection, persona, slot))
+            .cloned()
+            .ok_or(Error::UnknownObject)?;
+        if owner.departed {
+            return Ok(Removed::default());
+        }
+        let car = owner.car.and_then(|key| {
+            self.ai
+                .get(&(connection, persona, key))
+                .map(|i| (key, i.clone()))
+        });
+        let mut next = self.objects.clone();
         let result = self.retire(
             &mut next,
             connection,
@@ -565,15 +641,17 @@ impl Players {
                     .unwrap_or_default(),
                 alive: Some(owner.managers),
                 tracked: car.is_some().then_some(owner.managers),
+                keep_participant: true,
             },
         )?;
         self.objects = next;
         if let Some((key, _)) = car {
             self.ai.remove(&(connection, persona, key));
         }
-        self.ai_slots.remove(&(connection, persona, slot));
-        self.ai_entities
-            .retain(|id, _| !result.deleted.contains(id));
+        if let Some(owner) = self.ai_slots.get_mut(&(connection, persona, slot)) {
+            owner.car = None;
+            owner.departed = true;
+        }
         Ok(result)
     }
 
@@ -716,6 +794,7 @@ impl Players {
                     goals: instance.goals,
                     alive: instance.managers,
                     tracked: instance.managers,
+                    keep_participant: false,
                 },
             )?
         };
@@ -781,8 +860,9 @@ impl Players {
         retired: Retired,
     ) -> Result<Removed, Error> {
         let mut result = Removed::default();
+        // A kept participant keeps its bound logic entities.
         for (&entity, &participant) in &self.ai_entities {
-            if participant == retired.participant {
+            if participant == retired.participant && !retired.keep_participant {
                 next.remove(entity)?;
                 result.deleted.push(entity);
             }
@@ -862,7 +942,8 @@ impl Players {
         for id in retired
             .vehicle
             .into_iter()
-            .chain([retired.actor, retired.participant])
+            .chain([retired.actor])
+            .chain((!retired.keep_participant).then_some(retired.participant))
         {
             next.remove(id)?;
             result.deleted.push(id);
@@ -994,6 +1075,8 @@ struct Retired {
     goals: Vec<u16>,
     alive: Option<Managers>,
     tracked: Option<Managers>,
+    /// Delete the car and actor only (`retire_ai_vehicle`).
+    keep_participant: bool,
 }
 
 #[cfg(test)]
@@ -2351,6 +2434,56 @@ mod tests {
         assert_eq!(cleanup.leave.len(), 1);
         assert!(cleanup.untracked.is_empty());
         assert!(cleanup.deleted.contains(&other.ids.participant));
+        for record in world.objects.snapshot() {
+            record.encode().unwrap();
+        }
+    }
+
+    /// A racer leaving a restarted event: its car and actor go with the live
+    /// state and reset-volume leaves, the participant stays until the slot
+    /// is removed, which then deletes only it; repeats are inert.
+    #[test]
+    fn a_departing_slot_keeps_its_participant_until_removed() {
+        let mut world = world();
+        let (managers, _) = managers(&mut world);
+        let (car, content) = car();
+        let created = world
+            .create_ai_slot(1, 100, rival_request(50), managers)
+            .unwrap()
+            .unwrap();
+        let attached = world
+            .attach_ai_slot_vehicle(1, 100, 50, 900, car.clone(), &content)
+            .unwrap();
+        world
+            .start_ai_wander_goal(1, 100, 900, [false, false, true])
+            .unwrap();
+        let departed = world.retire_ai_vehicle(1, 100, 50).unwrap();
+        assert_eq!(departed.leave.len(), 1, "STARTUP Alive leave");
+        assert_eq!(departed.leave[0].participant, created.ids.participant);
+        assert_eq!(departed.untracked.len(), 1, "reset-volume leave");
+        assert!(departed.deleted.contains(&attached.ids.vehicle));
+        assert!(departed.deleted.contains(&created.ids.actor));
+        assert!(!departed.deleted.contains(&created.ids.participant));
+        assert!(world.objects.get(created.ids.participant).is_some());
+        assert!(world.objects.get(created.ids.actor).is_none());
+        assert_eq!(world.ai_ids(1, 100, 900), None);
+        assert!(world.ai_participants(1, 100).unwrap().is_empty());
+        assert!(world.owns_ai_participant(1, 100, created.ids.participant));
+        // Inert again; no car can be attached to it.
+        assert_eq!(
+            world.retire_ai_vehicle(1, 100, 50).unwrap(),
+            Removed::default()
+        );
+        assert!(
+            world
+                .attach_ai_slot_vehicle(1, 100, 50, 901, car, &content)
+                .is_err()
+        );
+        let removed = world.remove_ai_slot(1, 100, 50).unwrap();
+        assert!(removed.leave.is_empty() && removed.untracked.is_empty());
+        assert_eq!(removed.deleted, vec![created.ids.participant]);
+        assert!(world.objects.get(created.ids.participant).is_none());
+        assert_eq!(world.ai_slot(1, 100, 50), None);
         for record in world.objects.snapshot() {
             record.encode().unwrap();
         }

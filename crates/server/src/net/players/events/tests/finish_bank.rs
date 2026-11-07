@@ -108,6 +108,26 @@ fn a_finish_with_nothing_pending_queues_a_zero_bank_ahead_of_the_completion() {
     assert!(retired(&h));
 }
 
+/// restart-rest R9 banking (E994 rows 7016/7021; E1023 restarts 3 and 4
+/// inside the exits): the Restart choice's scoring pass banks the aborted
+/// attempt's driving-style session with the amount it earned.
+#[test]
+fn a_restart_banks_the_attempt_in_the_choice_scoring_pass() {
+    let mut h = started();
+    super::restart::configure(&mut h);
+    racing_session(&mut h, crate::scoring::tests::content_with_event_bank(104));
+    let target = h.race().logics[&Logic::Restart];
+    h.run(5_000, vec![logic(RESTART, target)]);
+    h.listener.advance_scoring(5_000).unwrap();
+    let pending: Vec<_> = h.listener.scoring_state.pending_awards.iter().collect();
+    let [bank] = pending.as_slice() else {
+        panic!("the attempt's bank: {pending:?}")
+    };
+    assert!(bank.event.is_none());
+    assert_eq!((bank.credit.total, bank.credit.style), (104, 104));
+    assert!(retired(&h));
+}
+
 /// Without scoring the completion is queued alone, as before.
 #[test]
 fn a_finish_without_scoring_queues_only_the_completion() {

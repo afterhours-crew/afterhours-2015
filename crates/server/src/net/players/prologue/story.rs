@@ -584,6 +584,7 @@ impl PlayerListener {
         self.intro_modes = modes;
         self.participants = participants;
         self.scene_membership = scene_membership.session;
+        self.published_membership = scene_membership.published;
         self.selection = selection;
         self.selection_execution = states;
         self.outbound.extend_sections(sections);

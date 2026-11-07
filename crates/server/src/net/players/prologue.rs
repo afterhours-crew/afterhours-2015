@@ -891,6 +891,7 @@ impl PlayerListener {
         self.world_volumes = world_volumes;
         self.world_activation = world_activation;
         self.scene_membership = scene_membership.session;
+        self.published_membership = scene_membership.published;
         self.world_cars = cars;
         self.logic_ghosts = logic_ghosts;
         self.outbound.extend_sections(sections);

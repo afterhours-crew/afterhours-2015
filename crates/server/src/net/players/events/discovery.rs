@@ -168,7 +168,7 @@ impl PlayerListener {
                 .iter()
                 .any(|p| self.free_roam_presented.contains(p))
                 || self.crashing_event_participants().next().is_some()
-                || self.event_state.restart_resuming().next().is_some());
+                || self.event_state.restart_active().next().is_some());
         if let Some(catalog) = self.events.clone().filter(|_| present) {
             if let Some(content) = catalog.availability() {
                 let result = match (&self.progression, &self.persistent) {
@@ -187,7 +187,7 @@ impl PlayerListener {
                             progression,
                             loaded,
                             &roster,
-                            self.scene_membership.as_ref(),
+                            self.published_membership.as_ref(),
                         )
                     }
                     _ => Err("committed save or progression content missing".into()),

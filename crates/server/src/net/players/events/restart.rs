@@ -10,6 +10,12 @@ use nfs_world::participants::{Call, Lifecycle, Notification};
 
 #[derive(Clone, Copy, Debug)]
 enum Phase {
+    /// From the Restart choice until the client leaves the game mode: the
+    /// relocation path is committed (input lock, loading screen), nothing of
+    /// it is published yet. Bounded by `deadline` (`chosen_expired`).
+    Chosen {
+        deadline: u64,
+    },
     Requested,
     /// Free roam left; the startup chain waits one frame for the exits.
     Left(u64),
@@ -25,7 +31,13 @@ enum Phase {
         sequence: u16,
         deadline: u64,
     },
+    /// The arrival completed: the published view holds no state, so the
+    /// start areas come back (E994: events Enters after STARTUP c79 m1).
     Resuming(u64),
+    /// The start areas' Enters are queued; free roam is entered once the
+    /// session took them (E994: STARTUP c2 m0 after the events Enters, before
+    /// the other families, 3/3).
+    Entering,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Instance {
@@ -34,12 +46,22 @@ pub(super) struct Instance {
     destination: nfs_content::events::restart::Destination,
     phase: Phase,
     bindings: Option<Bindings>,
-    /// A barrier after the leave pass's output (the game mode's deletion),
-    /// set when that pass commits. The relocation begins only once the
-    /// session has taken everything before it.
-    left: Option<Stamp>,
+    /// The relocation path is in the committed membership.
+    committed: bool,
+    /// A barrier after the output of the pass that entered `Requested` (the
+    /// game mode's deletion) or `Entering` (the start areas' Enters), set
+    /// when that pass commits. The phase proceeds once the session has taken
+    /// everything before it.
+    barrier: Option<Stamp>,
 }
+/// How long the choice waits for the client to leave the game mode before
+/// the host leaves it itself (local policy; E994: the client's leave came
+/// 14 ms after root c0 m1 reached it, E1023 23-29 ms). The input lock and
+/// the loading screen exist from the choice, so the player is never left
+/// under them.
+pub(super) const CHOSEN_MS: u64 = 30_000;
 impl Instance {
+    #[cfg(test)]
     pub(super) fn new(
         event_id: u32,
         car: u16,
@@ -51,14 +73,27 @@ impl Instance {
             destination,
             phase: Phase::Requested,
             bindings: None,
-            left: None,
+            committed: true,
+            barrier: None,
         }
     }
 
-    /// The leave pass committed its output before `barrier`.
-    pub(super) fn leave_committed(&mut self, barrier: Stamp) {
-        if matches!(self.phase, Phase::Requested) && self.left.is_none() {
-            self.left = Some(barrier);
+    /// The pass that entered `Requested` or `Entering` committed its output
+    /// before `barrier`.
+    pub(super) fn pass_committed(&mut self, barrier: Stamp) {
+        if matches!(self.phase, Phase::Requested | Phase::Entering) && self.barrier.is_none() {
+            self.barrier = Some(barrier);
+        }
+    }
+
+    /// The client (or the bound) left the game mode: the relocation starts.
+    pub(super) fn promote(&mut self) -> bool {
+        if matches!(self.phase, Phase::Chosen { .. }) {
+            self.phase = Phase::Requested;
+            self.barrier = None;
+            true
+        } else {
+            false
         }
     }
 
@@ -81,7 +116,7 @@ impl Instance {
     fn has_teleported(&self) -> bool {
         matches!(
             self.phase,
-            Phase::Loading { .. } | Phase::Arriving { .. } | Phase::Resuming(_)
+            Phase::Loading { .. } | Phase::Arriving { .. } | Phase::Resuming(_) | Phase::Entering
         )
     }
 }
@@ -93,11 +128,106 @@ impl State {
             .filter_map(|(&p, r)| r.has_teleported().then_some(p))
     }
 
-    pub(super) fn restart_resuming(&self) -> impl Iterator<Item = u16> + '_ {
+    /// Participants with a restart in any phase, from the choice to the
+    /// return to free roam. Their map eligibility stays with the authored
+    /// programs, which read the published membership, instead of being
+    /// cleared with free roam.
+    pub(in crate::net::players) fn restart_active(&self) -> impl Iterator<Item = u16> + '_ {
+        self.restarts.keys().copied()
+    }
+
+    /// Restarting participants whose start-area subscriptions stay: until
+    /// STARTUP c85 m0 (L7 Leave World Sequence) is queued, and again once
+    /// c79 m1 (leaving L6 Arrive) is (E994: the events family's exits
+    /// follow c85 m0 and its Enters follow c79 m1, before c2 m0; 3/3 each,
+    /// E1023 5/5). The publication anchors decide this directly, whether or
+    /// not the authored eligibility programs are loaded.
+    pub(super) fn restart_in_areas(&self) -> impl Iterator<Item = u16> + '_ {
+        self.restarts.iter().filter_map(|(&p, r)| {
+            matches!(
+                r.phase,
+                Phase::Chosen { .. }
+                    | Phase::Requested
+                    | Phase::Left(_)
+                    | Phase::Resuming(_)
+                    | Phase::Entering
+            )
+            .then_some(p)
+        })
+    }
+
+    /// Participants whose choice waited longer than `CHOSEN_MS` for the
+    /// client's game-mode leave.
+    pub(super) fn chosen_expired(&self, now: u64) -> Vec<(u16, u64)> {
         self.restarts
             .iter()
-            .filter_map(|(&p, r)| matches!(r.phase, Phase::Resuming(_)).then_some(p))
+            .filter_map(|(&p, r)| match r.phase {
+                Phase::Chosen { deadline } if now >= deadline => Some((p, deadline)),
+                _ => None,
+            })
+            .collect()
     }
+
+    /// A participant whose restart is chosen and not yet left (tests).
+    #[cfg(test)]
+    pub(super) fn restart_chosen(&self, participant: u16) -> bool {
+        self.restarts
+            .get(&participant)
+            .is_some_and(|r| matches!(r.phase, Phase::Chosen { .. }))
+    }
+}
+
+/// The Restart choice: bind the startup chain, take the next authored
+/// destination and record the relocation. Its path is committed in this
+/// pass (`advance`), so the input lock and the loading screen are created
+/// in the choice frame (E994 row 7001; E1023 restart 4 row 188179), while
+/// the STARTUP calls follow the client's leave as before.
+pub(super) fn choose(
+    players: &Players,
+    participants: &Lifecycle,
+    content: &event_logic::Content,
+    state: &mut State,
+    participant: u16,
+    car: u16,
+    now: u64,
+) -> Result<(), replication::Error> {
+    if state.restarts.len() >= MAX_ENTRIES || state.restarts.contains_key(&participant) {
+        return Err(replication::Error::Bound);
+    }
+    let scene = participants
+        .exit_bindings()
+        .ok_or(replication::Error::Unsupported)?
+        .state_77
+        .scene;
+    let Some(nfs_world::replication::Initial::SubLevel { prefix, .. }) =
+        players.objects().get(scene).map(|o| &o.initial)
+    else {
+        return Err(replication::Error::UnknownObject);
+    };
+    let bindings = Bindings::new(players, prefix.content_key)?;
+    let destinations = content
+        .event()
+        .restart
+        .as_ref()
+        .ok_or(replication::Error::Unsupported)?;
+    let cursor = state.restart_cursor.entry(content.record_id()).or_default();
+    let destination = *destinations.get(*cursor).ok_or(replication::Error::Shape)?;
+    *cursor = (*cursor + 1) % destinations.len();
+    state.restarts.insert(
+        participant,
+        Instance {
+            event_id: content.record_id(),
+            car,
+            destination,
+            phase: Phase::Chosen {
+                deadline: now.saturating_add(CHOSEN_MS),
+            },
+            bindings: Some(bindings),
+            committed: false,
+            barrier: None,
+        },
+    );
+    Ok(())
 }
 #[derive(Clone, Copy, Debug)]
 struct Bindings {
@@ -154,6 +284,17 @@ fn calls(participant: u16, chain: &[(Endpoint, Call)]) -> Vec<HostRpc> {
 fn publish(out: &mut Out, participant: u16, chain: &[(Endpoint, Call)]) {
     out.entries
         .push((packed(Vec::new(), Vec::new()), calls(participant, chain)));
+}
+/// Publish calls of a path committed earlier: queue them and record them in
+/// the published view.
+fn announce(
+    participants: &mut Lifecycle,
+    out: &mut Out,
+    participant: u16,
+    chain: &[(Endpoint, Call)],
+) {
+    participants.publish_calls(participant, chain);
+    publish(out, participant, chain);
 }
 
 /// Restart replaces presentation roles, including the free-roam stats role.
@@ -297,6 +438,14 @@ pub(super) fn input(
                     state: b.arrive,
                 },
             );
+            // The host's state machine returns to Alive with the arrival's
+            // completion, so the Alive-gated objects are created in its frame
+            // (E994: 7 entities at rows 4443, 7580 and 13044, each the c79 m1
+            // frame). Free roam itself is published later, after the start
+            // areas came back (`Entering`); until then the published view
+            // holds no state.
+            participants.commit_path(participant, &[b.arrive, b.free]);
+            participants.publish_calls(participant, &[(b.arrive, Call::Leave)]);
             players.remove_entities(&[sequence])?;
             let mut presentation = presentation(
                 listener,
@@ -444,7 +593,22 @@ pub(super) fn advance(
         if !players.owns_participant(HOST_SELECTOR as u8, listener.persona, participant) {
             return Err(replication::Error::UnknownObject);
         }
+        let passed = instance
+            .barrier
+            .is_some_and(|barrier| listener.outbound.passed(barrier));
         match instance.phase {
+            // The choice commits the whole relocation path at once: the
+            // official host's state machine is in L6 Teleporting at the
+            // choice, since the input lock and the loading screen, spawned
+            // from a list without L7 Leave World Sequence and L15
+            // Pre-teleporting (psm list 1764653931), are created in the
+            // choice frame (E994 row 7001), while STARTUP c2 m1 to c77 m0
+            // drain over rows 7066-7197. The calls stay where they are.
+            Phase::Chosen { .. } if !instance.committed => {
+                let b = instance.bindings.ok_or(replication::Error::Shape)?;
+                participants.commit_path(participant, &[b.free, b.pre, b.leave, b.teleport]);
+                instance.committed = true;
+            }
             // The mode's deletion goes before free roam is left (E994: mode
             // deleted at +0.582 s, row 7025; STARTUP c2 m1 at +1.381 s, row
             // 7066). The deletion is a section that waits only for calls
@@ -453,43 +617,33 @@ pub(super) fn advance(
             // deletion while the session's replication window is full. The
             // relocation begins once the session took the leave pass's
             // output; the volume exits follow it as before.
-            Phase::Requested
-                if !instance
-                    .left
-                    .is_some_and(|barrier| listener.outbound.passed(barrier)) => {}
+            Phase::Requested if !passed => {}
             Phase::Requested => {
-                let scene = participants
-                    .exit_bindings()
-                    .ok_or(replication::Error::Unsupported)?
-                    .state_77
-                    .scene;
-                let Some(nfs_world::replication::Initial::SubLevel { prefix, .. }) =
-                    players.objects().get(scene).map(|o| &o.initial)
-                else {
-                    return Err(replication::Error::UnknownObject);
-                };
-                let b = Bindings::new(players, prefix.content_key)?;
+                let b = instance.bindings.ok_or(replication::Error::Shape)?;
                 participants.begin_relocation(participant)?;
-                participants.state_path(participant, &[b.free, b.pre, b.leave]);
                 // Free roam is left first and the participant's volume exits
                 // follow it; the startup chain comes after them (E994: STARTUP
                 // c2 m1 at +1.381 s, 150 exits, c115 m0/m1 and c85 m0 at
                 // +2.583 s). The leave is a plain call: the volume exits that
                 // leaving free roam produces are calls queued after it, and the
                 // entry with the rest of the chain waits for every call queued
-                // before it.
-                out.rpcs
-                    .extend(calls(participant, &[(b.free, Call::Leave)]));
-                instance.bindings = Some(b);
+                // before it. The published view follows each call as it is
+                // queued; the projections read it.
+                let chain = [(b.free, Call::Leave)];
+                participants.publish_calls(participant, &chain);
+                out.rpcs.extend(calls(participant, &chain));
                 instance.phase = Phase::Left(now.saturating_add(FOLLOW_MS));
                 tracing::info!(participant, "owned event restart leaving world");
             }
             Phase::Left(at) if now >= at => {
-                // One host frame later: the start-area and world volume exits
-                // of the participant's departure from free roam (the next
-                // passes) are queued, and this entry follows them.
+                // One host frame later: the world volume exits of the
+                // participant's departure from free roam (the next passes)
+                // are queued, and this entry follows them. The start areas
+                // leave after it, when the published view reaches L7 Leave
+                // World Sequence (E994: events exits after c85 m0, 3/3).
                 let b = instance.bindings.ok_or(replication::Error::Shape)?;
-                publish(
+                announce(
+                    participants,
                     out,
                     participant,
                     &[
@@ -502,8 +656,8 @@ pub(super) fn advance(
             }
             Phase::Leaving(at) if now >= at => {
                 let b = instance.bindings.ok_or(replication::Error::Shape)?;
-                participants.state_path(participant, &[b.leave, b.teleport]);
-                publish(
+                announce(
+                    participants,
                     out,
                     participant,
                     &[(b.leave, Call::Leave), (b.teleport, Call::Enter)],
@@ -543,11 +697,18 @@ pub(super) fn advance(
                 )?;
                 done.push(participant);
             }
+            // The start areas' Enters (discovery and the event subscriptions,
+            // which read the published view) are queued from the arrival on;
+            // the barrier after this pass keeps free roam behind them.
             Phase::Resuming(at) if now >= at => {
+                instance.phase = Phase::Entering;
+                instance.barrier = None;
+            }
+            Phase::Entering if !passed => {}
+            Phase::Entering => {
                 let b = instance.bindings.ok_or(replication::Error::Shape)?;
                 participants.finish_relocation(participant)?;
-                participants.state_path(participant, &[b.arrive, b.free]);
-                publish(out, participant, &[(b.free, Call::Enter)]);
+                announce(participants, out, participant, &[(b.free, Call::Enter)]);
                 done.push(participant);
                 tracing::info!(
                     participant,

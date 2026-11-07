@@ -66,15 +66,25 @@ pub(in crate::net::players) struct State {
 impl State {
     #[cfg(test)]
     pub(in crate::net::players) fn normal_for_test(participant: u16) -> Self {
+        Self::normal_for_tests(&[participant])
+    }
+    /// Participants after the intro, in Alive (tests).
+    #[cfg(test)]
+    pub(in crate::net::players) fn normal_for_tests(participants: &[u16]) -> Self {
         Self {
-            wanted: BTreeMap::from([(
-                participant,
-                Wanted {
-                    normal: true,
-                    activities: true,
-                    ..Wanted::default()
-                },
-            )]),
+            wanted: participants
+                .iter()
+                .map(|&participant| {
+                    (
+                        participant,
+                        Wanted {
+                            normal: true,
+                            activities: true,
+                            ..Wanted::default()
+                        },
+                    )
+                })
+                .collect(),
             ..Self::default()
         }
     }
@@ -671,7 +681,7 @@ impl PlayerListener {
         self.project_world_spots(
             &mut next,
             &self.players,
-            self.scene_membership.as_ref(),
+            self.published_membership.as_ref(),
             &self.event_state,
         )?;
         let budget = nfs_world::session::MAX_RPC_QUEUE

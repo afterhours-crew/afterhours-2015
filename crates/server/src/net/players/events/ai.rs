@@ -17,6 +17,70 @@ pub(super) struct Grid {
     pub(super) positions: BTreeMap<u16, u16>,
     pub outros: BTreeMap<u16, u64>,
     pub deadlines: BTreeMap<u16, f64>,
+    /// Racers that left a restarted event: car and actor gone, participant
+    /// kept until the game mode's deletion (participant, slot key).
+    pub(super) departed: Vec<(u16, u64)>,
+}
+
+/// The game-mode calls of one racer leaving a mode that a Restart or an
+/// abandon ends, in production order: Waypoints m1, Positions m0 with its
+/// last published position and inactive, DnfState m0/m1, Final m0, root m3;
+/// then Final m1, Main m0, root m4 (E994: 5/5 rivals at the Restart, rows
+/// 7001-7016, and at the abandon, rows 10008-10026; E1023: 25/25 rivals by
+/// target and method). A Restart puts the racer's STARTUP Alive leave and
+/// reset-volume leave between the two parts. States the mode does not
+/// author are skipped.
+pub(super) fn rival_departure_calls(
+    content: &event_logic::Content,
+    world: &nfs_world::replication::state::World,
+    game_mode: u16,
+    participant: u16,
+    position: u16,
+) -> Result<(Vec<HostRpc>, Vec<HostRpc>), replication::Error> {
+    let p = Some(participant);
+    let part = |calls: &[(Gm, u32, Arguments)]| -> Result<Vec<HostRpc>, replication::Error> {
+        let mut out = Vec::with_capacity(calls.len());
+        for &(state, method, arguments) in calls {
+            out.extend(
+                content
+                    .optional_state_call(world, game_mode, state, method, p, arguments)?
+                    .map(HostRpc::GameMode),
+            );
+        }
+        Ok(out)
+    };
+    Ok((
+        part(&[
+            (Gm::Waypoints, 1, Arguments::None),
+            (
+                Gm::Positions,
+                0,
+                Arguments::EventPosition {
+                    position: position.into(),
+                    active: false,
+                },
+            ),
+            (Gm::DnfState, 0, Arguments::None),
+            (Gm::DnfState, 1, Arguments::None),
+            (Gm::Final, 0, Arguments::None),
+            (Gm::Root, 3, Arguments::None),
+        ])?,
+        part(&[
+            (Gm::Final, 1, Arguments::None),
+            (Gm::Main, 0, Arguments::None),
+            (Gm::Root, 4, Arguments::None),
+        ])?,
+    ))
+}
+
+impl Grid {
+    /// The last race position published for `participant` (E994: a
+    /// departure carries it, 12/12; E1023: the last value before the
+    /// participant's own departure, 30/30). The race start publishes 0
+    /// for every racer; a racer with no published value takes that.
+    pub(super) fn published_position(&self, participant: u16) -> u16 {
+        self.positions.get(&participant).copied().unwrap_or(0)
+    }
 }
 
 /// A human racing without opponents is the group's only member at 0.5
@@ -161,6 +225,7 @@ impl PlayerListener {
             positions: BTreeMap::new(),
             outros: BTreeMap::new(),
             deadlines: BTreeMap::new(),
+            departed: Vec::new(),
         }))
     }
 
@@ -808,10 +873,23 @@ impl PlayerListener {
         Ok(())
     }
 
+    /// The racers when the human's mode ends early. A Restart and an abandon
+    /// first send each racer's departure calls (`rival_departure_calls`).
+    /// A Restart then removes the racers: each leaves the live state and
+    /// the reset volumes between its two parts of calls, and its car and
+    /// actor go in this pass, while its participant stays until the game
+    /// mode's deletion (E994: actors in the choice frame 7001, cars one host
+    /// frame later 7005, participants after the mode's deletion 7030; E1023:
+    /// in the mode's frame, 4/4). An abandon keeps them: they join the
+    /// roaming population as before (E994 abandon: participants alive until
+    /// culled, 208.987-216.189 s). Other exits (leaving free roam, the DNF
+    /// deadline) only adopt them: no departure calls were observed there.
     pub(super) fn event_ai_stop(
         &self,
+        content: &event_logic::Content,
         players: &mut Players,
         race: &mut Race,
+        exit: Option<Exit>,
         out: &mut Out,
     ) -> Result<(), replication::Error> {
         // The route goes first: the human's goal and the group are released
@@ -819,15 +897,69 @@ impl PlayerListener {
         if let Some(mut route) = race.route.take() {
             append(out, route.clear(players)?);
         }
+        let game_mode = race.game_mode;
         let Some(grid) = &mut race.ai else {
             return Ok(());
         };
+        if matches!(exit, Some(Exit::Restart | Exit::Abandon)) {
+            for member in grid.racers.members.clone() {
+                let participant = member.ids.participant;
+                let (first, second) = rival_departure_calls(
+                    content,
+                    players.objects(),
+                    game_mode,
+                    participant,
+                    grid.published_position(participant),
+                )?;
+                out.rpcs.extend(first);
+                if exit == Some(Exit::Restart) {
+                    let removed = players.retire_ai_vehicle(
+                        HOST_SELECTOR as u8,
+                        self.persona,
+                        member.selection.slot_key,
+                    )?;
+                    out.rpcs
+                        .extend(removed.leave.into_iter().map(HostRpc::Participant));
+                    out.rpcs
+                        .extend(removed.untracked.into_iter().map(HostRpc::WorldActivation));
+                    out.records.extend(removed.records);
+                    out.deleted.extend(removed.deleted);
+                    grid.racers.authority.remove_group(member.selection.car_key);
+                    if grid.departed.len() >= nfs_world::race_pacing::MAX_OPPONENTS {
+                        return Err(replication::Error::Bound);
+                    }
+                    grid.departed.push((participant, member.selection.slot_key));
+                }
+                out.rpcs.extend(second);
+            }
+            if exit == Some(Exit::Restart) {
+                grid.racers.members.clear();
+            }
+        }
         while !grid.racers.members.is_empty() {
             self.event_ai_adopt(players, &mut grid.racers, 0, out)?;
         }
         grid.outros.clear();
         grid.deadlines.clear();
         Ok(())
+    }
+
+    /// Delete the participants of racers that left a restarted event
+    /// (`event_ai_stop`), in the game mode's deletion.
+    pub(super) fn event_ai_departed(
+        &self,
+        players: &mut Players,
+        race: &mut Race,
+    ) -> Result<Vec<u16>, replication::Error> {
+        let Some(grid) = &mut race.ai else {
+            return Ok(Vec::new());
+        };
+        let mut deleted = Vec::new();
+        for (_, slot) in std::mem::take(&mut grid.departed) {
+            let removed = players.remove_ai_slot(HOST_SELECTOR as u8, self.persona, slot)?;
+            deleted.extend(removed.deleted);
+        }
+        Ok(deleted)
     }
 }
 

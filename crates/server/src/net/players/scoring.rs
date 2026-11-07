@@ -2614,6 +2614,34 @@ impl PlayerListener {
         }
     }
 
+    /// The six keepers' refresh when a restarted participant leaves free
+    /// roam: amount 0 with the committed totals, after STARTUP c2 m1 and the
+    /// world deactivation's S161 c47 m4 and c19 m1 (E994 3/3 local leaves,
+    /// rows 3966, 7066-7070 and 12549; E1023 5/5 placements). It queues as
+    /// a zero bank, so a credit taken before it (the aborted attempt's
+    /// banked REP) goes first and is never replaced by a 0 (E1023 restarts
+    /// 2 and 4 carried 747 here; its source is not identified).
+    pub(super) fn queue_zero_refresh(&mut self, participant: u16) {
+        if self.scoring.is_none() {
+            return;
+        }
+        let state = &mut self.scoring_state;
+        if state.zero_banks.len() >= MAX_ZERO_BANKS {
+            tracing::warn!(
+                participant,
+                producer = "owned scoring keeper refresh",
+                reason = "zero bank queue full",
+                "keeper refresh dropped"
+            );
+            return;
+        }
+        let after = state
+            .taken
+            .saturating_add(state.pending_awards.len() as u64);
+        state.zero_banks.push_back(ZeroBank { participant, after });
+        tracing::info!(participant, after, "owned scoring keeper refresh queued");
+    }
+
     /// A zero bank's six keeper calls: amount 0, the committed totals.
     fn zero_bank_calls(&self, participant: u16) -> Result<Vec<HostRpc>, replication::Error> {
         let persistent = self

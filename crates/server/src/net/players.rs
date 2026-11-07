@@ -176,7 +176,11 @@ pub(super) struct PlayerListener {
     persistent: Option<std::sync::Arc<crate::persistent::Loaded>>,
     progression: Option<std::sync::Arc<crate::progression::Content>>,
     prologue: Option<std::sync::Arc<crate::prologue::Content>>,
+    /// The committed scene membership: the presentation spawners follow it.
     scene_membership: Option<crate::prologue::membership::Session>,
+    /// The published scene membership (the STARTUP calls queued so far):
+    /// the volume and map projections follow it (`membership::Views`).
+    published_membership: Option<crate::prologue::membership::Session>,
     opening: crate::sequence_content::authored::Instances,
     selection: crate::sequence_content::authored::Instances,
     selection_execution: BTreeMap<u16, prologue::selection::State>,
@@ -767,6 +771,7 @@ impl PlayerListener {
             return Err(replication::Error::Bound);
         }
         self.scene_membership = scene_membership.session;
+        self.published_membership = scene_membership.published;
         self.participants = participants;
         self.launchers = launchers;
         self.players = players;
@@ -1208,6 +1213,7 @@ impl PlayerListener {
             progression: None,
             prologue: None,
             scene_membership: None,
+            published_membership: None,
             opening: crate::sequence_content::authored::Instances::default(),
             selection: crate::sequence_content::authored::Instances::default(),
             selection_execution: BTreeMap::new(),
@@ -1388,6 +1394,7 @@ impl PlayerListener {
                 .as_ref()
                 .and_then(|content| content.membership.as_ref()),
             self.scene_membership.as_ref(),
+            self.published_membership.as_ref(),
             players,
             (HOST_SELECTOR as u8, self.persona),
             participants,
@@ -1570,6 +1577,7 @@ impl PlayerListener {
         }
         self.logic = logic;
         self.scene_membership = scene_membership.session;
+        self.published_membership = scene_membership.published;
         self.players = players;
         self.launchers = launchers;
         self.participants = participants;
@@ -3893,6 +3901,7 @@ impl Listener for PlayerListener {
         self.presence.state = presence;
         self.launchers = launchers;
         self.scene_membership = scene_membership.session;
+        self.published_membership = scene_membership.published;
         self.participants = participants;
         self.opening = opening;
         self.selection = selection;

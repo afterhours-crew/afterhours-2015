@@ -54,6 +54,72 @@ mod tests {
         assert_eq!(candidate.take(), Err(Error::Bound));
         assert_eq!(candidate.operations.len(), MAX_PENDING);
     }
+
+    fn endpoint(selector: u16) -> Endpoint {
+        Endpoint {
+            scene: 2,
+            selector,
+            serial: nfs_protocol::world::rpc::Serial::new(1).unwrap(),
+        }
+    }
+
+    /// A shared path reaches both views; a committed path and published
+    /// calls reach one each. Published Leave/Enter pairs become moves.
+    #[test]
+    fn committed_and_published_views_diverge_only_where_an_owner_asks() {
+        use super::super::Call;
+        let [free, pre, leave, teleport] = [2, 115, 85, 77].map(endpoint);
+        let mut views = Views::default();
+        views.path(9, &[free, pre]);
+        assert_eq!(
+            views.take().unwrap(),
+            views.clone().take_published().unwrap()
+        );
+        views.take_published().unwrap();
+        views.commit_path(9, &[free, pre, leave, teleport]);
+        assert_eq!(views.take().unwrap().len(), 3);
+        assert!(views.take_published().unwrap().is_empty());
+        views.publish_calls(
+            9,
+            &[
+                (free, Call::Leave),
+                (pre, Call::Enter),
+                (pre, Call::Leave),
+                (leave, Call::Enter),
+                (leave, Call::Notify),
+                (leave, Call::Leave),
+            ],
+        );
+        assert!(views.take().unwrap().is_empty());
+        assert_eq!(
+            views.take_published().unwrap(),
+            vec![
+                Operation::Move {
+                    participant: 9,
+                    source: free,
+                    target: Some(pre),
+                },
+                Operation::Move {
+                    participant: 9,
+                    source: pre,
+                    target: Some(leave),
+                },
+                Operation::Move {
+                    participant: 9,
+                    source: leave,
+                    target: None,
+                },
+            ]
+        );
+        views.publish_calls(9, &[(free, Call::Enter)]);
+        assert_eq!(
+            views.take_published().unwrap(),
+            vec![Operation::Enter {
+                participant: 9,
+                state: free,
+            }]
+        );
+    }
 }
 
 /// Part of the candidate lifecycle transaction. An overflow poisons that
@@ -85,6 +151,70 @@ impl Journal {
                 source: pair[0],
                 target: Some(pair[1]),
             });
+        }
+    }
+}
+
+/// Two views of the same scene membership. The committed view is what the
+/// host's state machine holds (the scene presentation spawners read it); the
+/// published view is what the queued STARTUP calls have told the client (the
+/// volume and map projections read it). Every operation goes to both, except
+/// where an owner commits ahead of publication: the official host commits a
+/// restart's relocation path in the choice frame (LockVehicleInput and
+/// LoadingScreen created, E994 row 7001) and publishes the matching STARTUP
+/// calls over the following seconds (rows 7066-7197); the volume
+/// subscriptions follow the publication (E994 3/3 leaves and arrivals).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Views {
+    committed: Journal,
+    published: Journal,
+}
+impl Views {
+    pub fn push(&mut self, operation: Operation) {
+        self.committed.push(operation);
+        self.published.push(operation);
+    }
+    pub fn take(&mut self) -> Result<Vec<Operation>, Error> {
+        self.committed.take()
+    }
+    pub fn take_published(&mut self) -> Result<Vec<Operation>, Error> {
+        self.published.take()
+    }
+    pub(super) fn path(&mut self, participant: u16, path: &[Endpoint]) {
+        self.committed.path(participant, path);
+        self.published.path(participant, path);
+    }
+    pub(super) fn commit_path(&mut self, participant: u16, path: &[Endpoint]) {
+        self.committed.path(participant, path);
+    }
+    /// The published view follows the calls exactly: a Leave followed by an
+    /// Enter moves the participant, a lone Leave removes it from that state,
+    /// a lone Enter enters one. Other calls carry no membership.
+    pub(super) fn publish_calls(&mut self, participant: u16, calls: &[(Endpoint, super::Call)]) {
+        let mut index = 0;
+        while let Some(&(endpoint, call)) = calls.get(index) {
+            index += 1;
+            match call {
+                super::Call::Leave => {
+                    let target = match calls.get(index) {
+                        Some(&(next, super::Call::Enter)) => {
+                            index += 1;
+                            Some(next)
+                        }
+                        _ => None,
+                    };
+                    self.published.push(Operation::Move {
+                        participant,
+                        source: endpoint,
+                        target,
+                    });
+                }
+                super::Call::Enter => self.published.push(Operation::Enter {
+                    participant,
+                    state: endpoint,
+                }),
+                _ => {}
+            }
         }
     }
 }

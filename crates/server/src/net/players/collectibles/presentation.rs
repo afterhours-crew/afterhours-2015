@@ -23,7 +23,7 @@ impl PlayerListener {
         self.project_world_spots_with_collectibles(
             volumes,
             players,
-            self.scene_membership.as_ref(),
+            self.published_membership.as_ref(),
             &self.event_state,
             state,
         )?;

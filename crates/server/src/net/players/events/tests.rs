@@ -11,6 +11,7 @@ use std::sync::Arc;
 mod ai;
 mod availability;
 mod catalog;
+mod departures;
 mod finish_bank;
 mod flow;
 mod installed;
@@ -19,6 +20,7 @@ mod presence;
 mod recovery;
 mod reporting;
 mod restart;
+mod restart_rest;
 mod selection;
 mod speedwall;
 mod start;
@@ -1232,6 +1234,9 @@ fn an_unreported_intro_stops_after_the_fallback() {
 #[test]
 fn a_restart_during_the_intro_releases_the_goals_and_drops_pending_flags() {
     let mut h = Harness::new();
+    // The choice binds the relocation (startup chain, destination), so the
+    // event needs its restart content.
+    restart::configure(&mut h);
     h.listener.outbound.rpcs.clear();
     h.run(1_000, vec![h.start_crossing(2)]);
     let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]

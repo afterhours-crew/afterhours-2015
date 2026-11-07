@@ -50,7 +50,9 @@ fn presentation_fixture(h: &mut Harness) {
     v["in_world_teleport"]["delete_capture_ids"] = json!([21, 22, 23, 24]);
     v["in_world_teleport"]["entities"] = json!(entities(&[18, 19, 20, 21]));
     v["in_world_arrival"]["delete_capture_ids"] = json!([18, 19]);
-    let logic = Arc::new(GarageLogic::from_json(&v).unwrap());
+    // The harness's reputation thresholds stay, so credits still bank.
+    let thresholds = nfs_services::reputation::Thresholds::new(vec![0, 5000]).unwrap();
+    let logic = Arc::new(GarageLogic::from_json_with_reputation(&v, Some(thresholds)).unwrap());
     for which in [Which::Spawn, Which::Arrive, Which::Arrived] {
         PlayerListener::arrive_logic(
             Some(&logic),
@@ -235,15 +237,12 @@ fn restart_waits_for_acknowledgements_resumes_and_can_start_again_without_a_rewa
     h.listener.advance_events(5200).unwrap();
     assert_eq!(h.world().snapshot(), snapshot);
     assert_eq!(h.listener.participants.stage(p), Some(Stage::FreeRoam));
-    assert!(h.listener.event_state.restarts.is_empty());
+    // The relocation and its destination were taken at the choice; the
+    // blocked leave changed nothing.
+    assert!(h.listener.event_state.restart_chosen(p));
     assert_eq!(
-        h.listener
-            .event_state
-            .restart_cursor
-            .get(&h.content.record_id())
-            .copied()
-            .unwrap_or(0),
-        0
+        h.listener.event_state.restart_cursor[&h.content.record_id()],
+        1
     );
     h.listener.outbound.entries.clear();
     let gm = h.race().game_mode;
@@ -353,9 +352,11 @@ fn restart_waits_for_acknowledgements_resumes_and_can_start_again_without_a_rewa
     assert_eq!(h.listener.participants.stage(p), Some(Stage::Relocating));
     assert!(h.listener.event_suspended.contains(&p));
     h.run(5900, vec![]);
+    // Free roam follows the start areas' Enters (Entering).
+    assert_eq!(h.listener.participants.stage(p), Some(Stage::Relocating));
+    h.run(6000, vec![]);
     assert_eq!(h.listener.participants.stage(p), Some(Stage::FreeRoam));
     assert!(!h.listener.event_suspended.contains(&p));
-    h.run(6000, vec![]);
     h.run(6100, vec![h.start_crossing(2)]);
     let prompt = h.listener.event_state.entries[&p].areas[&h.content.record_id()].area[1];
     h.run(6200, vec![logic(START, prompt)]);
@@ -699,13 +700,16 @@ fn restart_relocation_teleport_leaves_under_backlog() {
             && matches!(n.call, world_activation::Call::Subscribe { .. })
     )));
     pass(&mut h, 5900, vec![]);
+    // Free roam follows the start areas' Enters one pass later (Entering).
+    assert_eq!(h.listener.participants.stage(p), Some(Stage::Relocating));
+    pass(&mut h, 6000, vec![]);
     assert_eq!(h.listener.participants.stage(p), Some(Stage::FreeRoam));
     assert!(h.listener.pending_teleports.is_empty());
 }
 
 /// The garage exit's world: the gameplay volumes and SpawnPoints, the zone
 /// assigned (token 1) and presented. Returns the assignment endpoint.
-fn garage_zone(h: &mut Harness) -> Endpoint {
+pub(super) fn garage_zone(h: &mut Harness) -> Endpoint {
     use nfs_world::{
         replication::sublevel::{Content as Scenes, Kind, Profile, gameplay, ordinary},
         world_activation::{Activation, Catalog as Volumes, Site},
@@ -786,7 +790,12 @@ fn zone_flag(
 
 /// One world-loop pass: the events, then world activation; every call queued
 /// for the session is collected in `sent`.
-fn zone_pass(h: &mut Harness, now: u64, inputs: Vec<Input>, sent: &mut Vec<HostRpc>) -> Delivered {
+pub(super) fn zone_pass(
+    h: &mut Harness,
+    now: u64,
+    inputs: Vec<Input>,
+    sent: &mut Vec<HostRpc>,
+) -> Delivered {
     let delivered = h.run(now, inputs);
     h.listener.advance_world_activation().unwrap();
     sent.extend(delivered.rpcs.iter().copied());
@@ -997,12 +1006,12 @@ fn an_event_finish_keeps_the_garage_zone_assignment() {
 
 /// What the world loop's flush hands the session, in its order.
 #[derive(Debug)]
-enum Sent {
+pub(super) enum Sent {
     Section(Section),
     Rpc(HostRpc),
     Entry(Vec<HostRpc>),
 }
-fn flush(h: &mut Harness) -> Vec<Sent> {
+pub(super) fn flush(h: &mut Harness) -> Vec<Sent> {
     use crate::net::players::outbound::{LaneHead, Ready};
     h.listener.outbound.seal();
     let mut sent = Vec::new();
@@ -1026,7 +1035,7 @@ fn flush(h: &mut Harness) -> Vec<Sent> {
     }
     sent
 }
-fn step(h: &mut Harness, now: u64, inputs: Vec<Input>) -> Vec<Sent> {
+pub(super) fn step(h: &mut Harness, now: u64, inputs: Vec<Input>) -> Vec<Sent> {
     h.listener.event_state.inputs.extend(inputs);
     h.listener.advance_events(now).unwrap();
     flush(h)
@@ -1094,9 +1103,11 @@ fn restart_retires_the_mode_one_frame_after_the_leave_without_root_7() {
     );
 }
 
-/// SPEC restart D6 and §6.1 test 5 (E994: STARTUP c2 m1 at +1.381 s, the
-/// participant's volume exits, c115 m0/m1 and c85 m0 at +2.583 s, c85 m1 and
-/// c77 m0 with the teleport at +3.882 s), in the listener's flush order.
+/// SPEC restart D6 and §6.1 test 5 (E994: STARTUP c2 m1 at +1.381 s, c115
+/// m0/m1 and c85 m0 at +2.583 s, c85 m1 and c77 m0 with the teleport at
+/// +3.882 s), in the listener's flush order. The start area's exit follows
+/// c85 m0 and precedes c85 m1 (restart-rest R10: events exits between c85 m0
+/// and c85 m1, E994 3/3 and E1023 5/5; it preceded c115 m0 before).
 #[test]
 fn restart_startup_chain_order_free_leave_exits_then_teleport() {
     use nfs_world::participants::Call::{Enter, Leave};
@@ -1144,8 +1155,8 @@ fn restart_startup_chain_order_free_leave_exits_then_teleport() {
     let chain = at(&|s| call(s, 115, Enter) && call(s, 115, Leave) && call(s, 85, Enter));
     let teleport_state = at(&|s| call(s, 85, Leave) && call(s, 77, Enter));
     assert!(
-        deletion < free_leave && free_leave < exit && exit < chain && chain < teleport_state,
-        "{deletion} {free_leave} {exit} {chain} {teleport_state}: {sent:#?}"
+        deletion < free_leave && free_leave < chain && chain < exit && exit < teleport_state,
+        "{deletion} {free_leave} {chain} {exit} {teleport_state}: {sent:#?}"
     );
     // The teleport follows everything produced before it, the chain included.
     let command = h.listener.due_teleport(5550).unwrap();
@@ -1265,8 +1276,9 @@ fn restart_keeps_event_starting_logic_until_the_free_roam_presentation() {
     let complete = h.completed(sequence);
     zone_pass(&mut h, t + 800, vec![complete], &mut sent);
     zone_pass(&mut h, t + 850, vec![], &mut sent);
+    zone_pass(&mut h, t + 900, vec![], &mut sent);
     // The resume pass; the session took its output.
-    h.run(t + 900, vec![]);
+    h.run(t + 1000, vec![]);
     assert_eq!(h.listener.participants.stage(p), Some(Stage::FreeRoam));
     assert!(h.listener.event_state.restarts.is_empty());
     // Later output still waits, so the free-roam presentation does too.
@@ -1295,7 +1307,7 @@ fn restart_keeps_event_starting_logic_until_the_free_roam_presentation() {
         }));
     h.listener.advance_world_activation().unwrap();
     assert!(!h.listener.free_roam_presented.contains(&p));
-    let next = h.run(t + 1000, vec![]);
+    let next = h.run(t + 1100, vec![]);
     assert!(
         !next.rpcs.iter().any(|rpc| matches!(
             rpc, HostRpc::WorldActivation(n) if n.participant == Some(p)
@@ -1312,7 +1324,7 @@ fn restart_keeps_event_starting_logic_until_the_free_roam_presentation() {
         first
     );
     // Presented, the participant drives on and the accept replaces the set.
-    zone_pass(&mut h, t + 1100, vec![], &mut sent);
+    zone_pass(&mut h, t + 1200, vec![], &mut sent);
     assert!(h.listener.free_roam_presented.contains(&p));
     start_again(&mut h, 6200, &mut sent);
     for ghost in first {

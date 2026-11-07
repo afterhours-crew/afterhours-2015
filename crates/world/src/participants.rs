@@ -457,7 +457,8 @@ pub struct Entry {
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Lifecycle {
-    membership: membership::Journal,
+    /// The committed and the published scene membership (`membership::Views`).
+    membership: membership::Views,
     bindings: Option<Bindings>,
     intro: Option<intro::Bindings>,
     /// Only participants who entered this session's intro own its late replies.
@@ -494,14 +495,30 @@ impl Lifecycle {
     pub fn take_state_operations(&mut self) -> Result<Vec<membership::Operation>, Error> {
         self.membership.take()
     }
+    /// Drain the published view's changes, in the same transaction.
+    pub fn take_published_operations(&mut self) -> Result<Vec<membership::Operation>, Error> {
+        self.membership.take_published()
+    }
     /// Other scene services (such as a movie) share this transaction journal.
+    /// The change is committed and published together.
     pub fn state_operation(&mut self, operation: membership::Operation) {
         self.membership.push(operation);
     }
     /// An owning service supplies its explicit domain path, independently of
-    /// how and when it publishes the corresponding wire notifications.
+    /// how and when it publishes the corresponding wire notifications. The
+    /// path is committed and published together.
     pub fn state_path(&mut self, participant: u16, path: &[Endpoint]) {
         self.membership.path(participant, path);
+    }
+    /// Commit a path without publishing it: the owner publishes the matching
+    /// calls later with `publish_calls`.
+    pub fn commit_path(&mut self, participant: u16, path: &[Endpoint]) {
+        self.membership.commit_path(participant, path);
+    }
+    /// Record STARTUP calls the owner has just queued in the published view
+    /// only (`membership::Views::publish_calls`).
+    pub fn publish_calls(&mut self, participant: u16, calls: &[(Endpoint, Call)]) {
+        self.membership.publish_calls(participant, calls);
     }
     /// Reserve an in-world relocation only for a participant already in free roam.
     /// The caller publishes its protocol transitions atomically with this change.

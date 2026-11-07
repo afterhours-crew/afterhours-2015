@@ -45,7 +45,9 @@ impl Content {
                     .collect(),
             ),
         );
-        presentation::install(&mut scope, &predicate, self.key, "test/presentation").unwrap();
+        // One identity per constructed spawner, so several can be installed.
+        let blueprint = format!("test/presentation/{}", self.presentation.len());
+        presentation::install(&mut scope, &predicate, self.key, &blueprint).unwrap();
         self.plan = Arc::new(Plan::scene(&scope).unwrap());
         self.presentation
             .push(presentation::Definition::new(layout).unwrap());
@@ -198,13 +200,16 @@ impl Session {
             ghosts: BTreeMap::new(),
         })
     }
+    /// Apply one operation. The committed view (`output` given) creates and
+    /// deletes the presentation objects its spawners control; the published
+    /// view (`None`) only tracks membership.
     fn apply(
         &mut self,
         content: &Content,
         players: &mut Players,
         owner: (u8, u64),
         operation: Operation,
-        output: &mut Staged,
+        output: Option<&mut Staged>,
     ) -> Result<(), Error> {
         let endpoint = |e| content.endpoint(players, e);
         let action = match operation {
@@ -273,6 +278,9 @@ impl Session {
                 &mut |_, _| Ok(vec![]),
             )
             .map_err(invalid)?;
+        let Some(output) = output else {
+            return Ok(());
+        };
         for effect in effects {
             let Effect::Logic {
                 spawner,
@@ -312,18 +320,23 @@ fn invalid(error: nfs_world::participant_states::Error) -> Error {
 /// admitted output, so queue pressure or a later failure cannot move membership.
 #[derive(Default)]
 pub struct Staged {
+    /// The committed view (presentation spawners).
     pub session: Option<Session>,
+    /// The published view (volume and map projections).
+    pub published: Option<Session>,
     pub records: Vec<nfs_world::replication::Record>,
     pub deleted: Vec<u16>,
 }
 pub fn stage(
     content: Option<&Content>,
     current: Option<&Session>,
+    published: Option<&Session>,
     players: &mut Players,
     owner: (u8, u64),
     lifecycle: &mut Lifecycle,
 ) -> Result<Staged, Error> {
     let operations = lifecycle.take_state_operations()?;
+    let announced = lifecycle.take_published_operations()?;
     let mut output = Staged::default();
     let Some(content) = content else {
         return Ok(output);
@@ -333,9 +346,17 @@ pub fn stage(
         None => Session::new(content)?,
     };
     for operation in operations {
-        next.apply(content, players, owner, operation, &mut output)?;
+        next.apply(content, players, owner, operation, Some(&mut output))?;
+    }
+    let mut view = match published {
+        Some(published) => published.clone(),
+        None => Session::new(content)?,
+    };
+    for operation in announced {
+        view.apply(content, players, owner, operation, None)?;
     }
     output.session = Some(next);
+    output.published = Some(view);
     Ok(output)
 }
 
