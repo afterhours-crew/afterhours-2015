@@ -2043,7 +2043,15 @@ async fn first_completion_end_frame_goes_at_the_stopwatch_without_a_commit() {
     assert_eq!(h.listener.story_pending.len(), 1, "requested in the tick");
     let request = h.listener.take_story().unwrap();
     assert_eq!(h.listener.activity_runs.requested().len(), 1);
-    h.listener.story_failed(&request);
+    let ((), warned) =
+        crate::net::players::test_wire::warnings(|| h.listener.story_failed(&request));
+    assert!(
+        warned.contains("WARN")
+            && warned.contains("activity result not committed")
+            && warned.contains("producer=\"activity result\"")
+            && warned.contains("reason=\"commit failed\""),
+        "{warned}"
+    );
     assert!(h.listener.activity_runs.requested().is_empty());
     let after = h.advance(1_000);
     assert!(state_calls(&h.entries(), gm).is_empty());
@@ -2612,6 +2620,85 @@ async fn new_best_and_collected_target_follow_the_own_wall() {
         replication::entity::Initial::BoolProperty(Some(true)),
         "empty wall: a drift score above 0.0"
     );
+}
+
+/// The drift corner's collected repeat, the only official sample (E1285
+/// DC-c): its main logic is created with the target pending (Math 41: I32
+/// -1) and the collected flag set, and the own best follows in the next
+/// frame as an update of the target alone, without resending the chain; a
+/// first (uncollected) run is created with the authored target and never
+/// updated.
+#[tokio::test]
+async fn a_collected_drift_repeat_gets_its_own_best_after_the_creation() {
+    use replication::entity::{Initial, Update};
+    const TARGET: usize = 5;
+    const COLLECTED: usize = 6;
+    let (repository, account, empty) = crate::progression::tests::local();
+    let profile = service(Arc::new(repository), account);
+    let mut h = Harness::with(&empty, replicated());
+    h.advance(100);
+    // First run: authored target, not collected, no update.
+    h.drift(0, 0);
+    h.arm_and_enter();
+    h.entries();
+    let gm = h.game_mode().unwrap();
+    let main = h.replication().logic(h.participant, 4).unwrap();
+    assert_eq!(field(&h, main, TARGET), Initial::I32Property(Some(3000)));
+    assert_eq!(
+        field(&h, main, COLLECTED),
+        Initial::BoolProperty(Some(false))
+    );
+    h.listener.outbound.sections.clear();
+    h.advance(500);
+    assert!(
+        updates_of(&mut h, main).is_empty(),
+        "a first run's target is never updated"
+    );
+    h.drift(0, 3_400);
+    h.until_reported();
+    h.entries();
+    let request = h.listener.take_story().unwrap();
+    let Action::Activity {
+        record: Record::DriftCorner { score: best },
+        ..
+    } = request.action
+    else {
+        panic!("drift-corner request")
+    };
+    let committed = profile
+        .story_for_test(&request, Timestamp(30))
+        .await
+        .unwrap();
+    h.listener.story_committed(&request, committed).unwrap();
+    assert!(h.send(&h.leave_request(gm, h.participant)));
+    h.drift(0, 0);
+    h.inside(CORNER, false);
+    h.advance(500);
+    h.entries();
+    // The collected repeat.
+    h.arm_and_enter();
+    h.entries();
+    let main = h.replication().logic(h.participant, 4).unwrap();
+    assert_ne!(h.game_mode(), Some(gm), "a new run");
+    assert_eq!(field(&h, main, TARGET), Initial::I32Property(Some(-1)));
+    assert_eq!(
+        field(&h, main, COLLECTED),
+        Initial::BoolProperty(Some(true))
+    );
+    h.listener.outbound.sections.clear();
+    h.advance(100);
+    let updates = updates_of(&mut h, main);
+    let [update] = updates.as_slice() else {
+        panic!("one target update: {updates:?}")
+    };
+    let replication::Update::Entity { fields, .. } = &update.update else {
+        panic!("entity update")
+    };
+    let changed: Vec<usize> = (0..fields.len()).filter(|&i| fields[i].is_some()).collect();
+    assert_eq!(changed, [TARGET], "the target alone, not the chain");
+    assert_eq!(fields[TARGET], Some(Update::I32Property(Some(best))));
+    h.advance(500);
+    assert!(updates_of(&mut h, main).is_empty(), "sent once");
 }
 
 /// A leave or restart chosen during the speed run's 0.5 s finish hold still
