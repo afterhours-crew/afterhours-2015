@@ -844,3 +844,217 @@ fn channel_binding_rejects_missing_duplicate_and_mistyped_endpoints() {
     assert!(bind(&mut graph, &nodes, vec![reference.clone()], vec![wrong]).is_err());
     assert!(bind(&mut graph, &nodes, vec![reference.clone()], vec![reference]).is_err());
 }
+
+/// The classes the prestige-mode progression participant (E1023 ghost 566,
+/// `gameplay/progression/prestigemodeprogression`) adds to the participant
+/// rules, with their roles. Each is already ruled the same way by the
+/// progression table (the main and intro progression participants), or by
+/// the scene table, of the same build; `KeyValueMapWriter` (common) and
+/// `ObjectivesStats` (server only) have no runtime class in both realms.
+const PRESTIGE_CLASSES: [(&str, Option<Kind>); 11] = [
+    ("ConfigEntityData", None),
+    ("DebugObjectiveGroupManipulatorEntityData", None),
+    ("IdentifiedBoolAccessorEntityData", None),
+    ("IntSwitchEntityData", None),
+    ("KeyValueMapWriterEntityData", None),
+    ("MapGenericPoiDecorationRuleEntityData", None),
+    ("ObjectivePersistenceEntityData", None),
+    ("ObjectivePresentationDataCollectorEntityData", None),
+    ("ObjectivesStatsEntityData", None),
+    ("RaceObjectiveEntityData", Some(Kind::RpcFlags)),
+    ("UniqueMessageSenderEntityData", None),
+];
+
+/// E1288 (E1023 decode, row 2957): the client-only map POI decoration rule
+/// failed the prestige progression's creation as an unsupported participant
+/// class. The participant rules and the progression rules of one build must
+/// not disagree about a class they both list.
+#[test]
+fn prestige_progression_classes_agree_with_the_progression_family() {
+    let identity = crate::BuildIdentity::supported();
+    let rules = &identity.participant_logic;
+    for (class, kind) in PRESTIGE_CLASSES {
+        assert_eq!(rules.classes.get(class), Some(&kind), "{class}");
+    }
+    let progression = |role: &Option<String>| match role.as_deref() {
+        None => None,
+        Some("root") => Some(Kind::Root),
+        Some("objective") => Some(Kind::RpcFlags),
+        Some("channel") => Some(Kind::RpcReference),
+        Some("rpc" | "launcher") => Some(Kind::Rpc),
+        Some("bool") => Some(Kind::BoolProperty),
+        Some("int") => Some(Kind::I32Property),
+        Some(other) => panic!("progression role {other}"),
+    };
+    let mut shared = 0;
+    for (class, role) in &identity.progression.classes {
+        if let Some(kind) = rules.classes.get(class) {
+            assert_eq!(*kind, progression(role), "{class}");
+            shared += 1;
+        }
+    }
+    assert!(shared >= 9, "{shared}");
+    for class in ["ConfigEntityData", "IntSwitchEntityData"] {
+        assert_eq!(identity.scenes.classes.get(class), Some(&None), "{class}");
+    }
+    let json = rules.to_json();
+    assert_eq!(json["classes"]["RaceObjectiveEntityData"], "rpc_flags");
+    assert!(json["classes"]["MapGenericPoiDecorationRuleEntityData"].is_null());
+    assert_eq!(&Rules::from_json(&json).unwrap(), rules);
+}
+
+/// A progression-style participant: objectives keep their flag serializers in
+/// traversal order, also inside a prefab, and the decoration rules add none.
+/// A rule's `Rule` and `Categories` pointers are data, not composition: the
+/// graph does not walk them, so their targets' classes need no rule.
+#[test]
+fn prestige_objectives_keep_flag_serializers_and_decoration_rules_add_none() {
+    use crate::graph::tests::{Memory, local, ptr};
+    let mut memory = Memory::default();
+    let classes = [
+        "ParticipantLogicEntityData",
+        "MapGenericPoiDecorationRuleEntityData",
+        "RaceObjectiveEntityData",
+        "ObjectivePersistenceEntityData",
+        "ObjectivePresentationDataCollectorEntityData",
+        "SyncedIntEntityData",
+        "ObjectivesStatsEntityData",
+        "KeyValueMapWriterEntityData",
+        "IntSwitchEntityData",
+        "ConfigEntityData",
+        "IdentifiedBoolAccessorEntityData",
+        "DebugObjectiveGroupManipulatorEntityData",
+        "UniqueMessageSenderEntityData",
+        "SyncedBoolEntityData",
+    ];
+    let prefab = classes.len() + 1;
+    memory.put(
+        "p",
+        0,
+        "ParticipantLogicBlueprint",
+        &[
+            ("Flags", Value::UInt32(1)),
+            ("Objects", Value::Array((1..=prefab).map(local).collect())),
+        ],
+    );
+    for (ordinal, class) in classes.iter().enumerate() {
+        let fields = if *class == "MapGenericPoiDecorationRuleEntityData" {
+            vec![
+                ("Rule", ptr("r", 0)),
+                ("Categories", Value::Array(vec![ptr("r", 1)])),
+                ("RuleActive", Value::Bool(false)),
+            ]
+        } else {
+            vec![]
+        };
+        memory.put("p", ordinal + 1, class, &fields);
+    }
+    memory.put(
+        "p",
+        prefab,
+        "LogicPrefabReferenceObjectData",
+        &[("Blueprint", ptr("c", 0))],
+    );
+    memory.put(
+        "c",
+        0,
+        "LogicPrefabBlueprint",
+        &[
+            ("Flags", Value::UInt16(0)),
+            ("Objects", Value::Array(vec![local(1), local(2), local(3)])),
+        ],
+    );
+    memory.put("c", 1, "MapGenericPoiDecorationRuleEntityData", &[]);
+    memory.put("c", 2, "RaceObjectiveEntityData", &[]);
+    memory.put("c", 3, "MapGenericPoiDecorationRuleEntityData", &[]);
+    memory.put("r", 0, "UnverifiedPoiRuleData", &[]);
+    memory.put("r", 1, "UnverifiedPoiCategoryData", &[]);
+    let mut nodes = Graph::new(&mut memory).read(Site::root("p")).unwrap();
+    let rules = crate::BuildIdentity::supported().participant_logic;
+    let (buses, fields) = shape(&nodes, &rules).unwrap();
+    assert_eq!(buses, 1);
+    assert_eq!(
+        fields
+            .iter()
+            .map(|(site, kind)| (site.key.clone(), *kind))
+            .collect::<Vec<_>>(),
+        [
+            (("p".into(), 1), Kind::Root),
+            (("p".into(), 3), Kind::RpcFlags),
+            (("p".into(), 6), Kind::I32Property),
+            (("p".into(), 14), Kind::BoolProperty),
+            (("c".into(), 2), Kind::RpcFlags),
+        ]
+    );
+    assert!(nodes.iter().all(|n| n.site.key.0 != "r"));
+    // Each ruled class is explicit: an unknown class in its place still fails.
+    for ordinal in (2..=5).chain(7..=13).chain([17, 18]) {
+        let original = nodes[ordinal].object.class.clone();
+        nodes[ordinal].object.class = "UnverifiedProgressionNodeEntityData".into();
+        assert!(shape(&nodes, &rules).is_err(), "{original}");
+        nodes[ordinal].object.class = original;
+    }
+}
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`): the prestige-mode
+/// progression participant (E1023 ghost 566, created at 57.623 s) now has a
+/// serializer profile: one root, a flag serializer per objective node and no
+/// field for its 41 decoration rule nodes. Of the serializer-family
+/// blueprints, only the three progression participants hold decoration
+/// rules; the main and intro participants prepare through the progression
+/// family, which already ruled the class out of their profiles.
+#[test]
+fn installed_decoration_rule_holders_prepare() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    const RULE: &str = "MapGenericPoiDecorationRuleEntityData";
+    const PRESTIGE: &str = "gameplay/progression/prestigemodeprogression";
+    let mut index =
+        AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+    let mut holders = BTreeMap::new();
+    for family in [
+        "ParticipantLogicBlueprint",
+        "GameModeBlueprint",
+        "ParticipantStateSequenceBlueprint",
+        "VehicleStateSequenceBlueprint",
+    ] {
+        for name in index.assets.named(family) {
+            let nodes = Graph::new(&mut index.assets)
+                .read(Site::root(&name))
+                .unwrap();
+            let count = |class: &str| nodes.iter().filter(|n| n.object.class == class).count();
+            if count(RULE) > 0 {
+                holders.insert(name, (count(RULE), count("RaceObjectiveEntityData")));
+            }
+        }
+    }
+    assert_eq!(
+        holders.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "gameplay/progression/prestigemodeprogression",
+            "gameplay/progression/progression",
+            "gameplay/progression/progression_intro",
+        ]
+    );
+    assert_eq!(holders[PRESTIGE], (41, 125));
+    let profile = index.serializer_profile(PRESTIGE).unwrap();
+    let kinds = profile.kinds();
+    assert_eq!(kinds.len(), 185);
+    assert_eq!(kinds[0], Kind::Root);
+    assert_eq!(kinds.iter().filter(|&&k| k == Kind::Root).count(), 1);
+    assert_eq!(kinds.iter().filter(|&&k| k == Kind::RpcFlags).count(), 125);
+    let progression: serde_json::Value =
+        serde_json::from_slice(&crate::progression::build(&mut index, &"00".repeat(32)).unwrap())
+            .unwrap();
+    assert_eq!(
+        progression["entities"]["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["main", "intro"]
+    );
+}

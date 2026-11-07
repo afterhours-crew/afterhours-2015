@@ -1548,7 +1548,18 @@
       "Vec2BuilderEntityData": null,
       "SelectEventEntityData": null,
       "VolumeParticipantSetFilterEntityData": "rpc",
-      "WaypointTelemetryEntityData": null
+      "WaypointTelemetryEntityData": null,
+      "ConfigEntityData": null,
+      "DebugObjectiveGroupManipulatorEntityData": null,
+      "IdentifiedBoolAccessorEntityData": null,
+      "IntSwitchEntityData": null,
+      "KeyValueMapWriterEntityData": null,
+      "MapGenericPoiDecorationRuleEntityData": null,
+      "ObjectivePersistenceEntityData": null,
+      "ObjectivePresentationDataCollectorEntityData": null,
+      "ObjectivesStatsEntityData": null,
+      "RaceObjectiveEntityData": "rpc_flags",
+      "UniqueMessageSenderEntityData": null
     },
     "spawners": [
       "ParticipantLogicSpawnerEntityData",
