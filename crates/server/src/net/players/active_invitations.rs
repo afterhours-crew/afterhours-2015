@@ -481,20 +481,7 @@ impl PlayerListener {
         // account car. No vehicle yet is an authored delayed-default case;
         // a present vehicle with invalid/missing statistics remains an error.
         let power = if next.power.values().any(|p| p.hash.is_none()) {
-            self.world_cars
-                .iter()
-                .find(|(_, (owner, ready))| *owner == participant && *ready)
-                .map(|(&car, _)| {
-                    let scoring = self
-                        .scoring
-                        .as_ref()
-                        .ok_or(replication::Error::Unsupported)?;
-                    let stats = self
-                        .vehicle_stats(scoring, &self.players, car)
-                        .ok_or(replication::Error::Shape)?;
-                    Ok::<_, replication::Error>((stats.max_hp, stats.stock_max_hp))
-                })
-                .transpose()?
+            self.participant_power(participant)?
         } else {
             None
         };
@@ -564,9 +551,150 @@ impl PlayerListener {
         self.story_pending.extend(jobs);
         Ok(())
     }
+    /// The participant's current owned, ready vehicle's power and stock
+    /// power; `None` without a vehicle (an authored delayed-default case).
+    fn participant_power(
+        &self,
+        participant: u16,
+    ) -> Result<Option<(u32, u32)>, replication::Error> {
+        self.world_cars
+            .iter()
+            .find(|(_, (owner, ready))| *owner == participant && *ready)
+            .map(|(&car, _)| {
+                let scoring = self
+                    .scoring
+                    .as_ref()
+                    .ok_or(replication::Error::Unsupported)?;
+                let stats = self
+                    .vehicle_stats(scoring, &self.players, car)
+                    .ok_or(replication::Error::Shape)?;
+                Ok::<_, replication::Error>((stats.max_hp, stats.stock_max_hp))
+            })
+            .transpose()
+    }
+    /// The conditional invitations a Delay objective's completion carries
+    /// (`advance_objective_timers`). For every power and result plan whose
+    /// objective is neither active nor completed in the committed generation
+    /// and none of whose tiers is held: the hash its activation-edge choice
+    /// makes from the same session inputs (the participant's car power, the
+    /// recommendation cache, the recorded result) with the same rules
+    /// (`Choice::select`, `result::Choice::select`, no time elapsed). A plan
+    /// without a hash yet (no car, no answer or result) is not carried: its
+    /// choice starts on the activation edge as before; so does a power plan
+    /// while the car's figures cannot be read. Choosing for a plan
+    /// the completion does not activate is harmless: the worker writes only
+    /// an invitation whose objective is active after the completion.
+    pub(super) fn delay_invitations(
+        &self,
+        participant: u16,
+        world_ms: u64,
+    ) -> Result<Vec<crate::net::items::story::Invitation>, replication::Error> {
+        let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {
+            return Ok(vec![]);
+        };
+        let Some(content) = &progression.messages else {
+            return Ok(vec![]);
+        };
+        if content.power.is_empty() && content.result.is_empty() {
+            return Ok(vec![]);
+        }
+        if content.power.len() > 16 || content.result.len() > 16 {
+            return Err(replication::Error::Bound);
+        }
+        let restored = progression
+            .catalog
+            .restore(loaded, progression.settings)
+            .map_err(|_| replication::Error::Shape)?;
+        let main = restored.branch(Branch::Main).objectives();
+        let mut tables = BTreeMap::new();
+        let mut pending = |objective: u64, manager: Manager, hashes: &[u32]| {
+            let state = main
+                .get(&objective)
+                .ok_or(replication::Error::UnknownObject)?;
+            if state.active || state.completed {
+                return Ok(false);
+            }
+            let held = match tables.entry(manager) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                    nfs_services::messages::rows(loaded.tables(), manager.table())
+                        .map_err(|_| replication::Error::Shape)?
+                        .into_iter()
+                        .map(|r| r.hash)
+                        .collect::<BTreeSet<_>>(),
+                ),
+            };
+            Ok::<_, replication::Error>(!hashes.iter().any(|h| held.contains(h)))
+        };
+        let mut chosen = Vec::new();
+        let mut power = None;
+        for plan in &content.power {
+            let manager = content
+                .manager(plan.manager())
+                .ok_or(replication::Error::Shape)?;
+            if !pending(plan.objective(), manager, &plan.hashes())? {
+                continue;
+            }
+            // A car whose figures cannot be read carries no power choice;
+            // the plan's own path reports that on its activation edge, and
+            // the result plans below are still chosen here.
+            let current = *power.get_or_insert_with(|| {
+                self.participant_power(participant)
+                    .inspect_err(|error| {
+                        tracing::warn!(
+                            participant,
+                            ?error,
+                            "delay power invitation not chosen at expiry"
+                        );
+                    })
+                    .ok()
+            });
+            let Some(current) = current else {
+                continue;
+            };
+            let mut choice = Choice {
+                started_ms: world_ms,
+                hash: None,
+                queued: false,
+            };
+            choice.select(plan, world_ms, current)?;
+            if let Some(hash) = choice.hash {
+                chosen.push(crate::net::items::story::Invitation {
+                    objective: plan.objective(),
+                    hash,
+                    manager,
+                });
+            }
+        }
+        for plan in &content.result {
+            let manager = content
+                .manager(plan.manager())
+                .ok_or(replication::Error::Shape)?;
+            if !pending(plan.objective(), manager, &plan.hashes())? {
+                continue;
+            }
+            let mut choice = result::Choice::new(world_ms);
+            choice.select(
+                plan,
+                world_ms,
+                Some(self.recommendations.contains(plan.recommendation_key())),
+                self.active_invitations.result_won(plan.result_objective()),
+            )?;
+            if let Some(hash) = choice.hash {
+                chosen.push(crate::net::items::story::Invitation {
+                    objective: plan.objective(),
+                    hash,
+                    manager,
+                });
+            }
+        }
+        Ok(chosen)
+    }
 }
 
 #[cfg(test)]
 mod chapter_tests;
+#[cfg(test)]
+mod delay_tests;
 #[cfg(test)]
 mod tests;

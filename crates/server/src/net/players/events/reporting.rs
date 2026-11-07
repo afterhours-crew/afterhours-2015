@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::*;
-use crate::net::items::story::{Action, Request};
+use crate::net::items::story::Request;
 
 impl PlayerListener {
     /// Validate the story worker's callback before any world state is adopted.
@@ -13,7 +13,7 @@ impl PlayerListener {
         request: &Request,
         loaded: &crate::persistent::Loaded,
     ) -> Result<bool, replication::Error> {
-        let Action::Complete { objective } = request.action else {
+        let Some(objective) = request.action.completed_objective() else {
             return Ok(false);
         };
         let Some(race) = self

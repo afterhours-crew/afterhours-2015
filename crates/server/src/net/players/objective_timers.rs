@@ -69,12 +69,60 @@ impl PlayerListener {
                 },
                 capacity,
             )?;
+            if due.is_empty() {
+                continue;
+            }
+            // Officially a Delay's expiry sends the next objective's
+            // activation calls and its phone invitation in one world frame
+            // (E1026 flow 9, 279,692 and 819,593 ms). The invitation is
+            // chosen here, at the expiry tick, and rides the completion's
+            // own worker job, so one commit announces both. Every path:
+            // - invitation follows: the worker commits the completion,
+            //   then the invitation (its objective now active), and returns
+            //   that snapshot; `story_committed` announces activation,
+            //   invitation and completion calls together. The next tick's
+            //   `advance_active_invitations` finds the tier held and queues
+            //   nothing more.
+            // - no invitation (no plan pending, or no hash yet: no car, no
+            //   answer or result): a plain `Complete`, exactly as before;
+            //   its calls leave at the same time, and a plan without a hash
+            //   starts its choice on the activation edge as before.
+            // - two sessions: the worker writes each invitation with the
+            //   plan's restrictor (`append_exclusive` on its latest
+            //   snapshot), so a second session's job writes no second tier
+            //   and its announcement names the winner it newly sees.
+            // - worker rejection: a malformed invitation writes nothing; a
+            //   failed completion is a failed `Complete`; an invitation
+            //   whose write fails after the completion leaves the completion
+            //   durable and announced alone, and the next generation's
+            //   `ConditionalMessage` path sends the invitation as before.
+            // A choice that fails to evaluate (unreadable message tables or
+            // plans) falls back to the plain completion; the invitation path
+            // then reports it on the next tick as before.
+            let invitations = self
+                .delay_invitations(participant, world_ms)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(
+                        participant,
+                        ?error,
+                        "delay invitation not chosen at expiry; completion sent alone"
+                    );
+                    vec![]
+                });
             for objective in due {
+                let action = if invitations.is_empty() {
+                    Action::Complete { objective }
+                } else {
+                    Action::CompleteAndInvite {
+                        objective,
+                        invitations: invitations.clone(),
+                    }
+                };
                 jobs.push(Request {
                     participant,
                     player_index: u32::from(player_index),
                     progression: progression.clone(),
-                    action: Action::Complete { objective },
+                    action,
                 });
             }
         }

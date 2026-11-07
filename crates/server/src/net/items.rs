@@ -1094,17 +1094,17 @@ enum UnsupportedRoute {
 /// completion grants nothing. A prologue intro completion keeps its items
 /// first: its official order is not established.
 fn announced_first(request: &story::Request, committed: &story::Committed) -> bool {
-    match request.action {
-        story::Action::Complete { objective } => {
+    request
+        .action
+        .completed_objective()
+        .is_some_and(|objective| {
             !committed.notifications.is_empty()
                 && request
                     .progression
                     .catalog
                     .objective_ids(crate::progression::Branch::Main)
                     .contains(&objective)
-        }
-        _ => false,
-    }
+        })
 }
 
 pub(super) struct Exchanges {

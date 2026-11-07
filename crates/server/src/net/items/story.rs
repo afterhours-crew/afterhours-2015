@@ -12,6 +12,16 @@ pub(in crate::net) enum Action {
     Complete {
         objective: u64,
     },
+    /// A timer Delay objective's completion with the conditional invitations
+    /// the session chose at its expiry (`advance_objective_timers`). The
+    /// worker commits the completion, then each invitation whose objective
+    /// the completion activated, under the same restrictor as
+    /// `ConditionalMessage`; both are durable before the one announcement
+    /// (E1026 flow 9: activation calls and invitation in one frame).
+    CompleteAndInvite {
+        objective: u64,
+        invitations: Vec<Invitation>,
+    },
     Choose {
         sequence: u16,
         node: u16,
@@ -71,6 +81,29 @@ pub(in crate::net) enum Action {
         id: u32,
     },
 }
+impl Action {
+    /// The objective a completion request completes: `Complete` or
+    /// `CompleteAndInvite`.
+    pub(in crate::net) fn completed_objective(&self) -> Option<u64> {
+        match *self {
+            Self::Complete { objective } | Self::CompleteAndInvite { objective, .. } => {
+                Some(objective)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// One authored conditional invitation (power or result plan) chosen by the
+/// session for the objective a Delay completion may activate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::net) struct Invitation {
+    pub objective: u64,
+    pub hash: u32,
+    pub manager: crate::messages::Manager,
+}
+/// At most one per authored power and result plan (16 each).
+pub(in crate::net) const MAX_INVITATIONS: usize = 32;
 /// Attempts of one story checkpoint, and the backoff step between them.
 const STORY_ATTEMPTS: u32 = 3;
 const STORY_BACKOFF: Duration = Duration::from_millis(200);
@@ -478,63 +511,46 @@ impl Profile {
                         }
                         result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
                     }
-                    Action::Complete { objective } => {
-                        let mut result = None;
-                        for _ in 0..8 {
-                            let snapshot = service
-                                .repository
-                                .snapshot(account)
-                                .map_err(|e| Error::Inventory(e.into()))?;
-                            // A saved ledger written for another objective set
-                            // refuses this completion's ledger write; the
-                            // session continues on the unchanged account
-                            // (E1288 story-save 5.3.3).
-                            if !policy.ledger_matches(&snapshot) {
-                                warn!(
-                                    producer = "story completion",
-                                    reason = "ledger mismatch",
-                                    objective,
-                                    objectives = request.progression.catalog.objective_count(),
-                                    "story completion not recorded; the saved ledger does not match the catalog"
-                                );
-                                result = Some(snapshot);
-                                break;
-                            }
-                            // Keep the intro summary/ledger consistency gate even
-                            // when the requested objective belongs to main story.
-                            policy
-                                .inspect(&snapshot)
-                                .map_err(|e| Error::Inventory(e.into()))?;
-                            let state = policy
-                                .objective(&snapshot, objective)
-                                .map_err(|e| Error::Inventory(e.into()))?;
-                            if state.completed {
-                                result = Some(snapshot);
-                                break;
-                            }
-                            let operation = policy
-                                .next_operation(&snapshot)
-                                .map_err(|e| Error::Inventory(e.into()))?;
-                            let effects = story_grants(&service, &snapshot, objective, &state)?;
-                            let prepared = policy
-                                .complete(
-                                    &snapshot,
-                                    snapshot.generation,
-                                    operation,
-                                    objective,
-                                    effects,
-                                )
-                                .map_err(|e| Error::Inventory(e.into()))?;
-                            let nfs_services::story::Prepared::Mutation(batch) = prepared else {
-                                return Err(Error::Worker);
-                            };
-                            match service.repository.apply(account, &batch, now) {
-                                Ok(_) => continue, // verify the semantic objective after a retry-key collision
-                                Err(nfs_storage::Error::Conflict) => continue,
-                                Err(e) => return Err(Error::Inventory(e.into())),
-                            }
+                    Action::Complete { objective } => commit_completion(
+                        &service,
+                        account,
+                        &policy,
+                        &request.progression,
+                        objective,
+                        now,
+                    )?,
+                    Action::CompleteAndInvite {
+                        objective,
+                        ref invitations,
+                    } => {
+                        // Every invitation is checked against the authored
+                        // plans before the first write: a malformed request
+                        // writes nothing.
+                        let content = request.progression.messages.as_ref().ok_or(Error::Worker)?;
+                        if invitations.is_empty() || invitations.len() > MAX_INVITATIONS {
+                            return Err(Error::Worker);
                         }
-                        result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
+                        let groups = invitations
+                            .iter()
+                            .map(|invitation| {
+                                content
+                                    .conditional_hashes(invitation.objective, invitation.manager)
+                                    .filter(|hashes| hashes.contains(&invitation.hash))
+                                    .map(|hashes| (*invitation, hashes))
+                                    .ok_or(Error::Worker)
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let completed = commit_completion(
+                            &service,
+                            account,
+                            &policy,
+                            &request.progression,
+                            objective,
+                            now,
+                        )?;
+                        invite_after_completion(
+                            &service, account, &policy, &groups, completed, now,
+                        )?
                     }
                 };
                 let loaded = Arc::new(
@@ -571,6 +587,157 @@ impl Profile {
         .await
         .map_err(|_| Error::Deadline)?
     }
+}
+
+/// Blocking. Complete `objective` once: an exact retry and an already
+/// completed objective are inert and return the current snapshot.
+fn commit_completion(
+    service: &super::Service,
+    account: AccountId,
+    policy: &nfs_services::story::Policy<'_>,
+    progression: &crate::progression::Content,
+    objective: u64,
+    now: Timestamp,
+) -> Result<nfs_storage::Snapshot, Error> {
+    for _ in 0..8 {
+        let snapshot = service
+            .repository
+            .snapshot(account)
+            .map_err(|e| Error::Inventory(e.into()))?;
+        // A saved ledger written for another objective set refuses this
+        // completion's ledger write; the session continues on the unchanged
+        // account (E1288 story-save 5.3.3).
+        if !policy.ledger_matches(&snapshot) {
+            warn!(
+                producer = "story completion",
+                reason = "ledger mismatch",
+                objective,
+                objectives = progression.catalog.objective_count(),
+                "story completion not recorded; the saved ledger does not match the catalog"
+            );
+            return Ok(snapshot);
+        }
+        // Keep the intro summary/ledger consistency gate even when the
+        // requested objective belongs to main story.
+        policy
+            .inspect(&snapshot)
+            .map_err(|e| Error::Inventory(e.into()))?;
+        let state = policy
+            .objective(&snapshot, objective)
+            .map_err(|e| Error::Inventory(e.into()))?;
+        if state.completed {
+            return Ok(snapshot);
+        }
+        let operation = policy
+            .next_operation(&snapshot)
+            .map_err(|e| Error::Inventory(e.into()))?;
+        let effects = story_grants(service, &snapshot, objective, &state)?;
+        let prepared = policy
+            .complete(
+                &snapshot,
+                snapshot.generation,
+                operation,
+                objective,
+                effects,
+            )
+            .map_err(|e| Error::Inventory(e.into()))?;
+        let nfs_services::story::Prepared::Mutation(batch) = prepared else {
+            return Err(Error::Worker);
+        };
+        match service.repository.apply(account, &batch, now) {
+            Ok(_) => continue, // verify the semantic objective after a retry-key collision
+            Err(nfs_storage::Error::Conflict) => continue,
+            Err(e) => return Err(Error::Inventory(e.into())),
+        }
+    }
+    Err(Error::Inventory(nfs_storage::Error::Conflict.into()))
+}
+
+/// Blocking. After a Delay completion is durable, append each session-chosen
+/// invitation whose objective that completion left active, under its plan's
+/// restrictor (`append_exclusive`: one tier per plan, whichever session
+/// commits first). The returned snapshot is the latest durable one read, so
+/// the single announcement carries the completion and every invitation that
+/// committed.
+///
+/// An invitation whose objective is not active after the completion is
+/// skipped, not an error: the session chose it before the activation was
+/// known. A write that fails after the completion keeps the completion
+/// (durable, announced) and leaves the invitation to the session's own
+/// `ConditionalMessage` path on the next generation; the warning names it.
+fn invite_after_completion(
+    service: &super::Service,
+    account: AccountId,
+    policy: &nfs_services::story::Policy<'_>,
+    groups: &[(Invitation, Vec<u32>)],
+    completed: nfs_storage::Snapshot,
+    now: Timestamp,
+) -> Result<nfs_storage::Snapshot, Error> {
+    let mut latest = completed;
+    for (invitation, hashes) in groups {
+        let mut outcome = Err(nfs_storage::Error::Conflict);
+        for _ in 0..8 {
+            let snapshot = match service.repository.snapshot(account) {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    outcome = Err(error);
+                    break;
+                }
+            };
+            let prepared = policy
+                .objective(&snapshot, invitation.objective)
+                .and_then(|state| {
+                    if state.active {
+                        nfs_services::messages::append_exclusive(
+                            &snapshot,
+                            invitation.manager.table(),
+                            invitation.hash,
+                            hashes,
+                        )
+                    } else {
+                        Ok(None)
+                    }
+                });
+            match prepared {
+                Ok(None) => {
+                    outcome = Ok(snapshot);
+                    break;
+                }
+                Ok(Some(batch)) => match service.repository.apply(account, &batch, now) {
+                    Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
+                    Err(error) => {
+                        outcome = Err(error);
+                        break;
+                    }
+                },
+                Err(error) => {
+                    warn!(
+                        producer = "delay invitation",
+                        objective = invitation.objective,
+                        hash = invitation.hash,
+                        ?error,
+                        "invitation not prepared after the delay completion; left to its own send"
+                    );
+                    outcome = Ok(snapshot);
+                    break;
+                }
+            }
+        }
+        match outcome {
+            Ok(snapshot) => latest = snapshot,
+            Err(error) => {
+                warn!(
+                    producer = "delay invitation",
+                    objective = invitation.objective,
+                    hash = invitation.hash,
+                    ?error,
+                    "invitation not written after the delay completion; left to its own send"
+                );
+                return Ok(service.repository.snapshot(account).unwrap_or(latest));
+            }
+        }
+    }
+    Ok(latest)
 }
 
 /// The story parts `objective`'s completion offers, with their unlock-message

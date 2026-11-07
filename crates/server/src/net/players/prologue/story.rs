@@ -156,13 +156,24 @@ impl PlayerListener {
             return Err(replication::Error::Shape);
         }
         let event_reported = self.event_story_reported(request, &committed.loaded)?;
-        let mut calls = progression_calls(
-            &request.progression,
-            before,
-            &committed.loaded,
-            &self.players,
-            request.participant,
-        )?;
+        let mut calls = match &request.action {
+            crate::net::items::story::Action::CompleteAndInvite { invitations, .. } => {
+                invited_completion_calls(
+                    request,
+                    invitations,
+                    before,
+                    &committed.loaded,
+                    &self.players,
+                )?
+            }
+            _ => progression_calls(
+                &request.progression,
+                before,
+                &committed.loaded,
+                &self.players,
+                request.participant,
+            )?,
+        };
         let mut unlock_notifications = self.unlock_notifications.clone();
         let seen_points = self.committed_map_points(request, &committed.loaded)?;
         // A collectible completion: its notifications go first, in the
@@ -641,6 +652,21 @@ fn progression_calls(
     players: &Players,
     participant: u16,
 ) -> Result<Vec<HostRpc>, replication::Error> {
+    let (mut activated, completed) =
+        progression_call_lists(content, before, after, players, participant)?;
+    activated.extend(completed);
+    Ok(activated)
+}
+
+/// The objective calls of a commit: activations (method 0), then
+/// completions (method 2).
+fn progression_call_lists(
+    content: &crate::progression::Content,
+    before: &crate::persistent::Loaded,
+    after: &crate::persistent::Loaded,
+    players: &Players,
+    participant: u16,
+) -> Result<(Vec<HostRpc>, Vec<HostRpc>), replication::Error> {
     let old = content
         .catalog
         .restore(before, content.settings)
@@ -697,8 +723,67 @@ fn progression_calls(
             }
         }
     }
-    activated.extend(completed);
-    Ok(activated)
+    Ok((activated, completed))
+}
+
+/// The world calls of a committed Delay completion that carried invitations:
+/// the activation calls, each invitation that commit newly holds, then the
+/// completion calls (E1026 flow 9, frames 279,692 / 819,593 ms: `sel 84 m0
+/// comp 137`, `sel 106 m2`, `sel 88 m2 comp 141`). An invitation another
+/// connection committed first is announced as that winner, as for
+/// `ConditionalMessage`; one no commit holds is not announced.
+fn invited_completion_calls(
+    request: &Request,
+    invitations: &[crate::net::items::story::Invitation],
+    before: &crate::persistent::Loaded,
+    after: &crate::persistent::Loaded,
+    players: &Players,
+) -> Result<Vec<HostRpc>, replication::Error> {
+    let messages = request
+        .progression
+        .messages
+        .as_ref()
+        .ok_or(replication::Error::Shape)?;
+    if invitations.is_empty() || invitations.len() > crate::net::items::story::MAX_INVITATIONS {
+        return Err(replication::Error::Bound);
+    }
+    let (mut calls, completed) = progression_call_lists(
+        &request.progression,
+        before,
+        after,
+        players,
+        request.participant,
+    )?;
+    let held = |loaded: &crate::persistent::Loaded, manager: crate::messages::Manager| {
+        nfs_services::messages::rows(loaded.tables(), manager.table())
+            .map(|rows| rows.into_iter().map(|r| r.hash).collect::<BTreeSet<_>>())
+            .map_err(|_| replication::Error::Shape)
+    };
+    let mut groups = BTreeSet::new();
+    for invitation in invitations {
+        if !groups.insert((invitation.objective, invitation.manager)) {
+            continue;
+        }
+        let hashes = messages
+            .conditional_hashes(invitation.objective, invitation.manager)
+            .ok_or(replication::Error::Shape)?;
+        let (old, new) = (
+            held(before, invitation.manager)?,
+            held(after, invitation.manager)?,
+        );
+        let added: Vec<u32> = hashes
+            .into_iter()
+            .filter(|h| !old.contains(h) && new.contains(h))
+            .collect();
+        if added.len() > 1 {
+            return Err(replication::Error::Shape);
+        }
+        for hash in added {
+            calls.push(messages.added(players.objects(), invitation.manager, hash)?);
+        }
+    }
+    calls.extend(completed);
+    Ok(calls)
 }
 
 #[cfg(test)]

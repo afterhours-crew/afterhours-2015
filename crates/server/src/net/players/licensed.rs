@@ -101,7 +101,7 @@ impl PlayerListener {
         request: &crate::net::items::story::Request,
         loaded: &crate::persistent::Loaded,
     ) -> Result<Vec<crate::net::items::story::Request>, replication::Error> {
-        let crate::net::items::story::Action::Complete { objective } = request.action else {
+        let Some(objective) = request.action.completed_objective() else {
             return Ok(vec![]);
         };
         if !self.licence_reported.contains(&request.participant) {
