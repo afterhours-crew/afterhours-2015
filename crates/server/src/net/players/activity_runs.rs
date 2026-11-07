@@ -64,6 +64,8 @@ pub(super) struct State {
     /// Completions sent to the worker and not yet committed: key -> run.
     requested: BTreeMap<u32, u64>,
     sent: crate::activities::Sent,
+    /// The world time of the pass (the scoring walk's clock).
+    world_ms: u64,
     /// Mode-notification values sent for activity runs, by participant and
     /// prologue notification index.
     modes: BTreeMap<(u16, usize), bool>,
@@ -84,7 +86,16 @@ impl State {
     pub(super) fn queue_mode_input(&mut self, input: super::activity_modes::Input) {
         self.replication.queue(input);
     }
+    /// The result's commit failed: the request is released; the collected
+    /// notification and the counter follow only committed results, while
+    /// the end frame already went at the outro's stopwatch.
     pub(super) fn failed(&mut self, key: u32) {
+        tracing::warn!(
+            producer = "activity result",
+            key,
+            reason = "commit failed",
+            "activity result not committed"
+        );
         self.requested.remove(&key);
     }
     pub(super) fn queue_checkpoint(&mut self, car: u16, checkpoint: Site, seconds: f64) {
@@ -250,10 +261,13 @@ impl PlayerListener {
                     .owns_participant(HOST_SELECTOR as u8, self.persona, p)
             })
             .collect();
+        // Launch volumes and notification areas (drift gates, speed-run
+        // areas): inside is the client's crossing report on the published
+        // membership.
         let volumes: Vec<Site> = content
             .activities()
             .iter()
-            .flat_map(|a| std::iter::once(a.volume).chain(a.gates.iter().map(|g| g.volume)))
+            .flat_map(|a| std::iter::once(a.volume).chain(a.notification_volumes()))
             .collect();
         let mut inputs = BTreeMap::new();
         for &participant in &participants {
@@ -282,6 +296,7 @@ impl PlayerListener {
             .map(|(&car, &(participant, _))| (car, participant))
             .collect();
         let mut state = std::mem::take(&mut self.activity_runs);
+        state.world_ms = world_ms;
         state.runs.retain(|p| inputs.contains_key(&p));
         state.drift.retain(|p| inputs.contains_key(&p));
         state.hosted_drift.retain(|p, _| inputs.contains_key(p));
@@ -404,10 +419,22 @@ impl PlayerListener {
                 drift,
             };
             let output = state.runs.tick(content, participant, tick)?;
+            // A drift corner's main state began this tick: its core starts
+            // and runs this tick's update, and the main logic is created
+            // with that chain (E1285 DC-c: 13 at creation).
+            if state.runs.drifting(participant)
+                && output
+                    .iter()
+                    .any(|e| matches!(e, crate::activities::Event::Launched { .. }))
+                && let Some(drift) = self.activity_drift(state, content, participant, *car, now)
+            {
+                drifts.insert(participant, drift);
+            }
             events.extend(output.into_iter().map(|e| (participant, e)));
         }
         for (participant, event) in events {
             let vehicle = inputs.get(&participant).and_then(|i| i.3.clone());
+            let chain = drifts.get(&participant).map_or(0, |d| d.chain);
             self.activity_event(
                 state,
                 content,
@@ -415,6 +442,7 @@ impl PlayerListener {
                 participant,
                 vehicle,
                 event,
+                chain,
                 now,
             )?;
         }
@@ -433,7 +461,6 @@ impl PlayerListener {
             &inside,
             &blocked,
             &drifts,
-            completed,
             now,
         ) {
             Ok(events) => events,
@@ -444,6 +471,7 @@ impl PlayerListener {
         };
         for (participant, event) in reported {
             let vehicle = inputs.get(&participant).and_then(|i| i.3.clone());
+            let chain = drifts.get(&participant).map_or(0, |d| d.chain);
             self.activity_event(
                 state,
                 content,
@@ -451,6 +479,7 @@ impl PlayerListener {
                 participant,
                 vehicle,
                 event,
+                chain,
                 now,
             )?;
         }
@@ -476,6 +505,7 @@ impl PlayerListener {
         participant: u16,
         vehicle: Option<String>,
         event: crate::activities::Event,
+        chain: i32,
         now: f64,
     ) -> Result<(), replication::Error> {
         use crate::activities::Event;
@@ -485,6 +515,7 @@ impl PlayerListener {
             content,
             participant,
             event,
+            chain,
             now,
         ) {
             tracing::warn!(?error, participant, ?event, "activity replication refused");
@@ -770,12 +801,23 @@ impl PlayerListener {
                 session,
                 inputs: inputs.clone(),
                 outputs: VecDeque::new(),
+                primed: None,
             };
             hosted.push(now * 1000., output);
             self.scoring_state.hosted.insert(participant, hosted);
             state
                 .hosted_drift
                 .insert(participant, crate::activities::Drift::default());
+            // The launch tick's update, read below with the start's output.
+            if let Err(error) = self.prime_hosted(participant, state.world_ms) {
+                tracing::warn!(
+                    ?error,
+                    producer = "drift core",
+                    participant,
+                    reason = "launch tick not run",
+                    "drift core launch tick refused; chain from its start"
+                );
+            }
         }
         let hosted = self.scoring_state.hosted.get_mut(&participant)?;
         hosted.inputs = inputs;

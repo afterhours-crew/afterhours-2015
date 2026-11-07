@@ -3440,8 +3440,11 @@ fn cinematic_creation_frame_deletes_the_left_gate_notification() {
         .unwrap()
         .with_modes(ActivityModes::new(vec![mode]).unwrap());
     let modes = activities.modes().unwrap();
-    assert_eq!(modes.gate_logic(corner_key, site(59)), Some(first));
-    assert_eq!(modes.gate_logic(corner_key, site(112)), Some(first + 1));
+    assert_eq!(modes.notification_logic(corner_key, site(59)), Some(first));
+    assert_eq!(
+        modes.notification_logic(corner_key, site(112)),
+        Some(first + 1)
+    );
     let mut progression = (**listener.progression.as_ref().unwrap()).clone();
     progression.activities = Some(Arc::new(activities));
     listener.progression = Some(Arc::new(progression));

@@ -95,15 +95,16 @@ pub struct Facts {
     pub target: Option<super::Target>,
     pub record: Option<super::Record>,
     pub passed: Option<bool>,
-    /// The result beat the wall's best; None without a stored best (the
-    /// best-reading `ServerSpeedWallOutput` is not hosted).
+    /// The outro's best compare: passed and the result beat the own wall
+    /// row; without an own row the wall output's 0.0 (a speed run never
+    /// beats it, a drift corner above zero does).
     pub new_best: Option<bool>,
     pub event_rep: i32,
     /// The drift core's running chain.
     pub chain: i32,
     /// The run's family, for the values its family authors.
     pub family: Option<nfs_content::events::activities::Family>,
-    /// A gate's notification logic: the car faces the gate (inside it).
+    /// A notification logic: the car faces the area (inside it).
     pub facing: Option<bool>,
 }
 
@@ -517,9 +518,10 @@ impl Modes {
             .position(|l| l.owner == LogicOwner::Scene && l.layout.blueprint == blueprint)
     }
 
-    /// The notification logic of the gate whose volume is `gate`, if the
-    /// instance spawns one for it.
-    pub fn gate_logic(
+    /// The notification logic of the area (a drift gate, a speed run's
+    /// notification area) whose volume is `gate`, if the instance spawns
+    /// one for it.
+    pub fn notification_logic(
         &self,
         key: u32,
         gate: nfs_content::events::discovery::Endpoint,

@@ -24,8 +24,15 @@
 //! - Speed run: countdown (4 s stopwatch) → main: the minimum speed (27)
 //!   must be reached within 10 s, and the car may not stay below it for 6 s
 //!   (both stopwatches of `speedrunmainstateplb`); a solid-world collision
-//!   disqualifies; the route's last checkpoint ends the main state, whose
-//!   timer is the run's time.
+//!   disqualifies; the route's last checkpoint queues the finish, which
+//!   ends the main state `FINISH_HOLD_S` after the crossing's time (the
+//!   main state, its speed checks and its collision query live until then);
+//!   the main state's lifetime is the run's time.
+//! - Speed-run notification (`activitynotificationplb` of the speed run's
+//!   notification area): while the participant is inside the area (the
+//!   client's crossing reports) and runs nothing, its flag is the facing
+//!   test of the car's orientation forward against the area's direction.
+//!   It launches nothing.
 //! - Outro (5 s stopwatch, paused by a crash for the 4 s restart delay):
 //!   a speed run reports its result when its time ≤ the target (Math 32:
 //!   the authored time while uncollected, else the speed-wall best, else
@@ -69,6 +76,16 @@ pub const MAX_STEP_SECONDS: f64 = 0.25;
 /// `ActivitiesTable` speed-run targets clamp the wall value like Math 30
 /// (`Clamp` 0..214748368 before the division by 1000).
 const WALL_CLAMP: f32 = 214_748_368.;
+/// The speed run's finish hold: the server `FinishLine` transition
+/// (`ServerFinishLineGameModeStateTransitionEntity`, vtable 0x1422c81f0,
+/// slot 23 at 0x144663230) moves a queued finisher out of the main state
+/// only once `entry_time + 0.5 ≤ now` (double 0.5 at 0x141f26bd0) and only
+/// while the participant is still in the state (0x14402ab60). The entry
+/// time is the client's crossing time: E1288/E1285 SR-a..d recorded 547,
+/// 584, 581 and 549 ms past the last crossing's `seconds`, all within one
+/// ~100 ms host frame after the 0.5 s, while SR-c's main ended 301 ms after
+/// its last crossing was processed.
+pub const FINISH_HOLD_S: f64 = 0.5;
 
 #[derive(Clone, Debug)]
 pub struct Content {
@@ -247,7 +264,8 @@ impl Content {
     /// Refuse an activity whose launch or gate volume is not one the host
     /// assigns: its crossings would never arrive. Launch volumes
     /// (`speedrunprefab`, `driftcornerprefab`) are activity memberships;
-    /// drift-corner gates (`activitynotificationarea`) are spot memberships
+    /// notification areas (`activitynotificationarea`: drift-corner gates
+    /// and speed-run notification areas) are spot memberships
     /// (`prologue::volumes`), so `gates` is the spot set.
     pub fn check_volumes(
         &self,
@@ -255,7 +273,7 @@ impl Content {
         gates: &BTreeSet<Endpoint>,
     ) -> Result<(), crate::Failure> {
         let assigned = self.content.activities.iter().all(|a| {
-            launches.contains(&a.volume) && a.gates.iter().all(|g| gates.contains(&g.volume))
+            launches.contains(&a.volume) && a.notification_volumes().all(|v| gates.contains(&v))
         });
         if assigned {
             Ok(())
@@ -646,6 +664,9 @@ enum Phase {
         reached: bool,
         below: Option<f64>,
         next: usize,
+        /// The last checkpoint's crossing time: the finish is queued and
+        /// the main state ends `FINISH_HOLD_S` after it.
+        finishing: Option<f64>,
     },
     DriftCorner {
         since: f64,
@@ -682,6 +703,9 @@ struct Participant {
     /// box, not blocked, not done), since when: the replicated launch logic
     /// exists from then, and its check runs only after it.
     launch_since: BTreeMap<u32, f64>,
+    /// Speed runs whose notification area the participant is inside while
+    /// running nothing, with the area's facing flag.
+    notified: BTreeMap<u32, bool>,
     last: Option<f64>,
     crashed: bool,
 }
@@ -787,6 +811,16 @@ impl Runs {
             .get(&participant)
             .is_some_and(|p| p.gates.contains(&(key, gate)))
     }
+    /// The flag of the speed run `key`'s notification logic for the
+    /// participant: None while it is outside the area (or runs an
+    /// activity), else whether its car faces the area's direction.
+    pub fn notification_facing(&self, participant: u16, key: u32) -> Option<bool> {
+        self.participants
+            .get(&participant)?
+            .notified
+            .get(&key)
+            .copied()
+    }
     /// Whether the speed run's wrong-direction flag is on for `key`.
     pub fn wrong_direction(&self, participant: u16, key: u32) -> bool {
         self.participants
@@ -862,8 +896,10 @@ impl Runs {
     }
 
     /// A crossing report on a checkpoint: the speed run's next checkpoint
-    /// advances it; the last one ends the main state (`seconds` is the
-    /// crossing's time on the replication clock).
+    /// advances it; the last one queues the finish at its crossing time
+    /// (`seconds`, on the replication clock), and the main state ends at
+    /// the first tick `FINISH_HOLD_S` after it (`advance`). A repeated or
+    /// late report of the last checkpoint finds the route done.
     pub fn checkpoint(
         &mut self,
         content: &Content,
@@ -882,43 +918,39 @@ impl Runs {
         };
         let Phase::SpeedRun {
             since,
-            standing,
             next,
+            finishing,
             ..
         } = &mut run.phase
         else {
             return Ok(vec![]);
         };
-        if *next != index {
+        if *next != index || finishing.is_some() {
             return Ok(vec![]);
         }
         *next += 1;
-        // The main state's timer: seconds since its init, times 1000.
+        // The progress call's time: seconds since the main state's init,
+        // times 1000.
         let time_ms = ((seconds - *since).max(0.) * 1000.).min(f64::from(u32::MAX)) as u32;
-        let mut out = vec![Event::Checkpoint {
+        if *next == activity.checkpoints.len() {
+            *finishing = Some(seconds);
+        }
+        Ok(vec![Event::Checkpoint {
             key: run.key,
             passed: *next,
             time_ms,
-        }];
-        if *next == activity.checkpoints.len() {
-            let rules = content.speed_run_rules().ok_or(Error::Shape)?;
-            let record = Record::SpeedRun { time_ms };
-            run.phase = Phase::Outro {
-                clock: Clock::new(rules.outro_seconds),
-                record,
-                standing: *standing,
-            };
-            out.push(Event::Finished {
-                key: run.key,
-                record,
-            });
-        }
-        Ok(out)
+        }])
     }
 
     /// The collision query's report for the participant's running main
     /// state (no host source is wired: the query belongs to the replicated
-    /// main-state logic).
+    /// main-state logic). Any report disqualifies, whatever the firing
+    /// evaluator's weight (official: 50 on a speed run, 1 on a drift
+    /// corner; the main state's transition 36 takes any), including during
+    /// a speed run's finish hold: the main state is still live and the
+    /// FinishLine transition then skips a participant no longer in it
+    /// (0x14402ab60). A report the tick that ends the hold already finds
+    /// the outro (E1285 SR-a: 505 ms after the crossing, passed).
     pub fn collision(&mut self, content: &Content, participant: u16) -> Vec<Event> {
         let Some(run) = self
             .participants
@@ -964,8 +996,10 @@ impl Runs {
         let mut out = vec![];
         if state.run.is_none() {
             refresh_gates(content, state, &tick);
+            refresh_notifications(content, state, &tick);
         } else {
             state.launch_since.clear();
+            state.notified.clear();
         }
         match state.run {
             None => launch(content, state, &tick, &mut out),
@@ -1011,6 +1045,31 @@ fn refresh_gates(content: &Content, state: &mut Participant, tick: &Tick<'_>) {
             {
                 state.left.insert(key, tick.now);
             }
+        }
+    }
+}
+
+/// The speed runs' notification flags (`activitynotificationplb` of the
+/// speed run's notification area): for as long as the participant is inside
+/// the area, the facing test of its car's orientation forward against the
+/// area's `StartAreaDirection` forward (E1285: 7 of 7 creations and 6 of 6
+/// updates follow the orientation, not the velocity). Inside is the client's
+/// crossing report on the area's volume filter, never a test of the car's
+/// centre (official deletions lag the centre's exit by up to 920 ms: the
+/// body's overlap). Without a sample the flag keeps its last value (false
+/// when new). It launches nothing.
+fn refresh_notifications(content: &Content, state: &mut Participant, tick: &Tick<'_>) {
+    for activity in content.activities() {
+        let Some(area) = &activity.notification else {
+            continue;
+        };
+        if !(tick.inside)(area.volume) {
+            state.notified.remove(&activity.key);
+            continue;
+        }
+        let flag = state.notified.entry(activity.key).or_insert(false);
+        if let Some(sample) = tick.sample {
+            *flag = facing(area.direction[2], sample.forward, area.facing_degrees);
         }
     }
 }
@@ -1165,6 +1224,24 @@ pub fn passes(activity: &Activity, record: Record, standing: Standing) -> bool {
     }
 }
 
+/// The outro's best compare (speed runs: CompareFloat 26 LESS on the time,
+/// drift corners: CompareInt 25 GREATER on the banked score), run only after
+/// the passing compare, against the participant's own wall row (the main
+/// state's `ServerSpeedWallOutput`; E1285: 7 of 7 passes match the own row,
+/// a friend's better row is not compared). Without an own row the wall
+/// output writes 0.0 and still fires its arrival (handler 0x144622ee0), so
+/// a speed run's time is never below it and a drift corner's score beats it
+/// when above zero.
+pub fn new_best(record: Record, best: Option<i64>, passed: bool) -> bool {
+    passed
+        && match (record, best) {
+            (Record::SpeedRun { time_ms }, Some(best)) => i64::from(time_ms) < best,
+            (Record::SpeedRun { .. }, None) => false,
+            (Record::DriftCorner { score }, Some(best)) => i64::from(score) > best,
+            (Record::DriftCorner { score }, None) => score > 0,
+        }
+}
+
 /// A participant's membership of one activity instance's sets.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Sets {
@@ -1229,6 +1306,7 @@ fn advance(
                     reached: false,
                     below: None,
                     next: 0,
+                    finishing: None,
                 };
                 out.push(Event::Started { key });
             }
@@ -1239,8 +1317,22 @@ fn advance(
             reached,
             below,
             next,
+            finishing,
         } => {
             let rules = content.speed_run_rules().ok_or(Error::Shape)?;
+            // The queued finish leaves the main state once the hold has
+            // passed since the crossing; its lifetime is the run's time.
+            if finishing.is_some_and(|at| tick.now >= at + FINISH_HOLD_S) {
+                let time_ms = ((tick.now - since).max(0.) * 1000.).min(f64::from(u32::MAX)) as u32;
+                let record = Record::SpeedRun { time_ms };
+                run.phase = Phase::Outro {
+                    clock: Clock::new(rules.outro_seconds),
+                    record,
+                    standing,
+                };
+                out.push(Event::Finished { key, record });
+                return Ok(());
+            }
             let Some(sample) = tick.sample else {
                 return Ok(());
             };
@@ -1266,6 +1358,7 @@ fn advance(
                 reached,
                 below,
                 next,
+                finishing,
             };
         }
         Phase::DriftCorner { standing, .. } => {
@@ -1415,8 +1508,11 @@ impl DriftScorer {
         }
         drift.chain = chain;
     }
-    /// Advance the participant's session to `now` on its car; started on
-    /// the first call.
+    /// Advance the participant's session to `now` on its car. The first
+    /// call starts it and runs the grid tick at `now` as well: the main
+    /// logic is created with the core's value after its launch-tick update
+    /// (E1285: 6 of 7 drift mains created with chain 0, DC-c with 13 while
+    /// the car already slid at 18.4°).
     pub fn step(
         &mut self,
         score: &nfs_content::events::activities::DriftScore,
@@ -1444,9 +1540,11 @@ impl DriftScorer {
             let mut drift = Drift::default();
             let output = session.start(&inputs(now)).map_err(|_| Error::Shape)?;
             Self::apply(score, &mut drift, &output);
-            self.sessions
-                .insert(participant, (session, drift, Self::grid(now)));
-            return Ok(drift);
+            // The tick loop below runs the launch tick `grid(now)`.
+            self.sessions.insert(
+                participant,
+                (session, drift, Self::grid(now).saturating_sub(1)),
+            );
         }
         let (session, drift, last) = self
             .sessions

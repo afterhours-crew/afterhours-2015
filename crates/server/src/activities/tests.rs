@@ -45,6 +45,12 @@ pub(crate) fn activities() -> nfs_content::events::activities::Content {
                 gates: vec![],
                 target_score: None,
                 event_rep: 500,
+                // The approach area before the start box, facing +z.
+                notification: Some(Gate {
+                    volume: at(RUNS, 7),
+                    direction: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0., 0., -50.]],
+                    facing_degrees: 45.,
+                }),
             },
             Activity {
                 family: Family::DriftCorner,
@@ -74,6 +80,7 @@ pub(crate) fn activities() -> nfs_content::events::activities::Content {
                 ],
                 target_score: Some(3000),
                 event_rep: 500,
+                notification: None,
             },
         ],
         counters: vec![
@@ -229,8 +236,18 @@ impl Driver {
         events
     }
     /// Launch the speed run and drive it to its finish at `speed`, one
-    /// checkpoint every `leg` seconds.
+    /// checkpoint every `leg` seconds, through the finish hold into the
+    /// outro.
     fn speed_run(&mut self, speed: f32, leg: f64) {
+        self.drive_to_the_line(speed, leg);
+        let crossed = self.now;
+        while !self.finished() {
+            assert!(self.now < crossed + FINISH_HOLD_S + 0.1, "no finish");
+            self.tick();
+        }
+    }
+    /// The speed run up to its last crossing (reported at `now`).
+    fn drive_to_the_line(&mut self, speed: f32, leg: f64) {
         self.cross(at(RUNS, 1), true);
         // The launch logic exists first; its check launches a tick later.
         assert!(self.tick().is_empty());
@@ -244,6 +261,27 @@ impl Driver {
             self.run_for(leg);
             self.checkpoint(serializer);
         }
+    }
+    fn finished(&self) -> bool {
+        self.events
+            .iter()
+            .any(|e| matches!(e, Event::Finished { .. }))
+    }
+    /// The main state's init time.
+    fn since(&self) -> f64 {
+        match self.runs.view(&self.content, self.participant) {
+            Some(View::Main { since, .. }) => since,
+            other => panic!("main state: {other:?}"),
+        }
+    }
+    /// The last checkpoint's crossing at `seconds`.
+    fn cross_the_line_at(&mut self, seconds: f64) -> Vec<Event> {
+        let events = self
+            .runs
+            .checkpoint(&self.content, self.participant, at(RUNS, 6), seconds)
+            .unwrap();
+        self.events.extend(events.iter().copied());
+        events
     }
 }
 
@@ -376,8 +414,9 @@ fn a_speed_run_inside_its_target_runs_countdown_route_outro_and_reports() {
     let Record::SpeedRun { time_ms } = finish else {
         panic!("speed-run record")
     };
-    // Three 8 s legs after the countdown's end, plus the tick overshoots.
-    assert!((24_000..=24_300).contains(&time_ms), "{time_ms}");
+    // Three 8 s legs after the countdown's end, plus the tick overshoots,
+    // plus the finish hold: the main state's lifetime.
+    assert!((24_500..=24_850).contains(&time_ms), "{time_ms}");
     assert!(driver.run_for(4.9).is_empty());
     assert_eq!(
         driver.run_for(0.2),
@@ -557,6 +596,358 @@ fn a_crash_in_the_outro_pauses_its_stopwatch_for_the_restart_delay() {
             .iter()
             .any(|e| matches!(e, Event::Completed { .. }))
     );
+}
+
+/// The last crossing queues the finish: the main state ends at the first
+/// tick at least `FINISH_HOLD_S` after the crossing's own time, not after
+/// its processing, and the run's time is the main state's lifetime (E1285
+/// SR-a..d: record − crossing 547–584 ms). The checkpoint's progress goes
+/// at processing. A report processed later than the hold finishes in its
+/// own tick; a repeated last crossing changes nothing.
+#[test]
+fn finish_waits_half_a_second_from_the_crossing_time() {
+    // The last crossing is reported, and processed, 0.3 s after its time.
+    let mut driver = Driver::new(5);
+    driver.cross(at(RUNS, 1), true);
+    driver.tick();
+    driver.tick();
+    driver.sample = Some(moving(30.));
+    driver.run_for(4.1);
+    driver.cross(at(RUNS, 1), false);
+    for serializer in 4..=5 {
+        driver.run_for(6.);
+        driver.checkpoint(serializer);
+    }
+    driver.run_for(6.);
+    let crossing = driver.now - 0.3;
+    assert!(matches!(
+        driver.cross_the_line_at(crossing).as_slice(),
+        [Event::Checkpoint { passed: 3, .. }]
+    ));
+    assert!(driver.cross_the_line_at(crossing).is_empty(), "repeat");
+    let main_since = driver.since();
+    let mut finish = None;
+    while finish.is_none() {
+        let before = driver.now;
+        let events = driver.tick();
+        if let Some(Event::Finished { record, .. }) =
+            events.iter().find(|e| matches!(e, Event::Finished { .. }))
+        {
+            finish = Some((driver.now, *record));
+            assert!(before < crossing + FINISH_HOLD_S, "not earlier than due");
+        } else {
+            assert!(
+                driver.now < crossing + FINISH_HOLD_S,
+                "due at {}",
+                driver.now
+            );
+        }
+    }
+    let (finished_at, record) = finish.unwrap();
+    assert!(
+        finished_at >= crossing + FINISH_HOLD_S
+            && finished_at <= crossing + FINISH_HOLD_S + 1. / 30. + 1e-9
+    );
+    assert_eq!(
+        record,
+        Record::SpeedRun {
+            time_ms: ((finished_at - main_since) * 1000.) as u32
+        }
+    );
+    let Record::SpeedRun { time_ms } = record else {
+        unreachable!()
+    };
+    let crossed_ms = ((crossing - main_since) * 1000.) as u32;
+    assert!((499..=535).contains(&(time_ms - crossed_ms)), "{time_ms}");
+    // Late: processed 0.7 s after the crossing, the finish comes in the
+    // tick that processes it.
+    let mut late = Driver::new(5);
+    late.cross(at(RUNS, 1), true);
+    late.tick();
+    late.tick();
+    late.sample = Some(moving(30.));
+    late.run_for(4.1);
+    late.cross(at(RUNS, 1), false);
+    for serializer in 4..=5 {
+        late.run_for(6.);
+        late.checkpoint(serializer);
+    }
+    late.run_for(6.);
+    let crossing = late.now - 0.7;
+    late.cross_the_line_at(crossing);
+    assert!(matches!(late.tick().as_slice(), [Event::Finished { .. }]));
+}
+
+/// A collision report during the hold disqualifies (the main state, its
+/// query and transition 36 live until the hold ends); one the listener
+/// processes after the tick that ends the hold finds the outro (E1285 SR-a:
+/// reported 505 ms after the crossing, passed); after that tick it is
+/// ignored too.
+#[test]
+fn collision_during_the_finish_hold_disqualifies() {
+    let mut driver = Driver::new(5);
+    driver.drive_to_the_line(40., 8.);
+    assert!(driver.run_for(0.3).is_empty());
+    assert_eq!(
+        driver.runs.collision(&driver.content, 5),
+        [Event::Disqualified {
+            key: run_key(),
+            reason: Reason::Collision
+        }]
+    );
+    driver.run_for(1.);
+    assert!(!driver.finished(), "a disqualified finisher is skipped");
+    assert!(
+        driver
+            .run_for(1.2)
+            .contains(&Event::Ended { key: run_key() })
+    );
+    assert!(
+        !driver
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Completed { .. }))
+    );
+}
+
+#[test]
+fn collision_in_the_expiry_tick_passes() {
+    let mut driver = Driver::new(5);
+    driver.drive_to_the_line(40., 8.);
+    let crossed = driver.now;
+    // The hold's last tick before the expiry: still in the main state.
+    while driver.now + 1. / 30. < crossed + FINISH_HOLD_S {
+        assert!(driver.tick().is_empty());
+    }
+    // The tick that ends the hold runs before the replicated reports.
+    assert!(matches!(driver.tick().as_slice(), [Event::Finished { .. }]));
+    assert!(driver.runs.collision(&driver.content, 5).is_empty());
+    assert!(
+        driver
+            .run_for(5.2)
+            .iter()
+            .any(|e| matches!(e, Event::Completed { .. }))
+    );
+}
+
+#[test]
+fn collision_after_the_outro_is_ignored() {
+    let mut driver = Driver::new(5);
+    driver.speed_run(40., 8.);
+    driver.run_for(1.);
+    assert!(driver.runs.collision(&driver.content, 5).is_empty());
+    assert!(
+        driver
+            .run_for(4.2)
+            .iter()
+            .any(|e| matches!(e, Event::Completed { .. }))
+    );
+}
+
+/// The host model takes any report as a collision: the evaluator's weight
+/// (official 50 on a speed run, 1 on a drift corner) is not compared.
+#[test]
+fn collision_value_1_and_50_both_disqualify() {
+    let mut run = Driver::new(5);
+    run.drive_to_the_line(40., 8.);
+    assert!(matches!(
+        run.runs.collision(&run.content, 5).as_slice(),
+        [Event::Disqualified {
+            reason: Reason::Collision,
+            ..
+        }]
+    ));
+    let mut corner = Driver::new(5);
+    approach(&mut corner, [1., 0., 0.], 1.);
+    corner.run_for(0.1);
+    assert!(corner.runs.drifting(5));
+    assert!(matches!(
+        corner.runs.collision(&corner.content, 5).as_slice(),
+        [Event::Disqualified {
+            reason: Reason::Collision,
+            ..
+        }]
+    ));
+}
+
+/// The outro's stopwatch ends the run in one tick: the result (or the miss)
+/// and the final state together, with nothing waiting on a commit.
+#[test]
+fn end_is_at_the_stopwatch_and_completed_with_it() {
+    for (leg, completed) in [(8., true), (14., false)] {
+        let mut driver = Driver::new(5);
+        driver.speed_run(40., leg);
+        let outro_from = driver.now;
+        let mut ended = None;
+        while ended.is_none() {
+            let events = driver.tick();
+            if events.contains(&Event::Ended { key: run_key() }) {
+                ended = Some(events);
+            }
+            assert!(driver.now < outro_from + 5.1);
+        }
+        let events = ended.unwrap();
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(
+            matches!(events[0], Event::Completed { .. }),
+            completed,
+            "{events:?}"
+        );
+        assert_eq!(
+            matches!(events[0], Event::Missed { .. }),
+            !completed,
+            "{events:?}"
+        );
+        assert!(driver.now >= outro_from + 5. - 1e-9);
+    }
+}
+
+/// NewBest is the outro's best compare after the passing compare, against
+/// the own wall row; an empty row reads 0.0 (E1285: 7 of 7; G9–G11).
+#[test]
+fn new_best_compares_the_own_row_and_an_empty_row_reads_zero() {
+    let run = |time_ms| Record::SpeedRun { time_ms };
+    let corner = |score| Record::DriftCorner { score };
+    // Empty walls: a speed run never, a drift corner above zero.
+    assert!(!new_best(run(18_032), None, true));
+    assert!(new_best(corner(15_678), None, true));
+    assert!(!new_best(corner(0), None, true));
+    // Better, equal, worse against the own row.
+    assert!(new_best(run(17_000), Some(17_867), true));
+    assert!(!new_best(run(17_867), Some(17_867), true));
+    assert!(!new_best(run(18_000), Some(17_867), true));
+    assert!(new_best(corner(15_678), Some(12_859), true));
+    assert!(!new_best(corner(12_859), Some(12_859), true));
+    assert!(!new_best(corner(9_707), Some(11_439), true));
+    // A missed run never.
+    assert!(!new_best(corner(15_678), None, false));
+    assert!(!new_best(run(1), Some(17_867), false));
+}
+
+/// The speed run's notification flag lives while the participant is inside
+/// the area and runs nothing: the facing test of the car's orientation
+/// (not its velocity) against the area's direction; leaving clears it; the
+/// area launches nothing; a launched run clears it.
+#[test]
+fn notification_facing_follows_the_area() {
+    let mut driver = Driver::new(5);
+    let area = at(RUNS, 7);
+    let flag = |d: &Driver| d.runs.notification_facing(5, run_key());
+    driver.sample = Some(moving(20.));
+    driver.tick();
+    assert_eq!(flag(&driver), None, "outside");
+    assert!(driver.cross(area, true).is_empty());
+    assert!(driver.run_for(1.).is_empty(), "no launch effect");
+    assert_eq!(flag(&driver), Some(true));
+    // Facing away while sliding forward: the orientation decides.
+    driver.sample = Some(Sample {
+        forward: [0., 0., -1.],
+        velocity: [0., 0., 20.],
+        crashed: false,
+    });
+    driver.tick();
+    assert_eq!(flag(&driver), Some(false));
+    // Facing it while moving sideways.
+    driver.sample = Some(Sample {
+        forward: [0.6, 0., 0.8],
+        velocity: [20., 0., 0.],
+        crashed: false,
+    });
+    driver.tick();
+    assert_eq!(flag(&driver), Some(true));
+    driver.cross(area, false);
+    driver.tick();
+    assert_eq!(flag(&driver), None);
+    // Inside the area and the start box at once: the run clears it.
+    driver.cross(area, true);
+    driver.sample = Some(still([0., 0., 1.]));
+    driver.cross(at(RUNS, 1), true);
+    driver.tick();
+    assert_eq!(flag(&driver), Some(true));
+    assert_eq!(driver.tick(), [Event::Launched { key: run_key() }]);
+    driver.tick();
+    assert_eq!(flag(&driver), None, "running");
+}
+
+/// Two participants in one area and on one speed run: each has its own
+/// notification flag, and each finish ends its own main state at its own
+/// crossing plus the hold.
+#[test]
+fn two_participants_have_independent_notifications_and_holds() {
+    let content = content();
+    let mut runs = Runs::default();
+    let area = at(RUNS, 7);
+    let start = at(RUNS, 1);
+    let mut now = 100.;
+    let toward = still([0., 0., 1.]);
+    let away = still([0., 0., -1.]);
+    let tick = |runs: &mut Runs, p: u16, now: f64, inside: &[Endpoint], sample: Sample| {
+        let inside: BTreeSet<Endpoint> = inside.iter().copied().collect();
+        runs.tick(
+            &content,
+            p,
+            Tick {
+                now,
+                sample: Some(sample),
+                blocked: false,
+                inside: &|e| inside.contains(&e),
+                standing: &|_| Standing::default(),
+                drift: None,
+            },
+        )
+        .unwrap()
+    };
+    tick(&mut runs, 1, now, &[area], toward);
+    tick(&mut runs, 2, now, &[area], away);
+    assert_eq!(runs.notification_facing(1, run_key()), Some(true));
+    assert_eq!(runs.notification_facing(2, run_key()), Some(false));
+    // Both launch from the box and run their mains.
+    for _ in 0..3 {
+        now += 0.1;
+        tick(&mut runs, 1, now, &[start], toward);
+        tick(&mut runs, 2, now, &[start], toward);
+    }
+    assert_eq!(runs.running(1), Some(run_key()));
+    assert_eq!(runs.running(2), Some(run_key()));
+    assert_eq!(runs.notification_facing(1, run_key()), None);
+    let fast = Sample {
+        forward: [0., 0., 1.],
+        velocity: [0., 0., 30.],
+        crashed: false,
+    };
+    for _ in 0..42 {
+        now += 0.1;
+        tick(&mut runs, 1, now, &[], fast);
+        tick(&mut runs, 2, now, &[], fast);
+    }
+    for serializer in 4..=5 {
+        for p in [1, 2] {
+            runs.checkpoint(&content, p, at(RUNS, serializer), now)
+                .unwrap();
+        }
+    }
+    // The last crossings 0.2 s apart.
+    let first = now;
+    runs.checkpoint(&content, 1, at(RUNS, 6), first).unwrap();
+    runs.checkpoint(&content, 2, at(RUNS, 6), first + 0.2)
+        .unwrap();
+    let mut finished = BTreeMap::new();
+    for _ in 0..12 {
+        now += 0.1;
+        for p in [1, 2] {
+            if tick(&mut runs, p, now, &[], fast)
+                .iter()
+                .any(|e| matches!(e, Event::Finished { .. }))
+            {
+                finished.insert(p, now);
+            }
+        }
+    }
+    // Each at its own crossing plus the hold, within one 0.1 s tick.
+    let one = finished[&1];
+    let two = finished[&2];
+    assert!(one >= first + FINISH_HOLD_S && one < first + FINISH_HOLD_S + 0.15);
+    assert!(two >= first + 0.2 + FINISH_HOLD_S && two < first + 0.2 + FINISH_HOLD_S + 0.15);
 }
 
 /// Drive into a gate while facing `forward`, out of it, then into the corner
@@ -821,7 +1212,8 @@ fn notifications_send_counters_once_and_each_completed_activity_as_its_scene_exi
         .unwrap();
     assert_eq!(enables.len(), 3);
     let launches = BTreeSet::from([at(RUNS, 1), at(CORNERS, 1)]);
-    let gates = BTreeSet::from([at(CORNERS, 4), at(CORNERS, 5)]);
+    // The spot memberships: the drift gates and the speed run's area.
+    let gates = BTreeSet::from([at(CORNERS, 4), at(CORNERS, 5), at(RUNS, 7)]);
     assert!(
         content
             .check_volumes(&BTreeSet::from([at(RUNS, 1)]), &gates)
@@ -829,8 +1221,14 @@ fn notifications_send_counters_once_and_each_completed_activity_as_its_scene_exi
     );
     assert!(
         content
-            .check_volumes(&launches, &BTreeSet::from([at(CORNERS, 4)]))
+            .check_volumes(&launches, &BTreeSet::from([at(CORNERS, 4), at(RUNS, 7)]))
             .is_err()
+    );
+    assert!(
+        content
+            .check_volumes(&launches, &BTreeSet::from([at(CORNERS, 4), at(CORNERS, 5)]))
+            .is_err(),
+        "the speed run's notification area must be assigned"
     );
     assert!(content.check_volumes(&launches, &gates).is_ok());
 }
@@ -949,7 +1347,7 @@ fn installed_every_speed_run_runs_start_to_finish() {
                 events.extend(runs.checkpoint(&content, 1, *checkpoint, now).unwrap());
                 from = *point;
             }
-            let outro_end = now + f64::from(rules.outro_seconds) + 0.2;
+            let outro_end = now + FINISH_HOLD_S + f64::from(rules.outro_seconds) + 0.2;
             while now < outro_end {
                 now += tick;
                 events.extend(step(&mut runs, now, moving, false));
@@ -1102,6 +1500,81 @@ fn installed_drift_corner_core_chains_and_banks_a_slide() {
     scorer.stop(7);
     scorer.retain(|p| p != 8);
     assert!(scorer.is_empty());
+}
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`): the drift core's
+/// first step is its start plus the update of the launch's grid tick, the
+/// value a drift main logic is created with (E1285: chain 0 at 6 of 7
+/// creations, 13 at DC-c whose car already slid); a straight car's is 0.
+/// Whether one tick of a slide already chains is not asserted (open).
+#[test]
+fn drift_scorer_first_step_runs_start_and_the_launch_tick() {
+    use nfs_world::scoring::interpreter::{Inputs, Session};
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let content = Content::prepare(&mut index).unwrap();
+    let score = content.drift_score().unwrap();
+    let car = |velocity: [f32; 3], yaw: f32| {
+        let mut vehicle = nfs_world::scoring::interpreter::Vehicle::from_motion(
+            1,
+            &nfs_world::replication::vehicle::chassis::Motion {
+                identity: 0,
+                revision: 0,
+                position: [0., 0., 0.],
+                quaternion: [0., 0., 0., 1.],
+                velocity,
+                angular_velocity: [0., yaw, 0.],
+            },
+        )
+        .unwrap();
+        vehicle.airborne = Some(false);
+        vehicle.state_3c230e35 = Some(false);
+        vehicle
+    };
+    let now = 100.02;
+    for (vehicle, sliding) in [
+        (car([11.5, 0., 16.4], 1.2), true),
+        (car([0., 0., 20.], 0.), false),
+    ] {
+        let inputs = |now: f64| Inputs {
+            participant: 7,
+            vehicle: Some(vehicle),
+            others: vec![],
+            participants: vec![],
+            road: None,
+            stats: None,
+            now,
+            time_scale: 1.,
+        };
+        // Constructed separately: start, then the launch's grid tick.
+        let mut session = Session::new(std::sync::Arc::clone(&score.program)).unwrap();
+        let mut expected = Drift::default();
+        DriftScorer::apply(score, &mut expected, &session.start(&inputs(now)).unwrap());
+        let tick = DriftScorer::grid(now);
+        let output = session
+            .tick(
+                (1. / DRIFT_TICKS_PER_SECOND) as f32,
+                &inputs(tick as f64 / DRIFT_TICKS_PER_SECOND),
+            )
+            .unwrap();
+        DriftScorer::apply(score, &mut expected, &output);
+        let mut scorer = DriftScorer::default();
+        let first = scorer.step(score, 7, Some(vehicle), now).unwrap();
+        eprintln!("drift core first step (sliding {sliding}): {first:?}");
+        assert_eq!(first, expected);
+        // The launch tick is not run twice.
+        assert_eq!(scorer.step(score, 7, Some(vehicle), now).unwrap(), first);
+        if !sliding {
+            assert_eq!(first.chain, 0);
+        }
+    }
 }
 
 /// Installed content (gated on `AFTERHOURS_GAME_DIR`): every installed
@@ -1360,12 +1833,17 @@ fn installed_activity_modes_prepare_and_present_their_values() {
                 }
             }
         }
-        // Each drift-corner gate's notification logic: spawned for the gate
-        // volume, its SyncedBool object 2 the facing flag.
-        for gate in &activity.gates {
+        // Each notification area's logic (drift-corner gates, the speed
+        // run's area): spawned for the area volume, its SyncedBool object 2
+        // the facing flag.
+        assert_eq!(
+            activity.notification.is_some(),
+            activity.family == Family::SpeedRun
+        );
+        for volume in activity.notification_volumes() {
             let index = modes
-                .gate_logic(activity.key, gate.volume)
-                .unwrap_or_else(|| panic!("{} gate notification", activity.id));
+                .notification_logic(activity.key, volume)
+                .unwrap_or_else(|| panic!("{} notification", activity.id));
             let layout = modes.layout(activity.key, index).unwrap();
             assert_eq!(
                 layout.fields.iter().map(|f| f.kind).collect::<Vec<_>>(),
@@ -1380,12 +1858,24 @@ fn installed_activity_modes_prepare_and_present_their_values() {
                 [(2, crate::event_logic::Value::Bool(true))]
             );
             eprintln!(
-                "{} gate notification {:?} sub {}",
+                "{} notification {:?} sub {}",
                 activity.id,
                 (layout.asset.type_id, layout.asset.local_index),
                 layout.sub_id
             );
         }
+        // One notification logic per area, none other.
+        assert_eq!(
+            mode.logics
+                .iter()
+                .filter(
+                    |l| l.layout.blueprint == nfs_content::events::activities::NOTIFICATION_LOGIC
+                )
+                .count(),
+            activity.notification_volumes().count(),
+            "{}",
+            activity.id
+        );
         assert_eq!(mode.started.len(), 1, "{}", activity.id);
         // Every mode authors the leaving prefab's DNF-triggered transition,
         // its leave logic and the instance's screenshot logic; speed runs
@@ -1577,11 +2067,20 @@ fn installed_activity_volumes_are_all_assigned() {
     content
         .check_volumes(&volumes.activities, &volumes.spots)
         .unwrap();
+    // Drift gates and the speed runs' notification areas (10) are spot
+    // memberships, published like every `activitynotificationarea`.
     let gates: BTreeSet<_> = content
         .activities()
         .iter()
-        .flat_map(|a| a.gates.iter().map(|g| g.volume))
+        .flat_map(|a| a.notification_volumes())
         .collect();
+    let areas = content
+        .activities()
+        .iter()
+        .filter_map(|a| a.notification.as_ref())
+        .filter(|n| volumes.spots.contains(&n.volume))
+        .count();
+    assert_eq!(areas, 10);
     assert!(!gates.is_empty());
     assert!(gates.iter().all(|g| !volumes.activities.contains(g)));
     assert!(

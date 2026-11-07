@@ -731,7 +731,8 @@ fn logics_bind_their_owner_and_present_only_host_values() {
             Initial::I32Property(Some(28_000)),
             Initial::BoolProperty(Some(true)),
             Initial::BoolProperty(Some(false)),
-            // No stored best: the best flag has no host source.
+            // A best flag the facts leave unset is sent absent (the
+            // listener always sets it at the outro, `activity_modes::facts`).
             Initial::BoolProperty(None),
         ]
     );

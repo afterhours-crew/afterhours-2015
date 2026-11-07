@@ -148,8 +148,8 @@ impl AssetIndex {
     /// Resolve `activity`'s replicated composition ([`Self::launched_mode`]
     /// with the activity lifecycle roles and rows).
     pub fn activity_mode(&mut self, activity: &Activity) -> Result<ActivityMode, Error> {
-        let gates: Vec<discovery::Endpoint> = activity.gates.iter().map(|g| g.volume).collect();
-        let (launched, gm_sites) = self.compose(activity.launcher, &gates)?;
+        let areas: Vec<discovery::Endpoint> = activity.notification_volumes().collect();
+        let (launched, gm_sites) = self.compose(activity.launcher, &areas)?;
         let LaunchedMode {
             scene,
             scene_content_key,
@@ -203,9 +203,10 @@ impl AssetIndex {
         })
     }
 
-    /// `gates`: the activity's drift-corner gate volumes, whose areas'
-    /// notification logics (`activitynotificationplb`, spawned for the
-    /// gate volume's members) join the scene-owned logics.
+    /// `gates`: the activity's notification area volumes (a drift corner's
+    /// gates, a speed run's notification area), whose areas' notification
+    /// logics (`activitynotificationplb`, spawned for the area volume's
+    /// members) join the scene-owned logics.
     fn compose(
         &mut self,
         launcher_at: discovery::Endpoint,
@@ -471,8 +472,9 @@ impl AssetIndex {
             .iter()
             .filter(|n| rules.spawners.contains(&n.object.class))
         {
-            // The instance's own spawners, and each of its gates' notification
-            // spawners (their areas are separate instances in the scene).
+            // The instance's own spawners, and each of its notification
+            // areas' spawners (the areas are separate instances in the
+            // scene).
             let gate = !gates.is_empty()
                 && node.object.class == super::SPAWNER
                 && graph.target_field(&node.site, LOGIC_BLUEPRINT)?.0 == super::NOTIFICATION_LOGIC

@@ -241,6 +241,9 @@ pub(super) struct Hosted {
     /// (ms) whose pass or walk produced it; at most `MAX_HOSTED_OUTPUTS`
     /// (older ones are dropped).
     pub outputs: VecDeque<(f64, Output)>,
+    /// The world grid tick `PlayerListener::prime_hosted` already ran at
+    /// the session's start: the world pass leaves the session out of it.
+    pub primed: Option<u64>,
 }
 impl std::fmt::Debug for Hosted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -263,6 +266,44 @@ impl Hosted {
 }
 /// Bound on undrained hosted outputs (two seconds of ticks).
 const MAX_HOSTED_OUTPUTS: usize = 60;
+
+impl PlayerListener {
+    /// Run a just-started hosted session's whole update of the world grid
+    /// tick due at `world_ms` (its queries and its own delays, one
+    /// transaction), once, so its owner reads the value after that tick's
+    /// update in the same pass: the activities' drift main logic is created
+    /// with the core's chain after its launch-tick update (E1285 DC-c). The
+    /// world pass then leaves the session out of that tick (its queries and
+    /// the shared walk), so the tick is not run twice; it walks the shared
+    /// order from the next tick. Priming only the queries would split the
+    /// tick: its walk resets a value the queries report, which reads as a
+    /// bank (installed drift corner: a 107-point bank at the launch).
+    pub(super) fn prime_hosted(
+        &mut self,
+        participant: u16,
+        world_ms: u64,
+    ) -> Result<(), replication::Error> {
+        let (tick, tick_ms) = grid_at(world_ms);
+        let players = &self.players;
+        let hosted = self
+            .scoring_state
+            .hosted
+            .get_mut(&participant)
+            .ok_or(replication::Error::Shape)?;
+        if hosted.primed.is_some() {
+            return Ok(());
+        }
+        let mut inputs = hosted.inputs.clone();
+        inputs.now = tick_ms / 1000.0;
+        let output = hosted
+            .session
+            .tick(TICK_SECONDS, &*posed(players, &inputs, tick_ms)?)
+            .map_err(fail("hosted scoring launch tick"))?;
+        hosted.push(tick_ms, output);
+        hosted.primed = Some(tick);
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
@@ -349,6 +390,16 @@ impl Clock {
     fn reset(&mut self) {
         *self = Self::default();
     }
+}
+/// The walk index of a world tick time (ms) `Clock::due` returned.
+fn grid_tick(tick_ms: f64) -> u64 {
+    (tick_ms * TICKS_PER_SECOND as f64 / 1000.0).round() as u64
+}
+/// The walk index due at world time `now_ms` (the last one `Clock::due`
+/// returns for it) and its time in ms.
+fn grid_at(now_ms: u64) -> (u64, f64) {
+    let tick = now_ms.saturating_mul(TICKS_PER_SECOND) / 1000;
+    (tick, tick as f64 * 1000.0 / TICKS_PER_SECOND as f64)
 }
 
 /// A commit that has not answered by then releases its held output.
@@ -2389,6 +2440,10 @@ impl PlayerListener {
                 .hosted
                 .get_mut(participant)
                 .ok_or(replication::Error::Shape)?;
+            // Its start already ran this whole tick.
+            if hosted.primed == Some(grid_tick(tick_ms)) {
+                continue;
+            }
             let output = hosted
                 .session
                 .tick_queries(TICK_SECONDS, &*posed(players, inputs, tick_ms)?)
@@ -2433,6 +2488,9 @@ impl PlayerListener {
                 let Some(inputs) = hosted_inputs.get(&participant) else {
                     continue;
                 };
+                if hosted.primed == Some(grid_tick(tick_ms)) {
+                    continue;
+                }
                 hosted_scopes.push(participant);
                 sessions.push((&mut hosted.session, inputs));
             }

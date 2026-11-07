@@ -16,6 +16,8 @@ const SCENE: u32 = 909;
 const START: usize = 30;
 const COLLECTED: usize = 31;
 const CHECKPOINTS: [usize; 2] = [33, 34];
+/// The speed run's notification area (approach to the start box).
+const AREA: usize = 35;
 const COUNTER: usize = 40;
 const GATE_FLAG: usize = 50;
 const OTHER_FLAG: usize = 51;
@@ -65,6 +67,12 @@ fn content() -> crate::activities::Content {
                 gates: vec![],
                 target_score: None,
                 event_rep: 500,
+                // Facing +z, like the start.
+                notification: Some(Gate {
+                    volume: site(AREA),
+                    direction: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0., 0., -50.]],
+                    facing_degrees: 45.,
+                }),
             },
             Activity {
                 family: Family::DriftCorner,
@@ -87,6 +95,7 @@ fn content() -> crate::activities::Content {
                 }],
                 target_score: Some(3000),
                 event_rep: 500,
+                notification: None,
             },
         ],
         counters: vec![Counter {
@@ -222,6 +231,7 @@ impl Harness {
             free_roam: BTreeSet::from([participant]),
             members: BTreeSet::from([
                 (participant, site(START)),
+                (participant, site(AREA)),
                 (participant, site(CORNER)),
                 (participant, site(GATE)),
             ]),
@@ -316,7 +326,8 @@ impl Harness {
             finish.extend(self.advance(leg));
             self.checkpoint(index);
         }
-        finish.extend(self.advance(100));
+        // The finish leaves the main state 0.5 s after the last crossing.
+        finish.extend(self.advance(600));
         let finish = self.calls(&finish);
         [launch, start, finish]
     }
@@ -402,7 +413,8 @@ async fn a_speed_run_result_is_durable_once_and_restored_after_a_restart() {
     let Record::SpeedRun { time_ms } = *record else {
         panic!("speed-run record")
     };
-    assert!((15_900..=16_400).contains(&time_ms), "{time_ms}");
+    // Two 8 s legs plus the finish hold: the main state's lifetime.
+    assert!((16_400..=17_000).contains(&time_ms), "{time_ms}");
     let committed = profile
         .story_for_test(&request, Timestamp(10))
         .await
@@ -940,11 +952,12 @@ async fn cinematic_prompts_complete_their_spots_on_the_authored_schedule() {
 
 /// Installed content (gated on `AFTERHOURS_GAME_DIR`): the drift corner's
 /// core registered in the world's scoring walk (`scoring::Hosted`) builds
-/// and banks a slide like the stand-alone scorer when it walks alone. The
-/// idle world clock runs its first walk at the start time, one tick before
-/// the stand-alone scorer's first, so the walked chain may hold one more
-/// loop increment (107 or 108 points). A pass-0 value its walk resets in
-/// the same tick is not a bank.
+/// and banks a slide like the stand-alone scorer when it walks alone. Both
+/// run the start's grid tick as one update (the hosted session primes it
+/// whole and the world walk leaves it out of that tick), so both present
+/// the same launch value; the walked chain may still hold one more loop
+/// increment (107 or 108 points). A pass-0 value its walk resets in the
+/// same tick is not a bank (priming only the queries made one: 107).
 #[test]
 fn installed_drift_core_runs_in_the_world_scoring_walk() {
     let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
@@ -995,15 +1008,22 @@ fn installed_drift_core_runs_in_the_world_scoring_walk() {
             },
             if sliding { 1.2 } else { 0. },
         );
+        state.world_ms = now_ms;
         let drift = listener
             .hosted_drift(&mut state, score, 7, Some(vehicle), now)
             .unwrap();
         listener.advance_scoring(now_ms).unwrap();
         reference = alone.step(score, 7, Some(vehicle), now).unwrap();
+        if step == 0 {
+            // Both present the core after the launch tick (the drift main
+            // logic's creation value).
+            assert_eq!(drift, reference, "launch tick");
+        }
         peak = peak.max(drift.chain);
         reference_peak = reference_peak.max(reference.chain);
     }
     // Drain the last ticks' outputs.
+    state.world_ms = 106_000;
     let hosted = listener
         .hosted_drift(&mut state, score, 7, None, 106.)
         .unwrap();
@@ -1054,11 +1074,17 @@ fn presence(local_index: u16) -> nfs_content::participant_logic::Layout {
 /// The fixture's in-game-mode and cooldown logics (type, local index).
 const IN_MODE: (u16, u16) = (3404, 41);
 const COOLDOWN: (u16, u16) = (3404, 40);
+/// The speed run's area notification logic (type, local index).
+const AREA_LOGIC: (u16, u16) = (3404, 11);
 
-/// The drift corner gate's notification logic (`activitynotificationplb`:
-/// root, the area's channel, its SyncedBool object 2), spawned for the gate
-/// volume's members (constructed; local index 2 as installed).
-fn gate_notification() -> nfs_content::events::activities::ModeLogic {
+/// A notification area's logic (`activitynotificationplb`: root, the
+/// area's channel, its SyncedBool object 2), spawned for the members of the
+/// area volume at `serializer` (constructed; the drift gate's local index 2
+/// as installed, the speed run's area another index of its bundle).
+fn area_notification(
+    serializer: usize,
+    local_index: u16,
+) -> nfs_content::events::activities::ModeLogic {
     use nfs_content::events::{Binding, Field, Layout, activities::NOTIFICATION_LOGIC};
     use nfs_world::replication::entity::{Kind, creation::Asset};
     let field = |kind, class: &str, object, binding| Field {
@@ -1075,7 +1101,7 @@ fn gate_notification() -> nfs_content::events::activities::ModeLogic {
             asset: Asset {
                 bundle: 7,
                 type_id: 3404,
-                local_index: 2,
+                local_index,
             },
             catalog: vec![(3399, 1), (3404, 12)],
             bus_count: 2,
@@ -1098,7 +1124,7 @@ fn gate_notification() -> nfs_content::events::activities::ModeLogic {
         owner: nfs_content::events::activities::LogicOwner::Scene,
         sets: vec![(
             "VolumeParticipantSetFilterEntityData".into(),
-            Some((SCENE, GATE)),
+            Some((SCENE, serializer)),
         )],
         screenshot: vec![],
     }
@@ -1121,14 +1147,16 @@ fn replicated() -> crate::activities::Content {
         channel: 80,
     };
     let mut corner = drift_corner_mode(corner_key(), place(62));
-    corner.logics.push(gate_notification());
+    corner.logics.push(area_notification(GATE, 2));
+    let mut run = speed_run_mode(run_key(), place(32));
+    run.logics.push(area_notification(AREA, AREA_LOGIC.1));
     for layout in std::iter::once(&mut corner.game_mode.layout)
         .chain(corner.logics.iter_mut().map(|l| &mut l.layout))
     {
         layout.asset.bundle = 8;
     }
     content()
-        .with_modes(Modes::new(vec![speed_run_mode(run_key(), place(32)), corner]).unwrap())
+        .with_modes(Modes::new(vec![run, corner]).unwrap())
         .with_presence(crate::collectibles::Presence::InMode, presence(41))
         .unwrap()
         .with_presence(crate::collectibles::Presence::Cooldown, presence(40))
@@ -1299,10 +1327,11 @@ fn deleted(out: &[Out]) -> Vec<u16> {
 /// call and the started row behind calls queued since; the main state's
 /// start (countdown 1, waypoints 0, DNF deadline, the main logic created
 /// querying without a Begin); per checkpoint the deadline then the
-/// progress; the outro frame deleting main, leave and restart; the end
-/// frame after the commit with reporting, the screenshot and cooldown
-/// logics; the client's leave deleting the mode in the next frame without
-/// departure calls; the screenshot's 0.5 s and the cooldown's 10 s.
+/// progress; the outro frame 0.5 s after the last crossing, deleting main,
+/// leave and restart; the end frame at the outro's stopwatch, before any
+/// commit, with reporting, the screenshot and cooldown logics; the client's
+/// leave deleting the mode in the next frame without departure calls; the
+/// screenshot's 0.5 s and the cooldown's 10 s.
 #[tokio::test]
 async fn a_speed_run_is_replicated_on_the_event_path() {
     let (repository, account, empty) = crate::progression::tests::local();
@@ -1446,12 +1475,19 @@ async fn a_speed_run_is_replicated_on_the_event_path() {
     h.entries();
     h.checkpoint(1);
     h.advance(100);
-    // The finish: deadline and progress, then the outro frame (main, leave
-    // and restart logics deleted, the outro created), then its screenshot
-    // fire.
+    // The last crossing: deadline and progress at once; the main state, its
+    // logic and query live through the 0.5 s hold.
+    let crossed = h.entries();
+    assert_eq!(state_calls(&crossed, gm), [(11, 0)]);
+    assert!(crossed.contains(&Out::Progress(1, 0)));
+    h.advance(300);
+    assert!(h.entries().is_empty(), "the finish hold");
+    assert!(h.listener.players.objects().get(main).is_some());
+    // The finish: the outro frame (main, leave and restart logics deleted,
+    // the outro created), then its screenshot fire.
+    h.advance(200);
     let finished = h.entries();
-    assert_eq!(state_calls(&finished, gm), [(11, 0), (2, 1), (3, 0)]);
-    assert!(finished.contains(&Out::Progress(1, 0)));
+    assert_eq!(state_calls(&finished, gm), [(2, 1), (3, 0)]);
     assert_eq!(created(&finished), [(3404, 4)]);
     let outro = h.replication().logic(h.participant, 5).unwrap();
     assert_eq!(deleted(&finished).len(), 3, "main, leave and restart");
@@ -1460,18 +1496,17 @@ async fn a_speed_run_is_replicated_on_the_event_path() {
         finished.contains(&Out::Fire(outro, 1, 22)),
         "first completion"
     );
-    // The outro's end waits for the first completion's commit.
+    // The outro's stopwatch: the end frame in the tick that requests the
+    // durable result, before its commit.
     h.until_reported();
-    assert!(state_calls(&h.entries(), gm).is_empty());
+    assert_eq!(h.listener.outbound.entries.len(), 1, "one end frame");
+    let ended = h.entries();
     let request = h.listener.take_story().unwrap();
     let committed = profile
         .story_for_test(&request, Timestamp(20))
         .await
         .unwrap();
     h.listener.story_committed(&request, committed).unwrap();
-    h.advance(100);
-    assert_eq!(h.listener.outbound.entries.len(), 1, "one end frame");
-    let ended = h.entries();
     assert_eq!(
         state_calls(&ended, gm),
         [(3, 1), (5, 0), (5, 1), (6, 0), (0, 1)]
@@ -1708,44 +1743,100 @@ async fn a_missed_drift_corner_skips_reporting_and_its_cooldown_yields_to_the_ne
     assert_ne!(h.game_mode(), Some(gm));
 }
 
-/// A collision report that arrives after the speed run's last crossing
-/// (E1285 SR-a: word 50, 505 ms after it) finds the main logic gone and
-/// does not disqualify: the run passes.
+impl Harness {
+    /// Drive the speed run over its last crossing (reported at its own
+    /// time and processed in the next tick); the main logic and its query
+    /// selector.
+    fn cross_the_line(&mut self) -> (u16, u16) {
+        self.drive_into_main();
+        let main = self.replication().logic(self.participant, 3).unwrap();
+        let selector = self.query_selector(main);
+        self.inside(START, false);
+        self.advance(8_000);
+        self.checkpoint(0);
+        self.advance(8_000);
+        self.checkpoint(1);
+        self.advance(100);
+        self.entries();
+        (main, selector)
+    }
+}
+
+/// E1285 SR-a: a collision report (word 50) the client sent 505 ms after
+/// the last crossing, still on the live main logic, is processed in the
+/// tick that ends the finish hold, after the host model's tick: the main
+/// state already left, the run passes.
 #[tokio::test]
-async fn a_collision_report_after_the_main_phase_is_ignored() {
+async fn a_collision_report_in_the_finish_tick_is_ignored() {
     let (_, _, empty) = crate::progression::tests::local();
     let mut h = Harness::with(&empty, replicated());
-    h.drive_into_main();
-    let main = h.replication().logic(h.participant, 3).unwrap();
-    let selector = h.query_selector(main);
-    h.inside(START, false);
-    h.advance(8_000);
-    h.checkpoint(0);
-    h.advance(8_000);
-    h.checkpoint(1);
-    h.advance(100);
-    h.entries();
+    let (main, selector) = h.cross_the_line();
+    h.advance(300);
+    assert!(h.listener.players.objects().get(main).is_some(), "the hold");
     let report = client_call(&[main, 0], selector, 0, &[(50, 32), (0, 7)]);
-    assert!(!h.send(&report), "the query went with the main logic");
-    // Even a report queued before the main state's end changes nothing now.
-    h.listener
-        .activity_runs
-        .queue_mode_input(super::super::activity_modes::Input::Collision {
-            participant: h.participant,
-            value: 50,
-            reference: None,
-        });
-    h.advance(100);
+    assert!(h.send(&report), "the main logic still queries");
+    h.advance(200);
     let after = h.entries();
+    assert!(created(&after).contains(&(3404, 4)), "the outro");
     assert!(
         !created(&after).contains(&(3404, 2)),
         "no disqualified logic"
     );
+    assert!(!h.send(&report), "the query went with the main logic");
     h.until_reported();
+    h.entries();
     assert!(matches!(
         h.listener.take_story().unwrap().action,
         Action::Activity { .. }
     ));
+}
+
+/// A report during the hold (word 50, 0.3 s after the crossing)
+/// disqualifies: one frame to the disqualified state, no outro, no REP and
+/// no result.
+#[tokio::test]
+async fn collision_during_the_finish_hold_disqualifies() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::with(&empty, replicated());
+    let (main, selector) = h.cross_the_line();
+    let gm = h.game_mode().unwrap();
+    h.advance(100);
+    let report = client_call(&[main, 0], selector, 0, &[(50, 32), (0, 7)]);
+    assert!(h.send(&report));
+    h.advance(100);
+    let disqualified = h.entries();
+    assert_eq!(state_calls(&disqualified, gm), [(2, 1), (4, 0)]);
+    assert_eq!(created(&disqualified), [(3404, 2)]);
+    h.advance(3_000);
+    assert!(!created(&h.entries()).contains(&(3404, 4)), "no outro");
+    assert!(h.listener.take_award().is_none());
+    assert!(h.listener.story_pending.is_empty());
+    assert_eq!(h.listener.activity_runs.running(h.participant), None);
+}
+
+/// Any collision report disqualifies a running main state: the speed
+/// run's evaluator weight 50 and the drift corner's 1 alike (E1285 SR-a
+/// 50, DC-d and DC-f 1).
+#[tokio::test]
+async fn collision_value_1_and_50_both_disqualify() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut run = Harness::with(&empty, replicated());
+    let gm = run.drive_into_main();
+    let main = run.replication().logic(run.participant, 3).unwrap();
+    let selector = run.query_selector(main);
+    assert!(run.send(&client_call(&[main, 0], selector, 0, &[(50, 32), (0, 7)])));
+    run.advance(100);
+    assert_eq!(state_calls(&run.entries(), gm), [(2, 1), (4, 0)]);
+    let mut corner = Harness::with(&empty, replicated());
+    corner.advance(100);
+    corner.arm_and_enter();
+    corner.entries();
+    let gm = corner.game_mode().unwrap();
+    let main = corner.replication().logic(corner.participant, 4).unwrap();
+    let selector = corner.query_selector(main);
+    assert!(corner.send(&client_call(&[main, 0], selector, 0, &[(1, 32), (0, 7)])));
+    corner.advance(100);
+    assert_eq!(state_calls(&corner.entries(), gm), [(2, 1), (6, 0)]);
 }
 
 /// Leave requests: one before the release is ignored (the official client
@@ -1918,11 +2009,14 @@ async fn the_dnf_time_out_ends_a_run_and_a_departed_participant_takes_its_object
     assert_eq!(h.game_mode(), None);
 }
 
-/// A first completion whose commit does not come in time: the outro's end
-/// waits its bound, then goes without the screenshot logic (WARN), and a
-/// later commit creates none; a run that records nothing creates none.
+/// A first completion's end frame goes in the outro stopwatch's tick, with
+/// no commit (E1285: at the stopwatch in 7 of 7 passes): the left state,
+/// reporting, Final and the release, the screenshot and cooldown logics
+/// created; the durable request is queued in the same tick. A refused
+/// commit later releases the request (WARN `activity result not
+/// committed`) and leaves the frame as it went; nothing is announced.
 #[tokio::test]
-async fn the_end_frame_without_a_commit_goes_without_the_screenshot_logic() {
+async fn first_completion_end_frame_goes_at_the_stopwatch_without_a_commit() {
     let (_, _, empty) = crate::progression::tests::local();
     let mut h = Harness::with(&empty, replicated());
     let gm = h.drive_into_main();
@@ -1931,24 +2025,37 @@ async fn the_end_frame_without_a_commit_goes_without_the_screenshot_logic() {
     h.checkpoint(0);
     h.advance(8_000);
     h.checkpoint(1);
-    h.advance(100);
+    h.advance(600);
     h.entries();
+    assert!(h.listener.story_pending.is_empty());
     h.until_reported();
-    let request = h.listener.take_story().unwrap();
-    h.listener.story_failed(&request);
-    h.advance(100);
-    assert!(state_calls(&h.entries(), gm).is_empty(), "still waiting");
-    h.advance(200);
     let ended = h.entries();
     assert_eq!(
         state_calls(&ended, gm),
         [(3, 1), (5, 0), (5, 1), (6, 0), (0, 1)]
     );
-    assert!(!created(&ended).contains(&(3404, 3)));
+    let screenshot = h
+        .replication()
+        .screenshot(h.participant, run_key())
+        .unwrap();
+    assert!(ended.contains(&Out::Created(screenshot, (3404, 3))));
     assert!(created(&ended).contains(&COOLDOWN));
-    assert_eq!(h.replication().screenshot(h.participant, run_key()), None);
-    h.advance(1_000);
-    assert_eq!(h.replication().screenshot(h.participant, run_key()), None);
+    assert_eq!(h.listener.story_pending.len(), 1, "requested in the tick");
+    let request = h.listener.take_story().unwrap();
+    assert_eq!(h.listener.activity_runs.requested().len(), 1);
+    h.listener.story_failed(&request);
+    assert!(h.listener.activity_runs.requested().is_empty());
+    let after = h.advance(1_000);
+    assert!(state_calls(&h.entries(), gm).is_empty());
+    assert!(
+        !h.calls(&after).contains(&(COLLECTED, 1)),
+        "nothing announced"
+    );
+    assert_eq!(
+        h.replication().screenshot(h.participant, run_key()),
+        None,
+        "ended itself"
+    );
 }
 
 /// The committed "collected" notifications wait for the activity lane's
@@ -2221,4 +2328,326 @@ async fn a_launched_speed_run_is_admitted_by_the_session() {
     });
     h.advance(4_100);
     flush(&mut h, &mut host);
+}
+
+/// The single-field updates of a logic's flag (field 2), drained.
+fn flag_updates(h: &mut Harness, ghost: u16) -> Vec<Option<bool>> {
+    h.listener
+        .outbound
+        .sections
+        .drain(..)
+        .flat_map(|s| s.records)
+        .filter(|r| r.id == ghost && r.initial.is_none())
+        .map(|r| {
+            let replication::Update::Entity { fields, .. } = r.update else {
+                panic!("entity update")
+            };
+            assert!(
+                fields
+                    .iter()
+                    .enumerate()
+                    .all(|(i, f)| f.is_none() || i == 2)
+            );
+            match fields[2] {
+                Some(replication::entity::Update::BoolProperty(v)) => v,
+                ref other => panic!("flag update {other:?}"),
+            }
+        })
+        .collect()
+}
+/// A live logic's creation field `index`.
+fn field(h: &Harness, ghost: u16, index: usize) -> replication::entity::Initial {
+    let Some(replication::Initial::Entity { fields, .. }) =
+        h.listener.players.objects().get(ghost).map(|o| &o.initial)
+    else {
+        panic!("logic {ghost}")
+    };
+    fields[index].clone()
+}
+/// The property updates queued for `ghost`, drained with the sections.
+fn updates_of(h: &mut Harness, ghost: u16) -> Vec<replication::Record> {
+    h.listener
+        .outbound
+        .sections
+        .drain(..)
+        .flat_map(|s| s.records)
+        .filter(|r| r.id == ghost && r.initial.is_none())
+        .collect()
+}
+
+/// The speed run's notification logic (`activitynotificationplb` of its
+/// notification area) lives while the participant's crossing reports put it
+/// inside the area and it runs nothing (E1285: created after the entry,
+/// deleted after the exit, never alive at a launch): created with the
+/// facing flag of the car's orientation, a flip sent as an update of the
+/// flag alone, deleted on the exit report, absent while in a mode and
+/// deleted in the launch frame.
+#[tokio::test]
+async fn speed_run_notification_logic_lives_while_inside_its_area() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::with(&empty, replicated());
+    h.advance(100);
+    h.entries();
+    h.listener.outbound.sections.clear();
+    let toward = Sample {
+        forward: [0., 0., 1.],
+        velocity: [0., 0., 20.],
+        crashed: false,
+    };
+    // Facing away while rolling forward: the orientation decides.
+    let away = Sample {
+        forward: [0., 0., -1.],
+        velocity: [0., 0., 20.],
+        crashed: false,
+    };
+    h.sample(away);
+    h.inside(AREA, true);
+    h.advance(100);
+    let entered = h.entries();
+    assert_eq!(created(&entered), [AREA_LOGIC]);
+    let Out::Created(notification, _) = entered[0] else {
+        panic!("notification")
+    };
+    assert_eq!(
+        field(&h, notification, 2),
+        replication::entity::Initial::BoolProperty(Some(false))
+    );
+    h.sample(toward);
+    h.advance(100);
+    assert_eq!(flag_updates(&mut h, notification), [Some(true)]);
+    h.advance(100);
+    assert!(flag_updates(&mut h, notification).is_empty(), "no change");
+    // The exit report deletes it.
+    h.inside(AREA, false);
+    h.advance(100);
+    assert!(deleted(&h.entries()).contains(&notification));
+    assert!(h.listener.players.objects().get(notification).is_none());
+    // Back in, then stopped in the start box while still inside the area:
+    // the launch frame deletes it and no other comes while in the mode.
+    h.inside(AREA, true);
+    h.advance(100);
+    let again = h.entries();
+    let Some(&Out::Created(notification, _)) = again
+        .iter()
+        .find(|o| matches!(o, Out::Created(_, asset) if *asset == AREA_LOGIC))
+    else {
+        panic!("notification again")
+    };
+    assert_eq!(
+        field(&h, notification, 2),
+        replication::entity::Initial::BoolProperty(Some(true))
+    );
+    h.sample(still());
+    h.inside(START, true);
+    h.advance(200);
+    let gm = h.game_mode().unwrap();
+    let launched = h.entries();
+    let frame = launched
+        .iter()
+        .position(|o| *o == Out::Created(gm, (3399, 0)))
+        .unwrap();
+    assert!(deleted(&launched[frame..]).contains(&notification));
+    h.advance(500);
+    assert!(
+        !created(&h.entries()).contains(&AREA_LOGIC),
+        "no notification in a mode"
+    );
+    let modes = replicated();
+    let index = modes
+        .modes()
+        .unwrap()
+        .notification_logic(run_key(), site(AREA))
+        .unwrap();
+    assert_eq!(
+        h.replication().scene_logic(h.participant, run_key(), index),
+        None
+    );
+}
+
+/// The drift main logic is created with the core's chain after the launch
+/// tick's update, not a constant 0 (E1285 DC-c: 13 at creation): the core is
+/// read in the launch tick; the unchanged value sends no update after.
+#[tokio::test]
+async fn drift_main_is_created_with_the_launch_tick_chain() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::with(&empty, replicated());
+    h.advance(100);
+    h.entries();
+    // The core's value whenever it is read (the car slides into the corner).
+    h.drift(13, 0);
+    h.arm_and_enter();
+    h.entries();
+    let main = h.replication().logic(h.participant, 4).unwrap();
+    assert_eq!(
+        field(&h, main, 4),
+        replication::entity::Initial::I32Property(Some(13))
+    );
+    h.listener.outbound.sections.clear();
+    h.advance(300);
+    assert!(
+        updates_of(&mut h, main).is_empty(),
+        "the chain was sent at the creation"
+    );
+}
+
+/// NewBest at the outro against the own wall row: an empty wall reads 0.0,
+/// so a first speed-run completion shows false and a first drift-corner
+/// completion true; a collected repeat compares its own best. A collected
+/// repeat's main logic is created with its target pending (-1 s), and the
+/// own best follows in the next frame as an update of the target alone (Math
+/// 32; E1285 DC-c: -1, then the own best 300 ms later); a first run's main
+/// target is the authored one and never updated.
+#[tokio::test]
+async fn new_best_and_collected_target_follow_the_own_wall() {
+    let (repository, account, empty) = crate::progression::tests::local();
+    let profile = service(Arc::new(repository), account);
+    let mut h = Harness::with(&empty, replicated());
+    // First speed run, empty wall: authored target, NewBest false.
+    let gm = h.drive_into_main();
+    let main = h.replication().logic(h.participant, 3).unwrap();
+    assert_eq!(
+        field(&h, main, 3),
+        replication::entity::Initial::FloatProperty(Some(40f32.to_bits()))
+    );
+    h.listener.outbound.sections.clear();
+    h.inside(START, false);
+    h.advance(8_000);
+    assert!(
+        updates_of(&mut h, main).is_empty(),
+        "a first run's target is never updated"
+    );
+    h.checkpoint(0);
+    h.advance(8_000);
+    h.checkpoint(1);
+    h.advance(600);
+    let outro = h.replication().logic(h.participant, 5).unwrap();
+    assert_eq!(
+        field(&h, outro, 7),
+        replication::entity::Initial::BoolProperty(Some(false)),
+        "empty wall: a speed run's time is never below 0.0"
+    );
+    h.until_reported();
+    h.entries();
+    let request = h.listener.take_story().unwrap();
+    let Action::Activity {
+        record: Record::SpeedRun { time_ms: best },
+        ..
+    } = request.action
+    else {
+        panic!("speed-run request")
+    };
+    let committed = profile
+        .story_for_test(&request, Timestamp(30))
+        .await
+        .unwrap();
+    h.listener.story_committed(&request, committed).unwrap();
+    assert!(h.send(&h.leave_request(gm, h.participant)));
+    h.advance(100);
+    h.entries();
+    // The collected repeat: target -1 s at the creation, the own best next.
+    h.sample(still());
+    h.inside(START, true);
+    h.advance(200);
+    h.sample(Sample {
+        forward: [0., 0., 1.],
+        velocity: [0., 0., 30.],
+        crashed: false,
+    });
+    let mut created_main = None;
+    for _ in 0..45 {
+        h.advance(100);
+        if let Some(main) = h.replication().logic(h.participant, 3) {
+            created_main = Some(main);
+            break;
+        }
+    }
+    let main = created_main.expect("the repeat's main logic");
+    h.entries();
+    assert_eq!(
+        field(&h, main, 3),
+        replication::entity::Initial::FloatProperty(Some((-1f32).to_bits()))
+    );
+    assert_eq!(
+        field(&h, main, 4),
+        replication::entity::Initial::BoolProperty(Some(true))
+    );
+    h.listener.outbound.sections.clear();
+    h.advance(100);
+    let updates = updates_of(&mut h, main);
+    let [update] = updates.as_slice() else {
+        panic!("one target update: {updates:?}")
+    };
+    let replication::Update::Entity { fields, .. } = &update.update else {
+        panic!("entity update")
+    };
+    let changed: Vec<usize> = (0..fields.len()).filter(|&i| fields[i].is_some()).collect();
+    assert_eq!(changed, [3], "the target alone");
+    assert_eq!(
+        fields[3],
+        Some(replication::entity::Update::FloatProperty(Some(
+            (best as f32 / 1000.).to_bits()
+        )))
+    );
+    // Faster than the own best: passes and is a new best.
+    h.inside(START, false);
+    h.advance(6_000);
+    h.checkpoint(0);
+    h.advance(6_000);
+    h.checkpoint(1);
+    h.advance(600);
+    let outro = h.replication().logic(h.participant, 5).unwrap();
+    assert_eq!(
+        field(&h, outro, 7),
+        replication::entity::Initial::BoolProperty(Some(true))
+    );
+    // A first drift corner, empty wall: NewBest true.
+    let mut corner = Harness::with(&empty, replicated());
+    corner.advance(100);
+    corner.arm_and_enter();
+    corner.drift(0, 3_500);
+    corner.advance(100);
+    let outro = corner.replication().logic(corner.participant, 6).unwrap();
+    assert_eq!(
+        field(&corner, outro, 6),
+        replication::entity::Initial::BoolProperty(Some(true)),
+        "empty wall: a drift score above 0.0"
+    );
+}
+
+/// A leave or restart chosen during the speed run's 0.5 s finish hold still
+/// finds the main state (its leave and restart logics live until its end):
+/// the exit frame goes, and the run records nothing (no outro, REP or
+/// durable request). A participant gone during the hold takes its run.
+#[tokio::test]
+async fn leave_or_restart_during_the_finish_hold_records_nothing() {
+    let (_, _, empty) = crate::progression::tests::local();
+    for restart in [false, true] {
+        let mut h = Harness::with(&empty, replicated());
+        h.cross_the_line();
+        let gm = h.game_mode().unwrap();
+        h.advance(100);
+        assert!(h.choose(restart), "the choice logics live in the hold");
+        h.advance(100);
+        let exit = h.entries();
+        let mut expected = vec![(12, 0), (2, 1), (6, 0)];
+        if !restart {
+            expected.push((0, 3));
+        }
+        expected.push((0, 1));
+        assert_eq!(state_calls(&exit, gm), expected);
+        h.advance(6_000);
+        assert!(!created(&h.entries()).contains(&(3404, 4)), "no outro");
+        assert!(h.listener.take_award().is_none());
+        assert!(h.listener.story_pending.is_empty());
+    }
+    // Gone during the hold: no record.
+    let mut gone = Harness::with(&empty, replicated());
+    gone.cross_the_line();
+    gone.listener.persona ^= 1;
+    gone.advance(6_000);
+    gone.listener.persona ^= 1;
+    gone.advance(100);
+    assert!(gone.listener.take_award().is_none());
+    assert!(gone.listener.story_pending.is_empty());
+    assert_eq!(gone.listener.activity_runs.running(gone.participant), None);
 }

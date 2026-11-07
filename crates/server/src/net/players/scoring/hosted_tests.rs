@@ -104,6 +104,7 @@ fn host(listener: &mut PlayerListener, participant: u16) {
     };
     let output = session.start(&inputs).unwrap();
     let mut hosted = Hosted {
+        primed: None,
         session,
         inputs,
         outputs: VecDeque::new(),
@@ -190,4 +191,32 @@ fn hosted_outputs_are_bounded_and_empty_outputs_are_not_kept() {
         hosted.push(0., output.clone());
     }
     assert_eq!(hosted.outputs.len(), MAX_HOSTED_OUTPUTS);
+}
+
+/// A hosted session primed at its start runs the queries of the world walk
+/// index due at that time once (the activities' drift main is created with
+/// the core's value after its launch tick): the primed index is the one the
+/// world clock runs for the same time, priming twice changes nothing, and
+/// the shared delay walk keeps its cadence.
+#[test]
+fn a_primed_hosted_session_skips_only_its_primed_walk_index() {
+    for now_ms in (100..2_000).step_by(7) {
+        let (tick, tick_ms) = grid_at(now_ms);
+        assert_eq!(Clock::default().due(now_ms), [tick_ms], "{now_ms}");
+        assert_eq!(grid_tick(tick_ms), tick, "{now_ms}");
+    }
+    let mut listener = PlayerListener::new(100);
+    listener.scoring = Some(Arc::new(crate::scoring::tests::content()));
+    host(&mut listener, 7);
+    listener.prime_hosted(7, 0).unwrap();
+    assert_eq!(listener.scoring_state.hosted[&7].primed, Some(0));
+    listener.prime_hosted(7, 500).unwrap();
+    assert_eq!(listener.scoring_state.hosted[&7].primed, Some(0), "once");
+    let alone = run(&mut listener, 0, 30, &[7]);
+    assert!(alone[0].len() >= 9, "{alone:?}");
+    assert!(
+        periods(&alone[0]).iter().all(|&p| p == 3),
+        "the walk is unchanged: {alone:?}"
+    );
+    assert!(listener.prime_hosted(8, 0).is_err(), "no such session");
 }

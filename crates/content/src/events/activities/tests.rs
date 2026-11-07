@@ -29,6 +29,11 @@ fn speed_run(id: &str, base: usize) -> Activity {
         gates: vec![],
         target_score: None,
         event_rep: 500,
+        notification: Some(Gate {
+            volume: endpoint(7, base + 10),
+            direction: [[0., 0., -1.], [0., 1., 0.], [1., 0., 0.], [0., 0., -60.]],
+            facing_degrees: 45.,
+        }),
     }
 }
 
@@ -56,6 +61,7 @@ fn drift_corner(id: &str, base: usize) -> Activity {
             .collect(),
         target_score: Some(3000),
         event_rep: 500,
+        notification: None,
     }
 }
 
@@ -155,6 +161,203 @@ fn malformed_activities_are_refused() {
     cases.push(slow);
     for (index, case) in cases.into_iter().enumerate() {
         assert!(case.validate().is_err(), "case {index}");
+    }
+}
+
+/// A speed run's notification area is part of its instance: a speed run
+/// without one, an area shared with another endpoint or a non-finite area
+/// is refused (installed: 10 of 10 speed runs carry one).
+#[test]
+fn speed_run_notification_areas_are_validated() {
+    let mut cases = vec![];
+    let mut missing = content();
+    missing.activities[0].notification = None;
+    cases.push(missing);
+    let mut shared = content();
+    shared.activities[0].notification.as_mut().unwrap().volume = shared.activities[0].volume;
+    cases.push(shared);
+    let mut gate = content();
+    gate.activities[0].notification.as_mut().unwrap().volume = gate.activities[1].gates[0].volume;
+    cases.push(gate);
+    let mut wide = content();
+    wide.activities[0]
+        .notification
+        .as_mut()
+        .unwrap()
+        .facing_degrees = 180.;
+    cases.push(wide);
+    let mut nan = content();
+    nan.activities[0].notification.as_mut().unwrap().direction[2][0] = f32::NAN;
+    cases.push(nan);
+    for (index, case) in cases.into_iter().enumerate() {
+        assert!(case.validate().is_err(), "case {index}");
+    }
+    let content = content();
+    assert_eq!(
+        content.activities[0]
+            .notification_volumes()
+            .collect::<Vec<_>>(),
+        [endpoint(7, 10)]
+    );
+}
+
+/// A drift corner's notification areas are its gates; it has no speed-run
+/// notification area.
+#[test]
+fn drift_corner_has_no_speed_run_notification() {
+    let mut corner = content();
+    corner.activities[1].notification = corner.activities[0].notification.clone();
+    corner.activities[0].notification.as_mut().unwrap().volume = endpoint(7, 11);
+    assert!(corner.validate().is_err());
+    let content = content();
+    assert_eq!(
+        content.activities[1]
+            .notification_volumes()
+            .collect::<Vec<_>>(),
+        [endpoint(8, 23), endpoint(8, 24)]
+    );
+}
+
+mod areas {
+    use super::*;
+    use crate::graph::tests::{Memory, local, ptr};
+
+    /// A sub-level `s` with one WorldPart per speed run (`a`, `b`), each
+    /// holding a trigger area `t` (which instances the speed-run prefab `p`
+    /// with its launch volume) and `areas[i]` notification areas `n`, as
+    /// the installed `SpeedRun_NNN_Content` parts do. `trigger` names the
+    /// prefab the trigger reference instances.
+    fn speed_run_scene(areas: [usize; 2], trigger: &str) -> Memory {
+        let mut m = Memory::default();
+        m.put(
+            "s",
+            0,
+            "SubWorldData",
+            &[
+                ("Objects", Value::Array(vec![local(1), local(2)])),
+                ("PropertyConnections", Value::Array(vec![])),
+                ("LinkConnections", Value::Array(vec![])),
+            ],
+        );
+        for (index, part) in ["a", "b"].into_iter().enumerate() {
+            m.put(
+                "s",
+                index + 1,
+                "WorldPartReferenceObjectData",
+                &[("Blueprint", ptr(part, 0))],
+            );
+            let objects = (1..=1 + areas[index]).map(local).collect();
+            m.put(
+                part,
+                0,
+                "WorldPartData",
+                &[("Objects", Value::Array(objects))],
+            );
+            m.put(
+                part,
+                1,
+                "SpatialPrefabReferenceObjectData",
+                &[("Blueprint", ptr(trigger, 0))],
+            );
+            // Installed D1 references its area with a plain
+            // `ReferenceObjectData`, the other parts with spatial prefab
+            // references.
+            let class = if part == "b" {
+                "ReferenceObjectData"
+            } else {
+                "SpatialPrefabReferenceObjectData"
+            };
+            for area in 0..areas[index] {
+                m.put(part, 2 + area, class, &[("Blueprint", ptr("n", 0))]);
+            }
+        }
+        for prefab in ["t", "u"] {
+            m.put(
+                prefab,
+                0,
+                "SpatialPrefabBlueprint",
+                &[
+                    ("Objects", Value::Array(vec![local(1)])),
+                    ("PropertyConnections", Value::Array(vec![])),
+                    ("LinkConnections", Value::Array(vec![])),
+                ],
+            );
+            m.put(
+                prefab,
+                1,
+                "LogicPrefabReferenceObjectData",
+                &[("Blueprint", ptr("p", 0))],
+            );
+        }
+        m.put(
+            "p",
+            0,
+            "LogicPrefabBlueprint",
+            &[("Objects", Value::Array(vec![local(1)]))],
+        );
+        m.put("p", 1, VOLUME_FILTER, &[]);
+        m.put(
+            "n",
+            0,
+            "SpatialPrefabBlueprint",
+            &[("Objects", Value::Array(vec![local(1), local(2)]))],
+        );
+        m.put("n", 1, VOLUME_FILTER, &[]);
+        m.put("n", 2, "ParticipantSetEntityData", &[]);
+        m
+    }
+
+    /// Each speed run's launch volume, by WorldPart.
+    fn volumes(nodes: &[Node]) -> Vec<Site> {
+        nodes
+            .iter()
+            .filter(|n| n.object.class == VOLUME_FILTER && n.site.key.0 == "p")
+            .map(|n| n.site.clone())
+            .collect()
+    }
+
+    #[test]
+    fn speed_run_binds_the_notification_area_in_its_layer() {
+        let mut memory = speed_run_scene([1, 1], "t");
+        let mut graph = Graph::new(&mut memory);
+        let nodes = graph.read(Site::root("s")).unwrap();
+        let runs = volumes(&nodes);
+        assert_eq!(runs.len(), 2);
+        let mut sets = vec![];
+        for (run, part) in runs.iter().zip(["a", "b"]) {
+            let area = speed_run_area(&mut graph, &nodes, run, "t", "n").unwrap();
+            assert_eq!(area.key, (part.to_owned(), 2), "the area in {part}");
+            let set = area_set(&nodes, &area).unwrap();
+            assert_eq!(set.key, ("n".to_owned(), 2));
+            assert_eq!(
+                set.parents.last().map(|f| f.reference.clone()),
+                Some((part.to_owned(), 2))
+            );
+            sets.push(set);
+        }
+        assert_ne!(sets[0], sets[1], "one area instance per speed run");
+    }
+
+    #[test]
+    fn speed_run_without_or_with_two_areas_is_refused() {
+        for areas in [[1, 0], [1, 2]] {
+            let mut memory = speed_run_scene(areas, "t");
+            let mut graph = Graph::new(&mut memory);
+            let nodes = graph.read(Site::root("s")).unwrap();
+            let runs = volumes(&nodes);
+            assert!(speed_run_area(&mut graph, &nodes, &runs[0], "t", "n").is_ok());
+            assert!(
+                speed_run_area(&mut graph, &nodes, &runs[1], "t", "n").is_err(),
+                "{areas:?}"
+            );
+        }
+        // A speed-run prefab outside a trigger area is not the installed
+        // wiring.
+        let mut memory = speed_run_scene([1, 1], "u");
+        let mut graph = Graph::new(&mut memory);
+        let nodes = graph.read(Site::root("s")).unwrap();
+        let runs = volumes(&nodes);
+        assert!(speed_run_area(&mut graph, &nodes, &runs[0], "t", "n").is_err());
     }
 }
 
@@ -281,6 +484,74 @@ fn installed_activities_match_the_census() {
             .all(|a| a.facing_degrees == Some(45.))
     );
     assert_eq!(index.cinematic_rules().unwrap().result_seconds, 2.);
+    // One notification area per speed run (E1288: 10 of 10), facing 45
+    // degrees; none on a drift corner.
+    let areas: BTreeSet<_> = content
+        .activities
+        .iter()
+        .filter_map(|a| a.notification.as_ref())
+        .map(|g| g.volume)
+        .collect();
+    assert_eq!(areas.len(), 10);
+    for a in &content.activities {
+        match a.family {
+            Family::SpeedRun => {
+                assert_eq!(
+                    a.notification.as_ref().map(|g| g.facing_degrees),
+                    Some(45.),
+                    "{}",
+                    a.id
+                );
+            }
+            Family::DriftCorner => assert!(a.notification.is_none(), "{}", a.id),
+        }
+    }
+}
+
+/// Installed content: the notification area each speed run binds is the
+/// one whose HUD text the sub-level wires `ID_HUD_SPEEDRUN_NOTIFICATION`
+/// (area interface field -1055509650; E1288 content dump, 10 of 10).
+#[test]
+fn installed_speed_run_notification_areas_carry_the_speed_run_text() {
+    const NOTIFICATION_TEXT: u32 = -1_055_509_650i32 as u32;
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    let mut index =
+        AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+    let rules = index.identity.scenes.clone();
+    let startup = index.startup_entries(&rules.level).unwrap();
+    let mut graph = Graph::new(&mut index.assets);
+    let roots = scene_roots(&mut graph, &rules.level, &startup).unwrap();
+    let mut bound = BTreeSet::new();
+    for root in roots.values() {
+        let nodes = graph.read(root.clone()).unwrap();
+        for node in nodes.iter().filter(|n| {
+            n.object.class == VOLUME_FILTER
+                && Family::of_prefab(&n.site.key.0) == Some(Family::SpeedRun)
+        }) {
+            let area = speed_run_area(
+                &mut graph,
+                &nodes,
+                &node.site,
+                TRIGGER_AREA,
+                NOTIFICATION_AREA,
+            )
+            .unwrap();
+            let sources = graph.property_sources(&area, NOTIFICATION_TEXT).unwrap();
+            let [source] = sources.as_slice() else {
+                panic!("one notification text source: {sources:?}")
+            };
+            let object = graph.object(&source.site).unwrap();
+            assert_eq!(
+                object.fields.get("DefaultString").and_then(Value::as_str),
+                Some("ID_HUD_SPEEDRUN_NOTIFICATION")
+            );
+            assert!(bound.insert(area), "an area bound twice");
+        }
+    }
+    assert_eq!(bound.len(), 10);
 }
 
 /// Installed content: the drift corner's main state compiles with its

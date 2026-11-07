@@ -25,7 +25,15 @@
 //!   volume waypoints;
 //! - drift corners: the arming gates are the volume filters whose union
 //!   feeds the prefab's add-to-set spawner (interface -1594951743); the
-//!   target score is interface field -2056697156.
+//!   target score is interface field -2056697156;
+//! - speed runs: the notification area is the one `activitynotificationarea`
+//!   instance in the WorldPart that holds the speed run's
+//!   `speedruntriggerarea` (each `D?_SpeedRuns` speed run is a schematic
+//!   part and a content part; the content part holds the trigger area and
+//!   the notification area, whose text fields the sub-level wires from the
+//!   same speed run's schematic: 10 of 10 installed speed runs, one area
+//!   each, no area left over, E1288). The area is not an input of the
+//!   speed run: it only notifies.
 use super::*;
 
 pub const SPEED_RUN_PREFAB: &str = "gameplay/activities/speedrunprefab";
@@ -44,8 +52,14 @@ pub const DRIFT_CORNER_MAIN: &str = "gameplay/activities/driftcornermainstateplb
 pub const DRIFT_CORNER_OUTRO: &str = "gameplay/activities/driftcorneroutrostateplb";
 pub const DISQUALIFIED: &str = "gameplay/activities/disqualifiedstateplb";
 const ADD_TO_SET: &str = "gameplay/activities/addparticipanttosetlogic";
-/// A notification area's participant logic (a drift corner's gates).
+/// A notification area's participant logic (a drift corner's gates and a
+/// speed run's notification area).
 pub const NOTIFICATION_LOGIC: &str = "gameplay/activities/activitynotificationplb";
+/// The prefab a notification area instances.
+const NOTIFICATION_AREA: &str = "gameplay/activities/activitynotificationarea";
+/// The prefab that instances a speed run (`speedrunprefab`) in its
+/// WorldPart.
+const TRIGGER_AREA: &str = "gameplay/activities/speedruntriggerarea";
 
 const VOLUME_FILTER: &str = "VolumeParticipantSetFilterEntityData";
 const NOTIFICATION: &str = "BoolPropertyClientNotificationEntityData";
@@ -137,6 +151,20 @@ pub struct Activity {
     /// Drift corners: the arming gates and the target score.
     pub gates: Vec<Gate>,
     pub target_score: Option<i32>,
+    /// Speed runs: the notification area in the speed run's WorldPart (an
+    /// `activitynotificationarea`, the shape of a gate; it arms nothing).
+    pub notification: Option<Gate>,
+}
+impl Activity {
+    /// The volumes of every notification area of the instance (whose
+    /// `activitynotificationplb` the area spawns for its members): a drift
+    /// corner's gates, a speed run's notification area.
+    pub fn notification_volumes(&self) -> impl Iterator<Item = discovery::Endpoint> + '_ {
+        self.gates
+            .iter()
+            .chain(self.notification.as_ref())
+            .map(|g| g.volume)
+    }
 }
 
 /// A drift corner's arming gate: an `activitynotificationarea` instance.
@@ -286,6 +314,7 @@ impl Content {
                     && activity.checkpoints.len() == activity.checkpoint_points.len()
                     && activity.gates.is_empty()
                     && activity.target_score.is_none()
+                    && activity.notification.is_some()
             } else {
                 activity.start.is_none()
                     && activity.facing_degrees.is_none()
@@ -294,6 +323,13 @@ impl Content {
                     && !activity.gates.is_empty()
                     && activity.gates.len() <= MAX_GATES
                     && activity.target_score.is_some_and(|t| t > 0)
+                    && activity.notification.is_none()
+            };
+            let area = |g: &Gate| {
+                g.facing_degrees.is_finite()
+                    && g.facing_degrees > 0.
+                    && g.facing_degrees < 180.
+                    && g.direction.iter().flatten().all(|v| v.is_finite())
             };
             if !shape
                 || activity.id.is_empty()
@@ -304,13 +340,11 @@ impl Content {
                 || !endpoints.insert(activity.collected)
                 || !endpoints.insert(activity.launcher)
                 || activity.checkpoints.iter().any(|c| !endpoints.insert(*c))
-                || activity.gates.iter().any(|g| {
-                    !endpoints.insert(g.volume)
-                        || !(g.facing_degrees.is_finite()
-                            && g.facing_degrees > 0.
-                            && g.facing_degrees < 180.)
-                        || g.direction.iter().flatten().any(|v| !v.is_finite())
-                })
+                || activity
+                    .gates
+                    .iter()
+                    .chain(activity.notification.as_ref())
+                    .any(|g| !endpoints.insert(g.volume) || !area(g))
                 || activity
                     .start
                     .iter()
@@ -395,6 +429,7 @@ struct Found {
     gates: Vec<(Site, Transform, f32)>,
     target_score: Option<i32>,
     event_rep: i32,
+    notification: Option<(Site, Transform, f32)>,
 }
 
 fn key_string<S: Source>(graph: &mut Graph<S>, persistence: &Site) -> Result<String, Error> {
@@ -500,9 +535,12 @@ fn resolve<S: Source>(
         gates: vec![],
         target_score: None,
         event_rep,
+        notification: None,
     };
     match family {
         Family::SpeedRun => {
+            let area = speed_run_area(graph, nodes, &volume.site, TRIGGER_AREA, NOTIFICATION_AREA)?;
+            found.notification = Some(gate(graph, nodes, &area_set(nodes, &area)?)?);
             let source = graph.input(&reference, START_TRANSFORM)?;
             if graph.object(&source.site)?.class != "StartAreaDirectionEntityData" {
                 return Err(bad("speed-run start direction source"));
@@ -593,7 +631,65 @@ fn resolve<S: Source>(
     Ok(found)
 }
 
-/// One gate behind a drift corner's arming union: the area set's instance.
+/// The `activitynotificationarea` reference of a speed run: the one in the
+/// WorldPart (the same layer asset, bus and frames) that holds the
+/// `speedruntriggerarea` instancing the speed run's prefab (`volume` is the
+/// prefab's launch volume filter). Zero or several refuse the speed run.
+/// `trigger_area` and `notification_area` name the two prefabs (installed:
+/// `TRIGGER_AREA`, `NOTIFICATION_AREA`).
+fn speed_run_area<S: Source>(
+    graph: &mut Graph<S>,
+    nodes: &[Node],
+    volume: &Site,
+    trigger_area: &str,
+    notification_area: &str,
+) -> Result<Site, Error> {
+    let prefab = reference_of(volume)?;
+    let trigger = reference_of(&prefab)?;
+    if graph.target_field(&trigger, "Blueprint")?.0 != trigger_area {
+        return Err(bad("speed-run trigger area"));
+    }
+    let mut areas = vec![];
+    // Any blueprint reference but a WorldPart's (installed: Spatial prefab
+    // references, and a plain `ReferenceObjectData` in D1).
+    for node in nodes.iter().filter(|n| {
+        n.object.class.ends_with("ReferenceObjectData")
+            && n.object.class != "WorldPartReferenceObjectData"
+            && n.site.bus == trigger.bus
+            && n.site.parents == trigger.parents
+            && n.site.key.0 == trigger.key.0
+    }) {
+        if graph.target_field(&node.site, "Blueprint")?.0 == notification_area {
+            areas.push(node.site.clone());
+        }
+    }
+    match <[Site; 1]>::try_from(areas) {
+        Ok([area]) => Ok(area),
+        Err(areas) => Err(bad(&format!(
+            "speed run has {} notification areas in its WorldPart",
+            areas.len()
+        ))),
+    }
+}
+
+/// The participant set of the notification area instanced by `area` (the
+/// set its notification logic's spawner serves, as a gate's).
+fn area_set(nodes: &[Node], area: &Site) -> Result<Site, Error> {
+    let mut parents = area.parents.clone();
+    parents.push(Frame {
+        bus: area.bus.clone(),
+        reference: area.key.clone(),
+    });
+    let instance: Vec<&Node> = nodes.iter().filter(|n| n.site.parents == parents).collect();
+    Ok(unique_class(&instance, "ParticipantSetEntityData")?
+        .site
+        .clone())
+}
+
+/// One notification area (`activitynotificationarea`): a gate behind a
+/// drift corner's arming union, or a speed run's notification area. `set`
+/// is the area's participant set; the instance's volume filter, the
+/// notification spawner on it, the direction and the facing angle.
 fn gate<S: Source>(
     graph: &mut Graph<S>,
     nodes: &[Node],
@@ -827,6 +923,14 @@ impl AssetIndex {
                             })
                         })
                         .collect::<Result<Vec<_>, Error>>()?;
+                    let notification = match &found.notification {
+                        Some((site, direction, facing_degrees)) => Some(Gate {
+                            volume: endpoint(site)?,
+                            direction: *direction,
+                            facing_degrees: *facing_degrees,
+                        }),
+                        None => None,
+                    };
                     if let Some(parent) = root.parents.last() {
                         parents.insert((parent.bus.0.clone(), family));
                     }
@@ -850,6 +954,7 @@ impl AssetIndex {
                         gates,
                         target_score: found.target_score,
                         event_rep: found.event_rep,
+                        notification,
                     });
                 }
             }
