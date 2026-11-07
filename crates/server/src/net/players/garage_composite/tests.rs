@@ -300,3 +300,107 @@ fn the_main_root_completion_needs_a_played_composite_and_is_claimed_once() {
     assert_eq!(active.pending_completion(), None);
     assert_eq!(active.completion(&players, &completion).unwrap(), None);
 }
+
+fn inventory_ack(scene: u16, selector: u16, participant: u16) -> nfs_world::bits::BitWriter {
+    let mut payload = nfs_world::bits::BitWriter::new();
+    payload.put(selector.into(), 9).put(3, 32);
+    for _ in 0..7 {
+        payload.put_bool(false);
+    }
+    payload.align();
+    let mut body = nfs_world::bits::BitWriter::new();
+    body.put(0, 32)
+        .put(0, 32)
+        .put(2, 8)
+        .put(scene.into(), 13)
+        .put(participant.into(), 13);
+    body.put(payload.bytes().len() as u64, 9)
+        .put_span(payload.span());
+    body
+}
+
+/// The garage streaming membership (`prologue::loading::Loading::sync`, run
+/// every frame) counts the held garage composite as a garage state, as it
+/// counts the prologue's IntroComposite: entering LoadingGarage adds the
+/// membership once, and neither the held Composite State nor the
+/// customization after its completion sends `false` in between.
+#[test]
+fn a_held_garage_composite_keeps_the_garage_streaming_membership() {
+    let (mut listener, participant, _) = super::super::prologue::tests::setup();
+    let load = crate::prologue::loading::Loading::new(nfs_content::participant_logic::Layout {
+        asset: Asset {
+            bundle: 32,
+            type_id: 10,
+            local_index: 0,
+        },
+        catalog: vec![(10, 1)],
+        scene_content_key: 909,
+        owner: nfs_content::participant_logic::Owner::Scene,
+        bus_count: 1,
+        fields: vec![
+            nfs_content::participant_logic::Field {
+                kind: replication::entity::Kind::Root,
+                channel: None,
+            },
+            nfs_content::participant_logic::Field {
+                kind: replication::entity::Kind::BoolProperty,
+                channel: None,
+            },
+            nfs_content::participant_logic::Field {
+                kind: replication::entity::Kind::RpcReference,
+                channel: Some(nfs_content::participant_logic::Channel::Scene {
+                    content_key: 909,
+                    serializer: 1,
+                }),
+            },
+        ],
+    })
+    .unwrap();
+    let records = listener.players.objects().snapshot();
+    let item_key = listener.vehicles.as_ref().unwrap().layout.item_scene_key;
+    let b = nfs_world::participants::Bindings::from_records(&records, item_key, 909)
+        .unwrap()
+        .unwrap();
+    let mut life = Lifecycle::default();
+    life.bind(&records, item_key, 909).unwrap();
+    life.set_composite_enabled(participant, true);
+    life.begin(participant).unwrap();
+    life.set_garage([None; 5]).unwrap();
+    life.receive(
+        inventory_ack(b.inventory.scene, b.inventory.selector, participant).span(),
+        |_| true,
+    )
+    .unwrap();
+    life.take_garage_bindings();
+    life.finish_persistent(|_| true);
+    assert!(life.begin_progression(participant));
+    assert!(!life.enter_garage_loading(participant).is_empty());
+    assert!(life.composite_selected(participant));
+    let persona = listener.persona;
+    let owner = Owner {
+        connection: HOST_SELECTOR as u8,
+        persona,
+        participant,
+    };
+    assert!(load.spawn(&mut listener.players, owner).unwrap().is_some());
+    let mut sync = |life: &Lifecycle| {
+        load.sync(&mut listener.players, life, HOST_SELECTOR as u8, persona)
+            .unwrap()
+    };
+    assert_eq!(sync(&life).len(), 1, "LoadingGarage adds the membership");
+    assert!(sync(&life).is_empty());
+    assert!(matches!(
+        life.garage_composite_ready(participant, b.composite),
+        Outcome::Advanced(_)
+    ));
+    assert_eq!(
+        life.stage(participant),
+        Some(nfs_world::participants::Stage::GarageComposite)
+    );
+    assert!(sync(&life).is_empty(), "held Composite State keeps it");
+    assert!(matches!(
+        life.garage_composite_complete(participant),
+        Outcome::Advanced(_)
+    ));
+    assert!(sync(&life).is_empty(), "customization keeps it");
+}

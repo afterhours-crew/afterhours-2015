@@ -1114,6 +1114,7 @@ impl Lifecycle {
                     | Stage::IntroRelocating
                     | Stage::LoadingGarage
                     | Stage::EntryBlocked
+                    | Stage::GarageComposite
                     | Stage::Customization
                     | Stage::ExitingGarage
                     | Stage::EnteringWorld

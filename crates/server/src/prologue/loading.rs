@@ -151,6 +151,7 @@ impl Loading {
                         | Stage::IntroLoadingGarage
                         | Stage::IntroCarSelection
                         | Stage::IntroComposite
+                        | Stage::GarageComposite
                         | Stage::ReturningToGarage
                         | Stage::LoadingGarage
                         | Stage::EntryBlocked

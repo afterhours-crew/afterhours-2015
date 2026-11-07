@@ -1206,3 +1206,31 @@ fn every_enabled_begin_garage_entry_selects_and_only_at_the_entry() {
     assert_eq!(model.stage(8), Some(Stage::IntroLoadingGarage));
     assert!(!model.composite_selected(8));
 }
+
+/// A repeated inventory acknowledgement while the garage composite holds
+/// Composite State (minutes, career intro instance 112.4 s) is a silent
+/// repeat, as it is in LoadingGarage and Customization; it neither fails
+/// the input nor changes the held load.
+#[test]
+fn a_repeated_inventory_ack_during_a_held_garage_composite_is_a_repeat() {
+    let b = bindings();
+    let mut model = ready();
+    model.set_composite_enabled(8, true);
+    loading_garage(&mut model, 8);
+    assert!(matches!(
+        model.garage_composite_ready(8, b.composite),
+        Outcome::Advanced(_)
+    ));
+    assert_eq!(model.stage(8), Some(Stage::GarageComposite));
+    let before = model.clone();
+    assert_eq!(
+        model.receive(ack(8, 3).span(), |p| p == 8),
+        Ok(Outcome::Repeated)
+    );
+    assert_eq!(model, before);
+    assert!(matches!(
+        model.garage_composite_complete(8),
+        Outcome::Advanced(_)
+    ));
+    assert_eq!(model.stage(8), Some(Stage::Customization));
+}
