@@ -2701,6 +2701,74 @@ async fn a_collected_drift_repeat_gets_its_own_best_after_the_creation() {
     assert!(updates_of(&mut h, main).is_empty(), "sent once");
 }
 
+/// The official collected repeat (E1285 DC-c, driftcornermainstateplb id
+/// 3592): its +300 ms update carries the own best (11,439) together with a
+/// chain change (13 to 555), fields 4 and 5 of one update. When the chain
+/// changes in the pass where the own best arrives, both go in one update,
+/// not as a target update followed by a chain update.
+#[tokio::test]
+async fn a_collected_drift_repeat_sends_its_own_best_with_a_due_chain_change_in_one_update() {
+    use replication::entity::{Initial, Update};
+    const CHAIN: usize = 4;
+    const TARGET: usize = 5;
+    let (repository, account, empty) = crate::progression::tests::local();
+    let profile = service(Arc::new(repository), account);
+    let mut h = Harness::with(&empty, replicated());
+    h.advance(100);
+    h.drift(0, 0);
+    h.arm_and_enter();
+    h.entries();
+    let gm = h.game_mode().unwrap();
+    h.drift(0, 3_400);
+    h.until_reported();
+    h.entries();
+    let request = h.listener.take_story().unwrap();
+    let Action::Activity {
+        record: Record::DriftCorner { score: best },
+        ..
+    } = request.action
+    else {
+        panic!("drift-corner request")
+    };
+    let committed = profile
+        .story_for_test(&request, Timestamp(30))
+        .await
+        .unwrap();
+    h.listener.story_committed(&request, committed).unwrap();
+    assert!(h.send(&h.leave_request(gm, h.participant)));
+    h.drift(0, 0);
+    h.inside(CORNER, false);
+    h.advance(500);
+    h.entries();
+    // The collected repeat, created with chain 13 and the target pending.
+    h.drift(13, 0);
+    h.arm_and_enter();
+    h.entries();
+    let main = h.replication().logic(h.participant, 4).unwrap();
+    assert_eq!(field(&h, main, CHAIN), Initial::I32Property(Some(13)));
+    assert_eq!(field(&h, main, TARGET), Initial::I32Property(Some(-1)));
+    h.listener.outbound.sections.clear();
+    // The chain moves on before the own best arrives, and the arrival pass
+    // comes after the chain's flush interval (150 ms after the creation; the
+    // official update came 300 ms after it).
+    h.drift(555, 0);
+    h.listener.world_ms += 50;
+    h.advance(100);
+    let updates = updates_of(&mut h, main);
+    let [update] = updates.as_slice() else {
+        panic!("one update: {updates:?}")
+    };
+    let replication::Update::Entity { fields, .. } = &update.update else {
+        panic!("entity update")
+    };
+    let changed: Vec<usize> = (0..fields.len()).filter(|&i| fields[i].is_some()).collect();
+    assert_eq!(changed, [CHAIN, TARGET], "the target with the chain change");
+    assert_eq!(fields[CHAIN], Some(Update::I32Property(Some(555))));
+    assert_eq!(fields[TARGET], Some(Update::I32Property(Some(best))));
+    h.advance(500);
+    assert!(updates_of(&mut h, main).is_empty(), "both sent once");
+}
+
 /// A leave or restart chosen during the speed run's 0.5 s finish hold still
 /// finds the main state (its leave and restart logics live until its end):
 /// the exit frame goes, and the run records nothing (no outro, REP or

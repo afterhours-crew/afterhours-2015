@@ -1290,9 +1290,9 @@ impl PlayerListener {
     }
 
     /// Property updates for a live logic's synchronized values: only the
-    /// fields whose value changed since the logic was last given one
-    /// (E1285: a drift chain update carries only the chain, DC-c's target
-    /// update only the target).
+    /// fields whose value changed since the logic was last given one, all in
+    /// one update (E1285: a drift chain update carries only the chain; DC-c's
+    /// target update carries the target and the chain change made with it).
     fn update_activity_logic(
         &mut self,
         modes: &Modes,
@@ -1514,11 +1514,22 @@ impl PlayerListener {
             self.players.remove_entities(&ended)?;
             self.queue_activity_deletion(ended);
         }
+        // The drift chain value due in this pass, if any: a changed value
+        // once the flush interval has passed since the last one sent.
+        let chain_due = |p: u16, l: &Live| {
+            let value = drift.get(&p)?.chain;
+            l.chain
+                .is_none_or(|(sent, at)| sent != value && now - at >= CHAIN_INTERVAL_S)
+                .then_some(value)
+        };
         // A collected repeat's main target, once the wall output arrived:
         // the frame after the main logic's creation (official DC-c: +300 ms,
-        // the server's wall query; offline the store is local). Only the
-        // target changes.
-        let arrived: Vec<(u16, u32, usize, u16, i32)> = replicated
+        // the server's wall query; offline the store is local). A chain
+        // change due in the same pass joins it in one update, as in DC-c
+        // (its +300 ms update carries chain 555 with the target 11,439;
+        // E1288 grounding check, appendix 54); otherwise only the target
+        // changes.
+        let arrived: Vec<(u16, u32, usize, u16, i32, bool)> = replicated
             .live
             .iter()
             .filter(|(_, l)| l.phase == Phase::Main && l.wall_due.is_some_and(|at| now > at))
@@ -1526,15 +1537,22 @@ impl PlayerListener {
                 let main = modes.roles(l.key)?.main;
                 let index = *modes.owned(l.key, LogicOwner::State(main)).first()?;
                 let ghost = *l.logics.get(&index)?;
-                Some((p, l.key, index, ghost, l.chain.map_or(0, |c| c.0)))
+                let (chain, due) = match chain_due(p, l) {
+                    Some(value) => (value, true),
+                    None => (l.chain.map_or(0, |c| c.0), false),
+                };
+                Some((p, l.key, index, ghost, chain, due))
             })
             .collect();
-        for (participant, key, index, ghost, chain) in arrived {
+        for (participant, key, index, ghost, chain, due) in arrived {
             if let Some(live) = replicated.live.get_mut(&participant) {
                 live.wall_due = None;
             }
             let facts = facts(runs, content, participant, key, chain, true);
             self.update_activity_logic(modes, key, index, ghost, &facts, &mut replicated.sent)?;
+            if due && let Some(live) = replicated.live.get_mut(&participant) {
+                live.chain = Some((chain, now));
+            }
         }
         // The drift main logic's chain.
         let chains: Vec<(u16, u32, usize, u16, i32)> = replicated
@@ -1542,14 +1560,11 @@ impl PlayerListener {
             .iter()
             .filter(|(_, l)| l.phase == Phase::Main)
             .filter_map(|(&p, l)| {
-                let value = drift.get(&p)?.chain;
-                let changed = l
-                    .chain
-                    .is_none_or(|(sent, at)| sent != value && now - at >= CHAIN_INTERVAL_S);
+                let value = chain_due(p, l)?;
                 let main = modes.roles(l.key)?.main;
                 let index = *modes.owned(l.key, LogicOwner::State(main)).first()?;
                 let ghost = *l.logics.get(&index)?;
-                changed.then_some((p, l.key, index, ghost, value))
+                Some((p, l.key, index, ghost, value))
             })
             .collect();
         for (participant, key, index, ghost, value) in chains {
