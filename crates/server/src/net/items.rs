@@ -1130,6 +1130,11 @@ impl Exchanges {
             unsupported: crate::diagnostics::Unsupported::new("world-file", connection),
         }
     }
+    /// Items files queued or waiting on a request handler.
+    #[cfg(test)]
+    pub(super) fn queued_items(&self) -> usize {
+        self.notifications.len() + self.pending.iter().flatten().count()
+    }
     pub(super) fn working(&self) -> bool {
         !self.challenges.is_empty()
             || !self.jobs.is_empty()
@@ -1145,7 +1150,17 @@ impl Exchanges {
             && let Some((request, committed)) = &self.story_delivery
         {
             match listener.story_committed(request, committed.clone()) {
-                Ok(()) => self.story_delivery = None,
+                Ok(()) => {
+                    // Notifications held back until the commit's world state
+                    // was announced (an objective completion's offers).
+                    if let Some((_, committed)) = self.story_delivery.take() {
+                        self.notifications
+                            .extend(committed.notifications.into_iter().map(|bytes| Completed {
+                                name: b"Items".to_vec(),
+                                bytes,
+                            }));
+                    }
+                }
                 Err(nfs_world::replication::Error::Bound) => return,
                 Err(error) => {
                     warn!(
@@ -1395,14 +1410,22 @@ impl Exchanges {
             };
             return match result {
                 Ok(mut committed) => {
-                    self.notifications.extend(
-                        std::mem::take(&mut committed.notifications)
-                            .into_iter()
-                            .map(|bytes| Completed {
-                                name: b"Items".to_vec(),
-                                bytes,
-                            }),
-                    );
+                    // A story award (the starter car) delivers its item tree
+                    // before the world applies the commit. An objective
+                    // completion's offers follow its announced world state:
+                    // officially the completion calls go first and the Items
+                    // file starts in the same or the next frame (E1026 flow 9
+                    // 269.798/269.891 s, 809.698/809.698 s).
+                    if !matches!(request.action, story::Action::Complete { .. }) {
+                        self.notifications.extend(
+                            std::mem::take(&mut committed.notifications)
+                                .into_iter()
+                                .map(|bytes| Completed {
+                                    name: b"Items".to_vec(),
+                                    bytes,
+                                }),
+                        );
+                    }
                     self.story_delivery = Some((request, committed));
                     true
                 }

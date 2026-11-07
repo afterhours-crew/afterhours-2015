@@ -213,10 +213,18 @@ impl Policy {
             let Some(&id) = self.parts.get(&record.definition.0) else {
                 continue;
             };
+            // The listener's count gate (owned or purchasable copies of the
+            // definition, the event only at one) sees the player's own items,
+            // not parts installed on a car. Every starter car carries the
+            // story ExhaustManifold as a stock part (owner = the car, state
+            // owned; E1026 career start 497.921 s), yet the official host
+            // still sent that offer's `unlockmessage` (E1026 flow 9 269.891 /
+            // 276.593 s).
             let first = items
                 .values()
                 .filter(|p| {
                     p.definition == record.definition
+                        && p.owner.is_none()
                         && matches!(p.state, items::OWNED | items::PURCHASABLE)
                 })
                 .count()

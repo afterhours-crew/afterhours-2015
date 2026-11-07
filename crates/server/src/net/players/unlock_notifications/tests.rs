@@ -229,6 +229,273 @@ fn intent(
     signal
 }
 
+/// E1026 flow 9 (269.798 / 269.891 / 276.593 s, 809.698 / 809.698 /
+/// 816.293 s): a story objective's completion state goes out first, its
+/// part offer's Items notification in the same or the next frame, and the
+/// part's `unlockmessage` follows its delay. The account already owns the
+/// part installed on its car, as every starter car does with the story
+/// ExhaustManifold (E1026 career start 497.921 s); that copy does not
+/// suppress the message. Driven through the connection's Items exchanges.
+#[tokio::test]
+async fn a_completion_announces_its_state_before_its_offer_and_the_part_message_follows() {
+    use crate::net::players::prologue::tests::setup;
+    use nfs_content::messages::{Catalog, Managers, Message};
+    use nfs_world::items::{Definition, DefinitionClass, DefinitionFlags, Derived, Layout};
+    use std::sync::Arc;
+    const PART: u32 = 0x401c_0c8e;
+    let (mut listener, participant, _) = setup();
+    let (repository, account, _) = crate::progression::tests::local();
+    let repository = Arc::new(repository);
+    let definition = |class, buy_price, sell_price, quantity, derived| Definition {
+        class,
+        buy_price,
+        sell_price,
+        quantity,
+        ownership_level: nfs_world::items::OwnershipLevel::Claimable,
+        flags: DefinitionFlags {
+            requires_owner: class != DefinitionClass::RaceVehicleItemData,
+            uses_scope: class == DefinitionClass::RaceVehicleItemData,
+            ..Default::default()
+        },
+        sub_items: vec![],
+        additional_items: vec![],
+        default_derived: Some(derived),
+    };
+    let catalog = Arc::new(
+        nfs_world::items::InventoryCatalog::new(
+            [
+                (
+                    [7; 16],
+                    definition(
+                        DefinitionClass::CylinderHeadsItemData,
+                        960,
+                        624,
+                        1,
+                        Derived::Empty,
+                    ),
+                ),
+                (
+                    [9; 16],
+                    definition(
+                        DefinitionClass::RaceVehicleItemData,
+                        100,
+                        50,
+                        u32::MAX,
+                        Derived::decode(Layout::RaceVehicle, &[0; 68]).unwrap(),
+                    ),
+                ),
+            ],
+            vec![],
+        )
+        .unwrap(),
+    );
+    let unlocks = nfs_services::item_unlocks::Policy::new(&catalog, [])
+        .unwrap()
+        .with_story(&catalog, [(30, [7; 16])])
+        .unwrap();
+    let offers = nfs_services::purchase::Offers::new([[7; 16]])
+        .unwrap()
+        .with_vehicle_scopes(&catalog, [])
+        .unwrap()
+        .with_part_policy(&catalog, [], [([7; 16], 0)])
+        .unwrap()
+        .with_item_unlocks(unlocks)
+        .unwrap();
+    let mut plan = delivery();
+    plan.notifications.truncate(1);
+    plan.notifications[0].delay = std::time::Duration::from_millis(6500);
+    plan.parts = vec![nfs_content::messages::unlocks::Part {
+        definition: [7; 16],
+        id: PART,
+    }];
+    let messages = crate::messages::Content {
+        catalog: Catalog::new(
+            3,
+            vec![(
+                ("constructed/17".into(), 0),
+                Message {
+                    name: "constructed/17".into(),
+                    hash: 17,
+                    flat: 10,
+                    persisted: true,
+                },
+            )],
+        )
+        .unwrap(),
+        managers: Managers {
+            scene_key: 909,
+            normal: 3,
+            underground: 4,
+        },
+        licensed: vec![],
+        active: vec![],
+        power: vec![],
+        result: vec![],
+        unlocks: None,
+        unrestored: Default::default(),
+        chapters: Default::default(),
+        reminders: vec![],
+        out_driving: vec![],
+    }
+    .with_unlocks(plan)
+    .unwrap();
+    let progression = Arc::new(
+        crate::progression::Content::from_json(&crate::progression::tests::combined())
+            .unwrap()
+            .with_messages(messages),
+    );
+    let mut definition = crate::progression::tests::table_definition();
+    for table in definition["tables"].as_array_mut().unwrap() {
+        let columns = match table["name"].as_str().unwrap() {
+            "DynamicMessage" => vec!["Asset", "Read", "Data"],
+            "StaticMessage" => vec!["Asset", "Read"],
+            "UgStaticMessages" => vec!["MessageHash", "Read"],
+            _ => continue,
+        };
+        table["columns"] = serde_json::json!(columns.into_iter().map(|name| serde_json::json!({"name":name,"key":key(name),"value_type":if name == "Data" {"string"} else {"int"},"default":if name == "Data" {""} else {"0"}})).collect::<Vec<_>>());
+    }
+    let tables = Arc::new(crate::persistent::Catalog::from_json(&definition).unwrap());
+    let profile = crate::net::items::Service::new(repository.clone(), catalog)
+        .with_persistent(tables.clone())
+        .with_purchase_offers(offers)
+        .bind(account)
+        .with_unlock_notifications(
+            nfs_services::messages::unlocks::Policy::new(
+                None,
+                [([7; 16], PART)].into(),
+                [(
+                    17,
+                    nfs_services::messages::unlocks::Trigger::Part {
+                        include: false,
+                        ids: BTreeSet::new(),
+                    },
+                )]
+                .into(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mut request = Request {
+        participant,
+        player_index: 6,
+        progression: progression.clone(),
+        action: Action::Complete { objective: 10 },
+    };
+    for objective in [10, 20] {
+        request.action = Action::Complete { objective };
+        profile
+            .story_for_test(&request, Timestamp(9))
+            .await
+            .unwrap();
+    }
+    // The starter car with its stock copy of the part installed.
+    let snapshot = repository.snapshot(account).unwrap();
+    let car = nfs_storage::ItemId::new(900).unwrap();
+    let stock = nfs_storage::ItemId::new(901).unwrap();
+    let record = |id, definition, owner, children: Vec<_>, derived| nfs_storage::ItemRecord {
+        id,
+        definition: nfs_storage::DefinitionGuid(definition),
+        owner,
+        state: nfs_world::items::OWNED,
+        buy_price: 960,
+        sell_price: 624,
+        default_items: children.clone(),
+        sub_items: children,
+        derived,
+    };
+    repository
+        .apply(
+            account,
+            &nfs_storage::Batch {
+                id: 77,
+                expected_generation: snapshot.generation,
+                ops: vec![
+                    nfs_storage::Op::Insert(record(car, [9; 16], None, vec![stock], vec![0; 68])),
+                    nfs_storage::Op::Insert(record(stock, [7; 16], Some(car), vec![], vec![])),
+                ],
+            },
+            Timestamp(9),
+        )
+        .unwrap();
+    listener.progression = Some(progression.clone());
+    listener.persistent = Some(Arc::new(
+        tables.view(&repository.snapshot(account).unwrap()).unwrap(),
+    ));
+    let restored = progression
+        .catalog
+        .restore(listener.persistent.as_ref().unwrap(), progression.settings)
+        .unwrap();
+    let scene = listener.players.objects().scene(909).unwrap();
+    for branch in [
+        crate::progression::Branch::Intro,
+        crate::progression::Branch::Main,
+    ] {
+        let creation = progression
+            .construction
+            .build(
+                branch,
+                restored.branch(branch),
+                participant,
+                scene,
+                |_, _| {
+                    Some(crate::progression::entities::SceneEndpoint {
+                        ghost: scene,
+                        selector: 1,
+                    })
+                },
+            )
+            .unwrap();
+        listener
+            .players
+            .spawn_entities(vec![creation], progression.construction.content())
+            .unwrap();
+    }
+    listener
+        .advance_unlock_notifications(listener.world_ms)
+        .unwrap();
+    let before = listener.persistent.as_ref().unwrap().generation();
+    request.action = Action::Complete { objective: 30 };
+    listener.story_pending.push_back(request);
+    let mut exchanges = crate::net::items::Exchanges::new(Some(profile), 7);
+    exchanges.start(&mut listener, 0, Timestamp(10));
+    assert!(exchanges.completed(&mut listener).await);
+    // Committed, not yet announced: the offer waits for the world state.
+    assert_eq!(listener.persistent.as_ref().unwrap().generation(), before);
+    assert_eq!(exchanges.queued_items(), 0);
+    exchanges.start(&mut listener, 50, Timestamp(10));
+    let announced = listener.persistent.as_ref().unwrap().generation();
+    assert!(announced > before);
+    assert!(
+        progression
+            .catalog
+            .story_policy(progression.settings)
+            .objective(&repository.snapshot(account).unwrap(), 30)
+            .unwrap()
+            .completed
+    );
+    assert_eq!(exchanges.queued_items(), 1);
+    // The part's message intent rides the completion and expires after its
+    // delay, counted from the announced commit.
+    listener
+        .advance_unlock_notifications(listener.world_ms)
+        .unwrap();
+    listener.world_ms += 6400;
+    listener
+        .advance_unlock_notifications(listener.world_ms)
+        .unwrap();
+    assert!(listener.take_story().is_none());
+    listener.world_ms += 100;
+    listener
+        .advance_unlock_notifications(listener.world_ms)
+        .unwrap();
+    assert_eq!(
+        listener.take_story().unwrap().action,
+        Action::UnlockMessage {
+            rows: vec![(17, announced)]
+        }
+    );
+}
+
 #[tokio::test]
 async fn worker_delivery_waits_for_commit_and_capacity_then_restores_and_reads_the_first_delivery()
 {
