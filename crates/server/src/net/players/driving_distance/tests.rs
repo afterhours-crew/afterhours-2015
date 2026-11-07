@@ -32,16 +32,17 @@ impl InventoryRepository for Repository {
     ) -> Result<Option<nfs_storage::Applied>, nfs_storage::Error> {
         self.inner.receipt(a, id)
     }
-    fn apply(
+    fn apply_with_note(
         &self,
         a: AccountId,
         b: &nfs_storage::Batch,
+        note: Option<i64>,
         n: Timestamp,
     ) -> Result<nfs_storage::Applied, nfs_storage::Error> {
         if self.fail.load(Ordering::SeqCst) {
             return Err(nfs_storage::Error::Storage);
         }
-        self.inner.apply(a, b, n)
+        self.inner.apply_with_note(a, b, note, n)
     }
 }
 

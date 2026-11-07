@@ -1653,10 +1653,11 @@ mod tests {
         ) -> Result<Option<nfs_storage::Applied>, nfs_storage::Error> {
             self.inner.receipt(account, batch_id)
         }
-        fn apply(
+        fn apply_with_note(
             &self,
             account: AccountId,
             batch: &nfs_storage::Batch,
+            note: Option<i64>,
             now: Timestamp,
         ) -> Result<nfs_storage::Applied, nfs_storage::Error> {
             use std::sync::atomic::Ordering;
@@ -1665,7 +1666,7 @@ mod tests {
             if self.broken {
                 return Err(nfs_storage::Error::Storage);
             }
-            let applied = self.inner.apply(account, batch, now)?;
+            let applied = self.inner.apply_with_note(account, batch, note, now)?;
             if self
                 .lost_replies
                 .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))

@@ -117,12 +117,18 @@ impl InventoryRepository for Failing {
     fn receipt(&self, a: AccountId, id: u64) -> Result<Option<Applied>, Error> {
         self.inner.receipt(a, id)
     }
-    fn apply(&self, a: AccountId, batch: &Batch, now: Timestamp) -> Result<Applied, Error> {
+    fn apply_with_note(
+        &self,
+        a: AccountId,
+        batch: &Batch,
+        note: Option<i64>,
+        now: Timestamp,
+    ) -> Result<Applied, Error> {
         let fail = self.fail.swap(false, Ordering::SeqCst);
         if fail && !self.after_commit {
             return Err(Error::Storage);
         }
-        let result = self.inner.apply(a, batch, now)?;
+        let result = self.inner.apply_with_note(a, batch, note, now)?;
         if fail {
             Err(Error::Storage)
         } else {
@@ -216,7 +222,13 @@ impl InventoryRepository for Racing {
     fn receipt(&self, a: AccountId, id: u64) -> Result<Option<Applied>, Error> {
         self.inner.receipt(a, id)
     }
-    fn apply(&self, a: AccountId, batch: &Batch, now: Timestamp) -> Result<Applied, Error> {
+    fn apply_with_note(
+        &self,
+        a: AccountId,
+        batch: &Batch,
+        note: Option<i64>,
+        now: Timestamp,
+    ) -> Result<Applied, Error> {
         if self.race.swap(false, Ordering::SeqCst) {
             self.inner.apply(
                 a,
@@ -228,7 +240,7 @@ impl InventoryRepository for Racing {
                 now,
             )?;
         }
-        self.inner.apply(a, batch, now)
+        self.inner.apply_with_note(a, batch, note, now)
     }
 }
 

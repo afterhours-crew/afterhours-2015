@@ -105,16 +105,17 @@ impl InventoryRepository for Failable {
     ) -> Result<Option<nfs_storage::Applied>, nfs_storage::Error> {
         self.inner.receipt(a, id)
     }
-    fn apply(
+    fn apply_with_note(
         &self,
         a: nfs_storage::AccountId,
         b: &nfs_storage::Batch,
+        note: Option<i64>,
         now: Timestamp,
     ) -> Result<nfs_storage::Applied, nfs_storage::Error> {
         if self.fail.load(Ordering::SeqCst) {
             Err(nfs_storage::Error::Storage)
         } else {
-            self.inner.apply(a, b, now)
+            self.inner.apply_with_note(a, b, note, now)
         }
     }
 }

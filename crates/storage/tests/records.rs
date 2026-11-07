@@ -182,8 +182,10 @@ fn migration_preserves_inventory_and_failed_storage_never_claims_success() {
     let a = account(1);
     let prior = r.0.snapshot(a).unwrap();
     let conn = rusqlite::Connection::open(r.0.path(a)).unwrap();
-    conn.execute_batch("DROP TABLE livery_record; PRAGMA user_version=4;")
-        .unwrap();
+    conn.execute_batch(
+        "ALTER TABLE batch DROP COLUMN note; DROP TABLE livery_record; PRAGMA user_version=4;",
+    )
+    .unwrap();
     assert_eq!(r.get(a, "A"), Err(Error::Version));
     assert_eq!(r.0.open(a).unwrap(), prior);
     conn.execute_batch("CREATE TRIGGER reject_livery BEFORE INSERT ON livery_record BEGIN SELECT RAISE(ABORT,'test'); END;").unwrap();

@@ -176,7 +176,7 @@ impl Repository {
                 params![1, document.bytes],
             )?;
         }
-        let applied = SqliteRepository::apply_in(&tx, account, batch, now)?;
+        let applied = SqliteRepository::apply_in(&tx, account, batch, None, now)?;
         tx.commit()?;
         Ok(applied)
     }

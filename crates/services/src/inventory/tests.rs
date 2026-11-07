@@ -286,16 +286,17 @@ fn a_failed_commit_emits_no_reply_and_retry_initializes_once() {
         fn snapshot(&self, account: AccountId) -> Result<Snapshot, nfs_storage::Error> {
             self.inner.snapshot(account)
         }
-        fn apply(
+        fn apply_with_note(
             &self,
             account: AccountId,
             batch: &Batch,
+            note: Option<i64>,
             now: Timestamp,
         ) -> Result<nfs_storage::Applied, nfs_storage::Error> {
             if self.fail.swap(false, Ordering::SeqCst) {
                 return Err(nfs_storage::Error::Storage);
             }
-            self.inner.apply(account, batch, now)
+            self.inner.apply_with_note(account, batch, note, now)
         }
     }
     let repository = FailOnce {

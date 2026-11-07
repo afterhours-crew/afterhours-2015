@@ -95,12 +95,177 @@ fn receipts_are_read_only_account_owned_and_survive_restart() {
         reopened.receipt(account(71), u64::MAX).unwrap(),
         Some(Applied {
             generation: 1,
-            replayed: true
+            replayed: true,
+            note: None
         })
     );
     assert_eq!(reopened.snapshot(account(71)).unwrap(), before);
     assert_eq!(reopened.receipt(account(99), 1), Err(Error::Absent));
     assert!(!reopened.path(account(99)).exists());
+}
+
+/// A note is recorded with its batch id in the batch's own transaction and
+/// answers every later replay and receipt of that id, whatever the retry
+/// passes and whatever applied since; a refused batch records nothing; ids
+/// and notes stay per account.
+fn note_contract(repo: &dyn InventoryRepository) {
+    let a = account(81);
+    let b = account(82);
+    let initial = repo.open(a).unwrap();
+    let other = repo.open(b).unwrap();
+    let noted = batch(7, initial.generation, vec![Op::Insert(record(1, &[], &[]))]);
+    let first = repo
+        .apply_with_note(a, &noted, Some(-27_919), now(2))
+        .unwrap();
+    assert_eq!(
+        first,
+        Applied {
+            generation: initial.generation + 1,
+            replayed: false,
+            note: Some(-27_919),
+        }
+    );
+    // A later batch changes the state; it records no note of its own.
+    let later = batch(8, first.generation, vec![Op::Update(record(1, &[], &[]))]);
+    let plain = repo.apply(a, &later, now(3)).unwrap();
+    assert_eq!(plain.note, None);
+    let replayed = Applied {
+        replayed: true,
+        ..first
+    };
+    assert_eq!(
+        repo.apply_with_note(a, &noted, Some(5), now(4)).unwrap(),
+        replayed,
+        "the first apply's note, not the retry's"
+    );
+    assert_eq!(repo.apply(a, &noted, now(4)).unwrap(), replayed);
+    assert_eq!(repo.receipt(a, 7).unwrap(), Some(replayed));
+    assert_eq!(
+        repo.receipt(a, 8).unwrap(),
+        Some(Applied {
+            replayed: true,
+            ..plain
+        })
+    );
+    // A refused batch records neither its id nor its note.
+    let stale = batch(9, first.generation, vec![Op::Insert(record(2, &[], &[]))]);
+    assert_eq!(
+        repo.apply_with_note(a, &stale, Some(1), now(5)),
+        Err(Error::Conflict)
+    );
+    assert_eq!(repo.receipt(a, 9).unwrap(), None);
+    let current = repo.snapshot(a).unwrap();
+    let retry = batch(9, current.generation, vec![Op::Insert(record(2, &[], &[]))]);
+    assert_eq!(
+        repo.apply_with_note(a, &retry, Some(2), now(6))
+            .unwrap()
+            .note,
+        Some(2)
+    );
+    // The same id in another account is that account's own.
+    assert_eq!(repo.receipt(b, 7).unwrap(), None);
+    let theirs = batch(7, other.generation, vec![Op::Insert(record(1, &[], &[]))]);
+    assert_eq!(
+        repo.apply_with_note(b, &theirs, Some(i64::MIN), now(7))
+            .unwrap(),
+        Applied {
+            generation: other.generation + 1,
+            replayed: false,
+            note: Some(i64::MIN),
+        }
+    );
+    assert_eq!(repo.receipt(a, 7).unwrap(), Some(replayed));
+}
+
+#[test]
+fn noted_batches_answer_retries_with_their_first_note_and_survive_restart() {
+    note_contract(&MemoryRepository::new());
+    let directory = TempDir::new("notes");
+    {
+        let repo = SqliteRepository::open_owned_directory(&directory.0).unwrap();
+        note_contract(&repo);
+    }
+    // Restart: a new repository on the same directory.
+    let reopened = SqliteRepository::open_owned_directory(&directory.0).unwrap();
+    let before = reopened.snapshot(account(81)).unwrap();
+    assert_eq!(
+        reopened.receipt(account(81), 7).unwrap().unwrap().note,
+        Some(-27_919)
+    );
+    let noted = batch(7, 0, vec![Op::Insert(record(1, &[], &[]))]);
+    assert_eq!(
+        reopened
+            .apply_with_note(account(81), &noted, Some(0), now(9))
+            .unwrap(),
+        Applied {
+            generation: 1,
+            replayed: true,
+            note: Some(-27_919),
+        }
+    );
+    assert_eq!(
+        reopened.receipt(account(81), 9).unwrap().unwrap().note,
+        Some(2)
+    );
+    assert_eq!(
+        reopened.receipt(account(82), 7).unwrap().unwrap().note,
+        Some(i64::MIN)
+    );
+    assert_eq!(reopened.snapshot(account(81)).unwrap(), before);
+}
+
+/// Version 6 adds the batch note column. A version-5 store is refused until
+/// `open` migrates it; the migration keeps the state and every retained id,
+/// which then replays without a note (its first apply recorded none); a store
+/// that claims version 6 without the column is refused.
+#[test]
+fn v5_migration_adds_batch_notes_and_keeps_retained_ids_without_one() {
+    let dir = TempDir::new("notes-migrate");
+    let repo = SqliteRepository::open_owned_directory(&dir.0).unwrap();
+    let a = account(83);
+    repo.open(a).unwrap();
+    let old = batch(5, 0, vec![Op::Insert(record(1, &[], &[]))]);
+    repo.apply(a, &old, now(2)).unwrap();
+    let saved = repo.snapshot(a).unwrap();
+    let conn = rusqlite::Connection::open(repo.path(a)).unwrap();
+    conn.execute_batch("ALTER TABLE batch DROP COLUMN note; PRAGMA user_version=5;")
+        .unwrap();
+    assert_eq!(repo.snapshot(a), Err(Error::Version));
+    assert_eq!(repo.receipt(a, 5), Err(Error::Version));
+    conn.execute_batch("PRAGMA user_version=6;").unwrap();
+    assert_eq!(repo.snapshot(a), Err(Error::Version));
+    assert_eq!(repo.open(a), Err(Error::Version));
+    conn.execute_batch("PRAGMA user_version=5;").unwrap();
+    drop(conn);
+    assert_eq!(repo.open(a).unwrap(), saved);
+    let conn = rusqlite::Connection::open(repo.path(a)).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 6);
+    drop(conn);
+    assert_eq!(
+        repo.open(a).unwrap(),
+        saved,
+        "a second open changes nothing"
+    );
+    assert_eq!(
+        repo.apply_with_note(a, &old, Some(9), now(3)).unwrap(),
+        Applied {
+            generation: 1,
+            replayed: true,
+            note: None,
+        }
+    );
+    let next = batch(6, 1, vec![Op::Update(record(1, &[], &[]))]);
+    assert_eq!(
+        repo.apply_with_note(a, &next, Some(9), now(4))
+            .unwrap()
+            .note,
+        Some(9)
+    );
+    assert_eq!(repo.receipt(a, 6).unwrap().unwrap().note, Some(9));
+    assert_eq!(repo.receipt(a, 5).unwrap().unwrap().note, None);
 }
 
 #[cfg(windows)]
@@ -261,7 +426,7 @@ fn v1_migration_preserves_inventory_and_rejects_wrong_account_before_writing() {
     let saved = repo.snapshot(a).unwrap();
     let conn = rusqlite::Connection::open(repo.path(a)).unwrap();
     conn.execute_batch(
-        "DROP TABLE livery_record; DROP TABLE identity_state; DROP TABLE entitlement_state; DROP TABLE kickback_state; DROP TABLE speedwall_state; DROP TABLE user_settings; DROP TABLE persistent; ALTER TABLE meta DROP COLUMN garage; PRAGMA user_version=1;",
+        "ALTER TABLE batch DROP COLUMN note; DROP TABLE livery_record; DROP TABLE identity_state; DROP TABLE entitlement_state; DROP TABLE kickback_state; DROP TABLE speedwall_state; DROP TABLE user_settings; DROP TABLE persistent; ALTER TABLE meta DROP COLUMN garage; PRAGMA user_version=1;",
     )
     .unwrap();
     conn.execute(
@@ -395,7 +560,7 @@ fn v2_migration_checks_identity_and_preserves_committed_garage() {
     .unwrap();
     let saved = repo.snapshot(a).unwrap();
     let conn = rusqlite::Connection::open(repo.path(a)).unwrap();
-    conn.execute_batch("DROP TABLE livery_record; DROP TABLE identity_state; DROP TABLE entitlement_state; DROP TABLE kickback_state; DROP TABLE speedwall_state; DROP TABLE user_settings; DROP TABLE persistent; PRAGMA user_version=2;")
+    conn.execute_batch("ALTER TABLE batch DROP COLUMN note; DROP TABLE livery_record; DROP TABLE identity_state; DROP TABLE entitlement_state; DROP TABLE kickback_state; DROP TABLE speedwall_state; DROP TABLE user_settings; DROP TABLE persistent; PRAGMA user_version=2;")
         .unwrap();
     conn.execute(
         "UPDATE meta SET account=?1",
@@ -461,7 +626,7 @@ fn v3_migration_preserves_inventory_tables_slots_and_retry_history() {
     let a = account(71);
     let saved = repo.snapshot(a).unwrap();
     let conn = rusqlite::Connection::open(repo.path(a)).unwrap();
-    conn.execute_batch("DROP TABLE livery_record; DROP TABLE identity_state; DROP TABLE entitlement_state; DROP TABLE kickback_state; DROP TABLE speedwall_state; DROP TABLE user_settings; PRAGMA user_version=3;").unwrap();
+    conn.execute_batch("ALTER TABLE batch DROP COLUMN note; DROP TABLE livery_record; DROP TABLE identity_state; DROP TABLE entitlement_state; DROP TABLE kickback_state; DROP TABLE speedwall_state; DROP TABLE user_settings; PRAGMA user_version=3;").unwrap();
     drop(conn);
     assert_eq!(repo.open(a).unwrap(), saved);
     assert!(
@@ -580,7 +745,8 @@ fn suite(repo: &dyn InventoryRepository) {
         applied,
         Applied {
             generation: 1,
-            replayed: false
+            replayed: false,
+            note: None
         }
     );
     let s = repo.snapshot(a).expect("snapshot");
@@ -604,7 +770,8 @@ fn suite(repo: &dyn InventoryRepository) {
             replay,
             Applied {
                 generation: 1,
-                replayed: true
+                replayed: true,
+                note: None
             }
         );
     }
@@ -647,7 +814,8 @@ fn suite(repo: &dyn InventoryRepository) {
         ),
         Ok(Applied {
             generation: 2,
-            replayed: false
+            replayed: false,
+            note: None
         })
     );
 
@@ -682,7 +850,8 @@ fn suite(repo: &dyn InventoryRepository) {
         ),
         Ok(Applied {
             generation: 3,
-            replayed: false
+            replayed: false,
+            note: None
         })
     );
     assert_eq!(
@@ -702,7 +871,8 @@ fn suite(repo: &dyn InventoryRepository) {
         ),
         Ok(Applied {
             generation: 4,
-            replayed: false
+            replayed: false,
+            note: None
         })
     );
     let s = repo.snapshot(a).expect("snapshot");
@@ -768,7 +938,8 @@ fn suite(repo: &dyn InventoryRepository) {
         ),
         Ok(Applied {
             generation: 1,
-            replayed: false
+            replayed: false,
+            note: None
         })
     );
     assert_eq!(repo.snapshot(a).expect("a unchanged"), s);
@@ -840,7 +1011,8 @@ fn memory_history_is_bounded() {
         repo.receipt(a, 1).unwrap(),
         Some(Applied {
             generation: 1,
-            replayed: true
+            replayed: true,
+            note: None
         })
     );
     for n in 1..=u64::try_from(MAX_BATCH_HISTORY).expect("fits") {
@@ -1024,6 +1196,7 @@ fn adapters_agree_under_random_batches() {
         if let Ok(Applied {
             generation: g,
             replayed: false,
+            ..
         }) = left
         {
             generation = g;

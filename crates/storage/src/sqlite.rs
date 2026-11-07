@@ -34,8 +34,10 @@ use std::{
 /// `NFSD`: one file per account, domains
 /// added by schema version.
 const APPLICATION_ID: i64 = 0x4e46_5344;
-/// Version 5 adds account-owned opaque livery records.
-pub const VERSION: i64 = 5;
+/// Version 5 adds account-owned opaque livery records; version 6 a nullable
+/// `note` on each retained batch id (the value its first apply recorded,
+/// answered again with a replay).
+pub const VERSION: i64 = 6;
 const TABLES: i64 = 10;
 /// 4096-byte pages: 128 MiB, above the worst-case item set plus the livery
 /// (16 MiB) and screenshot (48 MiB) record bounds.
@@ -254,10 +256,19 @@ impl SqliteRepository {
             1 | 2 => 3,
             3 => 4,
             4 => 9,
-            5 => TABLES,
+            5 | 6 => TABLES,
             _ => return Err(Error::Version),
         };
         if tables != expected_tables {
+            return Err(Error::Version);
+        }
+        // Version 6 differs from 5 by the batch note column only.
+        let notes: i64 = conn.query_row(
+            "SELECT count(*) FROM pragma_table_info('batch') WHERE name='note'",
+            [],
+            |r| r.get(0),
+        )?;
+        if notes != i64::from(expected >= 6) {
             return Err(Error::Version);
         }
         let rows: i64 = conn.query_row("SELECT count(*) FROM meta", [], |r| r.get(0))?;
@@ -509,7 +520,7 @@ impl InventoryRepository for SqliteRepository {
             Self::migrate_v3(&tx, account)?;
         } else if version == 2 {
             Self::migrate_v3(&tx, account)?;
-        } else if version == 3 || version == 4 {
+        } else if (3..VERSION).contains(&version) {
             Self::check_version(&tx, account, version)?;
         } else if version > VERSION {
             return Err(Error::Version);
@@ -530,7 +541,13 @@ impl InventoryRepository for SqliteRepository {
         if version < 5 {
             Self::check_version(&tx, account, 4)?;
             crate::records::create_table(&tx)?;
-            tx.pragma_update(None, "user_version", VERSION)?;
+            tx.pragma_update(None, "user_version", 5)?;
+        }
+        if version < 6 {
+            // Retained ids keep a NULL note: their first apply recorded none.
+            Self::check_version(&tx, account, 5)?;
+            tx.execute_batch("ALTER TABLE batch ADD COLUMN note INTEGER;")?;
+            tx.pragma_update(None, "user_version", 6)?;
         }
         tx.commit()?;
         // WAL only after schema and ownership acceptance; it persists in the file.
@@ -558,58 +575,72 @@ impl InventoryRepository for SqliteRepository {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
         Self::check(&tx, account)?;
         let (current, _) = Self::read_meta(&tx)?;
-        let recorded: Option<i64> = tx
-            .query_row(
-                "SELECT generation FROM batch WHERE id=?1",
-                params![batch_id.to_be_bytes().as_slice()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let receipt = recorded
-            .map(|generation| {
-                let generation = u64::try_from(generation).map_err(|_| Error::Config)?;
+        let receipt = Self::recorded(&tx, batch_id)?
+            .map(|(generation, note)| {
                 if generation == 0 || generation > current {
                     return Err(Error::Config);
                 }
                 Ok(Applied {
                     generation,
                     replayed: true,
+                    note,
                 })
             })
             .transpose()?;
         tx.commit()?;
         Ok(receipt)
     }
-    fn apply(&self, account: AccountId, batch: &Batch, now: Timestamp) -> Result<Applied, Error> {
+    fn apply_with_note(
+        &self,
+        account: AccountId,
+        batch: &Batch,
+        note: Option<i64>,
+        now: Timestamp,
+    ) -> Result<Applied, Error> {
         let mut conn = self.connect(account, false)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = Self::apply_in(&tx, account, batch, now)?;
+        let result = Self::apply_in(&tx, account, batch, note, now)?;
         tx.commit()?;
         Ok(result)
     }
 }
 
 impl SqliteRepository {
+    /// The generation and note recorded with a retained batch id.
+    pub(crate) fn recorded(
+        conn: &Connection,
+        batch_id: u64,
+    ) -> Result<Option<(u64, Option<i64>)>, Error> {
+        let recorded: Option<(i64, Option<i64>)> = conn
+            .query_row(
+                "SELECT generation,note FROM batch WHERE id=?1",
+                params![batch_id.to_be_bytes().as_slice()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        recorded
+            .map(|(generation, note)| {
+                Ok((u64::try_from(generation).map_err(|_| Error::Config)?, note))
+            })
+            .transpose()
+    }
     pub(crate) fn apply_in(
         tx: &Transaction<'_>,
         account: AccountId,
         batch: &Batch,
+        note: Option<i64>,
         now: Timestamp,
     ) -> Result<Applied, Error> {
         Self::check(tx, account)?;
         let (generation, _) = Self::read_meta(tx)?;
-        let recorded: Option<i64> = tx
-            .query_row(
-                "SELECT generation FROM batch WHERE id=?1",
-                params![batch.id.to_be_bytes().as_slice()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let recorded = recorded
-            .map(|g| u64::try_from(g).map_err(|_| Error::Config))
-            .transpose()?;
-        let next_generation = match decide(generation, recorded, batch, now)? {
-            Decision::Replay(applied) => return Ok(applied),
+        let recorded = Self::recorded(tx, batch.id)?;
+        let next_generation = match decide(generation, recorded.map(|r| r.0), batch, now)? {
+            Decision::Replay(applied) => {
+                return Ok(Applied {
+                    note: recorded.and_then(|r| r.1),
+                    ..applied
+                });
+            }
             Decision::Apply { next_generation } => next_generation,
         };
         let items = Self::read_items(tx)?;
@@ -638,8 +669,13 @@ impl SqliteRepository {
             ],
         )?;
         tx.execute(
-            "INSERT INTO batch VALUES(?1,?2,?3)",
-            params![batch.id.to_be_bytes().as_slice(), next_generation_i, now_i],
+            "INSERT INTO batch(id,generation,applied_at,note) VALUES(?1,?2,?3,?4)",
+            params![
+                batch.id.to_be_bytes().as_slice(),
+                next_generation_i,
+                now_i,
+                note
+            ],
         )?;
         // Keep the newest MAX_BATCH_HISTORY ids; a missing offset row makes
         // the subquery NULL and deletes nothing.
@@ -651,6 +687,7 @@ impl SqliteRepository {
         Ok(Applied {
             generation: next_generation,
             replayed: false,
+            note,
         })
     }
 }

@@ -15,7 +15,12 @@ async workers. `MemoryRepository` and `SqliteRepository` implement the same
   a retry before recalculating effects against newer state. An absent receipt
   may have been evicted; it does not prove the operation never ran. `apply`
   remains the atomic check when a new transaction is submitted.
-- SQLite schema version 5 migrates earlier inventory/garage/table layouts. Ownership
+- `apply_with_note` records one caller value with the batch ID in the same
+  transaction (a credit's resulting REP Total). A replay or receipt of that ID
+  answers with the first apply's note, never with the retrying call's, so a
+  retry after a restart reproduces the first answer. Notes share the batch
+  history bound; IDs applied without one, or before schema version 6, have none.
+- SQLite schema version 6 migrates earlier inventory/garage/table layouts. Ownership
   and version checks precede adoption; successful writes commit before returning.
 - Identity, entitlement, kickback, speedwall and settings each have a bounded,
   revisioned table in the same account file. Domain codecs validate their named
@@ -56,7 +61,7 @@ async workers. `MemoryRepository` and `SqliteRepository` implement the same
   write-ahead log on close. Items, garage, tables, the present service domains
   and a livery count/byte summary come from one read transaction, so a view is
   always one committed state. Lock waits use the same two-second bound. Only
-  schema version 5 is read, and absent, foreign or damaged stores are refused
+  schema version 6 is read, and absent, foreign or damaged stores are refused
   rather than migrated or repaired. SQLite may still create the empty `-wal`
   and `-shm` files beside a store it found without them, as any WAL reader does.
 - The legacy `settings-<account>.sqlite` file is a read-only migration input.

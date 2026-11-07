@@ -18,7 +18,7 @@ const LEVEL: u16 = 40;
 struct Case {
     listener: PlayerListener,
     profile: crate::net::items::Profile,
-    repository: Arc<MemoryRepository>,
+    repository: Arc<dyn InventoryRepository>,
     account: AccountId,
     participant: u16,
     /// Selectors of the keeper fields 10..15 (Total, Build, Crew, Outlaw,
@@ -27,9 +27,13 @@ struct Case {
 }
 
 fn case_with(bank: i32) -> Case {
+    case_on(Arc::new(MemoryRepository::new()), bank)
+}
+
+/// A session on `repository` (its account opened and initialized if new).
+fn case_on(repository: Arc<dyn InventoryRepository>, bank: i32) -> Case {
     let (mut players, _, participant) = crate::event_logic::tests::world();
     let selectors = add_keeper_scene(&mut players, LEVEL);
-    let repository = Arc::new(MemoryRepository::new());
     let account = AccountId::from_owned_config([81; 16]).unwrap();
     let inventory = Arc::new(nfs_world::items::InventoryCatalog::new([], vec![]).unwrap());
     let tables = tables();
@@ -515,7 +519,9 @@ async fn bank_group_keeps_the_installed_keeper_order() {
 
 /// C1: a commit answered as replayed (a lost response) sends the calls with
 /// the totals its own first apply recorded, even after another credit
-/// applied; nothing is credited twice.
+/// applied; nothing is credited twice. The Total comes from the store, not
+/// from the listener's memory: a listener with fresh scoring state (a new
+/// session) sends the same calls.
 #[tokio::test]
 async fn replayed_completion_commit_sends_the_same_calls_once() {
     let mut c = case();
@@ -527,6 +533,7 @@ async fn replayed_completion_commit_sends_the_same_calls_once() {
     let generation = c.generation();
     let replay = c.commit(&request).await;
     assert!(replay.replayed);
+    assert_eq!(replay.total, Some(14_500), "the batch's own Total");
     assert_eq!(c.generation(), generation, "no second credit");
     c.listener.awarded(&request, replay).unwrap();
     assert_eq!(scores(&c.drain()), first);
@@ -538,12 +545,102 @@ async fn replayed_completion_commit_sends_the_same_calls_once() {
             (c.total(), p, 14_500, 1_000)
         ]
     );
-    // A replay without the first apply's total (another session) sends no
-    // ScoreAward rather than a total from the current snapshot.
-    c.listener.scoring_state.granted_totals.clear();
+    // No session memory of the first apply: the same calls, never a total
+    // from the current snapshot (14,900).
+    let base = c.listener.scoring_state.batch_base;
+    c.listener.scoring_state = Default::default();
+    c.listener.scoring_state.batch_base = base;
     let replay = c.commit(&request).await;
     c.listener.awarded(&request, replay).unwrap();
+    assert_eq!(scores(&c.drain()), first);
+    assert_eq!(c.generation(), generation, "still no second credit");
+}
+
+/// C1 across a restart: the credit's Total is stored with its batch in the
+/// account database, so a replay of the same batch id against a reopened
+/// store, by a new listener, sends the two calls with the running totals the
+/// first commit produced, after a later credit changed the account's Total;
+/// nothing is credited twice. An activity credit (one grant) keeps its Total
+/// the same way.
+#[tokio::test]
+async fn a_replayed_credit_after_a_restart_sends_the_calls_its_commit_recorded() {
+    let root = std::env::temp_dir().join(format!(
+        "nfs-replay-total-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let open = || -> Arc<dyn InventoryRepository> {
+        Arc::new(nfs_storage::SqliteRepository::open_owned_directory(&root).unwrap())
+    };
+    let (request, activity, first, single) = {
+        let mut c = case_on(open(), 0);
+        let request = c.completion(&sprint(13_500), 1, finish(1, 147_062), 1_000);
+        let first = c.adopt(&request).await;
+        let mut activity = c.driving(3, 500, 0, 0);
+        activity.grants = vec![Grant::rep(500)];
+        let single = c.adopt(&activity).await;
+        let later = c.driving(2, 400, 400, 0);
+        c.adopt(&later).await;
+        (request, activity, first, single)
+    };
+    let mut c = case_on(open(), 0);
+    let p = Some(c.participant);
+    assert_eq!(
+        first,
+        [
+            (c.total(), p, 13_500, 13_500),
+            (c.total(), p, 14_500, 1_000)
+        ]
+    );
+    assert_eq!(single, [(c.total(), p, 15_000, 500)]);
+    assert_eq!(
+        c.listener
+            .persistent
+            .as_ref()
+            .map(|l| { Scores::load(l).unwrap().total }),
+        Some(15_400),
+        "the account moved on"
+    );
+    let generation = c.generation();
+    let replay = c.commit(&request).await;
+    assert!(replay.replayed);
+    assert_eq!(replay.total, Some(14_500));
+    c.listener.awarded(&request, replay).unwrap();
+    assert_eq!(scores(&c.drain()), first);
+    let replay = c.commit(&activity).await;
+    assert!(replay.replayed);
+    c.listener.awarded(&activity, replay).unwrap();
+    assert_eq!(scores(&c.drain()), single);
+    assert_eq!(c.generation(), generation, "nothing credited twice");
+    drop(c);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A replay of a batch the store holds no Total for (applied before storage
+/// schema 6) sends no ScoreAward and says so, rather than a total from the
+/// current snapshot; the rest of the commit is adopted.
+#[tokio::test]
+async fn a_replay_without_a_stored_total_omits_its_calls_with_a_warning() {
+    let mut c = case();
+    let request = c.completion(&sprint(13_500), 1, finish(1, 147_062), 1_000);
+    c.adopt(&request).await;
+    let mut replay = c.commit(&request).await;
+    assert!(replay.replayed);
+    replay.total = None;
+    let (result, log) =
+        crate::net::players::test_wire::warnings(|| c.listener.awarded(&request, replay));
+    result.unwrap();
     assert!(scores(&c.drain()).is_empty());
+    assert_eq!(
+        log.matches("replayed credit's ScoreAward calls omitted")
+            .count(),
+        1,
+        "{log}"
+    );
+    assert!(log.contains("owned reputation credit"), "{log}");
 }
 
 /// C1: a grant list that does not sum to the credit's Total, an award
@@ -583,6 +680,7 @@ async fn grant_sum_mismatch_is_rejected_before_adoption() {
             loaded: committed.loaded.clone(),
             items: committed.items.clone(),
             replayed: false,
+            total: committed.total,
             notifications: Vec::new(),
             unannounced: 0,
         };

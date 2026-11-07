@@ -94,5 +94,38 @@ impl Policy<'_> {
     }
 }
 
+/// The account's REP Total once `batch` applies to `snapshot`, the snapshot
+/// it was prepared from. `None` when the catalog has no REP Total column.
+pub fn total_after(
+    tables: &persistent::Catalog,
+    snapshot: &Snapshot,
+    batch: &Batch,
+) -> Result<Option<i32>, inventory::Error> {
+    let mut after = snapshot.clone();
+    after.items = nfs_storage::port::transition(&snapshot.items, batch)?;
+    after.garage = nfs_storage::port::transition_garage(snapshot.garage, &after.items, batch)?;
+    after.tables = nfs_storage::tables::transition(&snapshot.tables, &batch.ops)?;
+    Ok(Scores::load(&tables.view(&after)?).ok().map(|s| s.total))
+}
+
+/// Apply a credit's batch, prepared from `snapshot`, and record the REP
+/// Total it commits with its batch id in the same transaction. A replay of
+/// the id answers with that Total, not with the account's current one, so
+/// the credit's ScoreAward calls repeat their running totals even after a
+/// restart (E1288 finish-awards C1: `total = after - later grants`, `after`
+/// recorded by the batch's own commit). Without a REP Total column the
+/// batch applies without a note.
+pub fn apply_recording_total(
+    repository: &dyn nfs_storage::InventoryRepository,
+    account: nfs_storage::AccountId,
+    tables: &persistent::Catalog,
+    snapshot: &Snapshot,
+    batch: &Batch,
+    now: nfs_storage::Timestamp,
+) -> Result<nfs_storage::Applied, inventory::Error> {
+    let total = total_after(tables, snapshot, batch)?;
+    Ok(repository.apply_with_note(account, batch, total.map(i64::from), now)?)
+}
+
 #[cfg(test)]
 mod tests;

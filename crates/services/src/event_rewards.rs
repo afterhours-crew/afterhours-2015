@@ -54,7 +54,16 @@ pub fn commit(
         combined.validate()?;
         batch = combined;
     }
-    Ok(repository.apply(account, &batch, now)?)
+    // A replay (the receipt above, or `apply` racing another worker) answers
+    // with the Total this completion's own commit recorded.
+    reputation::earned::apply_recording_total(
+        repository,
+        account,
+        policy.tables,
+        &snapshot,
+        &batch,
+        now,
+    )
 }
 
 /// The earned-cash statistic (GameplayStatsTable store `CashEarned`, the 2050/71

@@ -864,12 +864,24 @@ impl Profile {
                         let batch = policy
                             .prepare(&snapshot, credit, batch_id)
                             .map_err(Error::Inventory)?;
-                        service
-                            .repository
-                            .apply(account, &batch, now)
-                            .map_err(|e| Error::Inventory(e.into()))?
+                        nfs_services::reputation::earned::apply_recording_total(
+                            service.repository.as_ref(),
+                            account,
+                            tables,
+                            &snapshot,
+                            &batch,
+                            now,
+                        )
+                        .map_err(Error::Inventory)?
                     }
                 };
+                // The REP Total the batch's own commit recorded, also on a
+                // replay (lost response, or a retry after a restart).
+                let total = applied
+                    .note
+                    .map(i32::try_from)
+                    .transpose()
+                    .map_err(|_| Error::Inventory(nfs_storage::Error::Config.into()))?;
                 let snapshot = service
                     .repository
                     .snapshot(account)
@@ -891,6 +903,7 @@ impl Profile {
                     loaded: Arc::new(loaded),
                     items: Arc::new(items),
                     replayed: applied.replayed,
+                    total,
                     notifications,
                     unannounced,
                 })

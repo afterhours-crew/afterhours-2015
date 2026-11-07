@@ -190,7 +190,7 @@ fn other_accounts_schema_versions_damage_and_oversized_files_are_refused() {
     conn.execute("UPDATE meta SET account=?1", [newer.bytes().as_slice()])
         .unwrap();
     assert_eq!(reader.inspect(newer).unwrap().snapshot.generation, 1);
-    conn.execute_batch("PRAGMA user_version=6;").unwrap();
+    conn.execute_batch("PRAGMA user_version=7;").unwrap();
     drop(conn);
     assert_eq!(reader.inspect(newer), Err(Error::Version));
     // Garbage and oversized files fail closed.

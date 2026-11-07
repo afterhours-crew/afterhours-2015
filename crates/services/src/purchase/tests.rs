@@ -358,10 +358,11 @@ fn rejected_input_and_failed_commit_leave_cash_inventory_and_receipts_unchanged(
         fn snapshot(&self, a: AccountId) -> Result<Snapshot, nfs_storage::Error> {
             self.0.snapshot(a)
         }
-        fn apply(
+        fn apply_with_note(
             &self,
             _: AccountId,
             _: &Batch,
+            _: Option<i64>,
             _: Timestamp,
         ) -> Result<Applied, nfs_storage::Error> {
             Err(nfs_storage::Error::Storage)

@@ -439,10 +439,11 @@ fn equipment_survives_sqlite_reopen_and_storage_failure_has_no_effect() {
         fn snapshot(&self, account: AccountId) -> Result<Snapshot, nfs_storage::Error> {
             self.0.snapshot(account)
         }
-        fn apply(
+        fn apply_with_note(
             &self,
             _: AccountId,
             _: &Batch,
+            _: Option<i64>,
             _: Timestamp,
         ) -> Result<Applied, nfs_storage::Error> {
             Err(nfs_storage::Error::Storage)

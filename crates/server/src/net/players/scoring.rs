@@ -47,8 +47,6 @@ pub(super) const MAX_QUEUED_REPORTS: usize = input::MAX_TRANSITIONS;
 const MAX_PENDING_AWARDS: usize = 32;
 /// Zero retire banks waiting for earlier credits.
 const MAX_ZERO_BANKS: usize = 32;
-/// Granted credits whose committed Total is remembered for a replay.
-const MAX_GRANTED_TOTALS: usize = 32;
 /// One engine update. Elapsed time is covered in steps of this size, like
 /// the client's fixed update, so short periodic delays fire once per step.
 const TICK_SECONDS: f32 = 1.0 / 30.0;
@@ -220,6 +218,11 @@ pub(in crate::net) struct Credited {
     pub loaded: Arc<crate::persistent::Loaded>,
     pub items: Arc<nfs_world::items::Collection>,
     pub replayed: bool,
+    /// The REP Total the batch's own commit recorded with its id in the
+    /// store, answered again by a replay, also after a restart. `None` only
+    /// for a batch the store holds no Total for (applied before storage
+    /// schema version 6).
+    pub total: Option<i32>,
     /// Encoded Items notifications for what the credit changed, in order.
     pub notifications: Vec<Vec<u8>>,
     /// Changed roots no notification describes; the client sees them at the
@@ -329,9 +332,6 @@ pub(super) struct State {
     pub zero_banks: VecDeque<ZeroBank>,
     /// Credits taken for their commit so far (FIFO position of zero banks).
     pub taken: u64,
-    /// The Total each recent granted credit's own commit recorded, by batch
-    /// id, so a replayed commit sends the same calls (bounded).
-    pub granted_totals: VecDeque<(u64, i32)>,
     pub sequence: u64,
     pub batch_base: u64,
     /// Records already applied to the committed world, merged per object,
@@ -2812,29 +2812,36 @@ impl PlayerListener {
         }
         let scores = nfs_services::reputation::Scores::load(&credited.loaded)
             .map_err(|_| replication::Error::Shape)?;
-        // The Total this batch's own commit recorded. A replay's snapshot can
-        // include later credits, so it uses the value kept at the first apply.
+        // The Total this batch's own commit recorded, durably with its id: a
+        // replay's snapshot can include later credits, so first apply and
+        // replay both take the stored value (finish-awards C1).
         let granted_total = if request.grants.is_empty() {
             None
-        } else if credited.replayed {
-            let kept = self
-                .scoring_state
-                .granted_totals
-                .iter()
-                .find(|(batch, _)| *batch == request.batch_id)
-                .map(|&(_, total)| total);
-            if kept.is_none() {
-                tracing::warn!(
-                    participant = request.participant,
-                    batch_id = request.batch_id,
-                    producer = "owned reputation credit",
-                    reason = "replayed commit without the total its first apply recorded",
-                    "replayed credit's ScoreAward calls omitted"
-                );
-            }
-            kept
         } else {
-            Some(scores.total)
+            // The credit commit paths record a Total whenever the catalog has
+            // one, and `scores` above needs it, so only a replay of a batch
+            // applied before the store kept Totals arrives without one.
+            if credited.total.is_none() {
+                if credited.replayed {
+                    tracing::warn!(
+                        participant = request.participant,
+                        batch_id = request.batch_id,
+                        producer = "owned reputation credit",
+                        reason =
+                            "the store holds no Total for this batch (applied before schema 6)",
+                        "replayed credit's ScoreAward calls omitted"
+                    );
+                } else {
+                    tracing::error!(
+                        participant = request.participant,
+                        batch_id = request.batch_id,
+                        producer = "owned reputation credit",
+                        reason = "the commit recorded no Total with its batch",
+                        "credit's ScoreAward calls omitted"
+                    );
+                }
+            }
+            credited.total
         };
         let values = request.thresholds.evaluate(scores);
         let mut players = self.players.clone();
@@ -3017,17 +3024,6 @@ impl PlayerListener {
         );
         self.scoring_state.dirty = dirty;
         self.players = players;
-        if !request.grants.is_empty()
-            && !credited.replayed
-            && let Some(after) = granted_total
-        {
-            let kept = &mut self.scoring_state.granted_totals;
-            kept.retain(|(batch, _)| *batch != request.batch_id);
-            if kept.len() >= MAX_GRANTED_TOTALS {
-                kept.pop_front();
-            }
-            kept.push_back((request.batch_id, after));
-        }
         if held {
             self.scoring_state.held_rpcs.extend(committed_calls);
             self.scoring_state.held_committed = true;

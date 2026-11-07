@@ -521,3 +521,67 @@ fn retained_result_receipt_is_read_before_recalculating_a_full_balance() {
     );
     assert_eq!(repo.snapshot(who).unwrap(), full);
 }
+
+/// A completion's commit records the REP Total it produces with its batch
+/// id; its replay answers with that Total after a later credit raised the
+/// account's, also from a reopened store (finish-awards C1). A credit through
+/// the shared helper records its own Total the same way.
+#[test]
+fn a_completion_records_its_rep_total_for_its_replays() {
+    let f = Fixture::new();
+    let path = std::env::temp_dir().join(format!(
+        "nfs-services-rep-total-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let who = account(33);
+    {
+        let repo = SqliteRepository::open_owned_directory(&path).unwrap();
+        f.initialize(&repo, who);
+        let first = commit(
+            &repo,
+            who,
+            &f.policy(),
+            &completion(95, 0),
+            None,
+            Timestamp(10),
+        )
+        .unwrap();
+        assert_eq!((first.replayed, first.note), (false, Some(9000)));
+        let snapshot = repo.snapshot(who).unwrap();
+        let later = f.policy().prepare(&snapshot, scores(400), 96).unwrap();
+        assert_eq!(
+            reputation::earned::total_after(&f.tables, &snapshot, &later),
+            Ok(Some(9400))
+        );
+        let credited = reputation::earned::apply_recording_total(
+            &repo,
+            who,
+            &f.tables,
+            &snapshot,
+            &later,
+            Timestamp(11),
+        )
+        .unwrap();
+        assert_eq!(credited.note, Some(9400));
+        assert_eq!(f.rep(&repo.snapshot(who).unwrap()), scores(9400));
+    }
+    let repo = SqliteRepository::open_owned_directory(&path).unwrap();
+    let current = repo.snapshot(who).unwrap();
+    let replay = commit(
+        &repo,
+        who,
+        &f.policy(),
+        &completion(95, 0),
+        None,
+        Timestamp(12),
+    )
+    .unwrap();
+    assert_eq!((replay.replayed, replay.note), (true, Some(9000)));
+    assert_eq!(repo.snapshot(who).unwrap(), current, "paid once");
+    drop(repo);
+    std::fs::remove_dir_all(path).unwrap();
+}

@@ -6,7 +6,7 @@
 use super::{SqliteRepository, open_connection};
 use crate::{AccountId, Error, Inspection};
 use rusqlite::{
-    OpenFlags, OptionalExtension, TransactionBehavior,
+    OpenFlags, TransactionBehavior,
     backup::{Backup, StepResult},
 };
 use std::{fs::File, path::PathBuf};
@@ -64,24 +64,18 @@ impl SqliteRepository {
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::check(&tx, account)?;
         let (generation, _) = Self::read_meta(&tx)?;
-        let recorded: Option<i64> = tx
-            .query_row(
-                "SELECT generation FROM batch WHERE id=?1",
-                [batch.id.to_be_bytes().as_slice()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let recorded = recorded
-            .map(|value| u64::try_from(value).map_err(|_| Error::Config))
-            .transpose()?;
+        let recorded = Self::recorded(&tx, batch.id)?;
         if let crate::port::Decision::Replay(applied) =
-            crate::port::decide(generation, recorded, batch, now)?
+            crate::port::decide(generation, recorded.map(|r| r.0), batch, now)?
         {
-            return Ok(applied);
+            return Ok(crate::Applied {
+                note: recorded.and_then(|r| r.1),
+                ..applied
+            });
         }
         crate::account::replace_documents(&tx, documents)?;
         tx.execute_batch("DELETE FROM item; DELETE FROM persistent; UPDATE meta SET garage=NULL WHERE singleton=1;")?;
-        let applied = Self::apply_in(&tx, account, batch, now)?;
+        let applied = Self::apply_in(&tx, account, batch, None, now)?;
         tx.commit()?;
         Ok(applied)
     }

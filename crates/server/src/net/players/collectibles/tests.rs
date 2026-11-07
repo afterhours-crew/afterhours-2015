@@ -2636,14 +2636,15 @@ impl InventoryRepository for SlowStore {
     ) -> Result<Option<nfs_storage::Applied>, nfs_storage::Error> {
         self.inner.receipt(account, batch_id)
     }
-    fn apply(
+    fn apply_with_note(
         &self,
         account: nfs_storage::AccountId,
         batch: &nfs_storage::Batch,
+        note: Option<i64>,
         now: Timestamp,
     ) -> Result<nfs_storage::Applied, nfs_storage::Error> {
         std::thread::sleep(self.delay);
-        self.inner.apply(account, batch, now)
+        self.inner.apply_with_note(account, batch, note, now)
     }
 }
 

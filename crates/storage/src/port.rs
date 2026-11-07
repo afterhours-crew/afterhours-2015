@@ -23,7 +23,21 @@ pub trait InventoryRepository: Send + Sync {
     /// `apply` still checks the retry key atomically with the commit.
     fn receipt(&self, account: AccountId, batch_id: u64) -> Result<Option<Applied>, Error>;
     /// Applies one batch atomically at `now`, or replays its recorded result.
-    fn apply(&self, account: AccountId, batch: &Batch, now: Timestamp) -> Result<Applied, Error>;
+    fn apply(&self, account: AccountId, batch: &Batch, now: Timestamp) -> Result<Applied, Error> {
+        self.apply_with_note(account, batch, None, now)
+    }
+    /// Like [`Self::apply`], and records `note` with the batch id in the same
+    /// transaction: a value the caller derived from the state this batch
+    /// commits (a credit's resulting REP Total), which a later replay of the
+    /// id must answer with even when newer batches have changed that state.
+    /// A replay returns the note of the first apply, never this call's.
+    fn apply_with_note(
+        &self,
+        account: AccountId,
+        batch: &Batch,
+        note: Option<i64>,
+        now: Timestamp,
+    ) -> Result<Applied, Error>;
 }
 
 /// What an adapter must do for a batch given the stored generation and the
@@ -46,9 +60,11 @@ pub fn decide(
         return Err(Error::Bounds);
     }
     if let Some(generation) = recorded {
+        // The adapter adds the note it recorded with the id.
         return Ok(Decision::Replay(Applied {
             generation,
             replayed: true,
+            note: None,
         }));
     }
     if batch.expected_generation != generation {

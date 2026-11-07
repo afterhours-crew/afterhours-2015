@@ -19,8 +19,8 @@ pub const MAX_ACCOUNTS: usize = 128;
 #[derive(Default)]
 struct State {
     snapshot: Snapshot,
-    /// (batch id, generation after it), oldest first.
-    history: VecDeque<(u64, u64)>,
+    /// (batch id, generation after it, note recorded with it), oldest first.
+    history: VecDeque<(u64, u64, Option<i64>)>,
 }
 
 #[derive(Default)]
@@ -62,25 +62,38 @@ impl InventoryRepository for MemoryRepository {
         }
         let state = self.account(account, false)?;
         let state = state.lock().map_err(|_| Error::Storage)?;
-        Ok(state.history.iter().find_map(|&(id, generation)| {
+        Ok(state.history.iter().find_map(|&(id, generation, note)| {
             (id == batch_id).then_some(Applied {
                 generation,
                 replayed: true,
+                note,
             })
         }))
     }
-    fn apply(&self, account: AccountId, batch: &Batch, now: Timestamp) -> Result<Applied, Error> {
+    fn apply_with_note(
+        &self,
+        account: AccountId,
+        batch: &Batch,
+        note: Option<i64>,
+        now: Timestamp,
+    ) -> Result<Applied, Error> {
         let state = self.account(account, false)?;
         let mut state = state.lock().map_err(|_| Error::Storage)?;
         let recorded = state
             .history
             .iter()
-            .find(|(id, _)| *id == batch.id)
-            .map(|(_, generation)| *generation);
-        let next_generation = match decide(state.snapshot.generation, recorded, batch, now)? {
-            Decision::Replay(applied) => return Ok(applied),
-            Decision::Apply { next_generation } => next_generation,
-        };
+            .find(|(id, _, _)| *id == batch.id)
+            .map(|&(_, generation, note)| (generation, note));
+        let next_generation =
+            match decide(state.snapshot.generation, recorded.map(|r| r.0), batch, now)? {
+                Decision::Replay(applied) => {
+                    return Ok(Applied {
+                        note: recorded.and_then(|r| r.1),
+                        ..applied
+                    });
+                }
+                Decision::Apply { next_generation } => next_generation,
+            };
         let items = transition(&state.snapshot.items, batch)?;
         let garage = transition_garage(state.snapshot.garage, &items, batch)?;
         let tables = crate::tables::transition(&state.snapshot.tables, &batch.ops)?;
@@ -89,13 +102,14 @@ impl InventoryRepository for MemoryRepository {
         state.snapshot.tables = tables;
         state.snapshot.generation = next_generation;
         state.snapshot.updated_at = now;
-        state.history.push_back((batch.id, next_generation));
+        state.history.push_back((batch.id, next_generation, note));
         while state.history.len() > MAX_BATCH_HISTORY {
             state.history.pop_front();
         }
         Ok(Applied {
             generation: next_generation,
             replayed: false,
+            note,
         })
     }
 }

@@ -553,10 +553,11 @@ impl InventoryRepository for Blocked {
     fn snapshot(&self, _: AccountId) -> Result<nfs_storage::Snapshot, nfs_storage::Error> {
         unreachable!()
     }
-    fn apply(
+    fn apply_with_note(
         &self,
         _: AccountId,
         _: &Batch,
+        _: Option<i64>,
         _: Timestamp,
     ) -> Result<nfs_storage::Applied, nfs_storage::Error> {
         unreachable!()

@@ -255,4 +255,10 @@ pub struct Applied {
     pub generation: u64,
     /// The batch id had already been applied; nothing changed.
     pub replayed: bool,
+    /// The caller's value recorded with the batch id by its first apply
+    /// ([`crate::InventoryRepository::apply_with_note`]), answered again with a
+    /// replay or receipt while the id is retained. A replay never takes the
+    /// note of its own call. `None` for a batch applied without one,
+    /// including every batch applied before schema version 6.
+    pub note: Option<i64>,
 }

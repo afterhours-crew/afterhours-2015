@@ -63,11 +63,17 @@ impl InventoryRepository for RefusesOnce<'_> {
     fn receipt(&self, a: AccountId, id: u64) -> Result<Option<Applied>, Error> {
         self.inner.receipt(a, id)
     }
-    fn apply(&self, a: AccountId, b: &Batch, t: Timestamp) -> Result<Applied, Error> {
+    fn apply_with_note(
+        &self,
+        a: AccountId,
+        b: &Batch,
+        note: Option<i64>,
+        t: Timestamp,
+    ) -> Result<Applied, Error> {
         if self.refuse.swap(false, Ordering::SeqCst) {
             return Err(Error::Storage);
         }
-        self.inner.apply(a, b, t)
+        self.inner.apply_with_note(a, b, note, t)
     }
 }
 
