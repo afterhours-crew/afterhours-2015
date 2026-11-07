@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::*;
-use nfs_content::messages::{Catalog, Managers, Message, out_driving::OutDriving};
+use crate::progression::synced_bools::tests::{self as gated, EITHER, GATE, UNMODELLED};
+use nfs_content::messages::out_driving::OutDriving;
 use nfs_world::{
     logic::EntityRef,
     replication::{entity::creation::Asset, players::Players},
@@ -11,38 +12,13 @@ use nfs_world::{
     sequences::Completed,
 };
 
-const HASH: u32 = 71;
-const OBJECTIVE: u64 = 30;
+const HASH: u32 = gated::INVITE;
+const OBJECTIVE: u64 = gated::OBJECTIVE;
 
 fn messages(senders: Vec<OutDriving>) -> crate::messages::Content {
     crate::messages::Content {
-        catalog: Catalog::new(
-            3,
-            vec![(
-                ("constructed/invitation".into(), 0),
-                Message {
-                    name: "constructed/invitation".into(),
-                    hash: HASH,
-                    flat: 10,
-                    persisted: true,
-                },
-            )],
-        )
-        .unwrap(),
-        managers: Managers {
-            scene_key: 909,
-            normal: 3,
-            underground: 4,
-        },
-        licensed: vec![],
-        active: vec![],
-        power: vec![],
-        result: vec![],
-        unlocks: None,
-        unrestored: Default::default(),
-        chapters: Default::default(),
-        reminders: vec![],
         out_driving: senders,
+        ..gated::messages()
     }
 }
 fn sender() -> OutDriving {
@@ -52,66 +28,6 @@ fn sender() -> OutDriving {
         hash: HASH,
         manager: 3,
     }
-}
-
-/// The mission's `Enabled` (build01 `syncedand #6`): the invitation read on
-/// its own manager and the objective active, nothing else.
-#[test]
-fn the_composite_gate_is_the_invitation_read_and_its_objective_active() {
-    let content = messages(vec![sender()]);
-    let read = |manager: Manager, hash: u32| manager == Manager::Normal && hash == HASH;
-    assert_eq!(enabled(&content, OBJECTIVE, |_| Some(true), read), Ok(true));
-    // Unread, read on the other manager, or another message read.
-    assert_eq!(
-        enabled(&content, OBJECTIVE, |_| Some(true), |_, _| false),
-        Ok(false)
-    );
-    assert_eq!(
-        enabled(
-            &content,
-            OBJECTIVE,
-            |_| Some(true),
-            |m, _| m == Manager::Underground
-        ),
-        Ok(false)
-    );
-    assert_eq!(
-        enabled(&content, OBJECTIVE, |_| Some(true), |_, h| h != HASH),
-        Ok(false)
-    );
-    // Not active (or completed) closes the gate even with the read.
-    assert_eq!(
-        enabled(&content, OBJECTIVE, |_| Some(false), read),
-        Ok(false)
-    );
-    assert_eq!(
-        enabled(&content, OBJECTIVE, |_| None, read),
-        Err(replication::Error::UnknownObject)
-    );
-    // Exactly one invitation names the mission's objective.
-    assert_eq!(
-        enabled(&content, OBJECTIVE + 1, |_| Some(true), read),
-        Err(replication::Error::Shape)
-    );
-    let two = messages(vec![
-        sender(),
-        OutDriving {
-            hash: HASH + 1,
-            ..sender()
-        },
-    ]);
-    assert_eq!(
-        enabled(&two, OBJECTIVE, |_| Some(true), read),
-        Err(replication::Error::Shape)
-    );
-    let foreign = messages(vec![OutDriving {
-        manager: 9,
-        ..sender()
-    }]);
-    assert_eq!(
-        enabled(&foreign, OBJECTIVE, |_| Some(true), read),
-        Err(replication::Error::Shape)
-    );
 }
 
 fn parent_of(players: &Players, asset: Asset, participant: u16) -> u16 {
@@ -135,11 +51,20 @@ fn parent_of(players: &Players, asset: Asset, participant: u16) -> u16 {
 }
 
 /// A constructed composite whose completion is the main-root binding
-/// (entity 64, event 21758796).
+/// (entity 64, event 21758796) and whose `Enabled` is the constructed
+/// main ghost's gate field.
 fn constructed(
     objective: u64,
     sequence: crate::sequence_content::authored::Authored,
     parent: Asset,
+) -> composite::Content {
+    with_enabled(objective, sequence, parent, Some(gated::node(GATE)))
+}
+fn with_enabled(
+    objective: u64,
+    sequence: crate::sequence_content::authored::Authored,
+    parent: Asset,
+    enabled: Option<nfs_content::scoring::events::Identity>,
 ) -> composite::Content {
     composite::Content::for_test(
         nfs_content::prologue::composite::Composite {
@@ -158,25 +83,27 @@ fn constructed(
                 event: 21_758_796,
                 node: 2667,
             },
+            enabled,
         },
         sequence,
         parent,
     )
 }
 
-/// The mission and the invitation that enables it are attached together:
-/// a composite without its main objective's out-driving invitation is
-/// refused (E1288 story-save 5.7.5).
+/// The mission and the invitation that enables it are attached together
+/// (E1288 story-save 5.7.5), and the mission's `Enabled` is a modelled Bool
+/// field of the main progression ghost whose value is exactly that
+/// invitation's read and the objective active (build01 `#6 syncedand`:
+/// `In1` MessageRead, `In2` IsActive; research round 4 synced bools 2.2).
 #[test]
-fn the_composite_attaches_only_with_its_main_objective_invitation() {
+fn the_composite_attaches_only_with_its_invitation_and_its_synced_enabled_field() {
     let (_, sequence, _, _) = crate::sequence_content::authored::tests::fixture();
     let parent = Asset {
         bundle: 4,
         type_id: 8,
         local_index: 0,
     };
-    let base =
-        crate::progression::Content::from_json(&crate::progression::tests::combined()).unwrap();
+    let base = crate::progression::Content::from_json(&gated::gated()).unwrap();
     let composite = |objective| constructed(objective, sequence.clone(), parent);
     assert!(
         base.clone()
@@ -202,17 +129,50 @@ fn the_composite_attaches_only_with_its_main_objective_invitation() {
                 .is_err()
         );
     }
+    // Two invitations name the objective.
+    assert!(
+        base.clone()
+            .with_messages(messages(vec![
+                sender(),
+                OutDriving {
+                    hash: gated::OTHER,
+                    ..sender()
+                },
+            ]))
+            .with_garage_composite(composite(OBJECTIVE))
+            .is_err()
+    );
+    // No `Enabled` node, an unknown node, an unmodelled Bool, a gate that
+    // reads another invitation too, or another invitation's read.
+    for enabled in [
+        None,
+        Some(gated::node(99)),
+        Some(gated::node(UNMODELLED)),
+        Some(gated::node(EITHER)),
+    ] {
+        assert!(
+            base.clone()
+                .with_messages(messages(vec![sender()]))
+                .with_garage_composite(with_enabled(OBJECTIVE, sequence.clone(), parent, enabled))
+                .is_err()
+        );
+    }
+    assert!(
+        base.clone()
+            .with_messages(messages(vec![OutDriving {
+                hash: gated::OTHER,
+                ..sender()
+            }]))
+            .with_garage_composite(composite(OBJECTIVE))
+            .is_err()
+    );
     let attached = base
         .with_messages(messages(vec![sender()]))
         .with_garage_composite(composite(OBJECTIVE))
         .unwrap();
-    assert_eq!(
-        attached
-            .garage_composite
-            .as_ref()
-            .map(|c| c.0.data.objective),
-        Some(OBJECTIVE)
-    );
+    let attached = attached.garage_composite.as_ref().unwrap();
+    assert_eq!(attached.0.data.objective, OBJECTIVE);
+    assert_eq!(attached.1, GATE);
 }
 
 /// E1288 research round 4, build01 composite: the main-root EventSync

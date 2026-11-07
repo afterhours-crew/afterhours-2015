@@ -12,7 +12,7 @@ use nfs_world::replication::entity::{
     creation::{Content, Creation, Prefix},
 };
 use serde_json::Value as Json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 pub const SUB_ID: u32 = 1;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SceneEndpoint {
@@ -51,6 +51,10 @@ impl Construction {
             .check_objectives(branch, expected)
             .map_err(parse_error)
     }
+    pub fn check_conditions(&self, known: &BTreeSet<u64>) -> Result<(), Failure> {
+        self.definition.check_conditions(known).map_err(parse_error)
+    }
+    /// A creation whose main-branch Bool fields are all false.
     pub fn build(
         &self,
         branch: Branch,
@@ -59,8 +63,39 @@ impl Construction {
         blueprint_scene: u16,
         scene: impl Fn(u32, usize) -> Option<SceneEndpoint>,
     ) -> Result<Creation, Failure> {
+        self.build_with_bools(
+            branch,
+            state,
+            participant,
+            blueprint_scene,
+            scene,
+            &BTreeMap::new(),
+        )
+    }
+    /// A creation of `branch`. The main branch writes every Bool field as a
+    /// present initial value, `bools` by field index and false otherwise,
+    /// with an absent update part: the official form (E1288 research round 4,
+    /// synced bools 1.2: 164 of 164 visible initials present, the update
+    /// part absent in 7 of 8 creations). The intro branch keeps its Bool
+    /// fields absent; `bools` must then be empty.
+    pub fn build_with_bools(
+        &self,
+        branch: Branch,
+        state: &BranchState,
+        participant: u16,
+        blueprint_scene: u16,
+        scene: impl Fn(u32, usize) -> Option<SceneEndpoint>,
+        bools: &BTreeMap<usize, bool>,
+    ) -> Result<Creation, Failure> {
         let blueprint = self.blueprint(branch).ok_or(Failure::ProfileConfig)?;
         if participant == 0 || blueprint_scene == 0 {
+            return Err(Failure::ProfileConfig);
+        }
+        let present = branch == Branch::Main;
+        if bools
+            .keys()
+            .any(|&i| !present || blueprint.roles().get(i) != Some(&Role::Bool))
+        {
             return Err(Failure::ProfileConfig);
         }
         let serial = Serial::new(0)
@@ -69,7 +104,7 @@ impl Construction {
         let mut selector = 0u16;
         let mut initial = Vec::with_capacity(blueprint.roles().len());
         let mut updates = Vec::with_capacity(blueprint.roles().len());
-        for role in blueprint.roles() {
+        for (index, role) in blueprint.roles().iter().enumerate() {
             let mut rpc = || {
                 let current = Rpc { selector, serial };
                 selector = selector.checked_add(1).ok_or(Failure::BodyLimit)?;
@@ -113,7 +148,12 @@ impl Construction {
                     )
                 }
                 Role::Rpc | Role::Launcher => (Initial::Rpc(rpc()?), Update::Noop),
-                Role::Bool => (Initial::BoolProperty(None), Update::BoolProperty(None)),
+                Role::Bool => (
+                    Initial::BoolProperty(
+                        present.then(|| bools.get(&index).copied().unwrap_or(false)),
+                    ),
+                    Update::BoolProperty(None),
+                ),
                 Role::Int => (Initial::I32Property(None), Update::I32Property(None)),
             };
             initial.push(value);
@@ -154,7 +194,7 @@ pub(crate) mod tests {
                     {"asset":{"bundle":3,"type_id":12,"local_index":0},"serializers":["root","rpc_flags","rpc_flags","rpc"]}]},
             "branches":[
                 {"name":"main","asset":{"bundle":3,"type_id":10,"local_index":1},"bus_count":169,
-                 "roles":[{"kind":"root"},{"kind":"channel","scene_content_key":PROGRESSION_SCENE,"scene_serializer":2},{"kind":"objective","id":30},{"kind":"bool"},{"kind":"int"}]},
+                 "roles":[{"kind":"root"},{"kind":"channel","scene_content_key":PROGRESSION_SCENE,"scene_serializer":2},{"kind":"objective","id":30},{"kind":"bool","node":{"asset":"constructed/gate","index":1,"instances":[["constructed/main",3]]}},{"kind":"int"}]},
                 {"name":"intro","asset":{"bundle":3,"type_id":12,"local_index":0},"bus_count":11,
                  "roles":[{"kind":"root"},{"kind":"objective","id":20},{"kind":"objective","id":10},{"kind":"launcher"}]}]
         })
@@ -185,8 +225,9 @@ pub(crate) mod tests {
                 .check_objectives(Branch::Main, &BTreeSet::from([30, 31]))
                 .is_err()
         );
-        for case in 0..8 {
+        for case in 0..13 {
             let mut v = construction_json();
+            let node = v["branches"][0]["roles"][3]["node"].clone();
             match case {
                 0 => v["branches"][0]["roles"][2] = json!({"kind":"rpc"}),
                 1 => {
@@ -198,10 +239,52 @@ pub(crate) mod tests {
                 4 => v["branches"][1]["name"] = json!("main"),
                 5 => v["branches"][0]["roles"] = json!([{"kind":"root"}]),
                 6 => v["branches"][0]["asset"]["local_index"] = json!(5),
+                // Format 2: a Bool role without its node (the format-1
+                // shape), a malformed node, a node with unknown keys.
+                7 => v["branches"][0]["roles"][3] = json!({"kind":"bool"}),
+                8 => v["branches"][0]["roles"][3]["node"]["instances"] = json!([["a"]]),
+                9 => v["branches"][0]["roles"][3]["node"]["extra"] = json!(1),
+                // A condition on state this server does not own, or malformed.
+                10 => {
+                    v["branches"][0]["roles"][3] = json!({"kind":"bool","node":node,
+                        "condition":{"ops":[{"Fact":{"PositiveInt":4}}]}})
+                }
+                11 => {
+                    v["branches"][0]["roles"][3] = json!({"kind":"bool","node":node,
+                        "condition":{"ops":[{"Not":0}]}})
+                }
                 _ => v["branches"][0]["roles"][0] = json!({"kind":"root","value":169}),
             }
             assert!(Construction::from_json(&v).is_err(), "case{case}");
         }
+        // A modelled Bool: its node maps to its field, its condition is kept.
+        let mut v = construction_json();
+        v["branches"][0]["roles"][3]["condition"] = json!({"ops":[
+            {"Fact":{"MessageRead":{"hash":71,"manager":3}}},{"Fact":{"Active":30}},{"All":[0,1]}]});
+        let modelled = Construction::from_json(&v).unwrap();
+        let main = modelled.blueprint(Branch::Main).unwrap();
+        let node = nfs_content::progression::entities::Identity {
+            asset: "constructed/gate".into(),
+            index: 1,
+            instances: vec![("constructed/main".into(), 3)],
+        };
+        assert_eq!(main.bool_field(&node), Some(3));
+        assert_eq!(
+            main.bool_conditions().keys().copied().collect::<Vec<_>>(),
+            [3]
+        );
+        assert!(
+            Construction::from_json(&construction_json())
+                .unwrap()
+                .blueprint(Branch::Main)
+                .unwrap()
+                .bool_conditions()
+                .is_empty()
+        );
+        // Every objective a condition reads must be a catalog objective.
+        let known = |ids: &[u64]| ids.iter().copied().collect::<BTreeSet<_>>();
+        assert!(modelled.check_conditions(&known(&[10, 20, 30])).is_ok());
+        assert!(modelled.check_conditions(&known(&[10, 20])).is_err());
     }
     #[test]
     fn built_creations_use_current_references_sequential_selectors_and_first_serial() {
@@ -253,9 +336,44 @@ pub(crate) mod tests {
                 flags: [false, false]
             }
         );
-        assert_eq!(initial[3], Initial::BoolProperty(None));
+        // Every main-ghost Bool is a present initial value, false by default,
+        // with an absent update part (E1288 research round 4, synced bools
+        // 1.2; the previous absent initial diverged from all 164 visible
+        // official initials).
+        assert_eq!(initial[3], Initial::BoolProperty(Some(false)));
+        assert_eq!(main.body.updates[3], Some(Update::BoolProperty(None)));
         assert_eq!(initial[4], Initial::I32Property(None));
         assert_eq!(main.body.updates.len(), 5);
+        let open = construction
+            .build_with_bools(
+                Branch::Main,
+                restored.branch(Branch::Main),
+                9,
+                7,
+                scene,
+                &BTreeMap::from([(3, true)]),
+            )
+            .unwrap();
+        assert_eq!(
+            open.body.initial.as_ref().unwrap()[3],
+            Initial::BoolProperty(Some(true))
+        );
+        assert_eq!(open.body.updates[3], Some(Update::BoolProperty(None)));
+        // Only Bool fields of the main branch take values.
+        for (branch, field) in [(Branch::Main, 2), (Branch::Main, 9), (Branch::Intro, 3)] {
+            assert!(
+                construction
+                    .build_with_bools(
+                        branch,
+                        restored.branch(branch),
+                        9,
+                        7,
+                        scene,
+                        &BTreeMap::from([(field, true)]),
+                    )
+                    .is_err()
+            );
+        }
         let intro = construction
             .build(Branch::Intro, restored.branch(Branch::Intro), 9, 7, scene)
             .unwrap();

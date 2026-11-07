@@ -18,6 +18,7 @@ const MAX_ENTRIES: usize = 2048;
 pub mod conditions;
 pub mod entities;
 pub mod results;
+pub mod synced_bools;
 pub mod timers;
 fn parse_error(e: data::ParseError) -> Failure {
     match e {
@@ -247,12 +248,17 @@ pub struct Content {
     pub garage_composite: Option<GarageComposite>,
 }
 /// The shared garage composite content, compared by identity (it holds a
-/// float fallback timer).
+/// float fallback timer), and the main progression ghost's Bool field that
+/// replicates the mission's `Enabled` (build01 `#6 syncedand`: field 150 of
+/// the installed build, E1288 research round 4, synced bools 2.2).
 #[derive(Clone, Debug)]
-pub struct GarageComposite(pub std::sync::Arc<crate::prologue::composite::Content>);
+pub struct GarageComposite(
+    pub std::sync::Arc<crate::prologue::composite::Content>,
+    pub usize,
+);
 impl PartialEq for GarageComposite {
     fn eq(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.0, &other.0)
+        std::sync::Arc::ptr_eq(&self.0, &other.0) && self.1 == other.1
     }
 }
 impl Eq for GarageComposite {}
@@ -311,25 +317,71 @@ impl Content {
         self
     }
     /// Attach the main-story garage composite after the messages: its
-    /// objective must be a main objective with an out-driving invitation
-    /// (that invitation's read enables the mission).
+    /// objective must be a main objective with one out-driving invitation
+    /// (that invitation's read enables the mission), and its `Enabled` must
+    /// be a modelled Bool field of the main progression ghost whose value is
+    /// exactly that read and that objective active (build01 `#6 syncedand`:
+    /// `In1` the invitation's MessageRead, `In2` BuildFMV02's IsActive).
     pub fn with_garage_composite(
         mut self,
         composite: crate::prologue::composite::Content,
     ) -> Result<Self, Failure> {
+        use nfs_content::progression::conditions::Fact;
         let objective = composite.data.objective;
         if !self
             .catalog
             .objective_ids(Branch::Main)
             .contains(&objective)
-            || !self
-                .messages
-                .as_ref()
-                .is_some_and(|m| m.out_driving.iter().any(|s| s.objective == objective))
         {
             return Err(Failure::ProfileConfig);
         }
-        self.garage_composite = Some(GarageComposite(std::sync::Arc::new(composite)));
+        let mut senders = self
+            .messages
+            .as_ref()
+            .ok_or(Failure::ProfileConfig)?
+            .out_driving
+            .iter()
+            .filter(|s| s.objective == objective);
+        let (Some(sender), None) = (senders.next(), senders.next()) else {
+            return Err(Failure::ProfileConfig);
+        };
+        let read = Fact::MessageRead {
+            hash: sender.hash,
+            manager: sender.manager,
+        };
+        let active = Fact::Active(objective);
+        let blueprint = self
+            .construction
+            .blueprint(Branch::Main)
+            .ok_or(Failure::ProfileConfig)?;
+        let field = composite
+            .data
+            .enabled
+            .as_ref()
+            .and_then(|node| blueprint.bool_field(node))
+            .ok_or(Failure::ProfileConfig)?;
+        let condition = blueprint
+            .bool_conditions()
+            .get(&field)
+            .ok_or(Failure::ProfileConfig)?;
+        let and = [(false, false), (false, true), (true, false), (true, true)]
+            .into_iter()
+            .all(|(r, a)| {
+                let value = condition.evaluate(|f| {
+                    if f == read {
+                        Some(r)
+                    } else if f == active {
+                        Some(a)
+                    } else {
+                        None
+                    }
+                });
+                matches!(value, Ok(v) if v == (r && a))
+            });
+        if !and {
+            return Err(Failure::ProfileConfig);
+        }
+        self.garage_composite = Some(GarageComposite(std::sync::Arc::new(composite), field));
         Ok(self)
     }
     /// Attach the installed debug-print Hide events (bounded).

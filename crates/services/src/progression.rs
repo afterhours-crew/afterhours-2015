@@ -72,8 +72,10 @@ pub struct Settings {
 /// The subset of prepared progression content used for checkpoint inspection
 /// and editing. Runtime entity construction remains the content crate's job.
 pub fn checkpoint_rules(value: &Json) -> Result<(Catalog, Settings), ParseError> {
+    // Version 2 adds Bool-role node identities and conditions to the entity
+    // shapes; the restoration and settings read here are unchanged.
     if value["format"] != "nfs-progression-entities"
-        || value["version"] != 1
+        || !(value["version"] == 1 || value["version"] == 2)
         || value["build_sha256"] != BUILD
     {
         return Err(ParseError::Invalid);

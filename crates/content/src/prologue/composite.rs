@@ -13,6 +13,11 @@ pub struct Composite {
     pub objective: u64,
     pub sequence: movies::Sequence,
     pub completion: nfs_world::scoring::event_sync::Binding,
+    /// A main-story mission's `Enabled` source: the SyncedBool node that
+    /// feeds it (build01: `#6 gameplay/syncedand`), a Bool role of the main
+    /// progression ghost. The prologue's mission has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<Identity>,
 }
 
 fn completion(
@@ -82,8 +87,14 @@ pub fn extract(index: &mut AssetIndex, capability: &str) -> Result<Composite, Er
 pub struct Located {
     pub objective: u64,
     pub sequence: movies::Sequence,
+    pub enabled: Option<Identity>,
     node: Identity,
 }
+
+/// The composite mission's `Enabled` property.
+const ENABLED: u32 = 2_662_400;
+/// A SyncedBool's output.
+const SYNCED_OUT: u32 = 193_453_899;
 
 pub fn extract_in(
     index: &mut AssetIndex,
@@ -113,6 +124,7 @@ pub fn extract_in(
         objective: located.objective,
         sequence: located.sequence,
         completion: completion(&composition, &signals, &located.node)?,
+        enabled: located.enabled,
     })
 }
 
@@ -196,6 +208,32 @@ pub fn locate(index: &mut AssetIndex, capability: &str, owner: Root) -> Result<L
         "StateSequenceProviderEntityData",
     )?;
     let state = movies::sequence_state(&mut graph, &provider)?;
+    // A main mission's `Enabled` comes from a SyncedBool of the chapter
+    // (build01 `#6 syncedand Out -> #1 Enabled`; E1288 research round 4,
+    // synced bools 2.2): resolved through the mission reference's property
+    // input into the prefab that owns it.
+    let enabled = match owner {
+        Root::Intro => None,
+        Root::Main => {
+            let frame = composite
+                .site
+                .parents
+                .last()
+                .ok_or_else(|| bad("composite mission reference"))?;
+            let reference = Site {
+                key: frame.reference.clone(),
+                bus: frame.bus.clone(),
+                parents: composite.site.parents[..composite.site.parents.len() - 1].to_vec(),
+            };
+            let source = graph.input(&reference, ENABLED)?;
+            if source.port != SYNCED_OUT
+                || graph.object(&source.site)?.class != "SyncedBoolEntityData"
+            {
+                return Err(bad("composite mission Enabled source"));
+            }
+            Some(Identity::from(&source.site))
+        }
+    };
     let objective = match owner {
         Root::Intro => unique(&nodes, "RaceObjectiveEntityData")?,
         Root::Main => {
@@ -244,6 +282,7 @@ pub fn locate(index: &mut AssetIndex, capability: &str, owner: Root) -> Result<L
     Ok(Located {
         objective: id,
         sequence: data,
+        enabled,
         node: Identity::from(objective),
     })
 }

@@ -6,9 +6,12 @@
 //! `compositevideomission`, the only completer of `BuildFMV02`; E1288
 //! story-save 5.7.4, research round 4 build01 composite).
 //!
-//! - Gate: the mission's `Enabled` is build01 `syncedand #6` of the FMV
-//!   invitation's READ and `BuildFMV02` active (content links observed; the
-//!   two input fields are not name-resolved, so the reading is inferred).
+//! - Gate: the mission's `Enabled` is build01 `syncedand #6`, `In1` the FMV
+//!   invitation's MessageRead and `In2` `BuildFMV02`'s IsActive (field names
+//!   resolved, research round 4 synced bools 2.2). The server reads it from
+//!   the committed value of that SyncedBool's field on the main progression
+//!   ghost (field 150 of the installed build, `synced_bools`), the value the
+//!   client's CompareBool reads when it leaves Composite State.
 //! - Trigger: the participant's BeginGarageState Enter while enabled, on
 //!   every such entry (no once-only latch; `nfs_world::participants`).
 //! - Hold: after the garage waiting sequence the load enters Composite State
@@ -26,62 +29,24 @@
 //!   is refused with a WARN.
 use super::prologue::finale::{self, Composites};
 use super::*;
-use crate::{messages::Manager, progression::Branch, prologue::composite};
+use crate::{progression::Branch, prologue::composite};
 use nfs_world::{
     participants::{HostRpc, Lifecycle, Outcome},
     sequences::Owner,
 };
 
-/// The composite mission's `Enabled`: the read of its chapter's out-driving
-/// invitation (the one sender of the mission's objective) and that objective
-/// active. `active` answers active-and-not-completed in committed state.
+/// The composite mission's `Enabled` in `loaded`: the committed value of its
+/// SyncedBool field on the main progression ghost. A field whose inputs the
+/// state cannot answer is false (and logged by `synced_bools::evaluate`).
 pub(super) fn enabled(
-    content: &crate::messages::Content,
-    objective: u64,
-    active: impl Fn(u64) -> Option<bool>,
-    read: impl Fn(Manager, u32) -> bool,
-) -> Result<bool, replication::Error> {
-    let mut senders = content
-        .out_driving
-        .iter()
-        .filter(|s| s.objective == objective);
-    let (Some(sender), None) = (senders.next(), senders.next()) else {
-        return Err(replication::Error::Shape);
-    };
-    let manager = content
-        .manager(sender.manager)
-        .ok_or(replication::Error::Shape)?;
-    let active = active(objective).ok_or(replication::Error::UnknownObject)?;
-    Ok(active && read(manager, sender.hash))
-}
-
-/// The gate at the boot garage entry, from the committed state the main
-/// progression was just restored from.
-pub(super) fn enabled_at_boot(
     progression: &crate::progression::Content,
     loaded: &crate::persistent::Loaded,
-    restored: &crate::progression::Restored,
-) -> Result<bool, replication::Error> {
-    let (Some(composite), Some(content)) = (&progression.garage_composite, &progression.messages)
-    else {
-        return Ok(false);
-    };
-    let rows = |manager: Manager| {
-        nfs_services::messages::rows(loaded.tables(), manager.table())
-            .map_err(|_| replication::Error::Shape)
-    };
-    let normal = rows(Manager::Normal)?;
-    let underground = rows(Manager::Underground)?;
-    let objectives = restored.branch(Branch::Main).objectives();
-    enabled(
-        content,
-        composite.0.data.objective,
-        |id| objectives.get(&id).map(|o| o.active && !o.completed),
-        |manager, hash| match manager {
-            Manager::Normal => normal.iter().any(|r| r.hash == hash && r.read),
-            Manager::Underground => underground.iter().any(|r| r.hash == hash && r.read),
-        },
-    )
+) -> bool {
+    progression.garage_composite.as_ref().is_some_and(|c| {
+        super::synced_bools::evaluate(progression, loaded)
+            .and_then(|b| b.values.get(&c.1).copied())
+            .unwrap_or(false)
+    })
 }
 
 /// Start the selected composite of `owner`'s participant once its garage

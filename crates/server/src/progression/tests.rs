@@ -339,7 +339,7 @@ fn combined_content_checks_objective_roles_against_the_restoration_catalog() {
             0 => v["entities"]["branches"][0]["roles"][2] = json!({"kind":"objective","id":31}),
             1 => v["settings"]["enable_speed_lists"] = json!(1),
             2 => v["sources"] = json!([]),
-            3 => v["version"] = json!(2),
+            3 => v["version"] = json!(1),
             _ => v["restoration"]["branches"][1]["objectives"][1]["id"] = json!(11),
         }
         assert!(Content::from_json(&v).is_err(), "case{case}");

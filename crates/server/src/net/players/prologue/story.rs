@@ -352,6 +352,20 @@ impl PlayerListener {
         if let Some((_, record)) = &message_logic {
             output.records.push(record.clone());
         }
+        // The main progression ghost's synced bools changed by this commit
+        // go out in its own pass: TRUE after an invitation's READ, FALSE
+        // with the gate objective's completion (E1288 research round 4,
+        // synced bools 1.4).
+        let synced =
+            match super::super::synced_bools::evaluate(&request.progression, &committed.loaded) {
+                Some(values) => super::super::synced_bools::update(
+                    &mut players,
+                    &request.progression,
+                    &values.values,
+                    request.participant,
+                )?,
+                None => None,
+            };
         if let crate::net::items::story::Action::Complete { objective } = request.action
             && let Some(content) = self.prologue.as_deref()
             && content
@@ -564,6 +578,9 @@ impl PlayerListener {
                 records: vec![],
                 deleted: output.deleted,
             });
+        }
+        if let Some(record) = synced {
+            sections.push(super::super::synced_bools::section(record));
         }
         if credit_entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
             return Err(replication::Error::Bound);

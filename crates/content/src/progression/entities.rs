@@ -2,7 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use super::{Branch, ParseError};
+use super::{
+    Branch, ParseError,
+    conditions::{Condition, Fact},
+};
+pub use crate::scoring::events::Identity;
 use nfs_world::replication::entity::{
     Kind, MAX_SERIALIZERS, Profile,
     creation::{Asset, Catalog, Content, MAX_CATALOGS, MAX_PROFILES, MAX_TYPES},
@@ -12,6 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const SUB_ID: u32 = 1;
 const MAX_SELECTORS: usize = 512;
+/// Bounds of a Bool role's node identity (asset names, prefab nesting).
+const MAX_NAME: usize = 512;
+const MAX_INSTANCES: usize = 32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Role {
@@ -46,8 +53,28 @@ pub struct Blueprint {
     asset: Asset,
     bus_count: u16,
     roles: Vec<Role>,
+    /// The field index of every Bool role by its node: the role's position
+    /// in the composition order is its serializer index on the ghost
+    /// (E1288 research round 4, synced bools 2.1: 21 READ-driven flips and
+    /// 13 completions land on the field this order predicts).
+    bools: BTreeMap<Identity, usize>,
+    /// The committed-state value of each modelled Bool field: a SyncedBool
+    /// whose input is message read flags and objective states only.
+    conditions: BTreeMap<usize, Condition>,
 }
 impl Blueprint {
+    /// The field of the Bool role at `node`.
+    pub fn bool_field(&self, node: &Identity) -> Option<usize> {
+        self.bools.get(node).copied()
+    }
+    /// Every Bool role's field by node.
+    pub fn bool_fields(&self) -> &BTreeMap<Identity, usize> {
+        &self.bools
+    }
+    /// The modelled Bool fields and their conditions.
+    pub fn bool_conditions(&self) -> &BTreeMap<usize, Condition> {
+        &self.conditions
+    }
     pub fn asset(&self) -> Asset {
         self.asset
     }
@@ -155,8 +182,65 @@ pub fn content(v: &Json) -> Result<Content, ParseError> {
         .collect::<Result<Vec<_>, ParseError>>()?;
     Content::new(catalogs, profiles).map_err(|_| ParseError::Invalid)
 }
-fn role(v: &Json) -> Result<Role, ParseError> {
+/// A node identity as the extraction writes it (`scoring::events::Identity`).
+fn identity(v: &Json) -> Result<Identity, ParseError> {
+    fields(v, &["asset", "index", "instances"])?;
+    let name = |v: &Json| {
+        v.as_str()
+            .filter(|s| !s.is_empty() && s.len() <= MAX_NAME && !s.chars().any(char::is_control))
+            .map(str::to_owned)
+            .ok_or(ParseError::Invalid)
+    };
+    let index = |v: &Json| {
+        v.as_u64()
+            .and_then(|i| usize::try_from(i).ok())
+            .ok_or(ParseError::Invalid)
+    };
+    let instances = v["instances"]
+        .as_array()
+        .filter(|a| a.len() <= MAX_INSTANCES)
+        .ok_or(ParseError::Invalid)?
+        .iter()
+        .map(|pair| {
+            let pair = pair
+                .as_array()
+                .filter(|a| a.len() == 2)
+                .ok_or(ParseError::Invalid)?;
+            Ok((name(&pair[0])?, index(&pair[1])?))
+        })
+        .collect::<Result<Vec<_>, ParseError>>()?;
+    Ok(Identity {
+        asset: name(&v["asset"])?,
+        index: index(&v["index"])?,
+        instances,
+    })
+}
+/// A Bool role's node and, when modelled, its committed-state condition:
+/// message read flags and objective states only.
+type BoolSource = (Identity, Option<Condition>);
+fn bool_source(v: &Json) -> Result<BoolSource, ParseError> {
+    let condition = if v.get("condition").is_some() {
+        fields(v, &["kind", "node", "condition"])?;
+        let condition: Condition =
+            serde_json::from_value(v["condition"].clone()).map_err(|_| ParseError::Invalid)?;
+        if condition.facts().any(|f| matches!(f, Fact::PositiveInt(_))) {
+            return Err(ParseError::Invalid);
+        }
+        Some(condition)
+    } else {
+        fields(v, &["kind", "node"])?;
+        None
+    };
+    Ok((identity(&v["node"])?, condition))
+}
+fn role(v: &Json) -> Result<(Role, Option<BoolSource>), ParseError> {
     let name = v["kind"].as_str().ok_or(ParseError::Invalid)?;
+    if name == "bool" {
+        return Ok((Role::Bool, Some(bool_source(v)?)));
+    }
+    Ok((role_of(name, v)?, None))
+}
+fn role_of(name: &str, v: &Json) -> Result<Role, ParseError> {
     Ok(match name {
         "root" => {
             fields(v, &["kind"])?;
@@ -196,10 +280,6 @@ fn role(v: &Json) -> Result<Role, ParseError> {
             fields(v, &["kind"])?;
             Role::Launcher
         }
-        "bool" => {
-            fields(v, &["kind"])?;
-            Role::Bool
-        }
         "int" => {
             fields(v, &["kind"])?;
             Role::Int
@@ -227,13 +307,27 @@ impl Construction {
             };
             let asset = asset(&b["asset"])?;
             let profile = content.profile(asset).map_err(|_| ParseError::Invalid)?;
-            let roles = b["roles"]
+            let parsed = b["roles"]
                 .as_array()
                 .filter(|a| a.len() == profile.kinds().len())
                 .ok_or(ParseError::Invalid)?
                 .iter()
                 .map(role)
                 .collect::<Result<Vec<_>, _>>()?;
+            let mut roles = Vec::with_capacity(parsed.len());
+            let mut bools = BTreeMap::new();
+            let mut conditions = BTreeMap::new();
+            for (field, (role, source)) in parsed.into_iter().enumerate() {
+                if let Some((node, condition)) = source {
+                    if bools.insert(node, field).is_some() {
+                        return Err(ParseError::Invalid);
+                    }
+                    if let Some(condition) = condition {
+                        conditions.insert(field, condition);
+                    }
+                }
+                roles.push(role);
+            }
             let mut rpcs = 0;
             for (role, kind) in roles.iter().zip(profile.kinds()) {
                 if role.kind() != *kind {
@@ -255,6 +349,8 @@ impl Construction {
                 asset,
                 bus_count: word(&b["bus_count"])?,
                 roles,
+                bools,
+                conditions,
             };
             if branches.insert(branch, blueprint).is_some() {
                 return Err(ParseError::Invalid);
@@ -276,6 +372,24 @@ impl Construction {
         let blueprint = self.branches.get(&branch).ok_or(ParseError::Invalid)?;
         if blueprint.objective_ids() != *expected {
             return Err(ParseError::Invalid);
+        }
+        Ok(())
+    }
+    /// Every objective a Bool condition reads must be a catalog objective
+    /// (`known`, both branches); no unknown input is evaluated as false.
+    pub fn check_conditions(&self, known: &BTreeSet<u64>) -> Result<(), ParseError> {
+        for blueprint in self.branches.values() {
+            for condition in blueprint.conditions.values() {
+                for fact in condition.facts() {
+                    match fact {
+                        Fact::Active(id) | Fact::Completed(id) if !known.contains(&id) => {
+                            return Err(ParseError::Invalid);
+                        }
+                        Fact::PositiveInt(_) => return Err(ParseError::Invalid),
+                        _ => {}
+                    }
+                }
+            }
         }
         Ok(())
     }

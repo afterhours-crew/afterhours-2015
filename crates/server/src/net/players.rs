@@ -57,6 +57,7 @@ mod returning;
 mod rivals;
 mod scoring;
 mod sequences;
+mod synced_bools;
 mod traffic;
 mod tutorials;
 mod unlock_notifications;
@@ -194,6 +195,9 @@ pub(super) struct PlayerListener {
     activity_runs: activity_runs::State,
     objective_timers: BTreeMap<u16, crate::progression::timers::State>,
     active_invitations: active_invitations::State,
+    /// The committed generation the main progression bools were last
+    /// brought to (`synced_bools`).
+    synced_bools_generation: Option<u64>,
     unlock_notifications: unlock_notifications::State,
     intro_composites: prologue::finale::Composites,
     /// Main-story garage composites by participant (`garage_composite`).
@@ -817,11 +821,17 @@ impl PlayerListener {
                 .objects()
                 .scene(roles.progression)
                 .ok_or(replication::Error::UnknownObject)?;
+            // The main ghost's synced bools carry the committed values in
+            // the creation's initial values (a restored TRUE included).
+            let bools = synced_bools::evaluate(progression, loaded)
+                .map(|b| b.values)
+                .unwrap_or_default();
+            let none = BTreeMap::new();
             let mut creations = Vec::new();
             for branch in [Branch::Main, Branch::Intro] {
                 let creation = progression
                     .construction
-                    .build(
+                    .build_with_bools(
                         branch,
                         restored.branch(branch),
                         participant,
@@ -831,6 +841,11 @@ impl PlayerListener {
                                 .objects()
                                 .scene_endpoint(key, index)
                                 .map(|(ghost, selector)| SceneEndpoint { ghost, selector })
+                        },
+                        if branch == Branch::Main {
+                            &bools
+                        } else {
+                            &none
                         },
                     )
                     .map_err(|_| replication::Error::Unsupported)?;
@@ -865,18 +880,13 @@ impl PlayerListener {
                     participants.enter_intro_with_actor(binding)?
                 } else {
                     // The boot load enters BeginGarageState too (official
-                    // E1026 37,989 ms): the composite gate is read there.
-                    let enabled = garage_composite::enabled_at_boot(progression, loaded, &restored)
-                        .unwrap_or_else(|error| {
-                            tracing::warn!(
-                                producer = "garage composite",
-                                reason = "gate unavailable",
-                                ?error,
-                                participant,
-                                "garage composite not selected at the boot garage entry"
-                            );
-                            false
-                        });
+                    // E1026 37,989 ms): the composite gate is read there,
+                    // from the mission's synced `Enabled` the creation above
+                    // carries.
+                    let enabled = progression
+                        .garage_composite
+                        .as_ref()
+                        .is_some_and(|c| bools.get(&c.1).copied().unwrap_or(false));
                     participants.set_composite_enabled(participant, enabled);
                     participants.enter_garage_with_actor(binding)?
                 });
@@ -1242,6 +1252,7 @@ impl PlayerListener {
             activity_runs: activity_runs::State::default(),
             objective_timers: BTreeMap::new(),
             active_invitations: active_invitations::State::default(),
+            synced_bools_generation: None,
             unlock_notifications: unlock_notifications::State::default(),
             intro_composites: BTreeMap::new(),
             garage_composites: BTreeMap::new(),

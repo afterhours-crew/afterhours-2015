@@ -16,7 +16,7 @@ const IN: u32 = 5_862_146;
 const VALUE: u32 = 225_375_086;
 const MAX_NODES: usize = 128;
 const MAX_DEPTH: usize = 24;
-const GAMEPLAY: &str = "levels/genesis01/gameplay";
+pub(crate) const GAMEPLAY: &str = "levels/genesis01/gameplay";
 
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize, serde::Deserialize,
@@ -218,6 +218,17 @@ impl Compiler<'_> {
 }
 
 impl AssetIndex {
+    /// The gameplay scene's message managers by object, with their
+    /// serializer index (the `manager` of a [`Fact::MessageRead`]).
+    pub(crate) fn message_manager_bindings(&mut self) -> Result<BTreeMap<Key, usize>, Error> {
+        Ok(self
+            .scene_bindings(GAMEPLAY)?
+            .into_iter()
+            .filter(|b| b.class == "MessageManagerEntityData")
+            .map(|b| ((b.asset.to_lowercase(), b.object), b.serializer))
+            .collect())
+    }
+
     /// Resolve every selected mission Boolean writer, preserving its exact
     /// objective and message-manager dependencies. No unknown writer is false.
     pub fn mission_conditions(
@@ -250,12 +261,7 @@ impl AssetIndex {
             return Err(bad("mission condition selection bound"));
         }
         let rules = self.identity.progression.clone();
-        let managers = self
-            .scene_bindings(GAMEPLAY)?
-            .into_iter()
-            .filter(|b| b.class == "MessageManagerEntityData")
-            .map(|b| ((b.asset.to_lowercase(), b.object), b.serializer))
-            .collect();
+        let managers = self.message_manager_bindings()?;
         let mut graph = Graph::new(&mut self.assets);
         let roots = owner_roots(
             &mut graph,
@@ -326,6 +332,31 @@ fn owner_roots<S: Source>(
         }
     }
     Ok(roots)
+}
+
+/// The value a server `SyncedBoolEntityData` replicates: its `Out`, compiled
+/// from its connected input. A SyncedBool written by events is stateful and
+/// refused, as is any input that is not committed state.
+pub(crate) fn synced_bool<S: Source>(
+    graph: &mut Graph<S>,
+    site: &Site,
+    stable: u32,
+    world: &[Node],
+    managers: &BTreeMap<Key, usize>,
+) -> Result<Condition, Error> {
+    if graph.object(site)?.class != "SyncedBoolEntityData" {
+        return Err(bad("synced bool class"));
+    }
+    from_endpoint(
+        graph,
+        Endpoint {
+            site: site.clone(),
+            port: OUT,
+        },
+        stable,
+        world,
+        managers,
+    )
 }
 
 pub(crate) fn from_endpoint<S: Source>(

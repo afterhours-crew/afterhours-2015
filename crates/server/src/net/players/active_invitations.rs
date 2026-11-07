@@ -34,8 +34,8 @@ pub(super) struct State {
     reminders: BTreeMap<(Manager, u32), reminders::Timer>,
     /// Reminders whose gate could not be evaluated (warned once).
     reminder_warned: BTreeSet<(Manager, u32)>,
-    /// The garage composite mission's `Enabled` in the committed generation
-    /// (`garage_composite::enabled`).
+    /// The garage composite mission's `Enabled` in the committed generation:
+    /// its synced field's value (`garage_composite::enabled`).
     composite_enabled: bool,
 }
 
@@ -314,15 +314,7 @@ impl PlayerListener {
                 },
                 |reminder| reminder_context(event_state, events, participant, reminder),
             )?;
-            next.composite_enabled = match &progression.garage_composite {
-                Some(composite) => super::garage_composite::enabled(
-                    content,
-                    composite.0.data.objective,
-                    |id| objectives.get(&id).map(|o| o.active && !o.completed),
-                    read,
-                )?,
-                None => false,
-            };
+            next.composite_enabled = super::garage_composite::enabled(progression, loaded);
             next.out_driving_eligible.clear();
             for sender in &content.out_driving {
                 let manager = content

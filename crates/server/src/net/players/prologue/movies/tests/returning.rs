@@ -273,6 +273,7 @@ fn final_composite_is_owned_and_completion_survives_frame_ordering_and_queue_pre
                 event: 71,
                 node: 0,
             },
+            enabled: None,
         };
         content.final_composite = Some(crate::prologue::composite::Content::for_test(
             definition,

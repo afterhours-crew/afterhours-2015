@@ -286,6 +286,7 @@ mod tests {
                 event: 71,
                 node: 0,
             },
+            enabled: None,
         };
         (
             players,

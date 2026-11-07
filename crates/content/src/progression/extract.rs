@@ -321,6 +321,39 @@ pub(super) fn condition_owners<S: Source>(
     Ok(result)
 }
 
+/// What a Bool role's committed-state condition is compiled from.
+struct BoolInputs {
+    managers: BTreeMap<Key, usize>,
+    world: Vec<Node>,
+    /// Every persisted objective of both branches.
+    objectives: BTreeSet<u64>,
+    stable: u32,
+}
+impl BoolInputs {
+    /// The condition of the SyncedBool at `site` when it is modelled: its
+    /// input compiles (no event writes, every node a supported logic or
+    /// state reader) and reads only message read flags and persisted
+    /// objective states (E1288 research round 4, synced bools: the 108
+    /// `gameplay/syncedand` gates, And of a MessageRead or an Or of several
+    /// and an objective's IsActive). Any other role stays unmodelled.
+    fn condition<S: Source>(
+        &self,
+        graph: &mut Graph<S>,
+        site: &Site,
+    ) -> Option<super::conditions::Condition> {
+        use super::conditions::Fact;
+        let condition =
+            super::conditions::synced_bool(graph, site, self.stable, &self.world, &self.managers)
+                .ok()?;
+        let committed = condition.facts().all(|fact| match fact {
+            Fact::Active(id) | Fact::Completed(id) => self.objectives.contains(&id),
+            Fact::MessageRead { .. } => true,
+            Fact::PositiveInt(_) => false,
+        });
+        committed.then_some(condition)
+    }
+}
+
 type SceneBindings = BTreeMap<Site, (u32, usize)>;
 fn bindings(
     graph: &mut Graph<Assets>,
@@ -379,6 +412,9 @@ pub(crate) fn build(index: &mut AssetIndex, fingerprint: &str) -> Result<Vec<u8>
         .into_iter()
         .map(|name| index.reference(&rules.scene, name))
         .collect::<Result<Vec<_>, _>>()?;
+    // The gameplay message managers resolve a Bool role's message inputs;
+    // they are required only when a Bool role exists.
+    let managers = index.message_manager_bindings();
     let mut graph = Graph::new(&mut index.assets);
     let branches = [&rules.main, &rules.intro]
         .into_iter()
@@ -401,6 +437,25 @@ pub(crate) fn build(index: &mut AssetIndex, fingerprint: &str) -> Result<Vec<u8>
         }
     }
     let restored = restoration(&mut graph, &rules, &branches)?;
+    let bools = if branches
+        .iter()
+        .flatten()
+        .any(|n| rules.classes[&n.object.class].as_deref() == Some("bool"))
+    {
+        let objectives = restored
+            .iter()
+            .flat_map(|b| b["objectives"].as_array().into_iter().flatten())
+            .filter_map(|o| o["id"].as_u64())
+            .collect();
+        Some(BoolInputs {
+            managers: managers?,
+            world: graph.read(Site::root(super::conditions::GAMEPLAY))?,
+            objectives,
+            stable: rules.ports["stable_id"],
+        })
+    } else {
+        None
+    };
     let mut scenes = SceneLookup {
         roots: scene_roots(&mut graph, &scene_rules.level, &startup)?,
         rules: &scene_rules,
@@ -447,7 +502,17 @@ pub(crate) fn build(index: &mut AssetIndex, fingerprint: &str) -> Result<Vec<u8>
                     )
                 }
                 "rpc" | "launcher" => (json!({"kind":role}), "rpc"),
-                "bool" => (json!({"kind":"bool"}), "bool_property"),
+                "bool" => {
+                    let mut value = json!({"kind":"bool",
+                        "node":crate::scoring::events::Identity::from(&node.site)});
+                    if let Some(inputs) = &bools
+                        && let Some(condition) = inputs.condition(&mut graph, &node.site)
+                    {
+                        value["condition"] = serde_json::to_value(&condition)
+                            .map_err(|_| bad("bool condition encoding"))?;
+                    }
+                    (value, "bool_property")
+                }
                 "int" => (json!({"kind":"int"}), "i32_property"),
                 _ => return Err(bad("unsupported serializer role")),
             };

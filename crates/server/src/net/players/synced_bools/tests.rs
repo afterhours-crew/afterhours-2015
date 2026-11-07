@@ -1,0 +1,585 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The main progression ghost's synced bools on a constructed account: two
+//! modelled gates (fields 3 and 5) and one unmodelled role (field 6) on the
+//! main ghost, both gates And(invitation read, objective 30 active).
+use super::*;
+use crate::net::items::story::{Action, Committed, Request};
+use crate::progression::synced_bools::tests::{
+    self as fixture, EITHER, GATE, INVITE, OBJECTIVE, OTHER, UNMODELLED,
+};
+use nfs_storage::{InventoryRepository, Timestamp};
+use replication::entity::{Initial as Field, Update as FieldUpdate};
+use std::sync::Arc;
+
+struct Session {
+    listener: PlayerListener,
+    participant: u16,
+    profile: crate::net::items::Profile,
+    progression: Arc<crate::progression::Content>,
+    tables: Arc<crate::persistent::Catalog>,
+    repository: Arc<nfs_storage::MemoryRepository>,
+    account: nfs_storage::AccountId,
+    clock: u64,
+}
+impl Session {
+    fn request(&self, action: Action) -> Request {
+        Request {
+            participant: self.participant,
+            player_index: 0,
+            progression: self.progression.clone(),
+            action,
+        }
+    }
+    /// Commit `action` through the account worker without applying it.
+    async fn commit(&mut self, action: Action) -> (Request, Committed) {
+        let request = self.request(action);
+        self.clock += 1;
+        let committed = self
+            .profile
+            .story_for_test(&request, Timestamp(self.clock))
+            .await
+            .unwrap();
+        (request, committed)
+    }
+    /// Commit `action` and adopt it as if committed elsewhere (no
+    /// `story_committed` output).
+    async fn adopt(&mut self, action: Action) {
+        let (_, committed) = self.commit(action).await;
+        self.listener.persistent = Some(committed.loaded);
+    }
+    fn read(hash: u32) -> Action {
+        Action::MessageRead {
+            hash,
+            manager: crate::messages::Manager::Normal,
+            read: true,
+        }
+    }
+    /// The main progression root, created through the listener's own
+    /// progression start (`progress`) from the committed state.
+    fn create(&mut self) -> u16 {
+        let listener = &mut self.listener;
+        let item_key = listener.vehicles.as_ref().unwrap().layout.item_scene_key;
+        listener.roles = Some(roles(item_key));
+        let records = listener.players.objects().snapshot();
+        let b = nfs_world::participants::Bindings::from_records(&records, item_key, 909)
+            .unwrap()
+            .unwrap();
+        let mut life = nfs_world::participants::Lifecycle::default();
+        life.bind(&records, item_key, 909).unwrap();
+        life.begin(self.participant).unwrap();
+        life.set_garage([None; 5]).unwrap();
+        life.receive(
+            inventory_ack(b.inventory.scene, b.inventory.selector, self.participant).span(),
+            |_| true,
+        )
+        .unwrap();
+        life.take_garage_bindings();
+        life.finish_persistent(|_| true);
+        let mut players = listener.players.clone();
+        let mut ghosts = BTreeMap::new();
+        let loaded = listener.persistent.clone().unwrap();
+        let progression = listener.progression.clone().unwrap();
+        let (sections, _) = listener
+            .progress(&progression, &mut players, &mut life, &loaded, &mut ghosts)
+            .unwrap();
+        assert!(!sections.is_empty());
+        listener.players = players;
+        listener.participants = life;
+        main_root(&listener.players, &progression, self.participant).unwrap()
+    }
+    /// The Bool initial values of the participant's main root.
+    fn bools(&self, root: u16) -> BTreeMap<usize, Option<bool>> {
+        bools_of(&self.listener.players, root)
+    }
+    /// Every queued update of `root`, as its fields.
+    fn updates(&self, root: u16) -> Vec<Vec<Option<FieldUpdate>>> {
+        self.listener
+            .outbound
+            .sections
+            .iter()
+            .flat_map(|s| &s.records)
+            .filter(|r| r.id == root && r.initial.is_none())
+            .map(|r| match &r.update {
+                replication::Update::Entity { fields, .. } => fields.clone(),
+                other => panic!("not an entity update: {other:?}"),
+            })
+            .collect()
+    }
+}
+
+fn bools_of(players: &Players, root: u16) -> BTreeMap<usize, Option<bool>> {
+    let Some(replication::Initial::Entity { fields, .. }) =
+        players.objects().get(root).map(|o| &o.initial)
+    else {
+        panic!("root {root}");
+    };
+    fields
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| match f {
+            Field::BoolProperty(v) => Some((i, *v)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn roles(gameplay: u32) -> crate::scene_roles::SceneRoles {
+    let dummy = replication::entity::creation::Asset {
+        bundle: 1,
+        type_id: 1,
+        local_index: 0,
+    };
+    crate::scene_roles::SceneRoles {
+        level: b"test".to_vec(),
+        gameplay,
+        startup: 909,
+        garage: 909,
+        progression: 909,
+        traffic: [0; 10],
+        customization_timer: dummy,
+        streaming_gate: dummy,
+        spawn_points: None,
+        free_roam: None,
+        bank: None,
+        seen_points: None,
+    }
+}
+
+fn inventory_ack(scene: u16, selector: u16, participant: u16) -> nfs_world::bits::BitWriter {
+    let mut payload = nfs_world::bits::BitWriter::new();
+    payload.put(selector.into(), 9).put(3, 32);
+    for _ in 0..7 {
+        payload.put_bool(false);
+    }
+    payload.align();
+    let mut body = nfs_world::bits::BitWriter::new();
+    body.put(0, 32)
+        .put(0, 32)
+        .put(2, 8)
+        .put(scene.into(), 13)
+        .put(participant.into(), 13);
+    body.put(payload.bytes().len() as u64, 9)
+        .put_span(payload.span());
+    body
+}
+
+/// A constructed account past the prologue (objective 30 active) with both
+/// invitations stored and unread.
+async fn session() -> Session {
+    let (listener, _, _) = crate::net::players::prologue::tests::setup();
+    let (listener, participant) = fresh_participant(listener);
+    session_with(listener, participant).await
+}
+
+/// The constructed session's account, on a second player of its own whose
+/// progression has not started (the prologue fixture's participant has its
+/// actor bound already).
+fn fresh_participant(mut listener: PlayerListener) -> (PlayerListener, u16) {
+    let persona = listener.persona;
+    let player = listener
+        .players
+        .create(
+            HOST_SELECTOR as u8,
+            persona,
+            nfs_world::replication::players::Request {
+                name: b"Synced".to_vec(),
+                flag: false,
+                slot: 1,
+            },
+        )
+        .unwrap()
+        .unwrap()
+        .id;
+    let participant = listener
+        .players
+        .join(HOST_SELECTOR as u8, persona, player)
+        .unwrap()
+        .unwrap()
+        .id;
+    (listener, participant)
+}
+
+async fn session_with(mut listener: PlayerListener, participant: u16) -> Session {
+    // The constructed account is past the prologue: the boot load is an
+    // ordinary garage load, without the garage logic presentation.
+    listener.prologue = None;
+    listener.logic = None;
+    let (repository, account, snapshot) = crate::progression::tests::local();
+    let repository = Arc::new(repository);
+    let progression = Arc::new(
+        crate::progression::Content::from_json(&fixture::gated())
+            .unwrap()
+            .with_messages(fixture::messages()),
+    );
+    let tables = Arc::new(fixture::tables());
+    let profile = crate::net::items::Service::new(
+        repository.clone(),
+        Arc::new(nfs_world::items::InventoryCatalog::new([], vec![]).unwrap()),
+    )
+    .with_persistent(tables.clone())
+    .bind(account);
+    listener.progression = Some(progression.clone());
+    listener.persistent = Some(Arc::new(tables.view(&snapshot).unwrap()));
+    let mut session = Session {
+        listener,
+        participant,
+        profile,
+        progression,
+        tables,
+        repository,
+        account,
+        clock: 10,
+    };
+    for objective in [10, 20] {
+        session.adopt(Action::Complete { objective }).await;
+    }
+    for hash in [INVITE, OTHER] {
+        session
+            .adopt(Action::Message {
+                hash,
+                manager: crate::messages::Manager::Normal,
+            })
+            .await;
+    }
+    let restored = session
+        .progression
+        .catalog
+        .restore(
+            session.listener.persistent.as_deref().unwrap(),
+            session.progression.settings,
+        )
+        .unwrap();
+    let objective = restored.branch(Branch::Main).objectives()[&OBJECTIVE];
+    assert!(objective.active && !objective.completed);
+    session
+}
+
+/// E1288 research round 4, synced bools 1.2: the creation carries every
+/// main-ghost Bool as a present initial value, false when its gate is
+/// closed or the role is not modelled, with the update part absent.
+#[tokio::test]
+async fn the_creation_carries_every_main_bool_as_a_present_value() {
+    let mut s = session().await;
+    let root = s.create();
+    assert_eq!(
+        s.bools(root),
+        BTreeMap::from([
+            (GATE, Some(false)),
+            (EITHER, Some(false)),
+            (UNMODELLED, Some(false)),
+        ])
+    );
+    let Some(replication::Update::Entity { fields, .. }) =
+        s.listener.players.objects().get(root).map(|o| &o.current)
+    else {
+        panic!()
+    };
+    for field in [GATE, EITHER, UNMODELLED] {
+        assert_eq!(fields[field], Some(FieldUpdate::BoolProperty(None)));
+    }
+    // The creation already carries the committed values: nothing follows.
+    s.listener.outbound.sections.clear();
+    s.listener.advance_synced_bools().unwrap();
+    assert!(s.updates(root).is_empty());
+}
+
+/// Synced bools 1.4: the READ of a gate's invitation commits TRUE in that
+/// commit's own pass, as one update carrying only the Bool fields that
+/// changed (both gates read that invitation: two fields, MRO row 110352
+/// carries three); a repeated commit, a later evaluation or a read that
+/// changes no gate sends nothing, and the unmodelled role never moves.
+#[tokio::test]
+async fn a_read_commit_sends_true_once_in_one_bool_only_update() {
+    let mut s = session().await;
+    let root = s.create();
+    s.listener.outbound.sections.clear();
+    let (request, committed) = s.commit(Session::read(INVITE)).await;
+    s.listener
+        .story_committed(&request, committed.clone())
+        .unwrap();
+    let updates = s.updates(root);
+    let [fields] = updates.as_slice() else {
+        panic!("one update: {updates:?}");
+    };
+    for (index, field) in fields.iter().enumerate() {
+        let expected = [GATE, EITHER]
+            .contains(&index)
+            .then_some(FieldUpdate::BoolProperty(Some(true)));
+        assert_eq!(*field, expected, "field {index}");
+    }
+    assert_eq!(
+        s.bools(root),
+        BTreeMap::from([
+            (GATE, Some(true)),
+            (EITHER, Some(true)),
+            (UNMODELLED, Some(false)),
+        ])
+    );
+    // The same commit again, and the generation catch-up: no re-send.
+    s.listener.story_committed(&request, committed).unwrap();
+    s.listener.advance_synced_bools().unwrap();
+    s.listener.advance_synced_bools().unwrap();
+    assert_eq!(s.updates(root).len(), 1);
+    // The second invitation's read changes no gate value: nothing is sent.
+    let (request, committed) = s.commit(Session::read(OTHER)).await;
+    s.listener.story_committed(&request, committed).unwrap();
+    s.listener.advance_synced_bools().unwrap();
+    assert_eq!(s.updates(root).len(), 1);
+}
+
+/// Synced bools 1.4: the gate returns to FALSE in the commit that completes
+/// its objective (13 official samples at the completion's row time or up to
+/// 200 ms before its method-2 RPC).
+#[tokio::test]
+async fn the_gate_objective_completion_commits_false() {
+    let mut s = session().await;
+    let root = s.create();
+    let (request, committed) = s.commit(Session::read(INVITE)).await;
+    s.listener.story_committed(&request, committed).unwrap();
+    s.listener.outbound.sections.clear();
+    let calls = s.listener.outbound.rpcs.len();
+    let (request, committed) = s
+        .commit(Action::Complete {
+            objective: OBJECTIVE,
+        })
+        .await;
+    s.listener.story_committed(&request, committed).unwrap();
+    let updates = s.updates(root);
+    let [fields] = updates.as_slice() else {
+        panic!("one update: {updates:?}");
+    };
+    let changed: Vec<_> = fields
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| f.clone().map(|f| (i, f)))
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            (GATE, FieldUpdate::BoolProperty(Some(false))),
+            (EITHER, FieldUpdate::BoolProperty(Some(false))),
+        ]
+    );
+    // The completion's own method-2 call is in the same pass.
+    assert!(s.listener.outbound.rpcs.len() > calls);
+}
+
+/// A commit applied elsewhere (a credit that completes an objective, say)
+/// reaches the ghost once on the listener's next pass for that generation.
+#[tokio::test]
+async fn a_commit_made_elsewhere_reaches_the_ghost_once_per_generation() {
+    let mut s = session().await;
+    let root = s.create();
+    s.listener.advance_synced_bools().unwrap();
+    s.listener.outbound.sections.clear();
+    s.adopt(Session::read(INVITE)).await;
+    s.listener.advance_synced_bools().unwrap();
+    assert_eq!(s.updates(root).len(), 1);
+    s.listener.advance_synced_bools().unwrap();
+    assert_eq!(s.updates(root).len(), 1);
+    // Queue pressure defers the update without losing it.
+    s.adopt(Action::Complete {
+        objective: OBJECTIVE,
+    })
+    .await;
+    s.listener.outbound.sections.clear();
+    s.listener
+        .outbound
+        .resize_sections(MAX_PENDING, super::super::returning::empty_section());
+    s.listener.advance_synced_bools().unwrap();
+    assert!(s.updates(root).is_empty());
+    assert_eq!(s.bools(root)[&GATE], Some(true));
+    s.listener.outbound.sections.clear();
+    s.listener.advance_synced_bools().unwrap();
+    assert_eq!(s.updates(root).len(), 1);
+    assert_eq!(s.bools(root)[&GATE], Some(false));
+}
+
+/// Synced bools 1.3: a gate opened in an earlier session is TRUE in the new
+/// session's creation (the initial-value form, MRO field 16), with no
+/// update after it.
+#[tokio::test]
+async fn a_restart_restores_an_open_gate_in_the_creation() {
+    let mut s = session().await;
+    let root = s.create();
+    let (request, committed) = s.commit(Session::read(INVITE)).await;
+    s.listener.story_committed(&request, committed).unwrap();
+    assert_eq!(s.bools(root)[&GATE], Some(true));
+    // A new session on the saved account.
+    let (listener, _, _) = crate::net::players::prologue::tests::setup();
+    let (mut listener, participant) = fresh_participant(listener);
+    listener.prologue = None;
+    listener.logic = None;
+    listener.progression = Some(s.progression.clone());
+    listener.persistent = Some(Arc::new(
+        s.tables
+            .view(&s.repository.snapshot(s.account).unwrap())
+            .unwrap(),
+    ));
+    let mut restarted = Session {
+        listener,
+        participant,
+        ..s
+    };
+    let root = restarted.create();
+    assert_eq!(
+        restarted.bools(root),
+        BTreeMap::from([
+            (GATE, Some(true)),
+            (EITHER, Some(true)),
+            (UNMODELLED, Some(false)),
+        ])
+    );
+    restarted.listener.outbound.sections.clear();
+    restarted.listener.advance_synced_bools().unwrap();
+    assert!(restarted.updates(root).is_empty());
+}
+
+/// Each participant's main ghost follows its own account's commits: a read
+/// committed for one participant leaves another participant's ghost alone.
+#[tokio::test]
+async fn another_participants_main_ghost_is_untouched() {
+    let mut s = session().await;
+    let root = s.create();
+    // A second player on another connection with its own main root.
+    let players = &mut s.listener.players;
+    let player = players
+        .create(
+            2,
+            0x200000003,
+            nfs_world::replication::players::Request {
+                name: b"Other".to_vec(),
+                flag: false,
+                slot: 0,
+            },
+        )
+        .unwrap()
+        .unwrap()
+        .id;
+    let other = players.join(2, 0x200000003, player).unwrap().unwrap().id;
+    let loaded = s.listener.persistent.clone().unwrap();
+    let restored = s
+        .progression
+        .catalog
+        .restore(&loaded, s.progression.settings)
+        .unwrap();
+    let scene = players.objects().scene(909).unwrap();
+    let creation = s
+        .progression
+        .construction
+        .build(
+            Branch::Main,
+            restored.branch(Branch::Main),
+            other,
+            scene,
+            |_, _| {
+                Some(crate::progression::entities::SceneEndpoint {
+                    ghost: scene,
+                    selector: 1,
+                })
+            },
+        )
+        .unwrap();
+    players
+        .spawn_entities(vec![creation], s.progression.construction.content())
+        .unwrap();
+    let other_root = main_root(players, &s.progression, other).unwrap();
+    assert_ne!(other_root, root);
+    let before = bools_of(players, other_root);
+    s.listener.outbound.sections.clear();
+    let (request, committed) = s.commit(Session::read(INVITE)).await;
+    s.listener.story_committed(&request, committed).unwrap();
+    s.listener.advance_synced_bools().unwrap();
+    assert_eq!(s.bools(root)[&GATE], Some(true));
+    assert_eq!(bools_of(&s.listener.players, other_root), before);
+    assert!(s.updates(other_root).is_empty());
+    assert_eq!(s.updates(root).len(), 1);
+}
+
+/// The garage composite's gate is the committed value of its synced
+/// `Enabled` field (build01 `#6 syncedand`, field 150 installed): the boot
+/// garage entry selects the composite exactly when the creation carries
+/// that field TRUE, here after the invitation was read in an earlier
+/// session.
+#[tokio::test]
+async fn the_boot_entry_selects_the_composite_from_its_synced_field() {
+    let (_, sequence, _, _) = crate::sequence_content::authored::tests::fixture();
+    let attach = |s: &mut Session| {
+        let messages = crate::messages::Content {
+            out_driving: vec![nfs_content::messages::out_driving::OutDriving {
+                objective: OBJECTIVE,
+                seconds: 30.,
+                hash: INVITE,
+                manager: 3,
+            }],
+            ..fixture::messages()
+        };
+        let parent = s
+            .progression
+            .construction
+            .blueprint(Branch::Main)
+            .unwrap()
+            .asset();
+        let composite = crate::prologue::composite::Content::for_test(
+            nfs_content::prologue::composite::Composite {
+                objective: OBJECTIVE,
+                sequence: nfs_content::prologue::movies::Sequence {
+                    blueprint: "test".into(),
+                    reference: nfs_content::scoring::events::Identity {
+                        asset: "test".into(),
+                        index: 1,
+                        instances: vec![],
+                    },
+                    state: (7, 2),
+                },
+                completion: nfs_world::scoring::event_sync::Binding {
+                    entity: 64,
+                    event: 21_758_796,
+                    node: 0,
+                },
+                enabled: Some(fixture::node(GATE)),
+            },
+            sequence.clone(),
+            parent,
+        );
+        let attached = crate::progression::Content::from_json(&fixture::gated())
+            .unwrap()
+            .with_messages(messages)
+            .with_garage_composite(composite)
+            .unwrap();
+        s.progression = Arc::new(attached);
+        s.listener.progression = Some(s.progression.clone());
+    };
+    let mut s = session().await;
+    attach(&mut s);
+    s.create();
+    assert!(!s.listener.participants.composite_selected(s.participant));
+    let (request, committed) = s.commit(Session::read(INVITE)).await;
+    s.listener.story_committed(&request, committed).unwrap();
+    let (listener, _, _) = crate::net::players::prologue::tests::setup();
+    let (mut listener, participant) = fresh_participant(listener);
+    listener.prologue = None;
+    listener.logic = None;
+    listener.persistent = Some(Arc::new(
+        s.tables
+            .view(&s.repository.snapshot(s.account).unwrap())
+            .unwrap(),
+    ));
+    let mut restarted = Session {
+        listener,
+        participant,
+        ..s
+    };
+    attach(&mut restarted);
+    let root = restarted.create();
+    assert_eq!(restarted.bools(root)[&GATE], Some(true));
+    assert!(
+        restarted
+            .listener
+            .participants
+            .composite_selected(restarted.participant)
+    );
+}

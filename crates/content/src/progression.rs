@@ -22,7 +22,9 @@ pub(crate) use extract::build;
 pub use rules::Rules;
 const BUILD: &str = nfs_services::SUPPORTED_BUILD_SHA256;
 pub const FORMAT: &str = "nfs-progression-entities";
-pub const VERSION: u8 = 1;
+/// 2: every Bool role carries its node identity and, when its input is
+/// committed message and objective state, its condition.
+pub const VERSION: u8 = 2;
 const MAX_BYTES: u64 = 512 * 1024;
 const MAX_SOURCES: usize = 16;
 fn fields(v: &Json, names: &[&str]) -> Result<(), ParseError> {
@@ -97,9 +99,13 @@ impl Content {
         )
         .map_err(|_| ParseError::Invalid)?;
         let construction = entities::Construction::from_json(&v["entities"])?;
+        let mut known = std::collections::BTreeSet::new();
         for branch in [Branch::Main, Branch::Intro] {
-            construction.check_objectives(branch, &catalog.objective_ids(branch))?;
+            let ids = catalog.objective_ids(branch);
+            construction.check_objectives(branch, &ids)?;
+            known.extend(ids);
         }
+        construction.check_conditions(&known)?;
         Ok(Self {
             catalog,
             construction,
