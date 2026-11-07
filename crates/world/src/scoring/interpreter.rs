@@ -3630,6 +3630,21 @@ pub fn walk_delays(
     sessions: &mut [(&mut Session, &Inputs)],
     delta: f32,
 ) -> Result<Vec<(usize, Output)>, Error> {
+    walk_delays_after_settled(sessions, delta, None)
+}
+
+/// `walk_delays` for a walk some sessions of the realm already ran this tick
+/// on their own (a session started in the middle of a host tick whose owner
+/// ran that tick's whole update at once). Their entries are not visited
+/// again, but `settled_tail`, the last pending entry among them, still
+/// counts for the tail rule: the walk goes on past an entry it would have
+/// ended at had those sessions been walked, so the other sessions keep the
+/// cadence the merged walk gives them.
+pub fn walk_delays_after_settled(
+    sessions: &mut [(&mut Session, &Inputs)],
+    delta: f32,
+    settled_tail: Option<u64>,
+) -> Result<Vec<(usize, Output)>, Error> {
     finite(delta)?;
     let mut shared: Option<&delay::Sequence> = None;
     for (session, _) in sessions.iter() {
@@ -3653,7 +3668,12 @@ pub fn walk_delays(
         let Some((entry, index)) = next else {
             return Ok(outputs);
         };
-        let tail = sessions.iter().filter_map(|(s, _)| s.last_delay()).max() == Some(entry);
+        let tail = sessions
+            .iter()
+            .filter_map(|(s, _)| s.last_delay())
+            .chain(settled_tail)
+            .max()
+            == Some(entry);
         let (session, inputs) = &mut sessions[index];
         let output = session.step_delay(entry, delta, inputs)?;
         if output != Output::default() {

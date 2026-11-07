@@ -220,3 +220,56 @@ fn a_primed_hosted_session_skips_only_its_primed_walk_index() {
     );
     assert!(listener.prime_hosted(8, 0).is_err(), "no such session");
 }
+
+/// World time (ms) of walk `tick`, as `run` advances to it.
+fn tick_ms(tick: u64) -> u64 {
+    (tick * 1000).div_ceil(30)
+}
+
+/// A session primed while the world clock runs: the pass after the prime is
+/// due several walks (the 50 ms world loop's two, or a catch-up after a
+/// deferred pass), and the primed session runs none at or before its primed
+/// one, so its time never goes back. The co-walked loop keeps the merged
+/// walk's cadence through the launch tick.
+#[test]
+fn a_session_primed_on_a_running_clock_never_runs_earlier_walks() {
+    // The world loop's two walks [32, 33]: the lone loop (7) fires at 3, 6,
+    // ..., 33, and the new session (8) starts at 33.
+    let mut listener = PlayerListener::new(100);
+    listener.scoring = Some(Arc::new(crate::scoring::tests::content()));
+    host(&mut listener, 7);
+    let alone = run(&mut listener, 0, 32, &[7]);
+    assert_eq!(alone[0].last(), Some(&30), "{alone:?}");
+    host(&mut listener, 8);
+    listener.prime_hosted(8, tick_ms(33)).unwrap();
+    assert_eq!(listener.scoring_state.hosted[&8].primed, Some(33));
+    let seven = count(&listener, 7);
+    listener.advance_scoring(tick_ms(33)).unwrap();
+    assert_eq!(count(&listener, 7), seven + 1, "the loop fires in walk 33");
+    let after = run(&mut listener, 34, 12, &[7, 8]);
+    // 8: walks 33 (its prime), 34, 35; running walk 32 after its prime would
+    // make it fire at 34. 7: its entry re-appended in walk 33 is visited in
+    // that walk because 8's entries follow it (the tail rule counts the
+    // primed session), so it fires every second tick at once; leaving 8 out
+    // of the tail rule would make that period 3 (36).
+    assert_eq!(after[1][0], 35, "{after:?}");
+    assert_eq!(after[0][0], 35, "{after:?}");
+    for ticks in &after {
+        assert!(periods(ticks).iter().all(|&p| p == 2), "{after:?}");
+    }
+
+    // A catch-up list (walks 31..=36, as after passes deferred by pending
+    // outbound entries): the session primed at 36 runs none of 31..=35.
+    let mut listener = PlayerListener::new(100);
+    listener.scoring = Some(Arc::new(crate::scoring::tests::content()));
+    host(&mut listener, 7);
+    run(&mut listener, 0, 31, &[7]);
+    host(&mut listener, 8);
+    listener.prime_hosted(8, tick_ms(36)).unwrap();
+    let seven = count(&listener, 7);
+    listener.advance_scoring(tick_ms(36)).unwrap();
+    assert_eq!(count(&listener, 7), seven + 2, "7 fires in walks 33 and 36");
+    assert_eq!(count(&listener, 8), 0, "8 ran only its primed walk 36");
+    let after = run(&mut listener, 37, 6, &[8]);
+    assert_eq!(after[0][0], 38, "{after:?}");
+}

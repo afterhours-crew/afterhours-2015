@@ -242,7 +242,9 @@ pub(super) struct Hosted {
     /// (older ones are dropped).
     pub outputs: VecDeque<(f64, Output)>,
     /// The world grid tick `PlayerListener::prime_hosted` already ran at
-    /// the session's start: the world pass leaves the session out of it.
+    /// the session's start: the world pass leaves the session out of it and
+    /// of every earlier tick still due (`covered_by_prime`), and keeps its
+    /// last delay entry in that tick's tail rule.
     pub primed: Option<u64>,
 }
 impl std::fmt::Debug for Hosted {
@@ -263,6 +265,13 @@ impl Hosted {
         }
         self.outputs.push_back((tick_ms, output));
     }
+
+    /// Whether the world walk of `tick_ms` is the one `prime_hosted` already
+    /// ran for this session or one before it, which predates its start: the
+    /// world pass runs neither on it.
+    pub fn covered_by_prime(&self, tick_ms: f64) -> bool {
+        self.primed.is_some_and(|tick| grid_tick(tick_ms) <= tick)
+    }
 }
 /// Bound on undrained hosted outputs (two seconds of ticks).
 const MAX_HOSTED_OUTPUTS: usize = 60;
@@ -274,8 +283,10 @@ impl PlayerListener {
     /// update in the same pass: the activities' drift main logic is created
     /// with the core's chain after its launch-tick update (E1285 DC-c). The
     /// world pass then leaves the session out of that tick (its queries and
-    /// the shared walk), so the tick is not run twice; it walks the shared
-    /// order from the next tick. Priming only the queries would split the
+    /// the shared walk, where its last entry still counts for the tail rule)
+    /// and out of any earlier tick still due, so no tick runs twice or out
+    /// of order; it walks the shared order from the next tick. Priming only
+    /// the queries would split the
     /// tick: its walk resets a value the queries report, which reads as a
     /// bank (installed drift corner: a 107-point bank at the launch).
     pub(super) fn prime_hosted(
@@ -2440,8 +2451,11 @@ impl PlayerListener {
                 .hosted
                 .get_mut(participant)
                 .ok_or(replication::Error::Shape)?;
-            // Its start already ran this whole tick.
-            if hosted.primed == Some(grid_tick(tick_ms)) {
+            // Its start already ran this whole tick, and a session started at
+            // that tick never runs an earlier one (a running clock's due list
+            // can hold the ticks before it, or a catch-up after a deferred
+            // pass): its time only moves forward.
+            if hosted.covered_by_prime(tick_ms) {
                 continue;
             }
             let output = hosted
@@ -2455,6 +2469,10 @@ impl PlayerListener {
         // `scopes.len()` on).
         let mut scopes: Vec<Option<Result<Scope, u16>>> = Vec::new();
         let mut hosted_scopes: Vec<u16> = Vec::new();
+        // The last delay entry of the sessions primed at this tick: they are
+        // not walked again, but they stay in the tail rule so the others keep
+        // the merged walk's cadence.
+        let mut settled_tail: Option<u64> = None;
         let outputs = {
             let mut sessions: Vec<(&mut Session, &Inputs)> = Vec::new();
             for (&participant, live) in state.live.iter_mut() {
@@ -2489,13 +2507,21 @@ impl PlayerListener {
                     continue;
                 };
                 if hosted.primed == Some(grid_tick(tick_ms)) {
+                    settled_tail = settled_tail.max(hosted.session.last_delay());
+                    continue;
+                }
+                if hosted.covered_by_prime(tick_ms) {
                     continue;
                 }
                 hosted_scopes.push(participant);
                 sessions.push((&mut hosted.session, inputs));
             }
-            nfs_world::scoring::interpreter::walk_delays(&mut sessions, TICK_SECONDS)
-                .map_err(fail("delay walk"))?
+            nfs_world::scoring::interpreter::walk_delays_after_settled(
+                &mut sessions,
+                TICK_SECONDS,
+                settled_tail,
+            )
+            .map_err(fail("delay walk"))?
         };
         for (index, output) in outputs {
             if let Some(hosted) = index.checked_sub(scopes.len()) {

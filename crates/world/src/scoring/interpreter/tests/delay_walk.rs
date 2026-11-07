@@ -155,6 +155,89 @@ fn a_half_second_one_shot_fires_on_its_sixteenth_walk() {
     assert_eq!(fired[0], [15]);
 }
 
+/// How the late session of `late_start` takes part in the walk of its
+/// start tick.
+#[derive(Clone, Copy, PartialEq)]
+enum Late {
+    /// Walked with the others (the merged native walk).
+    Merged,
+    /// Its own whole tick ran at its start; the walk skips it but counts its
+    /// last entry for the tail rule (`walk_delays_after_settled`).
+    Settled,
+    /// Its own whole tick ran at its start and the walk ignores it.
+    Left,
+}
+
+/// A lone 0.1 s loop from tick 0 and a 1 s one-shot started before walk
+/// `start`; the ticks at which each fired.
+fn late_start(start: usize, late: Late) -> Vec<Vec<usize>> {
+    let sequence = Sequence::new();
+    let mut lone = Session::new(program(0.1, true)).unwrap();
+    let mut other = Session::new(program(1.0, false)).unwrap();
+    lone.share_delay_sequence(&sequence).unwrap();
+    other.share_delay_sequence(&sequence).unwrap();
+    let input = inputs();
+    lone.start(&input).unwrap();
+    let mut fired = vec![Vec::new(), Vec::new()];
+    for tick in 0..60 {
+        let before = [
+            count(&lone),
+            if other.started() { count(&other) } else { 0 },
+        ];
+        lone.tick_queries(TICK, &input).unwrap();
+        let mut settled = None;
+        if tick == start {
+            other.start(&input).unwrap();
+            if late == Late::Merged {
+                other.tick_queries(TICK, &input).unwrap();
+            } else {
+                other.tick(TICK, &input).unwrap();
+                settled = (late == Late::Settled)
+                    .then(|| other.last_delay())
+                    .flatten();
+            }
+        } else if other.started() {
+            other.tick_queries(TICK, &input).unwrap();
+        }
+        let walk_other = other.started() && (tick != start || late == Late::Merged);
+        let mut walked: Vec<(&mut Session, &Inputs)> = vec![(&mut lone, &input)];
+        if walk_other {
+            walked.push((&mut other, &input));
+        }
+        walk_delays_after_settled(&mut walked, TICK, settled).unwrap();
+        if count(&lone) != before[0] {
+            fired[0].push(tick);
+        }
+        if other.started() && count(&other) != before[1] {
+            fired[1].push(tick);
+        }
+    }
+    fired
+}
+
+#[test]
+fn a_session_settled_at_its_start_keeps_the_others_merged_cadence() {
+    // The lone loop fires at 2, 5, ...: a session starting at 5 follows
+    // its entry, so the merged walk visits the loop's re-appended entry in
+    // walk 5 and that period shortens to 2 (later re-appended entries follow
+    // the one-shot's again: 3).
+    let merged = late_start(5, Late::Merged);
+    assert_eq!(&merged[0][..4], [2, 5, 7, 10], "{merged:?}");
+    assert_eq!(late_start(5, Late::Settled), merged);
+    // Leaving the settled session out of the tail rule ends walk 5 at the
+    // loop's entry: that period stays 3, one tick later than merged.
+    let left = late_start(5, Late::Left);
+    assert_eq!(&left[0][..4], [2, 5, 8, 11], "{left:?}");
+    assert_eq!(left[1], merged[1], "the late session itself is unchanged");
+    // A start in a tick where the loop does not fire changes nothing.
+    for start in [3, 4, 6] {
+        assert_eq!(
+            late_start(start, Late::Settled),
+            late_start(start, Late::Merged)
+        );
+    }
+}
+
 #[test]
 fn sessions_on_different_sequences_cannot_share_a_walk() {
     let input = inputs();
