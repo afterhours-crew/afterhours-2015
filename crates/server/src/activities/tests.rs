@@ -230,6 +230,7 @@ impl Driver {
                 self.participant,
                 at(RUNS, serializer),
                 self.now,
+                self.now,
             )
             .unwrap();
         self.events.extend(events.iter().copied());
@@ -278,7 +279,13 @@ impl Driver {
     fn cross_the_line_at(&mut self, seconds: f64) -> Vec<Event> {
         let events = self
             .runs
-            .checkpoint(&self.content, self.participant, at(RUNS, 6), seconds)
+            .checkpoint(
+                &self.content,
+                self.participant,
+                at(RUNS, 6),
+                seconds,
+                self.now,
+            )
             .unwrap();
         self.events.extend(events.iter().copied());
         events
@@ -462,7 +469,7 @@ fn checkpoints_out_of_order_or_outside_the_main_state_are_ignored() {
     assert!(
         driver
             .runs
-            .checkpoint(&driver.content, 6, at(RUNS, 5), driver.now)
+            .checkpoint(&driver.content, 6, at(RUNS, 5), driver.now, driver.now)
             .unwrap()
             .is_empty()
     );
@@ -676,6 +683,57 @@ fn finish_waits_half_a_second_from_the_crossing_time() {
     let crossing = late.now - 0.7;
     late.cross_the_line_at(crossing);
     assert!(matches!(late.tick().as_slice(), [Event::Finished { .. }]));
+}
+
+/// A crossing time ahead of its processing (a client clock offset or a
+/// malformed report; every official crossing lies before it) anchors the
+/// hold at the processing time: the finish comes 0.5 s after the report,
+/// not 0.5 s after the claimed time, and the progress call keeps the
+/// reported time.
+#[test]
+fn a_crossing_time_in_the_future_holds_from_its_processing() {
+    let mut driver = Driver::new(5);
+    driver.cross(at(RUNS, 1), true);
+    driver.tick();
+    driver.tick();
+    driver.sample = Some(moving(30.));
+    driver.run_for(4.1);
+    driver.cross(at(RUNS, 1), false);
+    for serializer in 4..=5 {
+        driver.run_for(6.);
+        driver.checkpoint(serializer);
+    }
+    driver.run_for(6.);
+    let processed = driver.now;
+    let claimed = processed + 3.;
+    let since = driver.since();
+    let events = driver.cross_the_line_at(claimed);
+    let [
+        Event::Checkpoint {
+            passed: 3, time_ms, ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("the last checkpoint")
+    };
+    assert_eq!(*time_ms, ((claimed - since) * 1000.) as u32);
+    let mut finished_at = None;
+    while finished_at.is_none() {
+        assert!(driver.now < processed + 1., "no finish");
+        if driver
+            .tick()
+            .iter()
+            .any(|e| matches!(e, Event::Finished { .. }))
+        {
+            finished_at = Some(driver.now);
+        }
+    }
+    let finished_at = finished_at.unwrap();
+    assert!(
+        finished_at >= processed + FINISH_HOLD_S
+            && finished_at <= processed + FINISH_HOLD_S + 1. / 30. + 1e-9,
+        "{finished_at} after {processed}"
+    );
 }
 
 /// A collision report during the hold disqualifies (the main state, its
@@ -922,14 +980,15 @@ fn two_participants_have_independent_notifications_and_holds() {
     }
     for serializer in 4..=5 {
         for p in [1, 2] {
-            runs.checkpoint(&content, p, at(RUNS, serializer), now)
+            runs.checkpoint(&content, p, at(RUNS, serializer), now, now)
                 .unwrap();
         }
     }
-    // The last crossings 0.2 s apart.
-    let first = now;
-    runs.checkpoint(&content, 1, at(RUNS, 6), first).unwrap();
-    runs.checkpoint(&content, 2, at(RUNS, 6), first + 0.2)
+    // The last crossings 0.2 s apart, both processed now.
+    let first = now - 0.2;
+    runs.checkpoint(&content, 1, at(RUNS, 6), first, now)
+        .unwrap();
+    runs.checkpoint(&content, 2, at(RUNS, 6), first + 0.2, now)
         .unwrap();
     let mut finished = BTreeMap::new();
     for _ in 0..12 {
@@ -1344,7 +1403,7 @@ fn installed_every_speed_run_runs_start_to_finish() {
                     now += tick;
                     events.extend(step(&mut runs, now, moving, false));
                 }
-                events.extend(runs.checkpoint(&content, 1, *checkpoint, now).unwrap());
+                events.extend(runs.checkpoint(&content, 1, *checkpoint, now, now).unwrap());
                 from = *point;
             }
             let outro_end = now + FINISH_HOLD_S + f64::from(rules.outro_seconds) + 0.2;

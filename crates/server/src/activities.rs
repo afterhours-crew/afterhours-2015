@@ -899,13 +899,19 @@ impl Runs {
     /// advances it; the last one queues the finish at its crossing time
     /// (`seconds`, on the replication clock), and the main state ends at
     /// the first tick `FINISH_HOLD_S` after it (`advance`). A repeated or
-    /// late report of the last checkpoint finds the route done.
+    /// late report of the last checkpoint finds the route done. Every
+    /// official crossing lies before its processing (E1285 SR-a..d), so a
+    /// crossing time ahead of the processing time `now` (a client clock
+    /// offset or a malformed report) anchors the hold at `now`, with a WARN:
+    /// the main state then ends at most `FINISH_HOLD_S` after the report.
+    /// The progress call keeps the reported time.
     pub fn checkpoint(
         &mut self,
         content: &Content,
         participant: u16,
         checkpoint: Endpoint,
         seconds: f64,
+        now: f64,
     ) -> Result<Vec<Event>, Error> {
         let Some((activity, index)) = content.checkpoint_at(checkpoint) else {
             return Ok(vec![]);
@@ -933,7 +939,17 @@ impl Runs {
         // times 1000.
         let time_ms = ((seconds - *since).max(0.) * 1000.).min(f64::from(u32::MAX)) as u32;
         if *next == activity.checkpoints.len() {
-            *finishing = Some(seconds);
+            if seconds > now {
+                tracing::warn!(
+                    producer = "speed-run finish",
+                    reason = "crossing time ahead of its processing",
+                    participant,
+                    crossing = seconds,
+                    now,
+                    "finish hold anchored at the processing time"
+                );
+            }
+            *finishing = Some(seconds.min(now));
         }
         Ok(vec![Event::Checkpoint {
             key: run.key,

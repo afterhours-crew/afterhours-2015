@@ -372,7 +372,7 @@ impl PlayerListener {
             };
             for event in state
                 .runs
-                .checkpoint(content, participant, checkpoint, seconds)?
+                .checkpoint(content, participant, checkpoint, seconds, now)?
             {
                 events.push((participant, event));
             }
