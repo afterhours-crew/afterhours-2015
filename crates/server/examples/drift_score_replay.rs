@@ -1177,7 +1177,12 @@ mod oracle {
 /// banks per category. Chain values are judged within
 /// `max(abs, rel * |official|)`; bank integers, their count and order with
 /// zero tolerance. The official tolerance leaves every banked chain's integer
-/// unchanged; that margin check belongs to the research lane.
+/// unchanged; that margin check belongs to the research lane. An oracle may
+/// also record, per negative control, the chains it must fail
+/// (`negative_controls`) and every chain's worst `|ours - official| /
+/// tolerance` under it (`negative_control_margins`): the controls then
+/// require exactly that set, and every run prints its own per-chain margins
+/// beside the recorded ones.
 #[cfg(test)]
 mod oracle_e1285 {
     use super::oracle::{number, run};
@@ -1213,28 +1218,149 @@ mod oracle_e1285 {
         Some((game, oracle))
     }
 
-    /// Every check the oracle asserts, in order: chain values, then banks.
-    /// The first failure is returned, naming the chain and tick or the bank
-    /// and category.
-    fn check(records: &[Json], oracle: &Json) -> Result<(), String> {
+    /// The chain verdict of one run: the chains with an observed tick
+    /// outside `max(abs, rel * |official|)` (sorted), the first such tick's
+    /// message, and every chain's worst `|ours - official| / tolerance`.
+    #[derive(Debug, Default, PartialEq)]
+    struct Chains {
+        failing: Vec<u64>,
+        first: Option<String>,
+        worst: BTreeMap<u64, f64>,
+    }
+
+    /// Judge every observed chain tick (rep-chain0 SPEC 5.2.1). An oracle row
+    /// whose official value lies outside its own `[lo, hi]` is an error.
+    fn chains(records: &[Json], oracle: &Json) -> Result<Chains, String> {
         let origin = oracle["spec"]["tick_origin_ms"].as_f64().unwrap_or(0.0);
         let tick = |t_ms: f64| ((t_ms - origin) / TICK_MS).round() as i64;
         let tolerance = &oracle["tolerance"];
         let abs = tolerance["abs"].as_f64().ok_or("tolerance abs")?;
         let rel = tolerance["rel"].as_f64().ok_or("tolerance rel")?;
-        let mut chain: Vec<(i64, f64)> = Vec::new();
+        let chain: Vec<(i64, f64)> = records
+            .iter()
+            .filter(|r| r["session"] == "driving" && r["name"] == CHAIN.0 && r["node"] == CHAIN.1)
+            .filter_map(|r| Some((tick(r["t_ms"].as_f64()?), number(r)?)))
+            .collect();
+        let mut out = Chains::default();
+        for c in oracle["chains"].as_array().ok_or("chains")? {
+            let id = c["chain"].as_u64().ok_or("chain id")?;
+            let worst = out.worst.entry(id).or_insert(0.0);
+            for row in c["ticks"].as_array().ok_or("ticks")? {
+                let h = row[0].as_i64().ok_or("tick")?;
+                let [official, lo, hi] = [1, 2, 3].map(|i| row[i].as_f64().unwrap_or(f64::NAN));
+                let tol = (rel * official.abs()).max(abs);
+                if !(lo - tol <= official && official <= hi + tol) {
+                    return Err(format!(
+                        "oracle chain {id} tick {h}: official {official} outside [{lo}, {hi}]"
+                    ));
+                }
+                // Our latest value at or before the observed host tick.
+                let ours = chain
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| *k <= h)
+                    .map_or(0.0, |(_, v)| *v);
+                *worst = worst.max((ours - official).abs() / tol);
+                if (ours - official).abs() > tol {
+                    out.first.get_or_insert_with(|| {
+                        format!(
+                            "chain {id} tick {h}: ours {ours} against official {official} \
+                             (tolerance {tol})"
+                        )
+                    });
+                    if !out.failing.contains(&id) {
+                        out.failing.push(id);
+                    }
+                }
+            }
+        }
+        out.failing.sort_unstable();
+        Ok(out)
+    }
+
+    /// Every chain with an observed tick outside the tolerance, sorted.
+    fn chain_failures(records: &[Json], oracle: &Json) -> Result<Vec<u64>, String> {
+        Ok(chains(records, oracle)?.failing)
+    }
+
+    /// Every check the oracle asserts, in order: chain values, then banks.
+    /// The first failure is returned, naming the chain and tick or the bank
+    /// and category.
+    fn check(records: &[Json], oracle: &Json) -> Result<(), String> {
+        if let Some(first) = chains(records, oracle)?.first {
+            return Err(first);
+        }
+        bank_failures(records, oracle)
+    }
+
+    /// The verdict of a negative control on its records. When the oracle
+    /// records the control's failing chains (`negative_controls[key]`), ours
+    /// must be exactly that set; without the field the check must fail with
+    /// an error `legacy` accepts (the assertion before the oracle carried
+    /// the sets).
+    fn control(
+        records: &[Json],
+        oracle: &Json,
+        key: &str,
+        legacy: fn(&str) -> bool,
+    ) -> Result<Vec<u64>, String> {
+        let failing = chain_failures(records, oracle)?;
+        if let Some(expected) = oracle.get("negative_controls").and_then(|c| c.get(key)) {
+            let mut expected: Vec<u64> = expected
+                .as_array()
+                .ok_or_else(|| format!("oracle negative_controls {key}"))?
+                .iter()
+                .map(|v| {
+                    v.as_u64()
+                        .ok_or_else(|| format!("oracle negative_controls {key}"))
+                })
+                .collect::<Result<_, _>>()?;
+            expected.sort_unstable();
+            expected.dedup();
+            return if failing == expected {
+                Ok(failing)
+            } else {
+                Err(format!(
+                    "{key}: failing chains {failing:?} against the oracle's {expected:?}"
+                ))
+            };
+        }
+        match check(records, oracle) {
+            Ok(()) => Err(format!("{key}: the oracle accepted it")),
+            Err(error) if legacy(&error) => Ok(failing),
+            Err(error) => Err(format!("{key}: {error}")),
+        }
+    }
+
+    /// Print, after an `oracle executed:` line, the run's failing chains and
+    /// every chain's worst `|ours - official| / tolerance`, with the margin
+    /// the oracle recorded for this run (`negative_control_margins[run]`)
+    /// when it carries one, so a passing chain drifting toward 1 shows. One
+    /// self-describing line each (tests run in parallel).
+    fn report(records: &[Json], oracle: &Json, run: &str) -> Result<(), String> {
+        let chains = chains(records, oracle)?;
+        println!("oracle chains: run={run} failing={:?}", chains.failing);
+        let recorded = &oracle["negative_control_margins"][run];
+        for (chain, worst) in &chains.worst {
+            match recorded[chain.to_string()].as_f64() {
+                Some(margin) => println!(
+                    "oracle chain margin: run={run} chain={chain} worst={worst:.6} \
+                     recorded={margin:.6}"
+                ),
+                None => println!("oracle chain margin: run={run} chain={chain} worst={worst:.6}"),
+            }
+        }
+        Ok(())
+    }
+
+    /// The bank checks, in order; the first failure is returned.
+    fn bank_failures(records: &[Json], oracle: &Json) -> Result<(), String> {
         // Award groups in output order, each at one time.
         let mut banks: Vec<(f64, Vec<BankAward>)> = Vec::new();
         for r in records.iter().filter(|r| r["session"] == "driving") {
             let Some(t) = r["t_ms"].as_f64() else {
                 continue;
             };
-            if r["name"] == CHAIN.0
-                && r["node"] == CHAIN.1
-                && let Some(v) = number(r)
-            {
-                chain.push((tick(t), v));
-            }
             if let Some(amount) = r["award"].as_i64() {
                 let award = (
                     r["category"].as_str().unwrap_or("none").to_owned(),
@@ -1247,32 +1373,6 @@ mod oracle_e1285 {
                         return Err(format!("award at {t} ms after a bank at {at} ms"));
                     }
                     _ => banks.push((t, vec![award])),
-                }
-            }
-        }
-        for c in oracle["chains"].as_array().ok_or("chains")? {
-            for row in c["ticks"].as_array().ok_or("ticks")? {
-                let h = row[0].as_i64().ok_or("tick")?;
-                let [official, lo, hi] = [1, 2, 3].map(|i| row[i].as_f64().unwrap_or(f64::NAN));
-                let tol = (rel * official.abs()).max(abs);
-                if !(lo - tol <= official && official <= hi + tol) {
-                    return Err(format!(
-                        "oracle chain {} tick {h}: official {official} outside [{lo}, {hi}]",
-                        c["chain"]
-                    ));
-                }
-                // Our latest value at or before the observed host tick.
-                let ours = chain
-                    .iter()
-                    .rev()
-                    .find(|(k, _)| *k <= h)
-                    .map_or(0.0, |(_, v)| *v);
-                if (ours - official).abs() > tol {
-                    return Err(format!(
-                        "chain {} tick {h}: ours {ours} against official {official} \
-                         (tolerance {tol})",
-                        c["chain"]
-                    ));
                 }
             }
         }
@@ -1329,6 +1429,7 @@ mod oracle_e1285 {
         };
         println!("oracle executed: E1285 chains and banks");
         let records = run(&game, &oracle, Settings::default());
+        report(&records, &oracle, "default").unwrap();
         check(&records, &oracle).unwrap();
         // Negative control: one Style point more in bank 0 must be refused.
         let mut wrong = oracle.clone();
@@ -1338,7 +1439,9 @@ mod oracle_e1285 {
     }
 
     /// Negative control: without the keyframed body step (the report's own
-    /// pose), an observed chain tick leaves the tolerance.
+    /// pose), observed chain ticks leave the tolerance: exactly the chains
+    /// the oracle records for `REPLAY_POSE=report` (rep-chain0 oracle-r3:
+    /// 2, 4, 6, 7, 8, 9), or, for an oracle without the sets, a chain error.
     #[test]
     fn e1285_oracle_rejects_the_pose_without_the_keyframe_step() {
         let Some((game, oracle)) = load() else {
@@ -1350,11 +1453,17 @@ mod oracle_e1285 {
             ..Settings::default()
         };
         let records = run(&game, &oracle, settings);
-        let error = check(&records, &oracle).expect_err("the oracle must reject it");
-        assert!(error.starts_with("chain "), "{error}");
+        report(&records, &oracle, "REPLAY_POSE=report").unwrap();
+        control(&records, &oracle, "REPLAY_POSE=report", |e| {
+            e.starts_with("chain ")
+        })
+        .unwrap();
     }
 
-    /// Negative control: the pose of the newest report (no one-tick lag).
+    /// Negative control: the pose of the newest report (no one-tick lag)
+    /// fails exactly the chains the oracle records for
+    /// `REPLAY_POSE=latest` (oracle-r3: all 11), or, for an oracle without
+    /// the sets, the check fails.
     #[test]
     fn e1285_oracle_rejects_the_pose_without_the_lag() {
         let Some((game, oracle)) = load() else {
@@ -1366,7 +1475,8 @@ mod oracle_e1285 {
             ..Settings::default()
         };
         let records = run(&game, &oracle, settings);
-        check(&records, &oracle).expect_err("the oracle must reject it");
+        report(&records, &oracle, "REPLAY_POSE=latest").unwrap();
+        control(&records, &oracle, "REPLAY_POSE=latest", |_| true).unwrap();
     }
 
     // Portable checks of the oracle rules on constructed records.
@@ -1500,5 +1610,123 @@ mod oracle_e1285 {
         short["banks_speed"] = json!([0]);
         let error = check(&records(), &short).unwrap_err();
         assert_eq!(error, "oracle bank arrays differ in length");
+    }
+
+    /// Four chains, each observed at one host tick: chain n at tick 10(n+1)
+    /// with official value n + 1.
+    fn four_chains() -> Json {
+        let chains: Vec<Json> = (0..4u64)
+            .map(|n| {
+                let official = (n + 1) as f64;
+                json!({"chain": n, "ticks": [[10 * (n + 1), official, official - 0.5,
+                                              official + 0.5]]})
+            })
+            .collect();
+        json!({"format": FORMAT, "spec": {"tick_origin_ms": 0.0},
+               "tolerance": {"abs": 1e-3, "rel": 1e-5}, "chains": chains})
+    }
+
+    /// Our values at ticks 10, 20, 30 and 40: chains 1 and 3 off by 0.01,
+    /// chain 2 off by 0.0009 (inside 1e-3).
+    fn four_records() -> Vec<Json> {
+        vec![
+            chain_at(10, "driving", 1.0),
+            chain_at(20, "driving", 2.01),
+            chain_at(30, "driving", 3.0009),
+            chain_at(40, "driving", 4.01),
+        ]
+    }
+
+    /// rep-chain0 SPEC 6.1 C1.
+    #[test]
+    fn chain_failures_lists_every_failing_chain() {
+        let oracle = four_chains();
+        assert_eq!(chain_failures(&four_records(), &oracle), Ok(vec![1, 3]));
+        let verdict = chains(&four_records(), &oracle).unwrap();
+        // The check still names the first failing tick only.
+        assert!(
+            verdict
+                .first
+                .as_deref()
+                .is_some_and(|e| e.starts_with("chain 1 tick 20: ours")),
+            "{verdict:?}"
+        );
+        assert_eq!(
+            check(&four_records(), &oracle),
+            Err(verdict.first.clone().unwrap())
+        );
+        // Worst |ours - official| / tolerance per chain: about 0, 10, 0.9, 10.
+        let worst: Vec<f64> = verdict.worst.values().copied().collect();
+        assert_eq!(
+            verdict.worst.keys().copied().collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+        assert!(
+            worst[0] < 1e-3 && worst[2] > 0.8 && worst[2] < 1.0,
+            "{worst:?}"
+        );
+        assert!(worst[1] > 9.0 && worst[3] > 9.0, "{worst:?}");
+        // Repeated failing ticks of one chain list it once.
+        let mut oracle_twice = oracle.clone();
+        oracle_twice["chains"][1]["ticks"] = json!([[20, 2.0, 1.5, 2.5], [25, 2.0, 1.5, 2.5]]);
+        assert_eq!(
+            chain_failures(&four_records(), &oracle_twice),
+            Ok(vec![1, 3])
+        );
+        // Every value within the tolerance: nothing fails.
+        let mut exact = four_records();
+        exact[1] = chain_at(20, "driving", 2.0);
+        exact[3] = chain_at(40, "driving", 4.0);
+        assert_eq!(chain_failures(&exact, &oracle), Ok(vec![]));
+        // A row whose official value lies outside its own bounds.
+        let mut inconsistent = oracle;
+        inconsistent["chains"][2]["ticks"][0][3] = json!(2.9);
+        let error = chain_failures(&four_records(), &inconsistent).unwrap_err();
+        assert!(error.starts_with("oracle chain 2 tick 30"), "{error}");
+    }
+
+    /// rep-chain0 SPEC 6.1 C2: a control is judged by the oracle's failing
+    /// set when it carries one, by the earlier assertion otherwise.
+    #[test]
+    fn controls_compare_with_the_oracle_sets() {
+        let key = "REPLAY_POSE=report";
+        let chain_error = |e: &str| e.starts_with("chain ");
+        let mut oracle = four_chains();
+        oracle["negative_controls"] =
+            json!({"REPLAY_POSE=report": [3, 1], "REPLAY_POSE=latest": [0, 1, 2, 3]});
+        assert_eq!(
+            control(&four_records(), &oracle, key, chain_error),
+            Ok(vec![1, 3])
+        );
+        // A missing failing chain, and an extra one.
+        let mut missing = four_records();
+        missing[3] = chain_at(40, "driving", 4.0);
+        let error = control(&missing, &oracle, key, chain_error).unwrap_err();
+        assert_eq!(
+            error,
+            "REPLAY_POSE=report: failing chains [1] against the oracle's [1, 3]"
+        );
+        let mut extra = four_records();
+        extra[0] = chain_at(10, "driving", 1.5);
+        let error = control(&extra, &oracle, key, chain_error).unwrap_err();
+        assert!(error.contains("[0, 1, 3] against"), "{error}");
+        // Each control reads its own set.
+        assert!(control(&four_records(), &oracle, "REPLAY_POSE=latest", |_| true).is_err());
+        // Without the sets: the check must fail, with a chain error for this
+        // control; passing records are refused.
+        let error = control(&records(), &constructed(), key, chain_error).unwrap_err();
+        assert_eq!(error, "REPLAY_POSE=report: the oracle accepted it");
+        let mut off = records();
+        off[1] = chain_at(12, "driving", 2.502);
+        assert_eq!(control(&off, &constructed(), key, chain_error), Ok(vec![0]));
+        // A bank error is not the chain error this control expects.
+        let mut bank = constructed();
+        bank["banks_style"][0] = json!(101);
+        let error = control(&records(), &bank, key, chain_error).unwrap_err();
+        assert!(
+            error.starts_with("REPLAY_POSE=report: bank 0 Style"),
+            "{error}"
+        );
+        assert_eq!(control(&records(), &bank, key, |_| true), Ok(vec![]));
     }
 }
