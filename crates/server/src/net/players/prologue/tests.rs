@@ -317,7 +317,7 @@ fn attach_location_service(listener: &mut PlayerListener) {
 fn request(endpoint: Endpoint, participant: u16, method: u32) -> BitWriter {
     request_with_padding(endpoint, participant, method, client_padding() as u8)
 }
-pub(super) fn native_completion(call: Completed) -> BitWriter {
+pub(in crate::net::players) fn native_completion(call: Completed) -> BitWriter {
     let wire = call.encode().unwrap();
     let mut padded = BitWriter::new();
     padded
@@ -359,7 +359,7 @@ fn packet(sequence: u8, index: u8, body: BitSpan<'_>) -> BitWriter {
         .build()
         .unwrap()
 }
-pub(super) fn send(
+pub(in crate::net::players) fn send(
     listener: &mut PlayerListener,
     sequence: u8,
     index: u8,
@@ -399,7 +399,7 @@ pub(in crate::net::players) fn send_all(listener: &mut PlayerListener) -> Vec<Ho
     }
     sent
 }
-pub(super) fn drain(listener: &mut PlayerListener) {
+pub(in crate::net::players) fn drain(listener: &mut PlayerListener) {
     listener.outbound.sections.clear();
     listener.outbound.rpcs.clear();
     listener.pending_content.clear();

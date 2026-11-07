@@ -428,6 +428,17 @@ mod tests {
             (64, 21_758_796)
         );
         assert!(content.fallback_seconds > 0. && content.fallback_seconds <= 600.);
+        // Its `Enabled` is build01 #6 syncedand (main ghost field 150; the
+        // content crate's installed synced-bool test pins the index).
+        let enabled = content.data.enabled.as_ref().unwrap();
+        assert_eq!(
+            (enabled.asset.as_str(), enabled.index),
+            ("gameplay/syncedand", 1)
+        );
+        assert_eq!(
+            enabled.instances.last(),
+            Some(&("gameplay/progression/missionchapters/build01".to_owned(), 6))
+        );
         // The prepared content round-trips through its validated form.
         let json = serde_json::to_string(&content).unwrap();
         let back: Content = serde_json::from_str(&json).unwrap();

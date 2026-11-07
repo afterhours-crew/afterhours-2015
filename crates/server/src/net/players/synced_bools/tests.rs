@@ -11,6 +11,7 @@ use crate::progression::synced_bools::tests::{
     self as fixture, EITHER, GATE, INVITE, OBJECTIVE, OTHER, UNMODELLED,
 };
 use nfs_storage::{InventoryRepository, Timestamp};
+use nfs_world::{participants::HostRpc, sequences::Completed};
 use replication::entity::{Initial as Field, Update as FieldUpdate};
 use std::sync::Arc;
 
@@ -79,7 +80,7 @@ impl Session {
         life.take_garage_bindings();
         life.finish_persistent(|_| true);
         let mut players = listener.players.clone();
-        let mut ghosts = BTreeMap::new();
+        let mut ghosts = listener.logic_ghosts.clone();
         let loaded = listener.persistent.clone().unwrap();
         let progression = listener.progression.clone().unwrap();
         let (sections, _) = listener
@@ -88,6 +89,7 @@ impl Session {
         assert!(!sections.is_empty());
         listener.players = players;
         listener.participants = life;
+        listener.logic_ghosts = ghosts;
         main_root(&listener.players, &progression, self.participant).unwrap()
     }
     /// The Bool initial values of the participant's main root.
@@ -582,4 +584,298 @@ async fn the_boot_entry_selects_the_composite_from_its_synced_field() {
             .participants
             .composite_selected(restarted.participant)
     );
+}
+
+/// Attach a constructed garage composite (objective 30, `Enabled` the gate
+/// field, completion entity 64 / event 21758796 on the main root) whose
+/// sequence is `sequence` and whose Composite State is `state`.
+fn attach_composite(
+    s: &mut Session,
+    sequence: crate::sequence_content::authored::Authored,
+    state: (u32, usize),
+) {
+    let messages = crate::messages::Content {
+        out_driving: vec![nfs_content::messages::out_driving::OutDriving {
+            objective: OBJECTIVE,
+            seconds: 30.,
+            hash: INVITE,
+            manager: 3,
+        }],
+        ..fixture::messages()
+    };
+    let parent = s
+        .progression
+        .construction
+        .blueprint(Branch::Main)
+        .unwrap()
+        .asset();
+    let composite = crate::prologue::composite::Content::for_test(
+        nfs_content::prologue::composite::Composite {
+            objective: OBJECTIVE,
+            sequence: nfs_content::prologue::movies::Sequence {
+                blueprint: "test/garage".into(),
+                reference: nfs_content::scoring::events::Identity {
+                    asset: "test/garage".into(),
+                    index: 1,
+                    instances: vec![],
+                },
+                state,
+            },
+            completion: nfs_world::scoring::event_sync::Binding {
+                entity: 64,
+                event: 21_758_796,
+                node: 0,
+            },
+            enabled: Some(fixture::node(GATE)),
+        },
+        sequence,
+        parent,
+    );
+    s.progression = Arc::new(
+        crate::progression::Content::from_json(&fixture::gated())
+            .unwrap()
+            .with_messages(messages)
+            .with_garage_composite(composite)
+            .unwrap(),
+    );
+    s.listener.progression = Some(s.progression.clone());
+}
+
+/// A root of the prologue fixture's parent asset (30/8/0) for
+/// `participant`: the constructed opening sequence binds its channel there.
+fn opening_parent(listener: &mut PlayerListener, participant: u16) {
+    use replication::entity::{self, creation};
+    let parent = creation::Asset {
+        bundle: 30,
+        type_id: 8,
+        local_index: 0,
+    };
+    let content = creation::Content::new(
+        vec![creation::Catalog::new(30, &[(8, 1), (9, 1)]).unwrap()],
+        vec![(
+            parent,
+            entity::Profile::new(&[entity::Kind::Root, entity::Kind::Rpc]).unwrap(),
+        )],
+    )
+    .unwrap();
+    let serial = nfs_protocol::world::rpc::Serial::new(1).unwrap();
+    listener
+        .players
+        .spawn_entities(
+            vec![creation::Creation {
+                prefix: creation::Prefix {
+                    parent: None,
+                    blueprint: 1,
+                    sub_id: 1,
+                    owner: None,
+                    asset: parent,
+                },
+                body: entity::Body {
+                    initial: Some(vec![
+                        Field::Root {
+                            value: 1,
+                            rpc: entity::Rpc {
+                                selector: 0,
+                                serial,
+                            },
+                            reference: participant,
+                        },
+                        Field::Rpc(entity::Rpc {
+                            selector: 1,
+                            serial,
+                        }),
+                    ]),
+                    updates: vec![Some(FieldUpdate::Noop); 2],
+                },
+            }],
+            &content,
+        )
+        .unwrap();
+}
+
+/// The participant's state calls among `rpcs`, as (selector, call).
+fn state_calls(rpcs: &[HostRpc], participant: u16) -> Vec<(u16, nfs_world::participants::Call)> {
+    rpcs.iter()
+        .filter_map(|r| match r {
+            HostRpc::Participant(n) if n.participant == participant => {
+                Some((n.endpoint.selector, n.call))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn reached(ghost: u16, entity: u32, event: u32, player: u8) -> nfs_world::bits::BitWriter {
+    nfs_world::logic::Message::Reached {
+        event,
+        target: nfs_world::logic::EntityRef { ghost, entity },
+        player,
+    }
+    .encode()
+    .unwrap()
+}
+
+/// The listener-level garage composite (E1288 research round 4, build01
+/// composite appendix 57 review, precondition 3), driven by frames as the
+/// live connection is: with the synced `Enabled` TRUE in the creation the
+/// boot load selects the composite; the waiting sequence's completion
+/// holds Composite State (`89 m1, 88 m0` in one entry that replaces the
+/// waiting ghost with the composite sequence); the composite sequence's
+/// native completion leaves it (`88 m1, 85 m0, 85 m1, 86 m0`, the garage
+/// logic entry after them); the client's EventSync on the main root (entity
+/// 64, event 21758796) then queues exactly one completion of the objective,
+/// and a second EventSync finds no composite and is refused.
+#[tokio::test]
+async fn a_selected_garage_composite_holds_composite_state_and_completes_once() {
+    use crate::net::players::prologue::tests::{drain, native_completion, send};
+    use nfs_world::participants::{Call, Stage};
+    let (listener, _, _) = crate::net::players::prologue::tests::setup();
+    let opening = listener.prologue.as_ref().unwrap().opening.clone();
+    let logic = listener.logic.clone();
+    let (mut listener, participant) = fresh_participant(listener);
+    opening_parent(&mut listener, participant);
+    let mut s = session_with(listener, participant).await;
+    attach_composite(&mut s, opening, (909, 89));
+    // The invitation was read before this session: the gate is open.
+    s.adopt(Session::read(INVITE)).await;
+    // The ordinary garage presentation spawns at the boot entry, as in
+    // production, so its entry can follow the hold.
+    s.listener.logic = logic;
+    let root = s.create();
+    assert_eq!(s.bools(root)[&GATE], Some(true));
+    assert!(s.listener.participants.composite_selected(participant));
+    assert_eq!(
+        s.listener.participants.stage(participant),
+        Some(Stage::LoadingGarage)
+    );
+    let listener = &mut s.listener;
+    let mut sequences = listener.sequences.take().unwrap();
+    PlayerListener::start_sequences(
+        &mut listener.players,
+        &listener.participants,
+        Some(&mut sequences),
+        listener.persona,
+    )
+    .unwrap();
+    let waiting = sequences.ghost(participant).unwrap();
+    listener.world_ms += 300_000;
+    assert_eq!(sequences.poll(listener.world_ms, 1).unwrap().len(), 1);
+    listener.sequences = Some(sequences);
+    drain(listener);
+    // The waiting sequence's completion: Composite State is held.
+    let waited = native_completion(Completed {
+        sequence: waiting,
+        participant,
+    });
+    assert!(send(listener, 0, 47, waited.span()));
+    assert_eq!(
+        listener.participants.stage(participant),
+        Some(Stage::GarageComposite)
+    );
+    let entries: Vec<_> = listener.outbound.entries.iter().cloned().collect();
+    let [(section, rpcs)] = entries.as_slice() else {
+        panic!("one entry: {entries:?}");
+    };
+    assert_eq!(
+        state_calls(rpcs, participant),
+        [(89, Call::Leave), (88, Call::Enter)]
+    );
+    assert_eq!(section.deleted, [waiting]);
+    let sequence = listener.garage_composites[&participant].ghost();
+    assert!(section.records.iter().any(|r| r.id == sequence));
+    assert!(listener.players.objects().get(waiting).is_none());
+    // A repeated waiting completion starts nothing again.
+    drain(listener);
+    send(listener, 1, 47, waited.span());
+    assert!(listener.outbound.entries.is_empty());
+    assert_eq!(
+        listener.participants.stage(participant),
+        Some(Stage::GarageComposite)
+    );
+    // The composite's stop signal, then the client's native completion.
+    let slot = listener
+        .players
+        .local_slot(HOST_SELECTOR as u8, listener.persona, participant)
+        .unwrap();
+    let stop = reached(sequence, 1, 37, slot);
+    assert!(send(listener, 2, 82, stop.span()));
+    assert!(
+        listener
+            .outbound
+            .rpcs
+            .iter()
+            .any(|r| matches!(r, HostRpc::SequenceStop(s) if s.sequence == sequence))
+    );
+    drain(listener);
+    let ack = native_completion(Completed {
+        sequence,
+        participant,
+    });
+    assert!(send(listener, 3, 47, ack.span()));
+    assert_eq!(
+        listener.participants.stage(participant),
+        Some(Stage::Customization)
+    );
+    assert!(listener.players.objects().get(sequence).is_none());
+    let sent: Vec<HostRpc> = listener
+        .outbound
+        .rpcs
+        .iter()
+        .copied()
+        .chain(
+            listener
+                .outbound
+                .entries
+                .iter()
+                .flat_map(|(_, rpcs)| rpcs.iter().copied()),
+        )
+        .collect();
+    assert_eq!(
+        state_calls(&sent, participant),
+        [
+            (88, Call::Leave),
+            (85, Call::Enter),
+            (85, Call::Leave),
+            (86, Call::Enter),
+        ]
+    );
+    // The ordinary garage logic entry follows the Composite leave.
+    let entered = sent
+        .iter()
+        .position(|r| matches!(r, HostRpc::Participant(n) if n.endpoint.selector == 86))
+        .unwrap();
+    assert!(
+        sent[entered..]
+            .iter()
+            .any(|r| matches!(r, HostRpc::Event(_)))
+    );
+    assert!(listener.story_pending.is_empty());
+    // The client's completion EventSync on the main root: one completion.
+    drain(listener);
+    let completion = reached(root, 64, 21_758_796, slot);
+    assert!(send(listener, 4, 82, completion.span()));
+    let world_ms = listener.world_ms;
+    listener.advance_garage_composites(world_ms).unwrap();
+    let queued: Vec<_> = listener
+        .story_pending
+        .iter()
+        .map(|r| r.action.clone())
+        .collect();
+    assert_eq!(
+        queued,
+        [Action::Complete {
+            objective: OBJECTIVE
+        }]
+    );
+    assert!(listener.garage_composites.is_empty());
+    // A second EventSync finds no composite: refused, nothing queued.
+    let (_, warnings) = crate::net::players::test_wire::warnings(|| {
+        send(listener, 5, 82, completion.span());
+        listener.advance_garage_composites(world_ms).unwrap();
+    });
+    assert!(
+        warnings.contains("garage composite completion signal refused"),
+        "{warnings}"
+    );
+    assert_eq!(listener.story_pending.len(), 1);
 }

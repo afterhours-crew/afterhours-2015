@@ -252,6 +252,19 @@ fn installed_main_synced_bools_pin_the_wire_fields_and_the_build01_gate() {
             Fact::Active(BUILD_FMV02),
         ])
     );
+    // An And of the two, exactly the out-driving sender's read (the server
+    // attaches the composite only with this field; asserted above for the
+    // sender: hash 1646500844 on the normal manager, objective BuildFMV02).
+    for (read, active) in [(false, false), (false, true), (true, false), (true, true)] {
+        let value = main.bool_conditions()[&150]
+            .evaluate(|f| match f {
+                Fact::MessageRead { .. } => Some(read),
+                Fact::Active(_) => Some(active),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(value, read && active);
+    }
     // The prologue's composite has no synced `Enabled`.
     let intro = crate::prologue::composite::extract(
         &mut index,

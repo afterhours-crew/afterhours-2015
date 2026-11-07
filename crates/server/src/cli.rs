@@ -912,6 +912,13 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         .blueprint(nfs_server::progression::Branch::Intro)
                 })
                 .map(|b| b.asset());
+            let main_parent = progression
+                .as_ref()
+                .and_then(|p| {
+                    p.construction
+                        .blueprint(nfs_server::progression::Branch::Main)
+                })
+                .map(|b| b.asset());
             let intro_items = inventory.as_ref().map(|i| i.item_catalog());
             let map_progression = progression.clone();
             let content = tokio::task::spawn_blocking(move || {
@@ -986,6 +993,27 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         .with_unlocks(unlocks)?
                         .with_chapters(chapters)?
                         .with_reminders(reminders)
+                })();
+                // build01's FMV invitation and the composite video mission it
+                // enables, prepared together (E1288 story-save 5.7.4/5.7.5,
+                // research round 4 build01 composite).
+                let garage_composite = (|| {
+                    let parent = main_parent.ok_or_else(|| {
+                        nfs_content::Error::Content("main participant content missing".into())
+                    })?;
+                    let senders = index.out_driving_messages(
+                        &nfs_server::messages::OUT_DRIVING
+                            .iter()
+                            .map(|name| (*name).to_owned())
+                            .collect(),
+                    )?;
+                    let composite = nfs_server::prologue::composite::Content::prepare_in(
+                        &mut index,
+                        parent,
+                        nfs_server::messages::OUT_DRIVING_COMPOSITE,
+                        nfs_content::prologue::composite::Root::Main,
+                    )?;
+                    Ok::<_, nfs_content::Error>((senders, composite))
                 })();
                 let tutorials = nfs_server::tutorials::Content::prepare(&mut index);
                 let chapters = nfs_server::chapter_notifications::Content::prepare(&mut index);
@@ -1100,7 +1128,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     event,
                     story,
                     hides,
-                    messages,
+                    (messages, garage_composite),
                     tutorials,
                     chapters,
                     collectibles,
@@ -1121,7 +1149,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     event,
                     story,
                     hides,
-                    messages,
+                    (messages, garage_composite),
                     tutorials,
                     chapters,
                     collectibles,
@@ -1207,26 +1235,50 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                                 // Reading the FMV invitation enables build01's
                                 // composite video mission, the only completer
                                 // of BuildFMV02; without that mission running
-                                // in the garage the read invite is a dead end
-                                // (E1288 story-save 5.7.5). The server-side
-                                // composite (garage_composite) exists, but the
-                                // client sends its completion EventSync only
-                                // while the mission's synced `Enabled` (build01
-                                // syncedand #6, a SyncedBool on the main
-                                // progression ghost) is true, and this server
-                                // does not replicate that bool yet; attaching
-                                // the composite would hold every later garage
-                                // entry without a way to complete (research
-                                // round 4 build01 composite, NOTE C6 Addition
-                                // 2 and gap 7). Withheld until it is modelled.
-                                tracing::warn!(
-                                    producer = "out-driving invitation",
-                                    reason = "no composite mission",
-                                    messages = ?nfs_server::messages::OUT_DRIVING,
-                                    "fmv invite withheld: no composite mission"
-                                );
-                                progression =
-                                    Some(Arc::new((*current).clone().with_messages(messages)));
+                                // in the garage the read invite is a dead end,
+                                // so the sender is attached only together with
+                                // the mission (E1288 story-save 5.7.5), and
+                                // the mission only when its `Enabled` is a
+                                // modelled synced Bool of the main progression
+                                // ghost (build01 #6 syncedand, field 150): the
+                                // client's CompareBool reads that replicated
+                                // value when it leaves Composite State before
+                                // it sends the completion EventSync (research
+                                // round 4, synced bools 3.4).
+                                let attached = garage_composite
+                                    .map_err(|error| error.to_string())
+                                    .and_then(|(senders, composite)| {
+                                        (*current)
+                                            .clone()
+                                            .with_messages(
+                                                messages
+                                                    .clone()
+                                                    .with_out_driving(senders)
+                                                    .map_err(|e| e.to_string())?,
+                                            )
+                                            .with_garage_composite(composite)
+                                            .map_err(|e| format!("{e:?}"))
+                                    });
+                                progression = Some(Arc::new(match attached {
+                                    Ok(next) => {
+                                        tracing::info!(
+                                            messages = ?nfs_server::messages::OUT_DRIVING,
+                                            composite = nfs_server::messages::OUT_DRIVING_COMPOSITE,
+                                            "fmv invitation and its garage composite prepared"
+                                        );
+                                        next
+                                    }
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            producer = "out-driving invitation",
+                                            reason = "no composite mission",
+                                            %error,
+                                            messages = ?nfs_server::messages::OUT_DRIVING,
+                                            "fmv invite withheld: no composite mission"
+                                        );
+                                        (*current).clone().with_messages(messages)
+                                    }
+                                }));
                             }
                         }
                         Err(error) => {
