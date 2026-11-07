@@ -269,6 +269,12 @@ pub struct Event {
     /// result analysis pays the cash channel's failed amount).
     #[serde(default)]
     pub failed_cash: Option<i32>,
+    /// A trial's event REP for an attempt that misses its target: the
+    /// `eventreprewards` "other" output of the event's REP reward prefab,
+    /// which the result score logic selects with `Position` 0 (content,
+    /// E1288 O5). None for the other families.
+    #[serde(default)]
+    pub failed_rep: Option<i32>,
     pub game_mode: GameMode,
     pub start_logics: Vec<Layout>,
     pub game_mode_logics: Vec<Layout>,
@@ -1027,7 +1033,8 @@ impl AssetIndex {
         let trial = rewards::trial_cash_channel(&gm_name)
             .map(|channel| rewards::trial_rewards(&mut graph, &gm_binding, channel, rewards))
             .transpose()?;
-        let failed_cash = trial.map(|(failed, _)| failed);
+        let failed_cash = trial.map(|(failed, _)| failed.cash);
+        let failed_rep = trial.map(|(failed, _)| failed.rep);
         // A trial whose start area shows its channels swapped pays the
         // channels: one tier, which a solo finish selects.
         let placement_rewards =
@@ -1580,6 +1587,7 @@ impl AssetIndex {
             rewards,
             placement_rewards,
             failed_cash,
+            failed_rep,
             game_mode,
             start_logics,
             game_mode_logics,

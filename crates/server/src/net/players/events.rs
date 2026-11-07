@@ -3293,15 +3293,29 @@ impl PlayerListener {
             }
         }
         if content.target_beaten(finish) == Some(false) {
-            tracing::warn!(
+            tracing::info!(
                 participant,
                 event = content.standard_event(),
                 rep = rewards.rep,
-                award = award_rep,
-                producer = "event completion",
-                reason = "the failed trial's event REP source is not traced (E1288 O5)",
-                "failed_trial_rep=untraced"
+                cash = rewards.cash,
+                source = "eventreprewards 261720921 (REP reward prefab other output, Position 0)",
+                "failed trial pays its failed REP"
             );
+            // No content gate on the trial result was found for the awards
+            // logic, so its award is not suppressed; the one official failed
+            // trial sent none (1 of 1), so an award here is the recorded
+            // divergence (E1288 C10).
+            if award_rep > 0 {
+                tracing::warn!(
+                    participant,
+                    event = content.standard_event(),
+                    rep = rewards.rep,
+                    award = award_rep,
+                    producer = "event completion",
+                    reason = "the one official failed trial sent no award (E1288 C10)",
+                    "failed_trial_award=divergent"
+                );
+            }
         }
         if rewards.rep == 0 {
             tracing::warn!(

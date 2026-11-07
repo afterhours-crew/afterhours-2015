@@ -286,7 +286,9 @@ async fn result_analysis_finish_sends_award_then_rep() {
 
 /// No award: one Total call of the REP. A REP of 0 is still a call (logged
 /// `event_rep=0 untraced`), and an award never goes without its REP call.
-/// None of these fixes the failed-trial outcome (E1288 O5).
+/// A missed trial target pays its failed REP (1,500 at RepLevel 0-10, E1288
+/// O5: the official failed time trial's lone call), after the award only
+/// when the awards evaluation selects one (the recorded divergence, C10).
 #[tokio::test]
 async fn finish_without_award_sends_only_rep() {
     let mut c = case();
@@ -306,15 +308,26 @@ async fn finish_without_award_sends_only_rep() {
         c.adopt(&request).await,
         [(c.total(), p, 7_500, 0), (c.total(), p, 8_500, 1_000)]
     );
-    // A missed trial target keeps its REP 0 (untraced) and its order.
+    // A missed trial target pays its failed REP alone, as the official
+    // failed trial did; an award the evaluation selects keeps the family's
+    // award-first order.
     let trial = crate::event_logic::Content::new(
         crate::event_logic::tests::time_trial_event(9_000),
         "SpeedWall_TimeTrial".into(),
         nfs_services::speedwall::Layout::TimeRep,
     )
     .unwrap();
-    let failed = c.completion(&trial, 4, finish(1, 100_001), 1_000);
-    assert_eq!(failed.grants, [Grant::award(1_000), Grant::rep(0)]);
+    // On its own account: the constructed trial shares the sprint's event
+    // record under another category.
+    let mut t = case();
+    let failed = t.completion(&trial, 1, finish(1, 100_001), 0);
+    assert_eq!(failed.grants, [Grant::rep(1_500)]);
+    assert_eq!(failed.credit.total, 1_500);
+    let tp = Some(t.participant);
+    assert_eq!(t.adopt(&failed).await, [(t.total(), tp, 1_500, 1_500)]);
+    let awarded = t.completion(&trial, 2, finish(1, 100_001), 1_000);
+    assert_eq!(awarded.grants, [Grant::award(1_000), Grant::rep(1_500)]);
+    assert_eq!(awarded.credit.total, 2_500);
 }
 
 /// E1288 R5: the finished race's driving-style session banks before the

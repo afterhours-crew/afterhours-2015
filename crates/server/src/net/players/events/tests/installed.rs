@@ -941,17 +941,42 @@ fn every_prepared_drift_event_runs_start_to_finish() {
     }
     assert_eq!(checked, prepared.contents().count());
     assert!(checked >= 39, "{checked}");
-    // A trial below its target pays its cash channel's failed amount
-    // (content); its REP stays inferred at 0. Every prepared trial reads it.
+    // A trial below its target pays its cash channel's failed amount and its
+    // REP channel's failed amount, the REP reward prefab's "other" output by
+    // RepLevel tier (content, E1288 O5). Every prepared trial reads both;
+    // every prestige placement has RepLevel 50.
     for content in prepared.contents() {
         if content.family() == event_logic::Family::DriftTrial {
+            let event = content.event();
             eprintln!(
-                "{} failed cash {:?}",
-                content.event().game_mode_id,
-                content.event().failed_cash
+                "{} failed cash {:?} REP {:?}",
+                event.game_mode_id, event.failed_cash, event.failed_rep
             );
-            assert!(content.event().failed_cash.is_some_and(|c| c >= 0));
+            assert!(event.failed_cash.is_some_and(|c| c >= 0));
+            assert!(
+                event
+                    .failed_rep
+                    .is_some_and(|r| [1_500, 2_500, 3_500].contains(&r)),
+                "{}",
+                event.game_mode_id
+            );
+            if event.game_mode_id.ends_with("_pres") {
+                assert_eq!(event.failed_rep, Some(3_500), "{}", event.game_mode_id);
+            }
         }
+    }
+    for (id, failed) in [
+        ("drifttrial_024", 1_500),
+        ("drifttrial_024_nar", 1_500),
+        ("drifttrial_023_nar", 1_500),
+        ("drifttrial_026", 2_500),
+        ("drifttrial_028", 3_500),
+    ] {
+        assert_eq!(
+            event(&format!("gameplay/gamemodes/{id}")).failed_rep,
+            Some(failed),
+            "{id}"
+        );
     }
     let trial = prepared
         .contents()
@@ -973,7 +998,7 @@ fn every_prepared_drift_event_runs_start_to_finish() {
         (
             Some(1),
             Some(u32::try_from(trial.event().failed_cash.unwrap()).unwrap()),
-            Some(0)
+            Some(1_500)
         )
     );
 }

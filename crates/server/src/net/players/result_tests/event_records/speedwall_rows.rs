@@ -200,6 +200,8 @@ async fn a_failed_trial_counts_and_a_finish_without_progress_does_not() {
     assert_eq!(trial.speedwall_position(missed).unwrap(), 0);
     let award = c.commit(&trial, 1, missed, Some(0.)).await;
     assert_eq!(award.event.as_ref().unwrap().layout, Layout::TimeRep);
+    // The missed run is paid its failed REP (E1288 O5).
+    assert_eq!(award.credit.total, 1_500);
     assert_eq!(
         c.walls()[&wall],
         (ints(1, None), floats(0., "Time", 127_293.))

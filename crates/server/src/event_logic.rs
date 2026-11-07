@@ -1042,18 +1042,28 @@ impl Content {
     pub fn rewards_for_finish(&self, finish: Finish) -> Result<Rewards, Error> {
         // A missed trial target pays the cash channel's failed amount: both
         // trial result analyses pick the passed or failed cash with the pass
-        // Bool (content). Its event REP stays 0 here, but that is untraced:
-        // the time-trial analysis fires its EventResultScoreLogic prefab on
-        // enable whatever the result, the pass flag only selects the
-        // `eventreprewards` hub input, and the Gold 1.0 / Failed 0.0 switch
-        // does not feed that prefab (content, E1288). The one official
-        // failed time trial sent REP 1,500 and no award (E1288 O5: the hub
-        // inputs' writer is not traced). The completion logs
-        // `failed_trial_rep=untraced` for every failed trial.
+        // Bool (content). Its event REP is the REP reward prefab's "other"
+        // output: both analyses set the EventResultScoreLogic prefab's
+        // `Position` to 0 on a miss, which selects `eventreprewards`
+        // property 261720921 on hub #28 input 0, and the event's
+        // `reprewardtimetrial` / `reprewarddrifttrial` placement writes it
+        // from its RepLevel tier (1,500 / 2,500 / 3,500), never scaled by
+        // `IsNarrative` (content, E1288 O5 answered). The one official
+        // failed time trial (time_trial_032, RepLevel 9) sent REP 1,500. A
+        // trial prepared without that amount is refused, never paid 0.
         if self.target_beaten(finish) == Some(false) {
+            let Some(rep) = self.event.failed_rep else {
+                tracing::warn!(
+                    event = %self.event.game_mode_id,
+                    producer = "event rewards",
+                    reason = "the trial has no failed REP from its eventreprewards channel",
+                    "failed trial finish refused"
+                );
+                return Err(Error::Unsupported);
+            };
             return Ok(Rewards {
                 cash: self.event.failed_cash.unwrap_or(0),
-                rep: 0,
+                rep,
             });
         }
         let position = usize::try_from(finish.position).map_err(|_| Error::Bound)?;

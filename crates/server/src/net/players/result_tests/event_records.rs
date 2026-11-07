@@ -372,7 +372,7 @@ fn family_content(family: crate::event_logic::Family) -> crate::event_logic::Con
     };
     if family == Family::TimeTrial {
         // As the families lane's trial fixture: no standings, no placing
-        // rewards, an authored target of 100 s.
+        // rewards, an authored target of 100 s, the RepLevel 0-10 failed REP.
         for field in &mut event.game_mode.layout.fields {
             if field.asset == "gameplay/gamemodes/ongoingscoringprefab" {
                 field.asset = "synthetic/no-standings".into();
@@ -381,6 +381,7 @@ fn family_content(family: crate::event_logic::Family) -> crate::event_logic::Con
         event.game_mode.standings_interval = None;
         event.placement_rewards = None;
         event.game_mode.target_time = Some(100.);
+        event.failed_rep = Some(1_500);
     } else {
         event.placement_rewards = Some([event.rewards; 4]);
     }

@@ -240,6 +240,15 @@ fn every_time_trial_variant_prepares_with_its_target() {
             "{}",
             content.event().game_mode_id
         );
+        // ... and its failed event REP, the REP reward prefab's "other"
+        // output (E1288 O5): one of the three RepLevel tiers.
+        let failed_rep = content.event().failed_rep.unwrap();
+        eprintln!("{} failed REP {failed_rep}", content.event().game_mode_id);
+        assert!(
+            [1_500, 2_500, 3_500].contains(&failed_rep),
+            "{}",
+            content.event().game_mode_id
+        );
         let late = super::Finish {
             race_ms: (target * 1000.) as i32 + 1,
             position: 1,
@@ -250,10 +259,50 @@ fn every_time_trial_variant_prepares_with_its_target() {
             content.rewards_for_finish(late).unwrap(),
             super::Rewards {
                 cash: failed,
-                rep: 0
+                rep: failed_rep
             }
         );
     }
+    // E1288 O5: the failed REP by the event's RepLevel (0-10, 11-25, 26-50),
+    // the same for the narrative variant, while the passed REP takes the
+    // narrative factor 1.5. The official failed time_trial_032 (RepLevel 9)
+    // sent 1,500 and its passes 9,000 and 13,500 (narrative). Every prestige
+    // placement has RepLevel 50 or 35.
+    let rewards = |id: &str| {
+        let content = prepared
+            .contents()
+            .find(|c| c.event().game_mode_id == format!("gameplay/gamemodes/{id}"))
+            .unwrap_or_else(|| panic!("{id} prepared"));
+        let target = content.event().game_mode.target_time.unwrap();
+        let at = |race_ms| super::Finish {
+            race_ms,
+            position: 1,
+            participants: 1,
+            score: None,
+        };
+        (
+            content
+                .rewards_for_finish(at((target * 1000.) as i32 + 1))
+                .unwrap()
+                .rep,
+            content.rewards_for_finish(at(1_000)).unwrap().rep,
+        )
+    };
+    assert_eq!(rewards("time_trial_032"), (1_500, 9_000));
+    assert_eq!(rewards("time_trial_032_nar"), (1_500, 13_500));
+    assert_eq!(rewards("time_trial_001").0, 2_500);
+    assert_eq!(rewards("time_trial_030").0, 3_500);
+    assert_eq!(rewards("drifttrial_029").0, 2_500);
+    assert_eq!(rewards("drag_time_trial_001").0, 3_500);
+    let mut prestige = 0;
+    for content in prepared.contents() {
+        let id = &content.event().game_mode_id;
+        if id.ends_with("_pres") {
+            assert_eq!(content.event().failed_rep, Some(3_500), "{id}");
+            prestige += 1;
+        }
+    }
+    assert!(prestige > 0);
     let target = |id: &str| {
         prepared
             .contents()

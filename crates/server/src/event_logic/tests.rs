@@ -653,6 +653,7 @@ pub(crate) fn event() -> Event {
             },
         ]),
         failed_cash: None,
+        failed_rep: None,
         game_mode: GameMode {
             lifecycle: race_lifecycle(&gm),
             recovery: Some(nfs_world::crash::route::Config {
@@ -1805,8 +1806,8 @@ fn event_ids_of_both_sprint_007_variants_are_pinned_for_the_tweet_lookup() {
     assert_eq!(content().record_id(), 1_761_118_161);
 }
 
-/// A time-trial-mode event paying `rep` with a 100 s target and 750 failed
-/// cash.
+/// A time-trial-mode event paying `rep` with a 100 s target, 750 failed cash
+/// and 1,500 failed REP (the RepLevel 0-10 tier).
 pub(crate) fn time_trial_event(rep: i32) -> Event {
     let mut trial = event();
     trial.game_mode.layout.blueprint = "gameplay/gamemodes/timetrialgamemode".into();
@@ -1819,6 +1820,7 @@ pub(crate) fn time_trial_event(rep: i32) -> Event {
     trial.placement_rewards = None;
     trial.game_mode.target_time = Some(100.);
     trial.failed_cash = Some(750);
+    trial.failed_rep = Some(1_500);
     trial.rewards = Rewards { cash: 3000, rep };
     trial
 }
@@ -1876,9 +1878,10 @@ fn score_order_is_resolved_at_preparation() {
 
 /// A time-trial-mode event: no standings, judged against its authored target
 /// (E1284 target 93: position 1 beaten, 0 not); a missed target pays its
-/// failed cash and, as the current rule, no event REP. That REP is
-/// untraced: the installed analysis fires its REP score whatever the result
-/// and the one official failed trial sent 1,500 (E1288 O5).
+/// failed cash and its failed event REP, the REP reward prefab's "other"
+/// output that `Position` 0 selects (E1288 O5: the one official failed
+/// trial sent 1,500). A trial prepared without a failed REP refuses a missed
+/// finish instead of paying 0 and still pays a beaten one.
 #[test]
 fn a_time_trial_is_judged_against_its_authored_target() {
     let mut trial = event();
@@ -1900,6 +1903,13 @@ fn a_time_trial_is_judged_against_its_authored_target() {
     ));
     trial.game_mode.target_time = Some(100.);
     trial.failed_cash = Some(750);
+    let unpaid = Content::new(
+        trial.clone(),
+        "x".into(),
+        nfs_services::speedwall::Layout::TimeRep,
+    )
+    .unwrap();
+    trial.failed_rep = Some(2_500);
     let content =
         Content::new(trial, "x".into(), nfs_services::speedwall::Layout::TimeRep).unwrap();
     assert_eq!(content.family(), Family::TimeTrial);
@@ -1920,9 +1930,17 @@ fn a_time_trial_is_judged_against_its_authored_target() {
         let rewards = content.rewards_for_finish(finish(ms)).unwrap();
         if beaten {
             assert_eq!(rewards, content.event().rewards);
+            assert_eq!(
+                unpaid.rewards_for_finish(finish(ms)).unwrap(),
+                content.event().rewards
+            );
         } else {
-            // The cash channel's failed amount; no event REP.
-            assert_eq!((rewards.cash, rewards.rep), (750, 0));
+            // The cash channel's and the REP channel's failed amounts.
+            assert_eq!((rewards.cash, rewards.rep), (750, 2_500));
+            assert_eq!(
+                unpaid.rewards_for_finish(finish(ms)),
+                Err(Error::Unsupported)
+            );
         }
     }
     // Races keep their placing and are not judged against a target.

@@ -145,6 +145,15 @@ mod tests;
 /// - `timetrialeventresultanalysislogic`: CompareInt race time LessOrEqual
 ///   the target time x 1000.
 const FAILED_CASH: u32 = 459_957_192;
+/// A trial's failed event REP: the REP reward prefab's "other" output, the
+/// `eventreprewards` property that `eventresultscorelogic` hub #28 takes on
+/// inputs 0 and 4 and selects with `Position` 0 when the attempt misses its
+/// target (content, E1288 O5 answered). `reprewardtimetrial` and
+/// `reprewarddrifttrial` publish it from an IntHub that the event's
+/// `RepLevel` selects (0-10, 11-25, 26-50: 1,500 / 2,500 / 3,500), with no
+/// `IsNarrative` factor; the official failed `time_trial_032` (RepLevel 9)
+/// sent REP 1,500.
+const FAILED_REP: u32 = REP_PORTS[3];
 pub(super) fn trial_cash_channel(game_mode: &str) -> Option<(&'static str, u32)> {
     match game_mode {
         "gameplay/gamemodes/drifttrialgamemode" => {
@@ -157,26 +166,30 @@ pub(super) fn trial_cash_channel(game_mode: &str) -> Option<(&'static str, u32)>
     }
 }
 
-/// The failed attempt's cash, and the passed payout when it differs from the
-/// start area. The passed cash must agree with the start area, as the first
-/// placement tier does for races, or the start area must show the trial's
-/// cash and REP channels swapped. The REP channel is `eventreprewards` at
-/// the first-tier port, which `reprewarddrifttrial` and
-/// `reprewardtimetrial` feed. The start area only reaches the map POI, so the
-/// payout is the channels' (drifttrial_025_pres, as driftcontest_028_pres).
+/// The failed attempt's cash and event REP, and the passed payout when it
+/// differs from the start area. The passed cash must agree with the start
+/// area, as the first placement tier does for races, or the start area must
+/// show the trial's cash and REP channels swapped. The REP channel is
+/// `eventreprewards`, which `reprewarddrifttrial` and `reprewardtimetrial`
+/// feed: the passed REP at the first-tier port, the failed REP at
+/// [`FAILED_REP`]. The start area only reaches the map POI, so the payout is
+/// the channels' (drifttrial_025_pres, as driftcontest_028_pres).
 pub(super) fn trial_rewards<S: Source>(
     graph: &mut Graph<S>,
     bindings: &BTreeMap<Site, (Site, Binding)>,
     (asset, passed_port): (&str, u32),
     start_area: Rewards,
-) -> Result<(i32, Option<Rewards>), Error> {
+) -> Result<(Rewards, Option<Rewards>), Error> {
     let cash = channel(graph, bindings, asset)?;
     let paid = amount(graph, &cash, passed_port)?;
-    let failed = amount(graph, &cash, FAILED_CASH)?;
+    let rep = channel(graph, bindings, REP)?;
+    let failed = Rewards {
+        cash: amount(graph, &cash, FAILED_CASH)?,
+        rep: amount(graph, &rep, FAILED_REP)?,
+    };
     if paid == start_area.cash {
         return Ok((failed, None));
     }
-    let rep = channel(graph, bindings, REP)?;
     let paid_rep = amount(graph, &rep, REP_PORTS[0])?;
     if (paid, paid_rep) != (start_area.rep, start_area.cash) {
         return Err(bad(&format!(

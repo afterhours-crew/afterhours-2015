@@ -20,6 +20,12 @@ pub(crate) mod parallel;
 pub mod roads;
 pub mod scoring;
 
+/// The product schema revision in every key. The executable digest already
+/// separates builds; the revision names a schema change explicitly so that no
+/// product prepared before it decodes with defaulted fields (2: an event's
+/// `failed_rep`, which a trial finish now requires).
+const PRODUCT_REVISION: u32 = 2;
+
 pub struct Cache {
     root: PathBuf,
     installation: String,
@@ -66,7 +72,7 @@ impl Cache {
     ) -> Result<T, Error> {
         let mut identity = self.executable.as_bytes().to_vec();
         identity.extend_from_slice(inputs);
-        let key = Key::new(&self.installation, component, 1, &identity)?;
+        let key = Key::new(&self.installation, component, PRODUCT_REVISION, &identity)?;
         let started = Instant::now();
         let prepared = prepared_cache::prepare(
             &self.root,
