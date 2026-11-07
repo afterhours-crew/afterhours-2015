@@ -38,6 +38,12 @@ const APPLICATION_ID: i64 = 0x4e46_5344;
 /// `note` on each retained batch id (the value its first apply recorded,
 /// answered again with a replay).
 pub const VERSION: i64 = 6;
+/// Oldest schema that read-only inspection reads without migrating it. From
+/// version 5 every domain an inspection reports exists (account documents
+/// from 4, livery and screenshot records from 5); version 6 adds only the
+/// batch note, which an inspection never reads. Older stores are refused
+/// read-only and migrated only by a writer.
+pub const OLDEST_READABLE: i64 = 5;
 const TABLES: i64 = 10;
 /// 4096-byte pages: 128 MiB, above the worst-case item set plus the livery
 /// (16 MiB) and screenshot (48 MiB) record bounds.
@@ -240,6 +246,18 @@ impl SqliteRepository {
     }
     pub(crate) fn check(conn: &Connection, account: AccountId) -> Result<(), Error> {
         Self::check_version(conn, account, VERSION)
+    }
+    /// The store's schema version when read-only inspection can read it
+    /// as is ([`OLDEST_READABLE`] to [`VERSION`]), after the same
+    /// application, table, column and ownership checks a writer applies to
+    /// that version. Any other version is [`Error::Version`].
+    pub(crate) fn check_readable(conn: &Connection, account: AccountId) -> Result<i64, Error> {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if !(OLDEST_READABLE..=VERSION).contains(&version) {
+            return Err(Error::Version);
+        }
+        Self::check_version(conn, account, version)?;
+        Ok(version)
     }
     fn check_version(conn: &Connection, account: AccountId, expected: i64) -> Result<(), Error> {
         let app: i64 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
@@ -479,6 +497,11 @@ impl SqliteRepository {
     }
     pub(crate) fn snapshot_in(conn: &Connection, account: AccountId) -> Result<Snapshot, Error> {
         Self::check(conn, account)?;
+        Self::read_snapshot(conn)
+    }
+    /// Inventory, garage and persistent tables of an already checked store.
+    /// Reads no batch history, so versions 5 and 6 read alike.
+    pub(crate) fn read_snapshot(conn: &Connection) -> Result<Snapshot, Error> {
         let (generation, updated_at) = Self::read_meta(conn)?;
         let items = Self::read_items(conn)?;
         let garage = Self::read_garage(conn)?;
@@ -509,52 +532,7 @@ fn decode_list(bytes: &[u8]) -> Result<Vec<ItemId>, Error> {
 impl InventoryRepository for SqliteRepository {
     fn open(&self, account: AccountId) -> Result<Snapshot, Error> {
         let mut conn = self.connect(account, true)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version == 0 {
-            Self::create_v1(&tx, account)?;
-            Self::migrate_v2(&tx, account)?;
-            Self::migrate_v3(&tx, account)?;
-        } else if version == 1 {
-            Self::migrate_v2(&tx, account)?;
-            Self::migrate_v3(&tx, account)?;
-        } else if version == 2 {
-            Self::migrate_v3(&tx, account)?;
-        } else if (3..VERSION).contains(&version) {
-            Self::check_version(&tx, account, version)?;
-        } else if version > VERSION {
-            return Err(Error::Version);
-        } else {
-            Self::check(&tx, account)?;
-        }
-        if version < 4 {
-            Self::check_version(&tx, account, 3)?;
-            Self::read_meta(&tx)?;
-            let items = Self::read_items(&tx)?;
-            if let Some(garage) = Self::read_garage(&tx)? {
-                garage.validate_items(&items).map_err(|_| Error::Config)?;
-            }
-            Self::read_tables(&tx)?;
-            crate::account::create_tables(&tx)?;
-            tx.pragma_update(None, "user_version", 4)?;
-        }
-        if version < 5 {
-            Self::check_version(&tx, account, 4)?;
-            crate::records::create_table(&tx)?;
-            tx.pragma_update(None, "user_version", 5)?;
-        }
-        if version < 6 {
-            // Retained ids keep a NULL note: their first apply recorded none.
-            Self::check_version(&tx, account, 5)?;
-            tx.execute_batch("ALTER TABLE batch ADD COLUMN note INTEGER;")?;
-            tx.pragma_update(None, "user_version", 6)?;
-        }
-        tx.commit()?;
-        // WAL only after schema and ownership acceptance; it persists in the file.
-        let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
-        if mode != "wal" {
-            return Err(Error::Storage);
-        }
+        Self::upgrade(&mut conn, account, true)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
         let snapshot = Self::snapshot_in(&tx, account)?;
         tx.commit()?;
@@ -606,6 +584,65 @@ impl InventoryRepository for SqliteRepository {
 }
 
 impl SqliteRepository {
+    /// The versioned migration chain of account open: one `IMMEDIATE`
+    /// transaction brings the store from the version it holds to
+    /// [`VERSION`], each step checking the exact previous version first, so
+    /// a failed or interrupted migration leaves the old version and a retry
+    /// starts again. WAL is enabled only after the schema and owner are
+    /// accepted. `create` lets an empty file become a new store; without it
+    /// version 0 is [`Error::Version`]. Returns the version found.
+    fn upgrade(conn: &mut Connection, account: AccountId, create: bool) -> Result<i64, Error> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version == 0 && !create {
+            return Err(Error::Version);
+        }
+        if version == 0 {
+            Self::create_v1(&tx, account)?;
+            Self::migrate_v2(&tx, account)?;
+            Self::migrate_v3(&tx, account)?;
+        } else if version == 1 {
+            Self::migrate_v2(&tx, account)?;
+            Self::migrate_v3(&tx, account)?;
+        } else if version == 2 {
+            Self::migrate_v3(&tx, account)?;
+        } else if (3..VERSION).contains(&version) {
+            Self::check_version(&tx, account, version)?;
+        } else if version > VERSION {
+            return Err(Error::Version);
+        } else {
+            Self::check(&tx, account)?;
+        }
+        if version < 4 {
+            Self::check_version(&tx, account, 3)?;
+            Self::read_meta(&tx)?;
+            let items = Self::read_items(&tx)?;
+            if let Some(garage) = Self::read_garage(&tx)? {
+                garage.validate_items(&items).map_err(|_| Error::Config)?;
+            }
+            Self::read_tables(&tx)?;
+            crate::account::create_tables(&tx)?;
+            tx.pragma_update(None, "user_version", 4)?;
+        }
+        if version < 5 {
+            Self::check_version(&tx, account, 4)?;
+            crate::records::create_table(&tx)?;
+            tx.pragma_update(None, "user_version", 5)?;
+        }
+        if version < 6 {
+            // Retained ids keep a NULL note: their first apply recorded none.
+            Self::check_version(&tx, account, 5)?;
+            tx.execute_batch("ALTER TABLE batch ADD COLUMN note INTEGER;")?;
+            tx.pragma_update(None, "user_version", 6)?;
+        }
+        tx.commit()?;
+        // WAL only after schema and ownership acceptance; it persists in the file.
+        let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        if mode != "wal" {
+            return Err(Error::Storage);
+        }
+        Ok(version)
+    }
     /// The generation and note recorded with a retained batch id.
     pub(crate) fn recorded(
         conn: &Connection,

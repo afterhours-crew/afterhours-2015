@@ -88,3 +88,32 @@ fn missing_bad_or_oversized_catalog_never_changes_the_account() {
     drop(repo);
     std::fs::remove_dir_all(data).unwrap();
 }
+
+/// The save the previous server wrote (schema 5, the owner's real save) is
+/// read and reported without one byte changing, its own version shown by the
+/// profile. Schema 4 keeps the version refusal, also without a change.
+#[test]
+fn a_version_5_save_reads_unchanged_and_version_4_keeps_the_refusal() {
+    let (data, content, repo, account) = setup();
+    let path = repo.path(account);
+    testing::downgrade(&path, testing::V5);
+    let bytes = std::fs::read(&path).unwrap();
+    let view = report(&data, None, Some(&content)).unwrap();
+    assert_eq!(view.current_checkpoint, "9007199254740993");
+    assert_eq!(view.generation, "1");
+    crate::contract::testing::validate("story", &view);
+    let saves = profile::Saves::open(&data).unwrap();
+    assert_eq!(saves.inspect(&account.hex()).unwrap().2.schema_version, 5);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    testing::downgrade(&path, testing::V5_TO_V4);
+    let bytes = std::fs::read(&path).unwrap();
+    let refused = report(&data, None, Some(&content)).unwrap_err();
+    assert_eq!(
+        refused,
+        profile::storage_failure(nfs_storage::Error::Version)
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    drop(repo);
+    std::fs::remove_dir_all(data).unwrap();
+}

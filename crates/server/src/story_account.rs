@@ -507,7 +507,13 @@ impl Editor<'_> {
         let _session = session_lock(self.root, true)?;
         let repo = self.repository()?;
         let lease = repo.writer_lease(self.account)?;
-        let before = repo.inspect(self.account)?.snapshot;
+        // Read-only first: a schema inspection cannot read is refused here,
+        // before any migration, backup or edit changes the file.
+        let nfs_storage::Inspection {
+            schema_version,
+            snapshot: before,
+            ..
+        } = repo.inspect(self.account)?;
         let policy = self.rules.policy();
         policy.inspect(&before)?;
         if let Some((operation, backup)) = self.receipt(&before, proof)? {
@@ -576,6 +582,13 @@ impl Editor<'_> {
         let Prepared::Mutation(mut batch) = prepared else {
             return Err("Missing story edit receipt.".into());
         };
+        // An older readable save is migrated by account open's own chain,
+        // under this lease and only once every proof check has passed, so a
+        // refused edit leaves it untouched. Migration changes no generation
+        // or story state; the backup and the edit then use the current schema.
+        if schema_version < nfs_storage::sqlite::VERSION {
+            repo.migrate(&lease)?;
+        }
         let backup_id = digest(format!("{}:{nonce}", proof.plan_id).as_bytes());
         let directory = self.backup_root(true)?.join(&backup_id);
         std::fs::create_dir(&directory)?;

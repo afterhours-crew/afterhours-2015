@@ -80,6 +80,20 @@ impl SqliteRepository {
         Ok(applied)
     }
 
+    /// Bring an existing account store to the current schema under an
+    /// already-held writer lease, through the same versioned chain and WAL
+    /// step as account open ([`crate::InventoryRepository::open`]). Never
+    /// creates a store: an absent file is [`Error::Absent`] and an empty one
+    /// [`Error::Version`], as is a newer or unrecognized schema. A current
+    /// store is only checked. Returns the version found before migrating.
+    pub fn migrate(&self, lease: &WriterLease) -> Result<i64, Error> {
+        if lease.root != self.root {
+            return Err(Error::Config);
+        }
+        let mut connection = self.connect(lease.account, false)?;
+        Self::upgrade(&mut connection, lease.account, false)
+    }
+
     /// Observe ownership without creating a lock file or changing an account.
     pub fn writer_is_leased(&self, account: AccountId) -> Result<bool, Error> {
         let path = self.path(account).with_extension("writer.lock");

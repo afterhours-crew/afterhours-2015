@@ -471,3 +471,99 @@ fn production_command_reads_prepared_rules_and_keeps_unvalidated_points_disabled
     assert_eq!(f.backups(), 0);
     assert_eq!(std::fs::read(f.repo.path(account(1))).unwrap(), before);
 }
+
+/// Rewrite a fixture save into an older schema, as an older server left it,
+/// in rollback-journal mode so its main file holds every committed page.
+fn downgrade(path: &Path, sql: &str) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch(sql).unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
+}
+const V5: &str = "ALTER TABLE batch DROP COLUMN note; PRAGMA user_version=5;";
+fn is_version(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.downcast_ref::<Error>() == Some(&Error::Version)
+}
+
+/// A save the previous server wrote (schema 5) is previewed read-only, file
+/// bytes unchanged. A refused apply leaves it untouched too. The first
+/// accepted apply migrates it through account open's chain before its backup
+/// and edit; the backup is the pre-edit state in the current schema, the
+/// exact retry replays without another migration, and another account's
+/// older save stays as it was.
+#[test]
+fn a_version_5_save_previews_unchanged_and_its_first_apply_migrates_it_once() {
+    let f = Fixture::new();
+    let path = f.repo.path(account(1));
+    let current = f.repo.inspect(account(1)).unwrap();
+    downgrade(&path, V5);
+    downgrade(&f.repo.path(account(2)), V5);
+    let other = std::fs::read(f.repo.path(account(2))).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let mut proof = f.proof(Checkpoint::AfterIntro);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(f.repo.inspect(account(1)).unwrap().schema_version, 5);
+    proof.expected += 1;
+    assert!(f.editor(true).apply(&proof, "stale", Timestamp(2)).is_err());
+    proof.expected -= 1;
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        bytes,
+        "a refused edit migrates nothing"
+    );
+    assert_eq!(f.backups(), 0);
+
+    let saved = f.editor(true).apply(&proof, "first", Timestamp(2)).unwrap();
+    assert!(!saved.replayed);
+    let after = f.repo.inspect(account(1)).unwrap();
+    assert_eq!(after.schema_version, nfs_storage::sqlite::VERSION);
+    assert_eq!(after.snapshot.generation, current.snapshot.generation + 1);
+    assert_eq!(after.snapshot.items, current.snapshot.items);
+    assert_eq!(after.documents, current.documents);
+    let backup = SqliteRepository::open_existing_directory(
+        &f.root
+            .join("artifacts/story-backups")
+            .join(&saved.backup.id),
+    )
+    .unwrap()
+    .inspect(account(1))
+    .unwrap();
+    assert_eq!(backup.schema_version, nfs_storage::sqlite::VERSION);
+    assert_eq!(backup.snapshot, current.snapshot);
+    let repeat = f.editor(true).apply(&proof, "retry", Timestamp(3)).unwrap();
+    assert!(repeat.replayed);
+    assert_eq!(repeat.backup, saved.backup);
+    assert_eq!(f.backups(), 1);
+    assert_eq!(f.repo.inspect(account(1)).unwrap(), after);
+    assert_eq!(std::fs::read(f.repo.path(account(2))).unwrap(), other);
+    assert_eq!(f.repo.inspect(account(2)).unwrap().schema_version, 5);
+}
+
+/// Schemas a read-only inspection cannot read (4, which lacks the record
+/// domain, and any newer one) are refused by preview and apply with the
+/// version error before a lock, migration, backup or edit changes anything.
+#[test]
+fn unreadable_schemas_are_refused_by_preview_and_apply_without_change() {
+    for sql in [
+        "ALTER TABLE batch DROP COLUMN note; DROP TABLE livery_record; PRAGMA user_version=4;",
+        "PRAGMA user_version=7;",
+    ] {
+        let f = Fixture::new();
+        let path = f.repo.path(account(1));
+        let proof = f.proof(Checkpoint::AfterIntro);
+        downgrade(&path, sql);
+        let bytes = std::fs::read(&path).unwrap();
+        let preview = f.editor(true).preview(proof.target).err().unwrap();
+        assert!(is_version(preview.as_ref()), "{sql}: {preview}");
+        let apply = f
+            .editor(true)
+            .apply(&proof, "refused", Timestamp(2))
+            .err()
+            .unwrap();
+        assert!(is_version(apply.as_ref()), "{sql}: {apply}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{sql}");
+        assert_eq!(f.backups(), 0);
+    }
+}

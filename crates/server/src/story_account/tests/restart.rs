@@ -376,3 +376,41 @@ fn storage_reset_rejects_stale_documents_foreign_leases_and_invalid_graphs_atomi
     );
     assert_eq!(f.repo.inspect(account(1)).unwrap(), later);
 }
+
+/// A full restart of a schema-5 save previews read-only, then migrates the
+/// save once before its verified backup and reset; the retry replays.
+#[test]
+fn a_version_5_save_restarts_after_one_migration() {
+    let f = fixture();
+    let path = f.repo.path(account(1));
+    let before = f.repo.inspect(account(1)).unwrap();
+    downgrade(&path, V5);
+    let bytes = std::fs::read(&path).unwrap();
+    let p = proof(&f);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let applied = editor(&f).apply(&p, "restart", Timestamp(3)).unwrap();
+    assert!(applied.restart && !applied.replayed);
+    let after = f.repo.inspect(account(1)).unwrap();
+    assert_eq!(after.schema_version, nfs_storage::sqlite::VERSION);
+    assert_eq!(after.snapshot.generation, before.snapshot.generation + 1);
+    assert!(after.snapshot.items.is_empty());
+    let backup = SqliteRepository::open_existing_directory(
+        &f.root
+            .join("artifacts/story-backups")
+            .join(&applied.backup.id),
+    )
+    .unwrap()
+    .inspect(account(1))
+    .unwrap();
+    assert_eq!(backup.schema_version, nfs_storage::sqlite::VERSION);
+    assert_eq!(backup.snapshot, before.snapshot);
+    assert_eq!(backup.documents, before.documents);
+    assert!(
+        editor(&f)
+            .apply(&p, "retry", Timestamp(4))
+            .unwrap()
+            .replayed
+    );
+    assert_eq!(f.backups(), 1);
+    assert_eq!(f.repo.inspect(account(1)).unwrap(), after);
+}

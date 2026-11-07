@@ -54,13 +54,31 @@ pub mod story;
 pub mod supervisor;
 pub mod terminal;
 
-/// Test support shared by the unit tests: unique scratch directories.
+/// Test support shared by the unit tests: unique scratch directories and
+/// older-schema saves.
 #[cfg(test)]
 pub(crate) mod testing {
     use std::{
-        path::PathBuf,
+        path::{Path, PathBuf},
         sync::atomic::{AtomicUsize, Ordering},
     };
+
+    /// A current save rewritten to schema 5, as the previous server wrote it.
+    pub(crate) const V5: &str = "ALTER TABLE batch DROP COLUMN note; PRAGMA user_version=5;";
+    /// A schema-5 save rewritten to schema 4 (no record domain).
+    pub(crate) const V5_TO_V4: &str = "DROP TABLE livery_record; PRAGMA user_version=4;";
+
+    /// Rewrite a save's schema with `sql`, then leave it in rollback-journal
+    /// mode so its main file holds every committed page and its bytes can be
+    /// compared before and after a command.
+    pub(crate) fn downgrade(path: &Path, sql: &str) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(sql).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "delete");
+    }
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
 

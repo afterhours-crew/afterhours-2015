@@ -7,9 +7,13 @@
 //! A save is read through [`nfs_storage::SqliteRepository::inspect`]: a
 //! read-only connection, one read transaction, a bounded lock wait and no
 //! write of any kind, so a profile can be shown while the server runs. The
-//! profile never takes the data-directory lock. Stored values are decoded
-//! by the server's own domain code in `nfs-services`, with schemas, REP
-//! thresholds and car names from the prepared installation content.
+//! profile never takes the data-directory lock. A save an older server
+//! wrote in a schema the server still migrates, from
+//! [`nfs_storage::sqlite::OLDEST_READABLE`] on, is read as it is and keeps
+//! its version; only the server migrates it, when it next writes. Stored
+//! values are decoded by the server's own domain code in `nfs-services`,
+//! with schemas, REP thresholds and car names from the prepared installation
+//! content.
 //!
 //! Stored integers are reported exactly as stored. The game's units for
 //! distances, times and speeds are not confirmed, so none is applied. Only

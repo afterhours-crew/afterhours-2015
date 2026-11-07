@@ -282,3 +282,108 @@ fn a_linked_database_file_is_refused() {
     let reader = SqliteRepository::open_existing_directory(&root.0).unwrap();
     assert_eq!(reader.inspect(account(2)), Err(Error::Config));
 }
+
+/// Rewrite a populated store into an older schema, as the older server left
+/// it, then leave it in rollback-journal mode so its main file holds every
+/// committed page and its bytes can be compared.
+fn downgrade(path: &Path, sql: &str) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch(sql).unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
+}
+const V5: &str = "ALTER TABLE batch DROP COLUMN note; PRAGMA user_version=5;";
+const V4: &str =
+    "ALTER TABLE batch DROP COLUMN note; DROP TABLE livery_record; PRAGMA user_version=4;";
+fn user_version(path: &Path) -> i64 {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// A version-5 store (the schema before the batch note) is read as it is:
+/// the same domains as the current schema, its own version reported, and not
+/// one byte of the file written. A writer migrates it once through account
+/// open's chain; a second migration finds the current schema. Version 4
+/// lacks the record domain an inspection reports and stays refused
+/// read-only, unchanged.
+#[test]
+fn a_version_5_store_is_inspected_unchanged_and_a_writer_migrates_it_once() {
+    let root = Root::new();
+    let a = account(1);
+    let repo = populated(&root.0, a);
+    let current = repo.inspect(a).unwrap();
+    assert_eq!(current.schema_version, nfs_storage::sqlite::VERSION);
+    downgrade(&repo.path(a), V5);
+    let bytes = std::fs::read(repo.path(a)).unwrap();
+    let reader = SqliteRepository::open_existing_directory(&root.0).unwrap();
+    let old = reader.inspect(a).unwrap();
+    assert_eq!(old.schema_version, 5);
+    assert_eq!(old.snapshot, current.snapshot);
+    assert_eq!(old.documents, current.documents);
+    assert_eq!(
+        (old.livery, old.screenshots),
+        (current.livery, current.screenshots)
+    );
+    assert_eq!(std::fs::read(repo.path(a)).unwrap(), bytes);
+    assert!(!sidecar(&repo.path(a), "-journal").exists());
+    // Paths that write the current schema still refuse it until migrated.
+    assert_eq!(repo.snapshot(a), Err(Error::Version));
+    assert_eq!(std::fs::read(repo.path(a)).unwrap(), bytes);
+    let lease = repo.writer_lease(a).unwrap();
+    assert_eq!(repo.migrate(&lease), Ok(5));
+    assert_eq!(user_version(&repo.path(a)), nfs_storage::sqlite::VERSION);
+    let migrated = reader.inspect(a).unwrap();
+    assert_eq!(migrated.schema_version, nfs_storage::sqlite::VERSION);
+    assert_eq!(migrated.snapshot, current.snapshot);
+    assert_eq!(migrated.documents, current.documents);
+    assert_eq!(repo.snapshot(a).unwrap(), current.snapshot);
+    assert_eq!(
+        repo.migrate(&lease),
+        Ok(nfs_storage::sqlite::VERSION),
+        "a second migration finds the current schema"
+    );
+    assert_eq!(reader.inspect(a).unwrap(), migrated);
+    drop(lease);
+
+    let b = account(2);
+    populated(&root.0, b);
+    downgrade(&repo.path(b), V4);
+    let bytes = std::fs::read(repo.path(b)).unwrap();
+    assert_eq!(reader.inspect(b), Err(Error::Version));
+    assert_eq!(std::fs::read(repo.path(b)).unwrap(), bytes);
+    assert_eq!(user_version(&repo.path(b)), 4);
+}
+
+/// Migration is a writer's operation on an existing store only: it needs
+/// that repository's lease, never creates a store and keeps refusing
+/// versions the chain cannot bring to the current one, file unchanged.
+#[test]
+fn migration_refuses_unmigratable_absent_and_empty_stores_without_change() {
+    let root = Root::new();
+    let a = account(1);
+    let repo = populated(&root.0, a);
+    let other = Root::new();
+    let foreign = SqliteRepository::open_owned_directory(&other.0).unwrap();
+    let lease = repo.writer_lease(a).unwrap();
+    assert_eq!(foreign.migrate(&lease), Err(Error::Config));
+    drop(lease);
+    downgrade(&repo.path(a), "PRAGMA user_version=7;");
+    let bytes = std::fs::read(repo.path(a)).unwrap();
+    let lease = repo.writer_lease(a).unwrap();
+    assert_eq!(repo.migrate(&lease), Err(Error::Version));
+    assert_eq!(std::fs::read(repo.path(a)).unwrap(), bytes);
+    let reader = SqliteRepository::open_existing_directory(&root.0).unwrap();
+    assert_eq!(reader.inspect(a), Err(Error::Version));
+    drop(lease);
+    let absent = account(3);
+    let lease = repo.writer_lease(absent).unwrap();
+    assert_eq!(repo.migrate(&lease), Err(Error::Absent));
+    assert!(!repo.path(absent).exists());
+    std::fs::write(repo.path(absent), b"").unwrap();
+    assert_eq!(repo.migrate(&lease), Err(Error::Version));
+    assert_eq!(std::fs::read(repo.path(absent)).unwrap(), b"");
+}

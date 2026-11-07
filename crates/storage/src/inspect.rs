@@ -10,10 +10,15 @@
 //! domain is read inside one read transaction, so the result is one
 //! committed state even while a server commits concurrently, and a lock wait
 //! is bounded by the adapter's busy timeout. Nothing is created, migrated or
-//! repaired: an absent store, another account's store or another schema
-//! version is refused. Like any WAL reader, SQLite may create the empty log
-//! and shared-memory files beside the database when they are absent; the
-//! database file itself is never written.
+//! repaired. A store whose schema the migration chain brings to the current
+//! version and that already holds every inspected domain
+//! ([`crate::sqlite::OLDEST_READABLE`] to [`crate::sqlite::VERSION`]) is read
+//! as it is and reports its own version; the version-6 batch note is never
+//! read, so a version-5 store reads the same domains. An absent store,
+//! another account's store or any other schema version is refused. Like any
+//! WAL reader, SQLite may create the empty log and shared-memory files beside
+//! the database when they are absent; the database file itself is never
+//! written.
 use crate::{
     AccountId, Error, Snapshot, SqliteRepository,
     account::{Document, Kind},
@@ -24,7 +29,9 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inspection {
-    /// Schema version of the store; only [`crate::sqlite::VERSION`] is read.
+    /// Schema version the store holds, as read: from
+    /// [`crate::sqlite::OLDEST_READABLE`] to [`crate::sqlite::VERSION`]. A
+    /// writer migrates an older readable store before changing it.
     pub schema_version: i64,
     /// Main database file size when the connection opened. Recently
     /// committed pages may still be in the write-ahead log.
@@ -42,7 +49,8 @@ impl SqliteRepository {
     pub fn inspect(&self, account: AccountId) -> Result<Inspection, Error> {
         let (mut conn, file_bytes) = self.connect_read_only(account)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
-        let snapshot = Self::snapshot_in(&tx, account)?;
+        let schema_version = Self::check_readable(&tx, account)?;
+        let snapshot = Self::read_snapshot(&tx)?;
         let mut documents = BTreeMap::new();
         for kind in Kind::ALL {
             if let Some(document) = crate::account::read_in(&tx, kind)? {
@@ -53,7 +61,7 @@ impl SqliteRepository {
         let screenshots = records::summary_of(&tx, records::Category::Screenshots)?;
         tx.commit()?;
         Ok(Inspection {
-            schema_version: crate::sqlite::VERSION,
+            schema_version,
             file_bytes,
             snapshot,
             documents,
