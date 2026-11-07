@@ -40,10 +40,31 @@ impl State {
     pub(crate) fn generation(&self) -> Option<u64> {
         self.generation
     }
+    #[cfg(test)]
     pub(crate) fn advance(
         &mut self,
         definitions: &[Delay],
         generation: u64,
+        now_ms: u64,
+        objective: impl FnMut(u64) -> Option<Objective>,
+        capacity: usize,
+    ) -> Result<Vec<u64>, Error> {
+        self.advance_from(definitions, generation, None, now_ms, objective, capacity)
+    }
+    /// Reconcile the timers with committed `generation` and return the
+    /// objectives due at `now_ms`. `committed_ms` is the world time at which
+    /// that generation was announced, when this connection announced it: a
+    /// delay it activates runs from then (E1026 flow 9: the invitation
+    /// 10,001 / 10,000 ms after the host tick before the completion calls),
+    /// provided that time is the last tick this state advanced on (the
+    /// commit happened between that tick and this one); otherwise (a
+    /// restored session, a participant not yet timed, a generation from
+    /// elsewhere) from `now_ms`.
+    pub(crate) fn advance_from(
+        &mut self,
+        definitions: &[Delay],
+        generation: u64,
+        committed_ms: Option<u64>,
         now_ms: u64,
         mut objective: impl FnMut(u64) -> Option<Objective>,
         capacity: usize,
@@ -56,6 +77,11 @@ impl State {
         {
             return Err(Error::Shape);
         }
+        let armed_ms = match (committed_ms, self.last_ms) {
+            // The commit's tick is the last one this state advanced on.
+            (Some(committed), Some(last)) if committed == last => committed,
+            _ => now_ms,
+        };
         let mut next = self.clone();
         if next.generation != Some(generation) {
             for definition in definitions {
@@ -67,7 +93,7 @@ impl State {
                         let nanos = definition.duration.as_nanos();
                         let millis =
                             u64::try_from(nanos.div_ceil(1_000_000)).map_err(|_| Error::Bound)?;
-                        let deadline_ms = now_ms.checked_add(millis).ok_or(Error::Bound)?;
+                        let deadline_ms = armed_ms.checked_add(millis).ok_or(Error::Bound)?;
                         entry.insert(Timer {
                             deadline_ms,
                             queued: false,
@@ -310,6 +336,65 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// A delay activated by an announced commit runs from the commit's tick
+    /// when that tick is the last one this state advanced on (E1026 flow 9:
+    /// 10,001 / 10,000 ms from the host tick before the completion calls);
+    /// any other commit time arms at the tick that sees the generation.
+    #[test]
+    fn a_commits_tick_arms_a_delay_only_when_this_state_advanced_on_it() {
+        let definitions = [Delay {
+            objective: 1,
+            duration: Duration::from_secs(10),
+        }];
+        let inactive = |_| {
+            Some(Objective {
+                active: false,
+                completed: false,
+            })
+        };
+        let mut state = State::default();
+        assert!(
+            state
+                .advance_from(&definitions, 1, None, 269_650, inactive, 1)
+                .unwrap()
+                .is_empty()
+        );
+        for now in [269_700, 279_600] {
+            assert!(
+                state
+                    .advance_from(&definitions, 2, Some(269_650), now, active, 1)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(
+            state
+                .advance_from(&definitions, 2, Some(269_650), 279_650, active, 1)
+                .unwrap(),
+            [1]
+        );
+        for (last, committed) in [(269_600, 269_650), (269_650, 269_600)] {
+            let mut other = State::default();
+            other
+                .advance_from(&definitions, 1, None, last, inactive, 1)
+                .unwrap();
+            for now in [269_700, 279_650] {
+                assert!(
+                    other
+                        .advance_from(&definitions, 2, Some(committed), now, active, 1)
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+            assert_eq!(
+                other
+                    .advance_from(&definitions, 2, Some(committed), 279_700, active, 1)
+                    .unwrap(),
+                [1]
+            );
+        }
     }
 
     #[test]

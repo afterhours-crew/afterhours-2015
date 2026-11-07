@@ -229,20 +229,59 @@ fn intent(
     signal
 }
 
-/// E1026 flow 9 (269.798 / 269.891 / 276.593 s, 809.698 / 809.698 /
-/// 816.293 s): a story objective's completion state goes out first, its
-/// part offer's Items notification in the same or the next frame, and the
-/// part's `unlockmessage` follows its delay. The account already owns the
-/// part installed on its car, as every starter car does with the story
-/// ExhaustManifold (E1026 career start 497.921 s); that copy does not
-/// suppress the message. Driven through the connection's Items exchanges.
-#[tokio::test]
-async fn a_completion_announces_its_state_before_its_offer_and_the_part_message_follows() {
+/// A connection whose account has completed the intro objectives before
+/// `granting` (an objective whose completion offers the story part
+/// `0x401c0c8e` with its 6.5 s part message), with both progression roots
+/// in its world and the account worker behind its Items exchanges.
+struct Offer {
+    listener: PlayerListener,
+    participant: u16,
+    repository: std::sync::Arc<nfs_storage::MemoryRepository>,
+    account: nfs_storage::AccountId,
+    progression: std::sync::Arc<crate::progression::Content>,
+    profile: crate::net::items::Profile,
+}
+impl Offer {
+    const PART: u32 = 0x401c_0c8e;
+    fn request(&self, objective: u64) -> Request {
+        Request {
+            participant: self.participant,
+            player_index: 6,
+            progression: self.progression.clone(),
+            action: Action::Complete { objective },
+        }
+    }
+    fn generation(&self) -> u64 {
+        self.listener.persistent.as_ref().unwrap().generation()
+    }
+    fn completed(&self, objective: u64) -> bool {
+        self.progression
+            .catalog
+            .story_policy(self.progression.settings)
+            .objective(&self.repository.snapshot(self.account).unwrap(), objective)
+            .unwrap()
+            .completed
+    }
+    /// The account's ownerless purchasable copies of the offered part.
+    fn offers(&self) -> usize {
+        self.repository
+            .snapshot(self.account)
+            .unwrap()
+            .items
+            .values()
+            .filter(|r| {
+                r.definition == nfs_storage::DefinitionGuid([7; 16])
+                    && r.owner.is_none()
+                    && r.state == nfs_world::items::PURCHASABLE
+            })
+            .count()
+    }
+}
+async fn offer(granting: u64) -> Offer {
     use crate::net::players::prologue::tests::setup;
     use nfs_content::messages::{Catalog, Managers, Message};
     use nfs_world::items::{Definition, DefinitionClass, DefinitionFlags, Derived, Layout};
     use std::sync::Arc;
-    const PART: u32 = 0x401c_0c8e;
     let (mut listener, participant, _) = setup();
     let (repository, account, _) = crate::progression::tests::local();
     let repository = Arc::new(repository);
@@ -291,7 +330,7 @@ async fn a_completion_announces_its_state_before_its_offer_and_the_part_message_
     );
     let unlocks = nfs_services::item_unlocks::Policy::new(&catalog, [])
         .unwrap()
-        .with_story(&catalog, [(30, [7; 16])])
+        .with_story(&catalog, [(granting, [7; 16])])
         .unwrap();
     let offers = nfs_services::purchase::Offers::new([[7; 16]])
         .unwrap()
@@ -306,7 +345,7 @@ async fn a_completion_announces_its_state_before_its_offer_and_the_part_message_
     plan.notifications[0].delay = std::time::Duration::from_millis(6500);
     plan.parts = vec![nfs_content::messages::unlocks::Part {
         definition: [7; 16],
-        id: PART,
+        id: Offer::PART,
     }];
     let messages = crate::messages::Content {
         catalog: Catalog::new(
@@ -362,7 +401,7 @@ async fn a_completion_announces_its_state_before_its_offer_and_the_part_message_
         .with_unlock_notifications(
             nfs_services::messages::unlocks::Policy::new(
                 None,
-                [([7; 16], PART)].into(),
+                [([7; 16], Offer::PART)].into(),
                 [(
                     17,
                     nfs_services::messages::unlocks::Trigger::Part {
@@ -381,42 +420,13 @@ async fn a_completion_announces_its_state_before_its_offer_and_the_part_message_
         progression: progression.clone(),
         action: Action::Complete { objective: 10 },
     };
-    for objective in [10, 20] {
+    for objective in [10, 20].into_iter().filter(|&o| o < granting) {
         request.action = Action::Complete { objective };
         profile
             .story_for_test(&request, Timestamp(9))
             .await
             .unwrap();
     }
-    // The starter car with its stock copy of the part installed.
-    let snapshot = repository.snapshot(account).unwrap();
-    let car = nfs_storage::ItemId::new(900).unwrap();
-    let stock = nfs_storage::ItemId::new(901).unwrap();
-    let record = |id, definition, owner, children: Vec<_>, derived| nfs_storage::ItemRecord {
-        id,
-        definition: nfs_storage::DefinitionGuid(definition),
-        owner,
-        state: nfs_world::items::OWNED,
-        buy_price: 960,
-        sell_price: 624,
-        default_items: children.clone(),
-        sub_items: children,
-        derived,
-    };
-    repository
-        .apply(
-            account,
-            &nfs_storage::Batch {
-                id: 77,
-                expected_generation: snapshot.generation,
-                ops: vec![
-                    nfs_storage::Op::Insert(record(car, [9; 16], None, vec![stock], vec![0; 68])),
-                    nfs_storage::Op::Insert(record(stock, [7; 16], Some(car), vec![], vec![])),
-                ],
-            },
-            Timestamp(9),
-        )
-        .unwrap();
     listener.progression = Some(progression.clone());
     listener.persistent = Some(Arc::new(
         tables.view(&repository.snapshot(account).unwrap()).unwrap(),
@@ -453,47 +463,197 @@ async fn a_completion_announces_its_state_before_its_offer_and_the_part_message_
     listener
         .advance_unlock_notifications(listener.world_ms)
         .unwrap();
-    let before = listener.persistent.as_ref().unwrap().generation();
-    request.action = Action::Complete { objective: 30 };
-    listener.story_pending.push_back(request);
-    let mut exchanges = crate::net::items::Exchanges::new(Some(profile), 7);
-    exchanges.start(&mut listener, 0, Timestamp(10));
-    assert!(exchanges.completed(&mut listener).await);
+    Offer {
+        listener,
+        participant,
+        repository,
+        account,
+        progression,
+        profile,
+    }
+}
+
+/// E1026 flow 9 (269.798 / 269.891 / 276.593 s, 809.698 / 809.698 /
+/// 816.293 s): a main story objective's completion state goes out first,
+/// its part offer's Items notification in the same or the next frame, and
+/// the part's `unlockmessage` follows its delay. Driven through the
+/// connection's Items exchanges.
+#[tokio::test]
+async fn a_completion_announces_its_state_before_its_offer_and_the_part_message_follows() {
+    let mut f = offer(30).await;
+    let before = f.generation();
+    let request = f.request(30);
+    f.listener.story_pending.push_back(request);
+    let mut exchanges = crate::net::items::Exchanges::new(Some(f.profile.clone()), 7);
+    exchanges.start(&mut f.listener, 0, Timestamp(10));
+    assert!(exchanges.completed(&mut f.listener).await);
     // Committed, not yet announced: the offer waits for the world state.
-    assert_eq!(listener.persistent.as_ref().unwrap().generation(), before);
+    assert_eq!(f.generation(), before);
     assert_eq!(exchanges.queued_items(), 0);
-    exchanges.start(&mut listener, 50, Timestamp(10));
-    let announced = listener.persistent.as_ref().unwrap().generation();
+    exchanges.start(&mut f.listener, 50, Timestamp(10));
+    let announced = f.generation();
     assert!(announced > before);
-    assert!(
-        progression
-            .catalog
-            .story_policy(progression.settings)
-            .objective(&repository.snapshot(account).unwrap(), 30)
-            .unwrap()
-            .completed
-    );
+    assert!(f.completed(30));
     assert_eq!(exchanges.queued_items(), 1);
     // The part's message intent rides the completion and expires after its
     // delay, counted from the announced commit.
-    listener
-        .advance_unlock_notifications(listener.world_ms)
+    f.listener
+        .advance_unlock_notifications(f.listener.world_ms)
         .unwrap();
-    listener.world_ms += 6400;
-    listener
-        .advance_unlock_notifications(listener.world_ms)
+    f.listener.world_ms += 6400;
+    f.listener
+        .advance_unlock_notifications(f.listener.world_ms)
         .unwrap();
-    assert!(listener.take_story().is_none());
-    listener.world_ms += 100;
-    listener
-        .advance_unlock_notifications(listener.world_ms)
+    assert!(f.listener.take_story().is_none());
+    f.listener.world_ms += 100;
+    f.listener
+        .advance_unlock_notifications(f.listener.world_ms)
         .unwrap();
     assert_eq!(
-        listener.take_story().unwrap().action,
+        f.listener.take_story().unwrap().action,
         Action::UnlockMessage {
             rows: vec![(17, announced)]
         }
     );
+}
+
+/// An intro objective completion that offers items keeps the older order:
+/// its Items notifications first, the world state after their delivery. The
+/// official order for intro completions is not established.
+#[tokio::test]
+async fn an_intro_completion_still_delivers_its_items_before_its_state() {
+    let mut f = offer(20).await;
+    let before = f.generation();
+    let request = f.request(20);
+    f.listener.story_pending.push_back(request);
+    let mut exchanges = crate::net::items::Exchanges::new(Some(f.profile.clone()), 7);
+    exchanges.start(&mut f.listener, 0, Timestamp(10));
+    assert!(exchanges.completed(&mut f.listener).await);
+    assert!(f.completed(20));
+    assert_eq!(f.offers(), 1);
+    assert_eq!(exchanges.queued_items(), 1);
+    // The queued Items hold the announcement back.
+    exchanges.start(&mut f.listener, 50, Timestamp(10));
+    assert_eq!(f.generation(), before);
+}
+
+/// A main completion whose announcement the world rejects (not for lack of
+/// queue room) never sends the offer it held back: the connection fails,
+/// the warning names the dropped notifications, and the account keeps the
+/// committed offer for the next load.
+#[tokio::test]
+async fn a_rejected_completion_announcement_drops_its_held_offer_and_the_account_keeps_it() {
+    let mut f = offer(30).await;
+    let before = f.generation();
+    // A participant this connection does not own: the worker commits, the
+    // announcement fails with UnknownObject.
+    let mut request = f.request(30);
+    request.participant = f.participant.wrapping_add(1000);
+    f.listener.story_pending.push_back(request);
+    let mut exchanges = crate::net::items::Exchanges::new(Some(f.profile.clone()), 7);
+    exchanges.start(&mut f.listener, 0, Timestamp(10));
+    assert!(exchanges.completed(&mut f.listener).await);
+    assert_eq!(exchanges.queued_items(), 0);
+    let ((), warnings) = crate::net::players::test_wire::warnings(|| {
+        exchanges.start(&mut f.listener, 50, Timestamp(10));
+    });
+    assert!(
+        warnings.contains("committed story snapshot rejected")
+            && warnings.contains("dropped_notifications=1"),
+        "{warnings}"
+    );
+    assert_eq!(exchanges.queued_items(), 0);
+    let mut host = crate::net::players::test_wire::session_host();
+    assert!(!exchanges.advance(&mut host, &[], 100));
+    exchanges.start(&mut f.listener, 150, Timestamp(10));
+    assert_eq!(exchanges.queued_items(), 0);
+    assert_eq!(host.files_pending(), 0);
+    assert_eq!(f.generation(), before);
+    // Durable: the next snapshot holds the completion and its offer.
+    assert!(f.completed(30));
+    assert_eq!(f.offers(), 1);
+}
+
+/// The world loop's own order on a sending session (`net.rs`: completed,
+/// poll, advance, start, queue_owned; a world tick in a pass without a
+/// finished job): the completion calls leave in a poll before, or in the
+/// same poll as, the offer's Items file start record (E1026 flow 9: calls
+/// at 269.798 s, Items start at 269.891 s; both at 809.698 s), and the part
+/// message comes due 6.5 s after the tick whose pass sends those calls.
+#[tokio::test]
+async fn on_the_session_the_completion_calls_leave_no_later_than_the_offers_items_file() {
+    use nfs_world::session::Event;
+    let mut f = offer(30).await;
+    f.listener.outbound.rpcs.clear();
+    f.listener.outbound.entries.clear();
+    f.listener.outbound.sections.clear();
+    let (mut host, mut clock) = crate::net::players::test_wire::session_with_world(&f.listener);
+    let before = f.generation();
+    let request = f.request(30);
+    f.listener.story_pending.push_back(request);
+    let mut exchanges = crate::net::items::Exchanges::new(Some(f.profile.clone()), 7);
+    let mut tick = f.listener.world_ms;
+    // Host calls queued through the completion's pass, and the passes
+    // whose polls sent them and the Items file start.
+    let mut calls_queued = None;
+    let mut calls_sent = None;
+    let mut items_started = None;
+    let mut calls_tick = None;
+    let mut message_due = None;
+    for pass in 0..200 {
+        if exchanges.working() {
+            assert!(exchanges.completed(&mut f.listener).await);
+        } else {
+            tick += 50;
+            f.listener.advance_unlock_notifications(tick).unwrap();
+            f.listener.world_ms = tick;
+            if let Some(request) = f.listener.story_pending.front()
+                && matches!(request.action, Action::UnlockMessage { .. })
+            {
+                message_due = Some(tick);
+                break;
+            }
+        }
+        clock += 50;
+        let output = host.poll(clock);
+        if calls_queued.is_some_and(|queued| host.rpc_progress().0 >= queued) {
+            calls_sent.get_or_insert(pass);
+            calls_tick.get_or_insert(tick);
+        }
+        if output.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::FileRecord {
+                    handler: 4,
+                    kind: 1
+                }
+            )
+        }) {
+            items_started.get_or_insert(pass);
+        }
+        assert!(exchanges.advance(&mut host, &output.events, clock));
+        exchanges.start(&mut f.listener, clock, Timestamp(10));
+        let announced = calls_queued.is_none() && f.generation() > before;
+        if announced {
+            // The objective's completion call (method 2 on its RPC field).
+            assert!(f.listener.outbound.rpcs.iter().any(|call| matches!(
+                call,
+                nfs_world::participants::HostRpc::Query(q) if q.method == 2
+            )));
+        }
+        crate::net::queue_owned(&mut f.listener, &mut host, clock, 1).unwrap();
+        if announced {
+            assert!(f.listener.outbound.rpcs.is_empty());
+            let (sent, queued) = host.rpc_progress();
+            calls_queued = Some(sent + queued);
+        }
+    }
+    let (calls_sent, items_started) = (calls_sent.unwrap(), items_started.unwrap());
+    assert!(
+        calls_sent <= items_started,
+        "calls in pass {calls_sent}, Items start in pass {items_started}"
+    );
+    assert_eq!(message_due.unwrap() - calls_tick.unwrap(), 6500);
 }
 
 #[tokio::test]

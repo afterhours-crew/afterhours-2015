@@ -37,6 +37,12 @@ impl PlayerListener {
             .then(|| progression.catalog.restore(loaded, progression.settings))
             .transpose()
             .map_err(|_| replication::Error::Shape)?;
+        // A delay activated by this connection's story commit runs from the
+        // commit's own world tick, not from this later tick.
+        let committed_ms = self
+            .story_commit_ms
+            .filter(|&(generation, _)| generation == loaded.generation())
+            .map(|(_, ms)| ms);
         let mut timers = self.objective_timers.clone();
         timers.retain(|p, _| owners.contains(p));
         let mut jobs = Vec::new();
@@ -48,9 +54,10 @@ impl PlayerListener {
             let capacity = MAX_PENDING
                 .saturating_sub(self.story_pending.len())
                 .saturating_sub(jobs.len());
-            let due = timers.entry(participant).or_default().advance(
+            let due = timers.entry(participant).or_default().advance_from(
                 &progression.objective_delays,
                 loaded.generation(),
+                committed_ms,
                 world_ms,
                 |id| {
                     restored
@@ -202,5 +209,136 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(repository.snapshot(account).unwrap(), saved);
+    }
+
+    /// E1026 flow 9: the next invitation leaves 10,001 and 10,000 ms after
+    /// the host tick before the completion calls (269,691 -> 279,692 ms,
+    /// 809,593 -> 819,593 ms). A delay this connection's own commit
+    /// activates runs from the commit's world tick: due exactly 10 s later,
+    /// not one tick after the next tick saw the new generation.
+    #[tokio::test]
+    async fn a_delay_activated_by_a_commit_is_due_ten_seconds_after_the_commits_tick() {
+        let (mut listener, participant, _) = super::super::prologue::tests::setup();
+        let (repository, account, snapshot) = crate::progression::tests::local();
+        let repository = Arc::new(repository);
+        let progression = Arc::new(
+            crate::progression::Content::from_json(&crate::progression::tests::combined())
+                .unwrap()
+                .with_objective_delays(vec![nfs_content::progression::delays::Delay {
+                    objective: 30,
+                    duration: Duration::from_secs(10),
+                }])
+                .unwrap(),
+        );
+        let tables = Arc::new(crate::progression::tests::tables());
+        let profile = crate::net::items::Service::new(
+            repository.clone(),
+            Arc::new(nfs_world::items::InventoryCatalog::new([], vec![]).unwrap()),
+        )
+        .with_persistent(tables.clone())
+        .bind(account);
+        let mut request = Request {
+            participant,
+            player_index: 0,
+            progression: progression.clone(),
+            action: Action::Complete { objective: 10 },
+        };
+        let loaded = profile
+            .story_for_test(&request, Timestamp(10))
+            .await
+            .unwrap()
+            .loaded;
+        assert!(loaded.generation() > snapshot.generation);
+        listener.progression = Some(progression.clone());
+        listener.persistent = Some(loaded.clone());
+        let restored = progression
+            .catalog
+            .restore(&loaded, progression.settings)
+            .unwrap();
+        let scene = listener.players.objects().scene(909).unwrap();
+        for branch in [Branch::Intro, Branch::Main] {
+            let creation = progression
+                .construction
+                .build(
+                    branch,
+                    restored.branch(branch),
+                    participant,
+                    scene,
+                    |_, _| {
+                        Some(crate::progression::entities::SceneEndpoint {
+                            ghost: scene,
+                            selector: 1,
+                        })
+                    },
+                )
+                .unwrap();
+            listener
+                .players
+                .spawn_entities(vec![creation], progression.construction.content())
+                .unwrap();
+        }
+        // The world tick before the commit: objective 30 is not active yet.
+        let commit_ms = listener.world_ms;
+        listener.advance_objective_timers(commit_ms).unwrap();
+        assert!(listener.story_pending.is_empty());
+        // Completing 20 activates 30; the commit is announced on that tick.
+        request.action = Action::Complete { objective: 20 };
+        let committed = profile
+            .story_for_test(&request, Timestamp(11))
+            .await
+            .unwrap();
+        listener.story_committed(&request, committed).unwrap();
+        let due = |listener: &PlayerListener| {
+            listener
+                .story_pending
+                .iter()
+                .any(|r| r.action == Action::Complete { objective: 30 })
+        };
+        for tick in (commit_ms + 50..commit_ms + 10_000).step_by(50) {
+            listener.advance_objective_timers(tick).unwrap();
+            listener.world_ms = tick;
+            assert!(!due(&listener), "due early at {tick}");
+        }
+        listener
+            .advance_objective_timers(commit_ms + 10_000)
+            .unwrap();
+        assert!(due(&listener));
+        // A connection that did not see the commit's tick (a restored
+        // session) runs the full delay from its first tick instead.
+        let mut other = crate::progression::timers::State::default();
+        let definitions = &progression.objective_delays;
+        let active = |_| {
+            Some(crate::progression::Objective {
+                active: true,
+                completed: false,
+            })
+        };
+        let generation = listener.persistent.as_ref().unwrap().generation();
+        let start = commit_ms + 50;
+        assert!(
+            other
+                .advance_from(definitions, generation, Some(commit_ms), start, active, 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            other
+                .advance_from(
+                    definitions,
+                    generation,
+                    Some(commit_ms),
+                    commit_ms + 10_000,
+                    active,
+                    1
+                )
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            other
+                .advance_from(definitions, generation, None, start + 10_000, active, 1)
+                .unwrap(),
+            [30]
+        );
     }
 }

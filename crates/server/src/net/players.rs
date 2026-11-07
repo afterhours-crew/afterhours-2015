@@ -194,6 +194,10 @@ pub(super) struct PlayerListener {
     collectibles: collectibles::State,
     activity_runs: activity_runs::State,
     objective_timers: BTreeMap<u16, crate::progression::timers::State>,
+    /// The generation and world time of the last announced story commit:
+    /// an objective delay it activates runs from that time
+    /// (`objective_timers`).
+    story_commit_ms: Option<(u64, u64)>,
     active_invitations: active_invitations::State,
     /// The committed generation the main progression bools were last
     /// brought to (`synced_bools`).
@@ -1251,6 +1255,7 @@ impl PlayerListener {
             collectibles: collectibles::State::default(),
             activity_runs: activity_runs::State::default(),
             objective_timers: BTreeMap::new(),
+            story_commit_ms: None,
             active_invitations: active_invitations::State::default(),
             synced_bools_generation: None,
             unlock_notifications: unlock_notifications::State::default(),

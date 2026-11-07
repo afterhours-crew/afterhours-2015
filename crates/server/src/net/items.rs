@@ -1086,6 +1086,27 @@ enum UnsupportedRoute {
     Items { handler: usize, operation: u8 },
 }
 
+/// Whether a committed story request announces its world state before its
+/// Items notifications: a main-branch objective completion whose commit
+/// carries story-grant notifications. Officially the completion calls go
+/// first and the offer's Items file starts in the same or the next frame
+/// (E1026 flow 9: 269.798/269.891 s, 809.698/809.698 s). A timer Delay
+/// completion grants nothing. A prologue intro completion keeps its items
+/// first: its official order is not established.
+fn announced_first(request: &story::Request, committed: &story::Committed) -> bool {
+    match request.action {
+        story::Action::Complete { objective } => {
+            !committed.notifications.is_empty()
+                && request
+                    .progression
+                    .catalog
+                    .objective_ids(crate::progression::Branch::Main)
+                    .contains(&objective)
+        }
+        _ => false,
+    }
+}
+
 pub(super) struct Exchanges {
     profile: Option<Profile>,
     challenges: JoinSet<Result<nfs_services::challenges::Current, crate::Failure>>,
@@ -1152,7 +1173,7 @@ impl Exchanges {
             match listener.story_committed(request, committed.clone()) {
                 Ok(()) => {
                     // Notifications held back until the commit's world state
-                    // was announced (an objective completion's offers).
+                    // was announced (`announced_first`).
                     if let Some((_, committed)) = self.story_delivery.take() {
                         self.notifications
                             .extend(committed.notifications.into_iter().map(|bytes| Completed {
@@ -1163,9 +1184,17 @@ impl Exchanges {
                 }
                 Err(nfs_world::replication::Error::Bound) => return,
                 Err(error) => {
+                    // Notifications held for the announcement are never
+                    // sent; the commit stays durable and the next session's
+                    // Items load carries its items.
+                    let dropped = self
+                        .story_delivery
+                        .as_ref()
+                        .map_or(0, |(_, committed)| committed.notifications.len());
                     warn!(
                         connection = self.connection,
                         ?error,
+                        dropped_notifications = dropped,
                         "committed story snapshot rejected"
                     );
                     self.failed = true;
@@ -1411,12 +1440,10 @@ impl Exchanges {
             return match result {
                 Ok(mut committed) => {
                     // A story award (the starter car) delivers its item tree
-                    // before the world applies the commit. An objective
-                    // completion's offers follow its announced world state:
-                    // officially the completion calls go first and the Items
-                    // file starts in the same or the next frame (E1026 flow 9
-                    // 269.798/269.891 s, 809.698/809.698 s).
-                    if !matches!(request.action, story::Action::Complete { .. }) {
+                    // before the world applies the commit; a main objective
+                    // completion's offers follow its announced world state
+                    // (`announced_first`).
+                    if !announced_first(&request, &committed) {
                         self.notifications.extend(
                             std::mem::take(&mut committed.notifications)
                                 .into_iter()

@@ -2943,30 +2943,7 @@ fn cinematic_creation_frame_removes_spot_logics_and_carries_leading_calls() {
     assert!(offer_pass(&mut listener, &[], &none, Some(1.)).is_empty());
 }
 
-/// A session that has received the listener's world, and its clock.
-fn session_with_world(listener: &PlayerListener) -> (nfs_world::session::Host, u64) {
-    use nfs_world::replication::Initial;
-    let snapshot = listener.players.objects().snapshot();
-    let levels: Vec<u16> = snapshot
-        .iter()
-        .filter_map(|record| match &record.initial {
-            Some(Initial::SubLevel { prefix, .. }) => Some(prefix.level_id),
-            _ => None,
-        })
-        .collect();
-    let (mut host, mut clock) = nfs_world::session::testing::sending_host(levels);
-    for section in
-        split_scenes(snapshot, nfs_world::application::OUTBOUND_FRAME_BITS - 104).unwrap()
-    {
-        host.queue_replication(section).unwrap();
-    }
-    while host.replication_progress().1 > 0 {
-        clock += 50;
-        host.poll(clock);
-        assert!(clock < 10_000, "the world snapshot drains");
-    }
-    (host, clock)
-}
+use crate::net::players::test_wire::session_with_world;
 
 /// Every call the listener holds now, for the whole-run checks.
 fn held_calls(listener: &PlayerListener) -> Vec<HostRpc> {

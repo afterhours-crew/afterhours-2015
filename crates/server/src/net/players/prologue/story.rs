@@ -610,6 +610,9 @@ impl PlayerListener {
         self.queue_entries(credit_entries);
         self.population = population;
         self.inventory = inventory;
+        // The commit is announced on this world tick: a delay it activates
+        // runs from here, not from the next tick's generation check.
+        self.story_commit_ms = Some((committed.loaded.generation(), self.world_ms));
         self.persistent = Some(committed.loaded);
         self.distance_committed(&request.action);
         self.unlock_notifications = unlock_notifications;
