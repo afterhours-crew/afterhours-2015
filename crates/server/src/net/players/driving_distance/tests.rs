@@ -649,7 +649,9 @@ async fn a_new_lifetime_follows_the_output_queued_when_it_began() {
 }
 
 /// Each listener keeps its own barriers: one player's queued output never
-/// holds another's publication.
+/// holds another's publication. The held listener's queue is asserted on its
+/// own: its next publication waits for its own previous calls (its barrier),
+/// not for the unrelated inflow of its own pushed after that barrier.
 #[tokio::test]
 async fn one_players_backlog_does_not_hold_anothers_publication() {
     let mut held = case();
@@ -659,11 +661,36 @@ async fn one_players_backlog_does_not_hold_anothers_publication() {
         c.move_to(1000, 1000.);
         c.commit().await;
     }
+    // The held player's first publication stays queued: its barrier.
+    held.tick(1000);
+    assert_eq!(held.listener.outbound.len(), (0, 0, 2));
+    held.listener.outbound.seal();
+    held.move_to(2000, 2000.);
+    held.commit().await;
+    // Unrelated inflow of its own, queued after the barrier.
     held.listener.outbound.push_entry((noise(), Vec::new()));
-    held.tick(1000);
-    held.listener.outbound.entries.clear();
-    held.tick(1000);
+    held.listener.outbound.push_section(noise());
+    held.tick(2000);
+    assert_eq!(
+        held.listener.outbound.len(),
+        (1, 1, 2),
+        "the next publication waits for the barrier alone"
+    );
+    // The other player publishes at once; nothing of the held queue is in
+    // its own.
     free.tick(1000);
     assert_eq!(free.publications(), [(1, 1), (2, 0)]);
+    assert_eq!(free.listener.outbound.len(), (0, 0, 0));
+    // The barrier leaves; the held publication follows while the held
+    // player's unrelated inflow is still queued.
     assert_eq!(held.publications(), [(1, 1), (2, 0)]);
+    held.tick(2000);
+    assert_eq!(held.publications(), [(1, 2), (2, 1)]);
+    assert_eq!(
+        held.listener.outbound.len(),
+        (1, 1, 0),
+        "its unrelated inflow still waits"
+    );
+    free.tick(1000);
+    assert!(free.publications().is_empty(), "nothing changed");
 }

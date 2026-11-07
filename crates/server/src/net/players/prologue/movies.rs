@@ -191,7 +191,10 @@ impl PlayerListener {
     }
 
     /// The participant whose chapter movie starts next, from the committed,
-    /// restored story state, if any.
+    /// restored story state, if any. The progression restore runs only when
+    /// some intro participant could start a movie (free roam, a chapter with
+    /// a movie, no unfinished movie of its own): the movie step's hold check
+    /// asks on every closed pass, and nothing else there needs the restore.
     fn startable_story_movie<'a>(
         &self,
         content: &'a crate::prologue::Content,
@@ -199,29 +202,47 @@ impl PlayerListener {
         let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {
             return Ok(None);
         };
+        if !self
+            .participants
+            .intro_participants()
+            .any(|p| self.movie_candidate(content, p).is_some())
+        {
+            return Ok(None);
+        }
         let restored = progression
             .catalog
             .restore(loaded, progression.settings)
             .map_err(|_| replication::Error::Shape)?;
         Ok(self.participants.intro_participants().find_map(|p| {
-            let movie = match self.participants.intro_chapter(p)? {
-                Chapter::FirstRace => content.manu_movie.as_ref()?,
-                Chapter::SecondRace => content.diner_movie.as_ref()?,
-                Chapter::FirstDrive | Chapter::ReturnDrive => return None,
-            };
-            let available = self.intro_movies.get(&p).is_none_or(|old| {
-                old.phase() == nfs_world::fmv::Phase::Finished
-                    && old.objective() != movie.data.objective
-            });
-            (self.participants.stage(p) == Some(Stage::FreeRoam)
-                && available
-                && restored
-                    .branch(crate::progression::Branch::Intro)
-                    .objectives()
-                    .get(&movie.data.objective)
-                    .is_some_and(|o| o.active && !o.completed))
-            .then_some((p, movie))
+            let movie = self.movie_candidate(content, p)?;
+            restored
+                .branch(crate::progression::Branch::Intro)
+                .objectives()
+                .get(&movie.data.objective)
+                .is_some_and(|o| o.active && !o.completed)
+                .then_some((p, movie))
         }))
+    }
+
+    /// The chapter movie `participant` could start apart from its story
+    /// objective: in free roam, in a chapter that has a movie, with no movie
+    /// of its own still running and not that one finished.
+    fn movie_candidate<'a>(
+        &self,
+        content: &'a crate::prologue::Content,
+        participant: u16,
+    ) -> Option<&'a crate::prologue::movies::Content> {
+        let movie = match self.participants.intro_chapter(participant)? {
+            Chapter::FirstRace => content.manu_movie.as_ref()?,
+            Chapter::SecondRace => content.diner_movie.as_ref()?,
+            Chapter::FirstDrive | Chapter::ReturnDrive => return None,
+        };
+        let available = self.intro_movies.get(&participant).is_none_or(|old| {
+            old.phase() == nfs_world::fmv::Phase::Finished
+                && old.objective() != movie.data.objective
+        });
+        (self.participants.stage(participant) == Some(Stage::FreeRoam) && available)
+            .then_some(movie)
     }
 }
 

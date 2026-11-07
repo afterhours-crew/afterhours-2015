@@ -1146,3 +1146,46 @@ fn a_long_movie_hold_is_reported_once() {
     assert!(log.contains("intro movie step"));
     assert_eq!(listener.movie_hold.reports, 1);
 }
+
+/// The movie selection restores the committed story only when some intro
+/// participant could start a movie (free roam, a chapter with a movie, no
+/// running movie of its own). The movie step asks on every closed pass, so
+/// with no such participant the restore is skipped: a save that cannot be
+/// restored is not even read. With one, the restore runs and its failure is
+/// reported as before, and a restorable save still selects the movie.
+#[test]
+fn the_movie_selection_restores_story_state_only_for_a_candidate() {
+    let (mut listener, participant) = startable();
+    let content = listener.prologue.clone().unwrap();
+    assert!(matches!(
+        listener.startable_story_movie(&content),
+        Ok(Some((p, _))) if p == participant
+    ));
+    let restorable = listener.persistent.clone();
+    listener.persistent = Some(Arc::new(crate::progression::tests::unrestorable_view()));
+    assert!(matches!(
+        listener.startable_story_movie(&content),
+        Err(replication::Error::Shape)
+    ));
+    // A chapter without a movie: no candidate, no restore.
+    let mut without = content.as_ref().clone();
+    without.manu_movie = None;
+    assert!(matches!(listener.startable_story_movie(&without), Ok(None)));
+    // The participant's movie running: it has left free roam.
+    listener.persistent = restorable;
+    let start = listener.world_ms;
+    movie_step_at(&mut listener, start);
+    assert!(listener.intro_movies.contains_key(&participant));
+    assert_ne!(
+        listener.participants.stage(participant),
+        Some(Stage::FreeRoam)
+    );
+    listener.persistent = Some(Arc::new(crate::progression::tests::unrestorable_view()));
+    assert!(matches!(listener.startable_story_movie(&content), Ok(None)));
+    // The open movie step with that save: no candidate, nothing to report.
+    let world_ms = listener.world_ms + 100;
+    listener.outbound.rpcs.clear();
+    listener.outbound.sections.clear();
+    listener.world_ms = world_ms;
+    assert!(listener.advance_story_movies().is_ok());
+}

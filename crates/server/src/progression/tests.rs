@@ -71,6 +71,35 @@ pub(crate) fn local_sqlite(
     let snapshot = empty(&repo, who);
     (repo, who, snapshot)
 }
+/// A committed view whose intro objective 10 holds a float where the restore
+/// reads an int (a float-typed objectives table): every `Catalog::restore`
+/// of it fails.
+pub(crate) fn unrestorable_view() -> persistent::Loaded {
+    let mut definition = table_definition();
+    definition["tables"][0]["columns"] = json!([
+        {"name":"Active","key":ACTIVE,"value_type":"float","default":""},
+        {"name":"Completed","key":COMPLETED,"value_type":"float","default":""}
+    ]);
+    let (_, _, mut snapshot) = local();
+    snapshot.tables.get_mut(&OBJECTIVES).unwrap().rows =
+        BTreeMap::from([(10, Row::from([(ACTIVE, Value::Float(1f32.to_bits()))]))]);
+    let loaded = persistent::Catalog::from_json(&definition)
+        .unwrap()
+        .view(&snapshot)
+        .unwrap();
+    assert!(
+        Catalog::from_json(&content())
+            .unwrap()
+            .restore(
+                &loaded,
+                Settings {
+                    consumer_beta: false
+                }
+            )
+            .is_err()
+    );
+    loaded
+}
 fn restore(snapshot: &Snapshot) -> Restored {
     Catalog::from_json(&content())
         .unwrap()
