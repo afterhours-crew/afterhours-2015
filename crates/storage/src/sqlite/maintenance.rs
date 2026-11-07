@@ -81,8 +81,11 @@ impl SqliteRepository {
     }
 
     /// Bring an existing account store to the current schema under an
-    /// already-held writer lease, through the same versioned chain and WAL
-    /// step as account open ([`crate::InventoryRepository::open`]). Never
+    /// already-held writer lease, through the same versioned chain as account
+    /// open ([`crate::InventoryRepository::open`]), but without its WAL step:
+    /// the store keeps the journal mode it had. A rollback-journal save stays
+    /// one self-contained file that a read-only opener reads without creating
+    /// `-wal`/`-shm` siblings; the next account open switches it to WAL. Never
     /// creates a store: an absent file is [`Error::Absent`] and an empty one
     /// [`Error::Version`], as is a newer or unrecognized schema. A current
     /// store is only checked. Returns the version found before migrating.

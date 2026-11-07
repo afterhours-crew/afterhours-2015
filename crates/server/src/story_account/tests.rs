@@ -483,6 +483,49 @@ fn downgrade(path: &Path, sql: &str) {
     assert_eq!(mode, "delete");
 }
 const V5: &str = "ALTER TABLE batch DROP COLUMN note; PRAGMA user_version=5;";
+
+/// Raw item rows: id, definition and derived bytes.
+type ItemRows = Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>;
+
+/// What a fresh read-only connection, like the launcher GUI's own save
+/// reader, sees in one file: journal mode, schema version and the raw item
+/// rows. The file must be self-contained before and after: no `-wal`,
+/// `-shm` or `-journal` sibling exists, the header says rollback journal
+/// (bytes 18 and 19 are 1), and reading creates no sibling.
+fn standalone(path: &Path) -> (String, i64, ItemRows) {
+    let siblings = || {
+        ["-wal", "-shm", "-journal"]
+            .into_iter()
+            .filter(|s| {
+                let mut name = path.as_os_str().to_owned();
+                name.push(s);
+                Path::new(&name).exists()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(siblings(), Vec::<&str>::new(), "{}", path.display());
+    let header = std::fs::read(path).unwrap();
+    assert_eq!([header[18], header[19]], [1, 1], "{}", path.display());
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    let items = conn
+        .prepare("SELECT id, definition, derived FROM item ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    drop(conn);
+    assert_eq!(siblings(), Vec::<&str>::new(), "{}", path.display());
+    (mode, version, items)
+}
 fn is_version(error: &(dyn std::error::Error + 'static)) -> bool {
     error.downcast_ref::<Error>() == Some(&Error::Version)
 }
@@ -501,6 +544,8 @@ fn a_version_5_save_previews_unchanged_and_its_first_apply_migrates_it_once() {
     downgrade(&path, V5);
     downgrade(&f.repo.path(account(2)), V5);
     let other = std::fs::read(f.repo.path(account(2))).unwrap();
+    let (_, _, pre_edit) = standalone(&path);
+    assert!(!pre_edit.is_empty());
     let bytes = std::fs::read(&path).unwrap();
     let mut proof = f.proof(Checkpoint::AfterIntro);
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
@@ -532,6 +577,26 @@ fn a_version_5_save_previews_unchanged_and_its_first_apply_migrates_it_once() {
     .unwrap();
     assert_eq!(backup.schema_version, nfs_storage::sqlite::VERSION);
     assert_eq!(backup.snapshot, current.snapshot);
+    // Regression (E1288 bundle step): the migrated save and its backup are
+    // each one self-contained rollback-journal file; the backup holds the
+    // pre-edit rows in the migrated schema (migration precedes the backup).
+    let (mode, version, rows) = standalone(&path);
+    assert_eq!(
+        (mode.as_str(), version),
+        ("delete", nfs_storage::sqlite::VERSION)
+    );
+    assert_eq!(rows, pre_edit);
+    let copy = f
+        .root
+        .join("artifacts/story-backups")
+        .join(&saved.backup.id)
+        .join(format!("{}.sqlite", account(1).hex()));
+    let (mode, version, rows) = standalone(&copy);
+    assert_eq!(
+        (mode.as_str(), version),
+        ("delete", nfs_storage::sqlite::VERSION)
+    );
+    assert_eq!(rows, pre_edit);
     let repeat = f.editor(true).apply(&proof, "retry", Timestamp(3)).unwrap();
     assert!(repeat.replayed);
     assert_eq!(repeat.backup, saved.backup);

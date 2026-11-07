@@ -586,6 +586,8 @@ impl Editor<'_> {
         // under this lease and only once every proof check has passed, so a
         // refused edit leaves it untouched. Migration changes no generation
         // or story state; the backup and the edit then use the current schema.
+        // It keeps the journal mode, so a rollback-journal save stays one
+        // file that read-only openers need no `-wal`/`-shm` sibling for.
         if schema_version < nfs_storage::sqlite::VERSION {
             repo.migrate(&lease)?;
         }

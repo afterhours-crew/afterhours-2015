@@ -385,6 +385,8 @@ fn a_version_5_save_restarts_after_one_migration() {
     let path = f.repo.path(account(1));
     let before = f.repo.inspect(account(1)).unwrap();
     downgrade(&path, V5);
+    let (_, _, pre_edit) = standalone(&path);
+    assert!(!pre_edit.is_empty());
     let bytes = std::fs::read(&path).unwrap();
     let p = proof(&f);
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
@@ -405,6 +407,26 @@ fn a_version_5_save_restarts_after_one_migration() {
     assert_eq!(backup.schema_version, nfs_storage::sqlite::VERSION);
     assert_eq!(backup.snapshot, before.snapshot);
     assert_eq!(backup.documents, before.documents);
+    // Regression (E1288 bundle step, the launcher contract's restart case):
+    // the reset save and its backup each open read-only as one file; the
+    // backup keeps the old car in the migrated schema.
+    let (mode, version, rows) = standalone(&path);
+    assert_eq!(
+        (mode.as_str(), version),
+        ("delete", nfs_storage::sqlite::VERSION)
+    );
+    assert!(rows.is_empty());
+    let copy = f
+        .root
+        .join("artifacts/story-backups")
+        .join(&applied.backup.id)
+        .join(format!("{}.sqlite", account(1).hex()));
+    let (mode, version, rows) = standalone(&copy);
+    assert_eq!(
+        (mode.as_str(), version),
+        ("delete", nfs_storage::sqlite::VERSION)
+    );
+    assert_eq!(rows, pre_edit);
     assert!(
         editor(&f)
             .apply(&p, "retry", Timestamp(4))

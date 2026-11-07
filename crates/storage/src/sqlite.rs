@@ -533,6 +533,7 @@ impl InventoryRepository for SqliteRepository {
     fn open(&self, account: AccountId) -> Result<Snapshot, Error> {
         let mut conn = self.connect(account, true)?;
         Self::upgrade(&mut conn, account, true)?;
+        Self::enable_wal(&conn)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
         let snapshot = Self::snapshot_in(&tx, account)?;
         tx.commit()?;
@@ -588,9 +589,11 @@ impl SqliteRepository {
     /// transaction brings the store from the version it holds to
     /// [`VERSION`], each step checking the exact previous version first, so
     /// a failed or interrupted migration leaves the old version and a retry
-    /// starts again. WAL is enabled only after the schema and owner are
-    /// accepted. `create` lets an empty file become a new store; without it
-    /// version 0 is [`Error::Version`]. Returns the version found.
+    /// starts again. It leaves the journal mode as it found it: account open
+    /// enables WAL afterwards ([`Self::enable_wal`]), an offline migration
+    /// ([`Self::migrate`]) does not. `create` lets an empty file become a new
+    /// store; without it version 0 is [`Error::Version`]. Returns the version
+    /// found.
     fn upgrade(conn: &mut Connection, account: AccountId, create: bool) -> Result<i64, Error> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -636,12 +639,18 @@ impl SqliteRepository {
             tx.pragma_update(None, "user_version", 6)?;
         }
         tx.commit()?;
-        // WAL only after schema and ownership acceptance; it persists in the file.
+        Ok(version)
+    }
+    /// Account open's WAL step, only after [`Self::upgrade`] accepted the
+    /// schema and owner; the mode persists in the file. Every read-only
+    /// opener of a WAL file then needs its `-wal`/`-shm` siblings, so offline
+    /// tools that write a save outside a server keep the mode they found.
+    fn enable_wal(conn: &Connection) -> Result<(), Error> {
         let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         if mode != "wal" {
             return Err(Error::Storage);
         }
-        Ok(version)
+        Ok(())
     }
     /// The generation and note recorded with a retained batch id.
     pub(crate) fn recorded(

@@ -358,6 +358,76 @@ fn a_version_5_store_is_inspected_unchanged_and_a_writer_migrates_it_once() {
     assert_eq!(user_version(&repo.path(b)), 4);
 }
 
+/// The journal mode in a save's header (bytes 18 and 19: 1 rollback
+/// journal, 2 WAL).
+fn header_mode(path: &Path) -> [u8; 2] {
+    let bytes = std::fs::read(path).unwrap();
+    [bytes[18], bytes[19]]
+}
+fn siblings(path: &Path) -> Vec<&'static str> {
+    ["-wal", "-shm", "-journal"]
+        .into_iter()
+        .filter(|s| sidecar(path, s).exists())
+        .collect()
+}
+
+/// Regression (E1288 requalification bundle step): an offline migration
+/// keeps a rollback-journal save in rollback-journal mode, one
+/// self-contained file. A fresh read-only connection reads the migrated
+/// schema and contents without creating `-wal`/`-shm` siblings, which a
+/// read-only opener of a WAL file needs and which another process can hold.
+/// Account open still switches the store to WAL afterwards.
+#[test]
+fn a_migration_keeps_a_rollback_journal_save_self_contained_until_account_open() {
+    let root = Root::new();
+    let a = account(1);
+    let repo = populated(&root.0, a);
+    let current = repo.inspect(a).unwrap();
+    let path = repo.path(a);
+    downgrade(&path, V5);
+    assert_eq!(header_mode(&path), [1, 1]);
+    let lease = repo.writer_lease(a).unwrap();
+    assert_eq!(repo.migrate(&lease), Ok(5));
+    drop(lease);
+    assert_eq!(
+        header_mode(&path),
+        [1, 1],
+        "migration keeps the journal mode"
+    );
+    assert_eq!(siblings(&path), Vec::<&str>::new());
+    {
+        let conn = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "delete");
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, nfs_storage::sqlite::VERSION);
+        let items: i64 = conn
+            .query_row("SELECT count(*) FROM item", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            usize::try_from(items).unwrap(),
+            current.snapshot.items.len()
+        );
+        assert_eq!(
+            siblings(&path),
+            Vec::<&str>::new(),
+            "a reader needs no sibling"
+        );
+    }
+    let reader = SqliteRepository::open_existing_directory(&root.0).unwrap();
+    assert_eq!(reader.inspect(a).unwrap().snapshot, current.snapshot);
+    assert_eq!(repo.open(a).unwrap(), current.snapshot);
+    assert_eq!(header_mode(&path), [2, 2], "account open switches to WAL");
+}
+
 /// Migration is a writer's operation on an existing store only: it needs
 /// that repository's lease, never creates a store and keeps refusing
 /// versions the chain cannot bring to the current one, file unchanged.
