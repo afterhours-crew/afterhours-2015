@@ -97,6 +97,23 @@ fn flag(row: Option<&Row>, column: u32) -> Result<bool, Error> {
     }
 }
 
+/// Version 1 contained only the intro. Add a row for every catalog objective
+/// without one, preserving existing rows and marking previously completed
+/// main objectives as existing rather than newly earned. The caller writes
+/// the header (`prepare` its own receipt; the login repair only `FORMAT`).
+pub(super) fn migrate_to_v2(ledger: &mut Table, objectives: &BTreeMap<u64, (bool, bool)>) {
+    for (&id, &(_, completed)) in objectives {
+        ledger.rows.entry(id).or_insert_with(|| {
+            BTreeMap::from([
+                (PLAYED, Value::Int(0)),
+                (EDITED, Value::Int(0)),
+                (CLAIMED, Value::Int(0)),
+                (EXISTING, Value::Int(completed.into())),
+            ])
+        });
+    }
+}
+
 fn decimal(row: &Row, column: u32) -> Result<u64, Error> {
     let Some(Value::String(text)) = row.get(&column) else {
         return Err(Error::Config);
@@ -123,6 +140,13 @@ impl Policy<'_> {
             .checked_add(1)
             .filter(|n| *n <= OPERATION_MASK)
             .ok_or(Error::Bounds)
+    }
+    /// Whether the saved story ledger (when present) is valid against the
+    /// running catalog. A ledger written for another objective set fails
+    /// every story read; callers refuse their ledger write instead of failing
+    /// the session (E1288 story-save 5.3.3).
+    pub fn ledger_matches(&self, snapshot: &Snapshot) -> bool {
+        self.ledger(snapshot).is_ok()
     }
     fn ledger(&self, snapshot: &Snapshot) -> Result<Table, Error> {
         let Some(table) = snapshot.tables.get(&key("AfterhoursStory")) else {
@@ -450,19 +474,7 @@ impl Policy<'_> {
             });
         }
         let objectives = self.objectives(snapshot)?;
-        // Version 1 contained only the intro. Migrate in the same transaction as
-        // the requested mutation, preserving old flags and marking previously
-        // completed main objectives as existing rather than newly earned.
-        for (&id, &(_, completed)) in &objectives {
-            ledger.rows.entry(id).or_insert_with(|| {
-                BTreeMap::from([
-                    (PLAYED, Value::Int(0)),
-                    (EDITED, Value::Int(0)),
-                    (CLAIMED, Value::Int(0)),
-                    (EXISTING, Value::Int(completed.into())),
-                ])
-            });
-        }
+        migrate_to_v2(&mut ledger, &objectives);
         let mut completed = objectives
             .into_iter()
             .filter_map(|(id, (_, complete))| complete.then_some(id))

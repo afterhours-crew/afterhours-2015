@@ -23,10 +23,17 @@ const RESULT: u32 = 1_108_556_351;
 const PASSED: u32 = 519_031_723;
 const MAX_FILTERS: usize = 8;
 
+/// An installed object: its lower-case asset name and object index.
+pub type Identity = (String, usize);
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Completion {
     pub objective: u64,
     pub categories: BTreeSet<u32>,
+    /// The installed `DetailsReferer` the result reporter links (link
+    /// `109263670`); the objective's gated reminder links the same object
+    /// (installed build01 #97 and reminder #17 -> #63).
+    pub details: Identity,
     pub enabled: Condition,
     /// None: every reported result completes the objective. Some: only a
     /// result whose score passes one of the authored filters does.
@@ -474,6 +481,7 @@ fn read<S: Source>(
         out.push(Completion {
             objective,
             categories,
+            details: details.key.clone(),
             enabled,
             requirement,
             feedback,

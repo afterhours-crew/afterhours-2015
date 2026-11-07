@@ -1014,6 +1014,7 @@ fn the_029_nar_contest_story_paths_follow_the_score_rank() {
             .with_objective_results(vec![Completion {
                 objective: 30,
                 categories: content.event().categories.clone(),
+                details: ("constructed".into(), 0),
                 enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
                 requirement: obj04.requirement.clone(),
                 feedback: obj04.feedback.clone(),

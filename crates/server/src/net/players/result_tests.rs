@@ -34,6 +34,7 @@ fn rule() -> Completion {
     Completion {
         objective: 30,
         categories: BTreeSet::from([91]),
+        details: ("constructed".into(), 0),
         enabled: Condition::all(&[
             Fact::Active(30),
             Fact::MessageRead {
@@ -102,6 +103,7 @@ fn content() -> crate::progression::Content {
                 unrestored: Default::default(),
                 chapters: Default::default(),
                 reminders: vec![],
+                out_driving: vec![],
             }
             .with_result(vec![
                 nfs_content::messages::result::Invitation::new(

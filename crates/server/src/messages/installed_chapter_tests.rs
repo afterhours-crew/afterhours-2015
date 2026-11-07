@@ -207,7 +207,26 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
                 .unwrap()
         };
         assert!(open(true, true) && !open(true, false) && !open(false, true));
+        // E1288 story-save 3.3: the context reporter's referer is the
+        // objective's own; the categories are its result rule's single
+        // chapter category (build_01_obj04, build_01_obj05, speed_01_obj01).
+        assert_eq!(reminder.objective, objective, "{}", reminder.hash);
+        let rules = index
+            .objective_results(&std::collections::BTreeSet::from([objective]))
+            .unwrap();
+        let [rule] = rules.as_slice() else {
+            panic!("one result rule")
+        };
+        assert_eq!(reminder.categories, rule.categories, "{}", reminder.hash);
+        assert_eq!(reminder.categories.len(), 1, "{}", reminder.hash);
     }
+    let categories: std::collections::BTreeSet<_> =
+        reminders.iter().map(|r| r.categories.clone()).collect();
+    assert_eq!(
+        categories.len(),
+        3,
+        "each reminder has its own chapter category"
+    );
     let content = Content::prepare(&mut index)
         .unwrap()
         .with_reminders(reminders)

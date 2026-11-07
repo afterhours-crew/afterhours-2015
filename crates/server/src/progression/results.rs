@@ -142,6 +142,7 @@ mod tests {
                 .with_objective_results(vec![Completion {
                     objective: 30,
                     categories: BTreeSet::from([71]),
+                    details: ("constructed".into(), 0),
                     enabled: Condition::all(&[Fact::Active(30), Fact::PositiveInt(id)]).unwrap(),
                     requirement: None,
                     feedback: Vec::new(),
@@ -191,6 +192,7 @@ mod tests {
                 .with_objective_results(vec![Completion {
                     objective: 30,
                     categories: BTreeSet::from([71]),
+                    details: ("constructed".into(), 0),
                     enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
                     requirement: requirement.map(|any| Requirement {
                         tag: POSITION_TAG.into(),
@@ -280,6 +282,7 @@ mod tests {
                 .with_objective_results(vec![Completion {
                     objective: 30,
                     categories: BTreeSet::from([71]),
+                    details: ("constructed".into(), 0),
                     enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
                     requirement: Some(Requirement {
                         tag: "gameplay/scoring/scoretags/driftscoretag".into(),

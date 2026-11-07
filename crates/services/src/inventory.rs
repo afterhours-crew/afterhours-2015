@@ -324,7 +324,9 @@ pub fn answer_load_with_policy(
 }
 
 /// Reconcile category and item grants, then story offers completed before
-/// their grant existed, before exposing the final inventory.
+/// their grant existed, before exposing the final inventory. The story repair
+/// commits before this reply, so the session that restores from the reply's
+/// `persistent` view already holds its rows (E1288 story-save 5.2.3).
 #[allow(clippy::too_many_arguments)]
 pub fn answer_load_with_unlocks(
     request: &[u8],
@@ -361,7 +363,9 @@ pub fn answer_load_with_unlocks(
     let reconcile = story.is_some();
     let snapshot = match story {
         Some(load) => {
-            let (snapshot, dropped) = load.story.ensure_unlocks(
+            // A refused or failed repair never fails the load: the outcome
+            // reports it and the reply carries the last committed snapshot.
+            let (snapshot, outcome) = load.story.ensure_unlocks(
                 repository,
                 account,
                 catalog,
@@ -369,7 +373,7 @@ pub fn answer_load_with_unlocks(
                 snapshot,
                 now,
             )?;
-            load.dropped.extend(dropped);
+            *load.outcome = outcome;
             snapshot
         }
         None => snapshot,

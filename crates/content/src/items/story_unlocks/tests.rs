@@ -304,3 +304,75 @@ fn installed_story_parts_are_the_sixteen_chapter_grants() {
         assert!(offers.contains(&row["definition"]), "{row}");
     }
 }
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`): every one of the
+/// sixteen story parts resolves to an ItemData id of the installed unlock
+/// delivery and at least one Part-trigger message, so neither a completion
+/// nor the login repair can offer a part without its message (E1288
+/// story-save 5.3.1 / 6.1-m); the build01 manifolds name 0x401c0c8e and
+/// 0x24e30274.
+#[test]
+fn installed_story_parts_each_have_a_part_message() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_GAME_DIR") else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR is not set");
+        return;
+    };
+    let mut index =
+        crate::assets::AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default())
+            .unwrap();
+    let stable = index.identity.progression.ports["stable_id"];
+    let rows = story_unlocks(&mut index.assets, &super::super::STORY_CHAPTERS, stable).unwrap();
+    assert_eq!(rows.len(), 16);
+    // The server's unlock-delivery selection (cli.rs).
+    let selected = std::iter::once("gameplay/progression/messages/unlockmessage".to_owned())
+        .chain(
+            [
+                "bodykits",
+                "brakediscs",
+                "calipers",
+                "frontbumpers",
+                "frontcanards",
+                "frontfenders",
+                "headlights",
+                "rearbumpers",
+                "rearcanards",
+                "rearfenders",
+                "sideskirts",
+                "taillights",
+                "tirebombing",
+                "trunklid",
+                "wingmirror",
+            ]
+            .map(|name| format!("gameplay/progression/messages/unlockmessages/{name}")),
+        )
+        .collect();
+    let delivery = index.unlock_delivery(&selected).unwrap();
+    let id = |definition: &[u8; 16]| {
+        delivery
+            .parts
+            .iter()
+            .find(|p| p.definition == *definition)
+            .map(|p| p.id)
+    };
+    for row in &rows {
+        let part = id(&row.definition).unwrap_or_else(|| panic!("{row:?}"));
+        let hashes: Vec<_> = delivery
+            .notifications
+            .iter()
+            .filter(|n| {
+                matches!(&n.trigger, crate::messages::unlocks::Trigger::Part { include, ids }
+                    if ids.contains(&part) == *include)
+            })
+            .map(|n| n.hash)
+            .collect();
+        assert!(!hashes.is_empty(), "{row:?}");
+    }
+    // Obj01 (exhaust manifold) and Obj02 (intake manifold) of build01.
+    let part = |objective| {
+        rows.iter()
+            .find(|r| r.objective == objective)
+            .and_then(|r| id(&r.definition))
+    };
+    assert_eq!(part(2_320_741_721_389_474_841), Some(0x401c_0c8e));
+    assert_eq!(part(2_879_990_053_341_782_397), Some(0x24e3_0274));
+}

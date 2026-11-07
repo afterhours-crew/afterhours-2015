@@ -54,7 +54,60 @@ fn completion(
     }
 }
 
+/// The participant-logic root that owns a composite mission: its branch
+/// context and the scoring-event composition whose EventSync signals are
+/// searched for the completion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Root {
+    /// The prologue (`gameplay/progression/intro/introreturntogarage`): the
+    /// capability holds exactly one RaceObjective.
+    Intro,
+    /// A main-story chapter (installed build01): the completed objective is
+    /// the one RaceObjective whose `Complete` the mission's output
+    /// `632671432` drives (build01 `#1 -> #106 BuildFMV02`).
+    Main,
+}
+
+/// The mission's completion output event.
+const MISSION_COMPLETE: u32 = 632_671_432;
+/// RaceObjective `Complete`.
+const OBJECTIVE_COMPLETE: u32 = 448_895_852;
+
 pub fn extract(index: &mut AssetIndex, capability: &str) -> Result<Composite, Error> {
+    extract_in(index, capability, Root::Intro)
+}
+
+/// A composite mission located in its capability: the objective it
+/// completes, its sequence and the objective node for the completion search.
+pub struct Located {
+    pub objective: u64,
+    pub sequence: movies::Sequence,
+    node: Identity,
+}
+
+pub fn extract_in(
+    index: &mut AssetIndex,
+    capability: &str,
+    owner: Root,
+) -> Result<Composite, Error> {
+    let located = locate(index, capability, owner)?;
+    let progression = index.identity.progression.clone();
+    let blueprint = match owner {
+        Root::Intro => &progression.intro,
+        Root::Main => &progression.main,
+    };
+    let composition = index.scoring_events(blueprint)?;
+    let signals = index.scoring_event_sync(blueprint, &composition)?;
+    Ok(Composite {
+        objective: located.objective,
+        sequence: located.sequence,
+        completion: completion(&composition, &signals, &located.node)?,
+    })
+}
+
+/// The mission, its objective and its sequence, without the completion
+/// signal (which needs the owning root's scoring composition).
+pub fn locate(index: &mut AssetIndex, capability: &str, owner: Root) -> Result<Located, Error> {
     let progression = index.identity.progression.clone();
     let rules = index.identity.scenes.clone();
     let startup = index.startup_entries(&rules.level)?;
@@ -70,8 +123,16 @@ pub fn extract(index: &mut AssetIndex, capability: &str) -> Result<Composite, Er
         .get(&progression.scene)
         .ok_or_else(|| bad("composite progression scene"))?
         .clone();
-    let (branch, aliases) =
-        crate::events::intro::participant_context(&mut graph, scene, &progression)?;
+    let (branch, aliases) = match owner {
+        Root::Intro => crate::events::intro::participant_context(&mut graph, scene, &progression)?,
+        Root::Main => crate::participant_logic::context(
+            &mut graph,
+            scene,
+            &progression.main,
+            progression.ports["root_channels"],
+            progression.ports["spawner_channels"],
+        )?,
+    };
     let roots: Vec<_> = branch
         .iter()
         .filter(|n| n.site.key == (capability.into(), 0))
@@ -96,7 +157,15 @@ pub fn extract(index: &mut AssetIndex, capability: &str) -> Result<Composite, Er
         &aliases,
         "ParticipantLogicParticipantProviderEntityData",
     )?;
-    if provider != *unique(&branch, "ParticipantLogicParticipantProviderEntityData")? {
+    let owned = match owner {
+        Root::Intro => {
+            provider == *unique(&branch, "ParticipantLogicParticipantProviderEntityData")?
+        }
+        Root::Main => branch.iter().any(|n| {
+            n.site == provider && n.object.class == "ParticipantLogicParticipantProviderEntityData"
+        }),
+    };
+    if !owned {
         return Err(bad("composite participant provider"));
     }
     let referer = movies::bound(
@@ -116,7 +185,35 @@ pub fn extract(index: &mut AssetIndex, capability: &str) -> Result<Composite, Er
         "StateSequenceProviderEntityData",
     )?;
     let state = movies::sequence_state(&mut graph, &provider)?;
-    let objective = unique(&nodes, "RaceObjectiveEntityData")?;
+    let objective = match owner {
+        Root::Intro => unique(&nodes, "RaceObjectiveEntityData")?,
+        Root::Main => {
+            // The mission instance: the reference whose Blueprint is read.
+            let reference = composite
+                .site
+                .parents
+                .last()
+                .map(|frame| frame.reference.clone())
+                .ok_or_else(|| bad("composite mission reference"))?;
+            let mut completed = vec![];
+            for node in nodes
+                .iter()
+                .filter(|n| n.object.class == "RaceObjectiveEntityData")
+            {
+                if graph
+                    .event_sources(&node.site, OBJECTIVE_COMPLETE)?
+                    .iter()
+                    .any(|(source, event)| *event == MISSION_COMPLETE && source.key == reference)
+                {
+                    completed.push(node);
+                }
+            }
+            let [objective] = completed.as_slice() else {
+                return Err(bad("composite mission completes no single objective"));
+            };
+            &objective.site
+        }
+    };
     let stable = endpoint(
         &mut graph,
         objective,
@@ -133,14 +230,10 @@ pub fn extract(index: &mut AssetIndex, capability: &str) -> Result<Composite, Er
         reference: Identity::from(&referer),
         state: scenes.endpoint(&mut graph, &state)?,
     };
-    let objective = Identity::from(objective);
-    drop(graph);
-    let composition = index.scoring_events(&progression.intro)?;
-    let signals = index.scoring_event_sync(&progression.intro, &composition)?;
-    Ok(Composite {
+    Ok(Located {
         objective: id,
         sequence: data,
-        completion: completion(&composition, &signals, &objective)?,
+        node: Identity::from(objective),
     })
 }
 

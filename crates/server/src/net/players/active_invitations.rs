@@ -8,11 +8,17 @@ use crate::{
     net::items::story::{Action, Request},
     progression::Branch,
 };
+mod out_driving;
 mod reminders;
 mod result;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
+    /// Out-driving senders whose objective is active in the committed
+    /// generation and whose message is not stored.
+    out_driving_eligible: BTreeSet<(Manager, u32)>,
+    /// Their running spans of this session (`out_driving`).
+    out_driving: BTreeMap<(Manager, u32), out_driving::Timer>,
     generation: Option<u64>,
     wanted: BTreeSet<(Manager, u32)>,
     queued: BTreeSet<(Manager, u32)>,
@@ -26,6 +32,8 @@ pub(super) struct State {
     completing: BTreeSet<u64>,
     /// Running reminder delays of this session (`reminders`).
     reminders: BTreeMap<(Manager, u32), reminders::Timer>,
+    /// Reminders whose gate could not be evaluated (warned once).
+    reminder_warned: BTreeSet<(Manager, u32)>,
 }
 
 /// A server-owned participant integer read from committed account state.
@@ -46,6 +54,22 @@ fn chapter_property(
         ))
         .copied()
         .ok_or(replication::Error::Shape)
+}
+
+/// Whether `participant` is held by a game mode carrying all of the
+/// reminder's objective categories (the prefab's `ParticipantContextReporter`;
+/// native `0x4782cb0` gives its linked referer's categories precedence). A
+/// reminder without categories has no context and is never reset.
+fn reminder_context(
+    events: &super::events::State,
+    catalog: Option<&crate::event_logic::catalog::Catalog>,
+    participant: u16,
+    reminder: &nfs_content::messages::reminders::Reminder,
+) -> Option<bool> {
+    if reminder.categories.is_empty() {
+        return None;
+    }
+    events.matches_held_mode(participant, catalog, &reminder.categories, true)
 }
 
 #[derive(Clone, Debug)]
@@ -83,6 +107,14 @@ impl Choice {
 }
 
 impl PlayerListener {
+    /// Whether `participant` is "out driving" (the prefab's Alive State): a
+    /// presented free-roam participant, including one held by an event, and
+    /// not one in a loading screen, the garage, a crash or a relocation
+    /// (E1288 story-save 3.5: official `alivestateplb` lifetimes).
+    pub(super) fn out_driving(&self, participant: u16) -> bool {
+        self.free_roam_presented.contains(&participant)
+            && self.participants.in_free_roam().contains(&participant)
+    }
     /// Evaluate committed objective state only when its generation changes.
     /// Queue pressure defers a send; only the worker's commit announces it.
     pub(super) fn advance_active_invitations(
@@ -106,6 +138,7 @@ impl PlayerListener {
             && chapters.thresholds.is_empty()
             && chapters.counts.is_empty()
             && content.reminders.is_empty()
+            && content.out_driving.is_empty()
         {
             return Ok(());
         }
@@ -121,6 +154,9 @@ impl PlayerListener {
             })
             .find(|&p| self.entered(p))
         else {
+            // No owned participant (removed or disconnected): its
+            // out-driving spans end with it.
+            self.active_invitations.out_driving.clear();
             return Ok(());
         };
         let player_index = self
@@ -241,8 +277,11 @@ impl PlayerListener {
                 Manager::Underground => underground.iter().any(|r| r.hash == hash && r.read),
             };
             let ai_random = &self.ai_random;
+            let event_state = &self.event_state;
+            let events = self.events.as_deref();
             reminders::reconcile(
                 &mut next.reminders,
+                &mut next.reminder_warned,
                 content,
                 &held,
                 |fact| {
@@ -257,8 +296,11 @@ impl PlayerListener {
                     }
                 },
                 world_ms,
-                // The session's injected randomness at this world tick; the
-                // native seed of these TrueRandom=false draws is not known.
+                // The session's injected randomness at this world tick. The
+                // native TrueRandom=false draw seeds with mode 2, `D + (E << 16)
+                // + entity` (`0x14375f7c0` -> `0x1433f536c`, E1288 story-save
+                // 3.4); D and E are runtime-initialised settings whose values
+                // are not known, so only the authored range is reproduced.
                 |reminder| {
                     let seed = ai_random.word(
                         world_ms,
@@ -267,7 +309,23 @@ impl PlayerListener {
                     );
                     nfs_world::scoring::random_float::draw(seed, reminder.min, reminder.max).ok()
                 },
+                |reminder| reminder_context(event_state, events, participant, reminder),
             )?;
+            next.out_driving_eligible.clear();
+            for sender in &content.out_driving {
+                let manager = content
+                    .manager(sender.manager)
+                    .ok_or(replication::Error::Shape)?;
+                let objective = objectives
+                    .get(&sender.objective)
+                    .ok_or(replication::Error::UnknownObject)?;
+                if objective.active
+                    && !objective.completed
+                    && !held.contains(&(manager, sender.hash))
+                {
+                    next.out_driving_eligible.insert((manager, sender.hash));
+                }
+            }
             for plan in &content.power {
                 let manager = content
                     .manager(plan.manager())
@@ -323,6 +381,16 @@ impl PlayerListener {
                 }
             }
         }
+        // Every evaluation also follows the participant's held event: an
+        // armed reminder is reset once its objective's game mode holds it.
+        reminders::reset_by_context(&mut next.reminders, content, |reminder| {
+            reminder_context(
+                &self.event_state,
+                self.events.as_deref(),
+                participant,
+                reminder,
+            )
+        });
         let capacity = MAX_PENDING.saturating_sub(self.story_pending.len());
         let selected: Vec<_> = next
             .wanted
@@ -345,6 +413,29 @@ impl PlayerListener {
             world_ms,
             capacity.saturating_sub(jobs.len()),
         ) {
+            jobs.push(Request {
+                participant,
+                player_index: u32::from(player_index),
+                progression: progression.clone(),
+                action: Action::Message { hash, manager },
+            });
+        }
+        let driving = self.out_driving(participant);
+        for (manager, hash) in out_driving::advance(
+            &mut next.out_driving,
+            content,
+            &content.out_driving,
+            &next.out_driving_eligible,
+            participant,
+            driving,
+            world_ms,
+            capacity.saturating_sub(jobs.len()),
+        )? {
+            tracing::info!(
+                participant,
+                hash,
+                "out-driving invitation span elapsed; message queued"
+            );
             jobs.push(Request {
                 participant,
                 player_index: u32::from(player_index),

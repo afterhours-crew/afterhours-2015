@@ -624,6 +624,7 @@ fn donor_messages() -> crate::messages::Content {
         unrestored: Default::default(),
         chapters: Default::default(),
         reminders: vec![],
+        out_driving: vec![],
     }
 }
 

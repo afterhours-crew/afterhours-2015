@@ -51,13 +51,19 @@ impl Policy {
         categories: Option<&crate::category_unlocks::Policy>,
         parts: Option<&crate::item_unlocks::Policy>,
     ) -> Result<(), Error> {
-        // Story offers announce their part like REP offers do.
+        // Story offers announce their part like REP offers do, and each
+        // story part needs a Part-trigger message: its offer and its row are
+        // one unit (E1288 story-save 5.3.1).
         if self.controller != categories.map(|p| p.controller)
             || parts.is_none_or(|p| {
                 p.requirements
                     .keys()
                     .chain(p.story().into_iter().flatten().map(|(_, g)| g))
                     .any(|g| !self.parts.contains_key(g))
+                    || p.story()
+                        .into_iter()
+                        .flatten()
+                        .any(|(_, g)| self.part_messages(g).is_none_or(|(_, h)| h.is_empty()))
             })
         {
             return Err(Error::Config);

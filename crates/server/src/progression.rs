@@ -109,6 +109,16 @@ impl Catalog {
     pub fn objective_ids(&self, branch: Branch) -> BTreeSet<u64> {
         self.definition.objective_ids(branch)
     }
+    /// Objectives of every branch: a version-2 story ledger holds one row
+    /// for each, plus its header.
+    pub fn objective_count(&self) -> usize {
+        self.definition
+            .branches()
+            .values()
+            .flat_map(|b| b.objectives().iter().map(|(id, _)| *id))
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
     /// Saved objective rows of a post-prologue account; see the content crate.
     pub fn post_intro(&self, settings: Settings) -> Vec<ObjectiveRow> {
         self.definition.post_intro(settings)

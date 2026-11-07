@@ -89,6 +89,13 @@ pub const REMINDERS: [&str; 3] = [
 /// sprint becomes active, 120 s after a top-two drift contest; E1026 flow 9
 /// 1,797.795 s = 1,677.601 s + 120.194 s) and Manu's invitation (style01
 /// `StyleFMV01`, active once `FMV01 Delay` completes).
+/// Out-driving invitations (`missionprefabs/isoutdrivingmessagesender`):
+/// build01's FMV invitation, sent after 30 s of world time while `BuildFMV02`
+/// is active and the participant is in the "Alive State" (E1288 story-save
+/// 3.5; never seen in an official decode). Reading it enables build01's
+/// composite video mission, the only completer of `BuildFMV02`; the server
+/// registers the sender only together with that mission.
+pub const OUT_DRIVING: [&str; 1] = ["gameplay/progression/messages/build_01_pho_invitefmv_01"];
 pub const ACTIVE_INVITATIONS: [&str; 3] = [
     "gameplay/progression/messages/build_01_obj01_pho_invite_01",
     "gameplay/progression/messages/build_05_obj04_pho_invite_01",
@@ -141,6 +148,9 @@ pub struct Content {
     pub chapters: nfs_content::messages::chapters::Chapters,
     /// Gated reminders, each sent once after its random world-time delay.
     pub reminders: Vec<nfs_content::messages::reminders::Reminder>,
+    /// Unique invitations sent after their objective has been active while
+    /// the participant drove for the authored span (`isoutdriving`).
+    pub out_driving: Vec<nfs_content::messages::out_driving::OutDriving>,
 }
 
 impl Content {
@@ -165,6 +175,7 @@ impl Content {
             unrestored: std::collections::BTreeSet::new(),
             chapters: Default::default(),
             reminders: vec![],
+            out_driving: vec![],
         })
     }
     pub fn with_unrestored(mut self, hashes: std::collections::BTreeSet<u32>) -> Self {
@@ -321,6 +332,34 @@ impl Content {
                 part,
             },
         )?))
+    }
+    /// Out-driving senders of durable, known messages on known managers, once
+    /// each, with a finite authored span.
+    pub fn with_out_driving(
+        mut self,
+        senders: Vec<nfs_content::messages::out_driving::OutDriving>,
+    ) -> Result<Self, nfs_content::Error> {
+        let mut unique = std::collections::BTreeSet::new();
+        if senders.len() > 16 {
+            return Err(nfs_content::Error::Content("out-driving bound".into()));
+        }
+        for sender in &senders {
+            if self.manager(sender.manager).is_none()
+                || !self
+                    .catalog
+                    .by_hash(sender.hash)
+                    .is_some_and(|m| m.persisted)
+                || !unique.insert((sender.manager, sender.hash))
+                || sender.objective == 0
+                || !(sender.seconds.is_finite() && sender.seconds > 0. && sender.seconds <= 600.)
+            {
+                return Err(nfs_content::Error::Content(
+                    "invalid out-driving sender".into(),
+                ));
+            }
+        }
+        self.out_driving = senders;
+        Ok(self)
     }
     /// Reminders of durable, known messages on known managers, once each.
     pub fn with_reminders(

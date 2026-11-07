@@ -73,6 +73,7 @@ pub(super) fn messages() -> crate::messages::Content {
         unrestored: Default::default(),
         chapters: Default::default(),
         reminders: vec![],
+        out_driving: vec![],
     }
     .with_active(vec![Invitation {
         objective: 30,
@@ -547,6 +548,8 @@ async fn a_reminder_follows_its_read_invitation_after_the_drawn_delay() {
             .unwrap(),
             min: 1200.,
             max: 1800.,
+            objective: 30,
+            categories: Default::default(),
         }])
         .unwrap();
     let progression = Arc::new(
@@ -652,7 +655,13 @@ async fn a_reminder_follows_its_read_invitation_after_the_drawn_delay() {
     );
     let read_at = start + 3_600_000 + 50;
     listener.advance_active_invitations(read_at).unwrap();
-    let deadline = listener.active_invitations.reminders[&(Manager::Normal, REMINDER)].deadline_ms;
+    let reminders::Timer::Armed {
+        deadline_ms: deadline,
+        ..
+    } = listener.active_invitations.reminders[&(Manager::Normal, REMINDER)]
+    else {
+        panic!("armed")
+    };
     assert!((read_at + 1_200_000..=read_at + 1_800_000).contains(&deadline));
     listener.advance_active_invitations(deadline - 1).unwrap();
     assert!(listener.take_story().is_none());

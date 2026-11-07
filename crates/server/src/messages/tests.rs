@@ -59,6 +59,7 @@ fn content() -> Content {
         unrestored: Default::default(),
         chapters: Default::default(),
         reminders: vec![],
+        out_driving: vec![],
     }
 }
 
@@ -187,6 +188,40 @@ fn restored_messages_keep_their_read_flags_and_new_announcements_are_unread() {
         })
         .collect();
     assert_eq!(flags, [(RESTORED, true), (RESTORED, false), (ADDED, false)]);
+}
+
+#[test]
+fn the_official_thirty_one_bit_read_is_a_read_of_the_normal_manager() {
+    use nfs_world::bits::BitWriter;
+    // E1288 story-save 2.1: 52/52 official reads carry 31 argument bits on
+    // the wire, the 26 meaningful bits followed by `10000` (verify census
+    // key (106, 3, 31); career decode 923.634 s, E1026 287.617 s).
+    let content = content();
+    let (players, _, _) = world();
+    let world = players.objects();
+    let (scene, selector) = world.scene_endpoint(GAMEPLAY, 3).unwrap();
+    let mut payload = BitWriter::new();
+    payload
+        .put(selector.into(), 9)
+        .put(3, 32)
+        .put(0b10, 2)
+        .put(3, 11)
+        .put(969, 12)
+        .put(1, 1)
+        .put(0b10000, 5)
+        .align();
+    let mut body = BitWriter::new();
+    body.put(0, 32)
+        .put(0, 32)
+        .put(2, 8)
+        .put(scene.into(), 13)
+        .put(42, 13)
+        .put(payload.bytes().len() as u64, 9)
+        .put_span(payload.span());
+    assert_eq!(
+        content.read(world, body.span(), |p| p == 42).unwrap(),
+        Some((REMINDER, 42, Manager::Normal, true))
+    );
 }
 
 #[test]

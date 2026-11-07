@@ -1116,3 +1116,35 @@ fn deletions_join_the_last_section_only_when_safe_and_within_the_frame() {
     assert_eq!(split.len(), 2);
     assert_eq!(split[1].deleted, many);
 }
+
+/// E1288 story-save 5.7.2: "out driving" is the Alive State, which the
+/// official `alivestateplb` keeps through race, drift and circuit events and
+/// drops at a reset; the out-driving span must not exclude an event hold.
+#[test]
+fn an_event_hold_keeps_the_participant_out_driving_and_a_reset_does_not() {
+    let mut h = harness();
+    let p = h.participant;
+    race(&mut h);
+    let race_content = h.content.clone();
+    super::restart::configure(&mut h);
+    h.content = race_content;
+    h.listener.events = Some(Arc::new(h.content.as_ref().clone().into()));
+    h.listener.free_roam_presented.clear();
+    assert!(!h.listener.out_driving(p), "not presented yet");
+    h.listener.free_roam_presented.insert(p);
+    assert!(
+        h.listener
+            .event_state
+            .entries
+            .get(&p)
+            .and_then(|e| e.race.as_ref())
+            .is_some()
+    );
+    assert!(h.listener.out_driving(p));
+    h.listener.participants.crashed(p).unwrap();
+    assert!(!h.listener.out_driving(p));
+    h.listener.participants.recovered(p).unwrap();
+    assert!(h.listener.out_driving(p));
+    h.listener.free_roam_presented.remove(&p);
+    assert!(!h.listener.out_driving(p));
+}

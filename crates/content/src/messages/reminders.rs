@@ -8,8 +8,16 @@
 //! when the delay elapses sets the Boolean that drives the chapter's unique
 //! sender. Its duration is the override input when that is connected, else
 //! `RandomFloat(1200, 1800)`. Only unconnected overrides are accepted here.
-//! The prefab's `ParticipantContextReporter` also resets the delay; what its
-//! output reports is not established, so this reader does not model it.
+//!
+//! The prefab's `ParticipantContextReporter` also resets the delay: its
+//! context-match output (`-555819444`, canonical
+//! `nfs_world::scoring::interpreter::CONTEXT_MATCH`) drives a CompareBool whose
+//! OnTrue is `Delay.Reset`, and its `DetailsReferer` link (`109263670`) is the
+//! instance's link, which every installed chapter wires to the objective's own
+//! referer (E1288 story-save 3.3: build01 #17 -> #63 = Obj04's result reporter
+//! #97, #19 -> #61 = Obj05, speed01 #11 -> #102 = Obj1). The reminder therefore
+//! carries that objective's result-rule categories; the session cancels the
+//! delay when its participant is held by a game mode carrying all of them.
 use super::*;
 use crate::progression::conditions::{self, Condition, Fact};
 use std::collections::BTreeSet;
@@ -20,6 +28,8 @@ const SEND: u32 = 1_037_321_618;
 const GATE: u32 = 559_167_455;
 /// The prefab's duration override input field.
 const OVERRIDE: u32 = 2_021_406_270;
+/// The `DetailsReferer` link of the context reporter and the prefab output.
+const DETAILS: u32 = 109_263_670;
 const MAX_REMINDERS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +41,17 @@ pub struct Reminder {
     /// RandomFloat bounds of the delay, in seconds of world time.
     pub min: f32,
     pub max: f32,
+    /// The objective whose result rule links the same `DetailsReferer`.
+    pub objective: u64,
+    /// That rule's categories: the context reporter matches a participant
+    /// held by a game mode carrying all of them.
+    pub categories: BTreeSet<u32>,
+}
+
+/// A reminder before its context: the instance's `DetailsReferer`.
+struct Read {
+    reminder: Reminder,
+    referer: Key,
 }
 // The reader accepts finite bounds only, so equality is reflexive.
 impl Eq for Reminder {}
@@ -58,8 +79,8 @@ impl AssetIndex {
         let nodes = graph.read(Site::root(&rules.main))?;
         let world = graph.read(Site::root(GAMEPLAY))?;
         let prefab = graph.read(Site::root(PREFAB))?;
-        let (min, max) = delay(&prefab)?;
-        read(
+        let (min, max) = delay(&mut graph, &prefab)?;
+        let found = read(
             &mut graph,
             &nodes,
             &world,
@@ -67,16 +88,94 @@ impl AssetIndex {
             rules.ports["stable_id"],
             selected,
             (min, max),
-        )
+        )?;
+        drop(graph);
+        // The result rules of every objective a gate reads as active; each
+        // reminder takes the one rule that links its own referer.
+        let objectives: BTreeSet<u64> = found
+            .iter()
+            .flat_map(|r| r.reminder.gate.facts())
+            .filter_map(|f| match f {
+                Fact::Active(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        let rules = self.objective_results(&objectives)?;
+        contexts(found, &rules)
     }
 }
 
-/// The prefab's delay policy and random bounds, checked once.
-fn delay(prefab: &[Node]) -> Result<(f32, f32), Error> {
+/// Give each reminder the objective and categories of the one result rule
+/// that links the same `DetailsReferer`; refuse a reminder without one, or
+/// whose gate does not read that objective as active.
+fn contexts(
+    found: Vec<Read>,
+    rules: &[crate::progression::results::Completion],
+) -> Result<Vec<Reminder>, Error> {
+    found
+        .into_iter()
+        .map(
+            |Read {
+                 mut reminder,
+                 referer,
+             }| {
+                let matching: Vec<_> = rules.iter().filter(|r| r.details == referer).collect();
+                let [rule] = matching.as_slice() else {
+                    return Err(bad("reminder referer matches no single objective result"));
+                };
+                if !reminder
+                    .gate
+                    .facts()
+                    .any(|f| f == Fact::Active(rule.objective))
+                {
+                    return Err(bad("reminder gate does not read its objective"));
+                }
+                reminder.objective = rule.objective;
+                reminder.categories = rule.categories.clone();
+                Ok(reminder)
+            },
+        )
+        .collect()
+}
+
+/// The prefab's delay policy and random bounds, checked once, and its
+/// context reset: one `ParticipantContextReporter` whose referer link is the
+/// prefab's `DetailsReferer` output and whose context match drives a
+/// CompareBool that resets the delay on true.
+fn delay<S: Source>(graph: &mut Graph<S>, prefab: &[Node]) -> Result<(f32, f32), Error> {
+    use nfs_world::scoring::{interpreter::CONTEXT_MATCH, nodes};
     let of = |class: &'static str| prefab.iter().filter(move |n| n.object.class == class);
     let [delay] = of("DelayEntityData").collect::<Vec<_>>()[..] else {
         return Err(bad("reminder prefab delay count"));
     };
+    let [reporter] = of("ParticipantContextReporterEntityData").collect::<Vec<_>>()[..] else {
+        return Err(bad("reminder prefab context reporter count"));
+    };
+    let links = graph.link_targets(&reporter.site, DETAILS)?;
+    let [link] = links.as_slice() else {
+        return Err(bad("reminder context reporter referer link"));
+    };
+    if link.port != DETAILS || graph.object(&link.site)?.class != "InterfaceDescriptorData" {
+        return Err(bad(
+            "reminder context reporter referer is not the instance's",
+        ));
+    }
+    let mut context_reset = false;
+    for (source, event) in graph.event_sources(&delay.site, nodes::RESET)? {
+        if event != nodes::ON_TRUE || graph.object(&source)?.class != "CompareBoolEntityData" {
+            continue;
+        }
+        let inputs = graph.property_sources(&source, nodes::BOOL)?;
+        if let [input] = inputs.as_slice()
+            && input.site == reporter.site
+            && input.port == CONTEXT_MATCH
+        {
+            context_reset = true;
+        }
+    }
+    if !context_reset {
+        return Err(bad("reminder prefab context reset"));
+    }
     let fields = &delay.object.fields;
     if fields.get("TimeDeltaType").and_then(Value::as_enum_name) != Some("TimeDeltaType_World")
         || fields.get("Realm").and_then(Value::as_enum_name) != Some("Realm_Server")
@@ -114,7 +213,7 @@ fn read<S: Source>(
     stable: u32,
     selected: &BTreeSet<String>,
     (min, max): (f32, f32),
-) -> Result<Vec<Reminder>, Error> {
+) -> Result<Vec<Read>, Error> {
     let mut found = BTreeMap::new();
     for node in nodes
         .iter()
@@ -182,6 +281,15 @@ fn read<S: Source>(
         {
             return Err(bad("reminder must be a durable message"));
         }
+        // The instance's referer link: exactly one DetailsReferer.
+        let links = graph.link_targets(&reference.site, DETAILS)?;
+        let [referer] = links.as_slice() else {
+            return Err(bad("reminder referer link count"));
+        };
+        if referer.port != 0 || graph.object(&referer.site)?.class != "DetailsRefererEntityData" {
+            return Err(bad("reminder referer is not a DetailsReferer"));
+        }
+        let referer = referer.site.key.clone();
         let reminder = Reminder {
             hash: bits32(
                 message
@@ -193,8 +301,10 @@ fn read<S: Source>(
             gate,
             min,
             max,
+            objective: 0,
+            categories: BTreeSet::new(),
         };
-        if found.insert(asset.0, reminder).is_some() {
+        if found.insert(asset.0, Read { reminder, referer }).is_some() {
             return Err(bad("reminder has multiple senders"));
         }
     }
@@ -202,4 +312,61 @@ fn read<S: Source>(
         return Err(bad("selected reminder missing"));
     }
     Ok(found.into_values().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::progression::results::Completion;
+
+    fn reminder(objective: u64) -> Reminder {
+        Reminder {
+            hash: 72,
+            manager: 3,
+            gate: Condition::all(&[
+                Fact::Active(objective),
+                Fact::MessageRead {
+                    hash: 71,
+                    manager: 3,
+                },
+            ])
+            .unwrap(),
+            min: 1200.,
+            max: 1800.,
+            objective: 0,
+            categories: BTreeSet::new(),
+        }
+    }
+    fn rule(objective: u64, referer: usize, category: u32) -> Completion {
+        Completion {
+            objective,
+            categories: BTreeSet::from([category]),
+            details: ("chapter".into(), referer),
+            enabled: Condition::all(&[Fact::Active(objective)]).unwrap(),
+            requirement: None,
+            feedback: vec![],
+        }
+    }
+    fn read(objective: u64, referer: usize) -> Read {
+        Read {
+            reminder: reminder(objective),
+            referer: ("chapter".into(), referer),
+        }
+    }
+
+    /// The reminder takes the objective and categories of the one result
+    /// rule linking its own referer (installed build01 #17 and #97 -> #63).
+    #[test]
+    fn a_reminder_takes_the_categories_of_the_rule_sharing_its_referer() {
+        let rules = [rule(40, 63, 0x40), rule(50, 61, 0x50)];
+        let out = contexts(vec![read(40, 63)], &rules).unwrap();
+        let [reminder] = out.as_slice() else { panic!() };
+        assert_eq!(reminder.objective, 40);
+        assert_eq!(reminder.categories, BTreeSet::from([0x40]));
+        // No rule links the referer, or two do: refused.
+        assert!(contexts(vec![read(40, 62)], &rules).is_err());
+        assert!(contexts(vec![read(40, 63)], &[rule(40, 63, 1), rule(41, 63, 2)]).is_err());
+        // The referer's rule belongs to another objective than the gate's.
+        assert!(contexts(vec![read(50, 63)], &rules).is_err());
+    }
 }

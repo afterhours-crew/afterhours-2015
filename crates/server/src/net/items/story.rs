@@ -485,6 +485,21 @@ impl Profile {
                                 .repository
                                 .snapshot(account)
                                 .map_err(|e| Error::Inventory(e.into()))?;
+                            // A saved ledger written for another objective set
+                            // refuses this completion's ledger write; the
+                            // session continues on the unchanged account
+                            // (E1288 story-save 5.3.3).
+                            if !policy.ledger_matches(&snapshot) {
+                                warn!(
+                                    producer = "story completion",
+                                    reason = "ledger mismatch",
+                                    objective,
+                                    objectives = request.progression.catalog.objective_count(),
+                                    "story completion not recorded; the saved ledger does not match the catalog"
+                                );
+                                result = Some(snapshot);
+                                break;
+                            }
                             // Keep the intro summary/ledger consistency gate even
                             // when the requested objective belongs to main story.
                             policy
@@ -1155,6 +1170,159 @@ mod tests {
         assert!(!saved.tables.contains_key(&crate::persistent::key(
             nfs_services::messages::unlocks::TABLE
         )));
+    }
+
+    /// The installed unlock delivery (dynamic ring of 40) on a progression.
+    fn with_delivery() -> Arc<crate::progression::Content> {
+        use nfs_content::messages::{Catalog, Managers, Message, unlocks};
+        let messages = crate::messages::Content {
+            catalog: Catalog::new(
+                3,
+                vec![(
+                    ("constructed/unlockmessage".into(), 0),
+                    Message {
+                        name: "constructed/unlockmessage".into(),
+                        hash: 226_242_923,
+                        flat: 10,
+                        persisted: true,
+                    },
+                )],
+            )
+            .unwrap(),
+            managers: Managers {
+                scene_key: 909,
+                normal: 3,
+                underground: 4,
+            },
+            licensed: vec![],
+            active: vec![],
+            power: vec![],
+            result: vec![],
+            unlocks: Some(unlocks::Delivery {
+                notifications: vec![unlocks::Notification {
+                    hash: 226_242_923,
+                    manager: 4,
+                    delay: Duration::from_millis(6600),
+                    trigger: unlocks::Trigger::Part {
+                        include: false,
+                        ids: Default::default(),
+                    },
+                }],
+                controller: [1; 16],
+                parts: vec![unlocks::Part {
+                    definition: [7; 16],
+                    id: 0x700d_755b,
+                }],
+                dynamic_manager: 4,
+                dynamic_capacity: 40,
+            }),
+            unrestored: Default::default(),
+            chapters: Default::default(),
+            reminders: vec![],
+            out_driving: vec![],
+        };
+        Arc::new(
+            crate::progression::Content::from_json(&crate::progression::tests::combined())
+                .unwrap()
+                .with_messages(messages),
+        )
+    }
+
+    /// E1288 story-save 5.3.1: item content with story parts is refused at
+    /// startup unless the unlock-message delivery and its policy exist and
+    /// every story part has a Part-trigger message; a story completion would
+    /// otherwise offer the part without its message.
+    #[test]
+    fn story_parts_need_their_unlock_message_delivery_at_startup() {
+        let repository = Arc::new(nfs_storage::MemoryRepository::default());
+        let account = nfs_storage::AccountId::from_owned_config([44; 16]).unwrap();
+        let (service, _) = story_service(repository.clone());
+        assert!(matches!(
+            service
+                .bind(account)
+                .with_story_progression(with_delivery()),
+            Err(crate::Failure::ProfileConfig)
+        ));
+        let notified = service
+            .bind(account)
+            .with_unlock_notifications(part_messages())
+            .unwrap();
+        assert!(matches!(
+            notified.clone().with_story_progression(progression()),
+            Err(crate::Failure::ProfileConfig)
+        ));
+        assert!(notified.with_story_progression(with_delivery()).is_ok());
+        // Item content without story parts needs neither.
+        let plain = Service::new(
+            repository,
+            Arc::new(InventoryCatalog::new([], vec![]).unwrap()),
+        );
+        assert!(
+            plain
+                .bind(account)
+                .with_story_progression(progression())
+                .is_ok()
+        );
+        // A Part rule that never names the story part leaves it messageless.
+        let silent = nfs_services::messages::unlocks::Policy::new(
+            None,
+            std::collections::BTreeMap::from([([7; 16], 0x700d_755b)]),
+            std::collections::BTreeMap::from([(
+                226_242_923,
+                nfs_services::messages::unlocks::Trigger::Part {
+                    include: true,
+                    ids: [1].into(),
+                },
+            )]),
+        )
+        .unwrap();
+        assert!(matches!(
+            service.bind(account).with_unlock_notifications(silent),
+            Err(crate::Failure::ProfileConfig)
+        ));
+    }
+
+    /// E1288 story-save 5.3.3: a saved ledger written for another objective
+    /// set refuses the completion's ledger write with a warning instead of
+    /// ending the session; the account is unchanged.
+    #[tokio::test]
+    async fn a_foreign_ledger_refuses_the_completion_without_a_session_error() {
+        let (repository, account, _) = crate::progression::tests::local();
+        let repository = Arc::new(repository);
+        let service = Service::new(
+            repository.clone(),
+            Arc::new(InventoryCatalog::new([], vec![]).unwrap()),
+        )
+        .with_persistent(Arc::new(crate::progression::tests::tables()));
+        let profile = service.bind(account);
+        let mut request = Request {
+            participant: 19,
+            player_index: 4,
+            progression: progression(),
+            action: Action::Complete { objective: 10 },
+        };
+        profile.story(&request, Timestamp(9)).await.unwrap();
+        let before = repository.snapshot(account).unwrap();
+        let key = crate::persistent::key("AfterhoursStory");
+        let mut ledger = before.tables[&key].clone();
+        let row = ledger.rows.values().nth(1).unwrap().clone();
+        ledger.rows.insert(987_654_321, row);
+        repository
+            .apply(
+                account,
+                &nfs_storage::Batch {
+                    id: 77,
+                    expected_generation: before.generation,
+                    ops: vec![nfs_storage::Op::SetTable(key, ledger)],
+                },
+                Timestamp(10),
+            )
+            .unwrap();
+        let foreign = repository.snapshot(account).unwrap();
+        request.action = Action::Complete { objective: 20 };
+        let committed = profile.story(&request, Timestamp(11)).await.unwrap();
+        assert_eq!(committed.loaded.generation(), foreign.generation);
+        assert_eq!(repository.snapshot(account).unwrap(), foreign);
     }
 
     #[tokio::test]

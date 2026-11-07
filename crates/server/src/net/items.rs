@@ -304,6 +304,68 @@ struct Equipped {
     presentation: crate::vehicle_content::EquipmentPresentation,
 }
 
+fn guid_hex(guid: [u8; 16]) -> String {
+    guid.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The log reason of a refused or failed login story repair (E1288
+/// story-save 5.2.2).
+fn story_repair_reason(outcome: &nfs_services::story::unlocks::Outcome) -> Option<&'static str> {
+    use nfs_services::story::unlocks::SkipReason;
+    if let Some(skipped) = outcome.skipped {
+        return Some(match skipped {
+            SkipReason::NoMessagePolicy => "no unlock message policy",
+            SkipReason::NoCapacity => "no inbox capacity",
+            SkipReason::NoPartMessage { .. } => "no part message",
+            SkipReason::LedgerMismatch => "ledger mismatch",
+        });
+    }
+    match outcome.failed {
+        Some(inventory::Error::Store(nfs_storage::Error::Conflict)) => Some("conflict"),
+        Some(_) => Some("plan refused"),
+        None => None,
+    }
+}
+
+/// Report what one inventory load's story repair did. A refusal never fails
+/// the load; it leaves the account as it was and is logged here.
+fn report_story_repair(account: AccountId, outcome: &nfs_services::story::unlocks::Outcome) {
+    for &(hash, part) in &outcome.dropped {
+        warn!(
+            producer = "story unlock reconcile",
+            reason = "dynamic inbox full",
+            ?account,
+            hash,
+            part,
+            "story part message not stored; its offer and claim are"
+        );
+    }
+    if let Some(reason) = story_repair_reason(outcome) {
+        let definition = match outcome.skipped {
+            Some(nfs_services::story::unlocks::SkipReason::NoPartMessage { definition }) => {
+                Some(guid_hex(definition))
+            }
+            _ => None,
+        };
+        warn!(
+            producer = "story unlock reconcile",
+            reason,
+            ?account,
+            failed = ?outcome.failed,
+            definition,
+            "story offers not repaired; the load continues unchanged"
+        );
+    }
+    for &(objective, definition) in &outcome.repaired {
+        info!(
+            ?account,
+            objective,
+            definition = guid_hex(definition),
+            "story offers repaired"
+        );
+    }
+}
+
 fn supported_request(bytes: &[u8]) -> Result<bool, nfs_world::items::Error> {
     use nfs_world::items;
     match bytes.get(4) {
@@ -329,9 +391,39 @@ impl Profile {
     }
 
     /// Repair story offers at each inventory load (E1288 story rewards).
-    pub fn with_story_progression(mut self, progression: Arc<crate::progression::Content>) -> Self {
+    /// Item content with story parts needs the installed unlock-message
+    /// delivery and its policy: a story completion or repair would otherwise
+    /// offer a part without its message (E1288 story-save 5.3.1).
+    pub fn with_story_progression(
+        mut self,
+        progression: Arc<crate::progression::Content>,
+    ) -> Result<Self, crate::Failure> {
+        let story = self
+            .service
+            .offers
+            .as_ref()
+            .and_then(|o| o.item_unlocks())
+            .and_then(|p| p.story())
+            .is_some_and(|s| !s.is_empty());
+        let delivery = progression
+            .messages
+            .as_ref()
+            .and_then(|m| m.unlocks.as_ref())
+            .is_some();
+        if story && (!delivery || self.service.unlock_notifications.is_none()) {
+            tracing::error!(
+                producer = "story unlock configuration",
+                reason = "story parts without an unlock message policy",
+                "item content offers story parts but no unlock message delivery is installed"
+            );
+            return Err(crate::Failure::ProfileConfig);
+        }
+        tracing::info!(
+            objectives = progression.catalog.objective_count(),
+            "story ledger catalog prepared; a saved ledger of another size is reported at load"
+        );
         self.service.story = Some(progression);
-        self
+        Ok(self)
     }
 
     /// Correct race-event and sprint records an earlier build kept under a
@@ -914,21 +1006,29 @@ impl Profile {
                     .story
                     .as_deref()
                     .map(|progression| progression.catalog.story_policy(progression.settings));
-                let mut dropped = Vec::new();
+                let mut outcome = nfs_services::story::unlocks::Outcome::default();
+                // The unlock-message policy and the ring capacity come from
+                // the same installed delivery; without either the repair is
+                // refused explicitly (no offer without its message).
+                let delivery = service
+                    .story
+                    .as_deref()
+                    .and_then(|p| p.messages.as_ref())
+                    .and_then(|m| m.unlocks.as_ref());
+                let (messages, capacity) = match (service.unlock_notifications.as_deref(), delivery)
+                {
+                    (Some(messages), Some(delivery)) => (Some(messages), delivery.dynamic_capacity),
+                    _ => (None, 0),
+                };
                 let at_load = match (&story, item_unlocks) {
                     (Some(policy), Some(items)) => Some(nfs_services::story::unlocks::AtLoad {
                         story: policy,
                         unlocks: nfs_services::story::unlocks::Unlocks {
                             items,
-                            messages: service.unlock_notifications.as_deref(),
-                            capacity: service
-                                .story
-                                .as_deref()
-                                .and_then(|p| p.messages.as_ref())
-                                .and_then(|m| m.unlocks.as_ref())
-                                .map_or(0, |d| d.dynamic_capacity),
+                            messages,
+                            capacity,
                         },
-                        dropped: &mut dropped,
+                        outcome: &mut outcome,
                     }),
                     _ => None,
                 };
@@ -945,15 +1045,7 @@ impl Profile {
                     at_load,
                 )
                 .map_err(Error::Inventory)?;
-                for (hash, part) in dropped {
-                    warn!(
-                        producer = "story unlock reconcile",
-                        reason = "dynamic inbox full",
-                        hash,
-                        part,
-                        "story part message not stored; its offer and claim are"
-                    );
-                }
+                report_story_repair(account, &outcome);
                 reply
                     .map(|reply| {
                         let items = nfs_world::items::Envelope::decode(&reply.bytes)

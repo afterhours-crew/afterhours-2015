@@ -29,6 +29,7 @@ fn story_finish() -> (
             .with_objective_results(vec![nfs_content::progression::results::Completion {
                 objective: 30,
                 categories: BTreeSet::from([91]),
+                details: ("constructed".into(), 0),
                 enabled: nfs_content::progression::conditions::Condition::all(&[
                     nfs_content::progression::conditions::Fact::Active(30),
                 ])

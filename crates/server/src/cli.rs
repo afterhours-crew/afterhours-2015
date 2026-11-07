@@ -1204,6 +1204,17 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                                     messages = messages.catalog.len(),
                                     "phone messages read from the installation"
                                 );
+                                // Reading the FMV invitation enables build01's
+                                // composite video mission, the only completer
+                                // of BuildFMV02; without that mission running
+                                // in the garage the read invite is a dead end
+                                // (E1288 story-save 5.7.5).
+                                tracing::warn!(
+                                    producer = "out-driving invitation",
+                                    reason = "no composite mission",
+                                    messages = ?nfs_server::messages::OUT_DRIVING,
+                                    "fmv invite withheld: no composite mission"
+                                );
                                 progression =
                                     Some(Arc::new((*current).clone().with_messages(messages)));
                             }
@@ -1455,7 +1466,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
     if let Some(progression) = &progression
         && let Some(profile) = inventory.take()
     {
-        inventory = Some(profile.with_story_progression(progression.clone()));
+        inventory = Some(profile.with_story_progression(progression.clone())?);
     }
     inventory = attach_event_records(inventory, events.as_deref());
     inventory = attach_corner_walls(

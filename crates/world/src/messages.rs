@@ -5,7 +5,8 @@
 //! The client's messageRead on a message manager: method 3 with the scene and
 //! participant references, the asset reference (mode 2, 11-bit bundle,
 //! 12-bit flat index) and the read flag, padded to a byte (client writer
-//! `0x144456111`; official E1026 923.634 s reads flat 969 with flag 1).
+//! `0x144456111`; the official career decode reads flat 969 with flag 1 at
+//! 923.634 s, followed by 5 trailing bits `10000` in every official sample).
 //! Host calls use `game_mode::Arguments::Message`.
 use crate::replication::Error;
 use nfs_protocol::world::{
@@ -390,7 +391,7 @@ mod tests {
     }
     #[test]
     fn official_message_read_decodes_the_reminder_and_rejects_other_shapes() {
-        // E1026 923.634: client s106 m3, mode 2, bundle 1, flat 969, read.
+        // Career decode 923.634: client s106 m3, mode 2, bundle 1, flat 969, read.
         let official = "1000000000001001111001001".to_owned() + "1" + "10000";
         let body = read_body(106, 3, &official, &[240, 454]);
         let read = Read::decode(body.span(), 240, &[106, 107])

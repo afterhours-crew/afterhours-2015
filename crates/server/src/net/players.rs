@@ -3174,7 +3174,8 @@ impl Listener for PlayerListener {
                 Ok(None) => {}
                 Err(error) => return self.refuse_rpc(error, body),
             }
-            // The client read a message (official E1026 923.634 s): the
+            // The client read a message (official career decode 923.634 s;
+            // E1026 287.617 s): the
             // stored row is marked read; nothing is answered.
             if let Some(progression) = self.progression.clone()
                 && let Some(messages) = progression.messages.clone()
