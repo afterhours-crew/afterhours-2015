@@ -430,6 +430,7 @@ struct Out {
     /// that ended without its client).
     withdrawn_teleports: Vec<u16>,
     speedwalls: Vec<nfs_world::speedwall::Progress>,
+    cooldowns: Vec<(u16, Section, nfs_world::speedwall::Progress)>,
     story: Vec<crate::net::items::story::Request>,
     // Clone only when a presentation lifecycle changes; commit with the world
     // and output queues so a rejected batch cannot lose or duplicate roles.
@@ -796,6 +797,7 @@ impl PlayerListener {
             .event_barrier
             .is_some_and(|barrier| !self.outbound.passed(barrier))
             || !self.pending_speedwalls.is_empty()
+            || !self.cooldown_speedwalls.is_empty()
             || self.speedwall_unsent.is_some()
         {
             return Ok(());
@@ -1215,10 +1217,13 @@ impl PlayerListener {
         if out.rpcs.len()
             > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
             || out.entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len())
-            || sections.len() > MAX_PENDING.saturating_sub(self.outbound.sections.len())
+            || sections.len() + out.cooldowns.len()
+                > MAX_PENDING.saturating_sub(self.outbound.sections.len())
             || out.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
             || out.teleports.len() > MAX_PENDING.saturating_sub(self.pending_teleports.len())
-            || out.speedwalls.len() > MAX_PENDING.saturating_sub(self.pending_speedwalls.len())
+            || out.speedwalls.len() + out.cooldowns.len()
+                > MAX_PENDING
+                    .saturating_sub(self.pending_speedwalls.len() + self.cooldown_speedwalls.len())
             || out.story.len() > MAX_PENDING.saturating_sub(self.story_pending.len())
         {
             // Retry the same inputs and allocations after the queues drain.
@@ -1255,7 +1260,7 @@ impl PlayerListener {
         if let Some(rivals) = out.rivals {
             self.rival_population = Some(rivals);
         }
-        if !out.entries.is_empty() || !out.speedwalls.is_empty() {
+        if !out.entries.is_empty() || !out.speedwalls.is_empty() || !out.cooldowns.is_empty() {
             self.event_barrier = Some(self.outbound.barrier());
         }
         self.pending_content.extend(out.messages);
@@ -1277,6 +1282,10 @@ impl PlayerListener {
             }
         }
         self.outbound.extend_sections(sections);
+        for (cooldown, section, progress) in out.cooldowns {
+            self.cooldown_speedwalls.insert(cooldown, progress);
+            self.outbound.push_section(section);
+        }
         self.outbound.extend_rpcs(out.rpcs);
         self.queue_entries(out.entries);
         let barrier = self.outbound.barrier();
@@ -3423,6 +3432,8 @@ impl PlayerListener {
             .ok_or(replication::Error::Shape)?;
         race.sequence = None;
         race.exit = Some(Exit::Completed);
+        let first_record = out.records.len();
+        let first_deletion = out.deleted.len();
         players.remove_entities(&[outro])?;
         out.deleted.push(outro);
         // The outro's goals go with it and the Actor returns to the player (E1280).
@@ -3434,6 +3445,7 @@ impl PlayerListener {
             .spawn_entities(vec![cooldown], content.creation_content())?
             .remove(0);
         state.cooldowns.push_back((now_ms + COOLDOWN_MS, record.id));
+        let cooldown = record.id;
         out.records.push(record);
         // The speed-wall progress (registry 93) leaves with the outro's end:
         // every official human finish sent it in the outro-end frame, with
@@ -3441,8 +3453,16 @@ impl PlayerListener {
         // deletion (E1288, E1026 7 of 7). The panel reads committed results
         // only; an uncommitted credit leaves it to `Step::Ending`, which
         // waits for the commit.
-        if race.credit_batch.is_none() || race.credit_committed {
-            out.speedwalls.extend(race.speedwall.take());
+        if (race.credit_batch.is_none() || race.credit_committed)
+            && let Some(progress) = race.speedwall.take()
+        {
+            // Keep this participant's release records and deletions with its
+            // result even if another participant finishes in the same step.
+            let section = packed(
+                out.records.split_off(first_record),
+                out.deleted.split_off(first_deletion),
+            );
+            out.cooldowns.push((cooldown, section, progress));
         }
         suspended.remove(&participant);
         state

@@ -45,10 +45,19 @@ pub fn replication_frame(
     before: &[crate::participants::HostRpc],
     sequence: u8,
 ) -> Result<crate::bits::BitWriter, Error> {
-    if before.is_empty() {
+    replication_with_messages(section, before, &[], sequence)
+}
+
+fn replication_with_messages(
+    section: &Section,
+    before: &[crate::participants::HostRpc],
+    chunks: &[frame::Message<'static>],
+    sequence: u8,
+) -> Result<crate::bits::BitWriter, Error> {
+    if before.is_empty() && chunks.is_empty() {
         return section.frame().map_err(Error::Replication);
     }
-    if before.len() > 15 || sequence > 127 {
+    if before.len() + chunks.len() > frame::CHUNKS_PER_FRAME || sequence > 127 {
         return Err(Error::Application(application::Error::Bound));
     }
     let messages = frame::Builder::new().messages(
@@ -56,7 +65,12 @@ pub fn replication_frame(
         vec![frame::Group {
             channel: 0,
             sequence: Some(sequence),
-            messages: before.iter().copied().map(rpc_message).collect(),
+            messages: before
+                .iter()
+                .copied()
+                .map(rpc_message)
+                .chain(chunks.iter().cloned())
+                .collect(),
         }],
     );
     let mut wire = crate::bits::BitWriter::new();
@@ -439,12 +453,18 @@ struct QueuedContent {
     // Counts of preceding publications, independent of wall time and retries.
     after_replication: usize,
     after_rpc: usize,
+    with_section: bool,
 }
 impl QueuedContent {
     fn ready(&self, replication_sent: usize, rpc_sent: usize) -> bool {
-        self.after_replication <= replication_sent && self.after_rpc <= rpc_sent
+        !self.with_section
+            && self.after_replication <= replication_sent
+            && self.after_rpc <= rpc_sent
     }
 }
+
+// Section, reserved frame bits, preceding calls and final content chunks carried in this frame.
+type QueuedReplication = (Section, usize, Vec<crate::participants::HostRpc>, usize);
 
 pub struct Host {
     stage: Stage,
@@ -452,8 +472,7 @@ pub struct Host {
     content: std::collections::VecDeque<QueuedContent>,
     content_sent: usize,
     registered_handles: usize,
-    replication_queue:
-        std::collections::VecDeque<(Section, usize, Vec<crate::participants::HostRpc>)>,
+    replication_queue: std::collections::VecDeque<QueuedReplication>,
     replication_bindings: Bindings,
     replication_bits: usize,
     replication_sent: usize,
@@ -537,24 +556,64 @@ impl Host {
 
     pub fn queue_replication_after(
         &mut self,
+        section: Section,
+        before: Vec<crate::participants::HostRpc>,
+    ) -> Result<(), Error> {
+        self.queue_replication_output(section, before, &[])
+    }
+
+    /// Deliver the committed result in the frame that creates its cooldown.
+    /// An oversized result can span earlier content frames. Its final chunk
+    /// and the section are admitted and sent together.
+    pub fn queue_speedwall_with_replication(
+        &mut self,
+        section: Section,
+        result: &crate::speedwall::Progress,
+    ) -> Result<(), Error> {
+        let bytes = result.encode().map_err(Error::Replication)?;
+        let chunks = frame::chunks(crate::speedwall::CONTENT_TARGET, &bytes)
+            .ok_or(Error::Application(application::Error::Bound))?;
+        if chunks.len() > MAX_CONTENT_CHUNKS.saturating_sub(self.content.len()) {
+            return Err(Error::Application(application::Error::Window));
+        }
+        let previous = self.replication_sent + self.replication_queue.len();
+        let prefix = (chunks.len() - 1) / frame::CHUNKS_PER_FRAME * frame::CHUNKS_PER_FRAME;
+        self.queue_replication_output(section, Vec::new(), &chunks[prefix..])?;
+        self.content
+            .extend(chunks.into_iter().enumerate().map(|(index, message)| {
+                let with_section = index >= prefix;
+                QueuedContent {
+                    message,
+                    after_replication: previous + usize::from(with_section),
+                    after_rpc: self.rpc_sent,
+                    with_section,
+                }
+            }));
+        Ok(())
+    }
+
+    fn queue_replication_output(
+        &mut self,
         mut section: Section,
         before: Vec<crate::participants::HostRpc>,
+        chunks: &[frame::Message<'static>],
     ) -> Result<(), Error> {
         if self.stage() == StageName::Closed {
             return Err(Error::Stage);
         }
-        if !before.is_empty() && !self.rpc_queue.is_empty() {
+        if (!before.is_empty() || !chunks.is_empty()) && !self.rpc_queue.is_empty() {
             return Err(Error::Application(application::Error::Window));
         }
         // Reserve the host-owned timestamp before checking frame/queue bounds.
         stamp_queued(&mut section);
-        let bits = replication_frame(&section, &before, 0)?.len();
+        let bits = replication_with_messages(&section, &before, chunks, 0)?.len();
         if bits > self.max_replication_frame_bits {
             return Err(Error::Application(application::Error::Bound));
         }
         if before.is_empty()
+            && chunks.is_empty()
             && self.motion_tail_open
-            && let Some((tail, old_bits, calls)) = self.replication_queue.back()
+            && let Some((tail, old_bits, calls, 0)) = self.replication_queue.back()
             && calls.is_empty()
             && let Some(combined) = motion::combine(tail, &section)
         {
@@ -568,7 +627,7 @@ impl Host {
                     .map_err(Error::Replication)?;
                 self.replication_bits = retained_bits + combined_bits;
                 *self.replication_queue.back_mut().expect("checked tail") =
-                    (combined, combined_bits, Vec::new());
+                    (combined, combined_bits, Vec::new(), 0);
                 return Ok(());
             }
         }
@@ -585,7 +644,8 @@ impl Host {
             .apply(&section)
             .map_err(Error::Replication)?;
         self.replication_bits += bits;
-        self.replication_queue.push_back((section, bits, before));
+        self.replication_queue
+            .push_back((section, bits, before, chunks.len()));
         self.motion_tail_open = true;
         Ok(())
     }
@@ -750,6 +810,7 @@ impl Host {
                 message,
                 after_replication,
                 after_rpc,
+                with_section: false,
             }));
         Ok(n)
     }
@@ -862,7 +923,7 @@ impl Host {
                         now_ms,
                         invalid: false,
                         waiting_level: self.replication_queue.front().and_then(
-                            |(section, _, _)| missing_scene_level(section, &world.reported),
+                            |(section, _, _, _)| missing_scene_level(section, &world.reported),
                         ),
                     };
                     for body in &delivery.applications {
@@ -1222,7 +1283,7 @@ impl Host {
         if !motion::due(world.last_replication_ms, now_ms, REPLICATION_INTERVAL_MS) {
             return;
         }
-        if let Some((section, size, before)) = self.replication_queue.front() {
+        if let Some((section, size, before, paired)) = self.replication_queue.front() {
             if let Some(level) = missing_scene_level(section, &world.reported) {
                 if world.blocked_level != Some(level) {
                     out.events.push(Event::ReplicationWaiting { level });
@@ -1231,6 +1292,18 @@ impl Host {
                 return;
             }
             world.blocked_level = None;
+            let chunks: Vec<_> = self
+                .content
+                .iter()
+                .take(*paired)
+                .take_while(|item| {
+                    item.with_section && item.after_replication == self.replication_sent + 1
+                })
+                .map(|item| item.message.clone())
+                .collect();
+            if chunks.len() != *paired {
+                return;
+            }
             let mut timed = section.clone();
             timed.float_bits = Some(replication_time(application, now_ms).to_bits());
             // Send notifications for objects already held by the client ahead
@@ -1239,7 +1312,7 @@ impl Host {
             // that names an unsent object, as far as the frame bound allows.
             let mut before = before.clone();
             let mut eager = 0;
-            if before.is_empty() {
+            if before.is_empty() && chunks.is_empty() {
                 for reply in &self.rpc_queue {
                     if eager == MAX_EAGER_NOTIFICATIONS
                         || !reply
@@ -1254,7 +1327,7 @@ impl Host {
                 }
             }
             let bits = loop {
-                match replication_frame(&timed, &before, world.next_ex_sequence) {
+                match replication_with_messages(&timed, &before, &chunks, world.next_ex_sequence) {
                     Ok(bits) if bits.len() <= self.max_replication_frame_bits || eager == 0 => {
                         break bits;
                     }
@@ -1311,8 +1384,24 @@ impl Host {
             self.rpc_queue.drain(..eager);
             self.rpc_sent += eager;
             self.replication_sent += 1;
+            if !chunks.is_empty() {
+                self.content.drain(..chunks.len());
+                self.content_sent += chunks.len();
+                if self
+                    .content
+                    .front()
+                    .is_none_or(|c| !c.ready(self.replication_sent, self.rpc_sent))
+                {
+                    world.content_done_ms = Some(now_ms);
+                }
+                out.events.push(Event::Content {
+                    chunks: chunks.len(),
+                    remaining: self.content.len(),
+                });
+            }
             self.replication_clock_ms = Some(now_ms);
-            world.next_ex_sequence = (world.next_ex_sequence + notifications as u8) & 0x7f;
+            world.next_ex_sequence =
+                (world.next_ex_sequence + (notifications + chunks.len()) as u8) & 0x7f;
             world.acked_inputs = application.stats().inputs;
             world.last_replication_ms = Some(motion::next_slot(
                 world.last_replication_ms,

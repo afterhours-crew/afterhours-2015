@@ -81,7 +81,7 @@ impl PlayerListener {
                 self.outbound.entries.len(),
                 self.outbound.rpcs.len() + self.pending_intro_presentation.len(),
                 self.pending_content.len(),
-                self.pending_speedwalls.len(),
+                self.pending_speedwalls.len() + self.cooldown_speedwalls.len(),
                 self.story_pending.len(),
                 self.pending_teleports.len(),
             ],

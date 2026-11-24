@@ -1223,8 +1223,30 @@ fn flush_owned(
         match ready {
             players::outbound::Ready::Lane => match listener.outbound.lane_head() {
                 Some(players::outbound::LaneHead::Section(section)) => {
-                    match host.queue_replication(section.clone()) {
+                    let result = section
+                        .records
+                        .iter()
+                        .filter(|r| r.initial.is_some())
+                        .find_map(|r| listener.cooldown_speedwalls.get(&r.id).map(|p| (r.id, p)));
+                    let queued = match result {
+                        Some((_, progress)) => {
+                            host.queue_speedwall_with_replication(section.clone(), progress)
+                        }
+                        None => host.queue_replication(section.clone()),
+                    };
+                    match queued {
                         Ok(()) => {
+                            if let Some((cooldown, progress)) = result {
+                                let (sent, queued) = host.content_progress();
+                                listener.speedwall_unsent = Some(sent + queued);
+                                info!(
+                                    connection,
+                                    event = progress.event_id,
+                                    cooldown,
+                                    "owned Speedwall progress queued with cooldown"
+                                );
+                                listener.cooldown_speedwalls.remove(&cooldown);
+                            }
                             info!(
                                 connection,
                                 records = section.records.len(),
