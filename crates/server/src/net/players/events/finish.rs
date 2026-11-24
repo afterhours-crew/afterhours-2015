@@ -11,24 +11,32 @@ pub(super) struct Presentation {
 
 /// Changed standings can arrive on the exact tick a contest's timer expires.
 /// Their target must still be bound when the host sends the final slot calls.
-pub(super) fn order_final_standings(out: &mut Out, score: u16, deleted: &mut Vec<u16>) {
-    let targets_score =
-        |rpc: &HostRpc| matches!(rpc, HostRpc::GameMode(call) if call.target == score);
-    let Some(last) = out.rpcs.iter().rposition(targets_score) else {
-        return;
-    };
-    // An entry with explicit calls waits for earlier notifications to drain
-    // and sends its own calls before applying the deletion in that frame.
-    let end = last + 1;
-    let count = out.rpcs[..end]
-        .iter()
-        .rev()
-        .take(nfs_world::session::MAX_EAGER_NOTIFICATIONS)
-        .take_while(|rpc| targets_score(rpc))
-        .count();
-    let before = out.rpcs.drain(end - count..end).collect();
-    deleted.retain(|ghost| *ghost != score);
-    out.entries.push((packed(Vec::new(), vec![score]), before));
+pub(super) fn order_final_standings(out: &mut Out) -> Result<(), replication::Error> {
+    let mut scores = std::mem::take(&mut out.finished_scores);
+    scores.retain(|score| {
+        out.rpcs
+            .iter()
+            .any(|rpc| matches!(rpc, HostRpc::GameMode(call) if call.target == *score))
+    });
+    if scores.is_empty() {
+        return Ok(());
+    }
+    out.deleted.retain(|id| !scores.contains(id));
+    let deletion = packed(Vec::new(), scores);
+    // The nonempty suffix waits for the ordinary prefix to drain. Keeping
+    // their original order also covers other racers' standings and the
+    // notifications a finish produces after the final bank. The step's
+    // original entries still follow all these notifications.
+    let first = out
+        .rpcs
+        .len()
+        .saturating_sub(nfs_world::session::MAX_EAGER_NOTIFICATIONS);
+    let first = (first..out.rpcs.len())
+        .find(|&i| entry_admitted(&deletion, &out.rpcs[i..]))
+        .ok_or(replication::Error::Bound)?;
+    let before = out.rpcs.split_off(first);
+    out.entries.insert(0, (deletion, before));
+    Ok(())
 }
 
 impl PlayerListener {
@@ -124,7 +132,8 @@ impl PlayerListener {
                 ),
             }
         }
-        let score = race.logics.get(&Logic::Score).copied();
+        out.finished_scores
+            .extend(race.logics.get(&Logic::Score).copied());
         let mut gone = Vec::new();
         for logic in [
             Logic::Restart,
@@ -138,9 +147,6 @@ impl PlayerListener {
             gone.extend(race.logics.remove(&logic));
         }
         players.remove_entities(&gone)?;
-        if let Some(score) = score {
-            order_final_standings(out, score, &mut gone);
-        }
         state
             .steps
             .push_back((now_ms + FINISH_FOLLOW_MS, participant, Step::Finished));

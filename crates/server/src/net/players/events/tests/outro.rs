@@ -27,11 +27,14 @@ fn final_standings_reach_the_bound_score_logic_before_the_outro_deletes_it() {
     for count in [0, 3, MAX_EAGER_NOTIFICATIONS + 2] {
         let mut h = started();
         let (mut host, mut clock) = test_wire::session_with_world(&h.listener);
-        let score = h.race().logics[&Logic::DrivingStyle];
+        let scores = [
+            h.race().logics[&Logic::DrivingStyle],
+            h.race().logics[&Logic::OngoingScore],
+        ];
         let mut expected: Vec<_> = (0..count)
             .map(|i| {
                 HostRpc::GameMode(nfs_world::game_mode::Call {
-                    target: score,
+                    target: scores[i % scores.len()],
                     selector: 4 + (i % 3) as u16,
                     method: 0,
                     serial: nfs_protocol::world::rpc::Serial::new(0).unwrap(),
@@ -42,13 +45,17 @@ fn final_standings_reach_the_bound_score_logic_before_the_outro_deletes_it() {
             .collect();
         let other = telemetry_fire(h.race().logics[&Logic::Telemetry]);
         expected.insert(usize::from(count > MAX_EAGER_NOTIFICATIONS), other);
+        expected.push(other);
         let mut out = Out {
             rpcs: expected.clone(),
+            entries: vec![(packed(Vec::new(), Vec::new()), vec![other])],
+            deleted: scores.to_vec(),
+            finished_scores: scores.to_vec(),
             ..Out::default()
         };
-        let mut deleted = vec![score];
-        finish::order_final_standings(&mut out, score, &mut deleted);
+        finish::order_final_standings(&mut out).unwrap();
 
+        expected.push(other); // The entry that was already waiting.
         let ordered: Vec<_> = out
             .rpcs
             .iter()
@@ -56,11 +63,15 @@ fn final_standings_reach_the_bound_score_logic_before_the_outro_deletes_it() {
             .copied()
             .collect();
         assert_eq!(ordered, expected);
-        assert_eq!(deleted.contains(&score), count == 0);
-        assert_eq!(out.entries.len(), usize::from(count > 0));
+        assert_eq!(
+            out.deleted.as_slice(),
+            if count == 0 { &scores[..] } else { &[] }
+        );
+        assert_eq!(out.entries.len(), 1 + usize::from(count > 0));
+        assert!(out.entries.last().unwrap().0.deleted.is_empty());
         h.listener
             .outbound
-            .extend_sections(packing::pack_deletions(Vec::new(), deleted));
+            .extend_sections(packing::pack_deletions(Vec::new(), out.deleted));
         h.listener.outbound.extend_rpcs(out.rpcs);
         h.listener.queue_entries(out.entries);
         let mut calls = 0;
@@ -81,18 +92,20 @@ fn final_standings_reach_the_bound_score_logic_before_the_outro_deletes_it() {
         }
         assert_eq!(
             calls,
-            count + 1,
+            expected.len(),
             "every standings and telemetry call was sent"
         );
-        assert!(
-            matches!(
-                host.queue_rpc(telemetry_fire(score)),
-                Err(nfs_world::session::Error::Replication(
-                    replication::Error::UnknownObject
-                ))
-            ),
-            "the score logic was actually retired"
-        );
+        for score in scores {
+            assert!(
+                matches!(
+                    host.queue_rpc(telemetry_fire(score)),
+                    Err(nfs_world::session::Error::Replication(
+                        replication::Error::UnknownObject
+                    ))
+                ),
+                "the score logic was actually retired"
+            );
+        }
     }
 }
 
