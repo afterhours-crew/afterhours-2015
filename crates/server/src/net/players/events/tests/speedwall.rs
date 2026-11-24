@@ -264,7 +264,7 @@ fn speedwall_progress_precedes_the_mode_deletion() {
             let carries_outro = received
                 .ghost
                 .as_ref()
-                .is_some_and(|g| g.prefix.deleted().contains(&outro));
+                .is_some_and(|g| g.prefix.deleted().contains(&u32::from(outro)));
             let mut payload = Vec::new();
             if let Some(messages) = &received.messages {
                 for group in &messages.groups {
