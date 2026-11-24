@@ -3053,7 +3053,7 @@ fn a_long_speedwall_finishes_with_its_own_section_after_admission_retry() {
         let out = host.poll(t + tick * REPLICATION_INTERVAL_MS);
         for (bytes, bits) in host_frames(&client, &out.send) {
             let span = BitSpan::new(&bytes, 0, bits).unwrap();
-            let frame = frame::parse_prefix(span, frame::Direction::FromHost).unwrap();
+            let frame = frame::parse(span, frame::Direction::FromHost).unwrap();
             let mut finished_here = false;
             if let Some(messages) = frame.messages {
                 for chunk in messages.groups.iter().flat_map(|g| &g.messages) {
