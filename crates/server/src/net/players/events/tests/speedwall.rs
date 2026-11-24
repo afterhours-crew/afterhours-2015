@@ -242,19 +242,22 @@ fn speedwall_progress_precedes_the_mode_deletion() {
         .unwrap()
         .clone();
     assert!(section.deleted.contains(&outro));
-    crate::net::players::test_wire::flush_with_speedwalls(&mut h.listener, &mut host).unwrap();
-    assert!(
-        h.listener.cooldown_speedwalls.is_empty(),
-        "handed over in the cooldown's flush"
-    );
-    let (sent, queued) = host.replication_progress();
-    assert!(sent + queued > replicated, "the cooldown section is queued");
-    let (sent, queued) = host.content_progress();
-    assert!(sent + queued > content, "and its committed progress");
     assert!(!h.race().awaiting_leave, "before the final states");
     let client = Client::new();
     let mut deliveries = 0;
-    while host.replication_progress().1 > 0 || host.content_progress().1 > 0 {
+    while !h.listener.cooldown_speedwalls.is_empty()
+        || host.replication_progress().1 > 0
+        || host.content_progress().1 > 0
+    {
+        crate::net::players::test_wire::flush_with_speedwalls(&mut h.listener, &mut host).unwrap();
+        let (sent, queued) = host.content_progress();
+        if h.listener.cooldown_speedwalls.is_empty() {
+            assert!(sent + queued > content, "committed progress handed over");
+            let (sent, queued) = host.replication_progress();
+            assert!(sent + queued > replicated, "and its cooldown section");
+        } else {
+            assert_eq!(sent + queued, content, "no partial handoff on backpressure");
+        }
         clock += 50;
         let out = host.poll(clock);
         assert!(clock < 20_000, "cooldown delivery must drain");
