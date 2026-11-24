@@ -2324,6 +2324,20 @@ impl PlayerListener {
             Step::Finished => {
                 let outro = content.spawner(names::OUTRO_SEQUENCE)?;
                 let p = Some(participant);
+                let position = race.finish.map_or(1, |f| f.position) as u32;
+                let mut standings = content
+                    .optional_state_call(
+                        players.objects(),
+                        game_mode,
+                        Gm::Positions,
+                        0,
+                        p,
+                        Arguments::EventPosition {
+                            position,
+                            active: false,
+                        },
+                    )?
+                    .map(HostRpc::GameMode);
                 for (state, method) in [(Gm::Waypoints, 1), (Gm::Finish, 0), (Gm::Finish, 1)] {
                     // Only races author a finish state between the line and the outro.
                     if !content.has_state(state) {
@@ -2336,6 +2350,11 @@ impl PlayerListener {
                         p,
                         Arguments::None,
                     )?));
+                    // In a sprint the human adopts its final placing as it leaves
+                    // Waypoints, before the Finish state presents the result.
+                    if state == Gm::Waypoints && content.family() == event_logic::Family::Sprint {
+                        out.rpcs.extend(standings.take());
+                    }
                 }
                 out.rpcs.push(HostRpc::GameMode(content.field_call(
                     players.objects(),
@@ -2344,22 +2363,7 @@ impl PlayerListener {
                     0,
                     p,
                 )?));
-                let position = race.finish.map_or(1, |f| f.position) as u32;
-                out.rpcs.extend(
-                    content
-                        .optional_state_call(
-                            players.objects(),
-                            game_mode,
-                            Gm::Positions,
-                            0,
-                            p,
-                            Arguments::EventPosition {
-                                position,
-                                active: false,
-                            },
-                        )?
-                        .map(HostRpc::GameMode),
-                );
+                out.rpcs.extend(standings);
             }
             Step::Ending => {
                 if race.awaiting_leave {
@@ -3029,7 +3033,7 @@ impl PlayerListener {
         let world = players.objects();
         let game_mode = race.game_mode;
         let p = Some(racer);
-        out.rpcs.push(HostRpc::GameMode(content.state_call(
+        let waypoint = HostRpc::GameMode(content.state_call(
             world,
             game_mode,
             Gm::Waypoints,
@@ -3041,15 +3045,27 @@ impl PlayerListener {
                 seconds: seconds.to_bits(),
                 lap: u32::from(lap),
             },
-        )?));
-        out.rpcs.push(HostRpc::GameMode(content.state_call(
+        )?);
+        let dnf = HostRpc::GameMode(content.state_call(
             world,
             game_mode,
             Gm::Dnf,
             0,
             p,
             Arguments::time(deadline),
-        )?));
+        )?);
+        // The human's sprint and time-trial checkpoint refresh the DNF
+        // deadline before announcing that crossing (including the finish).
+        if racer == participant
+            && matches!(
+                content.family(),
+                event_logic::Family::Sprint | event_logic::Family::TimeTrial
+            )
+        {
+            out.rpcs.extend([dnf, waypoint]);
+        } else {
+            out.rpcs.extend([waypoint, dnf]);
+        }
         if racer == participant {
             race.next = next;
             race.lap = lap;

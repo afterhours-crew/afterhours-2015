@@ -616,7 +616,15 @@ fn a_win_runs_the_official_order_and_pays_once() {
     let wrong = h.run(5_000, vec![h.checkpoint(7, 20.)]);
     assert!(wrong.rpcs.is_empty());
     let first = h.run(6_000, vec![h.checkpoint(6, 30.)]);
-    let HostRpc::GameMode(progress) = first.rpcs[0] else {
+    let dnf = (gm, h.content.state(Gm::Dnf) as u16, 0, Some(h.participant));
+    let waypoint = (
+        gm,
+        h.content.state(Gm::Waypoints) as u16,
+        2,
+        Some(h.participant),
+    );
+    assert_eq!(&first.calls()[..2], &[dnf, waypoint]);
+    let HostRpc::GameMode(progress) = first.rpcs[1] else {
         panic!("progress")
     };
     assert_eq!(
@@ -630,7 +638,8 @@ fn a_win_runs_the_official_order_and_pays_once() {
     );
     // The last checkpoint finishes: results, outro and one durable credit.
     let finish = h.run(7_000, vec![h.checkpoint(7, 60.)]);
-    let HostRpc::GameMode(last) = finish.rpcs[0] else {
+    assert_eq!(&finish.calls()[..2], &[dnf, waypoint]);
+    let HostRpc::GameMode(last) = finish.rpcs[1] else {
         panic!("progress")
     };
     assert!(matches!(
@@ -673,12 +682,18 @@ fn a_win_runs_the_official_order_and_pays_once() {
     let finish_state = h.content.state(Gm::Finish) as u16;
     let outro_state = h.content.spawner(names::OUTRO_SEQUENCE).unwrap() as u16;
     assert_eq!(
-        &calls[..4],
+        &calls[..5],
         &[
             (
                 gm,
                 h.content.state(Gm::Waypoints) as u16,
                 1,
+                Some(h.participant)
+            ),
+            (
+                gm,
+                h.content.state(Gm::Positions) as u16,
+                0,
                 Some(h.participant)
             ),
             (gm, finish_state, 0, Some(h.participant)),

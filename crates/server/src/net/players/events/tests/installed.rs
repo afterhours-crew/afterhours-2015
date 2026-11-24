@@ -358,6 +358,21 @@ fn drive_with(
         now = (seconds * 1000.) as u64;
         let input = crossing(&h, i % n, seconds);
         let delivered = step(&mut h, vec![input], &mut run, &mut now);
+        if matches!(
+            h.content.family(),
+            event_logic::Family::Sprint | event_logic::Family::TimeTrial
+        ) {
+            let owner = Some(h.participant);
+            let gm = h.race().game_mode;
+            let dnf = (gm, selector(&h, Gm::Dnf), 0, owner);
+            let waypoint = (gm, selector(&h, Gm::Waypoints), 2, owner);
+            let pair: Vec<_> = delivered
+                .calls()
+                .into_iter()
+                .filter(|c| *c == dnf || *c == waypoint)
+                .collect();
+            assert_eq!(pair, [dnf, waypoint], "{id}: human checkpoint {i}");
+        }
         let progress = delivered.rpcs.iter().find_map(|r| match r {
             HostRpc::GameMode(c) => match c.arguments {
                 Arguments::Progress {
