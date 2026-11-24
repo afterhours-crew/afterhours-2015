@@ -319,6 +319,7 @@ fn selected_destination_survives_loading_and_arrival_then_clears_in_free_roam() 
 #[test]
 fn map_travel_requires_the_selected_site_both_owner_inputs_and_a_ready_car() {
     let (mut listener, p, defs) = arrive_at_selected_destination();
+    listener.world_cars.insert(812, (p, true));
     let choice = selection(&listener, &defs, p, 0);
     assert!(send(&mut listener, &[choice], 2));
     let mut state = listener.selected_destinations.clone();
@@ -326,7 +327,7 @@ fn map_travel_requires_the_selected_site_both_owner_inputs_and_a_ready_car() {
     let transition = request(scene, selector, 0, &[p], &[false; 7]);
     let cars = BTreeMap::from([(812, (p, true)), (813, (p + 1, true))]);
     let confirmed = BTreeSet::from([p]);
-    assert!(state.ready(&confirmed, &cars, |_| true).unwrap().is_empty());
+    assert!(state.ready(&confirmed, &cars, |_| true).is_empty());
     let foreign = request(scene, selector, 0, &[p + 1], &[false; 7]);
     assert!(
         state
@@ -359,13 +360,19 @@ fn map_travel_requires_the_selected_site_both_owner_inputs_and_a_ready_car() {
             )
             .unwrap()
     );
-    assert!(state.ready(&confirmed, &cars, |_| false).is_err());
-    assert!(
-        state
-            .ready(&confirmed, &BTreeMap::from([(812, (p, false))]), |_| true)
-            .is_err()
-    );
-    let sent = state.ready(&confirmed, &cars, |_| true).unwrap();
+    let mut stale = state.clone();
+    assert!(stale.ready(&confirmed, &cars, |_| false).is_empty());
+    assert!(stale.street.is_empty());
+    for changed in [
+        BTreeMap::from([(812, (p, false))]),
+        BTreeMap::from([(819, (p, true))]),
+        BTreeMap::from([(812, (p, true)), (819, (p, true))]),
+    ] {
+        let mut stale = state.clone();
+        assert!(stale.ready(&confirmed, &changed, |_| true).is_empty());
+        assert!(stale.street.is_empty());
+    }
+    let sent = state.ready(&confirmed, &cars, |_| true);
     assert!(
         matches!(sent.as_slice(), [events::Input::MapTravel { participant, car: 812, destination }] if *participant == p && *destination == point(456.))
     );
@@ -379,7 +386,19 @@ fn map_travel_requires_the_selected_site_both_owner_inputs_and_a_ready_car() {
             )
             .unwrap()
     );
-    assert!(state.ready(&confirmed, &cars, |_| true).unwrap().is_empty());
+    assert!(state.ready(&confirmed, &cars, |_| true).is_empty());
+    let mut stale = State::default();
+    assert!(
+        stale
+            .request_street(
+                transition.span(),
+                &listener.players,
+                &listener.participants,
+                listener.persona
+            )
+            .unwrap()
+    );
+    assert!(stale.street.is_empty());
     let mut expired = listener.selected_destinations.clone();
     expired.retain_street(
         &listener.participants,

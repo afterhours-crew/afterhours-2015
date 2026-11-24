@@ -901,6 +901,9 @@ impl GarageLogic {
         };
         let return_confirmation = confirmation("return_confirmation")?;
         let map_travel_confirmation = confirmation("map_travel_confirmation")?;
+        if map_travel_confirmation.is_some() && map_travel_confirmation == return_confirmation {
+            return Err(Failure::ProfileConfig);
+        }
         let returning = v
             .get("returning")
             .map(|b| batch(b, &content, &driving))
@@ -1951,6 +1954,9 @@ pub(crate) mod tests {
         assert!(!logic.confirms_map_travel(&ghosts, expected.target, 33));
         assert!(!logic.confirms_map_travel(&ghosts, map_target, 34));
         assert!(!logic.confirms_map_travel(&BTreeMap::new(), map_target, 33));
+        let mut collision = v.clone();
+        collision["map_travel_confirmation"] = v["return_confirmation"].clone();
+        assert!(GarageLogic::from_json(&collision).is_err());
         for (key, value) in [("capture_id", 291), ("entity", 0), ("event", 0x200_0000)] {
             let mut invalid = v.clone();
             invalid["return_confirmation"][key] = json!(value);
