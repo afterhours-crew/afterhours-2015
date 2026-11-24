@@ -185,6 +185,7 @@ fn owned_selection_rejects_foreign_account_and_wrong_phase_without_mutation() {
                 &listener.players,
                 &listener.participants,
                 listener.persona + 1,
+                0,
                 input.span()
             )
             .is_err()
@@ -196,6 +197,7 @@ fn owned_selection_rejects_foreign_account_and_wrong_phase_without_mutation() {
                 &listener.players,
                 &Lifecycle::default(),
                 listener.persona,
+                0,
                 input.span()
             )
             .is_err()
@@ -240,8 +242,7 @@ fn selection_is_per_participant_repeat_safe_and_cleared_after_departure() {
     assert_eq!(state.position(21), None);
 }
 
-#[test]
-fn selected_destination_survives_loading_and_arrival_then_clears_in_free_roam() {
+fn arrive_at_selected_destination() -> (PlayerListener, u16, Definitions) {
     use nfs_world::replication::sublevel;
     let (mut listener, participant, defs) = fixture();
     let input = selection(&listener, &defs, participant, 0);
@@ -307,4 +308,82 @@ fn selected_destination_survives_loading_and_arrival_then_clears_in_free_roam() 
         .selected_destinations
         .retain(&listener.participants);
     assert_eq!(listener.selected_destinations.position(participant), None);
+    (listener, participant, defs)
+}
+
+#[test]
+fn selected_destination_survives_loading_and_arrival_then_clears_in_free_roam() {
+    arrive_at_selected_destination();
+}
+
+#[test]
+fn map_travel_requires_the_selected_site_both_owner_inputs_and_a_ready_car() {
+    let (mut listener, p, defs) = arrive_at_selected_destination();
+    let choice = selection(&listener, &defs, p, 0);
+    assert!(send(&mut listener, &[choice], 2));
+    let mut state = listener.selected_destinations.clone();
+    let (scene, selector) = listener.players.objects().scene_endpoint(909, 97).unwrap();
+    let transition = request(scene, selector, 0, &[p], &[false; 7]);
+    let cars = BTreeMap::from([(812, (p, true)), (813, (p + 1, true))]);
+    let confirmed = BTreeSet::from([p]);
+    assert!(state.ready(&confirmed, &cars, |_| true).unwrap().is_empty());
+    let foreign = request(scene, selector, 0, &[p + 1], &[false; 7]);
+    assert!(
+        state
+            .request_street(
+                foreign.span(),
+                &listener.players,
+                &listener.participants,
+                listener.persona
+            )
+            .is_err()
+    );
+    let malformed = request(scene, selector, 0, &[p], &[true; 7]);
+    assert!(
+        state
+            .request_street(
+                malformed.span(),
+                &listener.players,
+                &listener.participants,
+                listener.persona
+            )
+            .is_err()
+    );
+    assert!(
+        state
+            .request_street(
+                transition.span(),
+                &listener.players,
+                &listener.participants,
+                listener.persona
+            )
+            .unwrap()
+    );
+    assert!(state.ready(&confirmed, &cars, |_| false).is_err());
+    assert!(
+        state
+            .ready(&confirmed, &BTreeMap::from([(812, (p, false))]), |_| true)
+            .is_err()
+    );
+    let sent = state.ready(&confirmed, &cars, |_| true).unwrap();
+    assert!(
+        matches!(sent.as_slice(), [events::Input::MapTravel { participant, car: 812, destination }] if *participant == p && *destination == point(456.))
+    );
+    assert!(
+        state
+            .request_street(
+                transition.span(),
+                &listener.players,
+                &listener.participants,
+                listener.persona
+            )
+            .unwrap()
+    );
+    assert!(state.ready(&confirmed, &cars, |_| true).unwrap().is_empty());
+    let mut expired = listener.selected_destinations.clone();
+    expired.retain_street(
+        &listener.participants,
+        listener.world_ms.saturating_add(CHOICE_MS),
+    );
+    assert!(expired.street.is_empty());
 }

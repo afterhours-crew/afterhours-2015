@@ -1110,6 +1110,13 @@ impl PlayerListener {
         if *at > world_ms
             || !self.outbound.passed(*barrier)
             || !self.pending_content.is_empty()
+            || self
+                .event_state
+                .map_travel_car(command.participant)
+                .is_some_and(|car| {
+                    car != command.vehicle
+                        || self.world_cars.get(&car) != Some(&(command.participant, true))
+                })
             || (self
                 .crashes
                 .as_ref()
@@ -1852,6 +1859,8 @@ impl Listener for PlayerListener {
         let mut arrivals = self.arrivals.clone();
         let mut selected_destinations = self.selected_destinations.clone();
         selected_destinations.retain(&self.participants);
+        selected_destinations.retain_street(&self.participants, self.world_ms);
+        let mut map_confirmations = BTreeSet::new();
         let mut returns = self.returns.clone();
         let mut completed_returns = Vec::new();
         let mut scheduled_teleports = Vec::new();
@@ -1908,6 +1917,16 @@ impl Listener for PlayerListener {
             for body in logic_events {
                 let message = nfs_world::logic::Message::decode(82, body)
                     .map_err(|_| replication::Error::Shape)?;
+                if let Some(p) = destinations::State::confirmed_owner(
+                    self.logic.as_deref(),
+                    &logic_ghosts,
+                    &players,
+                    self.persona,
+                    &message,
+                ) {
+                    map_confirmations.insert(p);
+                    continue;
+                }
                 if self.tutorial_accept(
                     &mut tutorial_sessions,
                     &players,
@@ -2390,8 +2409,15 @@ impl Listener for PlayerListener {
                 &players,
                 &participants,
                 self.persona,
+                self.world_ms,
                 body,
             ) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => return self.refuse_rpc(error, body),
+            }
+            match selected_destinations.request_street(body, &players, &participants, self.persona)
+            {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(error) => return self.refuse_rpc(error, body),
@@ -3589,6 +3615,27 @@ impl Listener for PlayerListener {
                 }
             }
         }
+        let travel = match selected_destinations.ready(&map_confirmations, &world_cars, |p| {
+            self.event_state.map_travel_allowed(p)
+                && self.activity_runs.running(p).is_none()
+                && matches!(
+                    participants.stage(p),
+                    Some(
+                        nfs_world::participants::Stage::FreeRoam
+                            | nfs_world::participants::Stage::ReturnPrompted
+                    )
+                )
+        }) {
+            Ok(travel) => travel,
+            Err(error) => return self.refuse(error),
+        };
+        if !travel.is_empty()
+            && event_inputs.len() + travel.len()
+                > events::MAX_INPUTS.saturating_sub(self.event_state.inputs.len())
+        {
+            return self.refuse(replication::Error::Bound);
+        }
+        event_inputs.extend(travel);
         responses.extend(Self::loaded_replies(
             &mut participants,
             self.persistent.as_deref(),
