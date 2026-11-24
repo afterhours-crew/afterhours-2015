@@ -280,6 +280,18 @@ fn arrive_at_selected_destination() -> (PlayerListener, u16, Definitions) {
             &[participant],
             &[false; 7],
         );
+        assert!(
+            !listener
+                .selected_destinations
+                .request_street(
+                    input.span(),
+                    &listener.players,
+                    &listener.participants,
+                    listener.persona,
+                )
+                .unwrap(),
+            "the garage must retain its own departure, render and arrival requests"
+        );
         assert!(matches!(
             listener
                 .participants

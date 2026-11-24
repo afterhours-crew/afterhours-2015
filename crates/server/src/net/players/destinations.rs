@@ -227,15 +227,9 @@ impl State {
         let Some(exit) = participants.exit_bindings() else {
             return Ok(false);
         };
-        let world = players.objects();
-        let Some(replication::Initial::SubLevel { prefix, .. }) =
-            world.get(exit.state_77.scene).map(|o| &o.initial)
-        else {
-            return Ok(false);
-        };
-        let Some(endpoint) = world.scene_endpoint(prefix.content_key, 97) else {
-            return Ok(false);
-        };
+        // Map travel and an ordinary garage departure share this STARTUP
+        // request. The participant's current lifecycle owns its meaning.
+        let endpoint = exit.exit_request;
         let envelope = Envelope::decode(
             body,
             Limits {
@@ -248,7 +242,9 @@ impl State {
         let route = envelope
             .route(RouteProfile::ClientSend)
             .map_err(|_| replication::Error::Shape)?;
-        if envelope.references().first() != Some(&endpoint.0) || route.selector() != endpoint.1 {
+        if envelope.references().first() != Some(&endpoint.scene)
+            || route.selector() != endpoint.selector
+        {
             return Ok(false);
         }
         let &[_, p] = envelope.references() else {
@@ -256,6 +252,12 @@ impl State {
         };
         if !players.owns_participant(HOST_SELECTOR as u8, persona, p) {
             return Err(replication::Error::UnknownObject);
+        }
+        if !matches!(
+            participants.stage(p),
+            Some(Stage::FreeRoam | Stage::ReturnPrompted | Stage::Relocating)
+        ) {
+            return Ok(false);
         }
         if envelope.words() != [0, 0]
             || !envelope.remaining().is_empty()
