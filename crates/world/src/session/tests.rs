@@ -2997,6 +2997,12 @@ fn ordered_content_cannot_overtake_notifications_under_a_full_send_window() {
 #[test]
 fn a_long_speedwall_finishes_with_its_own_section_after_admission_retry() {
     let (mut host, mut t) = testing::sending_host([]);
+    // This race result can arrive only after the initial world content has loaded.
+    let Stage::Running { world, .. } = &mut host.stage else {
+        unreachable!()
+    };
+    world.descriptor_sent = Some(t);
+    world.client_level_ready = true;
     let client = Client::new();
     let progress = crate::speedwall::Progress {
         score_bits: 0,
