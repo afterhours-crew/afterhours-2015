@@ -858,10 +858,14 @@ fn restart_round(h: &mut Harness, t: u64, sent: &mut Vec<HostRpc>) -> [f32; 3] {
     position
 }
 
-fn map_request(h: &Harness) -> Input {
+pub(super) fn map_request(h: &Harness) -> Input {
     Input::MapTravel {
         participant: h.participant,
         car: h.car,
+        site: nfs_content::events::discovery::Endpoint {
+            scene_key: 699,
+            serializer: 12,
+        },
         destination: nfs_content::events::restart::Destination {
             position: [27., 4., -1.],
             basis: [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]],

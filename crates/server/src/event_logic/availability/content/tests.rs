@@ -17,6 +17,21 @@ pub(crate) fn teleport_fixture(
     Arc::make_mut(&mut content).source.availability.teleports = definitions;
     content
 }
+pub(crate) fn map_volume_fixture(
+    event: &crate::event_logic::Content,
+    location: Endpoint,
+    destination: nfs_content::events::restart::Destination,
+) -> Arc<Content> {
+    let mut raw = gated_fixture(event).source.clone();
+    let a = &mut raw.availability;
+    let entry = &mut a.entries[0];
+    a.start_locations.insert(entry.volume, location);
+    a.teleports.manager = Some(site(10));
+    a.teleports.locations.insert(location, vec![destination]);
+    a.start_volumes
+        .insert(entry.volume, a.memberships[0].program.clone());
+    Arc::new(Content::new(raw, &known()).unwrap())
+}
 fn site(serializer: usize) -> Endpoint {
     Endpoint {
         scene_key: 700,
@@ -34,7 +49,12 @@ fn source() -> Source {
     };
     Source {
         availability: Availability {
+            start_locations: BTreeMap::new(),
             teleports: Default::default(),
+            start_volumes: BTreeMap::from([(
+                site(9),
+                program(json!([{"Fact":{"Player":manager}}])),
+            )]),
             entries: ["normal", "story"]
                 .into_iter()
                 .map(|id| Entry {
@@ -79,6 +99,20 @@ fn source() -> Source {
 }
 fn known() -> BTreeSet<Progress> {
     BTreeSet::from([Progress::Active(30), Progress::Completed(30)])
+}
+
+#[test]
+fn cached_availability_requires_the_volume_schema_and_rejects_foreign_addresses() {
+    let mut legacy = serde_json::to_value(source()).unwrap();
+    legacy["availability"]
+        .as_object_mut()
+        .unwrap()
+        .remove("start_volumes");
+    assert!(serde_json::from_value::<Source>(legacy).is_err());
+    let mut foreign = source();
+    let filter = foreign.availability.start_volumes.remove(&site(9)).unwrap();
+    foreign.availability.start_volumes.insert(site(8), filter);
+    assert!(Content::new(foreign, &known()).is_err());
 }
 fn content() -> Arc<Content> {
     Arc::new(Content::new(source(), &known()).unwrap())
@@ -158,6 +192,10 @@ pub(crate) fn gated_fixture(event: &crate::event_logic::Content) -> Arc<Content>
         volume: site(e.start_volume),
         notifications: notifications.iter().copied().collect(),
     }];
+    source.availability.start_volumes = BTreeMap::from([(
+        site(e.start_volume),
+        program(json!([{"Fact":{"Player":manager}}])),
+    )]);
     source.availability.memberships = notifications
         .iter()
         .map(|&notification| Binding {

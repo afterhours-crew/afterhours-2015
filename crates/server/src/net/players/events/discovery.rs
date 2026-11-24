@@ -143,6 +143,22 @@ impl State {
 }
 
 impl PlayerListener {
+    pub(super) fn holds_start_volume(
+        &self,
+        content: &event_logic::Content,
+        participant: u16,
+    ) -> bool {
+        let event = content.event();
+        self.event_discovery
+            .eligible
+            .get(&u64::from(participant))
+            .is_some_and(|p| {
+                p.start_volumes.contains(&Site {
+                    scene_key: event.scene_content_key,
+                    serializer: event.start_volume,
+                })
+            })
+    }
     pub(super) fn event_available(&self, content: &event_logic::Content, participant: u16) -> bool {
         self.events
             .as_ref()

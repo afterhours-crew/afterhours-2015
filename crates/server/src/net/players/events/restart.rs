@@ -43,7 +43,8 @@ enum Phase {
 pub(super) struct Instance {
     /// Only a race restart owns an event and preserves its selected children.
     pub(super) event_id: Option<u32>,
-    car: u16,
+    map_site: Option<nfs_content::events::discovery::Endpoint>,
+    pub(super) car: u16,
     destination: nfs_content::events::restart::Destination,
     phase: Phase,
     bindings: Option<Bindings>,
@@ -62,6 +63,20 @@ pub(super) struct Instance {
 /// under them.
 pub(super) const CHOSEN_MS: u64 = 30_000;
 impl Instance {
+    /// A continuing volume may receive its destination Enter once the owned
+    /// map teleport has gone out. Ordinary driving resumes after c79 Leave.
+    pub(super) fn map_crossing(&self) -> Option<(nfs_content::events::discovery::Endpoint, bool)> {
+        let site = self.map_site?;
+        match self.phase {
+            Phase::Requested | Phase::Left(_) | Phase::Leaving(_) | Phase::Sending(_) => {
+                Some((site, false))
+            }
+            Phase::Teleporting { .. } | Phase::Loading { .. } | Phase::Arriving { .. } => {
+                Some((site, true))
+            }
+            _ => None,
+        }
+    }
     #[cfg(test)]
     pub(super) fn new(
         event_id: u32,
@@ -70,6 +85,7 @@ impl Instance {
     ) -> Self {
         Self {
             event_id: Some(event_id),
+            map_site: None,
             car,
             destination,
             phase: Phase::Requested,
@@ -213,6 +229,7 @@ pub(super) fn choose(
         participant,
         Instance {
             event_id: Some(content.record_id()),
+            map_site: None,
             car,
             destination,
             phase: Phase::Chosen {
@@ -235,6 +252,7 @@ pub(super) fn map_travel(
     state: &mut State,
     participant: u16,
     car: u16,
+    site: nfs_content::events::discovery::Endpoint,
     destination: nfs_content::events::restart::Destination,
     out: &mut Out,
 ) -> Result<(), replication::Error> {
@@ -292,6 +310,7 @@ pub(super) fn map_travel(
         participant,
         Instance {
             event_id: None,
+            map_site: Some(site),
             car,
             destination,
             phase: Phase::Requested,

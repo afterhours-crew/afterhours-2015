@@ -38,6 +38,161 @@ fn setup() -> Harness {
 }
 
 #[test]
+fn map_travel_preserves_earned_filter_and_accepts_only_its_dispatched_destination() {
+    use nfs_content::events::discovery::Endpoint as Site;
+    for selected in [false, true] {
+        let mut h = setup();
+        let p = h.participant;
+        let request = restart::map_request(&h);
+        let Input::MapTravel {
+            site, destination, ..
+        } = request
+        else {
+            unreachable!()
+        };
+        let location = Site {
+            serializer: site.serializer + usize::from(!selected),
+            ..site
+        };
+        let availability =
+            event_logic::availability::map_volume_fixture(&h.content, location, destination);
+        h.listener.events = Some(Arc::new(
+            Catalog::new_gated(vec![h.content.as_ref().clone()], availability).unwrap(),
+        ));
+        h.listener.persistent = Some(saved(true, false));
+        let mut sent = Vec::new();
+        let first = restart::zone_pass(&mut h, 1000, vec![], &mut sent);
+        let event_id = h.content.record_id();
+        let area = |h: &Harness| {
+            h.listener
+                .event_state
+                .entries
+                .get(&p)
+                .and_then(|entry| entry.areas.get(&event_id))
+                .map(|a| a.inside)
+        };
+        assert_eq!(area(&h), Some(false));
+        assert!(
+            first
+                .rpcs
+                .iter()
+                .any(|r| matches!(r, HostRpc::WorldActivation(_)))
+        );
+        sent.clear();
+        restart::zone_pass(&mut h, 5000, vec![request], &mut sent);
+        for now in [5100, 5200, 5300, 5400] {
+            restart::zone_pass(&mut h, now, vec![], &mut sent);
+        }
+        assert_eq!(
+            area(&h),
+            Some(false),
+            "earned filter survived regardless of selected site"
+        );
+        assert!(h.listener.due_teleport(5400).is_some());
+        let enter = h.start_crossing(2);
+        restart::zone_pass(&mut h, 5420, vec![enter.clone()], &mut sent);
+        assert_eq!(area(&h), Some(false), "queued teleport has not gone out");
+        h.listener.teleport_sent();
+        let foreign = rpc(
+            &[h.scene(), p + 1],
+            h.selector(2),
+            2,
+            &[(0, 32), (0, 32), (0, 32), (0, 7)],
+        );
+        let unoffered_token = rpc(
+            &[h.scene(), p],
+            h.selector(2),
+            2,
+            &[
+                (0, 32),
+                (0, 32),
+                (u64::from(START_VOLUME_TOKEN + 1), 32),
+                (0, 7),
+            ],
+        );
+        assert!(
+            restart::zone_pass(&mut h, 5430, vec![foreign, unoffered_token], &mut sent)
+                .created()
+                .is_empty()
+        );
+        assert_eq!(area(&h), Some(false));
+        let crossed =
+            restart::zone_pass(&mut h, 5440, vec![enter.clone(), enter.clone()], &mut sent);
+        assert_eq!(area(&h), Some(selected));
+        assert_eq!(crossed.created().is_empty(), !selected);
+        let ep = h
+            .world()
+            .scene_endpoint(
+                h.content.event().scene_content_key,
+                h.content.event().start_volume,
+            )
+            .unwrap();
+        let start_calls = |r: &HostRpc| matches!(r, HostRpc::WorldActivation(n) if n.participant == Some(p) && (n.endpoint.scene, n.endpoint.selector) == ep);
+        assert!(
+            !sent.iter().any(start_calls),
+            "no duplicate offer or withdrawal during travel"
+        );
+        if selected {
+            let x = h.listener.participants.exit_bindings().unwrap();
+            let ack = rpc(&[x.state_77.scene, p], x.state_77.selector, 3, &[(0, 7)]);
+            let ready = rpc(
+                &[x.ready_request.scene, p],
+                x.ready_request.selector,
+                0,
+                &[(0, 7)],
+            );
+            restart::zone_pass(&mut h, 5500, vec![ack], &mut sent);
+            let arrived = restart::zone_pass(&mut h, 5600, vec![ready], &mut sent);
+            let seq = arrived
+                .entries
+                .iter()
+                .flat_map(|e| &e.0.records)
+                .find(|r| {
+                    matches!(
+                        r.initial,
+                        Some(nfs_world::replication::Initial::Entity { .. })
+                    )
+                })
+                .unwrap()
+                .id;
+            let done = h.completed(seq);
+            restart::zone_pass(&mut h, 5700, vec![done], &mut sent);
+            for now in [5800, 5900, 6000] {
+                restart::zone_pass(&mut h, now, vec![], &mut sent);
+            }
+            assert_eq!(
+                h.listener.participants.stage(p),
+                Some(nfs_world::participants::Stage::FreeRoam)
+            );
+            assert_eq!(area(&h), Some(true));
+            assert!(
+                !sent.iter().any(start_calls),
+                "resume did not duplicate the earned offer"
+            );
+            assert!(
+                restart::zone_pass(&mut h, 6100, vec![enter], &mut sent)
+                    .created()
+                    .is_empty()
+            );
+            continue;
+        }
+        h.listener.persistent = Some(saved(true, true));
+        let dropped = restart::zone_pass(&mut h, 5470, vec![enter.clone()], &mut sent);
+        assert_eq!(
+            area(&h),
+            None,
+            "a newly false input drops a held area during travel"
+        );
+        assert_eq!(sent.iter().filter(|r| start_calls(r)).count(), 1);
+        assert!(dropped.created().is_empty());
+        let stale = restart::zone_pass(&mut h, 5480, vec![enter], &mut sent);
+        assert!(stale.created().is_empty());
+        assert_eq!(sent.iter().filter(|r| start_calls(r)).count(), 1);
+        assert!(h.listener.event_state.event_id(p).is_none());
+    }
+}
+
+#[test]
 fn save_unlock_publishes_once_and_completion_removes_prompts_and_stale_inputs() {
     let mut h = setup();
     let locked = h.run(1000, vec![h.start_crossing(2)]);

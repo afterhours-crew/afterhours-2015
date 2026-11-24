@@ -87,13 +87,18 @@ fn fixture(operation: &str) -> Memory {
 }
 
 fn compile(source: &mut Memory) -> Result<membership::Program, Error> {
-    read(&mut Graph::new(source), &site(1), &mut |_, state| {
-        assert_eq!(state, &site(8));
-        Ok(Endpoint {
-            scene_key: 9,
-            serializer: 8,
-        })
-    })
+    read(
+        &mut Graph::new(source),
+        &site(1),
+        &BTreeMap::new(),
+        &mut |_, state| {
+            assert_eq!(state, &site(8));
+            Ok(Endpoint {
+                scene_key: 9,
+                serializer: 8,
+            })
+        },
+    )
 }
 
 #[test]

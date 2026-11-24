@@ -15,9 +15,10 @@ pub struct Binding {
     pub program: membership::Program,
 }
 
-fn read<S: Source>(
+pub(super) fn read<S: Source>(
     graph: &mut Graph<S>,
     site: &Site,
+    identified: &BTreeMap<Site, String>,
     endpoint: &mut impl FnMut(&mut Graph<S>, &Site) -> Result<Endpoint, Error>,
 ) -> Result<membership::Program, Error> {
     if graph.object(site)?.class != START_VOLUME {
@@ -30,7 +31,7 @@ fn read<S: Source>(
     if input.port != 0 {
         return Err(bad("world volume input port"));
     }
-    membership::read_set(graph, input.site.clone(), &BTreeMap::new(), endpoint)
+    membership::read_set(graph, input.site.clone(), identified, endpoint)
 }
 
 impl AssetIndex {
@@ -70,7 +71,7 @@ impl AssetIndex {
                     scene_key,
                     serializer,
                 };
-                let program = read(&mut graph, &node.site, &mut |g, s| {
+                let program = read(&mut graph, &node.site, &BTreeMap::new(), &mut |g, s| {
                     let (scene_key, serializer) = scenes.endpoint(g, s)?;
                     Ok(Endpoint {
                         scene_key,

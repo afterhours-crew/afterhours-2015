@@ -301,6 +301,7 @@ impl State {
             inputs.push(events::Input::MapTravel {
                 participant,
                 car,
+                site: choice.site,
                 destination: choice.destination,
             });
             choice.submitted = true;

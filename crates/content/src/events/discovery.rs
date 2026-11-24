@@ -59,6 +59,8 @@ impl AssetIndex {
         self.roster(false, true).map(|r| Availability {
             entries: r.entries,
             memberships: r.memberships.into_values().collect(),
+            start_volumes: r.start_volumes,
+            start_locations: r.start_locations,
             integers: r.integers,
             visibility: r.visibility,
             copies: r.copies,
@@ -94,6 +96,8 @@ impl AssetIndex {
         let mut entries = BTreeMap::new();
         let mut requirements = Vec::new();
         let mut memberships = BTreeMap::new();
+        let mut start_volumes = BTreeMap::new();
+        let mut start_locations = BTreeMap::new();
         let mut visibility_rules = BTreeMap::new();
         let mut teleports = teleport::Definitions::default();
         for (scene, root) in &roots {
@@ -280,6 +284,28 @@ impl AssetIndex {
                     },
                     notifications: resolved,
                 };
+                if include_memberships {
+                    let program = volumes::read(&mut graph, &volume, &identified, &mut |g, s| {
+                        let (scene_key, serializer) = scenes.endpoint(g, s)?;
+                        Ok(Endpoint {
+                            scene_key,
+                            serializer,
+                        })
+                    });
+                    match program {
+                        Ok(program) => {
+                            if start_volumes
+                                .insert(entry.volume, program.clone())
+                                .is_some_and(|old| old != program)
+                            {
+                                return Err(bad("conflicting start volume membership"));
+                            }
+                        }
+                        // An unresolved volume keeps its ordinary departure/return lifecycle.
+                        Err(Error::Content(_)) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
                 if include_requirements || include_memberships {
                     let mut start_area = launcher.site.clone();
                     let frame = start_area
@@ -293,13 +319,17 @@ impl AssetIndex {
                             restart::selection(&mut graph, &start_area)?
                     {
                         let (scene_key, serializer) = scenes.endpoint(&mut graph, &location)?;
-                        teleports.insert(
-                            Endpoint {
-                                scene_key,
-                                serializer,
-                            },
-                            points,
-                        )?;
+                        let site = Endpoint {
+                            scene_key,
+                            serializer,
+                        };
+                        teleports.insert(site, points)?;
+                        if start_locations
+                            .insert(entry.volume, site)
+                            .is_some_and(|old| old != site)
+                        {
+                            return Err(bad("conflicting teleport location for start volume"));
+                        }
                     }
                     if include_requirements {
                         requirements.extend(requirements::read(
@@ -316,9 +346,21 @@ impl AssetIndex {
                 }
             }
         }
-        let selected = memberships
+        // Only project filters whose complete set of input facts has runtime
+        // ownership through the installed discovery model.
+        let owned: BTreeSet<_> = memberships
             .values()
-            .flat_map(|b| b.program.ranges().values())
+            .flat_map(|b| b.program.facts())
+            .collect();
+        start_volumes.retain(|_, program| program.facts().all(|f| owned.contains(f)));
+        let programs = || {
+            memberships
+                .values()
+                .map(|b| &b.program)
+                .chain(start_volumes.values())
+        };
+        let selected = programs()
+            .flat_map(|p| p.ranges().values())
             .map(|r| r.input.clone())
             .collect();
         let integers = integers::read(
@@ -326,9 +368,8 @@ impl AssetIndex {
             &roots.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>(),
             &selected,
         )?;
-        let selected_copies = memberships
-            .values()
-            .flat_map(|b| b.program.facts())
+        let selected_copies = programs()
+            .flat_map(membership::Program::facts)
             .filter_map(|f| match f {
                 membership::Fact::Copy(id) => Some(id.clone()),
                 _ => None,
@@ -357,6 +398,8 @@ impl AssetIndex {
             entries: entries.into_values().collect(),
             requirements,
             memberships,
+            start_volumes,
+            start_locations,
             integers,
             visibility: visibility_rules,
             copies,
@@ -371,6 +414,8 @@ struct Roster {
     entries: Vec<Entry>,
     requirements: Vec<requirements::Binding>,
     memberships: BTreeMap<Endpoint, membership::Binding>,
+    start_volumes: BTreeMap<Endpoint, membership::Program>,
+    start_locations: BTreeMap<Endpoint, Endpoint>,
     integers: BTreeMap<crate::scoring::events::Identity, integers::Store>,
     visibility: BTreeMap<String, Visibility>,
     copies: BTreeMap<crate::scoring::events::Identity, membership::copies::Control>,
@@ -383,6 +428,12 @@ pub struct Availability {
     pub teleports: teleport::Definitions,
     pub entries: Vec<Entry>,
     pub memberships: Vec<membership::Binding>,
+    /// Actual Participants input of each start volume, independently of its map icon.
+    #[serde(with = "crate::prepared_cache::ordered_map")]
+    pub start_volumes: BTreeMap<Endpoint, membership::Program>,
+    /// Installed teleport selection address for each start volume with a location.
+    #[serde(with = "crate::prepared_cache::ordered_map")]
+    pub start_locations: BTreeMap<Endpoint, Endpoint>,
     #[serde(with = "crate::prepared_cache::ordered_map")]
     pub integers: BTreeMap<crate::scoring::events::Identity, integers::Store>,
     /// Full positive and negative membership conditions for each variant.

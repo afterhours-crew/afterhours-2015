@@ -104,6 +104,7 @@ const FLAG_DELAYS_MS: [u64; 5] = [0, 0, 0, 600, 900];
 pub(super) const MAX_INPUTS: usize = 64;
 const MAX_STEPS: usize = 64;
 const MAX_ENTRIES: usize = 16;
+const START_VOLUME_TOKEN: u32 = 0;
 
 #[derive(Clone, Debug)]
 pub(in crate::net) enum Input {
@@ -112,6 +113,7 @@ pub(in crate::net) enum Input {
     MapTravel {
         participant: u16,
         car: u16,
+        site: nfs_content::events::discovery::Endpoint,
         destination: nfs_content::events::restart::Destination,
     },
 }
@@ -907,7 +909,19 @@ impl PlayerListener {
                 self.event_teardown_end(&mut players, &mut teardown, &mut out)?;
             }
         } else {
-            let left: Vec<u16> = state.active.difference(&active).copied().collect();
+            let mut left: BTreeSet<_> = state.active.difference(&active).copied().collect();
+            // A retained filter can lose its input (or its journey) on a
+            // later pass, while the participant is still out of free roam.
+            left.extend(state.entries.iter().filter_map(|(&p, entry)| {
+                (!active.contains(&p)
+                    && entry.areas.keys().any(|id| {
+                        state.map_travel_car(p).is_none()
+                            || !catalog
+                                .get(*id)
+                                .is_some_and(|c| self.holds_start_volume(c, p))
+                    }))
+                .then_some(p)
+            }));
             for &participant in &active {
                 if !state.entries.contains_key(&participant) && state.entries.len() >= MAX_ENTRIES {
                     return Err(replication::Error::Bound);
@@ -948,6 +962,7 @@ impl PlayerListener {
                 if let Input::MapTravel {
                     participant,
                     car,
+                    site,
                     destination,
                 } = input
                 {
@@ -959,6 +974,7 @@ impl PlayerListener {
                         &mut state,
                         participant,
                         car,
+                        site,
                         destination,
                         &mut out,
                     )?;
@@ -1424,7 +1440,7 @@ impl PlayerListener {
                 },
                 participant: Some(participant),
                 call: world_activation::Call::Subscribe {
-                    token: 0,
+                    token: START_VOLUME_TOKEN,
                     inside: false,
                 },
             }));
@@ -1456,12 +1472,19 @@ impl PlayerListener {
         participant: u16,
         out: &mut Out,
     ) -> Result<(), replication::Error> {
+        let map = !state.failed
+            && state.map_travel_car(participant).is_some()
+            && players.owns_participant(HOST_SELECTOR as u8, self.persona, participant);
+        let mut kept = Entry::default();
         for content in catalog.iter().filter(|c| {
             state
                 .entries
                 .get(&participant)
                 .is_some_and(|e| e.areas.contains_key(&c.record_id()))
         }) {
+            if map && self.holds_start_volume(content, participant) {
+                continue;
+            }
             let event = content.event();
             if players.owns_participant(HOST_SELECTOR as u8, self.persona, participant) {
                 let world = players.objects();
@@ -1500,19 +1523,23 @@ impl PlayerListener {
                 .restarts
                 .get(&participant)
                 .is_some_and(|r| r.event_id.is_some());
-        let mut kept = None;
         if let Some(entry) = state.entries.get_mut(&participant) {
-            let mut gone: Vec<u16> = entry
-                .areas
-                .values_mut()
-                .flat_map(|area| area.area.drain(..).chain(area.filters.drain(..)))
-                .collect();
+            let mut gone = Vec::new();
+            for (id, mut area) in std::mem::take(&mut entry.areas) {
+                if map
+                    && catalog
+                        .get(id)
+                        .is_some_and(|c| self.holds_start_volume(c, participant))
+                {
+                    kept.areas.insert(id, area);
+                } else {
+                    gone.append(&mut area.area);
+                    gone.append(&mut area.filters);
+                }
+            }
             if relocating {
-                kept = Some(Entry {
-                    selected_children: std::mem::take(&mut entry.selected_children),
-                    selected: entry.selected,
-                    ..Entry::default()
-                });
+                kept.selected_children = std::mem::take(&mut entry.selected_children);
+                kept.selected = entry.selected;
             } else {
                 gone.extend(
                     std::mem::take(&mut entry.selected_children)
@@ -1553,19 +1580,23 @@ impl PlayerListener {
             players.remove_entities(&gone)?;
             out.deleted.extend(gone);
         }
-        // A late report sent before the client applied the unsubscription finds
-        // no entry and changes nothing (E838's pattern for world volumes).
+        // A late crossing for a released volume finds no area. Kept filters
+        // still belong to this participant and keep their actual inside state.
+        let retained = kept.areas.len();
         state.entries.remove(&participant);
-        if let Some(entry) = kept.filter(|e| !e.selected_children.is_empty()) {
-            state.entries.insert(participant, entry);
+        if !kept.areas.is_empty() || !kept.selected_children.is_empty() {
+            state.entries.insert(participant, kept);
         }
         // A map trip drops the old selection, but an already released mode
         // still owes its delayed flag clears to the original scene.
-        let map = state.map_travel_car(participant).is_some();
         state.steps.retain(|(_, p, step)| {
             *p != participant || map && matches!(step, Step::Flag { method: 1, .. })
         });
-        tracing::info!(participant, "owned event start volume released");
+        tracing::info!(
+            participant,
+            retained,
+            "owned event start volumes reconciled after departure"
+        );
         Ok(())
     }
 
@@ -1821,6 +1852,35 @@ impl PlayerListener {
                 || !players.owns_participant(HOST_SELECTOR as u8, self.persona, participant)
             {
                 return ignore("start crossing shape or owner");
+            }
+            if method == 2
+                && let Some(trip) = state.restarts.get(&participant)
+                && let Some((location, ready)) = trip.map_crossing()
+            {
+                let Ok(Some(crossing)) = world_activation::Crossing::decode(body) else {
+                    return ignore("map arrival crossing shape");
+                };
+                let selected = self
+                    .events
+                    .as_ref()
+                    .and_then(|c| c.availability())
+                    .and_then(|availability| {
+                        availability.start_location(nfs_content::events::discovery::Endpoint {
+                            scene_key: event.scene_content_key,
+                            serializer: event.start_volume,
+                        })
+                    });
+                if !ready
+                    || crossing.token != START_VOLUME_TOKEN
+                    || selected != Some(location)
+                    || self.world_cars.get(&trip.car) != Some(&(participant, true))
+                    || self
+                        .pending_teleports
+                        .iter()
+                        .any(|(_, t, _)| t.participant == participant)
+                {
+                    return ignore("unmatched map arrival crossing");
+                }
             }
             return self.event_area(content, players, state, participant, method == 2, out);
         }

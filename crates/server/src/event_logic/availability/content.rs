@@ -47,6 +47,7 @@ impl Content {
                 .memberships
                 .iter()
                 .map(|b| &b.program)
+                .chain(availability.start_volumes.values())
                 .chain(availability.copies.values().map(|c| &c.input))
                 .flat_map(Program::facts)
                 .filter_map(|f| {
@@ -72,7 +73,7 @@ impl Content {
         };
         match cache {
             Some(cache) => cache.prepare(
-                "map-availability",
+                "map-availability-v2",
                 &serde_json::to_vec(&known).map_err(|_| bad("input identity"))?,
                 |bytes| {
                     Self::new(
@@ -97,7 +98,9 @@ impl Content {
             return Err(bad("definition bound"));
         }
         let mut entries = BTreeSet::new();
+        let mut start_volumes = BTreeSet::new();
         for entry in &a.entries {
+            start_volumes.insert(entry.volume);
             if entry.id.is_empty()
                 || entry.id.len() > 512
                 || entry.scene.is_empty()
@@ -111,6 +114,15 @@ impl Content {
         }
         if entries != a.visibility.keys().cloned().collect() {
             return Err(bad("variant visibility coverage"));
+        }
+        if a.start_volumes
+            .keys()
+            .any(|site| !start_volumes.contains(site))
+            || a.start_locations.iter().any(|(volume, location)| {
+                !start_volumes.contains(volume) || !a.teleports.locations.contains_key(location)
+            })
+        {
+            return Err(bad("start volume membership or location identity"));
         }
         let mut notifications = BTreeSet::new();
         for b in &a.memberships {
@@ -151,6 +163,7 @@ impl Content {
             .memberships
             .iter()
             .map(|b| &b.program)
+            .chain(a.start_volumes.values())
             .chain(inputs.values())
         {
             for fact in program.facts() {
@@ -240,6 +253,13 @@ impl Content {
     }
     pub fn teleports(&self) -> &nfs_content::events::discovery::teleport::Definitions {
         &self.source.availability.teleports
+    }
+    pub fn start_location(&self, volume: Endpoint) -> Option<Endpoint> {
+        self.source
+            .availability
+            .start_locations
+            .get(&volume)
+            .copied()
     }
     pub fn facts(&self) -> &BTreeSet<Progress> {
         &self.facts

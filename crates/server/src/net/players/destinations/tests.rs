@@ -386,7 +386,7 @@ fn map_travel_requires_the_selected_site_both_owner_inputs_and_a_ready_car() {
     }
     let sent = state.ready(&confirmed, &cars, |_| true);
     assert!(
-        matches!(sent.as_slice(), [events::Input::MapTravel { participant, car: 812, destination }] if *participant == p && *destination == point(456.))
+        matches!(sent.as_slice(), [events::Input::MapTravel { participant, car: 812, site, destination }] if *participant == p && *destination == point(456.) && Some(site) == state.street.get(&p).map(|s| &s.site))
     );
     assert!(
         state

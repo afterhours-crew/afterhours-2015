@@ -118,6 +118,33 @@ mod tests {
         let mut index =
             AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
         let availability = index.event_availability().unwrap();
+        // The map marker and the participant-bearing volume have separate
+        // predicates. Exercise the installed filter itself during relocation.
+        let volume = |id: &str| {
+            let entry = availability.entries.iter().find(|e| e.id == id).unwrap();
+            assert!(availability.start_locations.contains_key(&entry.volume));
+            &availability.start_volumes[&entry.volume]
+        };
+        let story = volume("gameplay/gamemodes/driftcontest_029_nar");
+        let normal = volume("gameplay/gamemodes/time_trial_027");
+        let member = |program: &membership::Program, unlocked, complete, relocating| {
+            program.evaluate(|fact| Some(match fact {
+                membership::Fact::Boolean(id) => match id.as_str() {
+                    "gameplay/progression/missionboolassets/mission_build_01_04" => unlocked,
+                    "gameplay/progression/missionboolassets/mission_build_01_04_complete" => complete,
+                    _ => false,
+                },
+                membership::Fact::States(sites) => relocating && sites.contains(&Endpoint { scene_key: 2514048300, serializer: 85 }),
+                membership::Fact::Player(_) => true,
+                membership::Fact::Copy(_) => false,
+                _ => return None,
+            })).unwrap()
+        };
+        assert!(member(story, true, false, true));
+        assert!(!member(story, true, true, true));
+        assert!(!member(story, false, false, true));
+        assert!(member(normal, true, false, false));
+        assert!(!member(normal, true, false, true));
         let definitions: BTreeMap<_, _> = availability
             .memberships
             .iter()

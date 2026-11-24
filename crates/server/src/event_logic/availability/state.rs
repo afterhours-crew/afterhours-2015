@@ -17,6 +17,7 @@ use std::{
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Participant {
     pub notifications: BTreeSet<Endpoint>,
+    pub start_volumes: BTreeSet<Endpoint>,
     pub eligible: BTreeSet<String>,
 }
 #[derive(Clone, Debug)]
@@ -78,6 +79,12 @@ impl State {
                 );
             }
             let mut eligible = BTreeSet::new();
+            let mut start_volumes = BTreeSet::new();
+            for (&site, program) in &a.start_volumes {
+                if evaluate(program, player, &next, &mut external)? {
+                    start_volumes.insert(site);
+                }
+            }
             for (id, rule) in &a.visibility {
                 if rule
                     .evaluate(|site| membership.get(&site).copied())
@@ -89,6 +96,7 @@ impl State {
             result.insert(
                 player,
                 Participant {
+                    start_volumes,
                     notifications: membership
                         .into_iter()
                         .filter_map(|(site, member)| member.then_some(site))
