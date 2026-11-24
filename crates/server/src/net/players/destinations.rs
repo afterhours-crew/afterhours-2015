@@ -25,6 +25,7 @@ const CHOICE_MS: u64 = 30_000;
 struct MapChoice {
     site: Site,
     destination: Destination,
+    car: Option<u16>,
     until: u64,
     confirmed: bool,
     requested: bool,
@@ -89,11 +90,8 @@ impl State {
         now: u64,
     ) -> Result<(), replication::Error> {
         if let Some(old) = self.street.get(&participant) {
-            if old.site == site {
+            if old.site == site || old.submitted {
                 return Ok(());
-            }
-            if old.submitted {
-                return Err(replication::Error::Shape);
             }
         } else if self.street.len() >= nfs_world::participant_states::MAX_PARTICIPANTS {
             return Err(replication::Error::Bound);
@@ -104,6 +102,7 @@ impl State {
             MapChoice {
                 site,
                 destination,
+                car: None,
                 until: now.saturating_add(CHOICE_MS),
                 confirmed: false,
                 requested: false,
@@ -180,7 +179,7 @@ impl State {
         let stage = participants.stage(request.participant);
         if matches!(stage, Some(Stage::FreeRoam | Stage::ReturnPrompted)) {
             self.select_street(request.participant, site, points, now)?;
-        } else {
+        } else if stage != Some(Stage::Relocating) {
             self.select(request.participant, site, stage, points)?;
         }
         Ok(true)
@@ -225,9 +224,6 @@ impl State {
         participants: &Lifecycle,
         persona: u64,
     ) -> Result<bool, replication::Error> {
-        if self.street.is_empty() {
-            return Ok(false);
-        }
         let Some(exit) = participants.exit_bindings() else {
             return Ok(false);
         };
@@ -269,8 +265,9 @@ impl State {
         {
             return Err(replication::Error::Shape);
         }
-        let choice = self.street.get_mut(&p).ok_or(replication::Error::Shape)?;
-        choice.requested = true;
+        if let Some(choice) = self.street.get_mut(&p) {
+            choice.requested = true;
+        }
         Ok(true)
     }
     pub(super) fn ready(
@@ -278,24 +275,26 @@ impl State {
         confirmations: &BTreeSet<u16>,
         cars: &BTreeMap<u16, (u16, bool)>,
         allowed: impl Fn(u16) -> bool,
-    ) -> Result<Vec<events::Input>, replication::Error> {
+    ) -> Vec<events::Input> {
         for &p in confirmations {
             self.confirm(p);
         }
         let mut inputs = Vec::new();
-        for (&participant, choice) in &mut self.street {
-            if !choice.confirmed || !choice.requested || choice.submitted {
-                continue;
-            }
+        self.street.retain(|&participant, choice| {
             if !allowed(participant) {
-                return Err(replication::Error::Shape);
+                return false;
             }
             let mut owned = cars
                 .iter()
                 .filter_map(|(&car, &owner)| (owner == (participant, true)).then_some(car));
-            let car = owned.next().ok_or(replication::Error::UnknownObject)?;
-            if owned.next().is_some() {
-                return Err(replication::Error::DuplicateObject);
+            let Some(car) = owned.next() else {
+                return false;
+            };
+            if owned.next().is_some() || *choice.car.get_or_insert(car) != car {
+                return false;
+            }
+            if !choice.confirmed || !choice.requested || choice.submitted {
+                return true;
             }
             inputs.push(events::Input::MapTravel {
                 participant,
@@ -303,8 +302,9 @@ impl State {
                 destination: choice.destination,
             });
             choice.submitted = true;
-        }
-        Ok(inputs)
+            true
+        });
+        inputs
     }
 }
 

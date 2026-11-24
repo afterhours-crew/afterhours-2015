@@ -3615,8 +3615,9 @@ impl Listener for PlayerListener {
                 }
             }
         }
-        let travel = match selected_destinations.ready(&map_confirmations, &world_cars, |p| {
-            self.event_state.map_travel_allowed(p)
+        let travel = selected_destinations.ready(&map_confirmations, &world_cars, |p| {
+            self.events.is_some()
+                && self.event_state.map_travel_allowed(p)
                 && self.activity_runs.running(p).is_none()
                 && matches!(
                     participants.stage(p),
@@ -3625,10 +3626,7 @@ impl Listener for PlayerListener {
                             | nfs_world::participants::Stage::ReturnPrompted
                     )
                 )
-        }) {
-            Ok(travel) => travel,
-            Err(error) => return self.refuse(error),
-        };
+        });
         if !travel.is_empty()
             && event_inputs.len() + travel.len()
                 > events::MAX_INPUTS.saturating_sub(self.event_state.inputs.len())
