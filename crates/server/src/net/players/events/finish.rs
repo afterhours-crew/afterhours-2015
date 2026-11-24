@@ -9,6 +9,28 @@ pub(super) struct Presentation {
     pub awards: Option<nfs_content::events::awards::ResultValues>,
 }
 
+/// Changed standings can arrive on the exact tick a contest's timer expires.
+/// Their target must still be bound when the host sends the final slot calls.
+pub(super) fn order_final_standings(out: &mut Out, score: u16, deleted: &mut Vec<u16>) {
+    let targets_score =
+        |rpc: &HostRpc| matches!(rpc, HostRpc::GameMode(call) if call.target == score);
+    let Some(last) = out.rpcs.iter().rposition(targets_score) else {
+        return;
+    };
+    // An entry with explicit calls waits for earlier notifications to drain
+    // and sends its own calls before applying the deletion in that frame.
+    let end = last + 1;
+    let count = out.rpcs[..end]
+        .iter()
+        .rev()
+        .take(nfs_world::session::MAX_EAGER_NOTIFICATIONS)
+        .take_while(|rpc| targets_score(rpc))
+        .count();
+    let before = out.rpcs.drain(end - count..end).collect();
+    deleted.retain(|ghost| *ghost != score);
+    out.entries.push((packed(Vec::new(), vec![score]), before));
+}
+
 impl PlayerListener {
     /// Finish rank, clock and rewards commit at the crossing. Only presentation
     /// waits when crash recovery already owns this participant's sequence. This
@@ -102,6 +124,7 @@ impl PlayerListener {
                 ),
             }
         }
+        let score = race.logics.get(&Logic::Score).copied();
         let mut gone = Vec::new();
         for logic in [
             Logic::Restart,
@@ -115,6 +138,9 @@ impl PlayerListener {
             gone.extend(race.logics.remove(&logic));
         }
         players.remove_entities(&gone)?;
+        if let Some(score) = score {
+            order_final_standings(out, score, &mut gone);
+        }
         state
             .steps
             .push_back((now_ms + FINISH_FOLLOW_MS, participant, Step::Finished));
