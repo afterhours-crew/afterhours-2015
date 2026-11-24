@@ -735,7 +735,16 @@ fn an_unrelated_pending_entry_does_not_hold_the_event_step() {
     );
     assert!(matches!(
         h.listener.outbound.rpcs.front(),
-        Some(HostRpc::GameMode(call)) if matches!(call.arguments, Arguments::Progress { passed: 0, next: 1, .. })
+        Some(HostRpc::GameMode(call))
+            if call.target == h.race().game_mode && call.selector == h.content.state(Gm::Dnf) as u16
+                && call.method == 0 && call.reference == Some(h.participant)
+    ));
+    assert!(matches!(
+        h.listener.outbound.rpcs.get(1),
+        Some(HostRpc::GameMode(call))
+            if call.target == h.race().game_mode && call.selector == h.content.state(Gm::Waypoints) as u16
+                && call.method == 2 && call.reference == Some(h.participant)
+                && matches!(call.arguments, Arguments::Progress { passed: 0, next: 1, .. })
     ));
     // The step's own entries still hold its next step until they leave.
     // The session took everything so far; the step left one entry of its
