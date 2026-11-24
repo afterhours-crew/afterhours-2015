@@ -260,7 +260,7 @@ fn speedwall_progress_precedes_the_mode_deletion() {
         assert!(clock < 20_000, "cooldown delivery must drain");
         for (bytes, bits) in host_frames(&client, &out.send) {
             let wire = BitSpan::new(&bytes, 0, bits).unwrap();
-            let received = frame::parse_prefix(wire, frame::Direction::FromHost).unwrap();
+            let received = frame::parse(wire, frame::Direction::FromHost).unwrap();
             let carries_outro = received
                 .ghost
                 .as_ref()
