@@ -1030,18 +1030,12 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         Ok::<_, nfs_content::Error>(all)
                     },
                 );
-                let objective_results =
-                    // Build01 Obj01/Obj02 (direct reporters), Obj04, the
-                    // drift contest completed through its top-two filter, and
-                    // Obj05, the sprint completed only on a win
-                    // (`messagefork_wonornot`; its completion offers the
-                    // cylinder heads, installed build01 #141).
-                    index.objective_results(&std::collections::BTreeSet::from([
-                        2_320_741_721_389_474_841,
-                        2_879_990_053_341_782_397,
-                        2_838_912_880_632_049_317,
-                        2_727_428_630_761_356_406,
-                    ]));
+                let (narrative_events, result_objectives) =
+                    nfs_server::event_logic::request::OPENING_STORY_EVENTS
+                        .into_iter()
+                        .map(|(event, objective)| (event.to_owned(), objective))
+                        .unzip();
+                let objective_results = index.objective_results(&result_objectives);
                 tracing::info!(
                     phase = "shared_content",
                     elapsed_ms = stage.elapsed().as_millis(),
@@ -1074,10 +1068,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         event_vehicles.as_ref(),
                         items.as_ref(),
                         availability,
-                        &std::collections::BTreeSet::from([
-                            "gameplay/gamemodes/sprint_race_007_nar".to_owned(),
-                            "gameplay/gamemodes/sprint_race_034_nar".to_owned(),
-                        ]),
+                        &narrative_events,
                         runtime_cache.as_ref(),
                     )
                 })();
