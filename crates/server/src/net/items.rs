@@ -1114,6 +1114,7 @@ pub(super) struct Exchanges {
     equipment: JoinSet<(EquipmentRequest, Result<Equipped, Error>)>,
     garage: JoinSet<(GarageRequest, Result<garage::Updated, Error>)>,
     awards: JoinSet<(AwardRequest, Result<Credited, Error>)>,
+    award_delivery: Option<(AwardRequest, Credited)>,
     story: JoinSet<(story::Request, Result<story::Committed, Error>)>,
     story_delivery: Option<(story::Request, story::Committed)>,
     pending: [Option<Completed>; 2],
@@ -1139,6 +1140,7 @@ impl Exchanges {
             equipment: JoinSet::new(),
             garage: JoinSet::new(),
             awards: JoinSet::new(),
+            award_delivery: None,
             story: JoinSet::new(),
             story_delivery: None,
             pending: [None, None],
@@ -1165,6 +1167,12 @@ impl Exchanges {
             || !self.story.is_empty()
     }
     pub(super) fn start(&mut self, listener: &mut PlayerListener, now: u64, utc: Timestamp) {
+        if self.award_delivery.is_some() {
+            self.failed = !self.publish_award(listener);
+            if self.failed || self.award_delivery.is_some() {
+                return;
+            }
+        }
         if self.pending.iter().all(Option::is_none)
             && self.started.iter().all(Option::is_none)
             && self.notifications.is_empty()
@@ -1409,6 +1417,51 @@ impl Exchanges {
         });
         true
     }
+    /// A durable credit and its Items notifications wait together until the
+    /// outbound FIFO can accept the entire group. Only this connection's
+    /// next storage job waits. The world can continue draining its FIFO.
+    fn publish_award(&mut self, listener: &mut PlayerListener) -> bool {
+        let Some((request, credited)) = self.award_delivery.take() else {
+            return true;
+        };
+        match listener.present_award(&request, &credited) {
+            Ok(false) => self.award_delivery = Some((request, credited)),
+            Ok(true) => {
+                if credited.unannounced > 0 {
+                    warn!(
+                        connection = self.connection,
+                        batch_id = request.batch_id,
+                        unannounced = credited.unannounced,
+                        "credited inventory changes left for the next load"
+                    );
+                }
+                if !credited.notifications.is_empty() {
+                    info!(
+                        connection = self.connection,
+                        batch_id = request.batch_id,
+                        count = credited.notifications.len(),
+                        "credited inventory changes queued"
+                    );
+                }
+                self.notifications
+                    .extend(credited.notifications.into_iter().map(|bytes| Completed {
+                        name: b"Items".to_vec(),
+                        bytes,
+                    }));
+            }
+            Err(error) => {
+                warn!(
+                    connection = self.connection,
+                    ?error,
+                    batch_id = request.batch_id,
+                    "reputation credit snapshot rejected"
+                );
+                listener.release_award(request.batch_id);
+                return false;
+            }
+        }
+        true
+    }
     pub(super) async fn completed(&mut self, listener: &mut PlayerListener) -> bool {
         if !self.challenges.is_empty() {
             return match self.challenges.join_next().await {
@@ -1507,45 +1560,9 @@ impl Exchanges {
                 return false;
             };
             return match result {
-                Ok(mut credited) => {
-                    let notifications = std::mem::take(&mut credited.notifications);
-                    let unannounced = credited.unannounced;
-                    match listener.awarded(&request, credited) {
-                        Ok(()) => {
-                            if unannounced > 0 {
-                                warn!(
-                                    connection = self.connection,
-                                    batch_id = request.batch_id,
-                                    unannounced,
-                                    "credited inventory changes left for the next load"
-                                );
-                            }
-                            if !notifications.is_empty() {
-                                info!(
-                                    connection = self.connection,
-                                    batch_id = request.batch_id,
-                                    count = notifications.len(),
-                                    "credited inventory changes queued"
-                                );
-                            }
-                            self.notifications
-                                .extend(notifications.into_iter().map(|bytes| Completed {
-                                    name: b"Items".to_vec(),
-                                    bytes,
-                                }));
-                            true
-                        }
-                        Err(error) => {
-                            warn!(
-                                connection = self.connection,
-                                ?error,
-                                batch_id = request.batch_id,
-                                "reputation credit snapshot rejected"
-                            );
-                            listener.release_award(request.batch_id);
-                            false
-                        }
-                    }
+                Ok(credited) => {
+                    self.award_delivery = Some((request, credited));
+                    self.publish_award(listener)
                 }
                 Err(error) => {
                     warn!(

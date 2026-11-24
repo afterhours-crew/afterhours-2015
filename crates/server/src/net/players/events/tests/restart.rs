@@ -97,6 +97,10 @@ pub(super) fn configure(h: &mut Harness) {
         .unwrap(),
     );
     h.listener.events = Some(Arc::new(h.content.as_ref().clone().into()));
+    enter_free_roam(&mut h.listener, h.participant);
+}
+
+pub(in crate::net::players) fn enter_free_roam(listener: &mut PlayerListener, participant: u16) {
     let mut gameplay = vec![sublevel::Kind::RpcReferences; 13];
     gameplay[0] = sublevel::Kind::Noop;
     gameplay[8..13].fill(sublevel::Kind::Rpc);
@@ -125,38 +129,36 @@ pub(super) fn configure(h: &mut Harness) {
             .unwrap()
         })
         .collect();
-    h.listener
+    listener
         .players
         .create_scenes(&[70, 71, 72], creations, &profiles)
         .unwrap();
-    let records = h.world().snapshot();
+    let records = listener.players.objects().snapshot();
     let mut life = Lifecycle::default();
     life.bind(&records, 995, 996).unwrap();
     life.bind_exit(&records, 996, 997).unwrap();
     let b = Bindings::from_records(&records, 995, 996).unwrap().unwrap();
     let receive = |life: &mut Lifecycle, endpoint: Endpoint, method| {
         let Input::Rpc(bytes, bits) = rpc(
-            &[endpoint.scene, h.participant],
+            &[endpoint.scene, participant],
             endpoint.selector,
             method,
             &[(0, 7)],
         ) else {
             unreachable!()
         };
-        life.receive(BitSpan::new(&bytes, 0, bits).unwrap(), |p| {
-            p == h.participant
-        })
-        .unwrap()
+        life.receive(BitSpan::new(&bytes, 0, bits).unwrap(), |p| p == participant)
+            .unwrap()
     };
-    life.begin(h.participant).unwrap();
+    life.begin(participant).unwrap();
     life.set_garage([None; 5]).unwrap();
     receive(&mut life, b.inventory, 3);
     life.take_garage_bindings();
     life.finish_persistent(|_| true);
-    assert!(life.begin_progression(h.participant));
-    life.enter_garage_loading(h.participant);
+    assert!(life.begin_progression(participant));
+    life.enter_garage_loading(participant);
     assert!(matches!(
-        life.enter_customization(h.participant),
+        life.enter_customization(participant),
         Outcome::Advanced(_)
     ));
     let x = life.exit_bindings().unwrap();
@@ -168,10 +170,10 @@ pub(super) fn configure(h: &mut Harness) {
     }
     life.take_exited();
     life.take_arriving();
-    assert!(matches!(life.arrived(h.participant), Outcome::Advanced(_)));
-    h.listener.participants = life;
-    h.listener.event_state.active.insert(h.participant);
-    h.listener.free_roam_presented.insert(h.participant);
+    assert!(matches!(life.arrived(participant), Outcome::Advanced(_)));
+    listener.participants = life;
+    listener.event_state.active.insert(participant);
+    listener.free_roam_presented.insert(participant);
 }
 
 #[test]

@@ -1666,6 +1666,7 @@ impl PlayerListener {
         }
         let held = std::mem::take(&mut self.scoring_state.held_rpcs);
         self.scoring_state.held_committed = false;
+        self.event_discovery.release_levels();
         tracing::info!(
             calls = held.len(),
             "held scoring output released with the commit"
@@ -2799,11 +2800,11 @@ impl PlayerListener {
     /// Accept a committed credit: adopt the account view, keep the item
     /// collection for later purchases and refresh the presented REP fields.
     /// Field changes join the coalesced scoring flush.
-    pub(in crate::net) fn awarded(
+    pub(in crate::net) fn present_award(
         &mut self,
         request: &AwardRequest,
-        credited: Credited,
-    ) -> Result<(), replication::Error> {
+        credited: &Credited,
+    ) -> Result<bool, replication::Error> {
         request.check_grants()?;
         if let Some(before) = &self.persistent
             && credited.loaded.generation() < before.generation()
@@ -2848,6 +2849,7 @@ impl PlayerListener {
         let mut dirty = self.scoring_state.dirty.clone();
         let mut changed = 0usize;
         let mut committed_calls = Vec::new();
+        let mut old_level = None;
         if let Some(logic) = self.logic.as_deref() {
             let stat_fields = logic.reputation_stat_fields();
             for (participant, ghosts) in &self.logic_ghosts {
@@ -2921,6 +2923,15 @@ impl PlayerListener {
                                     Some(owner.player),
                                     nfs_world::game_mode::Arguments::Word(value as u32),
                                 )?));
+                                if *participant == request.participant
+                                    && let Some(
+                                        nfs_world::replication::entity::Initial::I32Property(
+                                            previous,
+                                        ),
+                                    ) = fields.get(index)
+                                {
+                                    old_level = *previous;
+                                }
                             }
                         }
                     }
@@ -2937,6 +2948,9 @@ impl PlayerListener {
                 }
             }
         }
+        let level_notifications = old_level.map_or_else(Vec::new, |previous| {
+            self.prepare_level_discovery(previous, &credited.loaded, &mut committed_calls)
+        });
         // Prepare all output and check queue capacity before adopting any of the
         // refreshed state. A full queue must leave publication retryable.
         if request.event.is_some()
@@ -2966,11 +2980,14 @@ impl PlayerListener {
                 &request.grants,
             )?);
         }
-        if committed_calls.len()
-            > nfs_world::session::MAX_RPC_QUEUE
-                .saturating_sub(self.outbound.rpcs.len() + self.scoring_state.held_rpcs.len())
-        {
+        let room =
+            nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.scoring_state.held_rpcs.len());
+        if committed_calls.len() > room {
+            // No amount of draining the outbound FIFO can fit this held group.
             return Err(replication::Error::Bound);
+        }
+        if committed_calls.len() > room.saturating_sub(self.outbound.rpcs.len()) {
+            return Ok(false);
         }
         let held = self.scoring_state.held.contains(&request.batch_id);
         let invitations = self.prepare_result_invitation(request)?;
@@ -2985,7 +3002,7 @@ impl PlayerListener {
         {
             let refreshed = Inventory {
                 slots: inventory.slots,
-                items: credited.items,
+                items: credited.items.clone(),
             };
             let synced = match &mut self.population {
                 Some(population) => population
@@ -3010,7 +3027,7 @@ impl PlayerListener {
                 );
             }
         }
-        self.persistent = Some(credited.loaded);
+        self.persistent = Some(credited.loaded.clone());
         self.active_invitations = invitations;
         tracing::info!(
             participant = request.participant,
@@ -3024,6 +3041,10 @@ impl PlayerListener {
         );
         self.scoring_state.dirty = dirty;
         self.players = players;
+        self.event_discovery.commit_level(
+            &level_notifications,
+            held || self.scoring_state.held_committed,
+        );
         if held {
             self.scoring_state.held_rpcs.extend(committed_calls);
             self.scoring_state.held_committed = true;
@@ -3036,7 +3057,18 @@ impl PlayerListener {
         self.release_award(request.batch_id);
         // Zero banks queued behind this credit follow it.
         self.release_zero_banks();
-        Ok(())
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub(in crate::net) fn awarded(
+        &mut self,
+        request: &AwardRequest,
+        credited: Credited,
+    ) -> Result<(), replication::Error> {
+        self.present_award(request, &credited)?
+            .then_some(())
+            .ok_or(replication::Error::Bound)
     }
 }
 

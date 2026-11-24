@@ -20,6 +20,7 @@ mod presence;
 mod recovery;
 mod reporting;
 mod restart;
+pub(in crate::net::players) use restart::enter_free_roam;
 mod restart_rest;
 mod selection;
 mod speedwall;

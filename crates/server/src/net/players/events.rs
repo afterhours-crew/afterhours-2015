@@ -3731,7 +3731,7 @@ impl PlayerListener {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// A drift score session's total: its banked `driftscoreresult` plus the
 /// running chain it has not banked yet.
