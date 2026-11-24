@@ -749,12 +749,27 @@ pub(super) fn drive_drift(
                 [h.participant],
                 "{id}: release only live updates"
             );
+            let slot = |rpc: &HostRpc| match rpc {
+                HostRpc::GameMode(call) if call.target == score_ghost && call.method == 0 => {
+                    Some((call.selector, call.reference.unwrap()))
+                }
+                _ => None,
+            };
             drift.slots = delivered
-                .calls()
-                .into_iter()
-                .filter(|(target, _, method, _)| *target == score_ghost && *method == 0)
-                .map(|(_, selector, _, holder)| (selector, holder.unwrap_or(0)))
+                .rpcs
+                .iter()
+                .chain(delivered.entries.iter().flat_map(|(_, before)| before))
+                .filter_map(slot)
                 .collect();
+            if !drift.slots.is_empty() {
+                assert!(
+                    delivered.entries.iter().any(|(section, before)| {
+                        section.deleted.contains(&score_ghost)
+                            && before.iter().any(|rpc| slot(rpc).is_some())
+                    }),
+                    "{id}: final standings must reach the score logic before its deletion"
+                );
+            }
             // Timer completion leaves the human's route unfinished. Late
             // crossings from any car must not advance it or re-arm DNF.
             let progress = h.race().progress.clone();

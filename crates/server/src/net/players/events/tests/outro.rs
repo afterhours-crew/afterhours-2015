@@ -16,6 +16,86 @@ fn all_rpcs(d: &Delivered) -> Vec<HostRpc> {
         .collect()
 }
 
+/// The session validates slot calls against the bindings it has already
+/// queued. Exercise the same frame budget and flush as a running world, with
+/// a constructed score endpoint and participant in the portable race fixture.
+#[test]
+fn final_standings_reach_the_bound_score_logic_before_the_outro_deletes_it() {
+    use crate::net::players::test_wire;
+    use nfs_world::session::{Event, MAX_EAGER_NOTIFICATIONS};
+
+    for count in [0, 3, MAX_EAGER_NOTIFICATIONS + 2] {
+        let mut h = started();
+        let (mut host, mut clock) = test_wire::session_with_world(&h.listener);
+        let score = h.race().logics[&Logic::DrivingStyle];
+        let mut expected: Vec<_> = (0..count)
+            .map(|i| {
+                HostRpc::GameMode(nfs_world::game_mode::Call {
+                    target: score,
+                    selector: 4 + (i % 3) as u16,
+                    method: 0,
+                    serial: nfs_protocol::world::rpc::Serial::new(0).unwrap(),
+                    reference: Some(h.participant),
+                    arguments: nfs_world::game_mode::Arguments::Word(i as u32),
+                })
+            })
+            .collect();
+        let other = telemetry_fire(h.race().logics[&Logic::Telemetry]);
+        expected.insert(usize::from(count > MAX_EAGER_NOTIFICATIONS), other);
+        let mut out = Out {
+            rpcs: expected.clone(),
+            ..Out::default()
+        };
+        let mut deleted = vec![score];
+        finish::order_final_standings(&mut out, score, &mut deleted);
+
+        let ordered: Vec<_> = out
+            .rpcs
+            .iter()
+            .chain(out.entries.iter().flat_map(|(_, before)| before))
+            .copied()
+            .collect();
+        assert_eq!(ordered, expected);
+        assert_eq!(deleted.contains(&score), count == 0);
+        assert_eq!(out.entries.len(), usize::from(count > 0));
+        h.listener
+            .outbound
+            .extend_sections(packing::pack_deletions(Vec::new(), deleted));
+        h.listener.outbound.extend_rpcs(out.rpcs);
+        h.listener.queue_entries(out.entries);
+        let mut calls = 0;
+        for _ in 0..24 {
+            test_wire::flush(&mut h.listener, &mut host).unwrap();
+            clock += 50;
+            for event in host.poll(clock).events {
+                if let Event::RpcNotifications { count, .. } = event {
+                    calls += count;
+                }
+            }
+            if h.listener.outbound.len() == (0, 0, 0)
+                && host.replication_progress().1 == 0
+                && host.rpc_progress().1 == 0
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            calls,
+            count + 1,
+            "every standings and telemetry call was sent"
+        );
+        assert!(
+            matches!(
+                host.queue_rpc(telemetry_fire(score)),
+                Err(nfs_world::session::Error::Replication(
+                    replication::Error::UnknownObject
+                ))
+            ),
+            "the score logic was actually retired"
+        );
+    }
+}
+
 fn stops(d: &Delivered) -> Vec<u16> {
     all_rpcs(d)
         .iter()
