@@ -378,6 +378,41 @@ fn drift_contest_event_time_is_the_scene_authored_duration() {
     }
 }
 
+#[test]
+fn opening_story_events_prepare_with_their_own_result_reporters() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let selected = super::request::OPENING_STORY_EVENTS;
+    let prepared = installed.prepare(&selected.map(|(event, _)| event));
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let objectives = selected
+        .into_iter()
+        .map(|(_, objective)| objective)
+        .collect();
+    let rules = installed.index.objective_results(&objectives).unwrap();
+    for (id, objective) in selected {
+        let event = prepared
+            .contents()
+            .find(|c| c.event().game_mode_id == id)
+            .unwrap();
+        let matching: Vec<_> = rules
+            .iter()
+            .filter(|r| r.categories.is_subset(&event.event().categories))
+            .map(|r| r.objective)
+            .collect();
+        assert_eq!(matching, [objective], "{id}");
+    }
+    // The two opening sprints lead to Amy's contest, her next sprint and
+    // Spike's circuit. His circuit completes on any reported result.
+    assert_eq!(rules.len(), 5);
+    let spike = rules
+        .iter()
+        .find(|r| r.objective == 2_740_464_867_844_456_122)
+        .unwrap();
+    assert!(spike.requirement.is_none());
+}
+
 /// Every authored event of the playable families prepares: the last
 /// refusal (drifttrial_025_pres) pays its channels now. Refusal isolation
 /// (an `Err` per event becomes a `Refusal`, the batch continues) has no

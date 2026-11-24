@@ -10,6 +10,32 @@ use nfs_content::events::Request;
 
 pub const SPRINT_MODE: &str = "gameplay/gamemodes/racegamemode";
 
+/// Narrative events reachable through the opening Build and Speed objectives.
+/// Preparation makes each start available to the session's normal eligibility
+/// check. Its objective's installed result reporter decides when it completes.
+pub const OPENING_STORY_EVENTS: [(&str, u64); 5] = [
+    (
+        "gameplay/gamemodes/sprint_race_007_nar",
+        2_320_741_721_389_474_841,
+    ),
+    (
+        "gameplay/gamemodes/sprint_race_034_nar",
+        2_879_990_053_341_782_397,
+    ),
+    (
+        "gameplay/gamemodes/driftcontest_029_nar",
+        2_838_912_880_632_049_317,
+    ),
+    (
+        "gameplay/gamemodes/sprint_race_035_nar",
+        2_727_428_630_761_356_406,
+    ),
+    (
+        "gameplay/gamemodes/circuitrace_005_nar",
+        2_740_464_867_844_456_122,
+    ),
+];
+
 /// Select a normal sprint by installed mode identity, including sprints whose
 /// event IDs use a different naming convention. Discovery owns their ungated
 /// map notifications; playable starts also need the area's eligibility outputs.
