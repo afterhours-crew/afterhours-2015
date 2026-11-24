@@ -2720,7 +2720,16 @@ impl PlayerListener {
                         Arguments::None,
                     )?));
                 }
-                if matches!(exit, Exit::Abandon | Exit::TimedOut) {
+                // A lone time-trial driver abandons through the mode release
+                // directly. Rival departures are published by the grid.
+                let participant_exit = match exit {
+                    Exit::Abandon => {
+                        content.family() != event_logic::Family::TimeTrial || race.ai.is_some()
+                    }
+                    Exit::TimedOut => true,
+                    Exit::Restart | Exit::Completed => false,
+                };
+                if participant_exit {
                     out.rpcs.push(HostRpc::GameMode(world_call(
                         players,
                         Gm::Root,

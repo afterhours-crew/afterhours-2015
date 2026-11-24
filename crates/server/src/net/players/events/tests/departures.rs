@@ -26,6 +26,34 @@ fn departure(delivered: &Delivered, gm: u16, racer: u16) -> Vec<(char, u16, u32)
         .collect()
 }
 
+#[test]
+fn the_solo_time_trial_releases_the_mode_directly_on_a_voluntary_leave() {
+    let mut h = Harness::with(time_trial_content());
+    h.run(1000, vec![h.start_crossing(2)]);
+    let prompt =
+        h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()].area[1];
+    h.run(2000, vec![logic(START, prompt)]);
+    catalog::race_from_intro(&mut h, 2000);
+    assert!(h.race().ai.is_none());
+
+    let gm = h.race().game_mode;
+    let target = h.race().logics[&Logic::Leave];
+    let mut calls = h.run(5000, vec![logic(LEAVE, target)]).calls();
+    calls.extend(h.run(5100, vec![]).calls());
+    assert!(h.race().awaiting_leave);
+    assert!(h.world().get(gm).is_some());
+    assert_eq!(
+        calls
+            .into_iter()
+            .filter(|&(mode, selector, _, _)| mode == gm && selector == 0)
+            .collect::<Vec<_>>(),
+        [(gm, 0, 1, None)]
+    );
+    let left = h.run(5200, vec![h.leave()]);
+    assert!(left.deleted().contains(&gm));
+    assert!(left.calls().iter().all(|c| c.0 != gm));
+}
+
 /// The expected departure: the nine mode calls, with the live-state and
 /// reset-volume leaves between the parts at a Restart.
 fn expected_departure(h: &Harness, restart: bool) -> Vec<(char, u16, u32)> {
