@@ -109,6 +109,11 @@ const MAX_ENTRIES: usize = 16;
 pub(in crate::net) enum Input {
     Logic(Message),
     Rpc(Vec<u8>, usize),
+    MapTravel {
+        participant: u16,
+        car: u16,
+        destination: nfs_content::events::restart::Destination,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -209,7 +214,11 @@ enum Step {
     /// input state.
     IntroSwitch,
     /// A delayed in-event flag call (method 0 sets, 1 clears).
-    Flag { method: u32, index: usize },
+    Flag {
+        event: u32,
+        method: u32,
+        index: usize,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -356,7 +365,9 @@ impl State {
 
     /// From the Restart choice until the participant is back in free roam.
     pub(super) fn restarting(&self, participant: u16) -> bool {
-        self.restarts.contains_key(&participant)
+        self.restarts
+            .get(&participant)
+            .is_some_and(|r| r.event_id.is_some())
             || self
                 .entries
                 .get(&participant)
@@ -365,10 +376,21 @@ impl State {
     }
 
     pub(super) fn event_id(&self, participant: u16) -> Option<u32> {
+        if let Some(relocation) = self.restarts.get(&participant) {
+            return relocation.event_id;
+        }
         self.entries
             .get(&participant)
             .and_then(|e| e.race.as_ref().map(|r| r.event_id).or(e.selected))
-            .or_else(|| self.restarts.get(&participant).map(|r| r.event_id))
+    }
+
+    pub(super) fn map_travel_allowed(&self, participant: u16) -> bool {
+        !self.failed
+            && !self.restarts.contains_key(&participant)
+            && self
+                .entries
+                .get(&participant)
+                .is_none_or(|e| e.race.is_none())
     }
     fn content<'a>(
         &self,
@@ -495,7 +517,14 @@ fn input_content<'a>(
             let (refs, selector, method, _) = route(BitSpan::new(bytes, 0, *bits).ok()?)?;
             let &first = refs.first()?;
             if restart::claims(state, &refs, selector, method) {
-                return state.content(catalog, *refs.get(1)?).ok();
+                return match state.restarts.get(refs.get(1)?)?.event_id {
+                    Some(event) => catalog.get(event),
+                    None => catalog
+                        .destination_sequence()
+                        .ok()
+                        .flatten()
+                        .map(|(c, _)| c),
+                };
             }
             let world = players.objects();
             if matches!(method, 2 | 3) {
@@ -562,11 +591,15 @@ fn event_flags(
                 index,
                 method,
             )?)),
-            delay => {
-                state
-                    .steps
-                    .push_back((now_ms + delay, participant, Step::Flag { method, index }))
-            }
+            delay => state.steps.push_back((
+                now_ms + delay,
+                participant,
+                Step::Flag {
+                    event: content.record_id(),
+                    method,
+                    index,
+                },
+            )),
         }
     }
     Ok(())
@@ -912,6 +945,25 @@ impl PlayerListener {
             // Client inputs.
             let inputs = std::mem::take(&mut state.inputs);
             for input in inputs {
+                if let Input::MapTravel {
+                    participant,
+                    car,
+                    destination,
+                } = input
+                {
+                    restart::map_travel(
+                        self,
+                        &catalog,
+                        &mut players,
+                        &mut participants,
+                        &mut state,
+                        participant,
+                        car,
+                        destination,
+                        &mut out,
+                    )?;
+                    continue;
+                }
                 let Some(content) = input_content(&catalog, &state, &players, &input) else {
                     continue;
                 };
@@ -948,7 +1000,11 @@ impl PlayerListener {
                 .partition(|(due, _, _)| *due <= now_ms);
             state.steps = later;
             for (_, participant, step) in due {
-                let Ok(content) = state.content(&catalog, participant) else {
+                let content = match step {
+                    Step::Flag { event, .. } => catalog.get(event),
+                    _ => state.content(&catalog, participant).ok(),
+                };
+                let Some(content) = content else {
                     continue;
                 };
                 self.event_step(
@@ -1439,7 +1495,11 @@ impl PlayerListener {
         // the first launch stays until the accept replaces it (E994:
         // eventstartinglogic 695 and its telemetry child live from the launch
         // to the restarted accept at +16.295 s, row 7843).
-        let relocating = !state.failed && state.restarts.contains_key(&participant);
+        let relocating = !state.failed
+            && state
+                .restarts
+                .get(&participant)
+                .is_some_and(|r| r.event_id.is_some());
         let mut kept = None;
         if let Some(entry) = state.entries.get_mut(&participant) {
             let mut gone: Vec<u16> = entry
@@ -1499,7 +1559,12 @@ impl PlayerListener {
         if let Some(entry) = kept.filter(|e| !e.selected_children.is_empty()) {
             state.entries.insert(participant, entry);
         }
-        state.steps.retain(|(_, p, _)| *p != participant);
+        // A map trip drops the old selection, but an already released mode
+        // still owes its delayed flag clears to the original scene.
+        let map = state.map_travel_car(participant).is_some();
+        state.steps.retain(|(_, p, step)| {
+            *p != participant || map && matches!(step, Step::Flag { method: 1, .. })
+        });
         tracing::info!(participant, "owned event start volume released");
         Ok(())
     }
@@ -1594,7 +1659,7 @@ impl PlayerListener {
                     .get(&content.record_id())
                     .and_then(|a| a.area.get(1))
                     == Some(&target.ghost);
-                let idle = entry.race.is_none();
+                let idle = entry.race.is_none() && !state.restarts.contains_key(&participant);
                 let choice = entry.race.as_ref().map(|r| {
                     (
                         r.logics.get(&Logic::Restart).copied(),
@@ -1698,7 +1763,7 @@ impl PlayerListener {
                     _ => Ok(()),
                 }
             }
-            Input::Logic(_) => Ok(()),
+            Input::Logic(_) | Input::MapTravel { .. } => Ok(()),
             Input::Rpc(bytes, bits) => {
                 let body = BitSpan::new(&bytes, 0, bits).map_err(|_| replication::Error::Shape)?;
                 self.event_rpc(
@@ -2073,7 +2138,7 @@ impl PlayerListener {
         out: &mut Out,
     ) -> Result<(), replication::Error> {
         let event = content.event();
-        if let Step::Flag { method, index } = step {
+        if let Step::Flag { method, index, .. } = step {
             out.rpcs.push(HostRpc::GameMode(content.flag_call(
                 players.objects(),
                 index,

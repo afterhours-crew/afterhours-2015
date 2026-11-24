@@ -858,6 +858,149 @@ fn restart_round(h: &mut Harness, t: u64, sent: &mut Vec<HostRpc>) -> [f32; 3] {
     position
 }
 
+fn map_request(h: &Harness) -> Input {
+    Input::MapTravel {
+        participant: h.participant,
+        car: h.car,
+        destination: nfs_content::events::restart::Destination {
+            position: [27., 4., -1.],
+            basis: [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]],
+        },
+    }
+}
+
+#[test]
+fn free_roam_map_travel_moves_the_owned_car_and_waits_for_the_shared_arrival() {
+    use nfs_world::participants::Call::{Enter, Leave};
+    let mut h = Harness::new();
+    configure(&mut h);
+    let p = h.participant;
+    let selected = super::selection::select(&mut h, 1000);
+    super::selection::abandon(&mut h, 4600);
+    assert!(selected.iter().all(|&g| h.world().get(g).is_some()));
+    let request = map_request(&h);
+    let mut sent = Vec::new();
+    zone_pass(&mut h, 5000, vec![request.clone(), request], &mut sent);
+    assert_eq!(h.listener.event_state.map_travel_car(p), Some(h.car));
+    assert_eq!(h.listener.event_state.event_id(p), None);
+    for now in [5100, 5200, 5300, 5400] {
+        zone_pass(&mut h, now, vec![], &mut sent);
+    }
+    let command = h.listener.due_teleport(5400).unwrap();
+    assert_eq!((command.participant, command.vehicle), (p, h.car));
+    assert_eq!(command.position, [27., 4., -1.]);
+    assert_eq!(command.basis, [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]]);
+    assert!(selected.iter().all(|&g| h.world().get(g).is_none()));
+    let x = h.listener.participants.exit_bindings().unwrap();
+    let client = |endpoint: Endpoint, method| {
+        rpc(&[endpoint.scene, p], endpoint.selector, method, &[(0, 7)])
+    };
+    let ack = client(x.state_77, 3);
+    let ready = client(x.ready_request, 0);
+    let Input::Rpc(bytes, bits) = &ack else {
+        unreachable!()
+    };
+    assert!(
+        h.listener
+            .event_claims_rpc(BitSpan::new(bytes, 0, *bits).unwrap())
+    );
+    zone_pass(&mut h, 5450, vec![ack.clone(), ready.clone()], &mut sent);
+    assert_eq!(h.listener.event_state.restart_arrivals().next(), None);
+    h.listener.teleport_sent();
+    zone_pass(&mut h, 5500, vec![ready.clone(), ack], &mut sent);
+    let arrived = zone_pass(&mut h, 5600, vec![ready], &mut sent);
+    let seq = arrived
+        .entries
+        .iter()
+        .flat_map(|e| &e.0.records)
+        .find_map(|r| {
+            matches!(
+                r.initial,
+                Some(nfs_world::replication::Initial::Entity { .. })
+            )
+            .then_some(r.id)
+        })
+        .unwrap();
+    let complete = h.completed(seq);
+    assert_eq!(h.listener.participants.stage(p), Some(Stage::Relocating));
+    zone_pass(&mut h, 5700, vec![complete], &mut sent);
+    for now in [5800, 5900, 6000] {
+        zone_pass(&mut h, now, vec![], &mut sent);
+    }
+    assert_eq!(h.listener.participants.stage(p), Some(Stage::FreeRoam));
+    assert!(h.listener.event_state.map_travel_allowed(p));
+    assert!(h.listener.pending_teleports.is_empty());
+    let startup = x.state_77.scene;
+    let chain: Vec<_> = sent
+        .iter()
+        .filter_map(|rpc| match rpc {
+            HostRpc::Participant(n) if n.participant == p && n.endpoint.scene == startup => {
+                Some((n.endpoint.selector, n.call))
+            }
+            _ => None,
+        })
+        .collect();
+    let expected = [
+        (2, Leave),
+        (85, Enter),
+        (85, Leave),
+        (77, Enter),
+        (77, Leave),
+        (83, Enter),
+        (83, Leave),
+        (78, Enter),
+        (78, Leave),
+        (79, Enter),
+        (79, Leave),
+        (2, Enter),
+    ];
+    let expected =
+        expected.map(|(field, call)| (h.world().scene_endpoint(996, field).unwrap().1, call));
+    assert_eq!(chain, expected);
+    let released: Vec<_> = sent
+        .iter()
+        .filter_map(|rpc| match rpc {
+            HostRpc::GameMode(c) => Some((c.target, c.selector, c.method, c.reference)),
+            _ => None,
+        })
+        .collect();
+    assert!(h.flags(1)[3..].iter().all(|flag| released.contains(flag)));
+}
+
+#[test]
+fn free_roam_map_travel_rejects_stale_inputs_and_withdraws_a_stale_queued_car() {
+    let mut h = started();
+    configure(&mut h);
+    let p = h.participant;
+    let request = map_request(&h);
+    h.run(5000, vec![request.clone()]);
+    assert!(!h.listener.event_state.map_travel_allowed(p));
+    assert!(h.listener.event_state.restarts.is_empty());
+    super::selection::abandon(&mut h, 5100);
+    h.listener.world_cars.insert(h.car, (p, false));
+    h.run(5500, vec![request.clone()]);
+    assert!(h.listener.event_state.restarts.is_empty());
+    h.listener.world_cars.insert(h.car, (p, true));
+    h.listener
+        .outbound
+        .push_entry((packed(vec![], vec![]), vec![]));
+    h.listener.event_barrier = Some(h.listener.outbound.barrier());
+    h.listener.event_state.inputs.push_back(request);
+    h.listener.advance_events(5600).unwrap();
+    assert_eq!(h.listener.event_state.inputs.len(), 1);
+    assert!(h.listener.event_state.restarts.is_empty());
+    h.listener.outbound.entries.clear();
+    for now in [5700, 5800, 5900, 6000, 6100] {
+        h.run(now, vec![]);
+    }
+    assert_eq!(h.listener.due_teleport(6100).unwrap().vehicle, h.car);
+    h.listener.world_cars.remove(&h.car);
+    h.run(6200, vec![]);
+    assert!(h.listener.pending_teleports.is_empty());
+    assert!(h.listener.event_state.restarts.is_empty());
+    assert_eq!(h.listener.participants.stage(p), Some(Stage::FreeRoam));
+}
+
 /// Enter the start area and accept the prompt again after a restart.
 fn start_again(h: &mut Harness, t: u64, sent: &mut Vec<HostRpc>) {
     let p = h.participant;
