@@ -418,6 +418,8 @@ impl State {
 struct Out {
     records: Vec<replication::Record>,
     deleted: Vec<u16>,
+    /// Score logics retired by an outro in this event pass.
+    finished_scores: Vec<u16>,
     rpcs: Vec<HostRpc>,
     entries: Vec<(Section, Vec<HostRpc>)>,
     messages: Vec<nfs_world::content::Message>,
@@ -1176,6 +1178,16 @@ impl PlayerListener {
             out.rpcs
                 .extend(world_volumes.reserve_normal(&content.volumes, &players)?);
         }
+        // A held Alive follows the participant's event subscriptions.
+        let released: Vec<u16> = self
+            .held_alive
+            .keys()
+            .copied()
+            .filter(|p| active.contains(p))
+            .collect();
+        out.rpcs
+            .extend(released.iter().map(|p| self.held_alive[p].0));
+        finish::order_final_standings(&mut out)?;
         let sections = if out.registrations.is_some() {
             split_scenes(
                 out.records,
@@ -1200,15 +1212,6 @@ impl PlayerListener {
         if state.steps.len() > MAX_STEPS {
             return Err(replication::Error::Bound);
         }
-        // A held Alive follows the participant's event subscriptions.
-        let released: Vec<u16> = self
-            .held_alive
-            .keys()
-            .copied()
-            .filter(|p| active.contains(p))
-            .collect();
-        out.rpcs
-            .extend(released.iter().map(|p| self.held_alive[p].0));
         if out.rpcs.len()
             > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
             || out.entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len())

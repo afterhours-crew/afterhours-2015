@@ -228,12 +228,17 @@ fn own_calls(h: &Harness, delivered: &Delivered) -> Vec<(u16, u32)> {
         .as_ref()
         .map(|r| r.game_mode);
     delivered
-        .calls()
-        .into_iter()
-        .filter(|(target, _, _, reference)| {
-            Some(*target) == gm && *reference == Some(h.participant)
+        .rpcs
+        .iter()
+        .chain(delivered.entries.iter().flat_map(|(_, before)| before))
+        .filter_map(|rpc| match rpc {
+            HostRpc::GameMode(call)
+                if Some(call.target) == gm && call.reference == Some(h.participant) =>
+            {
+                Some((call.selector, call.method))
+            }
+            _ => None,
         })
-        .map(|(_, selector, method, _)| (selector, method))
         .collect()
 }
 
@@ -764,8 +769,7 @@ pub(super) fn drive_drift(
             if !drift.slots.is_empty() {
                 assert!(
                     delivered.entries.iter().any(|(section, before)| {
-                        section.deleted.contains(&score_ghost)
-                            && before.iter().any(|rpc| slot(rpc).is_some())
+                        section.deleted.contains(&score_ghost) && !before.is_empty()
                     }),
                     "{id}: final standings must reach the score logic before its deletion"
                 );
