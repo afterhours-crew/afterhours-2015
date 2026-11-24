@@ -41,7 +41,8 @@ enum Phase {
 }
 #[derive(Clone, Debug)]
 pub(super) struct Instance {
-    pub(super) event_id: u32,
+    /// Only a race restart owns an event and preserves its selected children.
+    pub(super) event_id: Option<u32>,
     car: u16,
     destination: nfs_content::events::restart::Destination,
     phase: Phase,
@@ -68,7 +69,7 @@ impl Instance {
         destination: nfs_content::events::restart::Destination,
     ) -> Self {
         Self {
-            event_id,
+            event_id: Some(event_id),
             car,
             destination,
             phase: Phase::Requested,
@@ -122,6 +123,11 @@ impl Instance {
 }
 
 impl State {
+    pub(in crate::net::players) fn map_travel_car(&self, participant: u16) -> Option<u16> {
+        let instance = self.restarts.get(&participant)?;
+        instance.event_id.is_none().then_some(instance.car)
+    }
+
     pub(in crate::net::players) fn restart_arrivals(&self) -> impl Iterator<Item = u16> + '_ {
         self.restarts
             .iter()
@@ -194,17 +200,7 @@ pub(super) fn choose(
     if state.restarts.len() >= MAX_ENTRIES || state.restarts.contains_key(&participant) {
         return Err(replication::Error::Bound);
     }
-    let scene = participants
-        .exit_bindings()
-        .ok_or(replication::Error::Unsupported)?
-        .state_77
-        .scene;
-    let Some(nfs_world::replication::Initial::SubLevel { prefix, .. }) =
-        players.objects().get(scene).map(|o| &o.initial)
-    else {
-        return Err(replication::Error::UnknownObject);
-    };
-    let bindings = Bindings::new(players, prefix.content_key)?;
+    let bindings = Bindings::new(players, participants, true)?;
     let destinations = content
         .event()
         .restart
@@ -216,7 +212,7 @@ pub(super) fn choose(
     state.restarts.insert(
         participant,
         Instance {
-            event_id: content.record_id(),
+            event_id: Some(content.record_id()),
             car,
             destination,
             phase: Phase::Chosen {
@@ -229,10 +225,80 @@ pub(super) fn choose(
     );
     Ok(())
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn map_travel(
+    listener: &PlayerListener,
+    catalog: &Catalog,
+    players: &mut Players,
+    participants: &mut Lifecycle,
+    state: &mut State,
+    participant: u16,
+    car: u16,
+    destination: nfs_content::events::restart::Destination,
+    out: &mut Out,
+) -> Result<(), replication::Error> {
+    if !state.map_travel_allowed(participant)
+        || state.restarts.len() >= MAX_ENTRIES
+        || participants.stage(participant) != Some(nfs_world::participants::Stage::FreeRoam)
+        || !players.owns_participant(HOST_SELECTOR as u8, listener.persona, participant)
+        || listener.world_cars.get(&car) != Some(&(participant, true))
+        || !matches!(catalog.destination_sequence(), Ok(Some(_)))
+    {
+        return Ok(());
+    }
+    let Ok(b) = Bindings::new(players, participants, false) else {
+        tracing::warn!(
+            participant,
+            "map travel unavailable without its startup endpoints"
+        );
+        return Ok(());
+    };
+    let teleport = nfs_world::teleport::Command {
+        endpoint: b.teleport,
+        participant,
+        vehicle: car,
+        position: destination.position,
+        basis: destination.basis,
+        speed: 0.,
+    };
+    if teleport.encode().is_err() {
+        return Ok(());
+    }
+    let presentation = presentation(
+        listener,
+        crate::garage_logic::Which::InWorldTeleport,
+        players,
+        participant,
+        out,
+    )?;
+    out.entries.push((
+        packed(presentation.records, presentation.deleted),
+        presentation
+            .events
+            .into_iter()
+            .map(HostRpc::Event)
+            .collect(),
+    ));
+    participants.commit_path(participant, &[b.free, b.leave, b.teleport]);
+    state.restarts.insert(
+        participant,
+        Instance {
+            event_id: None,
+            car,
+            destination,
+            phase: Phase::Requested,
+            bindings: Some(b),
+            committed: true,
+            barrier: None,
+        },
+    );
+    Ok(())
+}
 #[derive(Clone, Copy, Debug)]
 struct Bindings {
     free: Endpoint,
-    pre: Endpoint,
+    pre: Option<Endpoint>,
     leave: Endpoint,
     teleport: Endpoint,
     check: Endpoint,
@@ -241,7 +307,22 @@ struct Bindings {
     arrive: Endpoint,
 }
 impl Bindings {
-    fn new(players: &Players, startup: u32) -> Result<Self, replication::Error> {
+    fn new(
+        players: &Players,
+        participants: &Lifecycle,
+        pre: bool,
+    ) -> Result<Self, replication::Error> {
+        let scene = participants
+            .exit_bindings()
+            .ok_or(replication::Error::Unsupported)?
+            .state_77
+            .scene;
+        let Some(nfs_world::replication::Initial::SubLevel { prefix, .. }) =
+            players.objects().get(scene).map(|o| &o.initial)
+        else {
+            return Err(replication::Error::UnknownObject);
+        };
+        let startup = prefix.content_key;
         let endpoint = |field| {
             let (scene, selector) = players
                 .objects()
@@ -259,7 +340,7 @@ impl Bindings {
         // E994 restart, same installed startup layout as garage exit.
         Ok(Self {
             free: endpoint(2)?,
-            pre: endpoint(115)?,
+            pre: pre.then(|| endpoint(115)).transpose()?,
             leave: endpoint(85)?,
             teleport: endpoint(77)?,
             check: endpoint(83)?,
@@ -359,6 +440,15 @@ pub(super) fn input(
         .get_mut(&participant)
         .ok_or(replication::Error::UnknownObject)?;
     let b = instance.bindings.ok_or(replication::Error::Shape)?;
+    if instance.event_id.is_none()
+        && matches!(instance.phase, Phase::Teleporting { .. })
+        && (listener.world_cars.get(&instance.car) != Some(&(participant, true))
+            || listener.pending_teleports.iter().any(|(_, command, _)| {
+                command.participant == participant && command.vehicle == instance.car
+            }))
+    {
+        return Ok(true);
+    }
     match instance.phase {
         Phase::Teleporting { .. }
             if refs[0] == b.teleport.scene && selector == b.teleport.selector =>
@@ -482,12 +572,15 @@ fn recover(
     participants: &mut Lifecycle,
     participant: u16,
     instance: &Instance,
-    deadline: u64,
+    deadline: Option<u64>,
     now: u64,
     out: &mut Out,
 ) -> Result<(), replication::Error> {
     let b = instance.bindings.ok_or(replication::Error::Shape)?;
     let (from, reason, sequence) = match instance.phase {
+        Phase::Sending(_) | Phase::Teleporting { .. } if deadline.is_none() => {
+            (b.teleport, "the selected car is no longer current", None)
+        }
         Phase::Teleporting { .. } => (
             b.teleport,
             "the client never acknowledged the teleport",
@@ -553,10 +646,14 @@ fn recover(
     out.entries.push((packed(records, deleted), rpcs));
     tracing::warn!(
         participant,
-        producer = "event restart",
+        producer = if instance.event_id.is_some() {
+            "event restart"
+        } else {
+            "map travel"
+        },
         reason,
-        waited_ms = now.saturating_sub(deadline) + bound(instance.phase),
-        "owned event restart recovered to free roam at the current position"
+        waited_ms = deadline.map_or(0, |d| now.saturating_sub(d) + bound(instance.phase)),
+        "owned relocation recovered to free roam at the current position"
     );
     Ok(())
 }
@@ -606,7 +703,8 @@ pub(super) fn advance(
             // drain over rows 7066-7197. The calls stay where they are.
             Phase::Chosen { .. } if !instance.committed => {
                 let b = instance.bindings.ok_or(replication::Error::Shape)?;
-                participants.commit_path(participant, &[b.free, b.pre, b.leave, b.teleport]);
+                let pre = b.pre.ok_or(replication::Error::Shape)?;
+                participants.commit_path(participant, &[b.free, pre, b.leave, b.teleport]);
                 instance.committed = true;
             }
             // The mode's deletion goes before free roam is left (E994: mode
@@ -633,7 +731,7 @@ pub(super) fn advance(
                 participants.publish_calls(participant, &chain);
                 out.rpcs.extend(calls(participant, &chain));
                 instance.phase = Phase::Left(now.saturating_add(FOLLOW_MS));
-                tracing::info!(participant, "owned event restart leaving world");
+                tracing::info!(participant, event = ?instance.event_id, "owned relocation leaving world");
             }
             Phase::Left(at) if now >= at => {
                 // One host frame later: the world volume exits of the
@@ -642,16 +740,20 @@ pub(super) fn advance(
                 // leave after it, when the published view reaches L7 Leave
                 // World Sequence (E994: events exits after c85 m0, 3/3).
                 let b = instance.bindings.ok_or(replication::Error::Shape)?;
-                announce(
-                    participants,
-                    out,
-                    participant,
-                    &[
-                        (b.pre, Call::Enter),
-                        (b.pre, Call::Leave),
-                        (b.leave, Call::Enter),
-                    ],
-                );
+                if let Some(pre) = b.pre {
+                    announce(
+                        participants,
+                        out,
+                        participant,
+                        &[
+                            (pre, Call::Enter),
+                            (pre, Call::Leave),
+                            (b.leave, Call::Enter),
+                        ],
+                    );
+                } else {
+                    announce(participants, out, participant, &[(b.leave, Call::Enter)]);
+                }
                 instance.phase = Phase::Leaving(now.saturating_add(FOLLOW_MS));
             }
             Phase::Leaving(at) if now >= at => {
@@ -663,6 +765,22 @@ pub(super) fn advance(
                     &[(b.leave, Call::Leave), (b.teleport, Call::Enter)],
                 );
                 instance.phase = Phase::Sending(now.saturating_add(FOLLOW_MS));
+            }
+            Phase::Sending(_) | Phase::Teleporting { .. }
+                if instance.event_id.is_none()
+                    && listener.world_cars.get(&instance.car) != Some(&(participant, true)) =>
+            {
+                recover(
+                    listener,
+                    players,
+                    participants,
+                    participant,
+                    instance,
+                    None,
+                    now,
+                    out,
+                )?;
+                done.push(participant);
             }
             Phase::Sending(at) if now >= at => {
                 let destination = instance.destination;
@@ -691,7 +809,7 @@ pub(super) fn advance(
                     participants,
                     participant,
                     instance,
-                    deadline,
+                    Some(deadline),
                     now,
                     out,
                 )?;
@@ -712,7 +830,8 @@ pub(super) fn advance(
                 done.push(participant);
                 tracing::info!(
                     participant,
-                    "owned event restart returned to start; free roam resumes"
+                    event = ?instance.event_id,
+                    "owned relocation completed; free roam resumes"
                 );
             }
             _ => {}

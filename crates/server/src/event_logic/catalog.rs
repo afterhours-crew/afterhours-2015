@@ -93,6 +93,25 @@ impl Catalog {
     /// Require identical registration/manager identity across all event copies;
     /// choosing the first conflicting definition would hide a preparation error.
     pub fn destination_arrival(&self) -> Result<Option<nfs_world::arrival::Immediate>, Error> {
+        self.destination_sequence()?
+            .map(|(content, sequence)| {
+                nfs_world::arrival::Immediate::new(
+                    sequence.layout.asset,
+                    nfs_world::sequences::Component {
+                        scene_key: sequence.manager.0,
+                        index: sequence.manager.1,
+                    },
+                    sequence.layout.sub_id,
+                    sequence.layout.bus_count,
+                    content.creation_content().clone(),
+                )
+            })
+            .transpose()
+    }
+
+    pub(crate) fn destination_sequence(
+        &self,
+    ) -> Result<Option<(&Content, &nfs_content::events::Sequence)>, Error> {
         let mut selected: Option<(&Content, &nfs_content::events::Sequence)> = None;
         for content in self.iter().filter(|c| c.event().restart.is_some()) {
             let sequence = content.sequence(super::request::RESTART_ARRIVAL)?;
@@ -109,20 +128,7 @@ impl Catalog {
                 selected = Some((content, sequence));
             }
         }
-        selected
-            .map(|(content, sequence)| {
-                nfs_world::arrival::Immediate::new(
-                    sequence.layout.asset,
-                    nfs_world::sequences::Component {
-                        scene_key: sequence.manager.0,
-                        index: sequence.manager.1,
-                    },
-                    sequence.layout.sub_id,
-                    sequence.layout.bus_count,
-                    content.creation_content().clone(),
-                )
-            })
-            .transpose()
+        Ok(selected)
     }
 
     pub fn get(&self, id: u32) -> Option<&Content> {
