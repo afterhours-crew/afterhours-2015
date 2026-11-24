@@ -203,6 +203,10 @@ fn finished_on_the_wire(committed: bool) -> (Harness, nfs_world::session::Host, 
 /// client's leave deleted the mode.
 #[test]
 fn speedwall_progress_precedes_the_mode_deletion() {
+    use nfs_world::{
+        frame,
+        session::testing::{Client, host_frames},
+    };
     // Credit committed before the outro ends: the progress leaves with it.
     let (mut h, mut host, mut clock, outro, _) = finished_on_the_wire(true);
     let gm = h.race().game_mode;
@@ -215,35 +219,99 @@ fn speedwall_progress_precedes_the_mode_deletion() {
     );
     let (replicated, _) = host.replication_progress();
     let (content, _) = host.content_progress();
+    let progress = h.race().speedwall.as_ref().unwrap().clone();
     h.listener.world_ms = 8100;
     h.listener.event_state.inputs.push_back(h.completed(outro));
     h.listener.advance_events(8100).unwrap();
     assert_eq!(
-        h.listener.pending_speedwalls.len(),
+        h.listener.cooldown_speedwalls.len(),
         1,
         "the progress is produced at the outro's end"
     );
     let cooldown = h.listener.event_state.cooldowns.back().unwrap().1;
-    assert!(
-        h.listener
-            .outbound
-            .sections
-            .iter()
-            .any(|s| s.records.iter().any(|r| r.id == cooldown)),
-        "with the cooldown's creation"
-    );
+    let mut section = h
+        .listener
+        .outbound
+        .sections
+        .iter()
+        .find(|s| {
+            s.records
+                .iter()
+                .any(|r| r.id == cooldown && r.initial.is_some())
+        })
+        .unwrap()
+        .clone();
+    assert!(section.deleted.contains(&outro));
     crate::net::players::test_wire::flush_with_speedwalls(&mut h.listener, &mut host).unwrap();
     assert!(
-        h.listener.pending_speedwalls.is_empty(),
+        h.listener.cooldown_speedwalls.is_empty(),
         "handed over in the cooldown's flush"
     );
     let (sent, queued) = host.replication_progress();
     assert!(sent + queued > replicated, "the cooldown section is queued");
     let (sent, queued) = host.content_progress();
-    assert!(sent + queued > content, "and the progress after it");
+    assert!(sent + queued > content, "and its committed progress");
     assert!(!h.race().awaiting_leave, "before the final states");
-    clock += 50;
-    host.poll(clock);
+    let client = Client::new();
+    let mut deliveries = 0;
+    while host.replication_progress().1 > 0 || host.content_progress().1 > 0 {
+        clock += 50;
+        let out = host.poll(clock);
+        assert!(clock < 20_000, "cooldown delivery must drain");
+        for (bytes, bits) in host_frames(&client, &out.send) {
+            let wire = BitSpan::new(&bytes, 0, bits).unwrap();
+            let received = frame::parse_prefix(wire, frame::Direction::FromHost).unwrap();
+            let carries_outro = received
+                .ghost
+                .as_ref()
+                .is_some_and(|g| g.prefix.deleted().contains(&outro));
+            let mut payload = Vec::new();
+            if let Some(messages) = &received.messages {
+                for group in &messages.groups {
+                    let mut wall = false;
+                    for message in &group.messages {
+                        if let frame::Message::Chunk {
+                            target,
+                            bytes,
+                            last,
+                            ..
+                        } = message
+                        {
+                            if let Some(target) = target {
+                                wall = *target == nfs_world::speedwall::CONTENT_TARGET;
+                            }
+                            if wall {
+                                payload.extend_from_slice(bytes);
+                            }
+                            if *last {
+                                wall = false;
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(carries_outro, !payload.is_empty(), "same application frame");
+            if carries_outro {
+                deliveries += 1;
+                assert_eq!(
+                    nfs_world::speedwall::Progress::decode(&payload).unwrap(),
+                    progress
+                );
+                let ghost = received.ghost.unwrap();
+                section.flag = ghost.prefix.flag();
+                section.float_bits = ghost.prefix.float_bits();
+                let expected = section.encode().unwrap();
+                let mut observed = nfs_world::bits::BitWriter::new();
+                observed.put_span(wire.slice(ghost.start, expected.len()).unwrap());
+                assert_eq!(
+                    observed.into_bytes(),
+                    expected.into_bytes(),
+                    "exact cooldown section"
+                );
+            }
+        }
+    }
+    assert_eq!(deliveries, 1);
     // The final states follow; the client's leave then deletes the mode, by
     // then the progress is on the wire.
     let mut now = 8150;

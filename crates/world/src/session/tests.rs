@@ -2,7 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use super::testing::{CLIENT, Client, HOST, HOST_INDEX, client5, codec, message_frame};
+use super::testing::{
+    CLIENT, Client, HOST, HOST_INDEX, client5, codec, host_frames, message_frame,
+};
 use super::*;
 use crate::application::{Event as App, Fixed, HOST_SELECTOR, Retain};
 use nfs_protocol::world::{
@@ -1063,7 +1065,7 @@ fn typed_queue_limits_and_rejections_preserve_observer_bindings() {
         Err(Error::Application(application::Error::Window))
     );
     assert_eq!(host.replication_bindings.len(), 32);
-    let (_, bits, _) = host.replication_queue.pop_front().unwrap();
+    let (_, bits, _, _) = host.replication_queue.pop_front().unwrap();
     host.replication_bits -= bits;
     host.queue_replication(next).unwrap();
     assert_eq!(host.replication_bindings.len(), 33);
@@ -1676,7 +1678,10 @@ fn waiting_rpc_preserves_its_motion_boundary_without_disabling_later_coalescing(
     );
     assert_eq!(
         host.replication_bits,
-        host.replication_queue.iter().map(|(_, bits, _)| bits).sum()
+        host.replication_queue
+            .iter()
+            .map(|(_, bits, _, _)| bits)
+            .sum()
     );
 }
 
@@ -1735,7 +1740,7 @@ fn pending_notifications_fence_motion_once_without_disabling_batching() {
         host.replication_bits,
         host.replication_queue
             .iter()
-            .map(|(_, bits, _)| bits)
+            .map(|(_, bits, _, _)| bits)
             .sum::<usize>()
     );
 }
@@ -2312,30 +2317,6 @@ fn established_with_content() -> (Host, Client, AcceptSignals, u64) {
     );
     assert_eq!(host.content_progress(), (3, 0));
     (host, client, listener, 2_300)
-}
-
-fn host_frames(client: &Client, wires: &[Vec<u8>]) -> Vec<(Vec<u8>, usize)> {
-    let mut assembler = nfs_protocol::world::fragment::Assembler::new(1 << 20).unwrap();
-    let mut frames = Vec::new();
-    for wire in wires {
-        let Some(body) = client.open(wire) else {
-            continue;
-        };
-        let e = nfs_protocol::world::envelope::ZeroTail::new(1600)
-            .unwrap()
-            .decode(&body)
-            .unwrap();
-        let Ok(nfs_protocol::world::payload::Route::Queued { body: q, .. }) =
-            nfs_protocol::world::payload::Route::decode(e.payload())
-        else {
-            continue;
-        };
-        let fragment = nfs_protocol::world::fragment::Fragment::decode(q).unwrap();
-        if let Ok(nfs_protocol::world::fragment::Outcome::Complete(f)) = assembler.push(fragment) {
-            frames.push((f.data().bytes().to_vec(), f.data().len()));
-        }
-    }
-    frames
 }
 
 #[test]
@@ -3011,6 +2992,111 @@ fn queued_notifications_for_sent_objects_ride_ahead_of_the_next_replication_fram
 #[test]
 fn ordered_content_cannot_overtake_notifications_under_a_full_send_window() {
     ordered_content_barrier(47, &[0x88; 50]);
+}
+
+#[test]
+fn a_long_speedwall_finishes_with_its_own_section_after_admission_retry() {
+    let (mut host, mut t) = testing::sending_host([]);
+    let client = Client::new();
+    let progress = crate::speedwall::Progress {
+        score_bits: 0,
+        time_ms_bits: 2000f32.to_bits(),
+        rep_bits: 10f32.to_bits(),
+        position: 1,
+        event_id: 123,
+        vehicle: vec![b'x'; crate::speedwall::MAX_VEHICLE_BYTES],
+    };
+    // One earlier and one later section bracket the result's own creation.
+    let mut own = owned_section(1);
+    own.records[0].id = 41;
+    let earlier = owned_section(1);
+    let mut later = owned_section(1);
+    later.records[0].id = 42;
+    host.queue_replication(earlier).unwrap();
+    // Admission failure consumes neither the section nor a content slot.
+    for _ in 1..MAX_REPLICATION_QUEUE {
+        host.queue_replication(Section {
+            float_bits: None,
+            flag: false,
+            setup: None,
+            records: vec![],
+            deleted: vec![],
+        })
+        .unwrap();
+    }
+    assert_eq!(
+        host.queue_speedwall_with_replication(own.clone(), &progress),
+        Err(Error::Application(application::Error::Window))
+    );
+    assert_eq!(host.replication_progress().1, MAX_REPLICATION_QUEUE);
+    assert_eq!(host.content_progress().1, 0);
+    assert!(host.replication_bindings.get(41).is_none());
+    while host.replication_progress().1 > 1 {
+        t += REPLICATION_INTERVAL_MS;
+        host.poll(t);
+        assert!(t < 20_000, "earlier sections drain");
+    }
+    host.queue_speedwall_with_replication(own.clone(), &progress)
+        .unwrap();
+    host.queue_replication(later).unwrap();
+    host.queue_content(47, &[19]).unwrap();
+    let mut payload = Vec::new();
+    let mut completed = 0;
+    let mut saw_later_content = false;
+    for tick in 1..20 {
+        let out = host.poll(t + tick * REPLICATION_INTERVAL_MS);
+        for (bytes, bits) in host_frames(&client, &out.send) {
+            let span = BitSpan::new(&bytes, 0, bits).unwrap();
+            let frame = frame::parse_prefix(span, frame::Direction::FromHost).unwrap();
+            let mut finished_here = false;
+            if let Some(messages) = frame.messages {
+                for chunk in messages.groups.iter().flat_map(|g| &g.messages) {
+                    if let frame::Message::Chunk {
+                        target,
+                        bytes,
+                        last,
+                        ..
+                    } = chunk
+                    {
+                        if *target == Some(47) {
+                            assert_eq!(completed, 1, "later content cannot overtake");
+                            saw_later_content = true;
+                        } else {
+                            if payload.is_empty() {
+                                assert_eq!(*target, Some(crate::speedwall::CONTENT_TARGET));
+                            }
+                            payload.extend_from_slice(bytes);
+                            if *last {
+                                completed += 1;
+                                finished_here = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(ghost) = frame.ghost {
+                own.flag = ghost.prefix.flag();
+                own.float_bits = ghost.prefix.float_bits();
+                let expected = own.encode().unwrap();
+                let mut observed = crate::bits::BitWriter::new();
+                if let Ok(actual) = span.slice(ghost.start, expected.len()) {
+                    observed.put_span(actual);
+                }
+                assert_eq!(
+                    observed.into_bytes() == expected.into_bytes(),
+                    finished_here
+                );
+            } else {
+                assert!(!finished_here, "result completed without its section");
+            }
+        }
+    }
+    assert_eq!(completed, 1);
+    assert!(saw_later_content);
+    assert_eq!(
+        crate::speedwall::Progress::decode(&payload).unwrap(),
+        progress
+    );
 }
 
 #[test]

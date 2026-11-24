@@ -128,6 +128,31 @@ impl Client {
     }
 }
 
+/// Reassemble the application frames in one host poll using the constructed client's codec.
+pub fn host_frames(client: &Client, wires: &[Vec<u8>]) -> Vec<(Vec<u8>, usize)> {
+    let mut assembler = nfs_protocol::world::fragment::Assembler::new(1 << 20).unwrap();
+    let mut frames = Vec::new();
+    for wire in wires {
+        let Some(body) = client.open(wire) else {
+            continue;
+        };
+        let e = nfs_protocol::world::envelope::ZeroTail::new(1600)
+            .unwrap()
+            .decode(&body)
+            .unwrap();
+        let Ok(nfs_protocol::world::payload::Route::Queued { body: q, .. }) =
+            nfs_protocol::world::payload::Route::decode(e.payload())
+        else {
+            continue;
+        };
+        let fragment = nfs_protocol::world::fragment::Fragment::decode(q).unwrap();
+        if let Ok(nfs_protocol::world::fragment::Outcome::Complete(f)) = assembler.push(fragment) {
+            frames.push((f.data().bytes().to_vec(), f.data().len()));
+        }
+    }
+    frames
+}
+
 pub fn client5(client_fresh: u32) -> Vec<u8> {
     Client5 {
         peer_echo: 0x4444_4444,
