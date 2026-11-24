@@ -174,6 +174,48 @@ pub(crate) fn gated_fixture(event: &crate::event_logic::Content) -> Arc<Content>
     Arc::new(Content::new(source, &known()).unwrap())
 }
 
+pub(crate) fn level_fixture(event: &crate::event_logic::Content) -> Arc<Content> {
+    use nfs_content::events::discovery::integers::Store;
+    let base = gated_fixture(event);
+    let mut source = base.source.clone();
+    let manager = base.player_manager();
+    source.conditions.clear();
+    let id = |index| Identity {
+        asset: "constructed/level".into(),
+        index,
+        instances: vec![],
+    };
+    assert_eq!(source.availability.memberships.len(), 3);
+    for (index, (binding, (column, minimum, maximum))) in source
+        .availability
+        .memberships
+        .iter_mut()
+        .zip([
+            ("RepLevel", 2, 2),
+            ("RepLevel", 3, 99),
+            ("RepScore", 1, 999),
+        ])
+        .enumerate()
+    {
+        let range = id(index + 1);
+        let input = id(index + 10);
+        binding.program = serde_json::from_value(json!({
+            "ops":[{"Fact":{"Player":manager}},{"Fact":{"IntegerRange":range}},{"Combine":["Intersection",0,1]}],
+            "ranges":[[range, {"input":input,"input_port":0,"minimum":minimum,"maximum":maximum}]],
+            "empty_sets":[]
+        })).unwrap();
+        source.availability.integers.insert(
+            input,
+            Store {
+                table: "RepValuesTable".into(),
+                column: column.into(),
+                player_manager: manager.clone(),
+            },
+        );
+    }
+    Arc::new(Content::new(source, &BTreeSet::new()).unwrap())
+}
+
 #[test]
 fn eligibility_switches_variants_per_participant_and_requires_negative_inputs() {
     let mut state = State::new(content()).unwrap();

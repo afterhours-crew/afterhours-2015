@@ -15,6 +15,9 @@ const BATCH: usize = 16;
 #[derive(Clone, Debug, Default)]
 pub(in crate::net::players) struct State {
     enabled: BTreeSet<Site>,
+    // These changes already belong to a committed credit's held RPC group.
+    // A later tick may reverse them only after that group reaches the FIFO.
+    held: BTreeSet<Site>,
     wanted: BTreeSet<Site>,
     eligible: BTreeMap<u64, availability::Participant>,
     model: Option<Model>,
@@ -44,6 +47,7 @@ impl State {
         loaded: &Arc<crate::persistent::Loaded>,
         roster: &BTreeSet<u64>,
         scene: Option<&crate::prologue::membership::Session>,
+        presented_level: Option<i32>,
     ) -> Result<(), String> {
         if self
             .model
@@ -86,6 +90,14 @@ impl State {
                             Some(scene.contains_at(*site, participant).ok()? || any)
                         })
                     }
+                    Fact::IntegerRange(id) if presented_level.is_some() => {
+                        let (range, store) = content.integer(id)?;
+                        if store.table == "RepValuesTable" && store.column == "RepLevel" {
+                            Some(range.contains(presented_level?))
+                        } else {
+                            saved.facts.get(fact).copied()
+                        }
+                    }
                     _ => saved.facts.get(fact).copied(),
                 })();
                 if value.is_none() && missing.is_none() {
@@ -106,6 +118,7 @@ impl State {
             .difference(wanted)
             .map(|s| (*s, false))
             .chain(wanted.difference(&self.enabled).map(|s| (*s, true)))
+            .filter(|(site, _)| !self.held.contains(site))
             .take(budget.min(BATCH))
             .collect()
     }
@@ -117,6 +130,15 @@ impl State {
                 self.enabled.remove(&site);
             }
         }
+    }
+    pub(in crate::net::players) fn commit_level(&mut self, changes: &[(Site, bool)], held: bool) {
+        self.commit(changes);
+        if held {
+            self.held.extend(changes.iter().map(|(site, _)| *site));
+        }
+    }
+    pub(in crate::net::players) fn release_levels(&mut self) {
+        self.held.clear();
     }
 }
 
@@ -160,34 +182,39 @@ impl PlayerListener {
             );
         }
     }
-    pub(super) fn advance_event_discovery(&mut self) -> Result<(), replication::Error> {
-        let present = !self.event_state.failed
+    fn event_map_present(&self) -> bool {
+        !self.event_state.failed
             && (self
                 .participants
                 .in_free_roam()
                 .iter()
                 .any(|p| self.free_roam_presented.contains(p))
                 || self.crashing_event_participants().next().is_some()
-                || self.event_state.restart_active().next().is_some());
-        if let Some(catalog) = self.events.clone().filter(|_| present) {
+                || self.event_state.restart_active().next().is_some())
+    }
+    fn event_map_roster(&self) -> BTreeSet<u64> {
+        self.players
+            .player_participants()
+            .filter(|&p| {
+                self.players
+                    .owns_participant(HOST_SELECTOR as u8, self.persona, p)
+            })
+            .map(u64::from)
+            .collect()
+    }
+    pub(super) fn advance_event_discovery(&mut self) -> Result<(), replication::Error> {
+        if let Some(catalog) = self.events.clone().filter(|_| self.event_map_present()) {
             if let Some(content) = catalog.availability() {
                 let result = match (&self.progression, &self.persistent) {
                     (Some(progression), Some(loaded)) => {
-                        let roster = self
-                            .players
-                            .player_participants()
-                            .filter(|&p| {
-                                self.players
-                                    .owns_participant(HOST_SELECTOR as u8, self.persona, p)
-                            })
-                            .map(u64::from)
-                            .collect();
+                        let roster = self.event_map_roster();
                         self.event_discovery.project(
                             content,
                             progression,
                             loaded,
                             &roster,
                             self.published_membership.as_ref(),
+                            None,
                         )
                     }
                     _ => Err("committed save or progression content missing".into()),
@@ -207,6 +234,7 @@ impl PlayerListener {
         }
         let budget = nfs_world::session::MAX_RPC_QUEUE
             .saturating_sub(self.outbound.rpcs.len())
+            .saturating_sub(self.scoring_state.held_rpcs.len())
             .saturating_sub(BATCH);
         if let Err(error) = self.publish_event_discovery(budget) {
             self.availability_failure("map notification publication", error);
@@ -217,9 +245,18 @@ impl PlayerListener {
         let changes = self
             .event_discovery
             .plan(&self.event_discovery.wanted, budget);
+        let calls = self.discovery_calls(&changes)?;
+        self.outbound.extend_rpcs(calls);
+        self.event_discovery.commit(&changes);
+        Ok(())
+    }
+    fn discovery_calls(
+        &self,
+        changes: &[(Site, bool)],
+    ) -> Result<Vec<HostRpc>, replication::Error> {
         let world = self.players.objects();
         let mut calls = Vec::new();
-        for &(site, enabled) in &changes {
+        for &(site, enabled) in changes {
             let Some((scene, selector)) = world.scene_endpoint(site.scene_key, site.serializer)
             else {
                 // Deleted scenes no longer need an explicit removal call.
@@ -237,9 +274,65 @@ impl PlayerListener {
                 Arguments::None,
             )?));
         }
-        self.outbound.extend_rpcs(calls);
-        self.event_discovery.commit(&changes);
-        Ok(())
+        Ok(calls)
+    }
+
+    /// The official host publishes newly eligible scene notifications before
+    /// the player's level stat and its score keepers. Evaluate both levels with
+    /// the same committed save and scene so unrelated map changes stay on their tick.
+    pub(in crate::net::players) fn prepare_level_discovery(
+        &mut self,
+        old_level: i32,
+        loaded: &Arc<crate::persistent::Loaded>,
+        calls: &mut Vec<HostRpc>,
+    ) -> Vec<(Site, bool)> {
+        let Some(content) = self.events.as_ref().and_then(|c| c.availability()) else {
+            return Vec::new();
+        };
+        let Some(progression) = self
+            .progression
+            .as_ref()
+            .filter(|_| self.event_map_present())
+        else {
+            return Vec::new();
+        };
+        let roster = self.event_map_roster();
+        let scene = self.published_membership.as_ref();
+        let mut projection = self.event_discovery.clone();
+        let result = (|| {
+            projection.project(
+                content,
+                progression,
+                loaded,
+                &roster,
+                scene,
+                Some(old_level),
+            )?;
+            let old = std::mem::take(&mut projection.wanted);
+            projection.project(content, progression, loaded, &roster, scene, None)?;
+            let changes: Vec<_> = old
+                .difference(&projection.wanted)
+                .filter(|site| projection.enabled.contains(site))
+                .map(|site| (*site, false))
+                .chain(
+                    projection
+                        .wanted
+                        .difference(&old)
+                        .filter(|site| !projection.enabled.contains(site))
+                        .map(|site| (*site, true)),
+                )
+                .collect();
+            let mut map_calls = self
+                .discovery_calls(&changes)
+                .map_err(|e| format!("{e:?}"))?;
+            map_calls.append(calls);
+            *calls = map_calls;
+            Ok::<_, String>(changes)
+        })();
+        result.unwrap_or_else(|error| {
+            self.availability_failure("level membership publication", error);
+            Vec::new()
+        })
     }
 }
 

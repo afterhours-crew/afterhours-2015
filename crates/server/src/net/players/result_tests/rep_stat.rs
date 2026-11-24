@@ -219,6 +219,132 @@ async fn newer_loaded_view_does_not_suppress_an_unpublished_level_change() {
 }
 
 #[tokio::test]
+async fn map_changes_precede_each_held_level_and_its_keepers() {
+    use crate::event_logic::{availability, catalog::Catalog, tests as event};
+    use crate::scoring::tests::{add_keeper_scene, content_with_event_bank, with_keeper_scene};
+    let mut c = case();
+    event::add_scenes(&mut c.listener.players, 50);
+    super::super::events::tests::enter_free_roam(&mut c.listener, c.participant);
+    let mode = event::content();
+    let ranges = availability::level_fixture(&mode);
+    let sites: Vec<_> = ranges
+        .notifications()
+        .into_iter()
+        .map(|s| {
+            c.listener
+                .players
+                .objects()
+                .scene_endpoint(s.scene_key, s.serializer)
+                .unwrap()
+        })
+        .collect();
+    c.listener.events = Some(Arc::new(Catalog::new_gated(vec![mode], ranges).unwrap()));
+    c.listener.progression = Some(Arc::new(
+        crate::progression::Content::from_json(&crate::progression::tests::combined()).unwrap(),
+    ));
+    let keepers = add_keeper_scene(&mut c.listener.players, 40);
+    c.listener.scoring = Some(Arc::new(with_keeper_scene(
+        content_with_event_bank(0),
+        keepers,
+    )));
+    let first = c.request(10, 1);
+    let second = c.request(15, 2);
+    c.listener
+        .scoring_state
+        .held
+        .extend([first.batch_id, second.batch_id]);
+    let mut exchanges = crate::net::items::Exchanges::new(Some(c.profile.clone()), 1);
+    c.listener
+        .scoring_state
+        .pending_awards
+        .push_back(first.clone());
+    let filler = HostRpc::Query(nfs_world::participants::EntityCall {
+        entity: c.ghost,
+        selector: c.selector,
+        serial: nfs_protocol::world::rpc::Serial::new(0).unwrap(),
+        method: 0,
+    });
+    // Seven slots fit the level and six keepers, but not its map change.
+    c.listener
+        .outbound
+        .resize_rpcs(nfs_world::session::MAX_RPC_QUEUE - 7, filler);
+    exchanges.start(&mut c.listener, 1, Timestamp(3));
+    assert!(exchanges.working());
+    assert!(exchanges.completed(&mut c.listener).await);
+    assert!(c.listener.scoring_state.held_rpcs.is_empty());
+    exchanges.start(&mut c.listener, 2, Timestamp(4));
+    assert!(
+        !exchanges.working(),
+        "the durable credit must not be applied again"
+    );
+    assert!(c.listener.scoring_state.held_rpcs.is_empty());
+    c.listener.outbound.rpcs.clear();
+    exchanges.start(&mut c.listener, 3, Timestamp(5));
+    assert!(c.listener.outbound.rpcs.is_empty());
+    // The score-derived site is independent of the old/new level pair.
+    // It still publishes on the ordinary tick while the credit is held.
+    c.listener.advance_events(100).unwrap();
+    let ordinary: Vec<_> = c
+        .listener
+        .outbound
+        .rpcs
+        .drain(..)
+        .filter_map(|r| match r {
+            HostRpc::GameMode(call) if sites.contains(&(call.target, call.selector)) => {
+                Some((call.target, call.selector))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ordinary, [sites[2]]);
+    c.listener.scoring_state.pending_awards.push_back(second);
+    exchanges.start(&mut c.listener, 100, Timestamp(6));
+    assert!(exchanges.completed(&mut c.listener).await);
+    let calls: Vec<_> = c.listener.outbound.rpcs.drain(..).collect();
+    assert_eq!(calls.len(), 17);
+    let map = |n: usize, site: usize, method| {
+        let HostRpc::GameMode(call) = &calls[n] else {
+            panic!("map")
+        };
+        assert_eq!((call.target, call.selector), sites[site]);
+        assert_eq!(
+            (call.method, call.reference, &call.arguments),
+            (method, None, &Arguments::None)
+        );
+    };
+    map(0, 0, 0);
+    map(8, 0, 1);
+    map(9, 1, 0);
+    for (i, level, amount) in [(1, 2, 10), (10, 3, 15)] {
+        let HostRpc::GameMode(call) = &calls[i] else {
+            panic!("level")
+        };
+        assert_eq!(
+            (call.target, call.reference, &call.arguments),
+            (c.ghost, Some(c.player), &Arguments::Word(level))
+        );
+        for (rpc, index) in calls[i + 1..i + 7].iter().zip([0, 2, 3, 1, 4, 5]) {
+            let HostRpc::GameMode(keeper) = rpc else {
+                panic!("keeper")
+            };
+            assert_eq!(keeper.selector, keepers[index]);
+            assert_eq!(keeper.reference, Some(c.participant));
+            let Arguments::ScoreAward {
+                amount: credited, ..
+            } = keeper.arguments
+            else {
+                panic!("credit")
+            };
+            assert_eq!(credited, if index == 0 || index == 4 { amount } else { 0 });
+        }
+    }
+    c.listener.advance_events(200).unwrap();
+    assert!(!c.listener.outbound.rpcs.iter().any(
+        |r| matches!(r, HostRpc::GameMode(call) if sites.contains(&(call.target, call.selector)))
+    ));
+}
+
+#[tokio::test]
 async fn full_queue_preserves_old_projection_and_retries_the_committed_level() {
     let mut c = case();
     let request = c.request(10, 1);
