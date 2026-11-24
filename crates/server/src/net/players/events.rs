@@ -3522,6 +3522,15 @@ impl PlayerListener {
             presentation
                 .deleted
                 .extend(out.deleted.drain(first_deleted..));
+            // Releasing a route resets its Actor's goals. A rival Actor
+            // retired in this entry has already gone when the client reads
+            // the records (deletions come first). Keep the surviving
+            // human's reset and the rivals' participant and map updates.
+            presentation.records.retain(|r| {
+                r.initial.is_some()
+                    || !matches!(r.update, replication::Update::Actor(_))
+                    || !presentation.deleted.contains(&r.id)
+            });
             out.entries.push((
                 packed(presentation.records, presentation.deleted),
                 presentation

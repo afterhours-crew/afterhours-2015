@@ -115,7 +115,38 @@ fn restart_departs_and_removes_racers() {
     assert!(!members.is_empty());
     let positions = publish_positions(&mut h);
     let target = h.race().logics[&Logic::Restart];
+    let human_actor = h
+        .listener
+        .players
+        .owned_actor(HOST_SELECTOR as u8, h.listener.persona, h.participant)
+        .unwrap();
+    let mut bindings = replication::section::Bindings::default();
+    for section in split_scenes(
+        h.world().snapshot(),
+        nfs_world::application::OUTBOUND_FRAME_BITS - 104,
+    )
+    .unwrap()
+    {
+        bindings.apply(&section).unwrap();
+    }
     let chosen = h.run(5000, vec![logic(RESTART, target)]);
+    for section in chosen
+        .sections
+        .iter()
+        .chain(chosen.entries.iter().map(|e| &e.0))
+    {
+        bindings
+            .apply(section)
+            .expect("the restart must apply to the racing client's world");
+    }
+    assert!(
+        chosen
+            .entries
+            .iter()
+            .flat_map(|e| &e.0.records)
+            .any(|r| r.id == human_actor && matches!(r.update, replication::Update::Actor(_))),
+        "the human Actor keeps its route release"
+    );
     for member in &members {
         let racer = member.ids.participant;
         assert_eq!(
