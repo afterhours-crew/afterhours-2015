@@ -26,19 +26,23 @@ const RESULT: u64 = 20;
 /// completion activates.
 fn chain_json() -> serde_json::Value {
     let mut v = crate::progression::tests::combined();
+    add_successor(&mut v, DELAY, NEXT);
+    v
+}
+
+fn add_successor(v: &mut serde_json::Value, predecessor: u64, successor: u64) {
     v["restoration"]["branches"][0]["objectives"]
         .as_array_mut()
         .unwrap()
-        .push(serde_json::json!({"id": NEXT, "active": {"completed": DELAY}}));
+        .push(serde_json::json!({"id": successor, "active": {"completed": predecessor}}));
     v["entities"]["branches"][0]["roles"]
         .as_array_mut()
         .unwrap()
-        .push(serde_json::json!({"kind": "objective", "id": NEXT}));
+        .push(serde_json::json!({"kind": "objective", "id": successor}));
     v["entities"]["content"]["profiles"][0]["serializers"]
         .as_array_mut()
         .unwrap()
         .push(serde_json::json!("rpc_flags"));
-    v
 }
 
 fn chain_messages(result_plan: bool) -> crate::messages::Content {
@@ -153,12 +157,16 @@ fn connection(
 /// A fresh account with intro 10 completed: completing intro 20 activates
 /// the 10 s Delay objective 30, whose completion activates objective 40.
 async fn chain(result_plan: bool) -> Chain {
+    chain_with_messages(chain_json(), chain_messages(result_plan)).await
+}
+
+async fn chain_with_messages(json: serde_json::Value, messages: crate::messages::Content) -> Chain {
     let (repository, account, _) = crate::progression::tests::local();
     let repository = Arc::new(repository);
     let progression = Arc::new(
-        crate::progression::Content::from_json(&chain_json())
+        crate::progression::Content::from_json(&json)
             .unwrap()
-            .with_messages(chain_messages(result_plan))
+            .with_messages(messages)
             .with_objective_delays(vec![nfs_content::progression::delays::Delay {
                 objective: DELAY,
                 duration: std::time::Duration::from_millis(DELAY_MS),
@@ -311,9 +319,12 @@ fn message_flat(call: &HostRpc) -> Option<u16> {
     }
 }
 fn held(f: &Chain) -> Vec<u32> {
+    held_by(f, Manager::Normal)
+}
+fn held_by(f: &Chain, manager: Manager) -> Vec<u32> {
     nfs_services::messages::rows(
         &f.repository.snapshot(f.account).unwrap().tables,
-        Manager::Normal.table(),
+        manager.table(),
     )
     .unwrap()
     .into_iter()
@@ -436,6 +447,195 @@ async fn a_delay_expiry_sends_the_activation_and_its_invitation_in_one_poll() {
     assert_eq!(s.announced.len(), 2, "{:#?}", s.announced);
     assert!(f.listener.story_pending.is_empty());
     assert_eq!(held(&f), [HASH]);
+}
+
+#[tokio::test]
+async fn a_delay_publishes_only_its_new_direct_invitation_between_the_objective_calls() {
+    use nfs_content::messages::active::Invitation as Direct;
+    const LATER: u64 = 50;
+    let mut json = chain_json();
+    add_successor(&mut json, NEXT, LATER);
+    // The normal manager independently has a result plan for NEXT. With no
+    // recorded result, it sends its own default seven seconds after activation.
+    let messages = chain_messages(true)
+        .with_active(vec![
+            Direct {
+                objective: NEXT,
+                hash: HASH,
+                manager: 4,
+            },
+            Direct {
+                objective: NEXT,
+                hash: HASH + 1,
+                manager: 4,
+            },
+            Direct {
+                objective: LATER,
+                hash: HASH + 2,
+                manager: 4,
+            },
+        ])
+        .unwrap();
+    let initial = chain_with_messages(json, messages).await;
+    let before = initial.repository.snapshot(initial.account).unwrap();
+    let held_invitation =
+        nfs_services::messages::append(&before, Manager::Underground.table(), HASH + 1)
+            .unwrap()
+            .unwrap();
+    initial
+        .repository
+        .apply(initial.account, &held_invitation, Timestamp(10))
+        .unwrap();
+    let mut f = connection(
+        initial.repository,
+        initial.account,
+        initial.progression,
+        initial.tables,
+        None,
+    );
+    let mut s = Session::new(&f);
+    expire(&mut f, &mut s).await;
+    let [intro, delay] = s.announced.as_slice() else {
+        panic!("{:#?}", s.announced);
+    };
+    assert_eq!(
+        delay.action,
+        Action::CompleteAndInvite {
+            objective: DELAY,
+            invitations: vec![Invitation {
+                objective: NEXT,
+                hash: HASH,
+                manager: Manager::Underground
+            }],
+        }
+    );
+    let [activation, addition, completion] = delay.calls.as_slice() else {
+        panic!("{:#?}", delay.calls);
+    };
+    let (entity, next_selector) = is_query(activation, 0).unwrap();
+    let (completed_entity, predecessor_selector) = is_query(completion, 2).unwrap();
+    assert_eq!(entity, completed_entity);
+    assert_ne!(next_selector, predecessor_selector);
+    let underground = f.listener.players.objects().scene_endpoint(909, 4).unwrap();
+    assert!(matches!(addition, HostRpc::GameMode(c) if (c.target, c.selector) == underground));
+    assert_eq!(message_flat(addition), Some(10));
+    assert_eq!(delay.first_sent, delay.last_sent);
+    let sent = delay.last_sent.unwrap();
+    assert_eq!(sent - intro.last_sent.unwrap(), DELAY_MS);
+    assert_eq!(held_by(&f, Manager::Underground), [HASH + 1, HASH]);
+    assert!(held(&f).is_empty());
+
+    let committed = f.repository.snapshot(f.account).unwrap();
+    let replay = Request {
+        participant: f.participant,
+        player_index: 0,
+        progression: f.progression.clone(),
+        action: delay.action.clone(),
+    };
+    let repeated = f
+        .profile
+        .story_for_test(&replay, Timestamp(11))
+        .await
+        .unwrap();
+    f.listener.story_committed(&replay, repeated).unwrap();
+    assert!(f.listener.outbound.rpcs.is_empty());
+    assert_eq!(f.repository.snapshot(f.account).unwrap(), committed);
+    s.until(
+        &mut f,
+        |s| s.announced.get(2).is_some_and(|a| a.last_sent.is_some()),
+        200,
+    )
+    .await;
+    let deferred = &s.announced[2];
+    assert_eq!(
+        deferred.action,
+        Action::ConditionalMessage {
+            objective: NEXT,
+            hash: HASH,
+            manager: Manager::Normal,
+        }
+    );
+    assert!(deferred.last_sent.unwrap() >= sent + 7_000);
+    assert_eq!(held(&f), [HASH]);
+    assert_eq!(held_by(&f, Manager::Underground), [HASH + 1, HASH]);
+}
+
+#[tokio::test]
+async fn a_direct_delay_invitation_requires_its_authored_edge_and_a_still_active_successor() {
+    let messages = chain_messages(false)
+        .with_active(vec![nfs_content::messages::active::Invitation {
+            objective: NEXT,
+            hash: HASH,
+            manager: 3,
+        }])
+        .unwrap();
+    let f = chain_with_messages(chain_json(), messages).await;
+    let mut request = Request {
+        participant: f.participant,
+        player_index: 0,
+        progression: f.progression.clone(),
+        action: Action::Complete { objective: 20 },
+    };
+    f.profile
+        .story_for_test(&request, Timestamp(10))
+        .await
+        .unwrap();
+    let before = f.repository.snapshot(f.account).unwrap();
+    let direct = Invitation {
+        objective: NEXT,
+        hash: HASH,
+        manager: Manager::Normal,
+    };
+    for (predecessor, invitation) in [
+        (20, direct),
+        (
+            DELAY,
+            Invitation {
+                hash: HASH + 1,
+                ..direct
+            },
+        ),
+        (
+            DELAY,
+            Invitation {
+                manager: Manager::Underground,
+                ..direct
+            },
+        ),
+    ] {
+        request.action = Action::CompleteAndInvite {
+            objective: predecessor,
+            invitations: vec![invitation],
+        };
+        assert!(
+            f.profile
+                .story_for_test(&request, Timestamp(11))
+                .await
+                .is_err()
+        );
+        assert_eq!(f.repository.snapshot(f.account).unwrap(), before);
+    }
+
+    // Another session advances beyond the successor before the originally
+    // selected invitation reaches the worker.
+    for objective in [DELAY, NEXT] {
+        request.action = Action::Complete { objective };
+        f.profile
+            .story_for_test(&request, Timestamp(12))
+            .await
+            .unwrap();
+    }
+    let after = f.repository.snapshot(f.account).unwrap();
+    request.action = Action::CompleteAndInvite {
+        objective: DELAY,
+        invitations: vec![direct],
+    };
+    f.profile
+        .story_for_test(&request, Timestamp(13))
+        .await
+        .unwrap();
+    assert_eq!(f.repository.snapshot(f.account).unwrap(), after);
+    assert!(held(&f).is_empty());
 }
 
 /// A Delay expiry without a chosen invitation (the result plan has no

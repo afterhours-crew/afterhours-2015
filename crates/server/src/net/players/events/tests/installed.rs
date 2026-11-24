@@ -1103,12 +1103,7 @@ fn the_029_nar_contest_story_paths_follow_the_score_rank() {
         "{:?}",
         lost.story
     );
-    assert!(
-        !lost
-            .story
-            .iter()
-            .any(|a| matches!(a, Action::Complete { .. }))
-    );
+    assert!(!lost.story.iter().any(|a| a.completed_objective().is_some()));
     // Won: the official winning attempt.
     let won = drive_drift(
         &world,
@@ -1138,15 +1133,13 @@ fn the_029_nar_contest_story_paths_follow_the_score_rank() {
             (6, m[1])
         ]
     );
+    assert!(won.story.iter().any(
+        |a| matches!(a, Action::CompleteWithFeedback { objective: 30, hash, .. } if *hash == good)
+    ));
     assert!(
-        won.story
+        !won.story
             .iter()
-            .any(|a| matches!(a, Action::Complete { objective: 30 }))
-    );
-    assert!(
-        won.story
-            .iter()
-            .any(|a| matches!(a, Action::Message { hash, .. } if *hash == good)),
+            .any(|a| matches!(a, Action::Message { .. })),
         "{:?}",
         won.story
     );

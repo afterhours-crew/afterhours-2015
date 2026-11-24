@@ -517,6 +517,88 @@ async fn a_completion_announces_its_state_before_its_offer_and_the_part_message_
     );
 }
 
+#[tokio::test]
+async fn result_feedback_follows_completion_before_the_offer_waits_for_delivery() {
+    let mut f = offer(30).await;
+    let mut request = f.request(30);
+    let manager = crate::messages::Manager::Normal;
+    request.action = Action::CompleteWithFeedback {
+        objective: 30,
+        hash: 17,
+        manager,
+    };
+    let phone = f
+        .progression
+        .messages
+        .as_ref()
+        .unwrap()
+        .added(f.listener.players.objects(), manager, 17)
+        .unwrap();
+    let before = f.generation();
+    f.listener.outbound.rpcs.clear();
+    f.listener.story_pending.push_back(request.clone());
+    let mut exchanges = crate::net::items::Exchanges::new(Some(f.profile.clone()), 7);
+    exchanges.start(&mut f.listener, 0, Timestamp(10));
+    assert!(exchanges.completed(&mut f.listener).await);
+    assert!(f.listener.outbound.rpcs.is_empty());
+    assert_eq!(exchanges.queued_items(), 0);
+
+    exchanges.start(&mut f.listener, 50, Timestamp(10));
+    assert_eq!(f.generation(), before + 1);
+    assert!(f.completed(30));
+    assert_eq!(f.offers(), 1);
+    assert_eq!(exchanges.queued_items(), 1);
+    let calls: Vec<_> = f.listener.outbound.rpcs.iter().collect();
+    assert!(
+        calls
+            .windows(2)
+            .any(|p| matches!(p[0], HostRpc::Query(q) if q.method == 2) && p[1] == &phone)
+    );
+    assert_eq!(calls.iter().filter(|&&call| call == &phone).count(), 1);
+
+    let snapshot = f.repository.snapshot(f.account).unwrap();
+    let replay = f
+        .profile
+        .story_for_test(&request, Timestamp(11))
+        .await
+        .unwrap();
+    assert!(replay.notifications.is_empty());
+    f.listener.outbound.rpcs.clear();
+    f.listener.story_committed(&request, replay).unwrap();
+    assert!(f.listener.outbound.rpcs.is_empty());
+    assert_eq!(f.repository.snapshot(f.account).unwrap(), snapshot);
+}
+
+#[tokio::test]
+async fn a_result_on_an_already_completed_objective_delivers_only_missing_feedback() {
+    let f = offer(30).await;
+    let mut request = f.request(30);
+    f.profile
+        .story_for_test(&request, Timestamp(10))
+        .await
+        .unwrap();
+    let before = f.repository.snapshot(f.account).unwrap();
+    request.action = Action::CompleteWithFeedback {
+        objective: 30,
+        hash: 17,
+        manager: crate::messages::Manager::Normal,
+    };
+    let result = f
+        .profile
+        .story_for_test(&request, Timestamp(11))
+        .await
+        .unwrap();
+    assert!(result.notifications.is_empty());
+    assert_eq!(result.loaded.generation(), before.generation + 1);
+    let rows = nfs_services::messages::rows(
+        result.loaded.tables(),
+        crate::messages::Manager::Normal.table(),
+    )
+    .unwrap();
+    assert_eq!(rows.iter().map(|row| row.hash).collect::<Vec<_>>(), [17]);
+    assert_eq!(f.offers(), 1);
+}
+
 /// An intro objective completion that offers items keeps the older order:
 /// its Items notifications first, the world state after their delivery. The
 /// official order for intro completions is not established.

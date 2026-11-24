@@ -2385,19 +2385,8 @@ impl PlayerListener {
                             .map(HostRpc::GameMode),
                     );
                     race.reporting_started = true;
-                    if let Some(story) = &race.story {
-                        out.story.push(crate::net::items::story::Request {
-                            participant,
-                            player_index: players
-                                .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
-                                .map(u32::from)
-                                .ok_or(replication::Error::UnknownObject)?,
-                            progression: story.progression.clone(),
-                            action: crate::net::items::story::Action::Complete {
-                                objective: story.objective,
-                            },
-                        });
-                    }
+                    use crate::net::items::story::{Action, Request};
+                    let mut feedback_jobs = Vec::new();
                     // The objective's result messages, sent for a win or a
                     // loss alike (installed Obj04: good for 1st or 2nd, bad
                     // otherwise).
@@ -2426,14 +2415,46 @@ impl PlayerListener {
                                 ?manager,
                                 "owned event result message"
                             );
-                            out.story.push(crate::net::items::story::Request {
+                            feedback_jobs.push(Request {
                                 participant,
                                 player_index,
                                 progression: progression.clone(),
-                                action: crate::net::items::story::Action::Message { hash, manager },
+                                action: Action::Message { hash, manager },
                             });
                         }
                     }
+                    if let Some(story) = &race.story {
+                        let objective = story.objective;
+                        // A single winning result message rides the completion
+                        // calls before the connection waits for the item offer.
+                        let action = match feedback_jobs.as_slice() {
+                            [
+                                Request {
+                                    action: Action::Message { hash, manager },
+                                    ..
+                                },
+                            ] => {
+                                let action = Action::CompleteWithFeedback {
+                                    objective,
+                                    hash: *hash,
+                                    manager: *manager,
+                                };
+                                feedback_jobs.clear();
+                                action
+                            }
+                            _ => Action::Complete { objective },
+                        };
+                        out.story.push(Request {
+                            participant,
+                            player_index: players
+                                .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
+                                .map(u32::from)
+                                .ok_or(replication::Error::UnknownObject)?,
+                            progression: story.progression.clone(),
+                            action,
+                        });
+                    }
+                    out.story.extend(feedback_jobs);
                 }
                 if race.story.is_some() {
                     state

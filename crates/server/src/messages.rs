@@ -605,6 +605,28 @@ impl Content {
             None
         }
     }
+    /// A direct sender has its own unique row. Conditional plans instead
+    /// share a restrictor across all their authored alternatives.
+    pub(crate) fn delay_invitation_hashes(
+        &self,
+        progression: &crate::progression::Catalog,
+        predecessor: u64,
+        objective: u64,
+        manager: Manager,
+        hash: u32,
+    ) -> Option<Vec<u32>> {
+        if progression.directly_activated_by(objective, predecessor)
+            && self.active.iter().any(|p| {
+                p.objective == objective
+                    && p.hash == hash
+                    && self.manager(p.manager) == Some(manager)
+            })
+        {
+            return Some(vec![hash]);
+        }
+        self.conditional_hashes(objective, manager)
+            .filter(|hashes| hashes.contains(&hash))
+    }
     fn licensed_from(
         catalog: &Catalog,
         managers: &Managers,

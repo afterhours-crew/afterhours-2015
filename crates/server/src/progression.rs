@@ -110,6 +110,15 @@ impl Catalog {
     pub fn objective_ids(&self, branch: Branch) -> BTreeSet<u64> {
         self.definition.objective_ids(branch)
     }
+    /// The main objective's Active input is exactly the predecessor's Completed property.
+    pub(crate) fn directly_activated_by(&self, objective: u64, predecessor: u64) -> bool {
+        self.definition.branches()[&Branch::Main]
+            .objectives()
+            .iter()
+            .any(|(id, rule)| {
+                *id == objective && matches!(rule, data::Expr::Completed(id) if *id == predecessor)
+            })
+    }
     /// Objectives of every branch: a version-2 story ledger holds one row
     /// for each, plus its header.
     pub fn objective_count(&self) -> usize {

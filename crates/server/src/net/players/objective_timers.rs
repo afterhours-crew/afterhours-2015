@@ -99,23 +99,23 @@ impl PlayerListener {
             // A choice that fails to evaluate (unreadable message tables or
             // plans) falls back to the plain completion; the invitation path
             // then reports it on the next tick as before.
-            let invitations = self
-                .delay_invitations(participant, world_ms)
-                .unwrap_or_else(|error| {
-                    tracing::warn!(
-                        participant,
-                        ?error,
-                        "delay invitation not chosen at expiry; completion sent alone"
-                    );
-                    vec![]
-                });
             for objective in due {
+                let invitations = self
+                    .delay_invitations(participant, world_ms, objective)
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(
+                            participant,
+                            ?error,
+                            "delay invitation not chosen at expiry; completion sent alone"
+                        );
+                        vec![]
+                    });
                 let action = if invitations.is_empty() {
                     Action::Complete { objective }
                 } else {
                     Action::CompleteAndInvite {
                         objective,
-                        invitations: invitations.clone(),
+                        invitations,
                     }
                 };
                 jobs.push(Request {

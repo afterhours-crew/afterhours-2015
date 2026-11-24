@@ -588,6 +588,7 @@ impl PlayerListener {
         &self,
         participant: u16,
         world_ms: u64,
+        predecessor: u64,
     ) -> Result<Vec<crate::net::items::story::Invitation>, replication::Error> {
         let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {
             return Ok(vec![]);
@@ -595,10 +596,10 @@ impl PlayerListener {
         let Some(content) = &progression.messages else {
             return Ok(vec![]);
         };
-        if content.power.is_empty() && content.result.is_empty() {
+        if content.active.is_empty() && content.power.is_empty() && content.result.is_empty() {
             return Ok(vec![]);
         }
-        if content.power.len() > 16 || content.result.len() > 16 {
+        if content.active.len() > 64 || content.power.len() > 16 || content.result.len() > 16 {
             return Err(replication::Error::Bound);
         }
         let restored = progression
@@ -627,6 +628,24 @@ impl PlayerListener {
             Ok::<_, replication::Error>(!hashes.iter().any(|h| held.contains(h)))
         };
         let mut chosen = Vec::new();
+        for plan in &content.active {
+            if !progression
+                .catalog
+                .directly_activated_by(plan.objective, predecessor)
+            {
+                continue;
+            }
+            let manager = content
+                .manager(plan.manager)
+                .ok_or(replication::Error::Shape)?;
+            if pending(plan.objective, manager, &[plan.hash])? {
+                chosen.push(crate::net::items::story::Invitation {
+                    objective: plan.objective,
+                    hash: plan.hash,
+                    manager,
+                });
+            }
+        }
         let mut power = None;
         for plan in &content.power {
             let manager = content

@@ -257,7 +257,8 @@ impl PlayerListener {
             }
             let announcement = match request.action {
                 Action::UnlockMessage { .. } => None,
-                Action::Message { hash, manager } => Some((manager, vec![hash])),
+                Action::Message { hash, manager }
+                | Action::CompleteWithFeedback { hash, manager, .. } => Some((manager, vec![hash])),
                 // A donor car's message, committed with its part: the donor
                 // senders use the underground manager (channel link 0xf54f2db0).
                 Action::Collect { key } => request
@@ -759,13 +760,20 @@ fn invited_completion_calls(
             .map(|rows| rows.into_iter().map(|r| r.hash).collect::<BTreeSet<_>>())
             .map_err(|_| replication::Error::Shape)
     };
-    let mut groups = BTreeSet::new();
+    let predecessor = request
+        .action
+        .completed_objective()
+        .ok_or(replication::Error::Shape)?;
+    let mut announced = BTreeSet::new();
     for invitation in invitations {
-        if !groups.insert((invitation.objective, invitation.manager)) {
-            continue;
-        }
         let hashes = messages
-            .conditional_hashes(invitation.objective, invitation.manager)
+            .delay_invitation_hashes(
+                &request.progression.catalog,
+                predecessor,
+                invitation.objective,
+                invitation.manager,
+                invitation.hash,
+            )
             .ok_or(replication::Error::Shape)?;
         let (old, new) = (
             held(before, invitation.manager)?,
@@ -779,7 +787,9 @@ fn invited_completion_calls(
             return Err(replication::Error::Shape);
         }
         for hash in added {
-            calls.push(messages.added(players.objects(), invitation.manager, hash)?);
+            if announced.insert((invitation.manager, hash)) {
+                calls.push(messages.added(players.objects(), invitation.manager, hash)?);
+            }
         }
     }
     calls.extend(completed);

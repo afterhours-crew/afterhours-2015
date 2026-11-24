@@ -12,6 +12,13 @@ pub(in crate::net) enum Action {
     Complete {
         objective: u64,
     },
+    /// An event result that both completes its objective and sends its authored
+    /// feedback. Announce the newly stored message with the completion calls.
+    CompleteWithFeedback {
+        objective: u64,
+        hash: u32,
+        manager: crate::messages::Manager,
+    },
     /// A timer Delay objective's completion with the conditional invitations
     /// the session chose at its expiry (`advance_objective_timers`). The
     /// worker commits the completion, then each invitation whose objective
@@ -82,13 +89,12 @@ pub(in crate::net) enum Action {
     },
 }
 impl Action {
-    /// The objective a completion request completes: `Complete` or
-    /// `CompleteAndInvite`.
+    /// The objective completed by this job, if any.
     pub(in crate::net) fn completed_objective(&self) -> Option<u64> {
         match *self {
-            Self::Complete { objective } | Self::CompleteAndInvite { objective, .. } => {
-                Some(objective)
-            }
+            Self::Complete { objective }
+            | Self::CompleteWithFeedback { objective, .. }
+            | Self::CompleteAndInvite { objective, .. } => Some(objective),
             _ => None,
         }
     }
@@ -102,8 +108,8 @@ pub(in crate::net) struct Invitation {
     pub hash: u32,
     pub manager: crate::messages::Manager,
 }
-/// At most one per authored power and result plan (16 each).
-pub(in crate::net) const MAX_INVITATIONS: usize = 32;
+/// At most one per authored direct sender (64) and power or result plan (16 each).
+pub(in crate::net) const MAX_INVITATIONS: usize = 64 + 16 + 16;
 /// Attempts of one story checkpoint, and the backoff step between them.
 const STORY_ATTEMPTS: u32 = 3;
 const STORY_BACKOFF: Duration = Duration::from_millis(200);
@@ -511,14 +517,10 @@ impl Profile {
                         }
                         result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
                     }
-                    Action::Complete { objective } => commit_completion(
-                        &service,
-                        account,
-                        &policy,
-                        &request.progression,
-                        objective,
-                        now,
-                    )?,
+                    Action::Complete { objective }
+                    | Action::CompleteWithFeedback { objective, .. } => {
+                        commit_completion(&service, account, &policy, &request, objective, now)?
+                    }
                     Action::CompleteAndInvite {
                         objective,
                         ref invitations,
@@ -534,19 +536,19 @@ impl Profile {
                             .iter()
                             .map(|invitation| {
                                 content
-                                    .conditional_hashes(invitation.objective, invitation.manager)
-                                    .filter(|hashes| hashes.contains(&invitation.hash))
+                                    .delay_invitation_hashes(
+                                        &request.progression.catalog,
+                                        objective,
+                                        invitation.objective,
+                                        invitation.manager,
+                                        invitation.hash,
+                                    )
                                     .map(|hashes| (*invitation, hashes))
                                     .ok_or(Error::Worker)
                             })
                             .collect::<Result<Vec<_>, _>>()?;
                         let completed = commit_completion(
-                            &service,
-                            account,
-                            &policy,
-                            &request.progression,
-                            objective,
-                            now,
+                            &service, account, &policy, &request, objective, now,
                         )?;
                         invite_after_completion(
                             &service, account, &policy, &groups, completed, now,
@@ -589,13 +591,13 @@ impl Profile {
     }
 }
 
-/// Blocking. Complete `objective` once: an exact retry and an already
-/// completed objective are inert and return the current snapshot.
+/// Blocking. Apply only the missing pieces of the result. A previously
+/// completed objective may still lack its independently authored feedback.
 fn commit_completion(
     service: &super::Service,
     account: AccountId,
     policy: &nfs_services::story::Policy<'_>,
-    progression: &crate::progression::Content,
+    request: &Request,
     objective: u64,
     now: Timestamp,
 ) -> Result<nfs_storage::Snapshot, Error> {
@@ -604,53 +606,76 @@ fn commit_completion(
             .repository
             .snapshot(account)
             .map_err(|e| Error::Inventory(e.into()))?;
-        // A saved ledger written for another objective set refuses this
-        // completion's ledger write; the session continues on the unchanged
-        // account (E1288 story-save 5.3.3).
-        if !policy.ledger_matches(&snapshot) {
-            warn!(
-                producer = "story completion",
-                reason = "ledger mismatch",
-                objective,
-                objectives = progression.catalog.objective_count(),
-                "story completion not recorded; the saved ledger does not match the catalog"
-            );
-            return Ok(snapshot);
-        }
-        // Keep the intro summary/ledger consistency gate even when the
-        // requested objective belongs to main story.
-        policy
-            .inspect(&snapshot)
-            .map_err(|e| Error::Inventory(e.into()))?;
-        let state = policy
-            .objective(&snapshot, objective)
-            .map_err(|e| Error::Inventory(e.into()))?;
-        if state.completed {
-            return Ok(snapshot);
-        }
-        let operation = policy
-            .next_operation(&snapshot)
-            .map_err(|e| Error::Inventory(e.into()))?;
-        let effects = story_grants(service, &snapshot, objective, &state)?;
-        let prepared = policy
-            .complete(
-                &snapshot,
-                snapshot.generation,
-                operation,
-                objective,
-                effects,
-            )
-            .map_err(|e| Error::Inventory(e.into()))?;
-        let nfs_services::story::Prepared::Mutation(batch) = prepared else {
-            return Err(Error::Worker);
+        let completion =
+            completion_batch(service, policy, &request.progression, &snapshot, objective)?;
+        let feedback = if let Action::CompleteWithFeedback { hash, manager, .. } = request.action {
+            let messages = request.progression.messages.as_ref().ok_or(Error::Worker)?;
+            if messages.catalog.by_hash(hash).is_none() {
+                return Err(Error::Worker);
+            }
+            nfs_services::messages::append(&snapshot, manager.table(), hash)
+                .map_err(|e| Error::Inventory(e.into()))?
+        } else {
+            None
+        };
+        let batch = match (completion, feedback) {
+            (Some(mut completion), Some(feedback)) => {
+                completion.ops.extend(feedback.ops);
+                completion
+            }
+            (Some(batch), None) | (None, Some(batch)) => batch,
+            (None, None) => return Ok(snapshot),
         };
         match service.repository.apply(account, &batch, now) {
-            Ok(_) => continue, // verify the semantic objective after a retry-key collision
-            Err(nfs_storage::Error::Conflict) => continue,
+            Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
             Err(e) => return Err(Error::Inventory(e.into())),
         }
     }
     Err(Error::Inventory(nfs_storage::Error::Conflict.into()))
+}
+
+fn completion_batch(
+    service: &super::Service,
+    policy: &nfs_services::story::Policy<'_>,
+    progression: &crate::progression::Content,
+    snapshot: &nfs_storage::Snapshot,
+    objective: u64,
+) -> Result<Option<nfs_storage::Batch>, Error> {
+    // A saved ledger written for another objective set refuses this
+    // completion's ledger write; the session continues on the unchanged
+    // account (E1288 story-save 5.3.3).
+    if !policy.ledger_matches(snapshot) {
+        warn!(
+            producer = "story completion",
+            reason = "ledger mismatch",
+            objective,
+            objectives = progression.catalog.objective_count(),
+            "story completion not recorded; the saved ledger does not match the catalog"
+        );
+        return Ok(None);
+    }
+    // Keep the intro summary/ledger consistency gate even when the
+    // requested objective belongs to main story.
+    policy
+        .inspect(snapshot)
+        .map_err(|e| Error::Inventory(e.into()))?;
+    let state = policy
+        .objective(snapshot, objective)
+        .map_err(|e| Error::Inventory(e.into()))?;
+    if state.completed {
+        return Ok(None);
+    }
+    let operation = policy
+        .next_operation(snapshot)
+        .map_err(|e| Error::Inventory(e.into()))?;
+    let effects = story_grants(service, snapshot, objective, &state)?;
+    let prepared = policy
+        .complete(snapshot, snapshot.generation, operation, objective, effects)
+        .map_err(|e| Error::Inventory(e.into()))?;
+    let nfs_services::story::Prepared::Mutation(batch) = prepared else {
+        return Err(Error::Worker);
+    };
+    Ok(Some(batch))
 }
 
 /// Blocking. After a Delay completion is durable, append each session-chosen
