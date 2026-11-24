@@ -3102,7 +3102,8 @@ impl Listener for PlayerListener {
             }
             // A replicated activity's leave request or collision report.
             match self.activity_mode_input(&players, body) {
-                Ok(Some(input)) => {
+                Ok(Some(activity_modes::ActivityCall::FinishedCollision)) => continue,
+                Ok(Some(activity_modes::ActivityCall::Queue(input))) => {
                     activity_mode_inputs.push(input);
                     continue;
                 }

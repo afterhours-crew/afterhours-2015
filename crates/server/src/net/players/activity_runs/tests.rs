@@ -1261,7 +1261,9 @@ impl Harness {
         else {
             return false;
         };
-        self.listener.activity_runs.queue_mode_input(input);
+        if let super::super::activity_modes::ActivityCall::Queue(input) = input {
+            self.listener.activity_runs.queue_mode_input(input);
+        }
         true
     }
     /// The main logic's collision query selector (its field 2).
@@ -1788,6 +1790,32 @@ async fn a_collision_report_in_the_finish_tick_is_ignored() {
         h.listener.take_story().unwrap().action,
         Action::Activity { .. }
     ));
+}
+
+/// The host can retire the main logic before the client sees the outro.
+/// Its in-flight report is inert and the ordinary result is still saved once.
+#[tokio::test]
+async fn speed_run_accepts_an_in_flight_collision_through_its_outro() {
+    let (_, _, empty) = crate::progression::tests::local();
+    let mut h = Harness::with(&empty, replicated());
+    let (main, selector) = h.cross_the_line();
+    h.advance(550);
+    assert!(h.listener.players.objects().retired(main));
+    let report = client_call(&[main, 0], selector, 0, &[(50, 32), (0, 7)]);
+    assert!(h.send(&report));
+    assert!(h.send(&report));
+    let other_method = client_call(&[main, 0], selector, 1, &[(50, 32), (0, 7)]);
+    assert!(!h.send(&other_method));
+    assert_eq!(h.listener.take_award().unwrap().credit.total, 500);
+    h.until_reported();
+    h.entries();
+    assert!(matches!(
+        h.listener.take_story().unwrap().action,
+        Action::Activity { .. }
+    ));
+    assert!(h.listener.take_award().is_none());
+    assert!(h.listener.take_story().is_none());
+    assert!(!h.send(&report), "the binding ends with the outro");
 }
 
 /// A report during the hold (word 50, 0.3 s after the crossing)

@@ -267,6 +267,42 @@ fn collision_rejects_missing_extra_unready_and_retired_references() {
     );
 }
 #[test]
+fn retired_collision_only_recognizes_its_owners_original_route() {
+    let mut players = Players::default();
+    let query = setup(&mut players, 1, 100, Kind::Collision);
+    let other = setup(&mut players, 2, 200, Kind::NearMiss);
+    let report = wire(&[query.entity, other.entity], 1, 0, &[50]);
+    assert_eq!(
+        query.is_retired_collision(&players, 1, 100, report.span()),
+        Ok(false)
+    );
+    players.remove_entities(&[query.entity]).unwrap();
+    assert_eq!(
+        query.is_retired_collision(&players, 1, 100, report.span()),
+        Ok(true)
+    );
+    assert_eq!(
+        query.is_retired_collision(&players, 2, 200, report.span()),
+        Err(Error::UnknownObject)
+    );
+    let wrong_selector = wire(&[query.entity, other.entity], 2, 0, &[50]);
+    assert_eq!(
+        query.is_retired_collision(&players, 1, 100, wrong_selector.span()),
+        Ok(false)
+    );
+    let bad_arguments = wire(&[query.entity, other.entity], 1, 0, &[]);
+    assert_eq!(
+        query.is_retired_collision(&players, 1, 100, bad_arguments.span()),
+        Err(Error::Shape)
+    );
+    players.remove_entities(&[other.entity]).unwrap();
+    assert_eq!(
+        query.is_retired_collision(&players, 1, 100, report.span()),
+        Err(Error::UnknownObject)
+    );
+}
+
+#[test]
 fn ownership_readiness_and_retirement_are_checked_on_every_receive() {
     let mut players = Players::default();
     let first = setup(&mut players, 1, 100, Kind::NearMiss);

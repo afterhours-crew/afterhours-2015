@@ -121,7 +121,8 @@ struct Live {
     phase: Phase,
     /// Live logic ghosts by `ActivityMode::logics` index.
     logics: BTreeMap<usize, u16>,
-    /// The main logic's collision query, until its first report.
+    /// The main logic's collision query. A speed run keeps an unanswered
+    /// binding through its outro to recognize a report still in flight.
     collision: Option<ReportBinding>,
     /// When the root released the participant.
     released: Option<f64>,
@@ -169,6 +170,12 @@ pub(super) enum Input {
         participant: u16,
         restart: bool,
     },
+}
+
+pub(super) enum ActivityCall {
+    Queue(Input),
+    /// The speed run already finished when its main-logic report arrived.
+    FinishedCollision,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -437,20 +444,31 @@ impl PlayerListener {
         &self,
         players: &Players,
         body: nfs_protocol::world::BitSpan<'_>,
-    ) -> Result<Option<Input>, replication::Error> {
+    ) -> Result<Option<ActivityCall>, replication::Error> {
         let live = &self.activity_runs.replication().live;
         if live.is_empty() {
             return Ok(None);
         }
         for (&participant, run) in live {
             if let Some(binding) = &run.collision {
+                if run.phase == Phase::Outro {
+                    if binding.is_retired_collision(
+                        players,
+                        HOST_SELECTOR as u8,
+                        self.persona,
+                        body,
+                    )? {
+                        return Ok(Some(ActivityCall::FinishedCollision));
+                    }
+                    continue;
+                }
                 match binding.receive(players, HOST_SELECTOR as u8, self.persona, body, |_| true)? {
                     Some(Report::Collision { value, reference }) => {
-                        return Ok(Some(Input::Collision {
+                        return Ok(Some(ActivityCall::Queue(Input::Collision {
                             participant,
                             value,
                             reference,
-                        }));
+                        })));
                     }
                     Some(_) => return Ok(None),
                     None => {}
@@ -465,9 +483,11 @@ impl PlayerListener {
         Ok(live
             .iter()
             .find(|(p, run)| **p == leave.participant && run.game_mode == leave.game_mode)
-            .map(|(&participant, run)| Input::Leave {
-                participant,
-                game_mode: run.game_mode,
+            .map(|(&participant, run)| {
+                ActivityCall::Queue(Input::Leave {
+                    participant,
+                    game_mode: run.game_mode,
+                })
             }))
     }
 
@@ -1110,6 +1130,10 @@ impl PlayerListener {
         if leaving
             .iter()
             .any(|&i| modes.collision_query(key, i).is_some())
+            && !(to == Role::Outro
+                && content
+                    .activity(key)
+                    .is_some_and(|a| a.family == nfs_content::events::activities::Family::SpeedRun))
         {
             live.collision = None;
         }
