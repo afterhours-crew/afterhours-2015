@@ -622,9 +622,10 @@ impl PlayerListener {
         self.queue_entries(credit_entries);
         self.population = population;
         self.inventory = inventory;
-        // The commit is announced on this world tick: a delay it activates
-        // runs from here, not from the next tick's generation check.
-        self.story_commit_ms = Some((committed.loaded.generation(), self.world_ms));
+        // An opening sprint starts its successor's authored delay when the
+        // host accepts its paid outro. The worker may publish that transition later.
+        let generation = committed.loaded.generation();
+        self.story_commit_ms = Some((generation, self.world_ms));
         self.persistent = Some(committed.loaded);
         self.distance_committed(&request.action);
         self.unlock_notifications = unlock_notifications;
@@ -639,8 +640,11 @@ impl PlayerListener {
             self.spot_credited(id, run);
         }
         self.story_pending.extend(licensed);
-        if event_reported {
-            self.release_event_story(request.participant);
+        if event_reported
+            && let Some(origin) = self.release_event_story(request.participant)
+            && let Some(timers) = self.objective_timers.get_mut(&request.participant)
+        {
+            timers.confirm_result(generation, origin);
         }
         Ok(())
     }

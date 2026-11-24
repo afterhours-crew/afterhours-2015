@@ -34,11 +34,21 @@ struct Timer {
 pub(crate) struct State {
     generation: Option<u64>,
     last_ms: Option<u64>,
+    /// This participant's accepted event transition, qualified by its durable
+    /// story callback. Other accounts and restored sessions have no such origin.
+    result_origin: Option<(u64, u64)>,
     timers: BTreeMap<u64, Timer>,
 }
 impl State {
     pub(crate) fn generation(&self) -> Option<u64> {
         self.generation
+    }
+    pub(crate) fn confirm_result(&mut self, generation: u64, origin: u64) {
+        if self.generation.is_some_and(|current| current < generation)
+            && self.last_ms.is_some_and(|last| origin <= last)
+        {
+            self.result_origin = Some((generation, origin));
+        }
     }
     #[cfg(test)]
     pub(crate) fn advance(
@@ -77,12 +87,19 @@ impl State {
         {
             return Err(Error::Shape);
         }
-        let armed_ms = match (committed_ms, self.last_ms) {
+        let armed_ms = match (self.result_origin, committed_ms, self.last_ms) {
+            (Some((bound, origin)), _, _) if bound == generation => origin,
             // The commit's tick is the last one this state advanced on.
-            (Some(committed), Some(last)) if committed == last => committed,
+            (_, Some(committed), Some(last)) if committed == last => committed,
             _ => now_ms,
         };
         let mut next = self.clone();
+        if next
+            .result_origin
+            .is_some_and(|(bound, _)| bound <= generation)
+        {
+            next.result_origin = None;
+        }
         if next.generation != Some(generation) {
             for definition in definitions {
                 let state = objective(definition.objective).ok_or(Error::UnknownObject)?;
@@ -335,6 +352,73 @@ mod tests {
                 .advance(&definitions, 2, 2_000_000, completed, 1)
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_paid_outro_arms_its_committed_successor_from_the_accepted_transition() {
+        let definitions = [Delay {
+            objective: 1,
+            duration: Duration::from_secs(10),
+        }];
+        let inactive = |_| {
+            Some(Objective {
+                active: false,
+                completed: false,
+            })
+        };
+        let mut owner = State::default();
+        owner.advance(&definitions, 1, 8_150, inactive, 1).unwrap();
+        owner.advance(&definitions, 1, 8_200, inactive, 1).unwrap();
+        let mut other = owner.clone();
+        owner.confirm_result(2, 8_150);
+        for state in [&mut owner, &mut other] {
+            assert!(
+                state
+                    .advance_from(&definitions, 2, Some(8_200), 8_250, active, 1)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                state
+                    .advance(&definitions, 2, 18_149, active, 1)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert!(
+            other
+                .advance(&definitions, 2, 18_150, active, 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            owner.advance(&definitions, 2, 18_150, active, 1).unwrap(),
+            [1]
+        );
+        assert!(
+            owner
+                .advance(&definitions, 2, 18_200, active, 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            other.advance(&definitions, 2, 18_200, active, 1).unwrap(),
+            [1]
+        );
+        let mut restored = State::default();
+        restored.confirm_result(2, 8_150);
+        assert!(
+            restored
+                .advance(&definitions, 2, 20_000, active, 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            restored
+                .advance(&definitions, 2, 30_000, active, 1)
+                .unwrap(),
+            [1]
         );
     }
 

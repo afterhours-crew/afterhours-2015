@@ -10,10 +10,8 @@ use nfs_content::events::Request;
 
 pub const SPRINT_MODE: &str = "gameplay/gamemodes/racegamemode";
 
-/// Narrative events reachable through the opening Build and Speed objectives.
-/// Preparation makes each start available to the session's normal eligibility
-/// check. Its objective's installed result reporter decides when it completes.
-pub const OPENING_STORY_EVENTS: [(&str, u64); 5] = [
+/// Amy's first two narrative sprints and their installed opening objectives.
+pub const AMY_OPENING_SPRINTS: [(&str, u64); 2] = [
     (
         "gameplay/gamemodes/sprint_race_007_nar",
         2_320_741_721_389_474_841,
@@ -22,6 +20,13 @@ pub const OPENING_STORY_EVENTS: [(&str, u64); 5] = [
         "gameplay/gamemodes/sprint_race_034_nar",
         2_879_990_053_341_782_397,
     ),
+];
+/// Narrative events reachable through the opening Build and Speed objectives.
+/// Preparation makes each start available to the session's normal eligibility
+/// check. Its objective's installed result reporter decides when it completes.
+pub const OPENING_STORY_EVENTS: [(&str, u64); 5] = [
+    AMY_OPENING_SPRINTS[0],
+    AMY_OPENING_SPRINTS[1],
     (
         "gameplay/gamemodes/driftcontest_029_nar",
         2_838_912_880_632_049_317,
