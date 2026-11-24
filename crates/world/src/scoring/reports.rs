@@ -84,7 +84,8 @@ pub struct Binding {
 impl Binding {
     /// Bind an installed query serializer on a newly created participant logic.
     /// Kind must come from its installed class, not a packet or serializer number.
-    /// Drop bindings when retiring that logic or disconnecting the session.
+    /// A retired logic can only identify an in-flight collision to discard.
+    /// Drop the binding when its owning activity or session ends.
     pub fn new(players: &Players, id: u16, serializer: usize, kind: Kind) -> Result<Self, Error> {
         let Some(Initial::Entity { prefix, fields }) =
             players.objects().get(id).map(|o| &o.initial)
@@ -128,6 +129,35 @@ impl Binding {
         body: BitSpan<'_>,
         ready: impl Fn(u16) -> bool,
     ) -> Result<Option<Report>, Error> {
+        self.read_report(players, connection, persona, body, ready, false)
+    }
+
+    /// Recognize an in-flight collision for this retired query. The activity
+    /// can discard it without publishing a measurement or changing the result.
+    pub fn is_retired_collision(
+        &self,
+        players: &Players,
+        connection: u8,
+        persona: u64,
+        body: BitSpan<'_>,
+    ) -> Result<bool, Error> {
+        if self.kind != Kind::Collision || !players.objects().retired(self.entity) {
+            return Ok(false);
+        }
+        Ok(self
+            .read_report(players, connection, persona, body, |_| true, true)?
+            .is_some())
+    }
+
+    fn read_report(
+        &self,
+        players: &Players,
+        connection: u8,
+        persona: u64,
+        body: BitSpan<'_>,
+        ready: impl Fn(u16) -> bool,
+        retired: bool,
+    ) -> Result<Option<Report>, Error> {
         let envelope = Envelope::decode(
             body,
             Limits {
@@ -159,16 +189,18 @@ impl Binding {
         {
             return Err(Error::UnknownObject);
         }
-        let Some(Initial::Entity { prefix, fields }) =
-            players.objects().get(self.entity).map(|o| &o.initial)
-        else {
-            return Err(Error::UnknownObject);
-        };
-        if prefix.asset != self.asset
-            || !matches!(fields.first(), Some(entity::Initial::Root { rpc, reference, .. }) if rpc == &self.root && *reference == self.participant)
-            || query_rpc(fields.get(self.serializer), self.kind) != Some(&self.rpc)
-        {
-            return Err(Error::UnknownObject);
+        if !retired {
+            let Some(Initial::Entity { prefix, fields }) =
+                players.objects().get(self.entity).map(|o| &o.initial)
+            else {
+                return Err(Error::UnknownObject);
+            };
+            if prefix.asset != self.asset
+                || !matches!(fields.first(), Some(entity::Initial::Root { rpc, reference, .. }) if rpc == &self.root && *reference == self.participant)
+                || query_rpc(fields.get(self.serializer), self.kind) != Some(&self.rpc)
+            {
+                return Err(Error::UnknownObject);
+            }
         }
         let arguments = route.arguments();
         let count = match self.kind {
