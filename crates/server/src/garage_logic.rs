@@ -215,6 +215,7 @@ pub struct GarageLogic {
     return_requested: Batch,
     /// Installed client EventSync that confirms the requested return.
     return_confirmation: Option<Event>,
+    map_travel_confirmation: Option<Event>,
     driving_timer: Option<crate::driving_timer::Binding>,
     driving_distance: Option<driving_distance::Binding>,
     returned: Batch,
@@ -873,30 +874,33 @@ impl GarageLogic {
             return Err(Failure::ProfileConfig);
         }
         let return_requested = event_phase("return_requested", &driving)?;
-        let return_confirmation = v
-            .get("return_confirmation")
-            .map(|value| {
-                keys(value, &["capture_id", "entity", "event"])?;
-                let capture = ghost_id(&value["capture_id"])?;
-                let entity = uint(&value["entity"])?;
-                let event = uint(&value["event"])?;
-                if entity == 0
-                    || event > 0x1ff_ffff
-                    || !driving.contains(&capture)
-                    || !return_requested
-                        .events
-                        .iter()
-                        .any(|e| e.target == EventTarget::Capture(capture))
-                {
-                    return Err(Failure::ProfileConfig);
-                }
-                Ok(Event {
-                    target: EventTarget::Capture(capture),
-                    entity,
-                    event,
+        let confirmation = |key: &str| {
+            v.get(key)
+                .map(|value| {
+                    keys(value, &["capture_id", "entity", "event"])?;
+                    let capture = ghost_id(&value["capture_id"])?;
+                    let entity = uint(&value["entity"])?;
+                    let event = uint(&value["event"])?;
+                    if entity == 0
+                        || event > 0x1ff_ffff
+                        || !driving.contains(&capture)
+                        || !return_requested
+                            .events
+                            .iter()
+                            .any(|e| e.target == EventTarget::Capture(capture))
+                    {
+                        return Err(Failure::ProfileConfig);
+                    }
+                    Ok(Event {
+                        target: EventTarget::Capture(capture),
+                        entity,
+                        event,
+                    })
                 })
-            })
-            .transpose()?;
+                .transpose()
+        };
+        let return_confirmation = confirmation("return_confirmation")?;
+        let map_travel_confirmation = confirmation("map_travel_confirmation")?;
         let returning = v
             .get("returning")
             .map(|b| batch(b, &content, &driving))
@@ -1018,6 +1022,7 @@ impl GarageLogic {
             returning,
             return_requested,
             return_confirmation,
+            map_travel_confirmation,
             driving_timer,
             driving_distance,
             returned,
@@ -1633,6 +1638,16 @@ impl GarageLogic {
             })
             .transpose()
     }
+    pub fn confirms_map_travel(
+        &self,
+        ghosts: &BTreeMap<u16, u16>,
+        target: EntityRef,
+        signal: u32,
+    ) -> bool {
+        matches!(self.map_travel_confirmation,
+            Some(Event { target: EventTarget::Capture(capture), entity, event })
+                if event == signal && entity == target.entity && ghosts.get(&capture) == Some(&target.ghost))
+    }
     /// The fade presentation logic: the target of the free-roam ViewWorld
     /// event (FadeControlPresentationBlueprint; capture 1 in installed content).
     pub fn fade_capture(&self) -> Option<u16> {
@@ -1913,6 +1928,7 @@ pub(crate) mod tests {
         v["return_requested"] = json!({"scene_updates":[], "entities":[],
             "events":[{"target":{"capture_id":277},"entity":1,"event":18}]});
         v["return_confirmation"] = json!({"capture_id":277,"entity":1,"event":33});
+        v["map_travel_confirmation"] = json!({"capture_id":277,"entity":2,"event":33});
         let logic = GarageLogic::from_json(&v).unwrap();
         let (mut players, participant) = world();
         let mut ghosts = BTreeMap::new();
@@ -1927,6 +1943,14 @@ pub(crate) mod tests {
         assert_eq!(expected.target.ghost, ghosts[&277]);
         assert_eq!(expected.target.entity, 1);
         assert_eq!(expected.event(), 33);
+        let map_target = EntityRef {
+            ghost: expected.target.ghost,
+            entity: 2,
+        };
+        assert!(logic.confirms_map_travel(&ghosts, map_target, 33));
+        assert!(!logic.confirms_map_travel(&ghosts, expected.target, 33));
+        assert!(!logic.confirms_map_travel(&ghosts, map_target, 34));
+        assert!(!logic.confirms_map_travel(&BTreeMap::new(), map_target, 33));
         for (key, value) in [("capture_id", 291), ("entity", 0), ("event", 0x200_0000)] {
             let mut invalid = v.clone();
             invalid["return_confirmation"][key] = json!(value);

@@ -543,6 +543,17 @@ pub(super) fn build(index: &mut AssetIndex, thresholds: &Json) -> Result<Json> {
     let confirmation = return_confirmation(&composition, &signals, &alive[0])?;
     doc["return_confirmation"] = json!({"capture_id":22,
         "entity":confirmation.entity,"event":confirmation.event});
+    // The Alive graph publishes the same EventSync signal from two different
+    // embedded buses. Its map choice reports on bus 2, the garage return on 3.
+    let map_signals: Vec<_> = signals
+        .iter()
+        .filter(|s| s.entity == 2 && s.event == confirmation.event)
+        .collect();
+    let [map] = map_signals.as_slice() else {
+        return Err("ambiguous Alive map travel confirmation".into());
+    };
+    doc["map_travel_confirmation"] =
+        json!({"capture_id":22, "entity":map.entity,"event":map.event});
     let composition = index.scoring_events(SESSION)?;
     let signals = index.scoring_event_sync(SESSION, &composition)?;
     let nodes = index.scoring_nodes(SESSION)?;
