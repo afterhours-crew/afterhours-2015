@@ -321,7 +321,10 @@ fn invitation_initialization_retries_after_queue_pressure_and_tracks_human_joins
 
 /// From the start area to the countdown's end; returns the harness at the race.
 fn started() -> Harness {
-    let mut h = Harness::new();
+    started_with(Harness::new())
+}
+
+fn started_with(mut h: Harness) -> Harness {
     let joined: Vec<HostRpc> = h.listener.outbound.rpcs.drain(..).collect();
     // Eligibility notifications, the start-volume subscription, the free-roam
     // notification.

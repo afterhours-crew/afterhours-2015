@@ -234,8 +234,10 @@ struct Race {
     speedwall: Option<nfs_world::speedwall::Progress>,
     credit_batch: Option<u64>,
     credit_committed: bool,
-    /// Attributed at finish, completed only by the post-outro result report.
+    /// Attributed at finish and completed by the durable result request.
     story: Option<super::scoring::StoryResult>,
+    /// An opening sprint's paid winning result was submitted at physical outro completion.
+    outro_story_ms: Option<u64>,
     reporting_started: bool,
     exit: Option<Exit>,
     awaiting_leave: bool,
@@ -2024,6 +2026,7 @@ impl PlayerListener {
             credit_committed: false,
             story: None,
             reporting_started: false,
+            outro_story_ms: None,
             exit: None,
             awaiting_leave: false,
             goals: Vec::new(),
@@ -2416,76 +2419,9 @@ impl PlayerListener {
                             .map(HostRpc::GameMode),
                     );
                     race.reporting_started = true;
-                    use crate::net::items::story::{Action, Request};
-                    let mut feedback_jobs = Vec::new();
-                    // The objective's result messages, sent for a win or a
-                    // loss alike (installed Obj04: good for 1st or 2nd, bad
-                    // otherwise).
-                    if let (Some(progression), Some(loaded), Some(finish)) = (
-                        &self.progression,
-                        self.persistent.as_deref(),
-                        race.finish.as_ref(),
-                    ) && let Some(messages) = &progression.messages
-                        && let Ok(feedback) = progression.result_feedback(
-                            &content.event().categories,
-                            finish.position,
-                            loaded,
-                        )
-                    {
-                        let player_index = players
-                            .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
-                            .map(u32::from)
-                            .ok_or(replication::Error::UnknownObject)?;
-                        for (hash, serializer) in feedback {
-                            let manager = messages
-                                .manager(serializer)
-                                .ok_or(replication::Error::Shape)?;
-                            tracing::info!(
-                                participant,
-                                hash,
-                                ?manager,
-                                "owned event result message"
-                            );
-                            feedback_jobs.push(Request {
-                                participant,
-                                player_index,
-                                progression: progression.clone(),
-                                action: Action::Message { hash, manager },
-                            });
-                        }
+                    if race.outro_story_ms.is_none() {
+                        self.queue_result_story(content, players, race, participant, out)?;
                     }
-                    if let Some(story) = &race.story {
-                        let objective = story.objective;
-                        // A single winning result message rides the completion
-                        // calls before the connection waits for the item offer.
-                        let action = match feedback_jobs.as_slice() {
-                            [
-                                Request {
-                                    action: Action::Message { hash, manager },
-                                    ..
-                                },
-                            ] => {
-                                let action = Action::CompleteWithFeedback {
-                                    objective,
-                                    hash: *hash,
-                                    manager: *manager,
-                                };
-                                feedback_jobs.clear();
-                                action
-                            }
-                            _ => Action::Complete { objective },
-                        };
-                        out.story.push(Request {
-                            participant,
-                            player_index: players
-                                .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
-                                .map(u32::from)
-                                .ok_or(replication::Error::UnknownObject)?,
-                            progression: story.progression.clone(),
-                            action,
-                        });
-                    }
-                    out.story.extend(feedback_jobs);
                 }
                 if race.story.is_some() {
                     state
@@ -3459,6 +3395,15 @@ impl PlayerListener {
         race.exit = Some(Exit::Completed);
         let first_record = out.records.len();
         let first_deletion = out.deleted.len();
+        if race.credit_committed
+            && race.story.is_some()
+            && names::AMY_OPENING_SPRINTS
+                .iter()
+                .any(|(id, _)| *id == content.event().game_mode_id)
+        {
+            self.queue_result_story(content, players, race, participant, out)?;
+            race.outro_story_ms = Some(now_ms);
+        }
         players.remove_entities(&[outro])?;
         out.deleted.push(outro);
         // The outro's goals go with it and the Actor returns to the player (E1280).

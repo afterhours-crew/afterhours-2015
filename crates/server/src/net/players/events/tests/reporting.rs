@@ -6,23 +6,24 @@ use super::*;
 use crate::net::items::story::Action;
 use nfs_storage::{InventoryRepository, Timestamp};
 
-fn story_finish() -> (
+fn story_finish(
+    mode: &str,
+) -> (
     Harness,
     nfs_storage::MemoryRepository,
     nfs_storage::AccountId,
 ) {
-    let mut h = started();
-    let mut event = h.content.event().clone();
+    let mut event = fixture::event();
     event.categories = BTreeSet::from([91]);
-    h.content = Arc::new(
+    event.game_mode_id = mode.into();
+    let mut h = started_with(Harness::with(
         event_logic::Content::new(
             event,
-            h.content.category().into(),
+            "SpeedWall_SprintRace".into(),
             nfs_services::speedwall::Layout::TimeRep,
         )
         .unwrap(),
-    );
-    h.listener.events = Some(Arc::new(h.content.as_ref().clone().into()));
+    ));
     let progression = Arc::new(
         crate::progression::Content::from_json(&crate::progression::tests::combined())
             .unwrap()
@@ -34,7 +35,10 @@ fn story_finish() -> (
                     nfs_content::progression::conditions::Fact::Active(30),
                 ])
                 .unwrap(),
-                requirement: None,
+                requirement: Some(nfs_content::progression::results::Requirement {
+                    tag: crate::progression::results::POSITION_TAG.into(),
+                    any: vec![(nfs_content::progression::results::Compare::Equal, 1)],
+                }),
                 feedback: Vec::new(),
             }])
             .unwrap(),
@@ -70,7 +74,7 @@ fn story_finish() -> (
 
 #[test]
 fn story_reporting_waits_for_outro_and_paid_finish_then_blocks_departure_until_commit() {
-    let (mut h, repository, account) = story_finish();
+    let (mut h, repository, account) = story_finish(names::AMY_OPENING_SPRINTS[0].0);
     let award = h
         .listener
         .scoring_state
@@ -118,33 +122,17 @@ fn story_reporting_waits_for_outro_and_paid_finish_then_blocks_departure_until_c
     }
     let loaded = h.listener.persistent.as_ref().unwrap();
     assert!(h.listener.event_story_reported(&request, loaded).is_err());
-    let policy = request
-        .progression
-        .catalog
-        .story_policy(request.progression.settings);
-    let before = repository.snapshot(account).unwrap();
-    let nfs_services::story::Prepared::Mutation(batch) = policy
-        .complete(
-            &before,
-            before.generation,
-            policy.next_operation(&before).unwrap(),
-            30,
-            vec![],
-        )
-        .unwrap()
-    else {
-        panic!("new report");
-    };
-    repository.apply(account, &batch, Timestamp(4)).unwrap();
-    let completed = crate::progression::tests::tables()
-        .view(&repository.snapshot(account).unwrap())
-        .unwrap();
+    let completed = commit_result(&request, &repository, account);
     assert!(
         h.listener
             .event_story_reported(&request, &completed)
             .unwrap()
     );
-    h.listener.release_event_story(h.participant);
+    assert_eq!(
+        h.listener.release_event_story(h.participant),
+        None,
+        "a late credit has no early physical submission to backdate the timer"
+    );
     let ending = h.run(52200, vec![]);
     assert!(ending.calls().contains(&(gm, 0, 1, None)));
     assert!(h.race().awaiting_leave);
@@ -160,7 +148,7 @@ fn story_reporting_waits_for_outro_and_paid_finish_then_blocks_departure_until_c
 
 #[test]
 fn full_story_queue_rolls_back_reporting_entry_and_retries_without_duplicate_credit() {
-    let (mut h, _, _) = story_finish();
+    let (mut h, _, _) = story_finish("gameplay/gamemodes/sprint_race_007");
     let award = h
         .listener
         .scoring_state
@@ -189,4 +177,130 @@ fn full_story_queue_rolls_back_reporting_entry_and_retries_without_duplicate_cre
     assert!(h.race().reporting_started);
     assert_eq!(h.listener.story_pending.len(), 1);
     assert_eq!(h.listener.scoring_state.pending_awards.len(), 1);
+}
+
+fn commit_result(
+    request: &crate::net::items::story::Request,
+    repository: &nfs_storage::MemoryRepository,
+    account: nfs_storage::AccountId,
+) -> crate::persistent::Loaded {
+    let policy = request
+        .progression
+        .catalog
+        .story_policy(request.progression.settings);
+    let before = repository.snapshot(account).unwrap();
+    let nfs_services::story::Prepared::Mutation(batch) = policy
+        .complete(
+            &before,
+            before.generation,
+            policy.next_operation(&before).unwrap(),
+            30,
+            vec![],
+        )
+        .unwrap()
+    else {
+        panic!("new report");
+    };
+    repository.apply(account, &batch, Timestamp(4)).unwrap();
+    crate::progression::tests::tables()
+        .view(&repository.snapshot(account).unwrap())
+        .unwrap()
+}
+
+#[test]
+fn opening_story_is_submitted_with_the_cooldown_once_and_preserves_the_timer_origin() {
+    for (mode, _) in names::AMY_OPENING_SPRINTS {
+        let (mut h, repository, account) = story_finish(mode);
+        let award = h
+            .listener
+            .scoring_state
+            .pending_awards
+            .back()
+            .unwrap()
+            .clone();
+        h.listener
+            .event_credit_committed(h.participant, award.batch_id);
+        let outro = h.race().sequence.unwrap().1;
+        h.run(8000, vec![logic(OUTRO_READY, outro)]);
+        assert!(h.listener.story_pending.is_empty());
+        let filler = crate::net::items::story::Request {
+            participant: h.participant,
+            player_index: 0,
+            progression: award.story.unwrap().progression,
+            action: Action::Complete { objective: 30 },
+        };
+        h.listener.story_pending = std::iter::repeat_n(filler, MAX_PENDING).collect();
+        let blocked = h.run(8100, vec![h.completed(outro)]);
+        assert!(blocked.created().is_empty());
+        assert!(h.race().outro_story_ms.is_none());
+        assert!(h.race().sequence.is_some());
+        h.listener.story_pending.clear();
+        let ended = h.run(8150, vec![]);
+        let &(cooldown_due, cooldown) = h.listener.event_state.cooldowns.back().unwrap();
+        assert!(ended.created().contains(&cooldown));
+        assert_eq!(cooldown_due, 8150 + COOLDOWN_MS);
+        assert_eq!(h.race().outro_story_ms, Some(8150));
+        assert!(!h.race().reporting_started && !h.race().awaiting_leave);
+        let request = h.listener.story_pending.pop_front().unwrap();
+        let completed = commit_result(&request, &repository, account);
+        h.listener.world_ms = 8200;
+        assert!(
+            h.listener
+                .event_story_reported(&request, &completed)
+                .unwrap()
+        );
+        let mut foreign = request.clone();
+        foreign.participant += 1;
+        assert!(
+            !h.listener
+                .event_story_reported(&foreign, &completed)
+                .unwrap()
+        );
+        h.run(8200, vec![h.leave()]);
+        assert!(!h.race().awaiting_leave);
+        assert_eq!(h.listener.release_event_story(h.participant), Some(8150));
+        h.run(8400, vec![]);
+        assert!(h.race().reporting_started && h.race().awaiting_leave);
+        assert!(h.listener.story_pending.is_empty());
+        assert_eq!(h.listener.scoring_state.pending_awards.len(), 1);
+    }
+}
+
+#[test]
+fn an_opening_result_outside_the_authored_requirement_does_not_queue_an_objective() {
+    let (mut h, _, _) = story_finish(names::AMY_OPENING_SPRINTS[0].0);
+    let finish = Finish {
+        position: 2,
+        participants: 2,
+        ..h.race().finish.unwrap()
+    };
+    let loss = h
+        .listener
+        .event_completion(&h.content, h.participant, 1, finish, 0, None)
+        .unwrap()
+        .unwrap();
+    assert!(
+        loss.story.is_none(),
+        "the installed placement condition did not pass"
+    );
+    let race = h
+        .listener
+        .event_state
+        .entries
+        .get_mut(&h.participant)
+        .unwrap()
+        .race
+        .as_mut()
+        .unwrap();
+    race.story = loss.story;
+    race.finish = Some(finish);
+    let batch = race.credit_batch.unwrap();
+    let outro = race.sequence.unwrap().1;
+    h.listener.event_credit_committed(h.participant, batch);
+    h.run(8000, vec![logic(OUTRO_READY, outro)]);
+    h.run(8100, vec![h.completed(outro)]);
+    assert!(h.race().outro_story_ms.is_none() && h.listener.story_pending.is_empty());
+    h.run(8400, vec![]);
+    assert!(h.race().reporting_started && h.race().awaiting_leave);
+    assert!(h.listener.story_pending.is_empty());
 }
