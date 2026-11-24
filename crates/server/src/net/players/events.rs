@@ -1258,6 +1258,21 @@ impl PlayerListener {
         self.pending_content.extend(out.messages);
         self.pending_speedwalls.extend(out.speedwalls);
         self.story_pending.extend(out.story);
+        // A scoring credit can commit before the next scoring tick retires
+        // the drift score session. Its buffered updates must not follow the
+        // event's committed deletion of that ghost into the world session.
+        for section in sections.iter().chain(out.entries.iter().map(|(s, _)| s)) {
+            for ghost in &section.deleted {
+                if self
+                    .scoring_state
+                    .dirty
+                    .get(ghost)
+                    .is_some_and(|record| record.initial.is_none())
+                {
+                    self.scoring_state.dirty.remove(ghost);
+                }
+            }
+        }
         self.outbound.extend_sections(sections);
         self.outbound.extend_rpcs(out.rpcs);
         self.queue_entries(out.entries);

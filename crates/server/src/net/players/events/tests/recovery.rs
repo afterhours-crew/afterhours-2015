@@ -242,7 +242,10 @@ fn a_latched_crash_yields_to_same_frame_finish_and_is_discarded_under_queue_pres
 fn a_running_crash_finishes_before_outro_publication_without_delaying_finish_rank_or_credit() {
     let mut h = setup();
     let (crash, _) = crash(&mut h, 100, 10.);
+    let driving_style = h.race().logics[&Logic::DrivingStyle];
+    h.buffer_scoring_update(driving_style);
     let crossed = finish(&mut h, 11000);
+    assert!(h.listener.scoring_state.dirty.contains_key(&driving_style));
     assert!(!crossed.deleted().contains(&crash));
     assert!(!h.race().logics.contains_key(&Logic::Outro));
     assert!(!h.race().logics.contains_key(&Logic::Awards));
@@ -268,7 +271,10 @@ fn a_running_crash_finishes_before_outro_publication_without_delaying_finish_ran
     h.run(11250, vec![]);
     assert!(h.race().pending_outro.is_some());
     assert!(h.race().sequence.is_none());
+    assert!(h.listener.scoring_state.dirty.contains_key(&driving_style));
     let shown = h.run(11300, vec![]);
+    assert!(shown.deleted().contains(&driving_style));
+    assert!(!h.listener.scoring_state.dirty.contains_key(&driving_style));
     assert_eq!(
         shown.created().len(),
         7,

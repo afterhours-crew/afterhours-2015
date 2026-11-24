@@ -725,7 +725,30 @@ pub(super) fn drive_drift(
         // The contest ends on its timer, wherever the car is.
         Some(time) => {
             now = ((start + f64::from(time)) * 1000.) as u64 + 50;
+            // A successful drift can leave updates waiting on a scoring credit.
+            // Its persistence callback can arrive after the finish pass, before
+            // advance_scoring reconciles the retired score session.
+            let bank = 1;
+            assert!(h.listener.scoring_state.held.insert(bank));
+            for ghost in [score_ghost, h.participant] {
+                h.buffer_scoring_update(ghost);
+            }
             let delivered = step(&mut h, vec![], &mut run, &mut now);
+            assert!(delivered.deleted().contains(&score_ghost));
+            h.listener.release_award(bank);
+            let published: Vec<_> = h
+                .listener
+                .outbound
+                .sections
+                .drain(..)
+                .flat_map(|section| section.records)
+                .map(|record| record.id)
+                .collect();
+            assert_eq!(
+                published,
+                [h.participant],
+                "{id}: release only live updates"
+            );
             drift.slots = delivered
                 .calls()
                 .into_iter()

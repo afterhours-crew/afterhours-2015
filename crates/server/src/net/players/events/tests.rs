@@ -116,6 +116,24 @@ impl Harness {
             .owned_actor(HOST_SELECTOR as u8, fixture::PERSONA, self.participant)
             .unwrap()
     }
+    fn buffer_scoring_update(&mut self, ghost: u16) {
+        let update = self
+            .listener
+            .players
+            .objects()
+            .get(ghost)
+            .unwrap()
+            .current
+            .clone();
+        self.listener.scoring_state.dirty.insert(
+            ghost,
+            replication::Record {
+                id: ghost,
+                initial: None,
+                update,
+            },
+        );
+    }
     /// Deliver inputs at `now` and take everything queued for the session.
     fn run(&mut self, now: u64, inputs: Vec<Input>) -> Delivered {
         self.listener.event_state.inputs.extend(inputs);
