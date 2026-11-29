@@ -338,3 +338,83 @@ fn completion_keeps_running_race_cleanup_but_denies_restart_of_locked_variant() 
     assert!(h.world().get(game_mode).is_none());
     assert!(h.listener.scoring_state.pending_awards.is_empty());
 }
+
+/// A start area that no map trip retained is parted only by the transition
+/// out of free roam, not by its participant being absent from a pass.
+#[test]
+fn an_unretained_area_outside_free_roam_survives_idle_passes_and_still_starts() {
+    let mut h = Harness::new();
+    h.listener.outbound.rpcs.clear();
+    let (p, id) = (h.participant, h.content.record_id());
+    assert!(!h.listener.participants.in_free_roam().contains(&p));
+    assert!(h.listener.event_state.map_travel_car(p).is_none());
+    for now in [1000, 1100] {
+        let idle = h.run(now, vec![]);
+        assert!(
+            !idle
+                .rpcs
+                .iter()
+                .any(|r| matches!(r, HostRpc::WorldActivation(_))),
+            "no withdrawal without a departure"
+        );
+        assert!(idle.created().is_empty() && idle.deleted().is_empty());
+        assert!(!h.listener.event_state.active.contains(&p));
+        assert!(!h.listener.event_state.entries[&p].areas[&id].inside);
+    }
+    let entered = h.run(1200, vec![h.start_crossing(2)]);
+    assert_eq!(
+        entered.created().len(),
+        5,
+        "three start-area logics and two filters"
+    );
+    assert!(h.listener.event_state.entries[&p].areas[&id].inside);
+}
+
+/// The area a map trip retained is released once when the journey is gone
+/// while its participant is still out of free roam.
+#[test]
+fn a_map_trip_retained_area_is_released_when_its_journey_ends_outside_free_roam() {
+    let mut h = setup();
+    let (p, id) = (h.participant, h.content.record_id());
+    let request = restart::map_request(&h);
+    let Input::MapTravel {
+        site, destination, ..
+    } = request
+    else {
+        unreachable!()
+    };
+    let availability = event_logic::availability::map_volume_fixture(&h.content, site, destination);
+    h.listener.events = Some(Arc::new(
+        Catalog::new_gated(vec![h.content.as_ref().clone()], availability).unwrap(),
+    ));
+    h.listener.persistent = Some(saved(true, false));
+    let mut sent = Vec::new();
+    restart::zone_pass(&mut h, 1000, vec![], &mut sent);
+    sent.clear();
+    restart::zone_pass(&mut h, 5000, vec![request], &mut sent);
+    for now in [5100, 5200, 5300, 5400] {
+        restart::zone_pass(&mut h, now, vec![], &mut sent);
+    }
+    let ep = h
+        .world()
+        .scene_endpoint(
+            h.content.event().scene_content_key,
+            h.content.event().start_volume,
+        )
+        .unwrap();
+    let start_calls = |sent: &[HostRpc]| {
+        sent.iter()
+            .filter(|r| matches!(r, HostRpc::WorldActivation(n) if n.participant == Some(p) && (n.endpoint.scene, n.endpoint.selector) == ep))
+            .count()
+    };
+    assert!(!h.listener.event_state.active.contains(&p));
+    assert!(h.listener.event_state.entries[&p].areas.contains_key(&id));
+    assert_eq!(start_calls(&sent), 0, "held through the trip");
+    h.listener.event_state.restarts.remove(&p);
+    restart::zone_pass(&mut h, 5500, vec![], &mut sent);
+    assert!(!h.listener.event_state.active.contains(&p));
+    assert!(!h.listener.event_state.entries.contains_key(&p));
+    assert_eq!(start_calls(&sent), 1, "one withdrawal");
+    restart::zone_pass(&mut h, 5600, vec![], &mut sent);
+    assert_eq!(start_calls(&sent), 1);
+}

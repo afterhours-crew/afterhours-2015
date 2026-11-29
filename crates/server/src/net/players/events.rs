@@ -278,6 +278,9 @@ struct Entry {
     selected_children: BTreeMap<u32, [u16; 2]>,
     /// Retain the selection for delayed flag calls after race deletion.
     selected: Option<u32>,
+    /// Whether a map-trip departure kept start areas here. Only such an
+    /// entry is reconciled again while its participant is out of free roam.
+    retained: bool,
 }
 #[derive(Clone, Debug, Default)]
 struct Area {
@@ -912,8 +915,10 @@ impl PlayerListener {
             let mut left: BTreeSet<_> = state.active.difference(&active).copied().collect();
             // A retained filter can lose its input (or its journey) on a
             // later pass, while the participant is still out of free roam.
+            // Any other entry leaves only on the transition above.
             left.extend(state.entries.iter().filter_map(|(&p, entry)| {
                 (!active.contains(&p)
+                    && entry.retained
                     && entry.areas.keys().any(|id| {
                         state.map_travel_car(p).is_none()
                             || !catalog
@@ -925,6 +930,10 @@ impl PlayerListener {
             for &participant in &active {
                 if !state.entries.contains_key(&participant) && state.entries.len() >= MAX_ENTRIES {
                     return Err(replication::Error::Bound);
+                }
+                // Back in free roam, the next departure is a transition again.
+                if let Some(entry) = state.entries.get_mut(&participant) {
+                    entry.retained = false;
                 }
                 for content in catalog.iter() {
                     let subscribed = state
@@ -1583,6 +1592,7 @@ impl PlayerListener {
         // A late crossing for a released volume finds no area. Kept filters
         // still belong to this participant and keep their actual inside state.
         let retained = kept.areas.len();
+        kept.retained = retained > 0;
         state.entries.remove(&participant);
         if !kept.areas.is_empty() || !kept.selected_children.is_empty() {
             state.entries.insert(participant, kept);
