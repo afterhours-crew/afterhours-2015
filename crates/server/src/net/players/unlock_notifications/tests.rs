@@ -6,6 +6,9 @@ use nfs_content::messages::unlocks::{Delivery, Notification, Trigger};
 use nfs_services::persistent::key;
 use nfs_storage::{InventoryRepository, Timestamp};
 use nfs_world::participants::HostRpc;
+
+mod items_order;
+
 fn delivery() -> Delivery {
     Delivery {
         notifications: vec![
@@ -657,7 +660,7 @@ async fn a_rejected_completion_announcement_drops_its_held_offer_and_the_account
 }
 
 /// The world loop's own order on a sending session (`net.rs`: completed,
-/// poll, advance, start, queue_owned; a world tick in a pass without a
+/// poll, advance, start, queue_owned, announce; a world tick in a pass without a
 /// finished job): the completion calls leave in a poll before, or in the
 /// same poll as, the offer's Items file start record (E1026 flow 9: calls
 /// at 269.798 s, Items start at 269.891 s; both at 809.698 s), and the part
@@ -724,6 +727,7 @@ async fn on_the_session_the_completion_calls_leave_no_later_than_the_offers_item
             )));
         }
         crate::net::queue_owned(&mut f.listener, &mut host, clock, 1).unwrap();
+        assert!(exchanges.announce(&f.listener, &mut host, clock));
         if announced {
             assert!(f.listener.outbound.rpcs.is_empty());
             let (sent, queued) = host.rpc_progress();

@@ -16,6 +16,7 @@ use std::fmt;
 mod entry;
 mod files;
 mod motion;
+pub use files::{FILE_ORDER_WAIT_MS, FileRelease};
 
 fn rpc_message(rpc: crate::participants::HostRpc) -> frame::Message<'static> {
     use crate::participants::HostRpc;
@@ -195,6 +196,14 @@ pub enum Event {
     FileError {
         handler: u8,
         error: crate::files::sender::Error,
+    },
+    /// A file queued behind calls started without them (see
+    /// [`Host::queue_file_after_calls`]): its order is not guaranteed.
+    FileStartReleased {
+        handler: u8,
+        waited_ms: u64,
+        unsent_calls: usize,
+        reason: FileRelease,
     },
 
     ApplicationError(application::Error),
@@ -1079,7 +1088,23 @@ impl Host {
                 return out;
             }
         }
-        Self::poll_files(&mut self.files, application, link, now_ms, &mut out);
+        // A file queued behind calls starts after the flush below publishes
+        // them; every other file keeps its place ahead of that flush.
+        let held = Self::held_files(
+            &mut self.files,
+            (self.rpc_sent, self.replication_sent),
+            world.client_time_ready,
+            now_ms,
+            &mut out,
+        );
+        Self::poll_files(
+            &mut self.files,
+            held.map(|held| !held),
+            application,
+            link,
+            now_ms,
+            &mut out,
+        );
         let Some(initialized_ms) = world.initialized else {
             return out;
         };
@@ -1144,6 +1169,35 @@ impl Host {
             }
         }
         self.replication(now_ms, &mut out);
+        if held.contains(&true) {
+            // The flush published a held file's calls: its Start is the next
+            // host frame, ahead of the clock, time-sync, movement and
+            // acknowledgement frames of this poll. Officially the Start
+            // shares the completion's frame or follows it (E1026 flow 9).
+            let Stage::Running {
+                link,
+                application,
+                world,
+            } = &mut self.stage
+            else {
+                return out;
+            };
+            let still = Self::held_files(
+                &mut self.files,
+                (self.rpc_sent, self.replication_sent),
+                world.client_time_ready,
+                now_ms,
+                &mut out,
+            );
+            Self::poll_files(
+                &mut self.files,
+                [held[0] && !still[0], held[1] && !still[1]],
+                application,
+                link,
+                now_ms,
+                &mut out,
+            );
+        }
         self.replication_clock(now_ms, &mut out);
         let Stage::Running {
             link,

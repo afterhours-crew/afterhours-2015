@@ -3413,4 +3413,5 @@ fn queued_replication_bits_measure_what_the_host_admits() {
     const { assert!(MAX_REPLICATION_FRAME_BITS <= application::OUTBOUND_FRAME_BITS) };
 }
 
+mod file_order;
 mod loading;

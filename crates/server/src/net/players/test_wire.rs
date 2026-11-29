@@ -63,6 +63,18 @@ pub(super) fn session_host() -> nfs_world::session::Host {
 pub(super) fn session_with_world(
     listener: &super::PlayerListener,
 ) -> (nfs_world::session::Host, u64) {
+    let (host, _, clock) = session_with_world_and_client(listener);
+    (host, clock)
+}
+
+/// [`session_with_world`] with the client that can open the host's datagrams.
+pub(super) fn session_with_world_and_client(
+    listener: &super::PlayerListener,
+) -> (
+    nfs_world::session::Host,
+    nfs_world::session::testing::Client,
+    u64,
+) {
     use nfs_world::replication::Initial;
     let snapshot = listener.players.objects().snapshot();
     let levels: Vec<u16> = snapshot
@@ -72,7 +84,8 @@ pub(super) fn session_with_world(
             _ => None,
         })
         .collect();
-    let (mut host, mut clock) = nfs_world::session::testing::sending_host(levels);
+    let (mut host, client, mut clock) =
+        nfs_world::session::testing::sending_host_with_client(levels);
     for section in
         super::split_scenes(snapshot, nfs_world::application::OUTBOUND_FRAME_BITS - 104).unwrap()
     {
@@ -83,7 +96,7 @@ pub(super) fn session_with_world(
         host.poll(clock);
         assert!(clock < 10_000, "the world snapshot drains");
     }
-    (host, clock)
+    (host, client, clock)
 }
 
 /// What the flush refused: the queue, the session error and the held entry.

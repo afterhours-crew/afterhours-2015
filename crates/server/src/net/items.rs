@@ -1117,6 +1117,10 @@ pub(super) struct Exchanges {
     award_delivery: Option<(AwardRequest, Credited)>,
     story: JoinSet<(story::Request, Result<story::Committed, Error>)>,
     story_delivery: Option<(story::Request, story::Committed)>,
+    /// The first Items notification of an announced commit waits for the
+    /// session to hold the commit's calls (`announce`): everything the
+    /// listener produced before this barrier, since this clock time.
+    announced: Option<(super::players::outbound::Stamp, u64)>,
     pending: [Option<Completed>; 2],
     started: [Option<u64>; 2],
     /// A request's account job is in flight on this handler: its time is
@@ -1143,6 +1147,7 @@ impl Exchanges {
             award_delivery: None,
             story: JoinSet::new(),
             story_delivery: None,
+            announced: None,
             pending: [None, None],
             started: [None, None],
             answering: [false, false],
@@ -1181,8 +1186,13 @@ impl Exchanges {
             match listener.story_committed(request, committed.clone()) {
                 Ok(()) => {
                     // Notifications held back until the commit's world state
-                    // was announced (`announced_first`).
+                    // was announced (`announced_first`). The first one's
+                    // file is queued behind the announcement's calls
+                    // (`announce`); the others follow it one at a time.
                     if let Some((_, committed)) = self.story_delivery.take() {
+                        if !committed.notifications.is_empty() {
+                            self.announced = Some((listener.outbound.barrier(), now));
+                        }
                         self.notifications
                             .extend(committed.notifications.into_iter().map(|bytes| Completed {
                                 name: b"Items".to_vec(),
@@ -1758,9 +1768,71 @@ impl Exchanges {
     /// after the previous transfer completed (E926: an official level-up sent
     /// its notifications about 0.3 s apart).
     fn promote(&mut self) {
-        if self.pending[0].is_none() && self.started[0].is_none() {
+        if self.announced.is_none() && self.pending[0].is_none() && self.started[0].is_none() {
             self.pending[0] = self.notifications.pop_front();
         }
+    }
+    /// Queue the first Items notification of an announced commit behind the
+    /// commit's calls. Officially an objective's Items file starts in the
+    /// frame of its completion calls or in the next host frame, never before
+    /// (E1026 flow 9: 269.798/269.891 s, 809.698/809.698 s, and the Obj04
+    /// feedback and Items Start in one frame). The world loop runs this
+    /// after every pass that moves the listener's output into the session
+    /// and before the session's next poll, so the session takes the file
+    /// while it still holds those calls and sends its Start directly after
+    /// their frame (`Host::queue_file_after_calls`). Calls still waiting in
+    /// the listener keep the notification here, for at most
+    /// [`nfs_world::session::FILE_ORDER_WAIT_MS`]; then it takes the plain
+    /// path, its order no longer guaranteed.
+    pub(super) fn announce(
+        &mut self,
+        listener: &PlayerListener,
+        host: &mut Host,
+        now: u64,
+    ) -> bool {
+        let Some((barrier, since)) = self.announced else {
+            return true;
+        };
+        if self.failed {
+            return true;
+        }
+        let Some(reply) = self.notifications.front() else {
+            self.announced = None;
+            return true;
+        };
+        if self.pending[0].is_none()
+            && self.started[0].is_none()
+            && listener.outbound.passed(barrier)
+        {
+            match host.queue_file_after_calls(4, reply, now) {
+                Ok(()) => {
+                    self.started[0] = Some(now);
+                    self.notifications.pop_front();
+                    self.announced = None;
+                    return true;
+                }
+                Err(nfs_world::files::sender::Error::State) => {}
+                Err(error) => {
+                    warn!(
+                        connection = self.connection,
+                        ?error,
+                        "Items File queue failed"
+                    );
+                    return false;
+                }
+            }
+        }
+        let waited_ms = now.saturating_sub(since);
+        if waited_ms >= nfs_world::session::FILE_ORDER_WAIT_MS {
+            warn!(
+                connection = self.connection,
+                waited_ms,
+                outbound = ?listener.outbound.len(),
+                "Items notification released before its announcement's calls reached the session"
+            );
+            self.announced = None;
+        }
+        true
     }
     pub(super) fn advance(&mut self, host: &mut Host, events: &[Event], now: u64) -> bool {
         if self.failed {

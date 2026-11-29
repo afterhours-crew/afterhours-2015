@@ -199,6 +199,27 @@ impl Listener for Accept {
 /// (`Policy::assume_delivered`), so the host's own send pacing is the only
 /// limit on what it sends: one replication frame per interval, as live.
 pub fn sending_host(levels: impl IntoIterator<Item = u16>) -> (Host, u64) {
+    let (host, _, now) = sending_host_with_client(levels);
+    (host, now)
+}
+
+/// The handler mask of every host frame in one poll's datagrams, in send
+/// order (bit 1 messages, bit 2 movement, bit 3 replication, bits 4 and 5
+/// the two file handlers).
+pub fn host_masks(client: &Client, wires: &[Vec<u8>]) -> Vec<u8> {
+    host_frames(client, wires)
+        .into_iter()
+        .map(|(bytes, len)| {
+            let span = nfs_protocol::world::BitSpan::new(&bytes, 0, len).expect("frame span");
+            crate::frame::parse_prefix(span, crate::frame::Direction::FromHost)
+                .expect("host frame")
+                .mask
+        })
+        .collect()
+}
+
+/// [`sending_host`] with the constructed client that can open its datagrams.
+pub fn sending_host_with_client(levels: impl IntoIterator<Item = u16>) -> (Host, Client, u64) {
     let mut host = Host::new(
         codec(),
         Ids {
@@ -275,7 +296,7 @@ pub fn sending_host(levels: impl IntoIterator<Item = u16>) -> (Host, u64) {
         level: b"test/level/long-enough-for-two-chunks".to_vec(),
         identity: [4; 16],
     });
-    (host, now)
+    (host, client, now)
 }
 
 #[cfg(test)]

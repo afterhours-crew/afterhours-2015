@@ -1788,6 +1788,11 @@ pub async fn run_world<I: WorldIo>(
                     if let Err(end) = world_ticks(&mut listener, &mut host, &mut timing, io.now_ms(), connection) {
                         return end;
                     }
+                    // A tick's flush can hand the session an announcement's
+                    // calls: its Items file joins them before the poll.
+                    if !items.announce(&listener, &mut host, io.now_ms()) {
+                        return WorldEnd::Stopped;
+                    }
                     // Frames of this datagram carry its receive time.
                     let received_ms = io.now_ms();
                     listener.received_ms = Some(received_ms);
@@ -1799,6 +1804,9 @@ pub async fn run_world<I: WorldIo>(
                     timing.record(loop_timing::Stage::Receive, Instant::now());
                     if let Err(end) = world_ticks(&mut listener, &mut host, &mut timing, io.now_ms(), connection) {
                         return end;
+                    }
+                    if !items.announce(&listener, &mut host, io.now_ms()) {
+                        return WorldEnd::Stopped;
                     }
                     host.poll(io.now_ms())
                 }
@@ -1825,6 +1833,11 @@ pub async fn run_world<I: WorldIo>(
         if let Err(end) = queue_owned(&mut listener, &mut host, io.now_ms(), connection) {
             return end;
         }
+        // After the flush and before the next poll: an announced commit's
+        // Items file is queued while the session still holds its calls.
+        if !items.announce(&listener, &mut host, io.now_ms()) {
+            return WorldEnd::Stopped;
+        }
         let queue_ms = queue_started.elapsed().as_millis() as u64;
         timing.record(loop_timing::Stage::Queue, Instant::now());
         let send_started = Instant::now();
@@ -1843,6 +1856,21 @@ pub async fn run_world<I: WorldIo>(
                 Event::Application(application::Event::Queued { .. })
                 | Event::Application(application::Event::Duplicate) => {
                     debug!(connection, ?event, "world")
+                }
+                Event::FileStartReleased {
+                    handler,
+                    waited_ms,
+                    unsent_calls,
+                    reason,
+                } => {
+                    warn!(
+                        connection,
+                        handler,
+                        waited_ms,
+                        unsent_calls,
+                        ?reason,
+                        "file started without the calls queued ahead of it"
+                    );
                 }
                 other => info!(connection, event = ?other, "world"),
             }
