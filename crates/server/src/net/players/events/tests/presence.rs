@@ -518,3 +518,97 @@ fn the_join_creates_the_presence_logic_in_the_participants_section() {
     assert!(again.is_empty(), "{again:?}");
     assert_eq!(listener.presence.state.ghost(participant), Some(logic[0]));
 }
+
+/// Requalification K, R6/S5 (observed, official E1026: the host frame at
+/// 99,996 ms creates `racegamemode` and deletes twelve objects, among them
+/// `donutsoundlogic` 609; the next host frame with a replication section, at
+/// 100,088 ms, creates `eventstartinglogic` and carries the race bool. Ours,
+/// matrix amy-base: mode at 525,500 ms, the driving-style and donut sound
+/// deletions alone at 525,550 and 525,600 ms, the starting logics and the
+/// bool only at 525,650 ms). Every queued section or entry is one host
+/// frame: the start's own frame retires the free-roam donut sound, and the
+/// frame directly behind it creates the starting logics with the bool.
+#[test]
+fn the_race_bool_leaves_in_the_frame_directly_after_the_mode_frame() {
+    use super::restart::{Sent, flush};
+    let mut h = harness();
+    let asset = presence_content().asset();
+    tick(&mut h, 0, vec![]);
+    let ghost = presence_ghosts(&h, asset)[0];
+    let p = h.participant;
+    let crossing = h.start_crossing(2);
+    tick(&mut h, 1_000, vec![crossing]);
+    // A scene-owned participant logic stands in for the donut sound.
+    let creation = h
+        .content
+        .scene_logic_creation(names::IN_GAME_MODE, h.world(), p)
+        .unwrap();
+    let sound = h
+        .listener
+        .players
+        .spawn_entities(vec![creation], h.content.creation_content())
+        .unwrap()
+        .remove(0)
+        .id;
+    h.listener.set_collectible_sound(p, sound);
+    let area = h.listener.event_state.entries[&p].areas[&h.content.record_id()]
+        .area
+        .clone();
+    // The world loop: the event step, presence, then the flush, per tick.
+    let mut lane = Vec::new();
+    for (now, inputs) in [
+        (2_000, vec![logic(START, area[1])]),
+        (2_050, vec![]),
+        (2_100, vec![]),
+    ] {
+        h.listener.event_state.inputs.extend(inputs);
+        h.listener.advance_events(now).unwrap();
+        h.listener.advance_presence(now).unwrap();
+        for sent in flush(&mut h) {
+            match sent {
+                Sent::Section(section) => lane.push(Some(section)),
+                Sent::Entry(_) => lane.push(None),
+                Sent::Rpc(_) => {}
+            }
+        }
+    }
+    let gm = h.race().game_mode;
+    let mode = lane
+        .iter()
+        .position(|frame| {
+            frame
+                .as_ref()
+                .is_some_and(|s| s.records.iter().any(|r| r.id == gm && r.initial.is_some()))
+        })
+        .expect("the game mode's frame");
+    let frame = lane[mode].as_ref().unwrap();
+    assert!(frame.deleted.contains(&sound), "{:?}", frame.deleted);
+    for logic in &area {
+        assert!(frame.deleted.contains(logic), "start-area logic {logic}");
+    }
+    assert_eq!(h.listener.collectible_sound(p), None);
+    assert!(h.world().get(sound).is_none());
+    assert_eq!(
+        lane.iter()
+            .flatten()
+            .filter(|s| s.deleted.contains(&sound))
+            .count(),
+        1
+    );
+    let next = lane
+        .get(mode + 1)
+        .and_then(Option::as_ref)
+        .expect("a section directly after the mode frame");
+    assert_eq!(bools(&next.records, ghost), [(RACE_FIELD, true)]);
+    let starting = h.race().scene.clone();
+    assert!(!starting.is_empty());
+    for id in &starting {
+        assert!(
+            next.records
+                .iter()
+                .any(|r| r.id == *id && r.initial.is_some()),
+            "starting logic {id} is created with the bool"
+        );
+    }
+    assert_eq!(lane.len(), mode + 2, "no further frame in these ticks");
+}

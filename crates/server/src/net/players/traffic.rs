@@ -7,7 +7,7 @@ use nfs_world::participants::Stage;
 
 /// The world tick on which the time-driven state advances (the world loop's
 /// tick; the rival cohort rotates on the same grid).
-const WORLD_TICK_MS: u64 = crate::rival_content::population::COHORT_TICK_MS;
+pub(super) const WORLD_TICK_MS: u64 = crate::rival_content::population::COHORT_TICK_MS;
 /// Ticks caught up at most in one go: 30 s of world time.
 const MAX_TICK_CATCH_UP: u64 = 600;
 

@@ -13,6 +13,20 @@ fn story_finish(
     nfs_storage::MemoryRepository,
     nfs_storage::AccountId,
 ) {
+    story_finish_with(mode, None)
+}
+
+/// As `story_finish`; with `delay`, the result objective (30) has a main
+/// successor that its completion activates and that is a 10 s timer Delay
+/// (the installed Obj02 / Obj04 "Delay" after an opening sprint).
+fn story_finish_with(
+    mode: &str,
+    delay: Option<u64>,
+) -> (
+    Harness,
+    nfs_storage::MemoryRepository,
+    nfs_storage::AccountId,
+) {
     let mut event = fixture::event();
     event.categories = BTreeSet::from([91]);
     event.game_mode_id = mode.into();
@@ -24,8 +38,32 @@ fn story_finish(
         )
         .unwrap(),
     ));
+    let mut json = crate::progression::tests::combined();
+    if let Some(successor) = delay {
+        json["restoration"]["branches"][0]["objectives"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"id": successor, "active": {"completed": 30}}));
+        json["entities"]["branches"][0]["roles"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"kind": "objective", "id": successor}));
+        json["entities"]["content"]["profiles"][0]["serializers"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("rpc_flags"));
+    }
+    let delays = delay
+        .map(|objective| nfs_content::progression::delays::Delay {
+            objective,
+            duration: std::time::Duration::from_secs(10),
+        })
+        .into_iter()
+        .collect();
     let progression = Arc::new(
-        crate::progression::Content::from_json(&crate::progression::tests::combined())
+        crate::progression::Content::from_json(&json)
+            .unwrap()
+            .with_objective_delays(delays)
             .unwrap()
             .with_objective_results(vec![nfs_content::progression::results::Completion {
                 objective: 30,
@@ -207,8 +245,12 @@ fn commit_result(
         .unwrap()
 }
 
+/// E1026 flow 9, both opening sprints: the result's completion calls leave
+/// in the frame that ends the outro and creates the cooldown (269,798 and
+/// 809,698 ms). The result is handed to the worker at the outro's Stop, once,
+/// and its committed announcement waits for the outro's end.
 #[test]
-fn opening_story_is_submitted_with_the_cooldown_once_and_preserves_the_timer_origin() {
+fn opening_story_is_submitted_at_the_stop_once_and_announced_from_the_outros_end() {
     for (mode, _) in names::AMY_OPENING_SPRINTS {
         let (mut h, repository, account) = story_finish(mode);
         let award = h
@@ -221,8 +263,8 @@ fn opening_story_is_submitted_with_the_cooldown_once_and_preserves_the_timer_ori
         h.listener
             .event_credit_committed(h.participant, award.batch_id);
         let outro = h.race().sequence.unwrap().1;
-        h.run(8000, vec![logic(OUTRO_READY, outro)]);
-        assert!(h.listener.story_pending.is_empty());
+        // A full story queue holds the Stop back together with its
+        // submission; the same input is retried once the queue drains.
         let filler = crate::net::items::story::Request {
             participant: h.participant,
             player_index: 0,
@@ -230,27 +272,67 @@ fn opening_story_is_submitted_with_the_cooldown_once_and_preserves_the_timer_ori
             action: Action::Complete { objective: 30 },
         };
         h.listener.story_pending = std::iter::repeat_n(filler, MAX_PENDING).collect();
-        let blocked = h.run(8100, vec![h.completed(outro)]);
-        assert!(blocked.created().is_empty());
-        assert!(h.race().outro_story_ms.is_none());
-        assert!(h.race().sequence.is_some());
+        let blocked = h.run(7950, vec![logic(OUTRO_READY, outro)]);
+        assert!(blocked.rpcs.is_empty());
+        assert_eq!(h.race().sequence, Some((Sequence::Outro, outro, false)));
+        assert!(h.race().result_submitted_ms.is_none());
         h.listener.story_pending.clear();
-        let ended = h.run(8150, vec![]);
+        let stopped = h.run(8000, vec![]);
+        assert!(
+            stopped
+                .rpcs
+                .iter()
+                .any(|r| matches!(r, HostRpc::SequenceStop(stop) if stop.sequence == outro))
+        );
+        assert_eq!(h.race().sequence, Some((Sequence::Outro, outro, true)));
+        assert_eq!(h.race().result_submitted_ms, Some(8000));
+        assert!(h.race().outro_story_ms.is_none());
+        assert_eq!(h.listener.story_pending.len(), 1);
+        let request = h.listener.story_pending.pop_front().unwrap();
+        assert_eq!(request.action, Action::Complete { objective: 30 });
+        // The worker commits within the tick. The commit stays unannounced
+        // while the stopped outro runs, for this participant's result only
+        // and no longer than the outro's own completion deadline.
+        let completed = commit_result(&request, &repository, account);
+        h.listener.world_ms = 8050;
+        assert!(h.listener.story_announcement_held(&request));
+        let mut foreign = request.clone();
+        foreign.participant += 1;
+        assert!(!h.listener.story_announcement_held(&foreign));
+        let mut other = request.clone();
+        other.action = Action::Complete { objective: 20 };
+        assert!(!h.listener.story_announcement_held(&other));
+        h.listener.world_ms = 8000 + OUTRO_COMPLETION_MS;
+        assert!(h.listener.story_announcement_held(&request));
+        h.listener.world_ms = 8000 + OUTRO_COMPLETION_MS + 50;
+        assert!(!h.listener.story_announcement_held(&request));
+        // Announced then without the outro's end, it is a plain completion:
+        // no result is reported and the race keeps no timer origin.
+        assert!(
+            !h.listener
+                .event_story_reported(&request, &completed)
+                .unwrap()
+        );
+        // The client's completion ends the outro: the cooldown is created
+        // and the held announcement is released on that same tick.
+        h.listener.world_ms = 8100;
+        let ended = h.run(8100, vec![h.completed(outro)]);
         let &(cooldown_due, cooldown) = h.listener.event_state.cooldowns.back().unwrap();
         assert!(ended.created().contains(&cooldown));
-        assert_eq!(cooldown_due, 8150 + COOLDOWN_MS);
-        assert_eq!(h.race().outro_story_ms, Some(8150));
+        assert_eq!(cooldown_due, 8100 + COOLDOWN_MS);
+        assert_eq!(h.race().outro_story_ms, Some(8100));
+        assert_eq!(h.race().result_submitted_ms, Some(8000));
+        assert!(
+            h.listener.story_pending.is_empty(),
+            "the result is submitted once"
+        );
+        assert!(!h.listener.story_announcement_held(&request));
         assert!(!h.race().reporting_started && !h.race().awaiting_leave);
-        let request = h.listener.story_pending.pop_front().unwrap();
-        let completed = commit_result(&request, &repository, account);
-        h.listener.world_ms = 8200;
         assert!(
             h.listener
                 .event_story_reported(&request, &completed)
                 .unwrap()
         );
-        let mut foreign = request.clone();
-        foreign.participant += 1;
         assert!(
             !h.listener
                 .event_story_reported(&foreign, &completed)
@@ -258,11 +340,153 @@ fn opening_story_is_submitted_with_the_cooldown_once_and_preserves_the_timer_ori
         );
         h.run(8200, vec![h.leave()]);
         assert!(!h.race().awaiting_leave);
-        assert_eq!(h.listener.release_event_story(h.participant), Some(8150));
+        assert_eq!(h.listener.release_event_story(h.participant), Some(8100));
         h.run(8400, vec![]);
         assert!(h.race().reporting_started && h.race().awaiting_leave);
         assert!(h.listener.story_pending.is_empty());
         assert_eq!(h.listener.scoring_state.pending_awards.len(), 1);
+    }
+}
+
+/// A credit that commits between the Stop and the outro's end is submitted at
+/// that end, as before the Stop submission existed; nothing is held.
+#[test]
+fn an_opening_result_paid_after_the_stop_is_submitted_at_the_outros_end() {
+    for (mode, _) in names::AMY_OPENING_SPRINTS {
+        let (mut h, _, _) = story_finish(mode);
+        let award = h
+            .listener
+            .scoring_state
+            .pending_awards
+            .back()
+            .unwrap()
+            .clone();
+        let outro = h.race().sequence.unwrap().1;
+        h.run(8000, vec![logic(OUTRO_READY, outro)]);
+        assert_eq!(h.race().sequence, Some((Sequence::Outro, outro, true)));
+        assert!(h.race().result_submitted_ms.is_none());
+        assert!(h.listener.story_pending.is_empty());
+        h.listener
+            .event_credit_committed(h.participant, award.batch_id);
+        h.listener.world_ms = 8100;
+        let ended = h.run(8100, vec![h.completed(outro)]);
+        let &(cooldown_due, cooldown) = h.listener.event_state.cooldowns.back().unwrap();
+        assert!(ended.created().contains(&cooldown));
+        assert_eq!(cooldown_due, 8100 + COOLDOWN_MS);
+        assert_eq!(h.race().result_submitted_ms, Some(8100));
+        assert_eq!(h.race().outro_story_ms, Some(8100));
+        let request = h.listener.story_pending.pop_front().unwrap();
+        assert_eq!(request.action, Action::Complete { objective: 30 });
+        assert!(h.listener.story_pending.is_empty());
+        assert!(!h.listener.story_announcement_held(&request));
+    }
+}
+
+/// E1026 flow 9, Obj02 after the first opening sprint and Obj04 after the
+/// second: the Delay's expiry (progression s84 m0, s88 m2 and the phone
+/// invitation s106 m2) left one host frame before the cooldown's deletion
+/// (279,692 vs 279,793 ms; 819,593 vs 819,693 ms) and 9,894 / 9,895 ms after
+/// the completion calls, which shared the cooldown's creation frame (269,798
+/// and 809,698 ms). On the world tick: the expiry's transaction is handed
+/// over at the outro's end + 9,900 ms, announced on + 9,950 ms and the
+/// cooldown is deleted on + 10,000 ms.
+#[test]
+fn an_opening_results_delay_expires_one_tick_before_its_cooldown_is_deleted() {
+    const SUCCESSOR: u64 = 40;
+    const STOP: u64 = 8_000;
+    const END: u64 = 8_100;
+    for (mode, _) in names::AMY_OPENING_SPRINTS {
+        let (mut h, repository, account) = story_finish_with(mode, Some(SUCCESSOR));
+        // The objective timers run for a participant that has entered the
+        // world (`entered`).
+        enter_free_roam(&mut h.listener, h.participant);
+        let award = h
+            .listener
+            .scoring_state
+            .pending_awards
+            .back()
+            .unwrap()
+            .clone();
+        h.listener
+            .event_credit_committed(h.participant, award.batch_id);
+        let outro = h.race().sequence.unwrap().1;
+        // One world tick in the loop's order: the objective timers
+        // (`advance_sequences`), then the events.
+        fn tick(h: &mut Harness, now: u64, inputs: Vec<Input>) -> Delivered {
+            h.listener.advance_objective_timers(now).unwrap();
+            h.listener.world_ms = now;
+            h.run(now, inputs)
+        }
+        tick(&mut h, STOP - 50, vec![]);
+        tick(&mut h, STOP, vec![logic(OUTRO_READY, outro)]);
+        let request = h.listener.story_pending.pop_front().unwrap();
+        assert_eq!(request.action, Action::Complete { objective: 30 });
+        let completed = commit_result(&request, &repository, account);
+        tick(&mut h, STOP + 50, vec![]);
+        assert!(h.listener.story_announcement_held(&request));
+        // The outro's end: the cooldown's creation and the result's
+        // announcement share this tick.
+        let completion = h.completed(outro);
+        let ended = tick(&mut h, END, vec![completion]);
+        let &(cooldown_due, cooldown) = h.listener.event_state.cooldowns.back().unwrap();
+        assert!(ended.created().contains(&cooldown));
+        assert_eq!(cooldown_due, END + COOLDOWN_MS);
+        assert!(!h.listener.story_announcement_held(&request));
+        // `story_committed` for an accepted event result.
+        assert!(
+            h.listener
+                .event_story_reported(&request, &completed)
+                .unwrap()
+        );
+        let generation = completed.generation();
+        let ended_ms = h.listener.release_event_story(h.participant).unwrap();
+        assert_eq!(ended_ms, END);
+        h.listener
+            .objective_timers
+            .get_mut(&h.participant)
+            .expect("the participant's timers ran before the result")
+            .confirm_result(generation, PlayerListener::result_delay_origin(ended_ms));
+        h.listener.story_commit_ms = Some((generation, END));
+        h.listener.persistent = Some(Arc::new(completed));
+
+        let expiry = Action::Complete {
+            objective: SUCCESSOR,
+        };
+        let (mut handed, mut announced, mut deleted) = (None, None, None);
+        for now in (END + 50..=END + COOLDOWN_MS + 100).step_by(50) {
+            let delivered = tick(&mut h, now, vec![]);
+            if let Some(job) = h.listener.story_pending.pop_front() {
+                assert_eq!(job.action, expiry, "at {now}");
+                assert_eq!(job.participant, h.participant);
+                assert!(handed.replace((now, job)).is_none(), "handed over once");
+            }
+            // The Items worker announces a delivered commit on the first
+            // pass that does not hold it.
+            if let Some((_, job)) = &handed
+                && announced.is_none()
+                && !h.listener.story_announcement_held(job)
+            {
+                announced = Some(now);
+            }
+            if delivered.deleted().contains(&cooldown) {
+                assert!(deleted.replace(now).is_none(), "deleted once");
+            }
+        }
+        let (handed, _) = handed.expect("the Delay's expiry was handed to the worker");
+        let (announced, deleted) = (announced.unwrap(), deleted.unwrap());
+        assert_eq!(deleted, END + COOLDOWN_MS);
+        assert_eq!(
+            handed,
+            END + 9_900,
+            "one worker round trip before the deadline"
+        );
+        assert_eq!(announced, END + 9_950);
+        assert_eq!(announced + 50, deleted, "one tick before the cooldown goes");
+        assert!(announced < deleted);
+        // From the completion calls (the outro's end tick): inside the
+        // official 9,894..=10,000 ms with 50 ms to either bound.
+        assert_eq!(announced - END, 9_950);
+        assert!((9_894 + 50..=10_000 - 50).contains(&(announced - END)));
     }
 }
 

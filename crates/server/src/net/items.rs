@@ -1182,6 +1182,10 @@ impl Exchanges {
             && self.started.iter().all(Option::is_none)
             && self.notifications.is_empty()
             && let Some((request, committed)) = &self.story_delivery
+            // A commit whose world moment has not come (a result delay's
+            // expiry before its deadline, an opening sprint's result
+            // before its outro's end) stays here, durable and unannounced.
+            && !listener.story_announcement_held(request)
         {
             match listener.story_committed(request, committed.clone()) {
                 Ok(()) => {

@@ -194,6 +194,80 @@ impl PlayerListener {
         self.reconcile_collectible_sounds(content, &wanted)
     }
 
+    /// An event start retires the free-roam donut sound of each `started`
+    /// participant in the game mode's own frame, not one tick later through
+    /// the sound pass, which runs before the event step and so sees the
+    /// start only in the next tick and then takes a frame of its own
+    /// (observed, official: `donutsoundlogic` is deleted in the frame that
+    /// deletes the start-area logics in 38 of 38 event starts of the E1026,
+    /// E994 run 02, MRO, E1285, manu and spike-circuit decodes, race, drift,
+    /// time trial, touge and circuit; that frame creates the game mode in 29,
+    /// E1026 at 99,996, 396,304, 663,296, 918,094, 1,098,694 and 1,528,303 ms
+    /// and E994 run 02 at 95,893 and 275,790 ms, and is the frame before the
+    /// mode's in 9, E1026 at 1,734,806 ms and E994 run 02 at 153,495 ms.
+    /// Our step deletes the start-area logics in the mode's frame; ours
+    /// deleted the sound two frames after it, which put the event's starting
+    /// logics three frames behind the mode).
+    ///
+    /// The staged sounds are removed from `players`, the step's candidate
+    /// world; the caller deletes them with the step's deletions and calls
+    /// [`Self::commit_event_start_sounds`] when the step commits. A sound
+    /// that a waiting call names, or whose creation still waits in an entry,
+    /// stays with the sound pass: the step's section sorts ahead of both.
+    pub(super) fn stage_event_start_sounds(
+        &self,
+        players: &mut Players,
+        started: &BTreeSet<u16>,
+    ) -> Result<Vec<(u16, u16)>, replication::Error> {
+        if started.is_empty() || self.collectibles.sounds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let waiting: BTreeSet<u16> = self
+            .outbound
+            .rpcs
+            .iter()
+            .flat_map(|rpc| rpc.objects())
+            .chain(self.outbound.entries.iter().flat_map(|(section, calls)| {
+                section
+                    .records
+                    .iter()
+                    .map(|record| record.id)
+                    .chain(calls.iter().flat_map(|rpc| rpc.objects()))
+            }))
+            .collect();
+        let staged: Vec<(u16, u16)> = started
+            .iter()
+            .filter_map(|participant| {
+                let ghost = *self.collectibles.sounds.get(participant)?;
+                (players.objects().get(ghost).is_some() && !waiting.contains(&ghost))
+                    .then_some((*participant, ghost))
+            })
+            .collect();
+        let ghosts: Vec<u16> = staged.iter().map(|(_, ghost)| *ghost).collect();
+        players.remove_entities(&ghosts)?;
+        Ok(staged)
+    }
+
+    /// The step that staged these sounds committed its world.
+    pub(super) fn commit_event_start_sounds(&mut self, staged: &[(u16, u16)]) {
+        for (participant, ghost) in staged {
+            if self.collectibles.sounds.get(participant) == Some(ghost) {
+                self.collectibles.sounds.remove(participant);
+            }
+        }
+    }
+
+    /// The participant's free-roam donut sound, and a setter for tests of
+    /// other lanes that need one without the collectible content.
+    #[cfg(test)]
+    pub(super) fn collectible_sound(&self, participant: u16) -> Option<u16> {
+        self.collectibles.sounds.get(&participant).copied()
+    }
+    #[cfg(test)]
+    pub(super) fn set_collectible_sound(&mut self, participant: u16, ghost: u16) {
+        self.collectibles.sounds.insert(participant, ghost);
+    }
+
     fn reconcile_collectible_sounds(
         &mut self,
         content: &crate::collectibles::Content,

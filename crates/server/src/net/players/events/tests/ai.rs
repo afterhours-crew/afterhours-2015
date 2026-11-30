@@ -1117,6 +1117,56 @@ fn deletions_join_the_last_section_only_when_safe_and_within_the_frame() {
     assert_eq!(split[1].deleted, many);
 }
 
+/// `packing::joined`: deletions another producer queued behind the step
+/// (the event start's scoring retire) join the step's last frame under the
+/// rules of `pack_deletions`, and add to the deletions it already has.
+#[test]
+fn later_deletions_join_the_step_frame_only_when_safe_and_within_the_frame() {
+    use super::super::packing::joined;
+    let mut h = harness();
+    let created = h.run(1000, vec![h.start_crossing(2)]);
+    let record = created
+        .sections
+        .iter()
+        .flat_map(|s| &s.records)
+        .next()
+        .unwrap()
+        .clone();
+    let section = |setup, records: Vec<replication::Record>, deleted: Vec<u16>| Section {
+        float_bits: Some(0),
+        flag: true,
+        deleted,
+        setup,
+        records,
+    };
+    let packed = Some(Setup::Packed {
+        tag: None,
+        width: None,
+        axes: [None; 3],
+    });
+    let raw = Some(Setup::RawEscape([0; 3]));
+    for setup in [packed, raw] {
+        let last = section(setup, vec![record.clone()], vec![900]);
+        let merged = joined(&last, &[901, 900]).expect("joined");
+        assert_eq!(merged.deleted, [900, 901]);
+        assert_eq!(merged.records, last.records);
+        assert_eq!(merged.setup, setup);
+    }
+    // A deletion-only section takes more deletions.
+    let only = section(None, vec![], vec![900]);
+    assert_eq!(joined(&only, &[901]).unwrap().deleted, [900, 901]);
+    // Nothing to add; an empty or context-only section; a record of a
+    // deleted object; past the frame budget.
+    let last = section(packed, vec![record.clone()], vec![]);
+    assert_eq!(joined(&last, &[]), None);
+    assert_eq!(joined(&section(None, vec![], vec![]), &[900]), None);
+    let context = section(Some(Setup::ContextOnly), vec![record.clone()], vec![]);
+    assert_eq!(joined(&context, &[900]), None);
+    assert_eq!(joined(&last, &[record.id]), None);
+    let many: Vec<u16> = (1000..3000).collect();
+    assert_eq!(joined(&last, &many), None);
+}
+
 /// E1288 story-save 5.7.2: "out driving" is the Alive State, which the
 /// official `alivestateplb` keeps through race, drift and circuit events and
 /// drops at a reset; the out-driving span must not exclude an event hold.

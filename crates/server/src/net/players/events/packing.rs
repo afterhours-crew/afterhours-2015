@@ -51,3 +51,31 @@ pub(super) fn pack_deletions(mut sections: Vec<Section>, deleted: Vec<u16>) -> V
     sections.push(packed(Vec::new(), deleted));
     sections
 }
+
+/// `last` with `deleted` added to its deletions, when `last` is a host
+/// section that may carry them (records under a packed or raw setup, or
+/// deletions only; never a context-only or motion snapshot section), holds
+/// no record of a deleted object, and the result still fits the step's frame
+/// budget. For deletions another producer queued behind the step's last
+/// frame that the official host sends in that frame.
+pub(super) fn joined(last: &Section, deleted: &[u16]) -> Option<Section> {
+    if deleted.is_empty()
+        || (last.records.is_empty() && last.deleted.is_empty())
+        || last.setup == Some(Setup::ContextOnly)
+        || nfs_world::session::snapshots_only(last)
+        || last.records.iter().any(|r| deleted.contains(&r.id))
+    {
+        return None;
+    }
+    let mut merged = last.clone();
+    merged.deleted.extend(
+        deleted
+            .iter()
+            .copied()
+            .filter(|id| !last.deleted.contains(id)),
+    );
+    merged
+        .frame()
+        .is_ok_and(|w| w.len() <= nfs_world::application::OUTBOUND_FRAME_BITS - 104)
+        .then_some(merged)
+}

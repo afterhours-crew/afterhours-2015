@@ -872,3 +872,206 @@ fn telemetry_start_fires_once() {
         .collect();
     assert_eq!(fires, [telemetry_fire(second)]);
 }
+
+/// The AI fixture's driver with running free-roam scoring sessions (the
+/// constructed scoring participants live on scene 101) and a stand-in donut
+/// sound. Returns (harness, driving-style ghost, acquisition ghost, sound).
+fn scored_with_sound() -> (Harness, u16, u16, u16) {
+    use crate::scoring::Which;
+    use nfs_world::replication::sublevel::{Content, Kind, Profile, ordinary};
+    let mut h = super::ai::harness();
+    let p = h.participant;
+    let scenes = Content::new(vec![(101, Profile::new(false, &[Kind::Noop]).unwrap())]).unwrap();
+    let (key, profile) = scenes.profiles().next().unwrap();
+    let creation = ordinary::creation(
+        60,
+        key,
+        None,
+        Serial::new(0).unwrap(),
+        &ordinary::unpopulated(profile).unwrap(),
+        &scenes,
+    )
+    .unwrap();
+    h.listener
+        .players
+        .create_scenes(&[60], vec![creation], &scenes)
+        .unwrap();
+    h.listener.scoring = Some(Arc::new(
+        crate::scoring::tests::content_with_free_roam_cells(),
+    ));
+    h.listener.open_free_roam_scoring(p, 500).unwrap();
+    let running = |which: Which| {
+        h.listener.scoring_state.live[&p]
+            .entities
+            .iter()
+            .find(|e| e.which == which)
+            .map(|e| e.ghost)
+            .unwrap()
+    };
+    let (driving, acquisition) = (running(Which::Scoring), running(Which::Acquisition));
+    let creation = h
+        .content
+        .scene_logic_creation(names::IN_GAME_MODE, h.world(), p)
+        .unwrap();
+    let sound = h
+        .listener
+        .players
+        .spawn_entities(vec![creation], h.content.creation_content())
+        .unwrap()
+        .remove(0)
+        .id;
+    h.listener.set_collectible_sound(p, sound);
+    h.listener.outbound.sections.clear();
+    h.listener.outbound.rpcs.clear();
+    h.listener.outbound.entries.clear();
+    (h, driving, acquisition, sound)
+}
+
+/// The start prompt's area logics after the start volume's crossing.
+fn prompted(h: &mut Harness) -> Vec<u16> {
+    super::restart::step(h, 1_000, vec![h.start_crossing(2)]);
+    h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
+        .area
+        .clone()
+}
+
+fn lane_sections(sent: Vec<super::restart::Sent>) -> Vec<Option<Section>> {
+    use super::restart::Sent;
+    sent.into_iter()
+        .filter_map(|sent| match sent {
+            Sent::Section(section) => Some(Some(section)),
+            Sent::Entry(_) => Some(None),
+            Sent::Rpc(_) => None,
+        })
+        .collect()
+}
+
+/// Requalification K, R6/S5. Observed, official: the frame that deletes the
+/// start-area logics also deletes `drivingstylescoringparticipantlogic` and
+/// `donutsoundlogic` in 38 of 38 event starts of six decodes, and creates
+/// the game mode in 29 of them (E1026 host frames at 99,996, 396,304,
+/// 663,296, 918,094, 1,098,694 and 1,528,303 ms; E994 run 02 at 95,893 and
+/// 275,790 ms; the mode follows one frame later in 9, E1026 at 1,734,894 ms
+/// and E994 run 02 at 153,584 ms), and the starting
+/// logics follow in the next frame with a replication section (E1026
+/// 100,088 ms). Observed, ours (matrix amy-base): mode frame at 525,500 ms,
+/// the two deletions alone at 525,550 and 525,600 ms, starting logics at
+/// 525,650 ms. One queued section is one host frame, so both retirements
+/// belong to the step's own last section, the AI registration step's raw
+/// setup included.
+#[test]
+fn the_start_frame_retires_free_roam_scoring_and_the_donut_sound() {
+    use super::restart::step;
+    use crate::scoring::Which;
+    let (mut h, driving, acquisition, sound) = scored_with_sound();
+    let p = h.participant;
+    let area = prompted(&mut h);
+    let mut lane = lane_sections(step(&mut h, 2_000, vec![logic(START, area[1])]));
+    assert_eq!(h.race().phase, Phase::Intro);
+    let gm = h.race().game_mode;
+    let mode = lane
+        .iter()
+        .position(|frame| {
+            frame
+                .as_ref()
+                .is_some_and(|s| s.records.iter().any(|r| r.id == gm && r.initial.is_some()))
+        })
+        .expect("the game mode's frame");
+    let frame = lane[mode].clone().unwrap();
+    assert_eq!(frame.setup, Some(Setup::RawEscape([0; 3])), "AI step");
+    for gone in area.iter().chain([&driving, &sound]) {
+        assert!(
+            frame.deleted.contains(gone),
+            "{gone} is deleted in the mode frame: {:?}",
+            frame.deleted
+        );
+    }
+    assert!(
+        frame.frame().unwrap().len() <= nfs_world::application::OUTBOUND_FRAME_BITS - 104,
+        "one host frame"
+    );
+    assert_eq!(lane.len(), mode + 1, "nothing behind the mode frame");
+    // Both objects left the world and their lanes; acquisition runs on, and
+    // the retire still banks its zero group.
+    assert!(h.world().get(driving).is_none() && h.world().get(sound).is_none());
+    assert_eq!(h.listener.collectible_sound(p), None);
+    let live = &h.listener.scoring_state.live[&p];
+    assert!(live.entities.iter().all(|e| e.which != Which::Scoring));
+    assert!(live.entities.iter().any(|e| e.ghost == acquisition));
+    assert!(h.world().get(acquisition).is_some());
+    assert_eq!(h.listener.scoring_state.zero_banks.len(), 1);
+    // The next frame is the starting logics', one FOLLOW_MS later.
+    lane.extend(lane_sections(step(&mut h, 2_050, vec![])));
+    lane.extend(lane_sections(step(&mut h, 2_100, vec![])));
+    let starting = h.race().scene.clone();
+    assert!(!starting.is_empty());
+    let next = lane
+        .get(mode + 1)
+        .and_then(Option::as_ref)
+        .expect("a section directly after the mode frame");
+    for id in &starting {
+        assert!(
+            next.records
+                .iter()
+                .any(|r| r.id == *id && r.initial.is_some())
+        );
+    }
+    for gone in [driving, sound] {
+        assert_eq!(
+            lane.iter()
+                .flatten()
+                .filter(|s| s.deleted.contains(&gone))
+                .count(),
+            1,
+            "{gone} is deleted once"
+        );
+    }
+}
+
+/// The ordering guards of the start frame's retirements (`outbound`: a
+/// section sorts ahead of the calls of its flush epoch, and the session
+/// refuses a call naming a deleted object). A sound that a waiting call
+/// names stays for the sound pass; a scoring retire whose section carries
+/// records keeps a section of its own behind the mode frame.
+#[test]
+fn the_start_frame_leaves_a_named_sound_and_a_retire_with_records() {
+    use super::restart::step;
+    let (mut h, driving, _, sound) = scored_with_sound();
+    let p = h.participant;
+    let area = prompted(&mut h);
+    h.listener
+        .outbound
+        .push_rpc(HostRpc::Event(nfs_world::logic::Fire::single(
+            22,
+            None,
+            EntityRef {
+                ghost: sound,
+                entity: 1,
+            },
+        )));
+    let lane = lane_sections(step(&mut h, 2_000, vec![logic(START, area[1])]));
+    assert_eq!(h.race().phase, Phase::Intro);
+    assert_eq!(h.listener.collectible_sound(p), Some(sound));
+    assert!(h.world().get(sound).is_some());
+    assert!(lane.iter().flatten().all(|s| !s.deleted.contains(&sound)));
+    assert!(lane.iter().flatten().any(|s| s.deleted.contains(&driving)));
+
+    let (mut h, driving, acquisition, sound) = scored_with_sound();
+    let area = prompted(&mut h);
+    h.buffer_scoring_update(acquisition);
+    let lane = lane_sections(step(&mut h, 2_000, vec![logic(START, area[1])]));
+    let gm = h.race().game_mode;
+    let mode = lane
+        .iter()
+        .flatten()
+        .find(|s| s.records.iter().any(|r| r.id == gm && r.initial.is_some()))
+        .expect("the game mode's frame");
+    assert!(mode.deleted.contains(&sound));
+    assert!(!mode.deleted.contains(&driving));
+    let own = lane
+        .iter()
+        .flatten()
+        .find(|s| s.deleted.contains(&driving))
+        .expect("the retire's own section");
+    assert!(own.records.iter().any(|r| r.id == acquisition));
+}

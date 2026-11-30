@@ -671,3 +671,298 @@ fn two_players_restart_isolation() {
     assert!(h.listener.world_volumes.member(b, spot()));
     assert_eq!(states(&h, a, true), [2]);
 }
+
+/// Requalification K, restart D1 (official E994 row 7001: one host frame
+/// creates loading screen 875, input lock 874, freeroamstats 873, voice
+/// suppression 872 and cooldown 871 and deletes the event logics and the
+/// Alive-gated objects; R2 of the specification, 4/4 relocation starts).
+/// The choice's presentation changes, event-logic deletions and cooldown
+/// share the section that creates lock, loading and voip; only the route
+/// release and the fade events stay in the entry behind the pass's calls.
+#[test]
+fn restart_choice_frame_holds_the_presentation_with_lock_loading_and_voip() {
+    let mut h = started();
+    configure(&mut h);
+    let p = h.participant;
+    let assets = membership(&mut h, Default::default(), &[p]);
+    h.run(4900, vec![]);
+    let target = h.race().logics[&Logic::Restart];
+    let logics: Vec<u16> = h.race().logics.values().copied().collect();
+    let group = h.race().route.as_ref().unwrap().pacing().unwrap();
+    let hud = h.listener.logic_ghosts[&p].clone();
+    assert_eq!(hud.keys().copied().collect::<Vec<_>>(), [21, 22, 23, 24]);
+    let chosen = h.run(5000, vec![logic(RESTART, target)]);
+    let loading = ghost(&h, assets[LOADING]).unwrap();
+    let frame = chosen
+        .sections
+        .iter()
+        .find(|s| s.records.iter().any(|r| r.id == loading))
+        .expect("the loading screen's section");
+    let created = |id: u16| {
+        frame
+            .records
+            .iter()
+            .any(|r| r.id == id && r.initial.is_some())
+    };
+    assert!(created(ghost(&h, assets[LOCK]).unwrap()), "lock");
+    assert!(created(ghost(&h, assets[VOIP]).unwrap()), "voip");
+    let roles = &h.listener.logic_ghosts[&p];
+    assert_eq!(roles.keys().copied().collect::<Vec<_>>(), [18, 19, 20, 21]);
+    for (capture, role) in roles {
+        assert!(created(*role), "role {capture}");
+    }
+    let cooldown = h.listener.event_state.cooldowns.back().unwrap().1;
+    assert!(created(cooldown), "cooldown");
+    for old in hud.values().chain(&logics) {
+        assert!(frame.deleted.contains(old), "{old} deleted in the frame");
+    }
+    // The entry keeps the route release and the fades.
+    assert_eq!(chosen.entries.len(), 1);
+    let (behind, fades) = &chosen.entries[0];
+    assert!(behind.deleted.contains(&group));
+    assert!(behind.records.iter().all(|r| r.initial.is_none()));
+    assert!(
+        !behind
+            .deleted
+            .iter()
+            .any(|g| logics.contains(g) || hud.values().any(|h| h == g))
+    );
+    assert!(
+        fades
+            .iter()
+            .any(|rpc| matches!(rpc, HostRpc::Event(fire) if fire.event() == 22))
+    );
+    // A call another producer left waiting names one of the event logics
+    // (queued earlier in the tick, it sorts behind this pass's section):
+    // that logic's deletion stays in the entry, behind every call.
+    let mut waiting = started();
+    configure(&mut waiting);
+    let driver = waiting.participant;
+    membership(&mut waiting, Default::default(), &[driver]);
+    waiting.run(4900, vec![]);
+    let target = waiting.race().logics[&Logic::Restart];
+    let leave = waiting.race().logics[&Logic::Leave];
+    waiting
+        .listener
+        .outbound
+        .push_rpc(HostRpc::Event(nfs_world::logic::Fire::single(
+            22,
+            None,
+            EntityRef {
+                ghost: leave,
+                entity: 1,
+            },
+        )));
+    let chosen = waiting.run(5000, vec![logic(RESTART, target)]);
+    let in_sections = |id: u16| chosen.sections.iter().any(|s| s.deleted.contains(&id));
+    assert!(!in_sections(leave) && in_sections(target));
+    assert!(chosen.entries[0].0.deleted.contains(&leave));
+    // An abandon is unchanged: no entry, everything in the pass's section.
+    let mut other = started();
+    configure(&mut other);
+    let leave = other.race().logics[&Logic::Leave];
+    let left = other.run(5000, vec![logic(LEAVE, leave)]);
+    assert!(left.entries.is_empty());
+    assert!(left.deleted().contains(&leave));
+}
+
+fn update(id: u16) -> replication::Record {
+    use nfs_world::replication::{Update, player_view};
+    replication::Record {
+        id,
+        initial: None,
+        update: Update::PlayerView(player_view::Update {
+            base: None,
+            view: None,
+        }),
+    }
+}
+
+/// The split's ordering rules on constructed changes (E1282 ordering,
+/// `outbound`): an object the choice deletes stays behind when one of the
+/// choice's calls or fade events names it, and an object the racers'
+/// changes touch keeps all its records in production order behind them.
+#[test]
+fn restart_choice_split_keeps_named_and_shared_objects_behind_the_calls() {
+    use crate::net::players::events::restart::{Changes, Choice};
+    let fire = nfs_world::logic::Fire::single(
+        22,
+        None,
+        EntityRef {
+            ghost: 12,
+            entity: 1,
+        },
+    );
+    let call = HostRpc::SequenceStop(Stop {
+        sequence: 40,
+        serial: Serial::new(1).unwrap(),
+    });
+    let choice = Choice::split(
+        crate::garage_logic::Output {
+            records: vec![update(10), update(30)],
+            deleted: vec![11, 12],
+            events: vec![fire],
+        },
+        Changes {
+            records: vec![update(20), update(30)],
+            deleted: vec![21, 40],
+        },
+        Changes {
+            records: vec![update(30)],
+            deleted: vec![31],
+        },
+        &[call],
+    );
+    let ids = |records: &[replication::Record]| records.iter().map(|r| r.id).collect::<Vec<_>>();
+    assert_eq!(ids(&choice.frame.records), [10, 20]);
+    assert_eq!(choice.frame.deleted, [11, 21]);
+    let (behind, events) = &choice.behind;
+    // 30: presentation, racers, exit, in that order; 12 and 40 are named.
+    assert_eq!(ids(&behind.records), [30, 30, 30]);
+    assert_eq!(behind.deleted, [12, 31, 40]);
+    assert_eq!(events.len(), 1);
+}
+
+/// Requalification K, restart D3 (official E994 row 7001: the
+/// drivingdataacquisition object is deleted in the choice frame; one
+/// official sample). The choice pass retires the participant's data
+/// acquisition itself and its deletion joins the choice's own section (one
+/// queued section is one host frame), not a section of the scoring pass,
+/// which waits for the choice's entry. The event's own session stays with
+/// the scoring pass; an abandon keeps acquisition (E994 196.100 s). An
+/// acquisition that a waiting call names stays with the scoring pass too:
+/// its deletion would leave ahead of that call, which the session refuses.
+#[test]
+fn restart_choice_pass_retires_data_acquisition() {
+    use crate::scoring::Which;
+    use nfs_world::replication::sublevel::{Content, Kind, Profile, ordinary};
+    // The AI fixture's driver has a replicated car, which scoring samples.
+    let scored = || {
+        let mut h = super::ai::harness();
+        super::ai::race(&mut h);
+        configure(&mut h);
+        let p = h.participant;
+        // The constructed scoring participants live on scene 101.
+        let scenes =
+            Content::new(vec![(101, Profile::new(false, &[Kind::Noop]).unwrap())]).unwrap();
+        let (key, profile) = scenes.profiles().next().unwrap();
+        let creation = ordinary::creation(
+            60,
+            key,
+            None,
+            Serial::new(0).unwrap(),
+            &ordinary::unpopulated(profile).unwrap(),
+            &scenes,
+        )
+        .unwrap();
+        h.listener
+            .players
+            .create_scenes(&[60], vec![creation], &scenes)
+            .unwrap();
+        h.listener.scoring = Some(Arc::new(
+            crate::scoring::tests::content_with_free_roam_cells(),
+        ));
+        h.listener.open_free_roam_scoring(p, 4_000).unwrap();
+        h.listener.outbound.sections.clear();
+        h.listener.outbound.rpcs.clear();
+        h
+    };
+    let running = |h: &Harness, which: Which| {
+        h.listener
+            .scoring_state
+            .live
+            .get(&h.participant)
+            .and_then(|live| live.entities.iter().find(|e| e.which == which))
+            .map(|e| e.ghost)
+    };
+    let mut h = scored();
+    let acquisition = running(&h, Which::Acquisition).expect("acquisition");
+    let driving = running(&h, Which::Scoring).expect("driving style");
+    let target = h.race().logics[&Logic::Restart];
+    h.listener
+        .event_state
+        .inputs
+        .push_back(logic(RESTART, target));
+    h.listener.advance_events(5000).unwrap();
+    assert_eq!(running(&h, Which::Acquisition), None);
+    assert!(h.world().get(acquisition).is_none());
+    assert_eq!(
+        running(&h, Which::Scoring),
+        Some(driving),
+        "the other sessions stay with the scoring pass"
+    );
+    assert!(h.listener.scoring_state.zero_banks.is_empty());
+    assert!(h.listener.scoring_state.pending_awards.is_empty());
+    assert_eq!(h.listener.outbound.entries.len(), 1);
+    // The deletion is in the choice's own section, the frame that deletes
+    // the request's logic: before any call and before the entry.
+    let sent = super::restart::flush(&mut h);
+    let position = |what: &dyn Fn(&Sent) -> bool| sent.iter().position(what);
+    let deleted = position(&|s| matches!(s, Sent::Section(s) if s.deleted.contains(&acquisition)))
+        .expect("acquisition deleted in the choice pass");
+    let choice = position(&|s| matches!(s, Sent::Section(s) if s.deleted.contains(&target)))
+        .expect("the choice section");
+    let entry = position(&|s| matches!(s, Sent::Entry(_))).expect("the entry");
+    let call = position(&|s| matches!(s, Sent::Rpc(_))).unwrap_or(entry);
+    assert!(
+        choice == deleted && deleted < call && deleted < entry,
+        "{choice} {deleted} {call} {entry}"
+    );
+    assert_eq!(
+        sent.iter()
+            .filter(|s| matches!(s, Sent::Section(s) if s.deleted.contains(&acquisition)))
+            .count(),
+        1
+    );
+    // A call still waiting that names the acquisition object (queued by
+    // this tick's scoring pass, say) keeps it for the scoring pass.
+    let mut named = scored();
+    let kept = running(&named, Which::Acquisition).unwrap();
+    named
+        .listener
+        .outbound
+        .push_rpc(HostRpc::Event(nfs_world::logic::Fire::single(
+            22,
+            None,
+            EntityRef {
+                ghost: kept,
+                entity: 1,
+            },
+        )));
+    let target = named.race().logics[&Logic::Restart];
+    named
+        .listener
+        .event_state
+        .inputs
+        .push_back(logic(RESTART, target));
+    named.listener.advance_events(5000).unwrap();
+    assert_eq!(running(&named, Which::Acquisition), Some(kept));
+    assert!(named.world().get(kept).is_some());
+    assert!(
+        !named
+            .listener
+            .outbound
+            .sections
+            .iter()
+            .any(|s| s.deleted.contains(&kept))
+    );
+    // An acquisition started in the choice's own tick is left to the
+    // scoring pass, so its creation never meets its deletion in one flush.
+    let mut same_tick = scored();
+    let p = same_tick.participant;
+    let live = same_tick.listener.scoring_state.live.get_mut(&p).unwrap();
+    for entity in &mut live.entities {
+        entity.started_ms = 5000;
+    }
+    let kept = running(&same_tick, Which::Acquisition).unwrap();
+    let target = same_tick.race().logics[&Logic::Restart];
+    same_tick.run(5000, vec![logic(RESTART, target)]);
+    assert_eq!(running(&same_tick, Which::Acquisition), Some(kept));
+    // An abandon keeps it.
+    let mut abandoned = scored();
+    let kept = running(&abandoned, Which::Acquisition).unwrap();
+    let leave = abandoned.race().logics[&Logic::Leave];
+    abandoned.run(5000, vec![logic(LEAVE, leave)]);
+    assert_eq!(running(&abandoned, Which::Acquisition), Some(kept));
+    assert!(abandoned.world().get(kept).is_some());
+}

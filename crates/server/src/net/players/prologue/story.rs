@@ -641,10 +641,10 @@ impl PlayerListener {
         }
         self.story_pending.extend(licensed);
         if event_reported
-            && let Some(origin) = self.release_event_story(request.participant)
+            && let Some(outro_ended_ms) = self.release_event_story(request.participant)
             && let Some(timers) = self.objective_timers.get_mut(&request.participant)
         {
-            timers.confirm_result(generation, origin);
+            timers.confirm_result(generation, Self::result_delay_origin(outro_ended_ms));
         }
         Ok(())
     }

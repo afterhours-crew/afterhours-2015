@@ -8,7 +8,57 @@ use crate::{
     progression::Branch,
 };
 
+/// How long before the frame of an event result's completion calls the
+/// delay it activates starts: one host frame. Official E1026 flow 9, 2 of 2
+/// opening sprints: the delay ran from the host frame before the one that
+/// carried the completion calls and the cooldown's creation (269,691 ms for
+/// 269,798 ms; 809,593 ms for 809,698 ms), so the expiry left 9,894 /
+/// 9,895 ms after those calls and one frame before the cooldown's deletion.
+/// A host frame here is one world tick; with the official 100 ms frame the
+/// expiry would leave 9,900 ms after the calls, 6 ms inside the observed
+/// minimum.
+const RESULT_DELAY_ORIGIN_LAG_MS: u64 = super::traffic::WORLD_TICK_MS;
+/// How long before its deadline a result delay's expiry is handed to the
+/// account worker: one world tick, the worker's round trip (a job taken on
+/// one pass is delivered on the next). The session holds the committed
+/// announcement until the deadline's tick (`story_announcement_held`), so
+/// the expiry's calls are produced on that tick like any other output of
+/// it, not one pass later. Officially the expiry left in the frame the
+/// delay ended in (279,692 = 269,691 + 10,001 ms). Independent of
+/// `RESULT_DELAY_ORIGIN_LAG_MS`: this moves the transaction, not the
+/// deadline.
+const RESULT_DELAY_COMMIT_LEAD_MS: u64 = super::traffic::WORLD_TICK_MS;
+
 impl PlayerListener {
+    /// The clock of the delays an event result activates, from the world
+    /// tick on which the result's outro ended (the cooldown's creation).
+    pub(super) fn result_delay_origin(
+        outro_ended_ms: u64,
+    ) -> crate::progression::timers::ResultOrigin {
+        crate::progression::timers::ResultOrigin {
+            origin_ms: outro_ended_ms.saturating_sub(RESULT_DELAY_ORIGIN_LAG_MS),
+            commit_lead_ms: RESULT_DELAY_COMMIT_LEAD_MS,
+        }
+    }
+    /// Whether the committed story step of `request` waits for its world
+    /// moment before the connection announces it. The commit is durable
+    /// either way; the Items worker keeps the delivery and starts no other
+    /// job meanwhile. Two bounded cases:
+    ///
+    /// - a result delay's expiry handed over ahead of its deadline: until
+    ///   that deadline's tick (at most `RESULT_DELAY_COMMIT_LEAD_MS`);
+    /// - an opening sprint's result submitted at its outro's Stop: until
+    ///   the outro ends (`event_result_held`; the client's completion, or
+    ///   the completion deadline after the Stop).
+    pub(in crate::net) fn story_announcement_held(&self, request: &Request) -> bool {
+        let Some(objective) = request.action.completed_objective() else {
+            return false;
+        };
+        self.objective_timers
+            .get(&request.participant)
+            .is_some_and(|timers| timers.announcement_held(objective, self.world_ms))
+            || self.event_result_held(request.participant, objective)
+    }
     pub(super) fn advance_objective_timers(
         &mut self,
         world_ms: u64,
@@ -75,8 +125,10 @@ impl PlayerListener {
             // Officially a Delay's expiry sends the next objective's
             // activation calls and its phone invitation in one world frame
             // (E1026 flow 9, 279,692 and 819,593 ms). The invitation is
-            // chosen here, at the expiry tick, and rides the completion's
-            // own worker job, so one commit announces both. Every path:
+            // chosen here, when the expiry's transaction is handed over
+            // (the deadline, or a result delay's commit lead before it),
+            // and rides the completion's own worker job, so one commit
+            // announces both. Every path:
             // - invitation follows: the worker commits the completion,
             //   then the invitation (its objective now active), and returns
             //   that snapshot; `story_committed` announces activation,
@@ -387,6 +439,144 @@ mod tests {
                 .advance_from(definitions, generation, None, start + 10_000, active, 1)
                 .unwrap(),
             [30]
+        );
+    }
+
+    /// E1026 flow 9, 2 of 2 opening sprints: a delay that the participant's
+    /// own event result activates ran from one host frame before the frame
+    /// of the completion calls (269,691 for 269,798 ms; 809,593 for
+    /// 809,698 ms) and its expiry left in the frame it ended in. With the
+    /// result's outro ended on tick `end`: the expiry's transaction is
+    /// handed to the worker on 'end + 9,900' (one round trip ahead), its
+    /// committed announcement is held until 'end + 9,950', and a delay
+    /// armed by any other commit keeps the full 10 s and is never held.
+    #[tokio::test]
+    async fn a_result_delays_expiry_is_committed_a_tick_early_and_announced_on_its_deadline() {
+        let (mut listener, participant, _) = super::super::prologue::tests::setup();
+        let (repository, account, _) = crate::progression::tests::local();
+        let repository = Arc::new(repository);
+        let progression = Arc::new(
+            crate::progression::Content::from_json(&crate::progression::tests::combined())
+                .unwrap()
+                .with_objective_delays(vec![nfs_content::progression::delays::Delay {
+                    objective: 30,
+                    duration: Duration::from_secs(10),
+                }])
+                .unwrap(),
+        );
+        let tables = Arc::new(crate::progression::tests::tables());
+        let profile = crate::net::items::Service::new(
+            repository.clone(),
+            Arc::new(nfs_world::items::InventoryCatalog::new([], vec![]).unwrap()),
+        )
+        .with_persistent(tables.clone())
+        .bind(account);
+        let mut request = Request {
+            participant,
+            player_index: 0,
+            progression: progression.clone(),
+            action: Action::Complete { objective: 10 },
+        };
+        let loaded = profile
+            .story_for_test(&request, Timestamp(10))
+            .await
+            .unwrap()
+            .loaded;
+        listener.progression = Some(progression.clone());
+        listener.persistent = Some(loaded.clone());
+        let restored = progression
+            .catalog
+            .restore(&loaded, progression.settings)
+            .unwrap();
+        let scene = listener.players.objects().scene(909).unwrap();
+        for branch in [Branch::Intro, Branch::Main] {
+            let creation = progression
+                .construction
+                .build(
+                    branch,
+                    restored.branch(branch),
+                    participant,
+                    scene,
+                    |_, _| {
+                        Some(crate::progression::entities::SceneEndpoint {
+                            ghost: scene,
+                            selector: 1,
+                        })
+                    },
+                )
+                .unwrap();
+            listener
+                .players
+                .spawn_entities(vec![creation], progression.construction.content())
+                .unwrap();
+        }
+        // The tick on which the result's outro ends and its commit is
+        // announced; the timers saw the earlier generation on it.
+        let end = listener.world_ms;
+        listener.advance_objective_timers(end).unwrap();
+        request.action = Action::Complete { objective: 20 };
+        let committed = profile
+            .story_for_test(&request, Timestamp(11))
+            .await
+            .unwrap();
+        let generation = committed.loaded.generation();
+        listener.story_committed(&request, committed).unwrap();
+        // What `story_committed` does for an accepted event result.
+        listener
+            .objective_timers
+            .get_mut(&participant)
+            .unwrap()
+            .confirm_result(generation, PlayerListener::result_delay_origin(end));
+        let expiry = Request {
+            participant,
+            player_index: 0,
+            progression: progression.clone(),
+            action: Action::Complete { objective: 30 },
+        };
+        let handed = |listener: &PlayerListener| {
+            listener
+                .story_pending
+                .iter()
+                .any(|r| r.action == expiry.action)
+        };
+        for tick in (end + 50..end + 9_900).step_by(50) {
+            listener.advance_objective_timers(tick).unwrap();
+            listener.world_ms = tick;
+            assert!(!handed(&listener), "handed over early at {tick}");
+            assert!(!listener.story_announcement_held(&expiry));
+        }
+        listener.advance_objective_timers(end + 9_900).unwrap();
+        listener.world_ms = end + 9_900;
+        assert!(handed(&listener));
+        assert!(
+            listener.story_announcement_held(&expiry),
+            "committed, not announced"
+        );
+        // Only this participant's expiry of this objective waits.
+        let mut other = expiry.clone();
+        other.action = Action::Complete { objective: 20 };
+        assert!(!listener.story_announcement_held(&other));
+        other = expiry.clone();
+        other.participant += 1;
+        assert!(!listener.story_announcement_held(&other));
+        other = expiry.clone();
+        other.action = Action::Message {
+            hash: 1,
+            manager: crate::messages::Manager::Normal,
+        };
+        assert!(!listener.story_announcement_held(&other));
+        // The deadline's tick, one tick before a cooldown created on `end`
+        // is deleted ('end + 10,000'): announced, and not handed over again.
+        listener.advance_objective_timers(end + 9_950).unwrap();
+        listener.world_ms = end + 9_950;
+        assert!(!listener.story_announcement_held(&expiry));
+        assert_eq!(
+            listener
+                .story_pending
+                .iter()
+                .filter(|r| r.action == expiry.action)
+                .count(),
+            1
         );
     }
 }

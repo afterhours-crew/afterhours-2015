@@ -277,3 +277,101 @@ fn departure_positions_carry_the_current_position() {
         assert_eq!(position(&exits, &h, gm, p), Some((3, false)), "{event}");
     }
 }
+
+/// Regression (requalification K, restart D1; official E994 row 7001 and
+/// R2 of the restart-rest specification, 4/4 relocation starts: the lock,
+/// loading-screen and voice-suppression creations and the Alive-gated
+/// deletions share one host frame, while the racers' 55 departure calls
+/// drain over rows 7001-7016). Ours held the event logics' and the
+/// presentation's deletions and the cooldown behind those calls, 200 ms
+/// after the lock's creation. The choice's own changes now leave in the
+/// pass's section, ahead of every departure call; the racers' cars and
+/// actors still follow all of their calls (E1282 ordering).
+#[test]
+fn restart_choice_changes_do_not_wait_for_the_departure_calls() {
+    use super::restart::{Sent, flush};
+    let mut h = harness();
+    race(&mut h);
+    super::restart::configure(&mut h);
+    let p = h.participant;
+    let gm = h.race().game_mode;
+    let members = h.race().ai.as_ref().unwrap().racers.members.clone();
+    assert!(!members.is_empty());
+    publish_positions(&mut h);
+    let target = h.race().logics[&Logic::Restart];
+    let logics: Vec<u16> = h.race().logics.values().copied().collect();
+    // The presentation roles the relocation replaces (constructed fixture).
+    let hud: Vec<u16> = h.listener.logic_ghosts[&p].values().copied().collect();
+    assert!(!hud.is_empty());
+    h.listener.outbound.rpcs.clear();
+    h.listener
+        .event_state
+        .inputs
+        .push_back(logic(RESTART, target));
+    h.listener.advance_events(5000).unwrap();
+    let sections: Vec<Section> = h.listener.outbound.sections.iter().cloned().collect();
+    let entries: Vec<(Section, Vec<HostRpc>)> =
+        h.listener.outbound.entries.iter().cloned().collect();
+    let cooldown = h.listener.event_state.cooldowns.back().unwrap().1;
+    let roles: Vec<u16> = h.listener.logic_ghosts[&p].values().copied().collect();
+    let frame_deleted: Vec<u16> = sections.iter().flat_map(|s| s.deleted.clone()).collect();
+    let frame_created: Vec<u16> = sections
+        .iter()
+        .flat_map(|s| &s.records)
+        .filter(|r| r.initial.is_some())
+        .map(|r| r.id)
+        .collect();
+    for ghost in logics.iter().chain(&hud) {
+        assert!(frame_deleted.contains(ghost), "{ghost} in the choice frame");
+    }
+    assert!(frame_created.contains(&cooldown), "cooldown");
+    for role in &roles {
+        assert!(frame_created.contains(role), "new role {role}");
+    }
+    assert_eq!(entries.len(), 1);
+    let (behind, fades) = &entries[0];
+    assert!(
+        !fades.is_empty() && fades.iter().all(|rpc| matches!(rpc, HostRpc::Event(_))),
+        "the fade events stay with the entry"
+    );
+    for member in &members {
+        for ghost in [member.ids.actor, member.ids.vehicle] {
+            assert!(behind.deleted.contains(&ghost), "{ghost} behind the calls");
+            assert!(!frame_deleted.contains(&ghost));
+        }
+    }
+    assert!(
+        !behind
+            .deleted
+            .iter()
+            .any(|g| logics.contains(g) || hud.contains(g)),
+        "nothing of the choice frame waits"
+    );
+    // Flush order: the choice's sections, every departure call, the entry.
+    let sent = flush(&mut h);
+    let departs = |s: &Sent| {
+        matches!(s, Sent::Rpc(HostRpc::GameMode(c))
+            if c.target == gm && members.iter().any(|m| c.reference == Some(m.ids.participant)))
+    };
+    let first_call = sent.iter().position(departs).expect("departure calls");
+    let last_call = sent.iter().rposition(departs).unwrap();
+    assert!(last_call - first_call + 1 >= 9 * members.len());
+    let frame = sent
+        .iter()
+        .rposition(|s| matches!(s, Sent::Section(s) if s.deleted.contains(&target)))
+        .expect("the choice section");
+    let entry = sent
+        .iter()
+        .position(|s| matches!(s, Sent::Entry(_)))
+        .expect("the entry");
+    assert!(
+        frame < first_call && last_call < entry,
+        "{frame} {first_call} {last_call} {entry}"
+    );
+    assert!(
+        !sent[..entry].iter().any(|s| matches!(s, Sent::Section(s)
+            if members.iter().any(|m| s.deleted.contains(&m.ids.actor)
+                || s.deleted.contains(&m.ids.vehicle)))),
+        "no racer deletion before its calls"
+    );
+}

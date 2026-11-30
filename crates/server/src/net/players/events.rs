@@ -247,7 +247,13 @@ struct Race {
     credit_committed: bool,
     /// Attributed at finish and completed by the durable result request.
     story: Option<super::scoring::StoryResult>,
-    /// An opening sprint's paid winning result was submitted at physical outro completion.
+    /// The world tick on which an opening sprint's paid winning result was
+    /// handed to the story worker: its outro's Stop when the credit had
+    /// committed by then, else the outro's end (`submit_opening_result`).
+    result_submitted_ms: Option<u64>,
+    /// The world tick on which an opening sprint's paid winning outro ended
+    /// (the cooldown's creation). Its result is announced from then on and
+    /// the successor's authored delay is timed from it.
     outro_story_ms: Option<u64>,
     reporting_started: bool,
     exit: Option<Exit>,
@@ -461,6 +467,8 @@ struct Out {
     speedwalls: Vec<nfs_world::speedwall::Progress>,
     cooldowns: Vec<(u16, Section, nfs_world::speedwall::Progress)>,
     story: Vec<crate::net::items::story::Request>,
+    /// Participants whose Restart was chosen in this pass.
+    restarted: Vec<u16>,
     // Clone only when a presentation lifecycle changes; commit with the world
     // and output queues so a rejected batch cannot lose or duplicate roles.
     logic_ghosts: Option<BTreeMap<u16, BTreeMap<u16, u16>>>,
@@ -1273,6 +1281,17 @@ impl PlayerListener {
         out.rpcs
             .extend(released.iter().map(|p| self.held_alive[p].0));
         finish::order_final_standings(&mut out)?;
+        // Participants whose event started in this step.
+        let started: BTreeSet<u16> = suspended
+            .difference(&self.event_suspended)
+            .copied()
+            .collect();
+        // Their free-roam donut sounds go with the step's deletions, the
+        // start-area logics among them (official: 38 of 38 starts, see the
+        // callee).
+        let start_sounds = self.stage_event_start_sounds(&mut players, &started)?;
+        out.deleted
+            .extend(start_sounds.iter().map(|(_, ghost)| *ghost));
         let sections = if out.registrations.is_some() {
             split_scenes(
                 out.records,
@@ -1333,11 +1352,7 @@ impl PlayerListener {
         if self.event_state.failed {
             self.events = None;
         }
-        // Participants whose event started in this step.
-        let started: BTreeSet<u16> = suspended
-            .difference(&self.event_suspended)
-            .copied()
-            .collect();
+        self.commit_event_start_sounds(&start_sounds);
         self.event_suspended = suspended;
         self.population = population;
         if let Some(rivals) = out.rivals {
@@ -1364,7 +1379,10 @@ impl PlayerListener {
                 }
             }
         }
+        // Whether the section queue ends with this step's own last frame.
+        let step_tail = !sections.is_empty() && out.cooldowns.is_empty();
         self.outbound.extend_sections(sections);
+        let step_end = self.outbound.sections.len();
         for (cooldown, section, progress) in out.cooldowns {
             self.cooldown_speedwalls.insert(cooldown, progress);
             self.outbound.push_section(section);
@@ -1405,14 +1423,72 @@ impl PlayerListener {
         // A started game mode retires the free-roam scoring participant in
         // its own frame (official amy-full-r2: 99,996 ms). Scoring stays best
         // effort: a fault disables scoring, never the event.
+        let slots = self.outbound.sections.len();
         if let Err(error) = self.retire_event_free_roam_scoring(&started, now_ms) {
             tracing::warn!(
                 ?error,
                 "owned scoring rejected; scoring disabled for this session"
             );
             self.disable_scoring();
+        } else if step_tail && slots == step_end {
+            self.join_start_section(slots);
+        }
+        // A Restart retires the participant's data acquisition in the choice
+        // pass (official E994 row 7001, one sample: deleted in the choice
+        // frame). The scoring pass would retire it too (`desired_scoring`),
+        // but only after the choice's entry left the listener.
+        if let Err(error) = self.retire_restart_acquisition(&out.restarted, now_ms) {
+            tracing::warn!(
+                ?error,
+                producer = "event restart",
+                reason = "data acquisition retire at the choice refused",
+                "owned scoring rejected; scoring disabled for this session"
+            );
+            self.disable_scoring();
         }
         Ok(())
+    }
+
+    /// Move the deletions that the event start's scoring retire just queued
+    /// as a section of their own into the section before it, the start
+    /// step's last one, which creates the game mode. Every queued section
+    /// is one host frame, and the official host deletes
+    /// `drivingstylescoringparticipantlogic` in the frame that deletes the
+    /// start-area logics, as this section does (observed, 38 of 38 starts in
+    /// six official decodes, see `stage_event_start_sounds`; that frame
+    /// creates the mode in 29 of them, E1026 at 99,996, 396,304, 663,296,
+    /// 918,094, 1,098,694 and 1,528,303 ms, E994 run 02 at 95,893 and
+    /// 275,790 ms); ours sent it one frame later (matrix amy-base: mode at
+    /// 525,500 ms, deletion alone at 525,550 ms), which delayed the event's
+    /// starting logics and the Rich Presence bool behind it.
+    ///
+    /// `slots` is the section count before the retire. The retire's section
+    /// stays on its own when it carries records, when an entry or a call
+    /// naming a deleted object stands between the two (`joinable_tail`), or
+    /// when the step's frame cannot take the deletions (`packing::joined`).
+    fn join_start_section(&mut self, slots: usize) {
+        if slots == 0 || self.outbound.sections.len() != slots + 1 {
+            return;
+        }
+        if !self
+            .outbound
+            .sections
+            .back()
+            .is_some_and(|own| own.records.is_empty() && !own.deleted.is_empty())
+        {
+            return;
+        }
+        let Some(own) = self.outbound.sections.pop_back() else {
+            return;
+        };
+        let merged = self
+            .outbound
+            .joinable_tail(&own.deleted)
+            .and_then(|tail| packing::joined(tail, &own.deleted));
+        match (merged, self.outbound.sections.back_mut()) {
+            (Some(merged), Some(tail)) => *tail = merged,
+            _ => self.outbound.push_section(own),
+        }
     }
 
     fn event_join(
@@ -1753,6 +1829,16 @@ impl PlayerListener {
                             if *which == Sequence::Outro {
                                 stopped_outro = Some(*ghost);
                             }
+                        }
+                        if stopped_outro.is_some() {
+                            self.submit_opening_result(
+                                content,
+                                players,
+                                race,
+                                participant,
+                                now_ms,
+                                out,
+                            )?;
                         }
                         if let Some(sequence) = stopped_outro {
                             state.steps.push_back((
@@ -2161,6 +2247,7 @@ impl PlayerListener {
             credit_committed: false,
             story: None,
             reporting_started: false,
+            result_submitted_ms: None,
             outro_story_ms: None,
             exit: None,
             awaiting_leave: false,
@@ -2554,7 +2641,7 @@ impl PlayerListener {
                             .map(HostRpc::GameMode),
                     );
                     race.reporting_started = true;
-                    if race.outro_story_ms.is_none() {
+                    if race.outro_story_ms.is_none() && race.result_submitted_ms.is_none() {
                         self.queue_result_story(content, players, race, participant, out)?;
                     }
                 }
@@ -2702,6 +2789,7 @@ impl PlayerListener {
                         now_ms + OUTRO_COMPLETION_MS,
                         Step::OutroCompletionDeadline { sequence },
                     ));
+                    self.submit_opening_result(content, players, race, participant, now_ms, out)?;
                 }
             }
             Step::OutroCompletionDeadline { sequence } => {
@@ -3530,13 +3618,10 @@ impl PlayerListener {
         race.exit = Some(Exit::Completed);
         let first_record = out.records.len();
         let first_deletion = out.deleted.len();
-        if race.credit_committed
-            && race.story.is_some()
-            && names::AMY_OPENING_SPRINTS
-                .iter()
-                .any(|(id, _)| *id == content.event().game_mode_id)
-        {
-            self.queue_result_story(content, players, race, participant, out)?;
+        // Normally submitted at the Stop already; a credit that committed
+        // between the Stop and this end is submitted here.
+        self.submit_opening_result(content, players, race, participant, now_ms, out)?;
+        if race.result_submitted_ms.is_some() {
             race.outro_story_ms = Some(now_ms);
         }
         players.remove_entities(&[outro])?;
@@ -3643,6 +3728,15 @@ impl PlayerListener {
             None
         };
         self.event_ai_stop(content, players, race, Some(exit), out)?;
+        // A Restart's racer and route changes stay behind the racers'
+        // departure calls (`restart::Choice`); every other exit keeps them
+        // in the pass's section as before.
+        let mut behind = presentation.is_some().then(|| {
+            (
+                out.records.split_off(first_record),
+                out.deleted.split_off(first_deleted),
+            )
+        });
         // The participant's event logics go at once; the game mode stays until the
         // client leaves it (E994: Events, sound, telemetry, restart, leave and
         // racing logics deleted at the choice).
@@ -3656,7 +3750,17 @@ impl PlayerListener {
         players.remove_entities(&gone)?;
         out.deleted.extend(gone);
         let goals = std::mem::take(&mut race.goals);
-        release_goals(players, self.persona, participant, goals, out);
+        match &mut behind {
+            // The Actor's goal release follows its route release, which is
+            // behind the calls: one object's records keep their order.
+            Some((records, deleted)) => {
+                let (record, deletion) = (out.records.len(), out.deleted.len());
+                release_goals(players, self.persona, participant, goals, out);
+                records.extend(out.records.drain(record..));
+                deleted.extend(out.deleted.drain(deletion..));
+            }
+            None => release_goals(players, self.persona, participant, goals, out),
+        }
         let cooldown =
             content.scene_logic_creation(names::COOLDOWN, players.objects(), participant)?;
         let record = players
@@ -3677,32 +3781,26 @@ impl PlayerListener {
             .steps
             .push_back((now_ms + FOLLOW_MS, participant, Step::Exiting));
         tracing::info!(participant, ?exit, "owned event exit chosen");
-        if let Some(mut presentation) = presentation {
-            // Race HUD deletion and LoadingScreen activation belong to one
-            // publication. Neither may escape first under queue pressure.
-            presentation
-                .records
-                .extend(out.records.drain(first_record..));
-            presentation
-                .deleted
-                .extend(out.deleted.drain(first_deleted..));
-            // Releasing a route resets its Actor's goals. A rival Actor
-            // retired in this entry has already gone when the client reads
-            // the records (deletions come first). Keep the surviving
-            // human's reset and the rivals' participant and map updates.
-            presentation.records.retain(|r| {
-                r.initial.is_some()
-                    || !matches!(r.update, replication::Update::Actor(_))
-                    || !presentation.deleted.contains(&r.id)
-            });
-            out.entries.push((
-                packed(presentation.records, presentation.deleted),
-                presentation
-                    .events
-                    .into_iter()
-                    .map(HostRpc::Event)
-                    .collect(),
-            ));
+        if let (Some(presentation), Some((records, deleted))) = (presentation, behind) {
+            let choice = restart::Choice::split(
+                presentation,
+                restart::Changes {
+                    records: out.records.split_off(first_record),
+                    deleted: out.deleted.split_off(first_deleted),
+                },
+                restart::Changes { records, deleted },
+                // Every call that leaves after this pass's section: the
+                // pass's own (also those of earlier steps) and the ones
+                // other producers left waiting, this tick's included.
+                out.rpcs.iter().chain(self.outbound.rpcs.iter()),
+            );
+            // The choice frame's changes join the pass's section, with the
+            // input lock, the loading screen and the voice suppression that
+            // the committed membership creates in this pass (`advance`).
+            out.records.extend(choice.frame.records);
+            out.deleted.extend(choice.frame.deleted);
+            out.entries.push(choice.behind);
+            out.restarted.push(participant);
         }
         Ok(())
     }

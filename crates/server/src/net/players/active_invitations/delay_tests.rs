@@ -449,6 +449,96 @@ async fn a_delay_expiry_sends_the_activation_and_its_invitation_in_one_poll() {
     assert_eq!(held(&f), [HASH]);
 }
 
+/// E1026 flow 9, 2 of 2 opening sprints (Obj02, Obj04): a Delay activated by
+/// the participant's own event result sent its expiry (activation s84 m0,
+/// invitation s106 m2, completion s88 m2) 9,894 / 9,895 ms after the
+/// result's completion calls and one host frame before the deletion of the
+/// cooldown created with those calls (279,692 vs 279,793 ms; 819,593 vs
+/// 819,693 ms). Here the result's calls are queued on tick `end` (the
+/// outro's end, with the cooldown's creation) and leave in the next poll;
+/// the expiry is committed a tick ahead, announced on 'end + 9,950' and
+/// leaves in the poll of 'end + 10,000', the tick that deletes the cooldown
+/// and whose own output leaves one poll later.
+#[tokio::test]
+async fn a_result_delay_expiry_leaves_one_poll_before_its_cooldowns_deletion() {
+    const COOLDOWN_MS: u64 = 10_000;
+    let mut f = chain(true).await;
+    f.listener
+        .active_invitations
+        .results
+        .insert(RESULT, (1, true));
+    let mut s = Session::new(&f);
+    f.listener.story_pending.push_back(Request {
+        participant: f.participant,
+        player_index: 0,
+        progression: f.progression.clone(),
+        action: Action::Complete { objective: 20 },
+    });
+    // The pass that announces the result.
+    s.until(&mut f, |s| !s.announced.is_empty(), 20).await;
+    let end = s.now;
+    let generation = f.listener.persistent.as_ref().unwrap().generation();
+    f.listener
+        .objective_timers
+        .get_mut(&f.participant)
+        .expect("the participant's timers ran before the result")
+        .confirm_result(generation, PlayerListener::result_delay_origin(end));
+    s.until(
+        &mut f,
+        |s| s.announced.get(1).is_some_and(|a| a.last_sent.is_some()),
+        260,
+    )
+    .await;
+    let [result, delay] = s.announced.as_slice() else {
+        panic!("{:#?}", s.announced)
+    };
+    assert_eq!(result.action, Action::Complete { objective: 20 });
+    assert_eq!(result.first_sent, result.last_sent);
+    let calls_sent = result.last_sent.unwrap();
+    assert_eq!(calls_sent, end + 50, "the poll after the outro's end tick");
+    assert_eq!(
+        delay.action,
+        Action::CompleteAndInvite {
+            objective: DELAY,
+            invitations: vec![Invitation {
+                objective: NEXT,
+                hash: HASH,
+                manager: Manager::Normal,
+            }],
+        }
+    );
+    // Activation, invitation and completion in one poll, as before.
+    let [activation, invitation, completion] = delay.calls.as_slice() else {
+        panic!("{:#?}", delay.calls)
+    };
+    assert!(is_query(activation, 0).is_some());
+    assert_eq!(message_flat(invitation), Some(10));
+    assert!(is_query(completion, 2).is_some());
+    assert_eq!(delay.first_sent, delay.last_sent, "{delay:#?}");
+    let expiry_sent = delay.last_sent.unwrap();
+    // From the completion calls: inside the official 9,894..=10,000 ms
+    // with 50 ms to either bound.
+    assert_eq!(expiry_sent - calls_sent, 9_950);
+    assert!((9_894 + 50..=10_000 - 50).contains(&(expiry_sent - calls_sent)));
+    // The cooldown created on `end` is deleted by tick 'end + 10,000'; a
+    // tick's output is queued after its own poll and leaves in the next.
+    let deletion_tick = end + COOLDOWN_MS;
+    let deletion_sent = deletion_tick + 50;
+    assert_eq!(expiry_sent, deletion_tick, "the deleting tick's own poll");
+    assert_eq!(
+        expiry_sent + 50,
+        deletion_sent,
+        "one poll before the deletion"
+    );
+    // One commit, one tier, no second job.
+    for _ in 0..40 {
+        s.pass(&mut f).await;
+    }
+    assert_eq!(s.announced.len(), 2, "{:#?}", s.announced);
+    assert!(f.listener.story_pending.is_empty());
+    assert_eq!(held(&f), [HASH]);
+}
+
 #[tokio::test]
 async fn a_delay_publishes_only_its_new_direct_invitation_between_the_objective_calls() {
     use nfs_content::messages::active::Invitation as Direct;

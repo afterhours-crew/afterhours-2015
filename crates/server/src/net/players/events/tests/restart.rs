@@ -221,13 +221,24 @@ fn restart_waits_for_acknowledgements_resumes_and_can_start_again_without_a_rewa
         [18, 19, 20, 21]
     );
     assert!(roles[&p].values().all(|id| h.world().get(*id).is_none()));
-    let transition = &exiting.entries[0].0;
-    assert!(roles[&p].values().all(|id| transition.deleted.contains(id)));
-    assert!(
-        loading
-            .values()
-            .all(|id| transition.records.iter().any(|r| r.id == *id))
-    );
+    // The roles change in the choice pass's section (E994 row 7001), not
+    // behind the pass's calls with the fades.
+    assert_eq!(exiting.entries.len(), 1);
+    let behind = &exiting.entries[0].0;
+    assert!(roles[&p].values().all(|id| !behind.deleted.contains(id)));
+    let deleted: Vec<u16> = exiting
+        .sections
+        .iter()
+        .flat_map(|s| s.deleted.clone())
+        .collect();
+    assert!(roles[&p].values().all(|id| deleted.contains(id)));
+    assert!(loading.values().all(|id| {
+        exiting
+            .sections
+            .iter()
+            .flat_map(|s| &s.records)
+            .any(|r| r.id == *id && r.initial.is_some())
+    }));
     h.run(5100, vec![]);
     let leave = h.leave();
     h.listener

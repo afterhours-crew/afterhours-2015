@@ -425,6 +425,123 @@ pub(super) fn presentation(
         ghosts,
     )
 }
+/// Records and deletions of one publication.
+#[derive(Default)]
+pub(super) struct Changes {
+    pub(super) records: Vec<replication::Record>,
+    pub(super) deleted: Vec<u16>,
+}
+
+/// A Restart choice's output in its two publications.
+///
+/// The official host changes the relocation's objects in one frame: the
+/// input lock, the loading screen and the voice suppression are created and
+/// the Alive-gated objects are deleted together (E994 4/4 relocation
+/// starts; at the Restart, row 7001, the same frame also replaces
+/// freeroamstats, creates the cooldown and deletes the event logics), while
+/// the racers' departure calls drain over the following frames (rows
+/// 7001-7016, fifteen messages a frame). `frame` therefore joins the pass's
+/// section, beside the membership's creations, and does not wait for those
+/// calls.
+///
+/// `behind` is an entry, which follows every call of the pass (E1282
+/// ordering, `outbound`): the racers' cars, actors and spawn sub-levels and
+/// the route and goal releases, with the presentation's fade events (no
+/// earlier than the loading screen, E994 4/4). The official host deletes
+/// the rival actors in the choice frame and their cars one frame later
+/// (rows 7001, 7005); ours keeps both behind the calls that the racers'
+/// departure produces.
+pub(super) struct Choice {
+    pub(super) frame: Changes,
+    pub(super) behind: (Section, Vec<HostRpc>),
+}
+
+impl Choice {
+    /// Split the choice's output. `presentation` is the relocation
+    /// presentation, `exit` what the exit changes besides (event logics,
+    /// cooldown), `racers` the racers' retirement with the route and goal
+    /// releases, `calls` the calls that leave after the pass's section:
+    /// the pass's own and those still waiting in the listener (within one
+    /// flush epoch a section sorts ahead of every call, also one another
+    /// producer queued earlier in the tick, `outbound`).
+    ///
+    /// An object stays behind the calls when the racers' changes touch it
+    /// (one object's records keep their order), or when the choice deletes
+    /// it and one of those calls or a fade event names it (the session
+    /// refuses a call naming an object deleted before it, which closes the
+    /// world; the entry waits for every earlier call).
+    pub(super) fn split<'a>(
+        presentation: crate::garage_logic::Output,
+        exit: Changes,
+        racers: Changes,
+        calls: impl IntoIterator<Item = &'a HostRpc>,
+    ) -> Self {
+        let events: Vec<HostRpc> = presentation
+            .events
+            .into_iter()
+            .map(HostRpc::Event)
+            .collect();
+        let named: BTreeSet<u16> = calls
+            .into_iter()
+            .copied()
+            .chain(events.iter().copied())
+            .flat_map(|rpc| rpc.objects())
+            .collect();
+        let touched: BTreeSet<u16> = racers
+            .records
+            .iter()
+            .map(|r| r.id)
+            .chain(racers.deleted.iter().copied())
+            .collect();
+        let mut frame = Changes::default();
+        let mut behind = Changes::default();
+        // Production order: the presentation, the racers, the exit.
+        let mut place = |changes: Changes, behind: &mut Changes| {
+            for record in changes.records {
+                if touched.contains(&record.id) {
+                    behind.records.push(record);
+                } else {
+                    frame.records.push(record);
+                }
+            }
+            for id in changes.deleted {
+                if touched.contains(&id) || named.contains(&id) {
+                    behind.deleted.push(id);
+                } else {
+                    frame.deleted.push(id);
+                }
+            }
+        };
+        place(
+            Changes {
+                records: presentation.records,
+                deleted: presentation.deleted,
+            },
+            &mut behind,
+        );
+        behind.records.extend(racers.records);
+        behind.deleted.extend(racers.deleted);
+        place(exit, &mut behind);
+        // Releasing a route resets its Actor's goals. A rival Actor retired
+        // in this entry has already gone when the client reads the records
+        // (deletions come first). Keep the surviving human's reset and the
+        // rivals' participant and map updates.
+        let Changes {
+            mut records,
+            deleted,
+        } = behind;
+        records.retain(|r| {
+            r.initial.is_some()
+                || !matches!(r.update, replication::Update::Actor(_))
+                || !deleted.contains(&r.id)
+        });
+        Self {
+            frame,
+            behind: (packed(records, deleted), events),
+        }
+    }
+}
+
 pub(super) fn claims(state: &State, refs: &[u16], selector: u16, method: u32) -> bool {
     let &[scene, participant] = refs else {
         return false;

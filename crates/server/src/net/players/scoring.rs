@@ -2055,10 +2055,129 @@ impl PlayerListener {
     /// that retirement runs here, for the participants whose event started
     /// in this step (`started`); starts and ticks stay with the pass. An
     /// entity the pass started in this same tick is left to the next pass,
-    /// so its start never meets its deletion in one flush.
+    /// so its start never meets its deletion in one flush. The retire queues
+    /// its deletion as a section of its own; the event step then moves it
+    /// into the step's last section (`events::join_start_section`), because
+    /// one queued section is one host frame.
     pub(super) fn retire_event_free_roam_scoring(
         &mut self,
         started: &BTreeSet<u16>,
+        now_ms: u64,
+    ) -> Result<(), replication::Error> {
+        self.retire_in_step(|p| started.contains(&p), Which::Scoring, true, now_ms)
+    }
+
+    /// A Restart retires the participant's data acquisition in the choice
+    /// pass, so its deletion goes in the choice's section instead of
+    /// waiting for the scoring pass, which runs only after the choice's
+    /// entry left the listener (official E994 row 7001: deleted in the
+    /// choice frame with the event logics; one sample). Acquisition banks
+    /// no driving style, so no group follows. The event's own session stays
+    /// with the scoring pass, as does an acquisition started in this tick.
+    ///
+    /// An acquisition that a waiting call names also stays with the scoring
+    /// pass: a section sorts ahead of the calls of its flush epoch
+    /// (`outbound`), this tick's scoring calls included, and the session
+    /// refuses a call naming a deleted object, which closes the world. The
+    /// scoring pass runs in a later epoch, whose section waits for them.
+    pub(super) fn retire_restart_acquisition(
+        &mut self,
+        restarted: &[u16],
+        now_ms: u64,
+    ) -> Result<(), replication::Error> {
+        if restarted.is_empty() {
+            return Ok(());
+        }
+        let named: BTreeSet<u16> = self
+            .outbound
+            .rpcs
+            .iter()
+            .flat_map(|rpc| rpc.objects())
+            .collect();
+        let chosen: Vec<u16> = restarted
+            .iter()
+            .copied()
+            .filter(|p| {
+                !self.scoring_state.live.get(p).is_some_and(|live| {
+                    live.entities
+                        .iter()
+                        .any(|e| e.which == Which::Acquisition && named.contains(&e.ghost))
+                })
+            })
+            .collect();
+        let slots = self.outbound.sections.len();
+        self.retire_in_step(|p| chosen.contains(&p), Which::Acquisition, false, now_ms)?;
+        self.join_choice_section(slots);
+        Ok(())
+    }
+
+    /// Move the deletions that the retire just queued as a section of their
+    /// own into the section before it, the choice pass's last one: every
+    /// queued section is one host frame, and the official host deletes the
+    /// acquisition object in the choice frame itself (E994 row 7001, one
+    /// sample). `slots` is the section count before the retire. The section
+    /// stays on its own when it carries records, when an entry stands
+    /// between the two (`joinable_tail`), or when the merged section would
+    /// not be an ordinary host section within one frame.
+    fn join_choice_section(&mut self, slots: usize) {
+        if slots == 0 || self.outbound.sections.len() != slots + 1 {
+            return;
+        }
+        if !self
+            .outbound
+            .sections
+            .back()
+            .is_some_and(|own| own.records.is_empty() && !own.deleted.is_empty())
+        {
+            return;
+        }
+        let Some(own) = self.outbound.sections.pop_back() else {
+            return;
+        };
+        let ordinary = Setup::Packed {
+            tag: None,
+            width: None,
+            axes: [None; 3],
+        };
+        let merged = self
+            .outbound
+            .joinable_tail(&own.deleted)
+            .filter(|tail| {
+                let shape = match tail.setup {
+                    Some(setup) => setup == ordinary && !tail.records.is_empty(),
+                    None => tail.records.is_empty() && !tail.deleted.is_empty(),
+                };
+                // A cooldown's section is sized with its Speedwall result
+                // (`flush_owned`); it takes nothing more.
+                shape
+                    && !nfs_world::session::snapshots_only(tail)
+                    && !tail.records.iter().any(|r| {
+                        own.deleted.contains(&r.id) || self.cooldown_speedwalls.contains_key(&r.id)
+                    })
+            })
+            .map(|tail| {
+                let mut merged = tail.clone();
+                merged.deleted.extend(own.deleted.iter().copied());
+                merged
+            })
+            .filter(|merged| {
+                nfs_world::session::queued_replication_bits(merged, &[])
+                    .is_ok_and(|bits| bits <= nfs_world::session::MAX_REPLICATION_FRAME_BITS)
+            });
+        match (merged, self.outbound.sections.back_mut()) {
+            (Some(merged), Some(tail)) => *tail = merged,
+            _ => self.outbound.push_section(own),
+        }
+    }
+
+    /// Retire `which` of the chosen participants in the event step, ahead
+    /// of the scoring pass. `bank` marks the retire as one whose all-zero
+    /// bank still sends its group (`zero_bank_retire`).
+    fn retire_in_step(
+        &mut self,
+        chosen: impl Fn(u16) -> bool,
+        which: Which,
+        bank: bool,
         now_ms: u64,
     ) -> Result<(), replication::Error> {
         let Some(content) = self.scoring.clone() else {
@@ -2069,11 +2188,11 @@ impl PlayerListener {
             .live
             .iter()
             .filter(|(participant, live)| {
-                started.contains(participant)
+                chosen(**participant)
                     && live
                         .entities
                         .iter()
-                        .any(|e| e.which == Which::Scoring && e.started_ms < now_ms)
+                        .any(|e| e.which == which && e.started_ms < now_ms)
             })
             .map(|(&participant, _)| participant)
             .collect();
@@ -2089,11 +2208,13 @@ impl PlayerListener {
                 &mut players,
                 &mut state,
                 participant,
-                Which::Scoring,
+                which,
                 now_ms,
                 &mut collected,
             )?;
-            collected.retired.insert(participant);
+            if bank {
+                collected.retired.insert(participant);
+            }
         }
         self.finish_scoring(&content, players, state, collected, now_ms)
     }

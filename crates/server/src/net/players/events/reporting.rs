@@ -6,6 +6,66 @@ use super::*;
 use crate::net::items::story::Request;
 
 impl PlayerListener {
+    /// Hand an opening sprint's paid winning result to the story worker,
+    /// once: when the host stops the outro, or at the outro's end when the
+    /// credit had not committed by the Stop.
+    ///
+    /// Officially the result's completion calls leave in the frame that
+    /// ends the outro and creates the cooldown (E1026 flow 9: 269,798 ms,
+    /// with the outro's deletion and the cooldown's creation; the Stop left
+    /// at 269,592 ms and the client completed at 269,620 ms). The completion
+    /// here is a durable transaction announced only after it commits, a
+    /// world pass after it was handed over, so it is handed over at the
+    /// Stop, which the outro's end always follows (the client's completion
+    /// or `OUTRO_COMPLETION_MS`), and its announcement is held until that
+    /// end (`event_result_held`). A commit that lands later is announced
+    /// when it lands, as before.
+    pub(super) fn submit_opening_result(
+        &self,
+        content: &event_logic::Content,
+        players: &Players,
+        race: &mut Race,
+        participant: u16,
+        now_ms: u64,
+        out: &mut Out,
+    ) -> Result<(), replication::Error> {
+        if race.result_submitted_ms.is_none()
+            && race.credit_committed
+            && race.story.is_some()
+            && names::AMY_OPENING_SPRINTS
+                .iter()
+                .any(|(id, _)| *id == content.event().game_mode_id)
+        {
+            self.queue_result_story(content, players, race, participant, out)?;
+            race.result_submitted_ms = Some(now_ms);
+        }
+        Ok(())
+    }
+
+    /// Whether `participant`'s committed result for `objective` waits for
+    /// its stopped outro to end before it is announced. Bounded by the
+    /// outro's own completion deadline, so a race that can no longer end its
+    /// outro (events disabled) never keeps the commit unannounced.
+    pub(in crate::net::players) fn event_result_held(
+        &self,
+        participant: u16,
+        objective: u64,
+    ) -> bool {
+        self.event_state
+            .entries
+            .get(&participant)
+            .and_then(|e| e.race.as_ref())
+            .is_some_and(|race| {
+                race.story
+                    .as_ref()
+                    .is_some_and(|s| s.objective == objective)
+                    && matches!(race.sequence, Some((Sequence::Outro, _, true)))
+                    && race
+                        .result_submitted_ms
+                        .is_some_and(|at| self.world_ms <= at + OUTRO_COMPLETION_MS)
+            })
+    }
+
     pub(super) fn queue_result_story(
         &self,
         content: &event_logic::Content,
@@ -101,6 +161,23 @@ impl PlayerListener {
             return Ok(false);
         };
         if story.objective != objective {
+            return Ok(false);
+        }
+        if race.result_submitted_ms.is_some()
+            && race.outro_story_ms.is_none()
+            && !race.reporting_started
+        {
+            // Submitted at the Stop, and the outro did not end inside its
+            // completion deadline (`event_result_held` gave up): the commit
+            // is durable and is adopted like any other completion, without
+            // this race's timer origin.
+            tracing::warn!(
+                participant = request.participant,
+                objective,
+                producer = "event result",
+                reason = "the stopped outro never ended",
+                "opening result announced without its outro's end"
+            );
             return Ok(false);
         }
         if !race.credit_committed

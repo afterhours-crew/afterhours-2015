@@ -27,8 +27,34 @@ pub(super) fn validate(definitions: &[Delay], known: &BTreeSet<u64>) -> Result<(
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Timer {
+    /// The world time at which the delay ends and its expiry is announced.
     deadline_ms: u64,
+    /// The world time at which the expiry's transaction is handed to the
+    /// account worker: the deadline, or a result timer's commit lead before
+    /// it (`ResultOrigin::commit_lead_ms`).
+    dispatch_ms: u64,
     queued: bool,
+}
+/// The clock of a delay that this participant's own accepted event result
+/// activates (`State::confirm_result`). Two separate facts, both measured on
+/// the official wire (E1026 flow 9, 2 of 2 opening sprints):
+///
+/// - the delay runs from one host frame before the frame that carries the
+///   result's completion calls and the cooldown's creation (269,691 ms for
+///   the calls at 269,798 ms; 809,593 ms for the calls at 809,698 ms), so
+///   its expiry leaves 9,894 / 9,895 ms after those calls and one frame
+///   before the cooldown's deletion (279,692 vs 279,793 ms; 819,593 vs
+///   819,693 ms). `origin_ms` is that earlier frame;
+/// - the expiry's calls leave in the frame the delay ends in (279,692 =
+///   269,691 + 10,001 ms). Here an expiry is a durable transaction on the
+///   account worker and is announced only after it commits, one world pass
+///   after it was handed over. `commit_lead_ms` hands it over that much
+///   before the deadline; the session holds the committed announcement
+///   until the deadline (`State::announcement_held`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ResultOrigin {
+    pub(crate) origin_ms: u64,
+    pub(crate) commit_lead_ms: u64,
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct State {
@@ -36,19 +62,29 @@ pub(crate) struct State {
     last_ms: Option<u64>,
     /// This participant's accepted event transition, qualified by its durable
     /// story callback. Other accounts and restored sessions have no such origin.
-    result_origin: Option<(u64, u64)>,
+    result_origin: Option<(u64, ResultOrigin)>,
     timers: BTreeMap<u64, Timer>,
 }
 impl State {
     pub(crate) fn generation(&self) -> Option<u64> {
         self.generation
     }
-    pub(crate) fn confirm_result(&mut self, generation: u64, origin: u64) {
+    pub(crate) fn confirm_result(&mut self, generation: u64, origin: ResultOrigin) {
         if self.generation.is_some_and(|current| current < generation)
-            && self.last_ms.is_some_and(|last| origin <= last)
+            && self.last_ms.is_some_and(|last| origin.origin_ms <= last)
         {
             self.result_origin = Some((generation, origin));
         }
+    }
+    /// Whether `objective`'s expiry was handed to the worker ahead of its
+    /// deadline and that deadline has not come: its committed completion is
+    /// announced on the deadline's tick, not when the worker answers. False
+    /// for every timer without a commit lead (restored sessions, delays
+    /// armed by another commit), which announce as soon as they commit.
+    pub(crate) fn announcement_held(&self, objective: u64, now_ms: u64) -> bool {
+        self.timers
+            .get(&objective)
+            .is_some_and(|timer| timer.queued && now_ms < timer.deadline_ms)
     }
     #[cfg(test)]
     pub(crate) fn advance(
@@ -62,7 +98,9 @@ impl State {
         self.advance_from(definitions, generation, None, now_ms, objective, capacity)
     }
     /// Reconcile the timers with committed `generation` and return the
-    /// objectives due at `now_ms`. `committed_ms` is the world time at which
+    /// objectives whose expiry transaction is due at `now_ms`: at the
+    /// deadline, or a confirmed result's commit lead before it (see
+    /// `ResultOrigin`). `committed_ms` is the world time at which
     /// that generation was announced, when this connection announced it: a
     /// delay it activates runs from then (E1026 flow 9: the invitation
     /// 10,001 / 10,000 ms after the host tick before the completion calls),
@@ -87,11 +125,13 @@ impl State {
         {
             return Err(Error::Shape);
         }
-        let armed_ms = match (self.result_origin, committed_ms, self.last_ms) {
-            (Some((bound, origin)), _, _) if bound == generation => origin,
+        let (armed_ms, commit_lead_ms) = match (self.result_origin, committed_ms, self.last_ms) {
+            (Some((bound, result)), _, _) if bound == generation => {
+                (result.origin_ms, result.commit_lead_ms)
+            }
             // The commit's tick is the last one this state advanced on.
-            (_, Some(committed), Some(last)) if committed == last => committed,
-            _ => now_ms,
+            (_, Some(committed), Some(last)) if committed == last => (committed, 0),
+            _ => (now_ms, 0),
         };
         let mut next = self.clone();
         if next
@@ -113,6 +153,7 @@ impl State {
                         let deadline_ms = armed_ms.checked_add(millis).ok_or(Error::Bound)?;
                         entry.insert(Timer {
                             deadline_ms,
+                            dispatch_ms: deadline_ms.saturating_sub(commit_lead_ms),
                             queued: false,
                         });
                     }
@@ -127,7 +168,7 @@ impl State {
             if due.len() >= capacity {
                 break;
             }
-            if !timer.queued && now_ms >= timer.deadline_ms {
+            if !timer.queued && now_ms >= timer.dispatch_ms {
                 timer.queued = true;
                 due.push(id);
             }
@@ -371,7 +412,13 @@ mod tests {
         owner.advance(&definitions, 1, 8_150, inactive, 1).unwrap();
         owner.advance(&definitions, 1, 8_200, inactive, 1).unwrap();
         let mut other = owner.clone();
-        owner.confirm_result(2, 8_150);
+        // The outro ended on the 8,150 ms tick: the delay runs from the
+        // frame before it and its transaction leads the deadline by a tick.
+        let result = ResultOrigin {
+            origin_ms: 8_100,
+            commit_lead_ms: 50,
+        };
+        owner.confirm_result(2, result);
         for state in [&mut owner, &mut other] {
             assert!(
                 state
@@ -381,51 +428,134 @@ mod tests {
             );
             assert!(
                 state
-                    .advance(&definitions, 2, 18_149, active, 1)
+                    .advance(&definitions, 2, 18_049, active, 1)
                     .unwrap()
                     .is_empty()
             );
+            assert!(!state.announcement_held(1, 18_049), "not handed over yet");
         }
-        assert!(
-            other
-                .advance(&definitions, 2, 18_150, active, 1)
-                .unwrap()
-                .is_empty()
-        );
+        // Handed to the worker one lead before the 18,100 ms deadline and
+        // held until that deadline; never handed over twice.
         assert_eq!(
-            owner.advance(&definitions, 2, 18_150, active, 1).unwrap(),
+            owner.advance(&definitions, 2, 18_050, active, 1).unwrap(),
             [1]
         );
+        assert!(owner.announcement_held(1, 18_050));
+        assert!(owner.announcement_held(1, 18_099));
+        assert!(!owner.announcement_held(1, 18_100));
+        assert!(!owner.announcement_held(2, 18_050), "another objective");
         assert!(
             owner
-                .advance(&definitions, 2, 18_200, active, 1)
+                .advance(&definitions, 2, 18_100, active, 1)
                 .unwrap()
                 .is_empty()
         );
+        // A participant without the result keeps the commit-tick origin
+        // (8,200 ms), the full delay and no lead: nothing is ever held.
+        for now in [18_050, 18_100, 18_150] {
+            assert!(
+                other
+                    .advance(&definitions, 2, now, active, 1)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(!other.announcement_held(1, now));
+        }
         assert_eq!(
             other.advance(&definitions, 2, 18_200, active, 1).unwrap(),
             [1]
         );
+        assert!(!other.announcement_held(1, 18_200));
+        // A restored session never saw the result: the full delay from its
+        // first tick, unchanged, with no lead.
         let mut restored = State::default();
-        restored.confirm_result(2, 8_150);
+        restored.confirm_result(2, result);
         assert!(
             restored
                 .advance(&definitions, 2, 20_000, active, 1)
                 .unwrap()
                 .is_empty()
         );
+        assert!(
+            restored
+                .advance(&definitions, 2, 29_950, active, 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!restored.announcement_held(1, 29_950));
         assert_eq!(
             restored
                 .advance(&definitions, 2, 30_000, active, 1)
                 .unwrap(),
             [1]
         );
+        assert!(!restored.announcement_held(1, 30_000));
     }
 
-    /// A delay activated by an announced commit runs from the commit's tick
-    /// when that tick is the last one this state advanced on (E1026 flow 9:
-    /// 10,001 / 10,000 ms from the host tick before the completion calls);
-    /// any other commit time arms at the tick that sees the generation.
+    /// E1026 flow 9, both opening sprints: the completion calls and the
+    /// cooldown's creation share a frame (269,798 / 809,698 ms), the expiry
+    /// leaves one frame before the cooldown's deletion (279,692 vs 279,793;
+    /// 819,593 vs 819,693) and 9,894 / 9,895 ms after the calls. On a 50 ms
+    /// world tick with the outro's end, the calls and the cooldown's
+    /// creation on tick `end`: the cooldown is deleted on `end + 10,000`,
+    /// the expiry is announced on `end + 9,950` (one tick before) and its
+    /// transaction is handed over on `end + 9,900`.
+    #[test]
+    fn a_result_delay_expires_one_frame_before_the_cooldown_it_started_with() {
+        const TICK: u64 = 50;
+        const COOLDOWN: u64 = 10_000;
+        let definitions = [Delay {
+            objective: 1,
+            duration: Duration::from_secs(10),
+        }];
+        let inactive = |_| {
+            Some(Objective {
+                active: false,
+                completed: false,
+            })
+        };
+        for end in [694_250_u64, 1_234_500] {
+            let mut state = State::default();
+            state
+                .advance(&definitions, 1, end - TICK, inactive, 1)
+                .unwrap();
+            state.advance(&definitions, 1, end, inactive, 1).unwrap();
+            state.confirm_result(
+                2,
+                ResultOrigin {
+                    origin_ms: end - TICK,
+                    commit_lead_ms: TICK,
+                },
+            );
+            let cooldown_deleted = end + COOLDOWN;
+            let mut handed = None;
+            let mut announced = None;
+            for now in (end + TICK..=cooldown_deleted + TICK).step_by(TICK as usize) {
+                let due = state
+                    .advance_from(&definitions, 2, Some(end), now, active, 1)
+                    .unwrap();
+                if due == [1] {
+                    assert!(handed.replace(now).is_none(), "handed over once");
+                } else {
+                    assert!(due.is_empty());
+                }
+                if handed.is_some() && announced.is_none() && !state.announcement_held(1, now) {
+                    announced = Some(now);
+                }
+            }
+            assert_eq!(handed, Some(end + 9_900));
+            let announced = announced.unwrap();
+            assert_eq!(announced, cooldown_deleted - TICK, "one tick before");
+            let from_calls = announced - end;
+            assert!((9_894..=10_000).contains(&from_calls));
+            assert_eq!(from_calls, 9_950, "50 ms inside either bound");
+        }
+    }
+
+    /// A delay activated by an announced commit that is not this
+    /// participant's event result runs from the commit's tick when that tick
+    /// is the last one this state advanced on, with no commit lead; any
+    /// other commit time arms at the tick that sees the generation.
     #[test]
     fn a_commits_tick_arms_a_delay_only_when_this_state_advanced_on_it() {
         let definitions = [Delay {

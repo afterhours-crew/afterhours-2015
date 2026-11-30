@@ -146,7 +146,6 @@ impl<T> Lane<T> {
     pub(in crate::net) fn pop_front(&mut self) -> Option<T> {
         self.items.pop_front().map(|stamped| stamped.item)
     }
-    #[cfg(test)]
     pub(in crate::net) fn pop_back(&mut self) -> Option<T> {
         self.items.pop_back().map(|stamped| stamped.item)
     }
