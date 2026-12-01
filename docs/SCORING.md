@@ -38,16 +38,22 @@ Transcendental functions never come from the platform maths library, whose
 last bits differ between C runtimes (on macOS arm64 they changed 453 of
 21,390 lines of the drift-score replay against a Windows build).
 `nfs_world::crt_math` holds bit-exact ports of the game client's C runtime,
-`MSVCR120.dll` 12.00.40664.0: `acosf` (Math `acos`), `cosf` (Math `cos`),
-`powf` (`MathOpCode_PowF`) and `atanf` (the drift angle). The client's Math
-callbacks call exactly these exports. `cosf` and `powf` follow the runtime's
-FMA3 body, which it selects on any processor with FMA3 and AVX; on older
+`MSVCR120.dll` 12.00.40664.0: `acosf`, `cosf`, `powf` and `atanf`. The
+client's Math native callbacks `acos` and `cos` call `acosf` and `cosf`; the
+interpreter opcode `MathOpCode_PowF` calls `powf` (binding inferred from code order); the drift-angle helper
+calls `atanf`. `cosf` and `powf` follow the runtime's FMA3 body, which it
+selects on any processor with FMA3 and AVX; on older
 processors the client would use an SSE2 body that rounds 18,018 of the 2^32
 `cosf` inputs differently. Each port uses only IEEE operations Rust defines
 exactly (including fused multiply-add), so results are the same on every build
 host. Server-only geometry (road-distance bounds, map heading, keyframe steps)
 uses the same ports, or `crt_math::atan2f` and `crt_math::hypotf`, which are
-deterministic but not client routines.
+deterministic but not ports. The client imports the runtime's `atan2f` too,
+but no traced server caller models a client `atan2`. Tests in
+`crt_math/call_sites.rs` and `crates/server/tests/crt_math_call_sites.rs`
+drive each call site with an input on which macOS's maths library differs
+from the client runtime; the map heading's `hypotf` threshold is the
+exception, because no such input was found for it.
 
 `nfs_world::scoring::curve::Curve` evaluates the default reaction-curve trait.
 It scales and clamps the input to the header range, normalizes it, evaluates a

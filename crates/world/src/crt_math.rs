@@ -28,9 +28,18 @@
 //! handler itself is not modelled, and the scoring callers reject nonfinite
 //! results anyway.
 //!
-//! [`atan2f`] has no client counterpart: the server's map heading and
-//! keyframe step are its own geometry. It is built from [`atanf`] so that it
-//! is deterministic too.
+//! Which client code calls each export (RVAs in the runtime code overlay
+//! 21387557… of NFS16.exe SHA-256 92aa6ff4…): the Math natives `acos` and
+//! `cos` (callbacks at RVA `0x3754af0` and `0x3757d00`) call `acosf` and
+//! `cosf`; the interpreter case at RVA `0x375d659` calls `powf` (that it is
+//! `MathOpCode_PowF` is inferred from code order); the drift helper (RVA
+//! `0x3ab6570`) calls `atanf`.
+//!
+//! [`atan2f`] and [`hypotf`] are not ports. The client does import MSVCR120
+//! `atan2f` (import slot `0x5611c28`, DLL RVA `0x83400`), but no traced
+//! server caller models a client `atan2`: the server's map heading and
+//! keyframe step are its own geometry. [`atan2f`] is built from [`atanf`] so
+//! that it is deterministic too.
 
 mod acosf;
 mod atanf;
@@ -97,5 +106,7 @@ pub fn hypotf(x: f32, y: f32) -> f32 {
     (x * x + y * y).sqrt() as f32
 }
 
+#[cfg(test)]
+mod call_sites;
 #[cfg(test)]
 mod tests;

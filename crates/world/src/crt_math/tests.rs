@@ -6,7 +6,9 @@
 //! executed as x86-64 code (FMA3 flag set), never from a platform library.
 //! Each table holds the special values and a seeded sample; the research
 //! record compares the ports with the DLL over every f32 input (acosf, atanf,
-//! cosf) and about 96 billion powf pairs, with no difference.
+//! cosf) and about 95.5 billion powf pairs (22 sweeps of 2^32 pairs with one
+//! argument fixed, 1,006,632,680 random pairs and 52,441 special-value
+//! pairs), with no difference.
 use super::*;
 
 fn check(name: &str, f: fn(f32) -> f32, cases: &[(u32, u32)]) {
