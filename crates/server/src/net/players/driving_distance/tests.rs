@@ -828,7 +828,11 @@ async fn a_replacement_car_waits_for_its_own_first_report() {
     assert_eq!(c.listener.distance.cumulative, 300, "no line from the root");
     c.report(6000, SECOND_REPORT);
     assert_eq!(c.listener.distance.cumulative, 326);
-    // A new logic lifetime for the already reported car anchors at once.
+    // A new logic lifetime for the already reported car anchors at once: on
+    // the first tick that sees the new logic, at the car's newest report
+    // (6000 ms), without waiting for a report made after the logic's
+    // creation. Waiting would anchor at the 8000 ms report instead and lose
+    // the 100 m driven from the 6000 ms pose.
     let previous = c
         .listener
         .logic_ghosts
@@ -847,8 +851,21 @@ async fn a_replacement_car_waits_for_its_own_first_report() {
             c.listener.logic_ghosts.get_mut(&c.participant).unwrap(),
         )
         .unwrap();
-    c.report(7000, [589.734_4, 112.812_5, -1_124.351_6]);
-    c.report(8000, [589.734_4, 112.812_5, -1_224.351_6]);
-    assert_eq!(c.listener.distance.cumulative, 426);
+    let ghost = c.listener.logic_ghosts[&c.participant][&8];
+    assert_ne!(ghost, previous);
+    // A tick with no report after the logic's creation.
+    c.tick(7000);
+    let life = &c.listener.distance.lifetimes[&c.participant];
+    assert_eq!((life.ghost, life.car), (ghost, Some(c.car)));
+    assert_eq!(c.listener.distance.cumulative, 326);
+    // The first report after the logic's creation, 100 m from the 6000 ms
+    // pose (same f32 binade, so the step is exactly 100 m).
+    c.report(8000, [589.734_4, 112.812_5, -1_124.351_6]);
+    assert_eq!(
+        c.listener.distance.cumulative, 426,
+        "anchored at the newest report when the logic began"
+    );
+    c.report(9000, [589.734_4, 112.812_5, -1_224.351_6]);
+    assert_eq!(c.listener.distance.cumulative, 526);
     assert_eq!(c.listener.distance.failures, 0);
 }
