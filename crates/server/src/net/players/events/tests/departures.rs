@@ -169,9 +169,10 @@ fn restart_departs_and_removes_racers() {
     }
     assert!(
         chosen
-            .entries
+            .sections
             .iter()
-            .flat_map(|e| &e.0.records)
+            .chain(chosen.entries.iter().map(|e| &e.0))
+            .flat_map(|s| &s.records)
             .any(|r| r.id == human_actor && matches!(r.update, replication::Update::Actor(_))),
         "the human Actor keeps its route release"
     );
@@ -285,8 +286,16 @@ fn departure_positions_carry_the_current_position() {
 /// drain over rows 7001-7016). Ours held the event logics' and the
 /// presentation's deletions and the cooldown behind those calls, 200 ms
 /// after the lock's creation. The choice's own changes now leave in the
-/// pass's section, ahead of every departure call; the racers' cars and
-/// actors still follow all of their calls (E1282 ordering).
+/// pass's section, ahead of every departure call.
+///
+/// Regression (batch 3 restart order; official E994 rows 7001 and 7005,
+/// E1023 R1 row 26204 and R4 row 188179, appendix 48 R7): the racers'
+/// actors were deleted behind all of their departure calls, four host
+/// frames after the choice (won-restart-007 replay, choice row 9229,
+/// actors and cars row 9240). The official host deletes the racers'
+/// actors in the choice frame and their cars one frame later, while their
+/// departure calls still go out. Related case: the next frame carries only
+/// the cars, and the entry behind the calls only the fade events.
 #[test]
 fn restart_choice_changes_do_not_wait_for_the_departure_calls() {
     use super::restart::{Sent, flush};
@@ -314,8 +323,15 @@ fn restart_choice_changes_do_not_wait_for_the_departure_calls() {
         h.listener.outbound.entries.iter().cloned().collect();
     let cooldown = h.listener.event_state.cooldowns.back().unwrap().1;
     let roles: Vec<u16> = h.listener.logic_ghosts[&p].values().copied().collect();
-    let frame_deleted: Vec<u16> = sections.iter().flat_map(|s| s.deleted.clone()).collect();
-    let frame_created: Vec<u16> = sections
+    let choice = sections
+        .iter()
+        .position(|s| s.deleted.contains(&target))
+        .expect("the choice frame");
+    let frame_deleted: Vec<u16> = sections[..=choice]
+        .iter()
+        .flat_map(|s| s.deleted.clone())
+        .collect();
+    let frame_created: Vec<u16> = sections[..=choice]
         .iter()
         .flat_map(|s| &s.records)
         .filter(|r| r.initial.is_some())
@@ -328,26 +344,32 @@ fn restart_choice_changes_do_not_wait_for_the_departure_calls() {
     for role in &roles {
         assert!(frame_created.contains(role), "new role {role}");
     }
+    // One frame later: the racers' cars, and nothing else.
+    let next = &sections[choice + 1];
+    assert_eq!(sections.len(), choice + 2);
+    assert!(next.records.is_empty());
+    let mut cars: Vec<u16> = members.iter().map(|m| m.ids.vehicle).collect();
+    let mut next_deleted = next.deleted.clone();
+    cars.sort_unstable();
+    next_deleted.sort_unstable();
+    assert_eq!(next_deleted, cars);
+    for member in &members {
+        assert!(
+            frame_deleted.contains(&member.ids.actor),
+            "actor {} in the choice frame",
+            member.ids.actor
+        );
+        assert!(!frame_deleted.contains(&member.ids.vehicle));
+    }
     assert_eq!(entries.len(), 1);
     let (behind, fades) = &entries[0];
     assert!(
         !fades.is_empty() && fades.iter().all(|rpc| matches!(rpc, HostRpc::Event(_))),
         "the fade events stay with the entry"
     );
-    for member in &members {
-        for ghost in [member.ids.actor, member.ids.vehicle] {
-            assert!(behind.deleted.contains(&ghost), "{ghost} behind the calls");
-            assert!(!frame_deleted.contains(&ghost));
-        }
-    }
-    assert!(
-        !behind
-            .deleted
-            .iter()
-            .any(|g| logics.contains(g) || hud.contains(g)),
-        "nothing of the choice frame waits"
-    );
-    // Flush order: the choice's sections, every departure call, the entry.
+    assert!(behind.deleted.is_empty() && behind.records.is_empty());
+    // Flush order: the choice's sections, the cars' section, every
+    // departure call, the entry.
     let sent = flush(&mut h);
     let departs = |s: &Sent| {
         matches!(s, Sent::Rpc(HostRpc::GameMode(c))
@@ -360,19 +382,17 @@ fn restart_choice_changes_do_not_wait_for_the_departure_calls() {
         .iter()
         .rposition(|s| matches!(s, Sent::Section(s) if s.deleted.contains(&target)))
         .expect("the choice section");
+    let cars_frame = sent
+        .iter()
+        .position(|s| matches!(s, Sent::Section(s) if s.deleted.contains(&members[0].ids.vehicle)))
+        .expect("the cars' section");
     let entry = sent
         .iter()
         .position(|s| matches!(s, Sent::Entry(_)))
         .expect("the entry");
     assert!(
-        frame < first_call && last_call < entry,
-        "{frame} {first_call} {last_call} {entry}"
-    );
-    assert!(
-        !sent[..entry].iter().any(|s| matches!(s, Sent::Section(s)
-            if members.iter().any(|m| s.deleted.contains(&m.ids.actor)
-                || s.deleted.contains(&m.ids.vehicle)))),
-        "no racer deletion before its calls"
+        frame < cars_frame && cars_frame < first_call && last_call < entry,
+        "{frame} {cars_frame} {first_call} {last_call} {entry}"
     );
 }
 
@@ -404,13 +424,24 @@ fn roaming_racer(h: &mut Harness) -> nfs_world::replication::players::ai::Ids {
 /// racers' cars 256, 261, 283 and 357 were deleted at row 9337, 100 ms
 /// after the Restart teleport at row 9331, by the free-roam focus rule
 /// once the AI queue drained). Official: every non-local vehicle goes
-/// within one host frame of the choice, before the teleport (E994: six
-/// non-race vehicles in the choice frame, row 7001, +0.105 s; the racers'
-/// cars at row 7005; teleport at row 7197, +3.882 s; appendix 48 R7 5/5
-/// Restarts), and none is created before the destination (E994: first new
-/// vehicle at row 7585, after the arrival). The choice pass now retires
-/// the roaming racer with its car, its Leave ahead of the deletion; the
-/// participant is no AI focus until its relocation; the teleport follows.
+/// within one host frame of the choice, before the teleport (appendix 48
+/// R7 5/5 Restarts; E994 teleport at row 7197, +3.882 s), and none is
+/// created before the destination (E994: first new vehicle at row 7585,
+/// after the arrival).
+///
+/// Regression (batch 3 restart order): the world's AI cars went behind the
+/// racers' departure calls with a STARTUP Leave and an S161 reset-volume
+/// leave each, after the racers' cars and the local exits (won-restart-007
+/// replay: racers' cars row 9240, local exits row 9247, world AI row 9250,
+/// choice row 9229). Official E994: the non-race vehicles and their actors
+/// in the choice frame (row 7001, with their participants' car release),
+/// their participants one frame later (row 7005), and their STARTUP and
+/// S161 Leaves only after the teleport (rows 7203 and 7208, one and two
+/// frames after the teleport at row 7197, naming the deleted
+/// participants). The roaming racer now goes that way: car and actor in
+/// the choice frame, the participant in the next one, no call naming it
+/// before the teleport; the participant is no AI focus until its
+/// relocation; its Leaves are held until the teleport has been sent.
 #[test]
 fn restart_choice_deletes_the_roaming_racers_cars_before_the_teleport() {
     use nfs_world::participants::Stage;
@@ -423,45 +454,332 @@ fn restart_choice_deletes_the_roaming_racers_cars_before_the_teleport() {
     assert_eq!(h.listener.ai_focus().unwrap().len(), 1);
     let target = h.race().logics[&Logic::Restart];
     let chosen = h.run(5000, vec![logic(RESTART, target)]);
-    for ghost in [roaming.participant, roaming.actor, roaming.vehicle] {
+    let choice = chosen
+        .sections
+        .iter()
+        .position(|s| s.deleted.contains(&target))
+        .expect("the choice frame");
+    for ghost in [roaming.actor, roaming.vehicle] {
         assert!(
-            chosen.deleted().contains(&ghost),
-            "{ghost} in the choice pass"
+            chosen.sections[choice].deleted.contains(&ghost),
+            "{ghost} in the choice frame"
         );
+    }
+    assert!(
+        chosen.sections[..=choice]
+            .iter()
+            .flat_map(|s| &s.records)
+            .any(|r| r.id == roaming.participant
+                && matches!(r.update, replication::Update::Participant(_))),
+        "the participant's car release in the choice frame"
+    );
+    assert!(
+        chosen.sections[choice + 1]
+            .deleted
+            .contains(&roaming.participant),
+        "the participant one frame later"
+    );
+    for ghost in [roaming.participant, roaming.actor, roaming.vehicle] {
         assert!(h.world().get(ghost).is_none());
     }
-    let leave = chosen
-        .entries
-        .iter()
-        .position(|(_, calls)| {
-            calls.iter().any(|rpc| {
-                matches!(rpc, HostRpc::Participant(n) if n.participant == roaming.participant)
-            })
-        })
-        .expect("the roaming racer's Leave");
-    let deletion = chosen
-        .entries
-        .iter()
-        .position(|(section, _)| section.deleted.contains(&roaming.vehicle))
-        .expect("the roaming racer's deletion");
-    assert!(leave < deletion, "Leave {leave} before deletion {deletion}");
+    let names = |d: &Delivered| {
+        d.rpcs
+            .iter()
+            .chain(d.entries.iter().flat_map(|(_, calls)| calls))
+            .any(|rpc| rpc.objects().contains(&roaming.participant))
+    };
+    assert!(!names(&chosen), "no Leave at the choice");
     assert_eq!(h.listener.rival_population.as_ref().unwrap().count(), 0);
     assert!(h.listener.pending_teleports.is_empty());
     // Still in free roam until the client leaves the mode, but no AI focus,
     // so nothing returns before the destination.
     assert_eq!(h.listener.participants.stage(p), Some(Stage::FreeRoam));
     assert!(h.listener.ai_focus().unwrap().is_empty());
+    assert!(!names(&h.run(5100, vec![])));
+    assert!(!names(&h.run(5200, vec![h.leave()])));
+    let mut now = 5250;
+    while h.listener.pending_teleports.is_empty() {
+        assert!(now < 8000, "no teleport");
+        assert!(h.listener.ai_focus().unwrap().is_empty(), "at {now}");
+        assert!(!names(&h.run(now, vec![])), "no Leave before the teleport");
+        now += 50;
+    }
+    assert!(h.world().get(roaming.vehicle).is_none());
+    assert_eq!(h.listener.rival_population.as_ref().unwrap().count(), 0);
+    // The Leaves wait for the teleport, then name the deleted participant.
+    h.listener.release_teleported_spawns(usize::MAX);
+    assert!(
+        h.listener.outbound.rpcs.is_empty(),
+        "the teleport is unsent"
+    );
+    h.listener.teleport_sent();
+    h.listener.release_teleported_spawns(0);
+    let released: Vec<HostRpc> = h.listener.outbound.rpcs.drain(..).collect();
+    assert!(
+        matches!(released.first(), Some(HostRpc::Participant(n))
+            if n.participant == roaming.participant
+                && n.call == nfs_world::participants::Call::Leave),
+        "the STARTUP Leave first: {released:?}"
+    );
+    assert!(
+        released
+            .iter()
+            .all(|rpc| rpc.objects().contains(&roaming.participant)),
+        "{released:?}"
+    );
+    assert!(h.world().get(roaming.participant).is_none());
+    h.listener.release_teleported_spawns(usize::MAX);
+    assert!(h.listener.outbound.rpcs.is_empty(), "released once");
+}
+
+/// Related (Restart world AI Leaves): a relocation that ends without its
+/// teleport, here a client that never acknowledges it so the teleport is
+/// still unsent at the bound, sends the held Leaves with its recovery
+/// (local policy, as the recovery; no official relocation missed a
+/// reply), so none is left waiting for a teleport that never leaves.
+#[test]
+fn restart_recovery_without_the_teleport_sends_the_held_leaves() {
+    let mut h = harness();
+    let roaming = roaming_racer(&mut h);
+    race(&mut h);
+    super::restart::configure(&mut h);
+    let target = h.race().logics[&Logic::Restart];
+    h.run(5000, vec![logic(RESTART, target)]);
     h.run(5100, vec![]);
     h.run(5200, vec![h.leave()]);
     let mut now = 5250;
     while h.listener.pending_teleports.is_empty() {
         assert!(now < 8000, "no teleport");
-        assert!(h.listener.ai_focus().unwrap().is_empty(), "at {now}");
         h.run(now, vec![]);
         now += 50;
     }
-    assert!(h.world().get(roaming.vehicle).is_none());
+    let names = |d: &Delivered| -> Vec<HostRpc> {
+        d.rpcs
+            .iter()
+            .chain(d.entries.iter().flat_map(|(_, calls)| calls))
+            .copied()
+            .filter(|rpc| rpc.objects().contains(&roaming.participant))
+            .collect()
+    };
+    let bound = now - 50 + 180_000;
+    assert!(names(&h.run(bound - 1, vec![])).is_empty());
+    let recovered = h.run(bound, vec![]);
+    assert!(h.listener.event_state.restarts.is_empty(), "recovered");
+    assert!(h.listener.pending_teleports.is_empty());
+    let sent = names(&recovered);
+    assert!(
+        matches!(sent.first(), Some(HostRpc::Participant(n))
+            if n.call == nfs_world::participants::Call::Leave),
+        "{sent:?}"
+    );
+    // Nothing is left waiting for the withdrawn teleport.
+    h.listener.release_teleported_spawns(usize::MAX);
+    assert!(names(&h.run(bound + 50, vec![])).is_empty());
+}
+
+/// Ambient traffic in the AI harness's world: up to `cars` cars of the
+/// traffic fixture placed at once for (`connection`, `persona`).
+fn world_traffic(
+    h: &mut Harness,
+    persona: u64,
+    cars: usize,
+) -> Vec<nfs_world::replication::players::ai::Ids> {
+    let (mut traffic, content) = crate::traffic_content::population::tests::population();
+    let ids = crate::traffic_content::population::tests::fill(
+        &mut traffic,
+        &mut h.listener.players,
+        &content,
+        HOST_SELECTOR as u8,
+        persona,
+        cars,
+    );
+    h.listener.traffic_population = Some(traffic);
+    ids
+}
+
+/// Regression (batch 2 review of the Restart world clearing): a population
+/// that refused `retire_all` failed the whole event pass through `?`, and
+/// the world loop then tore the events down (`disable_events`), where the
+/// populations' own advances only stop spawning. Failing case: a traffic
+/// population recorded as another session's refuses (`UnknownObject`). Corrected
+/// case: the Restart is still chosen and committed, the traffic stays as it
+/// is for the focus rule, and the other population, the roaming racer, is
+/// still cleared. Related case: the same choice with the traffic owned by
+/// the listener clears it too
+/// (`restart_choice_clears_the_largest_world_population_before_the_teleport`).
+#[test]
+fn restart_choice_survives_a_population_that_refuses_the_clearing() {
+    let mut h = harness();
+    let roaming = roaming_racer(&mut h);
+    race(&mut h);
+    super::restart::configure(&mut h);
+    let persona = h.listener.persona;
+    let traffic = world_traffic(&mut h, persona, 2);
+    assert_eq!(traffic.len(), 2);
+    crate::traffic_content::population::tests::set_owner(
+        h.listener.traffic_population.as_mut().unwrap(),
+        HOST_SELECTOR as u8,
+        persona + 1,
+    );
+    let target = h.race().logics[&Logic::Restart];
+    let chosen = h.run(5000, vec![logic(RESTART, target)]);
+    assert!(chosen.deleted().contains(&target), "the choice committed");
+    assert_eq!(h.race().exit, Some(Exit::Restart), "the Restart is chosen");
+    assert!(h.listener.events.is_some() && !h.listener.event_state.failed);
+    assert_eq!(h.listener.traffic_population.as_ref().unwrap().count(), 2);
+    for car in &traffic {
+        assert!(h.world().get(car.vehicle).is_some());
+        assert!(!chosen.deleted().contains(&car.vehicle));
+    }
+    assert!(chosen.deleted().contains(&roaming.vehicle));
     assert_eq!(h.listener.rival_population.as_ref().unwrap().count(), 0);
+    // The relocation goes on.
+    h.run(5100, vec![]);
+    h.run(5200, vec![h.leave()]);
+    let mut now = 5250;
+    while h.listener.pending_teleports.is_empty() {
+        assert!(now < 8000, "no teleport");
+        h.run(now, vec![]);
+        now += 50;
+    }
+    assert!(h.listener.events.is_some() && !h.listener.event_state.failed);
+}
+
+/// Batch 3 budget check. The clearing shares the choice pass's queue
+/// budget (`MAX_PENDING` sections, entries and calls; an over-budget pass
+/// is retried, not committed). The largest population the server admits:
+/// ambient traffic at its car limit (`MAX_CARS`, 113, which no traffic
+/// setting reaches: 3x keeps at most 30 near a player and about 45-50 AI
+/// cars crashed the client at 5x, `ai_settings`), the event's racers and a
+/// roaming racer, up to the world's AI limit (`ai::MAX_AI`, 128). The
+/// choice still commits in one pass with an empty queue: every frame fits
+/// the session's frame, every car and actor goes in the choice frame or
+/// one frame later, and every vehicle is gone before the teleport. No Leave
+/// is queued before the teleport; each participant's STARTUP Leave, with
+/// its reset-volume leave where it has one, is held and queued once the
+/// teleport has been sent (official E994 rows 7203 and 7208, 10 of 10,
+/// after the teleport at row 7197), within the notification queue's bound.
+#[test]
+fn restart_choice_clears_the_largest_world_population_before_the_teleport() {
+    use crate::traffic_content::population::MAX_CARS;
+    use nfs_world::replication::players::ai::MAX_AI;
+    let mut h = harness();
+    let roaming = roaming_racer(&mut h);
+    race(&mut h);
+    super::restart::configure(&mut h);
+    let persona = h.listener.persona;
+    let traffic = world_traffic(&mut h, persona, MAX_CARS);
+    let members = h.race().ai.as_ref().unwrap().racers.members.clone();
+    assert!(
+        traffic.len() == MAX_CARS || h.listener.players.ai_count() == MAX_AI,
+        "{} traffic cars, {} AI cars",
+        traffic.len(),
+        h.listener.players.ai_count()
+    );
+    assert!(traffic.len() > 100);
+    let target = h.race().logics[&Logic::Restart];
+    let chosen = h.run(5000, vec![logic(RESTART, target)]);
+    assert!(chosen.deleted().contains(&target), "committed in one pass");
+    assert_eq!(h.listener.traffic_population.as_ref().unwrap().count(), 0);
+    assert_eq!(h.listener.rival_population.as_ref().unwrap().count(), 0);
+    assert!(chosen.sections.len() + chosen.entries.len() <= crate::net::players::MAX_PENDING);
+    for section in &chosen.sections {
+        assert!(
+            nfs_world::session::queued_replication_bits(section, &[])
+                .is_ok_and(|bits| bits <= nfs_world::session::MAX_REPLICATION_FRAME_BITS),
+            "every frame fits"
+        );
+    }
+    let choice = chosen
+        .sections
+        .iter()
+        .position(|s| s.deleted.contains(&target))
+        .expect("the choice frame");
+    let within = |ghost: u16, frames: std::ops::RangeInclusive<usize>| {
+        chosen
+            .sections
+            .iter()
+            .position(|s| s.deleted.contains(&ghost))
+            .is_some_and(|at| frames.contains(&at))
+    };
+    let world: Vec<_> = traffic.iter().chain([&roaming]).collect();
+    for car in &world {
+        assert!(
+            within(car.vehicle, 0..=choice),
+            "{} in the choice frame",
+            car.vehicle
+        );
+        assert!(within(car.actor, 0..=choice), "{}", car.actor);
+        assert!(
+            within(car.participant, choice + 1..=choice + 1),
+            "{} one frame later",
+            car.participant
+        );
+    }
+    for member in &members {
+        assert!(within(member.ids.vehicle, choice + 1..=choice + 1));
+    }
+    let participants: BTreeSet<u16> = world.iter().map(|car| car.participant).collect();
+    let names = |d: &Delivered| {
+        d.rpcs
+            .iter()
+            .chain(d.entries.iter().flat_map(|(_, calls)| calls))
+            .flat_map(|rpc| rpc.objects())
+            .any(|id| participants.contains(&id))
+    };
+    assert!(!names(&chosen), "no Leave at the choice");
+    let mut deleted: BTreeSet<u16> = chosen.deleted().into_iter().collect();
+    for (now, inputs) in [(5100, vec![]), (5200, vec![h.leave()])] {
+        let pass = h.run(now, inputs);
+        assert!(!names(&pass));
+        deleted.extend(pass.deleted());
+    }
+    let mut now = 5250;
+    while h.listener.pending_teleports.is_empty() {
+        assert!(now < 8000, "no teleport");
+        let pass = h.run(now, vec![]);
+        assert!(!names(&pass), "no Leave before the teleport");
+        deleted.extend(pass.deleted());
+        now += 50;
+    }
+    for vehicle in world
+        .iter()
+        .map(|car| car.vehicle)
+        .chain(members.iter().map(|m| m.ids.vehicle))
+    {
+        assert!(deleted.contains(&vehicle), "{vehicle} before the teleport");
+        assert!(h.world().get(vehicle).is_none());
+    }
+    // After the teleport: one STARTUP Leave per world AI participant, each
+    // ahead of its reset-volume leave, every one naming a deleted
+    // participant.
+    h.listener.teleport_sent();
+    h.listener.release_teleported_spawns(0);
+    let released: Vec<HostRpc> = h.listener.outbound.rpcs.drain(..).collect();
+    assert!(released.len() <= nfs_world::session::MAX_RPC_QUEUE);
+    let mut left = BTreeSet::new();
+    for (index, rpc) in released.iter().enumerate() {
+        match rpc {
+            HostRpc::Participant(n) => {
+                assert_eq!(n.call, nfs_world::participants::Call::Leave);
+                assert!(left.insert(n.participant), "one Leave each");
+            }
+            HostRpc::WorldActivation(n) => {
+                assert_eq!(
+                    n.call,
+                    nfs_world::world_activation::Call::StreamedParticipantLeave
+                );
+                let who = n.participant.unwrap();
+                assert!(left.contains(&who), "{index}: after the STARTUP Leave");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(left, participants);
+    for participant in &participants {
+        assert!(deleted.contains(participant));
+        assert!(h.world().get(*participant).is_none());
+    }
 }
 
 /// Related: an abandon does not clear the world (official E994 abandon at

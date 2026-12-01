@@ -1349,7 +1349,11 @@ pub enum HostRpc {
 }
 impl HostRpc {
     /// Every object the notification names; the client must hold each one
-    /// before the notification is sent.
+    /// before the notification is sent. One exception: the STARTUP state
+    /// Leave and the reset-volume leave of the world AI may name a
+    /// participant the session has already deleted, as the official host's
+    /// Leaves after a Restart's teleport do (`session`,
+    /// `Host::leave_of_retired`); every other call keeps the rule.
     pub fn objects(self) -> Vec<u16> {
         match self {
             Self::Movie(v) => vec![v.endpoint.scene, v.participant],

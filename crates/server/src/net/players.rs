@@ -98,6 +98,19 @@ pub(super) struct PendingSpawn {
     pub sent_through: Option<usize>,
 }
 
+/// Calls that follow a Restart's teleport: the Leaves of the world AI
+/// participants its choice deleted (`events::restart::clear_world_ai`).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TeleportCalls {
+    pub participant: u16,
+    /// The car the teleport moves.
+    pub vehicle: u16,
+    /// The session content count once that teleport has been sent; `None`
+    /// until the teleport is queued.
+    pub sent_through: Option<usize>,
+    pub calls: Vec<nfs_world::participants::HostRpc>,
+}
+
 /// A short label of a host notification for the outbound diagnostics log.
 pub(super) fn describe_host_rpc(rpc: &nfs_world::participants::HostRpc) -> String {
     use nfs_world::participants::HostRpc;
@@ -233,6 +246,8 @@ pub(super) struct PlayerListener {
     deferred_deletions: BTreeMap<u16, Vec<u16>>,
     /// Spawn assignments held until their car's teleport has left.
     pending_spawns: VecDeque<PendingSpawn>,
+    /// Calls held until a Restart's teleport has left (`TeleportCalls`).
+    pending_teleport_calls: VecDeque<TeleportCalls>,
     /// Participant -> glass replies of its world car, held until the
     /// participant reports the spawn zone.
     held_glass: BTreeMap<u16, Vec<nfs_world::logic::Fire>>,
@@ -1172,6 +1187,13 @@ impl PlayerListener {
         }) {
             spawn.sent_through = Some(sent_through);
         }
+        for calls in self.pending_teleport_calls.iter_mut().filter(|c| {
+            c.sent_through.is_none()
+                && c.vehicle == command.vehicle
+                && c.participant == command.participant
+        }) {
+            calls.sent_through = Some(sent_through);
+        }
         if let Some(crashes) = &mut self.crashes {
             crashes.relocation_sent(command.participant, command.vehicle);
         }
@@ -1206,6 +1228,39 @@ impl PlayerListener {
                 .push_rpc(nfs_world::participants::HostRpc::Participant(
                     spawn.notification,
                 ));
+        }
+        self.release_teleported_calls(content_sent);
+    }
+    /// Queue a Restart's held calls once its teleport has been sent, in the
+    /// same way: they leave in the teleport's host frame or a later one
+    /// (E994 run-02: the world AI Leaves one and two frames after the
+    /// teleport, rows 7203 and 7208 against row 7197). A group moves whole,
+    /// keeping its order; a full notification queue retries on the next pass.
+    pub(super) fn release_teleported_calls(&mut self, content_sent: usize) {
+        let mut index = 0;
+        while let Some(calls) = self.pending_teleport_calls.get(index) {
+            if calls
+                .sent_through
+                .is_none_or(|through| through > content_sent)
+            {
+                index += 1;
+                continue;
+            }
+            if calls.calls.len()
+                > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
+            {
+                break;
+            }
+            let Some(calls) = self.pending_teleport_calls.remove(index) else {
+                break;
+            };
+            tracing::info!(
+                participant = calls.participant,
+                vehicle = calls.vehicle,
+                calls = calls.calls.len(),
+                "restart's world AI leaves queued after the teleport"
+            );
+            self.outbound.extend_rpcs(calls.calls);
         }
     }
     /// Cars this connection's client simulates and reports movement for: the
@@ -1291,6 +1346,7 @@ impl PlayerListener {
             world_cars: BTreeMap::new(),
             deferred_deletions: BTreeMap::new(),
             pending_spawns: VecDeque::new(),
+            pending_teleport_calls: VecDeque::new(),
             held_glass: BTreeMap::new(),
             spawn_settled: BTreeSet::new(),
             pending_settled: VecDeque::new(),

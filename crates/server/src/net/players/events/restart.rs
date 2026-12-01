@@ -55,6 +55,9 @@ pub(super) struct Instance {
     /// when that pass commits. The phase proceeds once the session has taken
     /// everything before it.
     barrier: Option<Stamp>,
+    /// The Leaves of the world AI participants the choice deleted, held
+    /// until the teleport has been sent (`clear_world_ai`).
+    leaves: Vec<HostRpc>,
 }
 /// How long the choice waits for the client to leave the game mode before
 /// the host leaves it itself (local policy; E994: the client's leave came
@@ -92,6 +95,7 @@ impl Instance {
             bindings: None,
             committed: true,
             barrier: None,
+            leaves: Vec::new(),
         }
     }
 
@@ -247,6 +251,7 @@ pub(super) fn choose(
             bindings: Some(bindings),
             committed: false,
             barrier: None,
+            leaves: Vec::new(),
         },
     );
     Ok(())
@@ -326,6 +331,7 @@ pub(super) fn map_travel(
             bindings: Some(b),
             committed: true,
             barrier: None,
+            leaves: Vec::new(),
         },
     );
     Ok(())
@@ -441,7 +447,7 @@ pub(super) struct Changes {
     pub(super) deleted: Vec<u16>,
 }
 
-/// A Restart choice's output in its two publications.
+/// A Restart choice's output in its three publications.
 ///
 /// The official host changes the relocation's objects in one frame: the
 /// input lock, the loading screen and the voice suppression are created and
@@ -453,15 +459,25 @@ pub(super) struct Changes {
 /// section, beside the membership's creations, and does not wait for those
 /// calls.
 ///
+/// The racers go in the same two frames, ahead of their own departure
+/// calls, which name only the participant, the mode and the managers'
+/// scenes: the choice frame deletes their actors and goals and carries
+/// their participants' car release (E994 row 7001: actors 688, 689, 709,
+/// 711 and 714, the participants' `entity` 0; E1023 R1 row 26204 and R4
+/// row 188179: the rival actors, appendix 48 R7, 3/3 decided), and `next`
+/// deletes their cars one host frame later (E994 row 7005: cars 707, 708,
+/// 710, 712 and 715, while the departure calls of 692, 694 and 690 still
+/// go out up to row 7016; every non-local vehicle within one host frame of
+/// the choice in 5/5 official Restarts, appendix 48 R7). Their participants
+/// stay until the mode's deletion (`event_ai_departed`).
+///
 /// `behind` is an entry, which follows every call of the pass (E1282
-/// ordering, `outbound`): the racers' cars, actors and spawn sub-levels and
-/// the route and goal releases, with the presentation's fade events (no
-/// earlier than the loading screen, E994 4/4). The official host deletes
-/// the rival actors in the choice frame and their cars one frame later
-/// (rows 7001, 7005); ours keeps both behind the calls that the racers'
-/// departure produces.
+/// ordering, `outbound`): the presentation's fade events (no earlier than
+/// the loading screen, E994 4/4), and any deletion of an object one of
+/// those calls names.
 pub(super) struct Choice {
     pub(super) frame: Changes,
+    pub(super) next: Vec<u16>,
     pub(super) behind: (Section, Vec<HostRpc>),
 }
 
@@ -469,20 +485,23 @@ impl Choice {
     /// Split the choice's output. `presentation` is the relocation
     /// presentation, `exit` what the exit changes besides (event logics,
     /// cooldown), `racers` the racers' retirement with the route and goal
-    /// releases, `calls` the calls that leave after the pass's section:
-    /// the pass's own and those still waiting in the listener (within one
-    /// flush epoch a section sorts ahead of every call, also one another
-    /// producer queued earlier in the tick, `outbound`).
+    /// releases, `cars` the racers' cars among its deletions, `calls` the
+    /// calls that leave after the pass's section: the pass's own and those
+    /// still waiting in the listener (within one flush epoch a section sorts
+    /// ahead of every call, also one another producer queued earlier in the
+    /// tick, `outbound`).
     ///
-    /// An object stays behind the calls when the racers' changes touch it
-    /// (one object's records keep their order), or when the choice deletes
-    /// it and one of those calls or a fade event names it (the session
+    /// Records keep their production order (the presentation, the racers,
+    /// the exit) in the choice frame. A deletion stays behind the calls when
+    /// one of those calls or a fade event names the object (the session
     /// refuses a call naming an object deleted before it, which closes the
-    /// world; the entry waits for every earlier call).
+    /// world; the entry waits for every earlier call); a racer's car goes
+    /// one frame after the choice frame; everything else goes in it.
     pub(super) fn split<'a>(
         presentation: crate::garage_logic::Output,
         exit: Changes,
         racers: Changes,
+        cars: &BTreeSet<u16>,
         calls: impl IntoIterator<Item = &'a HostRpc>,
     ) -> Self {
         let events: Vec<HostRpc> = presentation
@@ -496,130 +515,269 @@ impl Choice {
             .chain(events.iter().copied())
             .flat_map(|rpc| rpc.objects())
             .collect();
-        let touched: BTreeSet<u16> = racers
-            .records
-            .iter()
-            .map(|r| r.id)
-            .chain(racers.deleted.iter().copied())
-            .collect();
         let mut frame = Changes::default();
-        let mut behind = Changes::default();
-        // Production order: the presentation, the racers, the exit.
-        let mut place = |changes: Changes, behind: &mut Changes| {
-            for record in changes.records {
-                if touched.contains(&record.id) {
-                    behind.records.push(record);
-                } else {
-                    frame.records.push(record);
-                }
-            }
+        let mut next = Vec::new();
+        let mut behind = Vec::new();
+        let presentation = Changes {
+            records: presentation.records,
+            deleted: presentation.deleted,
+        };
+        for changes in [presentation, racers, exit] {
+            frame.records.extend(changes.records);
             for id in changes.deleted {
-                if touched.contains(&id) || named.contains(&id) {
-                    behind.deleted.push(id);
+                if named.contains(&id) {
+                    behind.push(id);
+                } else if cars.contains(&id) {
+                    next.push(id);
                 } else {
                     frame.deleted.push(id);
                 }
             }
-        };
-        place(
-            Changes {
-                records: presentation.records,
-                deleted: presentation.deleted,
-            },
-            &mut behind,
-        );
-        behind.records.extend(racers.records);
-        behind.deleted.extend(racers.deleted);
-        place(exit, &mut behind);
-        // Releasing a route resets its Actor's goals. A rival Actor retired
-        // in this entry has already gone when the client reads the records
-        // (deletions come first). Keep the surviving human's reset and the
-        // rivals' participant and map updates.
-        let Changes {
-            mut records,
-            deleted,
-        } = behind;
-        records.retain(|r| {
+        }
+        // Releasing a route resets its Actor's goals. A racer's Actor
+        // deleted in the choice frame has already gone when the client reads
+        // the frame's records (deletions come first; the official frame
+        // carries no update of the deleted actors, E994 row 7001). Keep the
+        // surviving human's reset and the racers' participant and map
+        // updates.
+        let deleted = &frame.deleted;
+        frame.records.retain(|r| {
             r.initial.is_some()
                 || !matches!(r.update, replication::Update::Actor(_))
                 || !deleted.contains(&r.id)
         });
         Self {
             frame,
-            behind: (packed(records, deleted), events),
+            next,
+            behind: (packed(Vec::new(), behind), events),
+        }
+    }
+}
+
+/// The world's other AI cars at a Restart choice, in the official frames:
+/// the records and deletions of the choice frame, the participants one
+/// host frame later, and their Leaves after the teleport.
+#[derive(Default)]
+struct Cleared {
+    records: Vec<replication::Record>,
+    deleted: Vec<u16>,
+    participants: Vec<u16>,
+    calls: Vec<HostRpc>,
+    /// The participants' STARTUP and reset-volume Leaves, in the
+    /// populations' order (each participant's STARTUP Leave first).
+    leaves: Vec<HostRpc>,
+}
+
+impl Cleared {
+    fn take(&mut self, before: &Players, records: Vec<replication::Record>, deleted: Vec<u16>) {
+        self.records.extend(records);
+        for id in deleted {
+            let participant = before
+                .objects()
+                .get(id)
+                .is_some_and(|o| matches!(o.current, replication::Update::Participant(_)));
+            if participant {
+                self.participants.push(id);
+            } else {
+                self.deleted.push(id);
+            }
         }
     }
 }
 
 /// The Restart choice also clears the world's other AI cars: the ambient
 /// traffic and the roaming racers go as an advance without any focus
-/// retires them (`retire_all`), in this pass, behind the racers' entry. The
-/// official host deletes every non-local vehicle within one host frame of
-/// the choice, long before the teleport (E994 row 7001, +0.105 s: the six
-/// non-race vehicles 653, 817, 821, 827, 849 and 862; row 7005, +0.184 s:
-/// the five racers' cars; teleport at row 7197, +3.882 s. Appendix 48 R7:
-/// 5/5 official Restarts, every non-local vehicle alive at the request, at
-/// the choice frame or one host frame later). Until the relocation begins
+/// retires them (`retire_all`), in this pass. Until the relocation begins
 /// the participant is no AI focus (`restart_leaving`), so none returns
 /// before the destination.
+///
+/// Official frames (E994 run-02; E1023 second decode R1-R4):
+/// - Every non-local vehicle goes within one host frame of the choice
+///   (appendix 48 R7, 5/5 Restarts). The non-race ones go in the choice
+///   frame itself, before the racers' cars (E994 row 7001, +0.105 s: 653,
+///   817, 821, 827, 849 and 862 with their actors; racers' cars at row
+///   7005; teleport at row 7197, +3.882 s). Their vehicles, actors and goals
+///   therefore join the choice frame, with the participants' car release
+///   (`entity` 0 at row 7001 for 652, 797, 810, 820, 833, 842, 848, 853,
+///   860 and 865).
+/// - Their participants go after their actors: one host frame later in
+///   E994 (row 7005, all ten). E1023 spreads them over the frames around
+///   the choice, mostly after it; ours deletes all of them one frame after
+///   the choice.
+/// - Their Leaves, the STARTUP state Leave (`sel 1 m1`) and the S161
+///   reset-volume leave (`sel 46 m4`, for a participant still tracked), go
+///   after the teleport, naming the deleted participants. E994: teleport at
+///   row 7197 (141.082 s); STARTUP Leaves for 652, 833 and 860 at row 7203
+///   (+1 frame, 141.182 s) and for 865, 853, 820, 797, 810, 848 and 842 at
+///   row 7208 (+2 frames, 141.285 s), 10 of 10, with S161 leaves for 652,
+///   860, 820 and 848, fifteen calls a frame behind the racers'
+///   post-deletion calls. E1023 R1-R4 agree in the main (Leaves one to
+///   eight frames after the teleport), but its ghost sections mostly fail
+///   to decode and its host reuses ids, so its participants are counted
+///   from their STARTUP Enter calls: at least 52 non-race participants
+///   alive at the request are deleted before the teleport, at least 17 of
+///   them in the choice frame, and at least 35 get a Leave by id. One does
+///   not follow the pattern: R2 participant 6120 is deleted a frame before
+///   the choice and its Leaves go before the teleport (rows 31441, 31457).
+///   An ordinary retirement leaves in its deletion frame instead (E994 row
+///   6996, 612).
+/// - In the same frames the official host sends S161 leaves this change
+///   does not model, for participants still live (E1023 R1 row 26407: 4812
+///   and 4993).
+///
+/// The Leaves are therefore held with the relocation (`Instance::leaves`)
+/// and queued once its teleport has been sent (`TeleportCalls`). The
+/// client resolves the deleted participant to null, as it does for the
+/// official calls (`session`, `Host::leave_of_retired`).
+///
+/// A deletion that an earlier call still names cannot go ahead of that
+/// call: then the clearing stays behind every call of the pass, as one
+/// population change (`ai_entries`); its Leaves still follow the teleport.
+/// A population that refuses the clearing stays as it is and is left to
+/// the focus rule, as the populations' own advances are
+/// (`advance_traffic`, `advance_rivals`).
 pub(super) fn clear_world_ai(
     listener: &PlayerListener,
     players: &mut Players,
-    state: &State,
+    state: &mut State,
     participant: u16,
     out: &mut Out,
 ) -> Result<(), replication::Error> {
     let connection = HOST_SELECTOR as u8;
     let persona = listener.persona;
-    let mut traffic = match (out.traffic.take(), &listener.traffic_population) {
-        (Some(staged), _) => Some(staged),
-        (None, current) => current.clone(),
-    };
-    let mut rivals = match (out.rivals.take(), &listener.rival_population) {
-        (Some(staged), _) => Some(staged),
-        (None, current) => current.clone(),
-    };
+    let before = players.clone();
     let mut world = players.clone();
-    let (mut records, mut leave, mut calls, mut deleted) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut cleared = Cleared::default();
     let mut cars = 0;
-    if let Some(traffic) = &mut traffic {
-        cars += traffic.count();
-        let changes = traffic.retire_all(&mut world, connection, persona)?;
-        records.extend(changes.records);
-        leave.extend(changes.leave);
-        calls.extend(changes.calls);
-        deleted.extend(changes.deleted);
+    let staged = out.traffic.is_some();
+    if let Some(mut traffic) = out
+        .traffic
+        .take()
+        .or_else(|| listener.traffic_population.clone())
+    {
+        let count = traffic.count();
+        match traffic.retire_all(&mut world, connection, persona) {
+            Ok(changes) => {
+                cars = count;
+                cleared.take(&before, changes.records, changes.deleted);
+                cleared.leaves.extend(changes.leave);
+                cleared.calls.extend(changes.calls);
+                out.traffic = Some(traffic);
+            }
+            Err(error) => {
+                // `retire_all` changes nothing when it fails.
+                tracing::warn!(
+                    participant,
+                    ?error,
+                    population = "traffic",
+                    "restart choice left the population to the focus rule"
+                );
+                out.traffic = staged.then_some(traffic);
+            }
+        }
     }
     let mut racers = 0;
-    if let Some(rivals) = &mut rivals {
-        // Participants an active game mode still holds stay, as in the
-        // rivals' advance (`advance_rivals`).
-        let mut preserved = state.preserved(&world, persona);
-        for (active, _, _) in listener.intro_modes.values() {
-            preserved.extend(active.locations(&world)?.into_iter().map(|(p, _)| p));
+    let staged = out.rivals.is_some();
+    if let Some(mut rivals) = out
+        .rivals
+        .take()
+        .or_else(|| listener.rival_population.clone())
+    {
+        let count = rivals.count();
+        let retired = (|| {
+            // Participants an active game mode still holds stay, as in the
+            // rivals' advance (`advance_rivals`).
+            let mut preserved = state.preserved(&world, persona);
+            for (active, _, _) in listener.intro_modes.values() {
+                preserved.extend(active.locations(&world)?.into_iter().map(|(p, _)| p));
+            }
+            rivals.retire_all(&mut world, connection, persona, &preserved)
+        })();
+        match retired {
+            Ok(changes) => {
+                racers = count.saturating_sub(rivals.count());
+                cleared.take(&before, changes.records, changes.deleted);
+                cleared.leaves.extend(changes.leave);
+                cleared.calls.extend(changes.calls);
+                out.rivals = Some(rivals);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    participant,
+                    ?error,
+                    population = "rivals",
+                    "restart choice left the population to the focus rule"
+                );
+                out.rivals = staged.then_some(rivals);
+            }
         }
-        racers = rivals.count();
-        let changes = rivals.retire_all(&mut world, connection, persona, &preserved)?;
-        racers -= rivals.count();
-        records.extend(changes.records);
-        leave.extend(changes.leave);
-        calls.extend(changes.calls);
-        deleted.extend(changes.deleted);
     }
-    let entries = crate::net::players::traffic::ai_entries(records, &leave, calls, deleted)?;
+    if cleared.deleted.is_empty() && cleared.participants.is_empty() && cleared.records.is_empty() {
+        *players = world;
+        return hold_leaves(state, participant, cleared.leaves);
+    }
+    let named: BTreeSet<u16> = out
+        .rpcs
+        .iter()
+        .chain(listener.outbound.rpcs.iter())
+        .chain(out.entries.iter().flat_map(|(_, calls)| calls))
+        .flat_map(|rpc| rpc.objects())
+        .collect();
+    let waits = cleared
+        .deleted
+        .iter()
+        .chain(&cleared.participants)
+        .any(|id| named.contains(id));
+    let Cleared {
+        mut records,
+        mut deleted,
+        participants,
+        calls,
+        leaves,
+    } = cleared;
+    if waits {
+        deleted.extend(participants);
+        let entries = crate::net::players::traffic::ai_entries(records, &[], calls, deleted)?;
+        out.entries.extend(entries);
+    } else {
+        // An actor deleted in the choice frame takes no update in it
+        // (deletions come first); its participant's update stays.
+        records.retain(|r| {
+            r.initial.is_some()
+                || !matches!(r.update, replication::Update::Actor(_))
+                || !deleted.contains(&r.id)
+        });
+        out.records.extend(records);
+        out.deleted.extend(deleted);
+        out.next_frame.extend(participants);
+        if !calls.is_empty() {
+            out.entries.push((returning::empty_section(), calls));
+        }
+    }
     *players = world;
-    out.traffic = traffic;
-    out.rivals = rivals;
-    if !entries.is_empty() {
-        tracing::info!(
-            participant,
-            traffic_cars = cars,
-            roaming_racers = racers,
-            "restart choice clears the world's AI cars"
-        );
-    }
-    out.entries.extend(entries);
+    tracing::info!(
+        participant,
+        traffic_cars = cars,
+        roaming_racers = racers,
+        leaves_after_teleport = leaves.len(),
+        behind_calls = waits,
+        "restart choice clears the world's AI cars"
+    );
+    hold_leaves(state, participant, leaves)
+}
+
+/// Hold the world AI participants' Leaves with the relocation until its
+/// teleport (`clear_world_ai`).
+fn hold_leaves(
+    state: &mut State,
+    participant: u16,
+    leaves: Vec<HostRpc>,
+) -> Result<(), replication::Error> {
+    let instance = state
+        .restarts
+        .get_mut(&participant)
+        .ok_or(replication::Error::Shape)?;
+    instance.leaves.extend(leaves);
     Ok(())
 }
 
@@ -862,6 +1020,16 @@ fn recover(
     participants.state_path(participant, &[from, b.free]);
     // A teleport still waiting in the queue would move the car later.
     out.withdrawn_teleports.push(participant);
+    // The Leaves held for a teleport that never leaves go now (local
+    // policy, as the recovery itself): the participants they name are gone.
+    out.rpcs.extend(instance.leaves.iter().copied());
+    out.rpcs.extend(
+        listener
+            .pending_teleport_calls
+            .iter()
+            .filter(|c| c.participant == participant && c.sent_through.is_none())
+            .flat_map(|c| c.calls.iter().copied()),
+    );
     let mut rpcs: Vec<HostRpc> = events.into_iter().map(HostRpc::Event).collect();
     rpcs.extend(calls(
         participant,
@@ -1018,6 +1186,15 @@ pub(super) fn advance(
                 };
                 command.encode()?;
                 out.teleports.push(command);
+                // The world AI Leaves follow the teleport (`clear_world_ai`).
+                if !instance.leaves.is_empty() {
+                    out.teleport_calls.push(super::super::TeleportCalls {
+                        participant,
+                        vehicle: instance.car,
+                        sent_through: None,
+                        calls: std::mem::take(&mut instance.leaves),
+                    });
+                }
                 instance.phase = Phase::Teleporting {
                     deadline: now.saturating_add(REPLY_MS),
                 };

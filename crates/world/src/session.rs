@@ -398,6 +398,126 @@ pub const REPLICATION_CLOCK_INTERVAL_MS: u64 = 100;
 fn replication_time(application: &Application, now_ms: u64) -> f32 {
     now_ms.saturating_sub(application.origin_ms().unwrap_or(now_ms)) as f32 / 1000.0
 }
+
+/// Content key of the STARTUP sublevel, whose serializer at wire selector
+/// `AI_STATE_SELECTOR` holds the world AI participants' state (E994 run-02:
+/// object 169, created at row 997; E1023 second decode: object 204, row
+/// 1139).
+const STARTUP_SCENE_KEY: u32 = 2_514_048_300;
+/// Content key of the sublevel holding the AI reset-volume collection at
+/// wire selector `RESET_VOLUME_SELECTOR` (E994 run-02: object 161, created
+/// at row 992; E1023 second decode: object 196, row 1127).
+const RESET_VOLUME_SCENE_KEY: u32 = 1_286_940_107;
+const AI_STATE_SELECTOR: u16 = 1;
+const RESET_VOLUME_SELECTOR: u16 = 46;
+
+/// The participant `reply` names when it is one of the two calls that may
+/// name a participant this session deleted (`Host::leave_of_retired`),
+/// matched by scene content key, wire selector and method as the official
+/// rows show them (E994 run-02 rows 7203 and 7208: `STARTUP sel 1 m1` on
+/// object 169 and `S161 sel 46 m4` on object 161):
+/// - the STARTUP state Leave: `Call::Leave` (method 1, no tail) on the
+///   STARTUP sublevel's selector 1;
+/// - the reset-volume leave: `StreamedParticipantLeave` (method 4) on the
+///   reset-volume sublevel's selector 46.
+///
+/// Anything else, a Leave on another scene or selector, a tagged Leave or
+/// another method included, gives `None`.
+fn late_leave_participant(
+    scene_keys: &std::collections::BTreeMap<u16, u32>,
+    reply: crate::participants::HostRpc,
+) -> Option<u16> {
+    let on = |scene: u16, key: u32| scene_keys.get(&scene) == Some(&key);
+    match reply {
+        crate::participants::HostRpc::Participant(v)
+            if v.call == crate::participants::Call::Leave
+                && v.endpoint.selector == AI_STATE_SELECTOR
+                && on(v.endpoint.scene, STARTUP_SCENE_KEY) =>
+        {
+            Some(v.participant)
+        }
+        crate::participants::HostRpc::WorldActivation(v)
+            if v.call == crate::world_activation::Call::StreamedParticipantLeave
+                && v.endpoint.selector == RESET_VOLUME_SELECTOR
+                && on(v.endpoint.scene, RESET_VOLUME_SCENE_KEY) =>
+        {
+            v.participant
+        }
+        _ => None,
+    }
+}
+
+/// Record the content keys of the sublevels `section` creates and forget
+/// those it deletes (deletions come first).
+fn note_scenes(scene_keys: &mut std::collections::BTreeMap<u16, u32>, section: &Section) {
+    for id in &section.deleted {
+        scene_keys.remove(id);
+    }
+    for record in &section.records {
+        if let Some(crate::replication::Initial::SubLevel { prefix, .. }) = &record.initial {
+            scene_keys.insert(record.id, prefix.content_key);
+        }
+    }
+}
+
+/// A participant this session deleted (`Host::leave_of_retired`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Retired {
+    /// Notifications queued before the deletion was (sent and waiting):
+    /// those were queued while the participant was held.
+    calls_before: usize,
+    /// The deletion has been sent.
+    sent: bool,
+}
+
+/// A section has been sent: its creations are held by the client, its
+/// deletions are not, and a deleted participant's later STARTUP state Leave
+/// or reset-volume leave (`late_leave_participant`) may now go ahead of
+/// records.
+fn section_sent(
+    sent: &mut std::collections::BTreeSet<u16>,
+    retired: &mut std::collections::BTreeMap<u16, Retired>,
+    section: &Section,
+) {
+    for id in &section.deleted {
+        sent.remove(id);
+        if let Some(gone) = retired.get_mut(id) {
+            gone.sent = true;
+        }
+    }
+    for record in &section.records {
+        if record.initial.is_some() {
+            sent.insert(record.id);
+        }
+    }
+}
+
+/// Whether the client holds what `reply`, the notification at `position`
+/// in the session's notification order, names as it is meant to: each
+/// object's creation has been sent. One of the two Leaves of
+/// `late_leave_participant`, queued after its participant's deletion,
+/// names it only once that deletion has been sent, so the client resolves
+/// it to null and never to the live participant (`Host::leave_of_retired`);
+/// a call queued before the deletion, and every other call, keeps the rule
+/// above.
+fn names_held(
+    sent: &std::collections::BTreeSet<u16>,
+    retired: &std::collections::BTreeMap<u16, Retired>,
+    scene_keys: &std::collections::BTreeMap<u16, u32>,
+    reply: crate::participants::HostRpc,
+    position: usize,
+) -> bool {
+    let late = late_leave_participant(scene_keys, reply).and_then(|id| {
+        retired
+            .get(&id)
+            .filter(|r| position >= r.calls_before)
+            .map(|r| (id, r.sent))
+    });
+    reply.objects().iter().all(|id| match late {
+        Some((participant, deletion_sent)) if participant == *id => deletion_sent,
+        _ => sent.contains(id),
+    })
+}
 /// Official hosts repeat the movement grants in every regular frame, about
 /// every 100 ms (E101: 2,030 of 2,061 gaps between 90 and 110 ms).
 pub const MOVEMENT_INTERVAL_MS: u64 = 100;
@@ -499,6 +619,13 @@ pub struct Host {
     /// Objects whose creation has been sent and not deleted since: grants
     /// never name an object the client cannot know yet.
     sent_objects: std::collections::BTreeSet<u16>,
+    /// Participants this session deleted (`Retired`). The STARTUP state
+    /// Leave and the reset-volume leave may still name one
+    /// (`leave_of_retired`). Bounded by the object id space (`MAX_OBJECTS`).
+    retired_participants: std::collections::BTreeMap<u16, Retired>,
+    /// The content key of each sublevel this session created and has not
+    /// deleted (`late_leave_participant`). Bounded by the object id space.
+    scene_keys: std::collections::BTreeMap<u16, u32>,
     /// The accepted native identity of the level loaded by this connection.
     level_loaded: Option<frame::LevelLoadedAck>,
 }
@@ -537,6 +664,8 @@ impl Host {
             movement_sent_ms: None,
             replication_clock_ms: None,
             sent_objects: std::collections::BTreeSet::new(),
+            retired_participants: std::collections::BTreeMap::new(),
+            scene_keys: std::collections::BTreeMap::new(),
             level_loaded: None,
             max_replication_frame_bits: policy.max_frame_bits.min(MAX_REPLICATION_FRAME_BITS),
         })
@@ -634,6 +763,7 @@ impl Host {
                 self.replication_bindings
                     .apply(&section)
                     .map_err(Error::Replication)?;
+                note_scenes(&mut self.scene_keys, &section);
                 self.replication_bits = retained_bits + combined_bits;
                 *self.replication_queue.back_mut().expect("checked tail") =
                     (combined, combined_bits, Vec::new(), 0);
@@ -649,9 +779,33 @@ impl Host {
         for &reply in &before {
             self.validate_rpc(reply)?;
         }
+        let retired: Vec<u16> = section
+            .deleted
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.replication_bindings.get(id) == Some(crate::replication::Kind::Participant)
+            })
+            .collect();
         self.replication_bindings
             .apply(&section)
             .map_err(Error::Replication)?;
+        note_scenes(&mut self.scene_keys, &section);
+        // A section's deletions come before its creations.
+        let calls_before = self.rpc_sent + self.rpc_queue.len();
+        self.retired_participants
+            .extend(retired.into_iter().map(|id| {
+                (
+                    id,
+                    Retired {
+                        calls_before,
+                        sent: false,
+                    },
+                )
+            }));
+        for record in section.records.iter().filter(|r| r.initial.is_some()) {
+            self.retired_participants.remove(&record.id);
+        }
         self.replication_bits += bits;
         self.replication_queue
             .push_back((section, bits, before, chunks.len()));
@@ -749,7 +903,8 @@ impl Host {
         };
         if participant.is_some_and(|id| {
             self.replication_bindings.get(id) != Some(crate::replication::Kind::Participant)
-        }) {
+        }) && self.leave_of_retired(reply).is_none()
+        {
             return Err(Error::Replication(crate::replication::Error::UnknownObject));
         }
         if let crate::participants::HostRpc::Actor(v) = reply
@@ -763,6 +918,37 @@ impl Host {
             return Err(Error::Replication(crate::replication::Error::UnknownObject));
         }
         Ok(())
+    }
+
+    /// The participant `reply` names when it is the STARTUP state Leave
+    /// (`Call::Leave` on the STARTUP sublevel's selector 1) or the
+    /// reset-volume leave (`StreamedParticipantLeave` on the reset-volume
+    /// sublevel's selector 46) of a participant this session deleted
+    /// (`late_leave_participant`). Every other call, any other Leave or
+    /// `StreamedParticipantLeave` included, needs its participant held as
+    /// before.
+    ///
+    /// The official host sends these two calls after a Restart's teleport,
+    /// naming the world AI participants it deleted seconds earlier (E994
+    /// run-02: ten participants deleted at row 7005, their STARTUP and S161
+    /// Leaves at rows 7203 and 7208, one and two frames after the teleport
+    /// at row 7197; E1023 R1-R4: one to eight frames after the teleport, 22
+    /// participants by their deleted ids). The client resolves a call's
+    /// references when it parses the message, before that datagram's ghost
+    /// section; an unknown or deleted id resolves to null and never fails
+    /// the frame (RVAs in the runtime code overlay 21387557… of NFS16.exe
+    /// SHA-256 92aa6ff4…: parse `0x411c380`, unconditional success
+    /// `0x411c4a3`, id lookup `0x3a94f70`). The target, the scene, is live,
+    /// so the call is dispatched with a null participant; what the state
+    /// and reset-volume methods do with it is not traced, and the client
+    /// receives the same calls from the official host. Our world state never
+    /// reuses an object id (`replication::state::World` allocates upwards),
+    /// so the id cannot name a newer object; the official host does reuse
+    /// ids (E1023 second decode: 5165 and 5166, deleted at row 26347, are
+    /// deleted again at row 77538).
+    fn leave_of_retired(&self, reply: crate::participants::HostRpc) -> Option<u16> {
+        late_leave_participant(&self.scene_keys, reply)
+            .filter(|id| self.retired_participants.contains_key(id))
     }
 
     pub fn queue_content(&mut self, target: u8, bytes: &[u8]) -> Result<usize, Error> {
@@ -1369,10 +1555,13 @@ impl Host {
             if before.is_empty() && chunks.is_empty() {
                 for reply in &self.rpc_queue {
                     if eager == MAX_EAGER_NOTIFICATIONS
-                        || !reply
-                            .objects()
-                            .iter()
-                            .all(|id| self.sent_objects.contains(id))
+                        || !names_held(
+                            &self.sent_objects,
+                            &self.retired_participants,
+                            &self.scene_keys,
+                            *reply,
+                            self.rpc_sent + eager,
+                        )
                     {
                         break;
                     }
@@ -1416,14 +1605,11 @@ impl Host {
                     return;
                 }
             };
-            for id in &section.deleted {
-                self.sent_objects.remove(id);
-            }
-            for record in &section.records {
-                if record.initial.is_some() {
-                    self.sent_objects.insert(record.id);
-                }
-            }
+            section_sent(
+                &mut self.sent_objects,
+                &mut self.retired_participants,
+                section,
+            );
             let records = section.records.len();
             let notifications = before.len();
             let fragments = bodies.len();

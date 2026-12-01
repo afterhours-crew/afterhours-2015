@@ -990,6 +990,260 @@ fn actor_rpc_requires_all_three_typed_ghosts_in_the_same_observer_queue() {
     assert_eq!(host.rpc_queue.len(), 1);
 }
 
+/// Regression (Restart world AI Leaves; official E994 run-02: the STARTUP
+/// `sel 1 m1` and S161 `sel 46 m4` Leaves of the world AI participants
+/// deleted at row 7005 go one and two frames after the teleport, rows 7203
+/// and 7208; STARTUP is the sublevel with content key 2514048300, object
+/// 169 created at row 997, and S161 the one with 1286940107, object 161
+/// created at row 992). The session refused every call naming a
+/// participant it no longer held, so the official placement closed the
+/// world; a first correction accepted any participant-state Leave and any
+/// `StreamedParticipantLeave`. Failing cases (both earlier rules): the two
+/// official Leaves are refused, or a Leave on another scene, selector or
+/// method naming the deleted participant is accepted. Corrected: only the
+/// STARTUP state Leave and the reset-volume leave are accepted (when they
+/// may go: `a_late_leave_waits_for_its_participants_deletion`). Related
+/// cases: a participant-state Leave on another scene, a world-activation
+/// `StreamedParticipantLeave` on another scene or selector, a tagged Leave,
+/// an Enter, a streamed entry and a Leave naming a player are refused.
+#[test]
+fn a_leave_may_name_a_participant_the_session_deleted() {
+    use crate::{
+        participants::{Call, Endpoint, HostRpc, Notification},
+        replication::{
+            players::{Players, Request},
+            sublevel::{self, gameplay, ordinary},
+        },
+        world_activation,
+    };
+    use nfs_protocol::world::rpc::Serial;
+    let keys = [
+        STARTUP_SCENE_KEY,
+        RESET_VOLUME_SCENE_KEY,
+        crate::test_data::GAMEPLAY_KEY,
+    ];
+    let content = sublevel::Content::new(
+        keys.iter()
+            .map(|&key| (key, gameplay::profile().unwrap()))
+            .collect(),
+    )
+    .unwrap();
+    let levels = [1, 2, 3];
+    let creations = keys
+        .iter()
+        .zip(levels)
+        .map(|(&key, level)| {
+            ordinary::creation(
+                level,
+                key,
+                None,
+                Serial::new(0).unwrap(),
+                &ordinary::unpopulated(content.profile(key).unwrap()).unwrap(),
+                &content,
+            )
+            .unwrap()
+        })
+        .collect();
+    let mut players = Players::default();
+    let mut records = players.create_scenes(&levels, creations, &content).unwrap();
+    let (startup, reset_volumes, other) = (records[0].id, records[1].id, records[2].id);
+    let player = players
+        .create(
+            1,
+            101,
+            Request {
+                name: b"Local".to_vec(),
+                flag: false,
+                slot: 0,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let participant = players.join(1, 101, player.id).unwrap().unwrap();
+    let (player_id, participant_id) = (player.id, participant.id);
+    records.extend([player, participant]);
+    let mut host = host();
+    let mut section = owned_section(1);
+    section.records = records;
+    host.queue_replication(section).unwrap();
+    let endpoint = |scene, selector| Endpoint {
+        scene,
+        selector,
+        serial: Serial::new(0).unwrap(),
+    };
+    let state = |scene, selector, participant, call| {
+        HostRpc::Participant(Notification {
+            endpoint: endpoint(scene, selector),
+            participant,
+            call,
+        })
+    };
+    let streamed = |scene, selector, call| {
+        HostRpc::WorldActivation(world_activation::Notification {
+            endpoint: endpoint(scene, selector),
+            participant: Some(participant_id),
+            call,
+        })
+    };
+    let leave = state(startup, 1, participant_id, Call::Leave);
+    let reset = streamed(
+        reset_volumes,
+        46,
+        world_activation::Call::StreamedParticipantLeave,
+    );
+    // Queued while the participant is held: any Leave keeps the old rule.
+    host.queue_rpc(leave).unwrap();
+    host.queue_rpc(state(other, 1, participant_id, Call::Leave))
+        .unwrap();
+    host.queue_replication(deletion_of(participant_id)).unwrap();
+    // Corrected: the two official Leaves may name the deleted participant.
+    host.queue_rpc(leave).unwrap();
+    host.queue_rpc(reset).unwrap();
+    assert_eq!(host.rpc_queue.len(), 4);
+    // Related: every other call naming it is refused.
+    let refused = [
+        (
+            "a state Leave on another scene",
+            state(other, 1, participant_id, Call::Leave),
+        ),
+        (
+            "another STARTUP selector",
+            state(startup, 2, participant_id, Call::Leave),
+        ),
+        (
+            "a tagged Leave",
+            state(startup, 1, participant_id, Call::LeaveTagged(31)),
+        ),
+        ("an Enter", state(startup, 1, participant_id, Call::Enter)),
+        (
+            "a streamed leave on another scene",
+            streamed(other, 46, world_activation::Call::StreamedParticipantLeave),
+        ),
+        (
+            "a streamed leave on another selector",
+            streamed(
+                reset_volumes,
+                1,
+                world_activation::Call::StreamedParticipantLeave,
+            ),
+        ),
+        (
+            "a streamed leave on the STARTUP state",
+            streamed(startup, 1, world_activation::Call::StreamedParticipantLeave),
+        ),
+        (
+            "a streamed entry",
+            streamed(
+                reset_volumes,
+                46,
+                world_activation::Call::StreamedParticipant,
+            ),
+        ),
+        (
+            "a player, never a participant",
+            state(startup, 1, player_id, Call::Leave),
+        ),
+    ];
+    for (what, call) in refused {
+        assert!(
+            matches!(
+                host.queue_rpc(call),
+                Err(Error::Replication(crate::replication::Error::UnknownObject))
+            ),
+            "{what}"
+        );
+    }
+    assert_eq!(host.rpc_queue.len(), 4);
+}
+
+fn deletion_of(id: u16) -> Section {
+    Section {
+        float_bits: None,
+        flag: false,
+        deleted: vec![id],
+        setup: None,
+        records: vec![],
+    }
+}
+
+/// Companion of `a_leave_may_name_a_participant_the_session_deleted`: one
+/// of the two official Leaves queued after its participant's deletion goes
+/// ahead of records only once that deletion has been sent, so the client
+/// resolves the participant to null and never to the live one (the official
+/// Leaves follow the deletion by seconds, E994 rows 7005 and 7203). Related
+/// cases: a Leave queued while the participant was held keeps the creation
+/// rule; a Leave on another scene and an Enter never go ahead of records
+/// naming a deleted participant.
+#[test]
+fn a_late_leave_waits_for_its_participants_deletion() {
+    use crate::participants::{Call, HostRpc, Notification};
+    // Constructed ids: the STARTUP scene, a player (2), its participant, the
+    // reset-volume scene and another scene.
+    let (startup, participant, reset_volumes, other) = (1, 3, 4, 5);
+    let endpoint = |scene, selector| crate::participants::Endpoint {
+        scene,
+        selector,
+        serial: nfs_protocol::world::rpc::Serial::new(0).unwrap(),
+    };
+    let state = |scene, call| {
+        HostRpc::Participant(Notification {
+            endpoint: endpoint(scene, 1),
+            participant,
+            call,
+        })
+    };
+    let leave = state(startup, Call::Leave);
+    let reset = HostRpc::WorldActivation(crate::world_activation::Notification {
+        endpoint: endpoint(reset_volumes, 46),
+        participant: Some(participant),
+        call: crate::world_activation::Call::StreamedParticipantLeave,
+    });
+    let keys = std::collections::BTreeMap::from([
+        (startup, STARTUP_SCENE_KEY),
+        (reset_volumes, RESET_VOLUME_SCENE_KEY),
+        (other, crate::test_data::GAMEPLAY_KEY),
+    ]);
+    let mut sent =
+        std::collections::BTreeSet::from([startup, 2, participant, reset_volumes, other]);
+    let mut retired = std::collections::BTreeMap::new();
+    // Held: a Leave queued while the participant is held (position 0).
+    assert!(names_held(&sent, &retired, &keys, leave, 0));
+    // The deletion is queued after one notification, not yet sent.
+    retired.insert(
+        participant,
+        Retired {
+            calls_before: 1,
+            sent: false,
+        },
+    );
+    assert!(
+        names_held(&sent, &retired, &keys, leave, 0),
+        "the earlier Leave keeps its rule"
+    );
+    for (call, position) in [(leave, 1), (reset, 2)] {
+        assert!(
+            !names_held(&sent, &retired, &keys, call, position),
+            "not ahead of the deletion"
+        );
+    }
+    section_sent(&mut sent, &mut retired, &deletion_of(participant));
+    assert!(!sent.contains(&participant));
+    for (call, position) in [(leave, 1), (reset, 2)] {
+        assert!(
+            names_held(&sent, &retired, &keys, call, position),
+            "after the deletion"
+        );
+    }
+    assert!(
+        !names_held(&sent, &retired, &keys, state(other, Call::Leave), 3),
+        "a Leave on another scene never names a deleted participant"
+    );
+    assert!(
+        !names_held(&sent, &retired, &keys, state(startup, Call::Enter), 3),
+        "an Enter never names a deleted participant"
+    );
+}
+
 #[test]
 fn sequence_stop_accepts_any_sequence_root_entity_and_refuses_other_entities() {
     use crate::{

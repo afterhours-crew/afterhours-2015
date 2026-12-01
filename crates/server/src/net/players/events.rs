@@ -453,6 +453,9 @@ impl State {
 struct Out {
     records: Vec<replication::Record>,
     deleted: Vec<u16>,
+    /// Deleted one host frame after the pass's section, ahead of the pass's
+    /// calls (a Restart choice's cars and AI participants, `restart`).
+    next_frame: Vec<u16>,
     /// Score logics retired by an outro in this event pass.
     finished_scores: Vec<u16>,
     rpcs: Vec<HostRpc>,
@@ -466,6 +469,8 @@ struct Out {
     /// Participants whose unsent teleports are withdrawn (a relocation
     /// that ended without its client).
     withdrawn_teleports: Vec<u16>,
+    /// Calls that follow a teleport of this pass (`TeleportCalls`).
+    teleport_calls: Vec<super::TeleportCalls>,
     speedwalls: Vec<nfs_world::speedwall::Progress>,
     cooldowns: Vec<(u16, Section, nfs_world::speedwall::Progress)>,
     story: Vec<crate::net::items::story::Request>,
@@ -1315,13 +1320,16 @@ impl PlayerListener {
         };
         // The step's deletions share its last frame when they fit (`packing`).
         let sections = packing::pack_deletions(sections, out.deleted);
+        // Its own frame, the one after the step's last (queued below, after
+        // the choice frame's joins).
+        let next_frame = (!out.next_frame.is_empty()).then(|| packed(Vec::new(), out.next_frame));
         if state.steps.len() > MAX_STEPS {
             return Err(replication::Error::Bound);
         }
         if out.rpcs.len()
             > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
             || out.entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len())
-            || sections.len() + out.cooldowns.len()
+            || sections.len() + usize::from(next_frame.is_some()) + out.cooldowns.len()
                 > MAX_PENDING.saturating_sub(self.outbound.sections.len())
             || out.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
             || out.teleports.len() > MAX_PENDING.saturating_sub(self.pending_teleports.len())
@@ -1372,7 +1380,11 @@ impl PlayerListener {
         // A scoring credit can commit before the next scoring tick retires
         // the drift score session. Its buffered updates must not follow the
         // event's committed deletion of that ghost into the world session.
-        for section in sections.iter().chain(out.entries.iter().map(|(s, _)| s)) {
+        for section in sections
+            .iter()
+            .chain(&next_frame)
+            .chain(out.entries.iter().map(|(s, _)| s))
+        {
             for ghost in &section.deleted {
                 if self
                     .scoring_state
@@ -1401,8 +1413,14 @@ impl PlayerListener {
         }
         self.pending_teleports
             .retain(|(_, c, _)| !out.withdrawn_teleports.contains(&c.participant));
+        // Calls held for a withdrawn teleport left with this pass's calls
+        // (`restart::advance`): the teleport never leaves.
+        self.pending_teleport_calls.retain(|calls| {
+            calls.sent_through.is_some() || !out.withdrawn_teleports.contains(&calls.participant)
+        });
         self.pending_teleports
             .extend(out.teleports.into_iter().map(|c| (now_ms, c, barrier)));
+        self.pending_teleport_calls.extend(out.teleport_calls);
         for request in completions {
             // The finished race's driving-style session banks first, so its
             // group leaves ahead of the completion's calls (E1288 R5). A
@@ -1450,6 +1468,11 @@ impl PlayerListener {
                 "owned scoring rejected; scoring disabled for this session"
             );
             self.disable_scoring();
+        }
+        // After the joins into the choice frame, still ahead of this pass's
+        // calls and entries (one epoch: sections first, `outbound`).
+        if let Some(section) = next_frame {
+            self.outbound.push_section(section);
         }
         Ok(())
     }
@@ -3732,10 +3755,23 @@ impl PlayerListener {
         } else {
             None
         };
+        // The racers' live cars, which a Restart deletes one frame after its
+        // choice frame (`restart::Choice`).
+        let cars: BTreeSet<u16> = race
+            .ai
+            .iter()
+            .flat_map(|grid| grid.racers.members.iter().map(|m| m.ids.vehicle))
+            .filter(|&car| {
+                players
+                    .objects()
+                    .get(car)
+                    .is_some_and(|o| matches!(o.current, replication::Update::Vehicle { .. }))
+            })
+            .collect();
         self.event_ai_stop(content, players, race, Some(exit), out)?;
-        // A Restart's racer and route changes stay behind the racers'
-        // departure calls (`restart::Choice`); every other exit keeps them
-        // in the pass's section as before.
+        // A Restart's racer and route changes are placed by
+        // `restart::Choice`; every other exit keeps them in the pass's
+        // section as before.
         let mut behind = presentation.is_some().then(|| {
             (
                 out.records.split_off(first_record),
@@ -3756,8 +3792,8 @@ impl PlayerListener {
         out.deleted.extend(gone);
         let goals = std::mem::take(&mut race.goals);
         match &mut behind {
-            // The Actor's goal release follows its route release, which is
-            // behind the calls: one object's records keep their order.
+            // The Actor's goal release follows its route release: one
+            // object's records keep their order.
             Some((records, deleted)) => {
                 let (record, deletion) = (out.records.len(), out.deleted.len());
                 release_goals(players, self.persona, participant, goals, out);
@@ -3794,6 +3830,7 @@ impl PlayerListener {
                     deleted: out.deleted.split_off(first_deleted),
                 },
                 restart::Changes { records, deleted },
+                &cars,
                 // Every call that leaves after this pass's section: the
                 // pass's own (also those of earlier steps) and the ones
                 // other producers left waiting, this tick's included.
@@ -3804,9 +3841,14 @@ impl PlayerListener {
             // the committed membership creates in this pass (`advance`).
             out.records.extend(choice.frame.records);
             out.deleted.extend(choice.frame.deleted);
-            out.entries.push(choice.behind);
-            // The world's other AI cars go in this pass too, behind the
-            // racers (`restart::clear_world_ai`).
+            out.next_frame.extend(choice.next);
+            let (section, events) = choice.behind;
+            if !section.deleted.is_empty() || !events.is_empty() {
+                out.entries.push((section, events));
+            }
+            // The world's other AI cars go in the same frames, their
+            // participants' Leaves after the teleport
+            // (`restart::clear_world_ai`).
             restart::clear_world_ai(self, players, state, participant, out)?;
             out.restarted.push(participant);
         }

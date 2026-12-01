@@ -13,6 +13,58 @@ pub(crate) fn fixture() -> (Population, Players, Content) {
     fixture_with(1)
 }
 pub(crate) fn fixture_with(connection: u8) -> (Population, Players, Content) {
+    let (population, content) = population();
+    let keys: Vec<_> = [
+        "constructed/gameplay",
+        &super::super::tests::definition().bundle,
+    ]
+    .iter()
+    .map(|name| name_key(name.as_bytes()).unwrap())
+    .collect();
+    world_with(connection, population, content, &keys)
+}
+
+/// Place up to `cars` cars on the fixture's road at once, in a world that
+/// holds the fixture's scenes (`constructed/gameplay` and the car's
+/// bundle), as long as the traffic and AI limits admit them (`MAX_CARS`,
+/// `ai::MAX_AI`). Returns the placed cars' ids.
+pub(crate) fn fill(
+    p: &mut Population,
+    world: &mut Players,
+    c: &Content,
+    connection: u8,
+    persona: u64,
+    cars: usize,
+) -> Vec<ai::Ids> {
+    let mut placed = Vec::new();
+    while placed.len() < cars && p.cars.len() < MAX_CARS && world.ai_count() < ai::MAX_AI {
+        let mut changes = Changes::default();
+        let placement = Placement {
+            spline: 0,
+            persona: 0,
+            born: 0,
+            pose: vehicle::initialize::Pose {
+                position: [placed.len() as f32 * 9., 0., 0.],
+                basis: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                origin: [0.; 3],
+            },
+        };
+        p.spawn(world, connection, persona, c, placement, &mut changes)
+            .unwrap();
+        placed.push(changes.spawned.unwrap());
+    }
+    p.owner = Some((connection, persona));
+    placed
+}
+
+/// Record another owner, as another session's advance would; that owner's
+/// population refuses every other session's change (`UnknownObject`).
+pub(crate) fn set_owner(p: &mut Population, connection: u8, persona: u64) {
+    p.owner = Some((connection, persona));
+}
+
+/// The fixture's population and content alone.
+pub(crate) fn population() -> (Population, Content) {
     let d = super::super::tests::definition();
     let names = ["constructed/gameplay", &d.bundle];
     let keys: Vec<_> = names
@@ -91,6 +143,15 @@ pub(crate) fn fixture_with(connection: u8) -> (Population, Players, Content) {
         }],
     };
     let population = Population::new(bindings, &content).unwrap();
+    (population, content)
+}
+
+fn world_with(
+    connection: u8,
+    population: Population,
+    content: Content,
+    keys: &[u32],
+) -> (Population, Players, Content) {
     let mut world = Players::default();
     let player = world
         .create(

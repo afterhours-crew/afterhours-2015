@@ -677,8 +677,11 @@ fn two_players_restart_isolation() {
 /// suppression 872 and cooldown 871 and deletes the event logics and the
 /// Alive-gated objects; R2 of the specification, 4/4 relocation starts).
 /// The choice's presentation changes, event-logic deletions and cooldown
-/// share the section that creates lock, loading and voip; only the route
-/// release and the fade events stay in the entry behind the pass's calls.
+/// share the section that creates lock, loading and voip; only the fade
+/// events stay in the entry behind the pass's calls. The route release
+/// joins the choice frame too (official E1023 R4 row 188179: the pacing
+/// group 3847 and the goto-waypoint goals 3848, 3994 and 3995 deleted in
+/// the choice frame).
 #[test]
 fn restart_choice_frame_holds_the_presentation_with_lock_loading_and_voip() {
     let mut h = started();
@@ -716,11 +719,11 @@ fn restart_choice_frame_holds_the_presentation_with_lock_loading_and_voip() {
     for old in hud.values().chain(&logics) {
         assert!(frame.deleted.contains(old), "{old} deleted in the frame");
     }
-    // The entry keeps the route release and the fades.
+    assert!(frame.deleted.contains(&group), "the route release");
+    // The entry keeps the fades.
     assert_eq!(chosen.entries.len(), 1);
     let (behind, fades) = &chosen.entries[0];
-    assert!(behind.deleted.contains(&group));
-    assert!(behind.records.iter().all(|r| r.initial.is_none()));
+    assert!(behind.deleted.is_empty() && behind.records.is_empty());
     assert!(
         !behind
             .deleted
@@ -778,12 +781,14 @@ fn update(id: u16) -> replication::Record {
     }
 }
 
-/// The split's ordering rules on constructed changes (E1282 ordering,
-/// `outbound`): an object the choice deletes stays behind when one of the
-/// choice's calls or fade events names it, and an object the racers'
-/// changes touch keeps all its records in production order behind them.
+/// The split's placement rules on constructed changes (E1282 ordering,
+/// `outbound`; official E994 rows 7001 and 7005): every record stays in the
+/// choice frame in production order, an object the choice deletes stays
+/// behind the calls when one of the choice's calls or fade events names it,
+/// a racer's car goes one frame after the choice frame, and an Actor deleted
+/// in the choice frame takes no update in it.
 #[test]
-fn restart_choice_split_keeps_named_and_shared_objects_behind_the_calls() {
+fn restart_choice_split_places_cars_next_and_named_objects_behind_the_calls() {
     use crate::net::players::events::restart::{Changes, Choice};
     let fire = nfs_world::logic::Fire::single(
         22,
@@ -797,29 +802,39 @@ fn restart_choice_split_keeps_named_and_shared_objects_behind_the_calls() {
         sequence: 40,
         serial: Serial::new(1).unwrap(),
     });
+    let actor = replication::Record {
+        id: 25,
+        initial: None,
+        update: replication::Update::Actor(replication::ActorUpdate::default()),
+    };
     let choice = Choice::split(
         crate::garage_logic::Output {
             records: vec![update(10), update(30)],
             deleted: vec![11, 12],
             events: vec![fire],
         },
-        Changes {
-            records: vec![update(20), update(30)],
-            deleted: vec![21, 40],
-        },
+        // The exit's changes.
         Changes {
             records: vec![update(30)],
             deleted: vec![31],
         },
+        // The racers' changes.
+        Changes {
+            records: vec![update(20), actor, update(30)],
+            deleted: vec![21, 25, 40],
+        },
+        &BTreeSet::from([21]),
         &[call],
     );
     let ids = |records: &[replication::Record]| records.iter().map(|r| r.id).collect::<Vec<_>>();
-    assert_eq!(ids(&choice.frame.records), [10, 20]);
-    assert_eq!(choice.frame.deleted, [11, 21]);
+    // 30: presentation, racers, exit, in that order; 25 is deleted.
+    assert_eq!(ids(&choice.frame.records), [10, 30, 20, 30, 30]);
+    assert_eq!(choice.frame.deleted, [11, 25, 31]);
+    assert_eq!(choice.next, [21]);
     let (behind, events) = &choice.behind;
-    // 30: presentation, racers, exit, in that order; 12 and 40 are named.
-    assert_eq!(ids(&behind.records), [30, 30, 30]);
-    assert_eq!(behind.deleted, [12, 31, 40]);
+    // 12 and 40 are named.
+    assert!(behind.records.is_empty());
+    assert_eq!(behind.deleted, [12, 40]);
     assert_eq!(events.len(), 1);
 }
 
