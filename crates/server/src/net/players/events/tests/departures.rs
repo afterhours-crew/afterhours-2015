@@ -375,3 +375,121 @@ fn restart_choice_changes_do_not_wait_for_the_departure_calls() {
         "no racer deletion before its calls"
     );
 }
+
+/// One roaming racer with its car in the AI harness's world, spawned by the
+/// rival population near its authored spawn (the population fixture's own
+/// spawn), with the mesh namespace committed as the listener does.
+fn roaming_racer(h: &mut Harness) -> nfs_world::replication::players::ai::Ids {
+    let mut rivals = h.listener.rival_population.take().unwrap();
+    rivals.set_limit(None);
+    let mut population = h.listener.population.take().unwrap();
+    let before = population.registrations().clone();
+    let mut registry = before.clone();
+    let ids = crate::rival_content::population::tests::spawn(
+        &mut rivals,
+        &mut h.listener.players,
+        &mut registry,
+        HOST_SELECTOR as u8,
+    )
+    .spawned
+    .expect("the roaming racer's car");
+    population.update_registrations(&before, registry).unwrap();
+    h.listener.population = Some(population);
+    h.listener.rival_population = Some(rivals);
+    ids
+}
+
+/// Regression (batch 1b refplay, won-restart-007 with the client's spawn
+/// report, restart-ours D4-vehicles-cleared-before-teleport: the roaming
+/// racers' cars 256, 261, 283 and 357 were deleted at row 9337, 100 ms
+/// after the Restart teleport at row 9331, by the free-roam focus rule
+/// once the AI queue drained). Official: every non-local vehicle goes
+/// within one host frame of the choice, before the teleport (E994: six
+/// non-race vehicles in the choice frame, row 7001, +0.105 s; the racers'
+/// cars at row 7005; teleport at row 7197, +3.882 s; appendix 48 R7 5/5
+/// Restarts), and none is created before the destination (E994: first new
+/// vehicle at row 7585, after the arrival). The choice pass now retires
+/// the roaming racer with its car, its Leave ahead of the deletion; the
+/// participant is no AI focus until its relocation; the teleport follows.
+#[test]
+fn restart_choice_deletes_the_roaming_racers_cars_before_the_teleport() {
+    use nfs_world::participants::Stage;
+    let mut h = harness();
+    let roaming = roaming_racer(&mut h);
+    race(&mut h);
+    super::restart::configure(&mut h);
+    let p = h.participant;
+    assert!(h.world().get(roaming.vehicle).is_some());
+    assert_eq!(h.listener.ai_focus().unwrap().len(), 1);
+    let target = h.race().logics[&Logic::Restart];
+    let chosen = h.run(5000, vec![logic(RESTART, target)]);
+    for ghost in [roaming.participant, roaming.actor, roaming.vehicle] {
+        assert!(
+            chosen.deleted().contains(&ghost),
+            "{ghost} in the choice pass"
+        );
+        assert!(h.world().get(ghost).is_none());
+    }
+    let leave = chosen
+        .entries
+        .iter()
+        .position(|(_, calls)| {
+            calls.iter().any(|rpc| {
+                matches!(rpc, HostRpc::Participant(n) if n.participant == roaming.participant)
+            })
+        })
+        .expect("the roaming racer's Leave");
+    let deletion = chosen
+        .entries
+        .iter()
+        .position(|(section, _)| section.deleted.contains(&roaming.vehicle))
+        .expect("the roaming racer's deletion");
+    assert!(leave < deletion, "Leave {leave} before deletion {deletion}");
+    assert_eq!(h.listener.rival_population.as_ref().unwrap().count(), 0);
+    assert!(h.listener.pending_teleports.is_empty());
+    // Still in free roam until the client leaves the mode, but no AI focus,
+    // so nothing returns before the destination.
+    assert_eq!(h.listener.participants.stage(p), Some(Stage::FreeRoam));
+    assert!(h.listener.ai_focus().unwrap().is_empty());
+    h.run(5100, vec![]);
+    h.run(5200, vec![h.leave()]);
+    let mut now = 5250;
+    while h.listener.pending_teleports.is_empty() {
+        assert!(now < 8000, "no teleport");
+        assert!(h.listener.ai_focus().unwrap().is_empty(), "at {now}");
+        h.run(now, vec![]);
+        now += 50;
+    }
+    assert!(h.world().get(roaming.vehicle).is_none());
+    assert_eq!(h.listener.rival_population.as_ref().unwrap().count(), 0);
+}
+
+/// Related: an abandon does not clear the world (official E994 abandon at
+/// row 9993, 196.100 s: none of the 11 non-local vehicles alive at the
+/// request is deleted within 1 s, the first two at +1.187 s, the rest 9 to
+/// 50 s later; new vehicles are created from +1.986 s). The roaming
+/// racer keeps its car and the participant stays an AI focus.
+#[test]
+fn abandon_keeps_the_roaming_racers_cars() {
+    let mut h = harness();
+    let roaming = roaming_racer(&mut h);
+    race(&mut h);
+    super::restart::configure(&mut h);
+    let target = h.race().logics[&Logic::Leave];
+    let chosen = h.run(5000, vec![logic(LEAVE, target)]);
+    assert!(!chosen.deleted().contains(&roaming.vehicle));
+    assert_eq!(h.listener.ai_focus().unwrap().len(), 1);
+    h.run(5100, vec![]);
+    let left = h.run(5200, vec![h.leave()]);
+    assert!(!left.deleted().contains(&roaming.vehicle));
+    assert!(h.world().get(roaming.vehicle).is_some());
+    assert!(
+        h.listener
+            .rival_population
+            .as_ref()
+            .unwrap()
+            .delegated(&h.listener.players, HOST_SELECTOR as u8, h.listener.persona)
+            .contains_key(&roaming.vehicle)
+    );
+    assert_eq!(h.listener.ai_focus().unwrap().len(), 1);
+}

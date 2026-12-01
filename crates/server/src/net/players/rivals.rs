@@ -171,22 +171,12 @@ impl PlayerListener {
                 preserved: &preserved,
             },
         )?;
-        let mut entries: Vec<_> = split_scenes(
+        let entries = super::traffic::ai_entries(
             changes.records,
-            nfs_world::application::OUTBOUND_FRAME_BITS - 104,
-        )?
-        .into_iter()
-        .map(|mut section| {
-            section.setup = Some(Setup::RawEscape([0; 3]));
-            (section, Vec::new())
-        })
-        .collect();
-        entries.splice(0..0, super::traffic::ai_departures(&changes.leave));
-        if !changes.calls.is_empty() || !changes.deleted.is_empty() {
-            let mut section = returning::empty_section();
-            section.deleted = changes.deleted;
-            entries.push((section, changes.calls));
-        }
+            &changes.leave,
+            changes.calls,
+            changes.deleted,
+        )?;
         if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len())
             || changes.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
         {

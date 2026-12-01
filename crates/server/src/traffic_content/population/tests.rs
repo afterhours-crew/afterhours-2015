@@ -564,3 +564,44 @@ fn an_amount_changed_while_running_applies_to_the_next_spawn_decision() {
     assert_eq!(p.traffic_percent(), 0);
     assert_eq!(p.count(), 1);
 }
+
+/// A race Restart's world clearing (`retire_all`; official E994 row 7001:
+/// the non-race vehicles deleted in the choice frame, 3.78 s before the
+/// teleport). Unlike an advance with a focus, it retires a car that is
+/// young and inside the retain range, with its Leave ahead of the deletion,
+/// and restores the road counts; another owner changes nothing.
+#[test]
+fn retire_all_retires_young_retained_cars_at_once() {
+    let (mut p, mut world, c) = fixture();
+    let initial = world.objects().snapshot();
+    let ids = spawn(&mut p, &mut world, &c, 1).spawned.unwrap();
+    // The same car survives an advance with its focus: born 1 ms ago (a
+    // second car may join it).
+    assert!(
+        p.advance(&mut world, 1, 100, &c, input(1002, &[focus()]))
+            .unwrap()
+            .deleted
+            .is_empty()
+    );
+    let cars = p.count();
+    assert!(cars >= 1);
+    let before = world.objects().snapshot();
+    assert!(matches!(
+        p.retire_all(&mut world, 2, 100),
+        Err(Error::UnknownObject)
+    ));
+    assert_eq!((world.objects().snapshot(), p.count()), (before, cars));
+    let retired = p.retire_all(&mut world, 1, 100).unwrap();
+    for ghost in [ids.participant, ids.actor, ids.vehicle] {
+        assert!(retired.deleted.contains(&ghost), "{ghost}");
+    }
+    assert!(retired.leave.iter().any(|rpc| matches!(rpc,
+        HostRpc::Participant(n) if n.participant == ids.participant)));
+    assert_eq!(world.objects().snapshot(), initial);
+    assert_eq!(retired.deleted.len(), 4 * cars);
+    assert_eq!(p.count(), 0);
+    assert!(p.road_counts.values().all(|&n| n == 0));
+    assert_eq!(p.clock, 1002);
+    assert!(world.ai_ids(1, 100, 1).is_none());
+    assert!(p.retire_all(&mut world, 1, 100).unwrap().deleted.is_empty());
+}

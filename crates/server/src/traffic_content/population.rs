@@ -242,22 +242,7 @@ impl Population {
             .map(|(&key, _)| key)
             .collect();
         for key in retire {
-            let removed = world.remove_ai_vehicle(connection, persona, key)?;
-            changes.records.extend(removed.records);
-            changes
-                .leave
-                .extend(removed.leave.into_iter().map(HostRpc::Participant));
-            changes
-                .leave
-                .extend(removed.untracked.into_iter().map(HostRpc::WorldActivation));
-            changes.deleted.extend(removed.deleted);
-            let car = next.cars.remove(&key).ok_or(Error::UnknownObject)?;
-            let count = next
-                .road_counts
-                .get_mut(&car.road)
-                .ok_or(Error::UnknownObject)?;
-            *count = count.checked_sub(1).ok_or(Error::Shape)?;
-            next.authority.remove_group(key);
+            next.remove(&mut world, connection, persona, key, &mut changes)?;
         }
         next.timers.retain(|id, _| ids.contains(id));
         for point in focus {
@@ -319,6 +304,66 @@ impl Population {
         *self = next;
         *players = world;
         Ok(changes)
+    }
+
+    /// Retire every car now, whatever its age or distance: the cars an
+    /// advance without a focus would retire, in one transaction. A race
+    /// Restart clears the world this way at its choice (E994 row 7001: the
+    /// non-race vehicles deleted in the choice frame, 0.105 s after the
+    /// request and 3.78 s before the teleport at row 7197; appendix 48 R7:
+    /// every non-local vehicle within one host frame of the choice, 5/5
+    /// official Restarts). The next advance with a focus repopulates.
+    pub fn retire_all(
+        &mut self,
+        players: &mut Players,
+        connection: u8,
+        persona: u64,
+    ) -> Result<Changes, Error> {
+        if self
+            .owner
+            .is_some_and(|owner| owner != (connection, persona))
+        {
+            return Err(Error::UnknownObject);
+        }
+        let mut next = self.clone();
+        let mut world = players.clone();
+        let mut changes = Changes::default();
+        let keys: Vec<u64> = next.cars.keys().copied().collect();
+        for key in keys {
+            next.remove(&mut world, connection, persona, key, &mut changes)?;
+        }
+        *self = next;
+        *players = world;
+        Ok(changes)
+    }
+
+    /// Remove one car with its participant: the leaves go before the
+    /// deletion (`changes.leave`).
+    fn remove(
+        &mut self,
+        world: &mut Players,
+        connection: u8,
+        persona: u64,
+        key: u64,
+        changes: &mut Changes,
+    ) -> Result<(), Error> {
+        let removed = world.remove_ai_vehicle(connection, persona, key)?;
+        changes.records.extend(removed.records);
+        changes
+            .leave
+            .extend(removed.leave.into_iter().map(HostRpc::Participant));
+        changes
+            .leave
+            .extend(removed.untracked.into_iter().map(HostRpc::WorldActivation));
+        changes.deleted.extend(removed.deleted);
+        let car = self.cars.remove(&key).ok_or(Error::UnknownObject)?;
+        let count = self
+            .road_counts
+            .get_mut(&car.road)
+            .ok_or(Error::UnknownObject)?;
+        *count = count.checked_sub(1).ok_or(Error::Shape)?;
+        self.authority.remove_group(key);
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]

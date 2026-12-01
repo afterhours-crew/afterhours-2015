@@ -460,6 +460,8 @@ struct Out {
     messages: Vec<nfs_world::content::Message>,
     registrations: Option<crate::vehicle_content::registrations::Registry>,
     rivals: Option<crate::rival_content::population::Population>,
+    /// Ambient traffic staged by this pass (a Restart choice clears it).
+    traffic: Option<crate::traffic_content::population::Population>,
     teleports: Vec<nfs_world::teleport::Command>,
     /// Participants whose unsent teleports are withdrawn (a relocation
     /// that ended without its client).
@@ -1357,6 +1359,9 @@ impl PlayerListener {
         self.population = population;
         if let Some(rivals) = out.rivals {
             self.rival_population = Some(rivals);
+        }
+        if let Some(traffic) = out.traffic {
+            self.traffic_population = Some(traffic);
         }
         if !out.entries.is_empty() || !out.speedwalls.is_empty() || !out.cooldowns.is_empty() {
             self.event_barrier = Some(self.outbound.barrier());
@@ -3800,6 +3805,9 @@ impl PlayerListener {
             out.records.extend(choice.frame.records);
             out.deleted.extend(choice.frame.deleted);
             out.entries.push(choice.behind);
+            // The world's other AI cars go in this pass too, behind the
+            // racers (`restart::clear_world_ai`).
+            restart::clear_world_ai(self, players, state, participant, out)?;
             out.restarted.push(participant);
         }
         Ok(())

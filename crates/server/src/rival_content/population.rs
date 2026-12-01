@@ -568,17 +568,7 @@ impl Population {
             {
                 continue;
             }
-            let removed = world.remove_ai_slot(connection, persona, adopted.slot)?;
-            changes.records.extend(removed.records);
-            changes
-                .leave
-                .extend(removed.leave.into_iter().map(HostRpc::Participant));
-            changes
-                .leave
-                .extend(removed.untracked.into_iter().map(HostRpc::WorldActivation));
-            changes.deleted.extend(removed.deleted);
-            next.authority.remove_group(key);
-            next.adopted.remove(&key);
+            next.remove_adopted(&mut world, connection, persona, key, *adopted, &mut changes)?;
         }
         if fill && !focus.is_empty() && changes.activated.is_none() {
             next.fill(&mut world, connection, persona, focus, random, &mut changes)?;
@@ -589,6 +579,85 @@ impl Population {
         *players = world;
         *registrations = meshes;
         Ok(changes)
+    }
+
+    /// Retire now what an advance without any focus retires: every active
+    /// racer with its car, and every adopted racer, except the participants
+    /// `preserved` by an active game mode. One transaction; the clock and
+    /// cohort stay. A race Restart clears the world this way at its choice
+    /// (E994 row 7001: the non-race vehicles deleted in the choice frame,
+    /// 3.78 s before the teleport at row 7197; appendix 48 R7: every
+    /// non-local vehicle within one host frame of the choice, 5/5 official
+    /// Restarts). Which official cars were roaming racers is not decoded
+    /// (no vehicle to racer binding); the rule covers every non-local car.
+    pub fn retire_all(
+        &mut self,
+        players: &mut Players,
+        connection: u8,
+        persona: u64,
+        preserved: &[u16],
+    ) -> Result<Changes, Error> {
+        if self.owner.is_some_and(|old| old != (connection, persona))
+            || preserved.len() > ai::MAX_AI
+        {
+            return Err(Error::UnknownObject);
+        }
+        let mut preserve = BTreeSet::new();
+        for &id in preserved {
+            if !preserve.insert(id) || !players.owns_ai_participant(connection, persona, id) {
+                return Err(Error::UnknownObject);
+            }
+        }
+        let mut next = self.clone();
+        let mut world = players.clone();
+        let mut changes = Changes::default();
+        for ordinal in 0..next.racers.len() {
+            next.racers[ordinal].region_active = false;
+            let kept = next.racers[ordinal].active.as_ref().is_some_and(|active| {
+                world
+                    .ai_slot(connection, persona, active.slot)
+                    .is_some_and(|slot| preserve.contains(&slot.participant))
+            });
+            if !kept {
+                next.retire(&mut world, connection, persona, ordinal, &mut changes)?;
+            }
+        }
+        let adopted: Vec<(u64, Adopted)> = next
+            .adopted
+            .iter()
+            .filter(|(_, a)| !preserve.contains(&a.ids.participant))
+            .map(|(&key, &a)| (key, a))
+            .collect();
+        for (key, adopted) in adopted {
+            next.remove_adopted(&mut world, connection, persona, key, adopted, &mut changes)?;
+        }
+        *self = next;
+        *players = world;
+        Ok(changes)
+    }
+
+    /// Remove an adopted racer's participant, actor and car.
+    fn remove_adopted(
+        &mut self,
+        world: &mut Players,
+        connection: u8,
+        persona: u64,
+        key: u64,
+        adopted: Adopted,
+        changes: &mut Changes,
+    ) -> Result<(), Error> {
+        let removed = world.remove_ai_slot(connection, persona, adopted.slot)?;
+        changes.records.extend(removed.records);
+        changes
+            .leave
+            .extend(removed.leave.into_iter().map(HostRpc::Participant));
+        changes
+            .leave
+            .extend(removed.untracked.into_iter().map(HostRpc::WorldActivation));
+        changes.deleted.extend(removed.deleted);
+        self.authority.remove_group(key);
+        self.adopted.remove(&key);
+        Ok(())
     }
 
     fn key(&mut self) -> Result<u64, Error> {

@@ -1538,3 +1538,61 @@ fn a_count_changed_while_running_never_removes_a_shown_car() {
     assert_eq!(active(&p), [0]);
     assert!(p.racers[0].active.as_ref().unwrap().car.is_some());
 }
+
+/// A race Restart's world clearing (`retire_all`; official E994 row 7001
+/// and appendix 48 R7: every non-local vehicle within one host frame of the
+/// choice). It retires what an advance without a focus retires, now: the
+/// active racer with its car and the adopted racer, each Leave ahead of the
+/// deletions, while a participant an active game mode preserves stays.
+/// Another owner and a foreign preserved participant change nothing.
+#[test]
+fn retire_all_clears_racers_and_adopted_cars_but_keeps_preserved_ones() {
+    let (mut p, mut world, mut registry, _) = fixture(1);
+    let ids = spawn(&mut p, &mut world, &mut registry, 1).spawned.unwrap();
+    let (content, _, _) = event_fixture();
+    let selections = crate::event_ai::Cursor::default().select(&content).unwrap();
+    let mut created = content
+        .create(&mut world, &mut registry, 1, 100, &selections)
+        .unwrap();
+    let adopted = created.racers.members[0];
+    let kept = created.racers.members[1];
+    for member in [adopted, kept] {
+        p.adopt(&mut world, 1, 100, member, &mut created.racers.authority)
+            .unwrap();
+    }
+    assert_eq!(p.count(), 3);
+    let (before, clock) = (world.objects().snapshot(), p.clock);
+    assert!(matches!(
+        p.retire_all(&mut world, 2, 100, &[]),
+        Err(Error::UnknownObject)
+    ));
+    assert!(matches!(
+        p.retire_all(&mut world, 1, 100, &[ids.vehicle]),
+        Err(Error::UnknownObject)
+    ));
+    assert_eq!((world.objects().snapshot(), p.count()), (before, 3));
+    let c = p
+        .retire_all(&mut world, 1, 100, &[kept.ids.participant])
+        .unwrap();
+    for gone in [ids, adopted.ids] {
+        for ghost in [gone.participant, gone.actor, gone.vehicle] {
+            assert!(c.deleted.contains(&ghost), "{ghost}");
+            assert!(world.objects().get(ghost).is_none());
+        }
+        assert!(c.leave.iter().any(|rpc| matches!(rpc,
+            HostRpc::Participant(n) if n.participant == gone.participant)));
+    }
+    assert_eq!(
+        world.ai_ids(1, 100, kept.selection.car_key),
+        Some(kept.ids),
+        "preserved"
+    );
+    assert_eq!(p.count(), 1);
+    assert_eq!(p.clock, clock);
+    assert!(p.racers.iter().all(|r| !r.region_active));
+    // Nothing is left to retire a second time.
+    let again = p
+        .retire_all(&mut world, 1, 100, &[kept.ids.participant])
+        .unwrap();
+    assert!(again.deleted.is_empty() && again.leave.is_empty());
+}

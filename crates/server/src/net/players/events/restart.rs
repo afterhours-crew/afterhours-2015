@@ -150,6 +150,15 @@ impl State {
             .filter_map(|(&p, r)| r.has_teleported().then_some(p))
     }
 
+    /// Participants whose race Restart is chosen and whose relocation has
+    /// not begun (their stage is still free roam).
+    pub(in crate::net::players) fn restart_leaving(&self) -> impl Iterator<Item = u16> + '_ {
+        self.restarts.iter().filter_map(|(&p, r)| {
+            (r.event_id.is_some() && matches!(r.phase, Phase::Chosen { .. } | Phase::Requested))
+                .then_some(p)
+        })
+    }
+
     /// Participants with a restart in any phase, from the choice to the
     /// return to free roam. Their map eligibility stays with the authored
     /// programs, which read the published membership, instead of being
@@ -540,6 +549,78 @@ impl Choice {
             behind: (packed(records, deleted), events),
         }
     }
+}
+
+/// The Restart choice also clears the world's other AI cars: the ambient
+/// traffic and the roaming racers go as an advance without any focus
+/// retires them (`retire_all`), in this pass, behind the racers' entry. The
+/// official host deletes every non-local vehicle within one host frame of
+/// the choice, long before the teleport (E994 row 7001, +0.105 s: the six
+/// non-race vehicles 653, 817, 821, 827, 849 and 862; row 7005, +0.184 s:
+/// the five racers' cars; teleport at row 7197, +3.882 s. Appendix 48 R7:
+/// 5/5 official Restarts, every non-local vehicle alive at the request, at
+/// the choice frame or one host frame later). Until the relocation begins
+/// the participant is no AI focus (`restart_leaving`), so none returns
+/// before the destination.
+pub(super) fn clear_world_ai(
+    listener: &PlayerListener,
+    players: &mut Players,
+    state: &State,
+    participant: u16,
+    out: &mut Out,
+) -> Result<(), replication::Error> {
+    let connection = HOST_SELECTOR as u8;
+    let persona = listener.persona;
+    let mut traffic = match (out.traffic.take(), &listener.traffic_population) {
+        (Some(staged), _) => Some(staged),
+        (None, current) => current.clone(),
+    };
+    let mut rivals = match (out.rivals.take(), &listener.rival_population) {
+        (Some(staged), _) => Some(staged),
+        (None, current) => current.clone(),
+    };
+    let mut world = players.clone();
+    let (mut records, mut leave, mut calls, mut deleted) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut cars = 0;
+    if let Some(traffic) = &mut traffic {
+        cars += traffic.count();
+        let changes = traffic.retire_all(&mut world, connection, persona)?;
+        records.extend(changes.records);
+        leave.extend(changes.leave);
+        calls.extend(changes.calls);
+        deleted.extend(changes.deleted);
+    }
+    let mut racers = 0;
+    if let Some(rivals) = &mut rivals {
+        // Participants an active game mode still holds stay, as in the
+        // rivals' advance (`advance_rivals`).
+        let mut preserved = state.preserved(&world, persona);
+        for (active, _, _) in listener.intro_modes.values() {
+            preserved.extend(active.locations(&world)?.into_iter().map(|(p, _)| p));
+        }
+        racers = rivals.count();
+        let changes = rivals.retire_all(&mut world, connection, persona, &preserved)?;
+        racers -= rivals.count();
+        records.extend(changes.records);
+        leave.extend(changes.leave);
+        calls.extend(changes.calls);
+        deleted.extend(changes.deleted);
+    }
+    let entries = crate::net::players::traffic::ai_entries(records, &leave, calls, deleted)?;
+    *players = world;
+    out.traffic = traffic;
+    out.rivals = rivals;
+    if !entries.is_empty() {
+        tracing::info!(
+            participant,
+            traffic_cars = cars,
+            roaming_racers = racers,
+            "restart choice clears the world's AI cars"
+        );
+    }
+    out.entries.extend(entries);
+    Ok(())
 }
 
 pub(super) fn claims(state: &State, refs: &[u16], selector: u16, method: u32) -> bool {

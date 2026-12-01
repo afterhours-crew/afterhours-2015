@@ -22,6 +22,40 @@ pub(super) fn ai_departures(
         .collect()
 }
 
+/// The outbound entries of one AI population change: the records in raw
+/// sections (absolute world coordinates), each Leave ahead of them
+/// (`ai_departures`), and last the deletions with the manager calls, which
+/// follow every preceding creation section.
+pub(super) fn ai_entries(
+    records: Vec<replication::Record>,
+    leave: &[nfs_world::participants::HostRpc],
+    calls: Vec<nfs_world::participants::HostRpc>,
+    deleted: Vec<u16>,
+) -> Result<Vec<(Section, Vec<nfs_world::participants::HostRpc>)>, replication::Error> {
+    let mut entries: Vec<_> =
+        split_scenes(records, nfs_world::application::OUTBOUND_FRAME_BITS - 104)?
+            .into_iter()
+            .map(|mut section| {
+                // Traffic motion is encoded in absolute world coordinates.
+                // Reserve the larger raw setup before splitting. An explicit
+                // origin also permits bounded co-publication
+                // with player chassis updates at the session edge.
+                section.setup = Some(Setup::RawEscape([0; 3]));
+                (section, Vec::new())
+            })
+            .collect();
+    entries.splice(0..0, ai_departures(leave));
+    // Manager RPCs reference newly created ghosts. queue_replication_after
+    // orders them after all preceding creation sections; deletions likewise
+    // follow the relation-clearing updates instead of preceding them on wire.
+    if !calls.is_empty() || !deleted.is_empty() {
+        let mut section = returning::empty_section();
+        section.deleted = deleted;
+        entries.push((section, calls));
+    }
+    Ok(entries)
+}
+
 impl PlayerListener {
     pub(super) fn ai_busy(&self) -> bool {
         !self.outbound.entries.is_empty()
@@ -33,12 +67,22 @@ impl PlayerListener {
     pub(super) fn ai_focus(&self) -> Result<Vec<Focus>, replication::Error> {
         let mut focus = Vec::new();
         let arriving: BTreeSet<_> = self.event_state.restart_arrivals().collect();
+        // A race Restart's car is still in free roam from the choice until
+        // its relocation begins, but it is no focus: the choice cleared the
+        // world's AI cars (`restart::clear_world_ai`) and none is created
+        // before the destination (E994: no vehicle created between the
+        // request at row 6997 and the teleport at row 7197; the first ones
+        // at row 7585, after the arrival's Completed at row 7573).
+        let leaving: BTreeSet<_> = self.event_state.restart_leaving().collect();
         let participants: BTreeSet<_> = self
             .world_cars
             .values()
             .filter_map(|(owner, ready)| ready.then_some(*owner))
             .collect();
         for participant in participants {
+            if leaving.contains(&participant) {
+                continue;
+            }
             match self.participants.stage(participant) {
                 // Crashing suspends driving presentation, but the car remains
                 // in the world. Keep it as a focus for traffic and rivals.
@@ -127,29 +171,12 @@ impl PlayerListener {
                 ],
             },
         )?;
-        let mut entries: Vec<_> = split_scenes(
+        let entries = ai_entries(
             changes.records,
-            nfs_world::application::OUTBOUND_FRAME_BITS - 104,
-        )?
-        .into_iter()
-        .map(|mut section| {
-            // Traffic motion is encoded in absolute world coordinates.
-            // Reserve the larger raw setup before splitting. An explicit
-            // origin also permits bounded co-publication
-            // with player chassis updates at the session edge.
-            section.setup = Some(Setup::RawEscape([0; 3]));
-            (section, Vec::new())
-        })
-        .collect();
-        entries.splice(0..0, ai_departures(&changes.leave));
-        // Manager RPCs reference newly created ghosts. queue_replication_after
-        // orders them after all preceding creation sections; deletions likewise
-        // follow the relation-clearing updates instead of preceding them on wire.
-        if !changes.calls.is_empty() || !changes.deleted.is_empty() {
-            let mut section = returning::empty_section();
-            section.deleted = changes.deleted;
-            entries.push((section, changes.calls));
-        }
+            &changes.leave,
+            changes.calls,
+            changes.deleted,
+        )?;
         if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
             return Ok(());
         }
