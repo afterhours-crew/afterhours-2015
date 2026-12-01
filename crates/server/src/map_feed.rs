@@ -67,10 +67,14 @@ impl Pose {
 /// Map heading of a forward axis: up the map (-z) is 0, right (+x) is 90.
 pub fn heading(forward: [f32; 3]) -> Option<f32> {
     let [x, _, z] = forward;
-    if !x.is_finite() || !z.is_finite() || x.hypot(z) < 1e-3 {
+    // Host-independent maths: the platform hypot and atan2 differ in the last
+    // bit between C runtimes.
+    if !x.is_finite() || !z.is_finite() || nfs_world::crt_math::hypotf(x, z) < 1e-3 {
         return None;
     }
-    let degrees = x.atan2(-z).to_degrees().rem_euclid(360.);
+    let degrees = nfs_world::crt_math::atan2f(x, -z)
+        .to_degrees()
+        .rem_euclid(360.);
     // A tiny negative angle rounds to 360 in f32.
     Some(if degrees >= 360. { 0. } else { degrees })
 }

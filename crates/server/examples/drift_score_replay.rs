@@ -978,7 +978,9 @@ fn pose(samples: &[Sample], index: usize, at_ms: f64) -> Option<Pose> {
     let (wa, wb) = if dot > 0.9995 {
         (1. - f, f)
     } else {
-        let theta = dot.acos();
+        // Diagnostic interpolation only (REPLAY_POSE=interp): the sines below
+        // still come from the platform library.
+        let theta = nfs_world::crt_math::acosf(dot);
         (
             (((1. - f) * theta).sin()) / theta.sin(),
             (f * theta).sin() / theta.sin(),

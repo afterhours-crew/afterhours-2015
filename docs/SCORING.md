@@ -32,8 +32,22 @@ out-of-range conversions fail. Each evaluation starts with fresh registers;
 state such as cached scores belongs to the enclosing per-session graph.
 Division by zero returns `Ok(None)`: retain the prior output and publish no new
 value. The supported `round` operation adds 0.5 and truncates toward zero,
-including for negative inputs. Scalar power uses the platform math library, so
-last-bit equivalence across platforms is not promised.
+including for negative inputs.
+
+Transcendental functions never come from the platform maths library, whose
+last bits differ between C runtimes (on macOS arm64 they changed 453 of
+21,390 lines of the drift-score replay against a Windows build).
+`nfs_world::crt_math` holds bit-exact ports of the game client's C runtime,
+`MSVCR120.dll` 12.00.40664.0: `acosf` (Math `acos`), `cosf` (Math `cos`),
+`powf` (`MathOpCode_PowF`) and `atanf` (the drift angle). The client's Math
+callbacks call exactly these exports. `cosf` and `powf` follow the runtime's
+FMA3 body, which it selects on any processor with FMA3 and AVX; on older
+processors the client would use an SSE2 body that rounds 18,018 of the 2^32
+`cosf` inputs differently. Each port uses only IEEE operations Rust defines
+exactly (including fused multiply-add), so results are the same on every build
+host. Server-only geometry (road-distance bounds, map heading, keyframe steps)
+uses the same ports, or `crt_math::atan2f` and `crt_math::hypotf`, which are
+deterministic but not client routines.
 
 `nfs_world::scoring::curve::Curve` evaluates the default reaction-curve trait.
 It scales and clamps the input to the header range, normalizes it, evaluates a
@@ -426,8 +440,8 @@ f32 epsilon forward speed it uses atan(lateral). It is not an atan2 heading angl
 Ready equal outputs suppress notifications only when the installed binding asks
 for it; signed zeros compare equal. Unready zero/false values still publish.
 Optional outputs, nested callbacks and failures use the graph's existing bounds
-and rollback. Nonfinite values and arithmetic overflow are rejected. Platform
-atan implementations can differ in their final bits from the client CRT.
+and rollback. Nonfinite values and arithmetic overflow are rejected. The angle
+uses `crt_math::atanf`, the client runtime's `atanf` ported bit for bit.
 
 These APIs do not supply vehicle physics, ownership resolution, participant
 activation, update cadence, replication or REP awards. They must be called only

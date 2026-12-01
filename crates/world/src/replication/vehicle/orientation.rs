@@ -127,7 +127,7 @@ pub fn keyframe_step(from: [f32; 4], to: [f32; 4]) -> [f32; 4] {
     if sine.is_nan() || sine <= f32::EPSILON {
         return from;
     }
-    let angle = 2.0 * sine.atan2(delta[3]);
+    let angle = 2.0 * crate::crt_math::atan2f(sine, delta[3]);
     let half = angle / 2.0 / sine;
     let increment = mul(
         [delta[0] * half, delta[1] * half, delta[2] * half, 0.0],

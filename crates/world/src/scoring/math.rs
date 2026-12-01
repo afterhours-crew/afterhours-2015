@@ -74,8 +74,10 @@ pub enum Operation {
     /// conversions' callbacks are not traced).
     IntegerFromBoolean(u8),
     FloatFromBoolean(u8),
-    /// Native `cos` (name hash 193416314) of radians (inferred from the name;
-    /// the launch logics feed it degrees·π/180).
+    /// Native `cos` (name hash 193416314) of radians. The client registers
+    /// the name with callback RVA `0x3757d00`, which calls MSVCR120 `cosf`
+    /// (NFS16.exe `92aa6ff4…`, import slot `0x56118a8`); evaluated with
+    /// [`crate::crt_math::cosf`]. The launch logics feed it degrees·π/180.
     Cosine(u8),
     AddInteger(u8, u8),
     BinaryInteger(IntegerOp, u8, u8),
@@ -89,6 +91,9 @@ pub enum Operation {
     CompareFloat(Comparison, u8, u8),
     EqualInteger(u8, u8),
     AndBoolean(u8, u8),
+    /// Native `acos` (name hash 2087559195): callback RVA `0x3754af0` calls
+    /// MSVCR120 `acosf` (import slot `0x5611de0`); evaluated with
+    /// [`crate::crt_math::acosf`].
     ArcCos(u8),
     /// `normv3` returns the vector's length, not a normalized vector.
     NormVec3(u8),
@@ -359,9 +364,9 @@ impl Program {
                         FloatOp::Multiply => a * b,
                         FloatOp::Divide if b == 0.0 => return Ok(None),
                         FloatOp::Divide => a / b,
-                        // Native scalar power calls the platform math library.
-                        // Its last-bit precision is platform-dependent.
-                        FloatOp::Power => a.powf(b),
+                        // `MathOpCode_PowF` calls MSVCR120 `powf(a, b)` (NFS16.exe
+                        // RVA 0x375d673, import slot 0x5611e00).
+                        FloatOp::Power => crate::crt_math::powf(a, b),
                         FloatOp::Min => {
                             if a < b {
                                 a
@@ -395,7 +400,9 @@ impl Program {
                         no
                     })];
                 }
-                Operation::ArcCos(a) => floats[result] = finite(floats[usize::from(a)].acos())?,
+                Operation::ArcCos(a) => {
+                    floats[result] = finite(crate::crt_math::acosf(floats[usize::from(a)]))?
+                }
                 Operation::NormVec3(a) => floats[result] = norm(vectors[usize::from(a)])?,
                 Operation::DistanceVec3(a, b) => {
                     let (a, b) = (vectors[usize::from(a)], vectors[usize::from(b)]);
@@ -415,7 +422,9 @@ impl Program {
                 Operation::FloatFromBoolean(a) => {
                     floats[result] = if booleans[usize::from(a)] { 1. } else { 0. }
                 }
-                Operation::Cosine(a) => floats[result] = finite(floats[usize::from(a)].cos())?,
+                Operation::Cosine(a) => {
+                    floats[result] = finite(crate::crt_math::cosf(floats[usize::from(a)]))?
+                }
                 Operation::SelectFloat { condition, yes, no } => {
                     floats[result] = floats[usize::from(if booleans[usize::from(condition)] {
                         yes

@@ -170,7 +170,9 @@ impl Spline {
             let inverse = 1. / horizontal[i];
             let cosine = ((delta[i][0] * inverse) * base[0] + (delta[i][2] * inverse) * base[1])
                 .clamp(-1., 1.);
-            let angle = cosine.acos();
+            // Server-side geometry: the native bound's arc cosine is not
+            // traced, so the deterministic `acosf` port stands in for it.
+            let angle = crate::crt_math::acosf(cosine);
             angles[i] = if delta[i][2] < 0. {
                 std::f32::consts::TAU - angle
             } else {

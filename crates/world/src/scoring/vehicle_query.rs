@@ -189,7 +189,8 @@ impl DriftSample {
     /// Signed radians: atan(lateral / abs(forward)), except that a forward
     /// magnitude below f32::EPSILON uses the lateral value directly. This is
     /// deliberately not atan2. Dot products round each multiply/add to f32.
-    /// Platform atan implementations need not be bit-identical to the client CRT.
+    /// The client's helper (RVA `0x3ab6570`) calls MSVCR120 `atanf`, which
+    /// [`crate::crt_math::atanf`] reproduces bit for bit.
     pub fn angle(self) -> Result<f32, Error> {
         self.validate()?;
         let dot = |axis: [f32; 3]| -> Result<f32, Error> {
@@ -205,7 +206,7 @@ impl DriftSample {
         } else {
             lateral
         };
-        finite(ratio.atan())
+        finite(crate::crt_math::atanf(ratio))
     }
 }
 

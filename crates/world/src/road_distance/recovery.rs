@@ -245,7 +245,7 @@ impl Network {
         if dot(right, right) < 0.000_001 {
             return Ok(None);
         }
-        let threshold = (sharp_degrees * std::f32::consts::PI * (1. / 180.)).cos();
+        let threshold = crate::crt_math::cosf(sharp_degrees * std::f32::consts::PI * (1. / 180.));
         let mut travelled = 0.;
         let mut corner = None;
         for pair in pieces.windows(2) {

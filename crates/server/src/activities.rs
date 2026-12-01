@@ -510,12 +510,13 @@ fn normalized(v: [f32; 3]) -> Option<[f32; 3]> {
     (length.is_finite() && length > 0.).then(|| v.map(|c| c / length))
 }
 /// The launch and notification logics' facing test: the dot of the
-/// normalized forwards against cos(angle·π/180), GREATER_EQUAL.
+/// normalized forwards against cos(angle·π/180), GREATER_EQUAL. Their Math
+/// programs call the native `cos`, which is MSVCR120 `cosf`.
 pub fn facing(reference: [f32; 3], forward: [f32; 3], degrees: f32) -> bool {
     let (Some(a), Some(b)) = (normalized(reference), normalized(forward)) else {
         return false;
     };
-    dot(a, b) >= (degrees * std::f32::consts::PI / 180.).cos()
+    dot(a, b) >= nfs_world::crt_math::cosf(degrees * std::f32::consts::PI / 180.)
 }
 
 /// Why a run was disqualified.
