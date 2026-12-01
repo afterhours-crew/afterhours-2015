@@ -450,6 +450,9 @@ An optional installed `driving_distance` garage binding enables the owned
 driver-details sampler. Accepted chassis positions use the authored world-time
 period; airborne/crashed samples exclude vertical displacement. Explicit
 relocation, car replacement and new logic lifetimes reset the position anchor.
+A car is sampled only after its client has reported it: the pose a car is
+created with (a world car starts at the garage car's resting pose) is never an
+anchor, so a replacement or respawned car waits for its own first report.
 Fractional distance accumulates before truncation. The connection retains a
 cumulative checkpoint across logic retirement, and blocking storage runs on the
 existing bounded workers. A failed write retains pending distance and increments

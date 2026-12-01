@@ -548,6 +548,14 @@ impl Players {
         Some((pose, from))
     }
 
+    /// Whether the car's client has had at least one chassis report accepted
+    /// (`record_pose`). Object IDs are allocated once, so this is per car
+    /// lifetime: a replacement or respawned car starts unreported, and its
+    /// chassis state is the host's own creation pose until its first report.
+    pub fn has_reported_pose(&self, id: u16) -> bool {
+        self.objects.get(id).is_some() && self.poses.get(&id).is_some_and(|h| !h.is_empty())
+    }
+
     /// The chassis report the host holds at world time `at_ms`: the newest
     /// received at or before it. Its velocity, angular velocity and controls
     /// are what a host vehicle query reads on that tick; a tick without a new

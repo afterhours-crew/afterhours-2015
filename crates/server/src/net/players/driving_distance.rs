@@ -165,17 +165,29 @@ impl PlayerListener {
                             | nfs_world::participants::Stage::IntroTeleporting
                     )
                 );
+            // Sample only a client-reported pose. Until the client reports this
+            // car lifetime, its chassis state is the host's own creation pose
+            // (a world car is created at the garage car's resting pose), and an
+            // anchor there adds the straight line to the first report (624.4 m
+            // in the 2026-11-30 matrix, case amy-won). Officially the client's
+            // first movement record follows each car creation by about 0.2 s
+            // and precedes the driver logic's creation and first distance
+            // publication in every recorded lifetime (E994, E1026, E1285, MRO;
+            // E1293).
+            let reported = car.filter(|&car| self.players.has_reported_pose(car));
             let sample = if relocating {
                 None
             } else {
-                car.map(|car| {
-                    self.players
-                        .vehicle_physics(HOST_SELECTOR as u8, self.persona, car)
-                        .and_then(|physics| {
-                            Sample::from_physics(&physics).map_err(|_| replication::Error::Shape)
-                        })
-                })
-                .transpose()?
+                reported
+                    .map(|car| {
+                        self.players
+                            .vehicle_physics(HOST_SELECTOR as u8, self.persona, car)
+                            .and_then(|physics| {
+                                Sample::from_physics(&physics)
+                                    .map_err(|_| replication::Error::Shape)
+                            })
+                    })
+                    .transpose()?
             };
             if life.car != car || relocating {
                 life.session
@@ -189,6 +201,7 @@ impl PlayerListener {
                     seconds,
                     period_seconds = binding.period_seconds,
                     relocating,
+                    reported = reported.is_some(),
                     ?sample,
                     "driving distance anchor reset"
                 );

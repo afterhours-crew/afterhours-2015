@@ -54,6 +54,10 @@ struct Case {
     participant: u16,
     player: u16,
     car: u16,
+    /// The garage population and item scene, kept to replace the world car.
+    population: crate::vehicle_content::population::Population,
+    items: Arc<nfs_world::items::Collection>,
+    scene_key: u32,
 }
 
 fn case() -> Case {
@@ -65,7 +69,7 @@ fn case() -> Case {
     };
     let content = listener.vehicles.clone().unwrap();
     let layout = crate::vehicle_content::population::tests::world_layout(&content.layout);
-    let inventory = crate::vehicle_content::population::tests::inventory(items);
+    let inventory = crate::vehicle_content::population::tests::inventory(items.clone());
     let population = listener.population.as_mut().unwrap();
     population
         .spawn(
@@ -94,7 +98,7 @@ fn case() -> Case {
         .id;
     listener.world_cars.insert(car, (participant, true));
     listener.prologue = None;
-    listener.population = None;
+    let population = listener.population.take().unwrap();
     listener.inventory = None;
     listener.replication_origin_ms = Some(0);
     listener.world_ms = 0;
@@ -194,18 +198,36 @@ fn case() -> Case {
         participant,
         player,
         car,
+        population,
+        items,
+        scene_key,
     }
 }
 
 impl Case {
+    /// The client's chassis report: the accepted pose and its receipt, as
+    /// `vehicle_reports` stores them.
     fn move_to(&mut self, world_ms: u64, x: f32) {
+        self.report(world_ms, [x, 0., 0.]);
+    }
+    fn report(&mut self, world_ms: u64, position: [f32; 3]) {
+        self.place(position);
+        self.listener
+            .players
+            .record_pose(self.car, world_ms)
+            .unwrap();
+        self.tick(world_ms);
+    }
+    /// A host-side chassis write without any client report, such as the
+    /// pose a car is created with.
+    fn place(&mut self, position: [f32; 3]) {
         let physics = self
             .listener
             .players
             .vehicle_physics(HOST_SELECTOR as u8, self.listener.persona, self.car)
             .unwrap();
         let mut motion = physics.decode([0.; 3]).unwrap();
-        motion.position = [x, 0., 0.];
+        motion.position = position;
         let controls = replication::vehicle::chassis::Controls::new(0).unwrap();
         let physics = motion.encode([0.; 3], &controls).unwrap();
         self.listener
@@ -217,7 +239,46 @@ impl Case {
                 physics,
             )
             .unwrap();
-        self.tick(world_ms);
+    }
+    /// Replace the participant's world car with a new car lifetime, as the
+    /// story's temporary car replaces the garage car (`prologue.rs`): the old
+    /// car leaves, and the new one is created at a host-chosen pose.
+    fn replace_car(&mut self, position: [f32; 3]) {
+        let owner = crate::vehicle_content::population::Owner {
+            connection: HOST_SELECTOR as u8,
+            persona: self.listener.persona,
+            participant: self.participant,
+        };
+        self.listener.world_cars.remove(&self.car);
+        self.listener
+            .players
+            .remove_vehicle(owner.connection, owner.persona, owner.participant, 1)
+            .unwrap();
+        let content = self.listener.vehicles.clone().unwrap();
+        self.population
+            .spawn_temporary_world(
+                &mut self.listener.players,
+                owner,
+                crate::vehicle_content::population::TemporaryVehicle {
+                    items: self.items.clone(),
+                    vehicle: 1,
+                    position,
+                    basis: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                    blueprint_scene_key: self.scene_key,
+                },
+                &content.vehicles,
+            )
+            .unwrap();
+        let car = self
+            .listener
+            .players
+            .temporary_vehicle(owner.connection, owner.persona, owner.participant)
+            .unwrap();
+        assert_ne!(car, self.car, "a new car lifetime");
+        self.listener
+            .world_cars
+            .insert(car, (self.participant, true));
+        self.car = car;
     }
     fn tick(&mut self, world_ms: u64) {
         self.listener.world_ms = world_ms;
@@ -693,4 +754,101 @@ async fn one_players_backlog_does_not_hold_anothers_publication() {
     );
     free.tick(1000);
     assert!(free.publications().is_empty(), "nothing changed");
+}
+
+/// The garage car's resting pose the world car is created at, and the
+/// driver's first two reports, from the 2026-11-30 matrix case amy-won
+/// (server 6616f734, `server.log` "driving distance" lines at 68.4, 539.4 and
+/// 540.4 s). Anchoring at the creation pose added the straight line to the
+/// first report: 624.4 m, published as 624 before any driving.
+const GARAGE_ROOT: [f32; 3] = [958.476_56, -54.796_875, -518.031_25];
+const FIRST_REPORT: [f32; 3] = [611.632_8, 112.703_125, -1_009.429_7];
+const SECOND_REPORT: [f32; 3] = [589.734_4, 112.812_5, -1_024.351_6];
+
+/// Failing case (E1293): the lane anchored at the host's creation pose and
+/// counted 624 m when the client's first report arrived. Corrected: no
+/// sample, commit or publication until the client reports the car; the
+/// first report is the anchor, so the second adds only the 26.5 m driven.
+#[tokio::test]
+async fn the_creation_pose_is_no_anchor_before_the_clients_first_report() {
+    let mut c = case();
+    c.place(GARAGE_ROOT);
+    // (tick, queued jobs, queued calls) before the first report.
+    let mut early = Vec::new();
+    for world_ms in [68_400, 69_400, 70_400, 300_400, 538_400] {
+        c.tick(world_ms);
+        early.push((
+            world_ms,
+            c.listener.story_pending.len(),
+            c.listener.outbound.rpcs.len(),
+        ));
+    }
+    let sampled = c.listener.distance.lifetimes[&c.participant].sampled;
+    c.report(539_400, FIRST_REPORT);
+    assert_eq!(c.listener.distance.cumulative, 0, "was 624 from the root");
+    c.report(540_400, SECOND_REPORT);
+    assert_eq!(c.listener.distance.cumulative, 26, "was 650");
+    assert!(!sampled, "the creation pose was sampled");
+    assert!(
+        early
+            .iter()
+            .all(|&(_, jobs, calls)| jobs == 0 && calls == 0),
+        "nothing to commit or publish before the first report: {early:?}"
+    );
+    c.commit().await;
+    c.tick(540_400);
+    assert_eq!(c.metres(), 26);
+    assert_eq!(c.publications(), [(1, 0), (2, 0)]);
+    assert_eq!(c.listener.distance.failures, 0);
+}
+
+/// Related case, same class: a car reported once keeps its anchor across a
+/// new logic lifetime, but a replacement car is a new lifetime that starts
+/// unreported. Its creation pose is never an anchor, wherever the host put
+/// it; the anchor is its own first report.
+#[tokio::test]
+async fn a_replacement_car_waits_for_its_own_first_report() {
+    let mut c = case();
+    c.move_to(0, 0.);
+    c.move_to(1000, 300.);
+    assert_eq!(c.listener.distance.cumulative, 300);
+    let old = c.car;
+    c.replace_car(GARAGE_ROOT);
+    assert!(!c.listener.players.has_reported_pose(c.car));
+    for world_ms in [2000, 3000, 4000] {
+        c.tick(world_ms);
+        assert_eq!(c.listener.distance.cumulative, 300);
+    }
+    assert_eq!(
+        c.listener.distance.lifetimes[&c.participant].car,
+        Some(c.car)
+    );
+    assert_ne!(c.car, old);
+    c.report(5000, FIRST_REPORT);
+    assert_eq!(c.listener.distance.cumulative, 300, "no line from the root");
+    c.report(6000, SECOND_REPORT);
+    assert_eq!(c.listener.distance.cumulative, 326);
+    // A new logic lifetime for the already reported car anchors at once.
+    let previous = c
+        .listener
+        .logic_ghosts
+        .get_mut(&c.participant)
+        .unwrap()
+        .remove(&8)
+        .unwrap();
+    c.listener.players.remove_entities(&[previous]).unwrap();
+    c.tick(6500);
+    let logic = c.listener.logic.clone().unwrap();
+    logic
+        .produce(
+            Which::Arrived,
+            &mut c.listener.players,
+            c.participant,
+            c.listener.logic_ghosts.get_mut(&c.participant).unwrap(),
+        )
+        .unwrap();
+    c.report(7000, [589.734_4, 112.812_5, -1_124.351_6]);
+    c.report(8000, [589.734_4, 112.812_5, -1_224.351_6]);
+    assert_eq!(c.listener.distance.cumulative, 426);
+    assert_eq!(c.listener.distance.failures, 0);
 }

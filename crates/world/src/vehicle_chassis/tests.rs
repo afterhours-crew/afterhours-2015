@@ -804,3 +804,23 @@ fn the_query_pose_is_the_report_received_one_world_tick_earlier() {
     assert!(f.players.pose_at(f.foreign, 9_000.0).is_none());
     assert!(f.players.record_pose(999, 1_000).is_err());
 }
+
+/// A car's own creation state is not a client report; only an accepted
+/// report (`record_pose`) marks it reported, per car and per lifetime.
+#[test]
+fn a_car_is_reported_only_after_an_accepted_report_of_its_own() {
+    let mut f = fixture();
+    assert!(!f.players.has_reported_pose(f.owned), "creation pose only");
+    let physics = f.players.vehicle_physics(1, 101, f.owned).unwrap();
+    f.players
+        .set_vehicle_physics(1, 101, f.owned, physics)
+        .unwrap();
+    assert!(
+        !f.players.has_reported_pose(f.owned),
+        "a host-side write is not a report"
+    );
+    f.players.record_pose(f.owned, 1_000).unwrap();
+    assert!(f.players.has_reported_pose(f.owned));
+    assert!(!f.players.has_reported_pose(f.foreign));
+    assert!(!f.players.has_reported_pose(999));
+}
