@@ -356,6 +356,7 @@ impl ApiServer {
         bind: SocketAddrV4,
     ) -> Result<Self> {
         let listener = TcpListener::bind(bind)?;
+        listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let mut hosts = vec![address.to_string()];
         if address.ip().is_loopback() {
@@ -405,9 +406,11 @@ impl ApiServer {
     }
 
     fn stop_accepting(&mut self) {
+        // The accept loop polls this flag. It used to block in `accept` and
+        // be woken by a connection to its own address, but a firewall can
+        // drop that connection on a network address (macOS stealth mode),
+        // which left the join below waiting forever.
         self.shared.shutdown.store(true, Ordering::SeqCst);
-        // Wake the blocking accept so it sees the flag.
-        let _ = TcpStream::connect_timeout(&self.address, Duration::from_secs(1));
         if let Some(accept) = self.accept.take() {
             let _ = accept.join();
         }
@@ -442,16 +445,30 @@ fn take_slot(counter: &AtomicUsize, most: usize) -> Option<Count<'_>> {
         .map(|_| Count(counter))
 }
 
+/// How often the non-blocking accept loop looks for a connection or for
+/// [`Shared::shutdown`] while idle.
+const ACCEPT_POLL: Duration = Duration::from_millis(10);
+
 fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
-    for stream in listener.incoming() {
-        if shared.shutdown.load(Ordering::SeqCst) {
-            break;
-        }
-        let Ok(mut stream) = stream else {
-            // A failed accept (for example, too many open files) must not spin.
-            std::thread::sleep(Duration::from_millis(50));
-            continue;
+    while !shared.shutdown.load(Ordering::SeqCst) {
+        let mut stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(ACCEPT_POLL);
+                continue;
+            }
+            Err(_) => {
+                // A failed accept (for example, too many open files) must not spin.
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
         };
+        // On macOS and Windows an accepted socket inherits the listener's
+        // non-blocking mode; the connection code expects blocking I/O with
+        // timeouts.
+        if stream.set_nonblocking(false).is_err() {
+            continue;
+        }
         let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
         if shared.connections.load(Ordering::SeqCst) >= MAX_CONNECTIONS {

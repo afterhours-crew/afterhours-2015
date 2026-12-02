@@ -281,11 +281,18 @@ mod tests {
 
     #[test]
     fn a_bound_port_is_reported_busy_and_a_free_one_free() {
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        assert!(!loopback_port_is_free(port));
-        drop(listener);
-        assert!(loopback_port_is_free(port));
+        // Tests in this binary bind ephemeral loopback ports in parallel, so
+        // one of them can take a port between the drop and the re-check. A
+        // busy port must always read busy; a released one must read free in
+        // at least one of a few fresh tries.
+        let freed = (0..16).any(|_| {
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            assert!(!loopback_port_is_free(port));
+            drop(listener);
+            loopback_port_is_free(port)
+        });
+        assert!(freed, "no released loopback port read free in 16 tries");
     }
 
     #[test]
