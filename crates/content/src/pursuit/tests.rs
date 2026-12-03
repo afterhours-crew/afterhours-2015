@@ -1,0 +1,409 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use super::*;
+use nfs_frostbite::ebx::Fields;
+
+fn object(class: &str, fields: Vec<(&str, Value)>) -> Object {
+    Object {
+        class: class.into(),
+        guid: None,
+        fields: Fields(fields.into_iter().map(|(k, v)| (k.into(), v)).collect()),
+    }
+}
+fn list(values: &[i32]) -> Value {
+    Value::Array(values.iter().map(|v| Value::Int32(*v)).collect())
+}
+fn vector(x: f32, y: f32, z: f32) -> Value {
+    Value::Struct(Fields(vec![
+        ("x".into(), Value::Float32(x)),
+        ("y".into(), Value::Float32(y)),
+        ("z".into(), Value::Float32(z)),
+    ]))
+}
+fn enumeration(value: i32, name: &str) -> Value {
+    Value::Enum {
+        value,
+        name: Some(name.into()),
+    }
+}
+
+/// The installed values (escapegamemode #16 and #22, copslogic #11 and #26,
+/// cooldown #5, bustedtestsequence #20), as constructed objects.
+fn fine_tracker() -> Object {
+    object(
+        "CopFineTrackerEntityData",
+        vec![
+            ("PeriodicFineTime", Value::Float32(5.0)),
+            (
+                "HeatLevels",
+                list(&[
+                    100, 500, 1500, 3000, 5000, 8000, 11000, 14000, 17000, 25000, 1000000,
+                ]),
+            ),
+            (
+                "RepPerHeat",
+                list(&[
+                    0, 100, 1000, 2500, 5000, 10000, 20000, 40000, 57000, 70000, 100000,
+                ]),
+            ),
+            (
+                "VisualHeatPerHeat",
+                list(&[1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5]),
+            ),
+            ("NearCopRadius", Value::Float32(15.0)),
+            ("NearCopFineInfluence", Value::Float32(0.25)),
+            ("FarCopRadius", Value::Float32(30.0)),
+            ("FarCopFineInfluence", Value::Float32(0.1)),
+        ],
+    )
+}
+fn escalation() -> Object {
+    let def = |cop: i32, ram: bool| {
+        Value::Struct(Fields(vec![
+            ("CopLimit".into(), Value::Int32(cop)),
+            ("AvailableSlots".into(), Value::Array(vec![])),
+            ("AvailableManeuvers".into(), Value::Array(vec![])),
+            ("AllowRamManeuvers".into(), Value::Bool(ram)),
+        ]))
+    };
+    object(
+        "HeatEscalationEntityData",
+        vec![
+            ("SurrenderHeatLevelThreshold", Value::Int32(1)),
+            (
+                "HeatLevelDefs",
+                Value::Array(vec![def(1, false), def(1, false), def(2, false)]),
+            ),
+        ],
+    )
+}
+const AMOUNTS: [i32; 20] = [
+    0, 500, 100, 50, 150, 50, 2500, 75, 25, 50, 75, 50, 5, 50, 300, 100, 50, 25, 0, 100,
+];
+fn illegal_activity() -> Object {
+    let rows = Action::ALL
+        .iter()
+        .map(|&a| {
+            let limit = match a {
+                Action::IgnoredSurrender => "FL_OncePerChase",
+                Action::CopSmash | Action::Racing => "FL_Timer",
+                _ => "FL_None",
+            };
+            Value::Struct(Fields(vec![
+                ("Action".into(), enumeration(a as i32, a.name())),
+                ("Amount".into(), Value::Int32(AMOUNTS[a as usize])),
+                ("Limiter".into(), enumeration(0, limit)),
+                ("LimitTime".into(), Value::Float32(0.0)),
+                ("IsPursuitTrigger".into(), Value::Bool(false)),
+                (
+                    "IsNoSurrender".into(),
+                    Value::Bool(matches!(a, Action::IgnoredSurrender | Action::Racing)),
+                ),
+                ("NoSirenBlip".into(), Value::Bool(false)),
+            ]))
+        })
+        .collect();
+    object(
+        "IllegalActivityTrackerEntityData",
+        vec![
+            ("FineDescriptors", Value::Array(rows)),
+            ("ExcessiveSpeedingExtraFine", Value::Int32(20)),
+            ("ClientVisUpdateTime", Value::Float32(0.8)),
+            ("ServerVisDecayTime", Value::Float32(1.0)),
+            ("FineRememberTime", Value::Float32(3.0)),
+            ("CopHitRememberTime", Value::Float32(3.0)),
+        ],
+    )
+}
+fn heat_manager() -> Object {
+    object(
+        "PursuitHeatManagerEntityData",
+        vec![
+            ("MinHeatLevel", Value::Int32(0)),
+            ("MaxHeatLevel", Value::Int32(0)),
+            (
+                "MaxHeatPerOutlawThreadUnlocked",
+                list(&[4, 8, 8, 15, 15, 15]),
+            ),
+        ],
+    )
+}
+fn cooldown() -> Object {
+    let mut rows = vec![vector(1.0, 10.0, 1.0), vector(5.0, 30.0, 5.0)];
+    for (x, z) in [
+        (0.0, 13.714),
+        (0.25, -3.43),
+        (0.5, 0.0),
+        (0.75, 3.43),
+        (1.0, -13.7),
+    ] {
+        rows.push(vector(x, x, z));
+    }
+    object(
+        "CooldownGameModeStateEntityData",
+        vec![
+            ("EvadeTime", Value::Array(rows)),
+            ("CrashTimePenalty", Value::Float32(15.0)),
+        ],
+    )
+}
+fn result() -> Object {
+    object(
+        "PursuitResultControllerEntityData",
+        [
+            ("TimeInSummary", 6.0),
+            ("TimeInFine", 6.0),
+            ("TimeBeforeTickingFine", 2.0),
+            ("TimeTickingFine", 3.0),
+            ("TimeInDebt", 6.0),
+            ("TimeBeforeTickingDebt", 2.0),
+            ("TimeTickingDebt", 3.0),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k, Value::Float32(v)))
+        .collect(),
+    )
+}
+fn rules() -> Rules {
+    compile(
+        &fine_tracker(),
+        &escalation(),
+        &illegal_activity(),
+        &heat_manager(),
+        &cooldown(),
+        &result(),
+    )
+    .unwrap()
+}
+
+/// Official totals (creation FineSnapshot plus fine RPCs) on the rows where
+/// escapegamemode field 16 changes: drag 195 (row 41422, 1), 500 (row 41891,
+/// 2), 1525 (row 47197, 3); MRO ep3 3000/5000/8000 (rows 134321, 137627,
+/// 141537: 4, 5, 6); MRO ep3 creation 50 (0); E1026 ep3 creation 500 (2).
+#[test]
+fn heat_counts_the_thresholds_the_total_fine_has_reached() {
+    let r = rules();
+    for (total, heat) in [
+        (0, 0),
+        (50, 0),
+        (99, 0),
+        (100, 1),
+        (195, 1),
+        (499, 1),
+        (500, 2),
+        (1510, 3),
+        (1525, 3),
+        (2999, 3),
+        (3000, 4),
+        (5000, 5),
+        (8000, 6),
+        (23040, 9),
+        (1_000_000, 11),
+        (i64::MAX, 11),
+    ] {
+        assert_eq!(r.heat(total), heat, "{total}");
+    }
+    assert_eq!(r.activation_total(), 500);
+}
+
+/// TT020_nar creation `values [5, 5, 7]` with 500 total fine (MRO rows
+/// 152846, 157051); a thread cap of 4 before outlaw01 completes and 8 after
+/// (Manu `values [.., .., 4]` to 316.4 s, `8` from 772.4 s).
+#[test]
+fn ranges_and_caps_bound_the_heat() {
+    let r = rules();
+    let tt020 = HeatRange {
+        minimum: 5,
+        maximum: 7,
+    };
+    assert_eq!(r.clamped_heat(500, tt020), 5);
+    assert_eq!(r.clamped_heat(100_000, tt020), 7);
+    let free = HeatRange {
+        minimum: 0,
+        maximum: r.thread_cap(0),
+    };
+    assert_eq!(r.thread_cap(0), 4);
+    assert_eq!(r.thread_cap(1), 8);
+    assert_eq!(r.thread_cap(99), 15);
+    // Drag ep4: 22,765 RPC fines under the cap of 4 stays at heat 4, visual
+    // heat 2 (owner note: "ceiling heat level 2"; cooldown 15.0 s).
+    let heat = r.clamped_heat(23_040, free);
+    assert_eq!((heat, r.visual_heat(heat)), (4, 2));
+    assert_eq!(r.evade_seconds(heat), 15.0);
+}
+
+/// Official cooldowns from the last [47,48,50] to code 3: 10.0 s at heat 2,
+/// 15.0 s at 3, 20.0-20.1 s at 5 and 6.
+#[test]
+fn evade_time_follows_visual_heat() {
+    let r = rules();
+    for (heat, seconds) in [
+        (0, 10.0),
+        (2, 10.0),
+        (3, 15.0),
+        (5, 20.0),
+        (6, 20.0),
+        (9, 30.0),
+    ] {
+        assert_eq!(r.evade_seconds(heat), seconds, "heat {heat}");
+    }
+    assert_eq!(r.rep(3), 2500);
+    assert_eq!(r.rep(42), 100000);
+}
+
+/// The wire fine type is the FineableAction value: snapshot entries (9, 1,
+/// 50) Speeding, (11, 1, 50) ObeyingSpeedLimit, (10, 1, 95) ExcessiveSpeeding
+/// 75 + 20; type 18 is the 5 s periodic fine of amount 0.
+#[test]
+fn fine_types_are_the_fineable_actions() {
+    let r = rules();
+    assert_eq!(Action::from_wire(9), Some(Action::Speeding));
+    assert_eq!(r.fine(Action::Speeding).amount, 50);
+    assert_eq!(r.fine(Action::ObeyingSpeedLimit).amount, 50);
+    assert_eq!(
+        r.fine(Action::ExcessiveSpeeding).amount + r.tracker.excessive_speeding_extra_fine,
+        95
+    );
+    assert_eq!(r.fine(Action::RoadblockSmash).amount, 300);
+    assert_eq!(Action::from_wire(18), Some(Action::Periodic));
+    assert_eq!(r.fine(Action::Periodic).amount, 0);
+    assert_eq!(r.periodic_fine_time, 5.0);
+    assert_eq!(r.fine(Action::IgnoredSurrender).limit, Limit::OncePerChase);
+    assert_eq!(Action::from_wire(20), None);
+}
+
+#[test]
+fn malformed_tables_refuse() {
+    let check = |f: &dyn Fn(&mut [Object; 6])| {
+        let mut o = [
+            fine_tracker(),
+            escalation(),
+            illegal_activity(),
+            heat_manager(),
+            cooldown(),
+            result(),
+        ];
+        f(&mut o);
+        compile(&o[0], &o[1], &o[2], &o[3], &o[4], &o[5]).is_err()
+    };
+    let set = |o: &mut Object, name: &str, value: Value| {
+        o.fields.0.iter_mut().find(|(k, _)| k == name).unwrap().1 = value;
+    };
+    // Thresholds out of order, tables of different lengths.
+    assert!(check(&|o| set(
+        &mut o[0],
+        "HeatLevels",
+        list(&[
+            100, 50, 1500, 3000, 5000, 8000, 11000, 14000, 17000, 25000, 1000000
+        ])
+    )));
+    assert!(check(&|o| set(&mut o[0], "RepPerHeat", list(&[0, 100]))));
+    assert!(check(&|o| set(
+        &mut o[0],
+        "PeriodicFineTime",
+        Value::Float32(f32::NAN)
+    )));
+    // A fine table out of enum order or short.
+    assert!(check(&|o| {
+        let Value::Array(rows) = &mut o[2].fields.0[0].1 else {
+            panic!()
+        };
+        rows.swap(0, 1);
+    }));
+    assert!(check(&|o| {
+        let Value::Array(rows) = &mut o[2].fields.0[0].1 else {
+            panic!()
+        };
+        rows.pop();
+    }));
+    // Caps that fall, a non-identity easing table, a wrong class.
+    assert!(check(&|o| set(
+        &mut o[3],
+        "MaxHeatPerOutlawThreadUnlocked",
+        list(&[8, 4])
+    )));
+    assert!(check(&|o| {
+        let Value::Array(rows) = &mut o[4].fields.0[0].1 else {
+            panic!()
+        };
+        rows[3] = vector(0.25, 0.5, 0.0);
+    }));
+    assert!(check(&|o| o[5].class = "CopFineTrackerEntityData".into()));
+    assert!(!check(&|_| ()));
+}
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`; skipped without it).
+#[test]
+fn installed_pursuit_rules_match_the_official_wire() {
+    let Some(dir) = crate::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index =
+        AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+    let r = index.pursuit_rules().unwrap();
+    assert_eq!(r, rules_with_installed_extras(&r));
+    // TT020 (Stanley Shakedown NAR) forces heat 5..7; a sprint has no range.
+    assert_eq!(
+        index
+            .pursuit_heat_instance(
+                "levels/genesis01/district05_timetrials/layer1_time_trial_020_schematic"
+            )
+            .unwrap(),
+        Some(HeatRange {
+            minimum: 5,
+            maximum: 7
+        })
+    );
+    assert_eq!(
+        index
+            .pursuit_heat_instance("gameplay/cops/gamemodes/escapegamemode")
+            .unwrap(),
+        None
+    );
+}
+
+/// The constructed rules with the installed fields this fixture leaves out
+/// (heat level definitions, the non-zero limit times and trigger flags)
+/// copied from the installed read, after checking those fields' own values.
+fn rules_with_installed_extras(installed: &Rules) -> Rules {
+    let mut r = rules();
+    assert_eq!(installed.heat_level_defs.len(), 10);
+    assert_eq!(
+        installed
+            .heat_level_defs
+            .iter()
+            .map(|d| d.cop_limit)
+            .collect::<Vec<_>>(),
+        [1, 1, 2, 2, 2, 3, 3, 4, 4, 4]
+    );
+    r.heat_level_defs = installed.heat_level_defs.clone();
+    let triggers: Vec<_> = installed
+        .tracker
+        .fines
+        .iter()
+        .filter(|f| f.pursuit_trigger)
+        .map(|f| f.action)
+        .collect();
+    assert_eq!(
+        triggers,
+        [
+            Action::CopSmash,
+            Action::Speeding,
+            Action::ExcessiveSpeeding,
+            Action::Racing,
+            Action::Hooning
+        ]
+    );
+    for (mine, theirs) in r.tracker.fines.iter_mut().zip(&installed.tracker.fines) {
+        assert_eq!((mine.action, mine.amount), (theirs.action, theirs.amount));
+        mine.limit = theirs.limit;
+        mine.limit_time = theirs.limit_time;
+        mine.pursuit_trigger = theirs.pursuit_trigger;
+        mine.no_siren_blip = theirs.no_siren_blip;
+    }
+    assert_eq!(installed.fine(Action::Racing).limit_time, 10.0);
+    assert!(installed.fine(Action::ObeyingSpeedLimit).no_siren_blip);
+    r
+}

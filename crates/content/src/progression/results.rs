@@ -150,7 +150,7 @@ impl AssetIndex {
     }
 }
 
-fn direct<S: Source>(
+pub(super) fn direct<S: Source>(
     graph: &mut Graph<S>,
     site: &Site,
     port: u32,
@@ -229,7 +229,10 @@ const OR_OUT: u32 = 193_453_899;
 const OR_INPUTS: [u32; 2] = [193_450_867, 193_450_864];
 
 /// The interface of a filter prefab instance, in the instance's context.
-fn instance_interface<S: Source>(graph: &mut Graph<S>, reference: &Site) -> Result<Site, Error> {
+pub(super) fn instance_interface<S: Source>(
+    graph: &mut Graph<S>,
+    reference: &Site,
+) -> Result<Site, Error> {
     let child = graph.target_field(reference, "Blueprint")?;
     let mut interface = reference.clone();
     interface.parents.push(Frame {

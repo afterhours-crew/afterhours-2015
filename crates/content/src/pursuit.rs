@@ -1,0 +1,544 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Installed pursuit rules (#409): the escape game mode's fine tracker and
+//! heat escalation, the illegal-activity fine table, the heat manager's
+//! outlaw-thread caps, the cooldown's evade time and the busted result
+//! controller's phase timings. Read from the owner's installation only.
+//!
+//! Wire grounding (official decodes, research note "Pursuit specification —
+//! 2026-12-03"): the escapegamemode creation FineSnapshot carries `values
+//! [heat, minimum, maximum]` and `entries [(action, count, amount)]`; the
+//! selector-12 fine RPC carries (action, amount). The heat a total fine maps
+//! to is [`Rules::heat`]; the cap before and after outlaw01's completion is
+//! [`Rules::thread_cap`] (Manu Easy: maximum 4 until 316.4 s, 8 from 772.4 s,
+//! OutlawFMV01 completing at 458.8 s).
+use crate::{Error, assets::AssetIndex, graph::bad};
+use nfs_frostbite::ebx::{Object, Value};
+
+pub const ESCAPE_GAME_MODE: &str = "gameplay/cops/gamemodes/escapegamemode";
+pub const COPS_LOGIC: &str = "gameplay/cops/copslogic";
+pub const COOLDOWN_STATE: &str = "gameplay/cops/gamemodes/cooldowngamemodestateprefab";
+pub const BUSTED_SEQUENCE: &str = "gameplay/tests/bustedtestsequence";
+const MAX_LEVELS: usize = 32;
+const MAX_INSTANCES: usize = 8;
+
+/// `FineableAction`, in enum order; the wire's fine type is this value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[repr(u8)]
+pub enum Action {
+    IgnoredSurrender = 0,
+    ResistedArrest = 1,
+    Spotted = 2,
+    CopJoin = 3,
+    CopSmash = 4,
+    CopGrind = 5,
+    CopTakedown = 6,
+    VehicleCollision = 7,
+    VehicleNearMiss = 8,
+    Speeding = 9,
+    ExcessiveSpeeding = 10,
+    ObeyingSpeedLimit = 11,
+    WrongWayDriving = 12,
+    RoadblockDeploy = 13,
+    RoadblockSmash = 14,
+    ObjectSmash = 15,
+    Racing = 16,
+    Hooning = 17,
+    Periodic = 18,
+    Debug100 = 19,
+}
+impl Action {
+    pub const ALL: [Self; 20] = [
+        Self::IgnoredSurrender,
+        Self::ResistedArrest,
+        Self::Spotted,
+        Self::CopJoin,
+        Self::CopSmash,
+        Self::CopGrind,
+        Self::CopTakedown,
+        Self::VehicleCollision,
+        Self::VehicleNearMiss,
+        Self::Speeding,
+        Self::ExcessiveSpeeding,
+        Self::ObeyingSpeedLimit,
+        Self::WrongWayDriving,
+        Self::RoadblockDeploy,
+        Self::RoadblockSmash,
+        Self::ObjectSmash,
+        Self::Racing,
+        Self::Hooning,
+        Self::Periodic,
+        Self::Debug100,
+    ];
+    /// The content enum name (`FA_*`).
+    pub fn name(self) -> &'static str {
+        [
+            "FA_IgnoredSurrender",
+            "FA_ResistedArrest",
+            "FA_Spotted",
+            "FA_CopJoin",
+            "FA_CopSmash",
+            "FA_CopGrind",
+            "FA_CopTakedown",
+            "FA_VehicleCollision",
+            "FA_VehicleNearMiss",
+            "FA_Speeding",
+            "FA_ExcessiveSpeeding",
+            "FA_ObeyingSpeedLimit",
+            "FA_WrongWayDriving",
+            "FA_RoadblockDeploy",
+            "FA_RoadblockSmash",
+            "FA_ObjectSmash",
+            "FA_Racing",
+            "FA_Hooning",
+            "FA_Periodic",
+            "FA_Debug_100",
+        ][self as usize]
+    }
+    pub fn from_wire(value: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(value)).copied()
+    }
+}
+
+/// `FineLimit`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Limit {
+    None,
+    Timer,
+    OncePerChase,
+}
+
+/// One `FineDescriptor` of the illegal-activity tracker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fine {
+    pub action: Action,
+    pub amount: i32,
+    pub limit: Limit,
+    pub limit_time: f32,
+    pub pursuit_trigger: bool,
+    pub no_surrender: bool,
+    pub no_siren_blip: bool,
+}
+
+/// `IllegalActivityTrackerEntityData` (copslogic #11).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tracker {
+    /// Indexed by [`Action`] value.
+    pub fines: Vec<Fine>,
+    pub excessive_speeding_extra_fine: i32,
+    pub client_vis_update_time: f32,
+    pub server_vis_decay_time: f32,
+    pub fine_remember_time: f32,
+    pub cop_hit_remember_time: f32,
+}
+
+/// One `HeatLevelDef` of the escape mode's `HeatEscalation`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeatLevelDef {
+    pub cop_limit: i32,
+    pub allow_ram: bool,
+}
+
+/// A `(x, y)` curve with straight segments between its points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Curve {
+    pub points: Vec<(f32, f32)>,
+}
+impl Curve {
+    /// Clamped at both ends.
+    pub fn evaluate(&self, x: f32) -> f32 {
+        let p = &self.points;
+        if x <= p[0].0 {
+            return p[0].1;
+        }
+        for w in p.windows(2) {
+            let ((x0, y0), (x1, y1)) = (w[0], w[1]);
+            if x <= x1 {
+                return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+            }
+        }
+        p[p.len() - 1].1
+    }
+}
+
+/// `PursuitResultControllerEntityData` of the busted sequence (seconds).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResultTimings {
+    pub in_summary: f32,
+    pub in_fine: f32,
+    pub before_ticking_fine: f32,
+    pub ticking_fine: f32,
+    pub in_debt: f32,
+    pub before_ticking_debt: f32,
+    pub ticking_debt: f32,
+}
+
+/// A `PursuitHeatInstanceEntityData` (an event instance's forced range).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HeatRange {
+    pub minimum: i32,
+    pub maximum: i32,
+}
+
+/// The compiled pursuit rules.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rules {
+    /// `CopFineTracker` (escapegamemode #16).
+    pub periodic_fine_time: f32,
+    pub heat_levels: Vec<i32>,
+    pub rep_per_heat: Vec<i32>,
+    pub visual_heat_per_heat: Vec<i32>,
+    pub near_cop_radius: f32,
+    pub near_cop_fine_influence: f32,
+    pub far_cop_radius: f32,
+    pub far_cop_fine_influence: f32,
+    /// `HeatEscalation` (escapegamemode #22).
+    pub surrender_heat_level_threshold: i32,
+    pub heat_level_defs: Vec<HeatLevelDef>,
+    pub tracker: Tracker,
+    /// `PursuitHeatManager` (copslogic #26).
+    pub manager_range: HeatRange,
+    pub max_heat_per_outlaw_thread: Vec<i32>,
+    /// `CooldownGameModeState` (cooldown prefab #5): evade time by visual heat.
+    pub evade_time: Curve,
+    pub crash_time_penalty: f32,
+    pub result: ResultTimings,
+}
+
+impl Rules {
+    /// The heat of a total fine: how many `HeatLevels` thresholds it has
+    /// reached (official: 195 -> 1, 500 -> 2, 1525 -> 3, 3000 -> 4, 5000 ->
+    /// 5, 8000 -> 6, each on the row where the running total crosses).
+    pub fn heat(&self, total_fine: i64) -> usize {
+        self.heat_levels
+            .iter()
+            .take_while(|&&l| i64::from(l) <= total_fine)
+            .count()
+    }
+    /// The heat after the authored range: the escape mode never reports a
+    /// heat outside `[minimum, maximum]` (official TT020_nar: `values
+    /// [5, 5, 7]` at creation with 500 fine, which alone is heat 2).
+    pub fn clamped_heat(&self, total_fine: i64, range: HeatRange) -> usize {
+        let heat = self.heat(total_fine) as i64;
+        heat.clamp(i64::from(range.minimum), i64::from(range.maximum)) as usize
+    }
+    /// `VisualHeatPerHeat` at `heat` (the last entry past the end).
+    pub fn visual_heat(&self, heat: usize) -> i32 {
+        let v = &self.visual_heat_per_heat;
+        v[heat.min(v.len() - 1)]
+    }
+    /// `RepPerHeat` at `heat` (the last entry past the end).
+    pub fn rep(&self, heat: usize) -> i32 {
+        let v = &self.rep_per_heat;
+        v[heat.min(v.len() - 1)]
+    }
+    /// The fine an activation brings the total up to: the threshold of heat
+    /// 2 (official: every [36] activation adds one type 0 or 16 fine that
+    /// makes the total exactly 500).
+    pub fn activation_total(&self) -> i32 {
+        self.heat_levels[1]
+    }
+    /// The heat cap with `threads` outlaw threads unlocked (the last entry
+    /// past the end).
+    pub fn thread_cap(&self, threads: usize) -> i32 {
+        let v = &self.max_heat_per_outlaw_thread;
+        v[threads.min(v.len() - 1)]
+    }
+    /// Cooldown length in seconds at a heat (evade time of its visual heat;
+    /// official: 10.0 s at heat 2, 15.0 s at 3, 20.0-20.1 s at 5 and 6).
+    pub fn evade_seconds(&self, heat: usize) -> f32 {
+        self.evade_time.evaluate(self.visual_heat(heat) as f32)
+    }
+    pub fn fine(&self, action: Action) -> &Fine {
+        &self.tracker.fines[action as usize]
+    }
+}
+
+fn field<'a>(o: &'a Object, name: &str) -> Result<&'a Value, Error> {
+    o.fields
+        .get(name)
+        .ok_or_else(|| bad(&format!("pursuit field {name}")))
+}
+fn int(o: &Object, name: &str) -> Result<i32, Error> {
+    match field(o, name)? {
+        Value::Int32(v) => Ok(*v),
+        _ => Err(bad(&format!("pursuit Int32 {name}"))),
+    }
+}
+fn float(o: &Object, name: &str) -> Result<f32, Error> {
+    match field(o, name)? {
+        Value::Float32(v) if v.is_finite() => Ok(*v),
+        _ => Err(bad(&format!("pursuit finite float {name}"))),
+    }
+}
+fn ints(o: &Object, name: &str) -> Result<Vec<i32>, Error> {
+    field(o, name)?
+        .as_array()
+        .filter(|a| !a.is_empty() && a.len() <= MAX_LEVELS)
+        .ok_or_else(|| bad(&format!("pursuit list {name}")))?
+        .iter()
+        .map(|v| match v {
+            Value::Int32(n) => Ok(*n),
+            _ => Err(bad(&format!("pursuit list {name} entry"))),
+        })
+        .collect()
+}
+fn one<'a>(objects: &'a [Object], class: &str) -> Result<&'a Object, Error> {
+    let mut found = objects.iter().filter(|o| o.class == class);
+    match (found.next(), found.next()) {
+        (Some(o), None) => Ok(o),
+        _ => Err(bad(&format!("pursuit needs exactly one {class}"))),
+    }
+}
+
+/// `FineDescriptor` rows, one per action, in enum order.
+pub fn tracker(o: &Object) -> Result<Tracker, Error> {
+    if o.class != "IllegalActivityTrackerEntityData" {
+        return Err(bad("pursuit tracker class"));
+    }
+    let rows = field(o, "FineDescriptors")?
+        .as_array()
+        .ok_or_else(|| bad("pursuit fine descriptors"))?;
+    if rows.len() != Action::ALL.len() {
+        return Err(bad("pursuit fine descriptor count"));
+    }
+    let mut fines = Vec::with_capacity(rows.len());
+    for (row, action) in rows.iter().zip(Action::ALL) {
+        let f = row
+            .as_fields()
+            .ok_or_else(|| bad("pursuit fine descriptor row"))?;
+        let get = |name: &str| {
+            f.get(name)
+                .ok_or_else(|| bad("pursuit fine descriptor field"))
+        };
+        let (value, name) = match get("Action")? {
+            Value::Enum { value, name } => (*value, name.as_deref()),
+            _ => return Err(bad("pursuit fine action")),
+        };
+        if value != action as i32 || name.is_some_and(|n| n != action.name()) {
+            return Err(bad("pursuit fine descriptor order"));
+        }
+        let limit = match get("Limiter")?.as_enum_name() {
+            Some("FL_None") => Limit::None,
+            Some("FL_Timer") => Limit::Timer,
+            Some("FL_OncePerChase") => Limit::OncePerChase,
+            _ => return Err(bad("pursuit fine limiter")),
+        };
+        let amount = match get("Amount")? {
+            Value::Int32(v) if *v >= 0 => *v,
+            _ => return Err(bad("pursuit fine amount")),
+        };
+        let limit_time = match get("LimitTime")? {
+            Value::Float32(v) if v.is_finite() && *v >= 0. => *v,
+            _ => return Err(bad("pursuit fine limit time")),
+        };
+        let flag = |name: &str| get(name)?.as_bool().ok_or_else(|| bad("pursuit fine flag"));
+        fines.push(Fine {
+            action,
+            amount,
+            limit,
+            limit_time,
+            pursuit_trigger: flag("IsPursuitTrigger")?,
+            no_surrender: flag("IsNoSurrender")?,
+            no_siren_blip: flag("NoSirenBlip")?,
+        });
+    }
+    Ok(Tracker {
+        fines,
+        excessive_speeding_extra_fine: int(o, "ExcessiveSpeedingExtraFine")?,
+        client_vis_update_time: float(o, "ClientVisUpdateTime")?,
+        server_vis_decay_time: float(o, "ServerVisDecayTime")?,
+        fine_remember_time: float(o, "FineRememberTime")?,
+        cop_hit_remember_time: float(o, "CopHitRememberTime")?,
+    })
+}
+
+/// The evade-time curve: its two leading `(x, y)` points (the remaining
+/// rows are the easing table, checked to be the identity).
+fn evade_curve(o: &Object) -> Result<Curve, Error> {
+    let rows = field(o, "EvadeTime")?
+        .as_array()
+        .ok_or_else(|| bad("pursuit evade curve"))?;
+    let vector = |v: &Value| -> Result<[f32; 3], Error> {
+        let f = v.as_fields().ok_or_else(|| bad("pursuit evade row"))?;
+        let c = |n: &str| match f.get(n) {
+            Some(Value::Float32(x)) if x.is_finite() => Ok(*x),
+            _ => Err(bad("pursuit evade component")),
+        };
+        Ok([c("x")?, c("y")?, c("z")?])
+    };
+    let rows = rows.iter().map(vector).collect::<Result<Vec<_>, _>>()?;
+    let [first, last, easing @ ..] = rows.as_slice() else {
+        return Err(bad("pursuit evade curve shape"));
+    };
+    // Installed: (1,10), (5,30), then five easing rows x = y in [0, 1].
+    if easing.len() != 5
+        || easing
+            .iter()
+            .any(|r| (r[0] - r[1]).abs() > 1e-6 || !(0. ..=1.).contains(&r[0]))
+        || last[0] <= first[0]
+    {
+        return Err(bad("pursuit evade curve easing"));
+    }
+    Ok(Curve {
+        points: vec![(first[0], first[1]), (last[0], last[1])],
+    })
+}
+
+/// Validate and assemble the rules from their four installed objects.
+pub fn compile(
+    fine_tracker: &Object,
+    escalation: &Object,
+    illegal_activity: &Object,
+    heat_manager: &Object,
+    cooldown: &Object,
+    result: &Object,
+) -> Result<Rules, Error> {
+    for (o, class) in [
+        (fine_tracker, "CopFineTrackerEntityData"),
+        (escalation, "HeatEscalationEntityData"),
+        (heat_manager, "PursuitHeatManagerEntityData"),
+        (cooldown, "CooldownGameModeStateEntityData"),
+        (result, "PursuitResultControllerEntityData"),
+    ] {
+        if o.class != class {
+            return Err(bad("pursuit rules class"));
+        }
+    }
+    let heat_levels = ints(fine_tracker, "HeatLevels")?;
+    let rep_per_heat = ints(fine_tracker, "RepPerHeat")?;
+    let visual_heat_per_heat = ints(fine_tracker, "VisualHeatPerHeat")?;
+    if heat_levels.len() < 2
+        || heat_levels.windows(2).any(|w| w[0] >= w[1])
+        || heat_levels[0] <= 0
+        || rep_per_heat.len() != heat_levels.len()
+        || visual_heat_per_heat.len() != heat_levels.len()
+        || visual_heat_per_heat.windows(2).any(|w| w[0] > w[1])
+    {
+        return Err(bad("pursuit heat tables"));
+    }
+    let defs = field(escalation, "HeatLevelDefs")?
+        .as_array()
+        .filter(|a| a.len() <= MAX_LEVELS)
+        .ok_or_else(|| bad("pursuit heat level definitions"))?
+        .iter()
+        .map(|v| {
+            let f = v.as_fields().ok_or_else(|| bad("pursuit heat level row"))?;
+            Ok(HeatLevelDef {
+                cop_limit: match f.get("CopLimit") {
+                    Some(Value::Int32(n)) => *n,
+                    _ => return Err(bad("pursuit cop limit")),
+                },
+                allow_ram: f
+                    .get("AllowRamManeuvers")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| bad("pursuit ram flag"))?,
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let manager_range = HeatRange {
+        minimum: int(heat_manager, "MinHeatLevel")?,
+        maximum: int(heat_manager, "MaxHeatLevel")?,
+    };
+    let caps = ints(heat_manager, "MaxHeatPerOutlawThreadUnlocked")?;
+    if caps.windows(2).any(|w| w[0] > w[1]) || caps[0] < 1 {
+        return Err(bad("pursuit outlaw thread caps"));
+    }
+    let evade_time = evade_curve(cooldown)?;
+    let timings = ResultTimings {
+        in_summary: float(result, "TimeInSummary")?,
+        in_fine: float(result, "TimeInFine")?,
+        before_ticking_fine: float(result, "TimeBeforeTickingFine")?,
+        ticking_fine: float(result, "TimeTickingFine")?,
+        in_debt: float(result, "TimeInDebt")?,
+        before_ticking_debt: float(result, "TimeBeforeTickingDebt")?,
+        ticking_debt: float(result, "TimeTickingDebt")?,
+    };
+    Ok(Rules {
+        periodic_fine_time: float(fine_tracker, "PeriodicFineTime")?,
+        heat_levels,
+        rep_per_heat,
+        visual_heat_per_heat,
+        near_cop_radius: float(fine_tracker, "NearCopRadius")?,
+        near_cop_fine_influence: float(fine_tracker, "NearCopFineInfluence")?,
+        far_cop_radius: float(fine_tracker, "FarCopRadius")?,
+        far_cop_fine_influence: float(fine_tracker, "FarCopFineInfluence")?,
+        surrender_heat_level_threshold: int(escalation, "SurrenderHeatLevelThreshold")?,
+        heat_level_defs: defs,
+        tracker: tracker(illegal_activity)?,
+        manager_range,
+        max_heat_per_outlaw_thread: caps,
+        evade_time,
+        crash_time_penalty: float(cooldown, "CrashTimePenalty")?,
+        result: timings,
+    })
+}
+
+/// A heat-instance range, validated.
+pub fn heat_range(o: &Object) -> Result<HeatRange, Error> {
+    if o.class != "PursuitHeatInstanceEntityData" {
+        return Err(bad("pursuit heat instance class"));
+    }
+    let range = HeatRange {
+        minimum: int(o, "MinHeatLevel")?,
+        maximum: int(o, "MaxHeatLevel")?,
+    };
+    if range.minimum < 0 || range.maximum < range.minimum {
+        return Err(bad("pursuit heat instance range"));
+    }
+    Ok(range)
+}
+
+impl AssetIndex {
+    /// The pursuit rules of the installation. The copslogic's PursuitManager
+    /// must launch the escape game mode the fine tracker is read from.
+    pub fn pursuit_rules(&mut self) -> Result<Rules, Error> {
+        let logic = self.assets.objects(COPS_LOGIC)?.to_vec();
+        let manager = one(&logic, "PursuitManagerEntityData")?;
+        let mode = field(manager, "GameMode")?
+            .as_pointer()
+            .ok_or_else(|| bad("pursuit game mode pointer"))?;
+        let mode = self
+            .assets
+            .target(COPS_LOGIC, mode)?
+            .ok_or_else(|| bad("pursuit game mode"))?;
+        if mode != (ESCAPE_GAME_MODE.to_owned(), 0) {
+            return Err(bad("pursuit manager launches another game mode"));
+        }
+        let escape = self.assets.objects(ESCAPE_GAME_MODE)?.to_vec();
+        let cooldown = self.assets.objects(COOLDOWN_STATE)?.to_vec();
+        let result = self.assets.objects(BUSTED_SEQUENCE)?.to_vec();
+        compile(
+            one(&escape, "CopFineTrackerEntityData")?,
+            one(&escape, "HeatEscalationEntityData")?,
+            one(&logic, "IllegalActivityTrackerEntityData")?,
+            one(&logic, "PursuitHeatManagerEntityData")?,
+            one(&cooldown, "CooldownGameModeStateEntityData")?,
+            one(&result, "PursuitResultControllerEntityData")?,
+        )
+    }
+
+    /// The forced heat range of an event instance's schematic: every
+    /// `PursuitHeatInstance` in it, which must agree. None when it has none.
+    pub fn pursuit_heat_instance(&mut self, schematic: &str) -> Result<Option<HeatRange>, Error> {
+        let objects = self.assets.objects(schematic)?;
+        let ranges = objects
+            .iter()
+            .filter(|o| o.class == "PursuitHeatInstanceEntityData")
+            .map(heat_range)
+            .collect::<Result<Vec<_>, _>>()?;
+        if ranges.len() > MAX_INSTANCES {
+            return Err(bad("pursuit heat instance count"));
+        }
+        match ranges.split_first() {
+            None => Ok(None),
+            Some((first, rest)) if rest.iter().all(|r| r == first) => Ok(Some(*first)),
+            Some(_) => Err(bad("pursuit heat instances disagree")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

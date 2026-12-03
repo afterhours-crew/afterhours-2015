@@ -40,6 +40,7 @@ pub mod prepared_cache;
 mod progress;
 pub mod progression;
 pub mod prologue;
+pub mod pursuit;
 mod reputation;
 pub mod rich_presence;
 pub mod rivals;
