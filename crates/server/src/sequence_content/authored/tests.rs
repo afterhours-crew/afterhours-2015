@@ -216,6 +216,7 @@ fn mode_bound_sequences_reject_foreign_modes_and_bind_live_mode_selectors() {
                     laps: 1,
                     waypoints: vec![],
                     members: std::collections::BTreeSet::from([1]),
+                    values: Default::default(),
                 },
                 |_| Ok((1, 0)),
             )

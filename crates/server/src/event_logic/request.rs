@@ -60,10 +60,9 @@ pub fn sprint(entry: &nfs_content::events::discovery::Entry) -> Option<Request> 
 }
 
 /// The installed game modes this server prepares and offers. Every other
-/// family stays visible on the map without a start prompt. A drag is
-/// compiled and resolved like the others, then refused at preparation until
-/// its pre-race is modelled (`DRAG_PRE_RACE_UNMODELLED`), so it stays
-/// visible without a start prompt and its refusal is logged.
+/// family stays visible on the map without a start prompt. A drag runs its
+/// pre-race (lane choice, approaches, start states) before the shared race
+/// lifecycle's countdown (`net::players::events::drag_race`).
 pub const PLAYABLE_MODES: [&str; 6] = [
     SPRINT_MODE,
     CIRCUIT_MODE,
@@ -77,17 +76,6 @@ pub const TIME_TRIAL_MODE: &str = "gameplay/gamemodes/timetrialgamemode";
 pub const DRIFT_TRIAL_MODE: &str = "gameplay/gamemodes/drifttrialgamemode";
 pub const DRIFT_CONTEST_MODE: &str = "gameplay/gamemodes/driftcontestgamemode";
 pub const DRAG_MODE: &str = "gameplay/gamemodes/dragracegamemode";
-/// Why a prepared drag is not offered yet. The official drag (E1285,
-/// outlaw-drag 001/002, robyn 003, amy-hard 004, outlaw-medium-long 005)
-/// runs, between the start-area choice and the start countdown, states that
-/// hosted logics enter from the participant's vehicle and lane volumes; the
-/// sprint lifecycle would skip them and start the countdown right after the
-/// intro, which no official drag does.
-pub const DRAG_PRE_RACE_UNMODELLED: &str = "drag pre-race not modelled: the lane choice \
-(selectstartvolume), lane approach (waitparticipanttostartarea, aigotozone), burnout \
-(waitforburnout, aidoburnoutplb, RPM notifications), staging (dragracehumanreadylogic) and \
-start minigames (inplacerpmminigame, perfectlaunchlogic, forcemanualgb) are hosted logic \
-transitions, and the dragraceinstancegamemode wrapper is not created";
 
 /// Select any event of a playable family. The template's start-area,
 /// game-mode and sequence lists are replaced by the installed composition

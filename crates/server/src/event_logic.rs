@@ -37,6 +37,13 @@ pub const DRIFT_INTRO_READY: u32 = 26_372_973;
 /// camera mode, stops the sequence), and the host's Stop follows (official
 /// outlaw-drag 001: first report 1056.904, Stop 1057.083; E1285 4105.1-4105.5).
 pub const DRAG_INTRO_READY: u32 = 15_887_474;
+/// The drag start countdown's delay from the start-area states and the
+/// countdown's from the start-countdown states (`DragRace_Parameters`
+/// 0x7536d678 and 0x7fbe40f2 from DragRaceTuningParameters, 20.0 and 4.0;
+/// the mode's synced remaining times at creation, E1285 c132 20.0 and c131
+/// 4.0; observed 19.7-20.1 s and 4.0 s in the official drags).
+pub const DRAG_START_DELAY_S: f32 = 20.;
+pub const DRAG_COUNTDOWN_DELAY_S: f32 = 4.;
 /// The host's event-start fire on `gameplay/eventtelemetrylogic` (E1288): the
 /// logic's only networked connection is its third `EventConnections` row
 /// (index 2, NetworkedClient, server CompareBool `OnTrue` to the client
@@ -459,8 +466,12 @@ const STANDINGS: &str = "gameplay/gamemodes/ongoingscoringprefab";
 /// `waitforburnout`, `dragracehumanreadylogic`, `aigotozone`,
 /// `aidoburnoutplb`), which run on the host and read the participant's
 /// vehicle (burnout and physics queries) and its lane-volume sets. Those
-/// hosted logics are not modelled, so these states are not resolved here.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// hosted logics. The ones the host model drives (the lane choice, the
+/// approaches, the opponent's burnout and arrival) are resolved through the
+/// channels their spawners bind ([`DragLanes`]); the human burnout's
+/// completion (`waitforburnout` reading the vehicle's burnout query) is not
+/// modelled.
+#[derive(Clone, Debug, PartialEq)]
 pub struct DragStates {
     /// Entered from the intro spawner's completion [s165 = c168]; its AI
     /// filter sends AI to `ai_select` and humans to `human_pregame`.
@@ -483,6 +494,41 @@ pub struct DragStates {
     /// completes into the DNF state. No official decode has a false start.
     pub false_start: usize,
     pub false_start_sources: Vec<usize>,
+    /// The lanes, their approach states and their logics.
+    pub lanes: DragLanes,
+}
+
+/// The two lanes of a drag and the states and logics the host model drives,
+/// read from the spawners' bound channels (`nfs_content::events::drag`).
+/// Index 0 is zone 1, 1 is zone 2 (official selectors in brackets; E1285,
+/// outlaw-drag 001).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragLanes {
+    /// Each zone's start-box locator (world position).
+    pub points: [[f32; 3]; 2],
+    /// Each zone's `VolumeParticipantSetFilter` [s126, s127].
+    pub filters: [usize; 2],
+    /// The human's `selectstartvolume` occurrence (spawned in the human
+    /// start-area state) and its zone targets `HumanGoToZone1/2` [s102, s103].
+    pub human_select_logic: usize,
+    pub human_goto: [usize; 2],
+    /// Each human approach's `waitparticipanttostartarea` occurrence and its
+    /// target `HumanWaitForBurnoutState1/2` [s95, s143].
+    pub human_wait_logic: [usize; 2],
+    pub human_burnout: [usize; 2],
+    /// Each burnout state's `waitforburnout` occurrence.
+    pub burnout_logic: [usize; 2],
+    /// The AI's zone targets `AIGoToZone1/2` [s96, s101], their shared
+    /// target `AIWaitForBurnoutEnd` [s94] and its target `AIArrived` [s106].
+    pub ai_goto: [usize; 2],
+    pub ai_burnout: usize,
+    pub ai_arrived: usize,
+    /// The `inplacerpmminigame` occurrence spawned in the human start
+    /// countdown state.
+    /// `StartCountDownState` [s112] and `AIStartCountDownState` [s131].
+    pub human_start: usize,
+    pub ai_start: usize,
+    pub rpm_logic: usize,
 }
 
 fn resolve_drag_states(
@@ -601,6 +647,7 @@ fn resolve_drag_states(
             return Err(Error::Unsupported);
         }
     }
+    let lanes = resolve_drag_lanes(event, human_select, ai_select, start)?;
     Ok(DragStates {
         intro_done,
         human_pregame,
@@ -609,6 +656,88 @@ fn resolve_drag_states(
         start,
         false_start: *false_start,
         false_start_sources,
+        lanes,
+    })
+}
+
+fn resolve_drag_lanes(
+    event: &Event,
+    human_select: usize,
+    ai_select: usize,
+    start: [usize; 2],
+) -> Result<DragLanes, Error> {
+    use nfs_content::events::drag::{SOURCE_STATE, TARGET_STATE, ZONE_TARGETS};
+    const SELECT: &str = "gameplay/selectstartvolume";
+    const WAIT_AREA: &str = "levels/genesis01/waitparticipanttostartarea";
+    const WAIT_BURNOUT: &str = "gameplay/waitforburnout";
+    const AI_GOTO: &str = "gameplay/aigotozone";
+    const AI_BURNOUT: &str = "gameplay/gamemodes/aidoburnoutplb";
+    const RPM: &str = "levels/genesis01/inplacerpmminigame";
+    let drag = event.drag.as_ref().ok_or(Error::Unsupported)?;
+    let spawned =
+        |blueprint: &str, state: usize| drag.spawned_in(blueprint, state).ok_or(Error::Unsupported);
+    let link = |blueprint: &str, state: usize, port: u32| {
+        drag.link(blueprint, state, port).ok_or(Error::Unsupported)
+    };
+    // Every hosted transition leaves the state that spawned its logic.
+    let from = |blueprint: &str, state: usize| -> Result<(), Error> {
+        if link(blueprint, state, SOURCE_STATE)? != state {
+            return Err(Error::Unsupported);
+        }
+        Ok(())
+    };
+    let human_select_logic = spawned(SELECT, human_select)?.occurrence;
+    from(SELECT, human_select)?;
+    from(SELECT, ai_select)?;
+    let mut human_goto = [0; 2];
+    let mut ai_goto = [0; 2];
+    let mut human_wait_logic = [0; 2];
+    let mut human_burnout = [0; 2];
+    let mut burnout_logic = [0; 2];
+    for zone in 0..2 {
+        human_goto[zone] = link(SELECT, human_select, ZONE_TARGETS[zone])?;
+        ai_goto[zone] = link(SELECT, ai_select, ZONE_TARGETS[zone])?;
+        human_wait_logic[zone] = spawned(WAIT_AREA, human_goto[zone])?.occurrence;
+        from(WAIT_AREA, human_goto[zone])?;
+        human_burnout[zone] = link(WAIT_AREA, human_goto[zone], TARGET_STATE)?;
+        burnout_logic[zone] = spawned(WAIT_BURNOUT, human_burnout[zone])?.occurrence;
+        from(AI_GOTO, ai_goto[zone])?;
+    }
+    let ai_burnout = link(AI_GOTO, ai_goto[0], TARGET_STATE)?;
+    if link(AI_GOTO, ai_goto[1], TARGET_STATE)? != ai_burnout {
+        return Err(Error::Unsupported);
+    }
+    from(AI_BURNOUT, ai_burnout)?;
+    let ai_arrived = link(AI_BURNOUT, ai_burnout, TARGET_STATE)?;
+    // The human start-countdown state spawns the in-place RPM minigame (the
+    // opponent's spawns `aiinplacerpmminigame`).
+    let rpm: Vec<_> = start
+        .iter()
+        .filter_map(|&s| drag.spawned_in(RPM, s).map(|l| (s, l.occurrence)))
+        .collect();
+    let [(human_start, rpm_logic)] = rpm.as_slice() else {
+        return Err(Error::Unsupported);
+    };
+    let (human_start, rpm_logic) = (*human_start, *rpm_logic);
+    let ai_start = if start[0] == human_start {
+        start[1]
+    } else {
+        start[0]
+    };
+    Ok(DragLanes {
+        points: [drag.zones[0].point, drag.zones[1].point],
+        filters: [drag.zones[0].filter, drag.zones[1].filter],
+        human_select_logic,
+        human_goto,
+        human_wait_logic,
+        human_burnout,
+        burnout_logic,
+        ai_goto,
+        ai_burnout,
+        ai_arrived,
+        human_start,
+        ai_start,
+        rpm_logic,
     })
 }
 
@@ -1334,8 +1463,16 @@ impl Content {
             self.race_goal()?;
             self.outro_goals()?;
             // Ranked families pay opponents' placings; a time trial does not.
+            // A drag's placement cash is written by its start area's
+            // `cashrewarddragrace` into `gameplay/racerewards`, which the
+            // drag mode does not reference, so no tiers are extracted: a won
+            // drag pays the start area's first-place rewards (every official
+            // drag was won) and a lost one is refused at its finish
+            // (`rewards_for_finish`; no official loss).
             if self.event.game_mode.pacing.is_none()
-                || (self.family.ranked() && self.event.placement_rewards.is_none())
+                || (self.family.ranked()
+                    && self.family != Family::Drag
+                    && self.event.placement_rewards.is_none())
             {
                 return Err(Error::Unsupported);
             }
@@ -1841,6 +1978,7 @@ impl Content {
                 members: BTreeSet::from([self.spawner(self.intro_sequence())?]),
                 laps: self.event.game_mode.laps,
                 waypoints,
+                values: self.game_mode_values(participant),
             },
             |index| {
                 let binding = layout.fields[index].binding.ok_or(Error::Unsupported)?;
@@ -1849,6 +1987,52 @@ impl Content {
         )?;
         creation.encode(&self.creation)?;
         Ok(creation)
+    }
+
+    /// Authored values of the game mode's property and query fields at
+    /// creation. A drag publishes its two remaining-time floats at their
+    /// full length (SyncedFloat #2 = FloatHub #57 minus StopWatch #214's time,
+    /// #3 = the countdown time minus StopWatch #215's; official E1285 #1792:
+    /// c132 20.0, c131 4.0) and its first sorter query (#100, c173) naming
+    /// the human with 0 (E1285: `Some((348, 0))`). The host's later updates
+    /// of the remaining times are not modelled.
+    fn game_mode_values(
+        &self,
+        participant: u16,
+    ) -> BTreeMap<usize, nfs_world::replication::entity::Initial> {
+        let mut values = BTreeMap::new();
+        if self.family != Family::Drag {
+            return values;
+        }
+        for (index, field) in self.event.game_mode.layout.fields.iter().enumerate() {
+            if field.asset != nfs_content::events::drag::MODE {
+                continue;
+            }
+            let value = match (field.class.as_str(), field.object) {
+                ("SyncedFloatEntityData", 2) => {
+                    nfs_world::replication::entity::Initial::FloatProperty(Some(
+                        DRAG_START_DELAY_S.to_bits(),
+                    ))
+                }
+                ("SyncedFloatEntityData", 3) => {
+                    nfs_world::replication::entity::Initial::FloatProperty(Some(
+                        DRAG_COUNTDOWN_DELAY_S.to_bits(),
+                    ))
+                }
+                ("IntParticipantPropertySorterQueryByIndexEntityData", 100) => {
+                    nfs_world::replication::entity::Initial::RpcOptionalReferenceI32 {
+                        rpc: nfs_world::replication::entity::Rpc {
+                            selector: 0,
+                            serial: Serial::new(1).expect("fresh lifetime"),
+                        },
+                        value: Some((participant, 0)),
+                    }
+                }
+                _ => continue,
+            };
+            values.insert(index, value);
+        }
+        values
     }
 
     /// The sequence manager's endpoint in the live world.
@@ -1944,6 +2128,19 @@ impl Content {
         }
         self.state_call(world, game_mode, state, method, reference, arguments)
             .map(Some)
+    }
+    /// A call with arguments on a game-mode serializer by index.
+    pub fn field_call_with(
+        &self,
+        world: &World,
+        game_mode: u16,
+        field: usize,
+        method: u32,
+        reference: Option<u16>,
+        arguments: Arguments,
+    ) -> Result<Call, Error> {
+        let selector = selector(&self.event.game_mode.layout, field)?;
+        call(world, game_mode, selector, method, reference, arguments)
     }
     /// A call on a game-mode serializer by index (sequence spawner states).
     pub fn field_call(
@@ -2227,6 +2424,15 @@ pub(crate) fn logic_creation_fields(
                 Initial::RpcOptionalReferenceI32 {
                     rpc: take()?,
                     value: None,
+                },
+                Update::Noop,
+            ),
+            // An optional reference starts unset (official E1285: the drag
+            // false-start messages' field 2, `reference: None`).
+            Kind::RpcOptionalReference => (
+                Initial::RpcOptionalReference {
+                    rpc: take()?,
+                    reference: None,
                 },
                 Update::Noop,
             ),

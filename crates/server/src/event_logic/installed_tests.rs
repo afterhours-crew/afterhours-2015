@@ -415,7 +415,8 @@ fn opening_story_events_prepare_with_their_own_result_reporters() {
 }
 
 /// Every authored event of the playable families prepares: the last
-/// refusal (drifttrial_025_pres) pays its channels now. Refusal isolation
+/// refusal (drifttrial_025_pres) pays its channels now, and the five drags
+/// run their pre-race (181 = 176 + drag_race_001..005). Refusal isolation
 /// (an `Err` per event becomes a `Refusal`, the batch continues) has no
 /// installed case left to exercise.
 #[test]
@@ -428,7 +429,7 @@ fn every_authored_playable_event_prepares() {
     assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
     assert_eq!(
         prepared.contents().count(),
-        176,
+        181,
         "of {} authored",
         all.len()
     );
@@ -835,9 +836,8 @@ fn the_cinematic_intros_hold_their_scripted_inputs_on_their_timelines() {
 }
 
 /// Every installed drag (drag_race_001..005) compiles through the shared
-/// preparation, binds, and resolves its lifecycle and pre-race anchors, and
-/// is then refused with the named unmodelled pre-race, so it stays visible
-/// on the map without a start prompt. The anchors' selectors are the official
+/// preparation, binds, resolves its lifecycle, pre-race anchors and lanes,
+/// and is offered. The anchors' and lanes' selectors are the official
 /// ones (E1285 #1792 publication; the same in outlaw-drag 001 #3864):
 /// intro done s165, FirstHumanPreGame s153, AISelectStartArea s99,
 /// HumanSelectStartArea s100, StartCountDown s112, AIStartCountDown s131,
@@ -845,7 +845,7 @@ fn the_cinematic_intros_hold_their_scripted_inputs_on_their_timelines() {
 /// reporting s54, final s5, the root's secondary state s139, wait-for-AI
 /// s49 and spawn-AI s50.
 #[test]
-fn every_drag_compiles_resolves_its_pre_race_and_is_refused_until_modelled() {
+fn every_drag_compiles_resolves_its_pre_race_and_lanes_and_is_offered() {
     use super::{Content, Family, State, selector};
     let Some(mut installed) = installed() else {
         return;
@@ -862,28 +862,15 @@ fn every_drag_compiles_resolves_its_pre_race_and_is_refused_until_modelled() {
     let mut batch: Vec<_> = ids.iter().map(String::as_str).collect();
     batch.push(sprint);
     let prepared = installed.prepare(&batch);
-    assert_eq!(
-        prepared
-            .contents()
-            .map(|c| c.event().game_mode_id.as_str())
-            .collect::<Vec<_>>(),
-        [sprint]
-    );
-    let mut refused: Vec<_> = prepared
-        .refused()
-        .iter()
-        .map(|r| (r.id.clone(), r.reason.clone()))
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let mut offered: Vec<_> = prepared
+        .contents()
+        .map(|c| c.event().game_mode_id.clone())
         .collect();
-    refused.sort();
-    assert_eq!(
-        refused,
-        ids.iter()
-            .map(|id| (
-                id.clone(),
-                super::request::DRAG_PRE_RACE_UNMODELLED.to_owned()
-            ))
-            .collect::<Vec<_>>()
-    );
+    offered.sort();
+    let mut expected = ids.clone();
+    expected.push(sprint.to_owned());
+    assert_eq!(offered, expected);
     for id in &ids {
         let entry = installed
             .roster
@@ -968,5 +955,44 @@ fn every_drag_compiles_resolves_its_pre_race_and_is_refused_until_modelled() {
         // (s150/s149, not seen in any decode).
         assert_eq!(sources, [96, 99, 100, 101, 102, 103, 149, 150, 153], "{id}");
         assert_eq!(content.event().dnf_timeout, 80., "{id}");
+        // Lanes (E1285 and outlaw-drag 001 publications): filters s126/s127,
+        // HumanGoToZone1/2 s102/s103, HumanWaitForBurnoutState1/2 s95/s143,
+        // AIGoToZone1/2 s96/s101, AIWaitForBurnoutEnd s94, AIArrived s106.
+        let lanes = &drag.lanes;
+        assert_eq!(
+            [
+                s(lanes.filters[0]),
+                s(lanes.filters[1]),
+                s(lanes.human_goto[0]),
+                s(lanes.human_goto[1]),
+                s(lanes.human_burnout[0]),
+                s(lanes.human_burnout[1]),
+                s(lanes.ai_goto[0]),
+                s(lanes.ai_goto[1]),
+                s(lanes.ai_burnout),
+                s(lanes.ai_arrived),
+                s(lanes.human_start),
+                s(lanes.ai_start),
+            ],
+            [126, 127, 102, 103, 95, 143, 96, 101, 94, 106, 112, 131],
+            "{id}"
+        );
+        // The zones are the start boxes the scene binds: district02
+        // drag_race_001's two `dragrace_startbox` references (layer0 #8 and
+        // #10), 12.7 m apart; every drag's two zones lie side by side.
+        let gap = (0..3)
+            .map(|k| (lanes.points[0][k] - lanes.points[1][k]).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        assert!((4. ..20.).contains(&gap), "{id} zones {gap} m apart");
+        if id == "gameplay/gamemodes/drag_race_001" {
+            assert_eq!(
+                lanes.points,
+                [
+                    [548.0897, 112.01462, -643.4777],
+                    [547.834, 112.01312, -630.7783]
+                ]
+            );
+        }
     }
 }

@@ -49,6 +49,7 @@ use nfs_world::{
 
 mod ai;
 pub(super) mod discovery;
+mod drag_race;
 mod drift;
 mod finish;
 mod packing;
@@ -61,6 +62,7 @@ mod teardown;
 const START: u32 = 12_645_288;
 const INTRO_READY: u32 = event_logic::RACE_INTRO_READY;
 const DRIFT_INTRO_READY: u32 = event_logic::DRIFT_INTRO_READY;
+const DRAG_INTRO_READY: u32 = event_logic::DRAG_INTRO_READY;
 const OUTRO_READY: u32 = 5_775_918;
 pub(super) const RESTART: u32 = 2_481_527;
 pub(super) const LEAVE: u32 = 17_642_391;
@@ -121,6 +123,8 @@ pub(in crate::net) enum Input {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
     Intro,
+    /// A drag's lane choice, approaches and start states (`drag_race`).
+    PreRace,
     Countdown,
     Racing,
     Outro,
@@ -147,6 +151,20 @@ enum Logic {
     Outro,
     /// The drift families' score logic.
     Score,
+    /// The drag mode's own logics (`drag_race`).
+    CheckLocal,
+    Fpp,
+    FailedStart,
+    ForceManual,
+    PerfectLaunch,
+    SelectStart,
+    WaitArea,
+    WaitBurnout,
+    InPlaceRpm,
+}
+/// A drag-only logic's blueprint.
+fn drag(family: event_logic::Family, name: &'static str) -> Option<&'static str> {
+    (family == event_logic::Family::Drag).then_some(name)
 }
 impl Logic {
     /// The blueprint this family creates for the logic, or None when the
@@ -165,6 +183,21 @@ impl Logic {
             Self::Awards => (names::AWARDS, 0),
             Self::Outro => (family.results_logic(), 0),
             Self::Score => (family.score_logic()?, 0),
+            Self::CheckLocal => (drag(family, "gameplay/dragracechecklocalplayerplb")?, 0),
+            Self::Fpp => (drag(family, "gameplay/fpptoippconverterlogic")?, 0),
+            Self::FailedStart => (
+                drag(family, "gameplay/gamemodes/dragracefailedstartmessages")?,
+                0,
+            ),
+            Self::ForceManual => (drag(family, "forcemanualgb")?, 0),
+            Self::PerfectLaunch => (drag(family, "perfectlaunchlogic")?, 0),
+            Self::SelectStart => (drag(family, "gameplay/selectstartvolume")?, 0),
+            Self::WaitArea => (
+                drag(family, "levels/genesis01/waitparticipanttostartarea")?,
+                0,
+            ),
+            Self::WaitBurnout => (drag(family, "gameplay/waitforburnout")?, 0),
+            Self::InPlaceRpm => (drag(family, "levels/genesis01/inplacerpmminigame")?, 0),
         })
     }
     /// The listed logics this family creates, in order.
@@ -195,9 +228,13 @@ enum Step {
     Racing,
     /// A countdown created running (an authored `CountdownTime` above 0; no
     /// installed event) is stopped at its deadline.
-    CountdownStop { ghost: u16 },
+    CountdownStop {
+        ghost: u16,
+    },
     /// The countdown is deleted without the client's completion after this long.
-    CountdownFallback { ghost: u16 },
+    CountdownFallback {
+        ghost: u16,
+    },
     /// Finish calls after the results creations.
     Finished,
     /// Final-state calls after the outro.
@@ -208,13 +245,24 @@ enum Step {
     IntroFallback,
     /// The outro's Stop at the end of its authored server delay when the
     /// client never reported the results screen done.
-    OutroFallback { sequence: u16 },
+    OutroFallback {
+        sequence: u16,
+    },
     /// The outro ends as if completed when the client's completion does not
     /// follow its Stop.
-    OutroCompletionDeadline { sequence: u16 },
+    OutroCompletionDeadline {
+        sequence: u16,
+    },
     /// The intro's timeline moves its participants to the second scripted
     /// input state.
     IntroSwitch,
+    /// The drag pre-race's host steps (`drag_race`).
+    DragLane,
+    DragApproach,
+    DragAiBurnoutEnd,
+    DragAiArrived,
+    DragStart,
+    DragCountdown,
     /// A delayed in-event flag call (method 0 sets, 1 clears).
     Flag {
         event: u32,
@@ -273,6 +321,8 @@ struct Race {
     route: Option<crate::event_ai::Commands>,
     /// When the pacing group is refreshed next (world ms).
     next_pacing: u64,
+    /// A drag's pre-race, from the intro's end.
+    drag: Option<drag_race::Run>,
 }
 #[derive(Clone, Debug, Default)]
 struct Entry {
@@ -551,6 +601,23 @@ fn input_content<'a>(
                         .map(|(c, _)| c),
                 };
             }
+            // A drag pre-race's lane report on its game mode, or its
+            // opponent's zone goal reached.
+            if let Some(race) = state
+                .entries
+                .values()
+                .filter_map(|e| e.race.as_ref())
+                .find(|r| {
+                    r.phase == Phase::PreRace
+                        && r.drag.is_some()
+                        && ((r.game_mode == first && matches!(method, 2 | 3))
+                            || (selector == 0
+                                && method == 0
+                                && PlayerListener::drag_goal_owner(state, first).is_some()))
+                })
+            {
+                return catalog.get(race.event_id);
+            }
             let world = players.objects();
             if matches!(method, 2 | 3) {
                 if let Some(content) = catalog.iter().find(|c| {
@@ -801,10 +868,12 @@ impl PlayerListener {
         self.event_state.entries.values().any(|entry| {
             (*event == START && entry.areas.values().any(|a| a.area.contains(&target.ghost)))
                 || entry.race.as_ref().is_some_and(|race| {
-                    matches!(*event, INTRO_READY | DRIFT_INTRO_READY | OUTRO_READY)
-                        && race
-                            .sequence
-                            .is_some_and(|(_, ghost, _)| ghost == target.ghost)
+                    matches!(
+                        *event,
+                        INTRO_READY | DRIFT_INTRO_READY | DRAG_INTRO_READY | OUTRO_READY
+                    ) && race
+                        .sequence
+                        .is_some_and(|(_, ghost, _)| ghost == target.ghost)
                         || matches!(*event, RESTART | LEAVE)
                             && race.logics.values().any(|g| *g == target.ghost)
                 })
@@ -1831,7 +1900,7 @@ impl PlayerListener {
                         now,
                         out,
                     ),
-                    INTRO_READY | DRIFT_INTRO_READY | OUTRO_READY => {
+                    INTRO_READY | DRIFT_INTRO_READY | DRAG_INTRO_READY | OUTRO_READY => {
                         let entry = state
                             .entries
                             .get_mut(&participant)
@@ -2063,6 +2132,12 @@ impl PlayerListener {
         let Some(&first) = refs.first() else {
             return Ok(());
         };
+        if let Some(owner) = Self::drag_goal_owner(state, first)
+            && selector == 0
+            && method == 0
+        {
+            return self.event_drag_goal(content, players, state, owner, first, now_ms, out);
+        }
         let Some((participant, game_mode, awaiting, sequence)) =
             state.entries.iter().find_map(|(&p, e)| {
                 e.race
@@ -2075,6 +2150,25 @@ impl PlayerListener {
         else {
             return Ok(());
         };
+        if first == game_mode
+            && matches!(method, 2 | 3)
+            && let Some(states) = content.drag_states()
+        {
+            let layout = &event.game_mode.layout;
+            let filter = states
+                .lanes
+                .filters
+                .iter()
+                .copied()
+                .find(|&f| event_logic::selector(layout, f).ok() == Some(selector));
+            let (Some(filter), &[_, reporter]) = (filter, refs.as_slice()) else {
+                return ignore("drag lane report");
+            };
+            if bits != 103 || reporter != participant {
+                return ignore("drag lane report shape or owner");
+            }
+            return self.event_drag_lane(content, state, participant, filter, method == 2, now_ms);
+        }
         if first == game_mode {
             let Ok(Some(leave)) = Leave::decode(body) else {
                 return ignore("game-mode call");
@@ -2294,6 +2388,7 @@ impl PlayerListener {
             telemetry_started: false,
             route: None,
             next_pacing: 0,
+            drag: None,
         });
         records.push(intro);
         event_flags(content, players, state, participant, 0, now_ms, out)?;
@@ -2338,6 +2433,27 @@ impl PlayerListener {
                 method,
             )?));
             return Ok(());
+        }
+        if matches!(
+            step,
+            Step::DragLane
+                | Step::DragApproach
+                | Step::DragAiBurnoutEnd
+                | Step::DragAiArrived
+                | Step::DragStart
+                | Step::DragCountdown
+        ) {
+            return self.event_drag_step(
+                content,
+                players,
+                state,
+                suspended,
+                participant,
+                step,
+                now_ms,
+                now,
+                out,
+            );
         }
         // The race enables its route's checkpoints in this step. A left
         // event's pending disables on the same route go first, so every
@@ -2409,6 +2525,25 @@ impl PlayerListener {
                     .zip(&gm_logics)
                 {
                     race.logics.insert(logic, record.id);
+                }
+                // A drag's own logics come with the telemetry logic (official
+                // outlaw-drag 001 1046.683: the check, view, false-start,
+                // manual-gearbox and perfect-launch logics).
+                if content.family() == event_logic::Family::Drag {
+                    self.drag_logics(
+                        content,
+                        players,
+                        race,
+                        participant,
+                        &[
+                            (Logic::CheckLocal, 0),
+                            (Logic::Fpp, 0),
+                            (Logic::FailedStart, 0),
+                            (Logic::ForceManual, 0),
+                            (Logic::PerfectLaunch, 0),
+                        ],
+                        out,
+                    )?;
                 }
                 entry
                     .selected_children
@@ -2720,7 +2855,13 @@ impl PlayerListener {
                 )?));
                 race.awaiting_leave = true;
             }
-            Step::Flag { .. } => {}
+            Step::Flag { .. }
+            | Step::DragLane
+            | Step::DragApproach
+            | Step::DragAiBurnoutEnd
+            | Step::DragAiArrived
+            | Step::DragStart
+            | Step::DragCountdown => {}
             Step::IntroSwitch => {
                 let Some((Sequence::Intro, ghost, _)) = race.sequence else {
                     return Ok(());
@@ -2891,6 +3032,22 @@ impl PlayerListener {
                             p,
                         )?));
                     }
+                    // A drag before its countdown leaves its current pre-race
+                    // state (the DNF-triggered transition lists them).
+                    Phase::PreRace => {
+                        if let (Some(states), Some(run)) =
+                            (content.drag_states(), race.drag.as_ref())
+                        {
+                            let field = run.human_state(&states.lanes, states);
+                            out.rpcs.push(HostRpc::GameMode(content.field_call(
+                                players.objects(),
+                                game_mode,
+                                field,
+                                1,
+                                p,
+                            )?));
+                        }
+                    }
                     Phase::Outro => {}
                 }
                 // A Restart or an abandon carries the participant's last
@@ -2997,6 +3154,46 @@ impl PlayerListener {
         now: f64,
         out: &mut Out,
     ) -> Result<(), replication::Error> {
+        // A drag runs its pre-race first; its countdown frame follows the
+        // start-countdown states (`drag_race`).
+        if content.drag_states().is_some() {
+            return self.event_drag_pregame(
+                content,
+                players,
+                state,
+                participant,
+                intro,
+                now_ms,
+                out,
+            );
+        }
+        let mut gone = vec![intro];
+        if let Some(logic) = state
+            .entries
+            .get_mut(&participant)
+            .and_then(|e| e.race.as_mut())
+            .and_then(|r| r.logics.remove(&Logic::Intro))
+        {
+            gone.push(logic);
+        }
+        self.event_countdown_frame(content, players, state, participant, gone, now_ms, now, out)
+    }
+
+    /// The countdown frame. `gone` (the intro and its logic, or a drag's
+    /// in-place RPM minigame) is deleted in it, after the countdown's
+    /// creation is built.
+    #[allow(clippy::too_many_arguments)]
+    fn event_countdown_frame(
+        &self,
+        content: &event_logic::Content,
+        players: &mut Players,
+        state: &mut State,
+        participant: u16,
+        gone: Vec<u16>,
+        now_ms: u64,
+        now: f64,
+        out: &mut Out,
+    ) -> Result<(), replication::Error> {
         let event = content.event();
         let race = state
             .entries
@@ -3020,8 +3217,6 @@ impl PlayerListener {
             game_mode,
             stopping,
         )?;
-        let mut gone = vec![intro];
-        gone.extend(race.logics.remove(&Logic::Intro));
         players.remove_entities(&gone)?;
         let goals = std::mem::take(&mut race.goals);
         release_goals(players, self.persona, participant, goals, out);
@@ -3095,16 +3290,21 @@ impl PlayerListener {
         // dependency keeps them behind the frame when earlier output still
         // waits (a departure one tick before, the third race of a session).
         out.follow_from.get_or_insert(out.rpcs.len());
-        let intro_state = content.spawner(content.intro_sequence())?;
+        // A drag leaves its start-countdown state instead of the intro's, and
+        // its lane filter goes after the countdown's entry (outlaw-drag 001
+        // 1091.287: s112 m1, s3 m0, s127 m1, s3 m2).
+        let drag = content
+            .drag_states()
+            .zip(race.drag.as_ref().and_then(|r| r.zone));
+        let left = match drag {
+            Some((states, _)) => states.lanes.human_start,
+            None => content.spawner(content.intro_sequence())?,
+        };
         let world = players.objects();
         let p = Some(participant);
-        out.rpcs.push(HostRpc::GameMode(content.field_call(
-            world,
-            game_mode,
-            intro_state,
-            1,
-            p,
-        )?));
+        out.rpcs.push(HostRpc::GameMode(
+            content.field_call(world, game_mode, left, 1, p)?,
+        ));
         out.rpcs.push(HostRpc::GameMode(content.state_call(
             world,
             game_mode,
@@ -3113,6 +3313,15 @@ impl PlayerListener {
             p,
             Arguments::None,
         )?));
+        if let Some((states, zone)) = drag {
+            out.rpcs.push(HostRpc::GameMode(content.field_call(
+                world,
+                game_mode,
+                states.lanes.filters[zone],
+                1,
+                p,
+            )?));
+        }
         out.rpcs.push(HostRpc::GameMode(content.state_call(
             world,
             game_mode,

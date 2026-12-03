@@ -433,7 +433,15 @@ impl PlayerListener {
         let Some(grid) = &race.ai else {
             return Ok(());
         };
-        let intro = content.spawner(content.intro_sequence())?;
+        // A drag's opponent leaves its start-countdown state and its lane
+        // filter goes (outlaw-drag 001 1091.287: s131 m1, s3 m0, s126 m1).
+        let drag = content
+            .drag_states()
+            .zip(race.drag.as_ref().and_then(|r| r.zone));
+        let intro = match drag {
+            Some((states, _)) => states.lanes.ai_start,
+            None => content.spawner(content.intro_sequence())?,
+        };
         for member in &grid.racers.members {
             let p = Some(member.ids.participant);
             out.rpcs.push(HostRpc::GameMode(content.field_call(
@@ -451,6 +459,15 @@ impl PlayerListener {
                 p,
                 Arguments::None,
             )?));
+            if let Some((states, zone)) = drag {
+                out.rpcs.push(HostRpc::GameMode(content.field_call(
+                    players.objects(),
+                    race.game_mode,
+                    states.lanes.filters[1 - zone],
+                    1,
+                    p,
+                )?));
+            }
         }
         Ok(())
     }

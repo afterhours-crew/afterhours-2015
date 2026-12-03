@@ -262,6 +262,7 @@ impl Mode {
                     .iter()
                     .map(|&(k, s)| world.scene_endpoint(k, s).ok_or(Error::UnknownObject))
                     .collect::<Result<_, _>>()?,
+                values: Default::default(),
             },
             |i| {
                 self.binding(

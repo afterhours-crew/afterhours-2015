@@ -691,6 +691,7 @@ pub(crate) fn event() -> Event {
         scene_notifications: vec![5],
         game_mode_notifications: FLAGS.to_vec(),
         dnf_timeout: 80.,
+        drag: None,
     }
 }
 
@@ -2037,6 +2038,89 @@ fn drag_pre_race_anchors_resolve_from_the_authored_graph() {
         ),
         transition(405, TransitionKind::Completed, &[failed], dnf_state),
     ]);
+    // The spawned logics' channels (installed drag_race_001: c99/c100
+    // selectstartvolume to c96/c101 and c102/c103, waitparticipanttostartarea
+    // to c95/c145, aigotozone to c94, aidoburnoutplb to c106, the in-place
+    // RPM minigame in c112).
+    use nfs_content::events::drag::{
+        DragRace, SOURCE_STATE, Spawned, TARGET_STATE, ZONE_TARGETS, Zone,
+    };
+    let [
+        ai_goto1,
+        ai_goto2,
+        goto1,
+        goto2,
+        burn1,
+        burn2,
+        ai_burn,
+        arrived,
+    ] = [320, 321, 322, 323, 324, 325, 326, 327];
+    let spawned = |blueprint: &str, occurrence, state, links: &[(u32, usize)]| Spawned {
+        blueprint: blueprint.into(),
+        occurrence,
+        state,
+        links: links.to_vec(),
+    };
+    let [z1, z2] = ZONE_TARGETS;
+    drag.drag = Some(DragRace {
+        zones: [
+            Zone {
+                point: [0.; 3],
+                filter: 310,
+            },
+            Zone {
+                point: [10., 0., 0.],
+                filter: 311,
+            },
+        ],
+        spawned: vec![
+            spawned(
+                "gameplay/selectstartvolume",
+                0,
+                ai,
+                &[(z1, ai_goto1), (z2, ai_goto2), (SOURCE_STATE, ai)],
+            ),
+            spawned(
+                "gameplay/selectstartvolume",
+                1,
+                select,
+                &[(z1, goto1), (z2, goto2), (SOURCE_STATE, select)],
+            ),
+            spawned(
+                "levels/genesis01/waitparticipanttostartarea",
+                0,
+                goto1,
+                &[(TARGET_STATE, burn1), (SOURCE_STATE, goto1)],
+            ),
+            spawned(
+                "levels/genesis01/waitparticipanttostartarea",
+                1,
+                goto2,
+                &[(TARGET_STATE, burn2), (SOURCE_STATE, goto2)],
+            ),
+            spawned("gameplay/waitforburnout", 0, burn1, &[]),
+            spawned("gameplay/waitforburnout", 1, burn2, &[]),
+            spawned(
+                "gameplay/aigotozone",
+                0,
+                ai_goto1,
+                &[(TARGET_STATE, ai_burn), (SOURCE_STATE, ai_goto1)],
+            ),
+            spawned(
+                "gameplay/aigotozone",
+                1,
+                ai_goto2,
+                &[(TARGET_STATE, ai_burn), (SOURCE_STATE, ai_goto2)],
+            ),
+            spawned(
+                "gameplay/gamemodes/aidoburnoutplb",
+                0,
+                ai_burn,
+                &[(TARGET_STATE, arrived), (SOURCE_STATE, ai_burn)],
+            ),
+            spawned("levels/genesis01/inplacerpmminigame", 0, start, &[]),
+        ],
+    });
     let resolved = resolve_drag_states(&drag, &states).unwrap();
     assert_eq!(
         resolved,
@@ -2048,8 +2132,39 @@ fn drag_pre_race_anchors_resolve_from_the_authored_graph() {
             start: [start, ai_start],
             false_start: failed,
             false_start_sources: vec![lane, ai_lane, ai, select, pregame],
+            lanes: DragLanes {
+                points: [[0.; 3], [10., 0., 0.]],
+                filters: [310, 311],
+                human_select_logic: 1,
+                human_goto: [goto1, goto2],
+                human_wait_logic: [0, 1],
+                human_burnout: [burn1, burn2],
+                burnout_logic: [0, 1],
+                ai_goto: [ai_goto1, ai_goto2],
+                ai_burnout: ai_burn,
+                ai_arrived: arrived,
+                human_start: start,
+                ai_start,
+                rpm_logic: 0,
+            },
         }
     );
+    // Every lane link is required: a logic whose bound channel does not
+    // name its spawning state, or a missing logic, refuses the mode.
+    for missing in 0..10 {
+        let mut broken = drag.clone();
+        broken.drag.as_mut().unwrap().spawned.remove(missing);
+        assert!(
+            resolve_drag_states(&broken, &states).is_err(),
+            "logic {missing}"
+        );
+    }
+    let mut foreign = drag.clone();
+    foreign.drag.as_mut().unwrap().spawned[2].links[1] = (SOURCE_STATE, goto2);
+    assert!(resolve_drag_states(&foreign, &states).is_err());
+    let mut none = drag.clone();
+    none.drag = None;
+    assert_eq!(resolve_drag_states(&none, &states), Err(Error::Unsupported));
     // Each anchor is required: removing its transition refuses the mode.
     for serializer in [400, 401, 402, 403, 404, 405] {
         let mut broken = drag.clone();

@@ -29,6 +29,7 @@ pub mod ai;
 pub mod awards;
 pub mod bounds;
 pub mod discovery;
+pub mod drag;
 pub mod intro;
 mod invitations;
 pub mod lifecycle;
@@ -301,6 +302,10 @@ pub struct Event {
     pub game_mode_notifications: Vec<(u32, usize)>,
     /// The game mode's DNF transition time-out, in seconds.
     pub dnf_timeout: f32,
+    /// A drag mode.s start zones and state-spawned logics; None for the
+    /// other families.
+    #[serde(default)]
+    pub drag: Option<drag::DragRace>,
 }
 
 /// The Events scene's invitation-availability output. Its threshold is authored
@@ -1454,6 +1459,7 @@ impl AssetIndex {
             }
         }
         let mut game_mode_logics = Vec::new();
+        let mut gm_spawners = Vec::new();
         let mut award_values = BTreeMap::new();
         for name in &request.game_mode_logics {
             let spawners = spawner_for(&mut graph, &gm_nodes, name, &|_| true)?;
@@ -1472,6 +1478,7 @@ impl AssetIndex {
                     let targets = bind(&mut graph, &refs, &fields[0].0, spawner, &rules)?;
                     award_values = awards::bound_values(&mut graph, &refs, targets, &gm_binding)?;
                 }
+                gm_spawners.push((name.to_lowercase(), occurrence, spawner.clone()));
                 game_mode_logics.push(spawned(
                     &mut graph,
                     &mut scenes,
@@ -1582,6 +1589,9 @@ impl AssetIndex {
         phase("invitations");
         let restart = restart::destinations(&mut graph, &instance_site)?;
         phase("restart");
+        let drag = (gm_name == drag::MODE)
+            .then(|| drag::extract(&mut graph, &gm_fields, &gm_index, &gm_binding, &gm_spawners))
+            .transpose()?;
         Ok(Event {
             award_values,
             ai,
@@ -1607,6 +1617,7 @@ impl AssetIndex {
             scene_notifications,
             game_mode_notifications,
             dnf_timeout,
+            drag,
         })
     }
     /// The SpeedWall category of a game-mode ID: the `CategoryName` of the SpeedWall
