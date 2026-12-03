@@ -2629,11 +2629,8 @@ impl PlayerListener {
                 self.event_ai_racing_calls(content, players, race, deadline, out)?;
                 tracing::info!(participant, game_mode, deadline, "owned event race running");
             }
-            // A touge's outro calls went in the results' frame, or wait here
-            // when the human never crossed (`touge`).
-            Step::Finished if content.family().holds_at_line() => {
-                self.event_touge_deferred(content, players, race, participant, now_ms, out)?;
-            }
+            // A touge's outro calls went in the results' frame (`touge`).
+            Step::Finished if content.family().holds_at_line() => {}
             Step::Finished => {
                 let outro = content.spawner(names::OUTRO_SEQUENCE)?;
                 let p = Some(participant);
@@ -3419,15 +3416,25 @@ impl PlayerListener {
         race.finish = Some(finish);
         race.phase = Phase::Outro;
         race.deadline = None;
-        // The category totals the race's driving-style session wrote.
-        let properties = self.event_scoring_properties(participant);
+        // The category totals the race's driving-style session wrote; a
+        // touge's were taken at the human's holding entry, where that
+        // session ended (`touge`).
+        let held = race.holding.as_mut().and_then(|h| h.properties.take());
+        let properties = held.unwrap_or_else(|| self.event_scoring_properties(participant));
         let snapshots: Vec<_> = race
             .progress
             .as_ref()
             .ok_or(replication::Error::Shape)?
             .participants()
             .iter()
-            .map(|p| (u64::from(p.id), self.event_scoring_properties(p.id)))
+            .map(|p| {
+                let values = if p.id == participant {
+                    properties.clone()
+                } else {
+                    self.event_scoring_properties(p.id)
+                };
+                (u64::from(p.id), values)
+            })
             .collect();
         let awards = content.evaluate_awards(participant, &snapshots)?;
         tracing::info!(

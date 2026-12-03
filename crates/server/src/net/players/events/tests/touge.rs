@@ -151,6 +151,40 @@ impl Touge {
     }
 }
 
+/// Run the event's driving-style session beside the installed score logic,
+/// as a race does: its category totals feed the results.
+fn driving_style_session(t: &mut Touge, scoring: &crate::scoring::Content) {
+    use crate::net::players::scoring::Entity;
+    let which = scoring.event_kind(t.h.content.record_id()).unwrap();
+    let ghost = t.h.race().logics[&Logic::DrivingStyle];
+    let inputs = nfs_world::scoring::interpreter::Inputs {
+        participant: u64::from(t.h.participant),
+        vehicle: None,
+        others: vec![],
+        participants: vec![],
+        road: None,
+        stats: None,
+        now: 5.0,
+        time_scale: 1.0,
+    };
+    let (session, _) = scoring
+        .start(which, &inputs, &t.h.listener.scoring_state.delays)
+        .unwrap();
+    let live =
+        t.h.listener
+            .scoring_state
+            .live
+            .get_mut(&t.h.participant)
+            .unwrap();
+    live.entities.push(Entity {
+        which,
+        ghost,
+        session,
+        reports: vec![],
+        started_ms: 4_000,
+    });
+}
+
 fn touge_content(
     prepared: &event_logic::catalog::prepare::Prepared,
     id: &str,
@@ -164,10 +198,13 @@ fn touge_content(
     )
 }
 
-/// The human crosses first. Its crossing frame creates the holding logic,
+/// The human crosses first. Its holding entry creates the holding logic,
 /// deletes the restart, leave, driving-style and score logics and sends
-/// Waypoints m1, Holding m0 and the game mode's event 2 on entity 8 (MRO
-/// run 1 at 241.845 s). 5.0 s later the results frame creates the
+/// Waypoints m1, Holding m0 and the game mode's event 2 on entity 8 (the
+/// entry frame of MRO run 1 at 241.845 s; this host enters in the final
+/// crossing's frame, officially 0.5 s later from an untraced trigger), and
+/// keeps the human's category totals for the results, since its sessions
+/// retire before the timer. 5.0 s later the results frame creates the
 /// participant set, restart, leave, awards and results logics and the outro
 /// in that order, deletes the holding logic, and sends each AI's Waypoints
 /// m1 and outro m0 in spawn order, then the human's Holding m1 and outro m0
@@ -207,9 +244,23 @@ fn a_touge_line_crossing_holds_then_places_by_score_in_the_official_order() {
             race.logics[&Logic::DrivingStyle],
             race.logics[&Logic::Score],
         );
+        driving_style_session(&mut t, &scoring);
         let car = t.h.car;
+        let before = t.h.listener.event_scoring_properties(human_id);
+        assert!(!before.is_empty(), "the score session's totals");
         let delivered = t.cross_all(car);
         let holding = t.h.race().logics[&Logic::Holding];
+        // The human's totals are kept at its entry: its sessions retire on
+        // the next scoring pass, before the timer.
+        assert_eq!(
+            t.h.race().holding.as_ref().unwrap().properties.as_ref(),
+            Some(&before)
+        );
+        t.h.listener.advance_scoring(t.now).unwrap();
+        assert!(
+            t.h.listener.event_scoring_properties(human_id).is_empty(),
+            "the human's sessions retired after the entry"
+        );
         assert!(delivered.created().contains(&holding));
         let deleted = delivered.deleted();
         for ghost in [restart, leave, style, score] {
@@ -261,6 +312,10 @@ fn a_touge_line_crossing_holds_then_places_by_score_in_the_official_order() {
         assert_eq!(sent(&t.h, &delivered), expected, "results frame calls");
         let finish = race.finish.unwrap();
         assert_eq!((finish.position, finish.score), (place, Some(human)));
+        assert_eq!(finish.participants, 5);
+        // The results and awards were built from the entry's totals (the
+        // finish consumed them), not from the retired sessions.
+        assert!(race.holding.as_ref().unwrap().properties.is_none());
         let award = t.h.listener.scoring_state.pending_awards.back().unwrap();
         assert_eq!(award.event.as_ref().unwrap().cash, cash);
         assert_eq!(t.h.content.rewards_for_finish(finish).unwrap().rep, rep);
@@ -273,10 +328,10 @@ fn a_touge_line_crossing_holds_then_places_by_score_in_the_official_order() {
 
 /// An AI crosses first: it enters the holding state (Waypoints m1, Holding
 /// m0, event 2 on entity 8) and starts the timer; the human need not cross.
-/// At the timer the human leaves Waypoints in the results' frame, and two
-/// frames later its outro m0 is followed by each AI's calls in spawn order,
-/// the held AI leaving Holding (drift-prestige run 1, 1798.438-1803.736 s).
-/// Placement is by score at the timer.
+/// At the timer every racer moves to the outro in the results' frame: the
+/// unheld human, the unheld AI in spawn order, then the held AI leaving
+/// Holding (the drift-prestige runs: every unheld AI before every held
+/// racer). Placement is by score at the timer.
 #[test]
 fn an_ai_first_across_the_line_starts_the_timer_without_the_human() {
     let Some(mut installed) = installed() else {
@@ -321,33 +376,119 @@ fn an_ai_first_across_the_line_starts_the_timer_without_the_human() {
     assert!(t.h.race().logics.contains_key(&Logic::Score));
     assert!(!t.h.race().logics.contains_key(&Logic::Holding));
     let delivered = t.run_out_timer();
-    assert_eq!(
-        sent(&t.h, &delivered),
-        [Sent::Call(t.gm(Gm::Waypoints), 1, Some(human_id))],
-        "the results frame"
-    );
-    let between = step(&mut t.h, vec![], &mut t.run, &mut t.now);
-    assert!(
-        sent(&t.h, &between).is_empty(),
-        "{:?}",
-        sent(&t.h, &between)
-    );
-    let delivered = step(&mut t.h, vec![], &mut t.run, &mut t.now);
-    let mut expected = vec![Sent::Call(t.outro(), 0, Some(human_id))];
+    let mut expected = vec![
+        Sent::Call(t.gm(Gm::Waypoints), 1, Some(human_id)),
+        Sent::Call(t.outro(), 0, Some(human_id)),
+    ];
     for &(member, _) in &t.members {
-        let state = if member == first {
-            Gm::Holding
-        } else {
-            Gm::Waypoints
-        };
-        expected.push(Sent::Call(t.gm(state), 1, Some(member)));
-        expected.push(Sent::Call(t.outro(), 0, Some(member)));
+        if member != first {
+            expected.push(Sent::Call(t.gm(Gm::Waypoints), 1, Some(member)));
+            expected.push(Sent::Call(t.outro(), 0, Some(member)));
+        }
     }
-    assert_eq!(sent(&t.h, &delivered), expected, "the deferred outro calls");
+    expected.push(Sent::Call(t.gm(Gm::Holding), 1, Some(first)));
+    expected.push(Sent::Call(t.outro(), 0, Some(first)));
+    assert_eq!(sent(&t.h, &delivered), expected, "the results frame");
     let finish = t.h.race().finish.unwrap();
     assert_eq!((finish.position, finish.score), (1, Some(human)));
+    assert_eq!(finish.participants, 8);
+    // Nothing waits for a later frame.
+    t.now += 100;
+    let delivered = step(&mut t.h, vec![], &mut t.run, &mut t.now);
+    assert!(sent(&t.h, &delivered).is_empty());
 }
 
+/// Held racers leave last, in reverse entry order (drift-prestige run 1:
+/// entries 171, 169, 164, 168, 170, 166, exits 166, 164, 168, 170, 169,
+/// 171; run 2: entries 1485, 1488, 1486, 1483, exits 1483, 1486, 1488,
+/// 1485), and an AI that timed out still counts among the participants
+/// (`rewards_for_finish`: departures must not reduce them): the human is
+/// 4th of 5, not last of 4.
+#[test]
+fn held_racers_leave_in_reverse_entry_order_and_a_timed_out_ai_still_counts() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = ["gameplay/gamemodes/touge_014_nar"];
+    let prepared = installed.prepare(&ids);
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = Arc::new(
+        prepared
+            .scoring(crate::scoring::Content::new(installed.scoring.clone()).unwrap())
+            .unwrap(),
+    );
+    let content = touge_content(&prepared, ids[0]);
+    let mut t = race_touge(
+        &world,
+        content,
+        scoring,
+        &DriftScores {
+            human: 10,
+            opponents: vec![100, 90, 80, 5],
+        },
+    );
+    let human_id = t.h.participant;
+    let start = t.h.race().start.unwrap();
+    // The last-spawned AI crosses the first checkpoint first and then
+    // stalls; every other racer crosses it after, so only the stalled AI's
+    // deadline (armed at each crossing, 80 s) runs out first.
+    let (stalled, stalled_car) = t.members[3];
+    let input = vehicle_crossing(&t.h, stalled_car, 0, start + 5.);
+    step(&mut t.h, vec![input], &mut t.run, &mut t.now);
+    let due = t.h.race().ai.as_ref().unwrap().deadlines[&stalled];
+    let (a, a_car) = t.members[0];
+    let (b, b_car) = t.members[1];
+    let (c, c_car) = t.members[2];
+    let racers = [t.h.car, a_car, b_car, c_car];
+    for _ in 0..5 {
+        step(&mut t.h, vec![], &mut t.run, &mut t.now);
+    }
+    for car in racers {
+        let input = vehicle_crossing(&t.h, car, 0, start + 6.);
+        step(&mut t.h, vec![input], &mut t.run, &mut t.now);
+    }
+    t.now = (due * 1000.) as u64 - 100;
+    step(&mut t.h, vec![], &mut t.run, &mut t.now);
+    let progress = t.h.race().progress.clone().unwrap();
+    assert!(progress.participant(stalled).unwrap().withdrawn);
+    for (racer, _) in &t.members[..3] {
+        assert!(!progress.participant(*racer).unwrap().withdrawn, "{racer}");
+    }
+    assert!(t.h.race().phase == Phase::Racing, "the human races on");
+    // Every racer's course checkpoints before the line, inside each
+    // racer's 80 s, then a's, b's and the human's line crossings in
+    // successive frames, inside the holding timer; c stays on the course.
+    let n = t.h.content.event().game_mode.checkpoints.len();
+    for i in 1..n - 1 {
+        for car in racers {
+            let input = vehicle_crossing(&t.h, car, i, start + 100. + i as f64);
+            step(&mut t.h, vec![input], &mut t.run, &mut t.now);
+        }
+    }
+    for car in [a_car, b_car, t.h.car] {
+        let input = vehicle_crossing(&t.h, car, n - 1, start + 200.);
+        step(&mut t.h, vec![input], &mut t.run, &mut t.now);
+    }
+    let holding = t.h.race().holding.clone().unwrap();
+    let entered: Vec<u16> = holding.entered.iter().map(|(p, _)| *p).collect();
+    assert_eq!(entered, [a, b, human_id]);
+    let delivered = t.run_out_timer();
+
+    let mut expected = vec![
+        Sent::Call(t.gm(Gm::Waypoints), 1, Some(c)),
+        Sent::Call(t.outro(), 0, Some(c)),
+        Sent::Call(t.gm(Gm::Holding), 1, Some(human_id)),
+        Sent::Call(t.outro(), 0, Some(human_id)),
+    ];
+    for racer in [b, a] {
+        expected.push(Sent::Call(t.gm(Gm::Holding), 1, Some(racer)));
+        expected.push(Sent::Call(t.outro(), 0, Some(racer)));
+    }
+    assert_eq!(sent(&t.h, &delivered), expected, "the results frame");
+    let finish = t.h.race().finish.unwrap();
+    assert_eq!((finish.position, finish.participants), (4, 5));
+}
 /// The touge score logic ranks the imported banks and road positions as
 /// the official host's does: with the human at 0 and one opponent at 3 the
 /// human is 2nd of 7 and the window is 1-3 (official touge 002 at 93.498 s:
