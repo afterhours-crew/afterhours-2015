@@ -236,6 +236,100 @@ fn driving_style_session(t: &mut Touge, scoring: &crate::scoring::Content) {
     });
 }
 
+type Properties = BTreeMap<nfs_content::scoring::participant_properties::Property, i32>;
+
+/// The results' category properties (`presented_properties`).
+fn presented(t: &Touge) -> Vec<nfs_content::scoring::participant_properties::Property> {
+    t.h.content
+        .presented_properties()
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// The totals the live driving-style session `style` banks when its root
+/// disable retires it now, computed on a copy without the server.
+fn banked_properties(t: &Touge, scoring: &crate::scoring::Content, style: u16) -> Properties {
+    let human = t.h.participant;
+    let entity = t.h.listener.scoring_state.live[&human]
+        .entities
+        .iter()
+        .find(|e| e.ghost == style)
+        .unwrap();
+    let program = scoring.program(entity.which).unwrap();
+    let root = program
+        .nodes
+        .iter()
+        .position(|n| n.class == "ParticipantLogicEntityData")
+        .unwrap() as u16;
+    let mut session = entity.session.clone();
+    let inputs = nfs_world::scoring::interpreter::Inputs {
+        participant: u64::from(human),
+        vehicle: None,
+        others: vec![],
+        participants: vec![],
+        road: None,
+        stats: None,
+        now: t.now as f64 / 1000.,
+        time_scale: crate::scoring::TIME_SCALE,
+    };
+    session
+        .event(root, crate::net::players::scoring::ROOT_DISABLED, &inputs)
+        .unwrap();
+    scoring
+        .event_properties_for(entity.which, &session)
+        .unwrap()
+}
+
+/// The results logic's creation in the results frame: each presented
+/// category field must carry `banked`'s value; their sum, which the total
+/// REP field adds to `credited` (tier and award), is returned after the
+/// total is checked.
+fn assert_results_present(
+    t: &Touge,
+    delivered: &Delivered,
+    presented: &[nfs_content::scoring::participant_properties::Property],
+    banked: &Properties,
+    credited: i32,
+) -> i32 {
+    let results = t.h.race().logics[&Logic::Outro];
+    let record = delivered
+        .sections
+        .iter()
+        .chain(delivered.entries.iter().map(|e| &e.0))
+        .flat_map(|s| &s.records)
+        .find(|r| r.id == results)
+        .unwrap();
+    let Some(nfs_world::replication::Initial::Entity { fields, .. }) = &record.initial else {
+        panic!("results creation {record:?}");
+    };
+    let layout =
+        t.h.content
+            .logic(
+                event_logic::Owner::GameMode,
+                t.h.content.family().results_logic(),
+                0,
+            )
+            .unwrap();
+    use nfs_world::replication::entity::Initial as Field;
+    let mut shown = 0;
+    for (i, field) in layout.fields.iter().enumerate() {
+        if let Some(p) = &field.mirrors
+            && presented.contains(p)
+        {
+            let value = banked.get(p).copied().unwrap_or(0);
+            assert_eq!(fields[i], Field::I32Property(Some(value)), "results [{i}]");
+            shown += value;
+        }
+    }
+    let total = shown + credited;
+    assert!(
+        fields.contains(&Field::I32Property(Some(total))),
+        "results total {total}: {fields:?}"
+    );
+    shown
+}
+
 fn touge_content(
     prepared: &event_logic::catalog::prepare::Prepared,
     id: &str,
@@ -306,12 +400,7 @@ fn a_touge_line_crossing_holds_then_places_by_score_in_the_official_order() {
         driving_style_session(&mut t, &scoring);
         // The drift chain is open: the results categories are still empty,
         // and only the root disable that retires the session banks it.
-        let presented: Vec<_> =
-            t.h.content
-                .presented_properties()
-                .into_iter()
-                .cloned()
-                .collect();
+        let presented = presented(&t);
         let live = t.h.listener.event_scoring_properties(human_id);
         assert!(!live.is_empty(), "the session's totals");
         assert!(
@@ -320,36 +409,7 @@ fn a_touge_line_crossing_holds_then_places_by_score_in_the_official_order() {
                 .all(|p| live.get(p).copied().unwrap_or(0) == 0),
             "{live:?}"
         );
-        let banked = {
-            let entity = t.h.listener.scoring_state.live[&human_id]
-                .entities
-                .iter()
-                .find(|e| e.ghost == style)
-                .unwrap();
-            let program = scoring.program(entity.which).unwrap();
-            let root = program
-                .nodes
-                .iter()
-                .position(|n| n.class == "ParticipantLogicEntityData")
-                .unwrap() as u16;
-            let mut session = entity.session.clone();
-            let inputs = nfs_world::scoring::interpreter::Inputs {
-                participant: u64::from(human_id),
-                vehicle: None,
-                others: vec![],
-                participants: vec![],
-                road: None,
-                stats: None,
-                now: t.now as f64 / 1000.,
-                time_scale: crate::scoring::TIME_SCALE,
-            };
-            session
-                .event(root, crate::net::players::scoring::ROOT_DISABLED, &inputs)
-                .unwrap();
-            scoring
-                .event_properties_for(entity.which, &session)
-                .unwrap()
-        };
+        let banked = banked_properties(&t, &scoring, style);
         let categories: i32 = presented
             .iter()
             .map(|p| banked.get(p).copied().unwrap_or(0))
@@ -436,42 +496,8 @@ fn a_touge_line_crossing_holds_then_places_by_score_in_the_official_order() {
         // The results present the categories the retire banked, and their
         // total REP adds them to the tier and the award (official MRO run 1:
         // [9]..[13] 11,775 in all, [15] 26,275 = 11,775 + 13,500 + 1,000).
-        let results = race.logics[&Logic::Outro];
-        let record = delivered
-            .sections
-            .iter()
-            .chain(delivered.entries.iter().map(|e| &e.0))
-            .flat_map(|s| &s.records)
-            .find(|r| r.id == results)
-            .unwrap();
-        let Some(nfs_world::replication::Initial::Entity { fields, .. }) = &record.initial else {
-            panic!("results creation {record:?}");
-        };
-        let layout =
-            t.h.content
-                .logic(
-                    event_logic::Owner::GameMode,
-                    t.h.content.family().results_logic(),
-                    0,
-                )
-                .unwrap();
-        use nfs_world::replication::entity::Initial as Field;
-        let mut shown = 0;
-        for (i, field) in layout.fields.iter().enumerate() {
-            if let Some(p) = &field.mirrors
-                && presented.contains(p)
-            {
-                let value = banked.get(p).copied().unwrap_or(0);
-                assert_eq!(fields[i], Field::I32Property(Some(value)), "results [{i}]");
-                shown += value;
-            }
-        }
+        let shown = assert_results_present(&t, &delivered, &presented, &banked, award.credit.total);
         assert_eq!(shown, categories);
-        let total = categories + award.credit.total;
-        assert!(
-            fields.contains(&Field::I32Property(Some(total))),
-            "results total {total}: {fields:?}"
-        );
         // The Finished step sends nothing more.
         t.now += 100;
         let delivered = step(&mut t.h, vec![], &mut t.run, &mut t.now);
@@ -531,14 +557,17 @@ fn a_touge_crossing_refreshes_its_dnf_without_announcing_progress() {
     );
 }
 
-/// A touge's intro participant set is created in the mode's start frame,
-/// before the intro's participant logic, and goes with that logic and the
+/// A touge's intro participant set is created in the mode's start frame
+/// beside the intro's participant logic, and goes with that logic and the
 /// intro sequence at the intro's end; no participant set lives through the
 /// race (official MRO runs 1-6: addsetparticipantnoevent 650 at 88.639 s,
 /// deleted at 99.339 s with genericintroparticipantlogic 653 and
 /// driftintrosequence 654; outlaw touge 002 726 at 80.498 -> 91.399 s; Amy
 /// touge 010 1953 at 1932.399 -> 1943.100 s). The other families create
-/// theirs in the countdown frame (E1288 R5).
+/// theirs in the countdown frame (E1288 R5). Their order inside the start
+/// frame is not grounded and not checked: MRO and outlaw send the set
+/// first, Amy touge 010 sends the intro's participant logic (1956) before
+/// the set (1953; grounding/touge/tl/amy-medium-all.tsv rows 10198-10201).
 #[test]
 fn a_touge_participant_set_lives_with_its_intro() {
     let Some(mut installed) = installed() else {
@@ -565,10 +594,13 @@ fn a_touge_participant_set_lives_with_its_intro() {
     );
     let set = t.intro_logics.get(&Logic::AddSet(0)).copied();
     let intro = t.intro_logics[&Logic::Intro];
-    let at = |id: u16| t.started.iter().position(|&c| c == id);
     let set = set.expect("the participant set at the mode's start");
-    assert!(at(set).unwrap() < at(intro).unwrap(), "{:?}", t.started);
     for ghost in [set, intro] {
+        assert!(
+            t.started.contains(&ghost),
+            "{ghost} created in the mode's start frame: {:?}",
+            t.started
+        );
         assert!(
             t.intro_ended.contains(&ghost),
             "{ghost} deleted at the intro's end"
@@ -647,6 +679,86 @@ fn an_ai_first_across_the_line_starts_the_timer_without_the_human() {
     t.now += 100;
     let delivered = step(&mut t.h, vec![], &mut t.run, &mut t.now);
     assert!(sent(&t.h, &delivered).is_empty());
+}
+
+/// An AI crosses first and the timer runs out with the human on the course
+/// and its drift chain open (the drift-prestige shape: the human never held
+/// in pres-run1/2/3; pres-run1 results [15] 60,667 = 40,167 + 19,500 +
+/// 1,000). The human's driving-style session retires after the results, its
+/// root disable banking the open chain and crediting it; the results present
+/// those banked categories, and their total REP adds them to the tier and the
+/// award, so the presented total is what the human is credited.
+#[test]
+fn an_unheld_human_s_results_present_what_its_retire_banks() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = ["gameplay/gamemodes/touge_014_nar"];
+    let prepared = installed.prepare(&ids);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = Arc::new(
+        prepared
+            .scoring(crate::scoring::Content::new(installed.scoring.clone()).unwrap())
+            .unwrap(),
+    );
+    let content = touge_content(&prepared, ids[0]);
+    let human = 186_130;
+    let mut t = race_touge(
+        &world,
+        content,
+        scoring.clone(),
+        &DriftScores {
+            human,
+            opponents: vec![46_543, 45_469, 39_887, 39_042],
+        },
+    );
+    let human_id = t.h.participant;
+    let style = t.h.race().logics[&Logic::DrivingStyle];
+    driving_style_session(&mut t, &scoring);
+    let presented = presented(&t);
+    let banked = banked_properties(&t, &scoring, style);
+    let categories: i32 = presented
+        .iter()
+        .map(|p| banked.get(p).copied().unwrap_or(0))
+        .sum();
+    assert!(
+        categories > 0,
+        "the retire banks the open chain: {banked:?}"
+    );
+    let (first, vehicle) = t.members[0];
+    t.cross_all(vehicle);
+    let holding = t.h.race().holding.clone().unwrap();
+    let entered: Vec<u16> = holding.entered.iter().map(|(p, _)| *p).collect();
+    assert_eq!(entered, [first]);
+    assert_eq!(holding.style, None, "the human is on the course");
+    // The chain is still open at the timer: the live categories are empty.
+    let live = t.h.listener.event_scoring_properties(human_id);
+    assert!(
+        presented
+            .iter()
+            .all(|p| live.get(p).copied().unwrap_or(0) == 0),
+        "{live:?}"
+    );
+    let delivered = t.run_out_timer();
+    let race = t.h.race().clone();
+    assert_eq!(race.phase, Phase::Outro);
+    let finish = race.finish.unwrap();
+    assert_eq!((finish.position, finish.score), (1, Some(human)));
+    let awards = &t.h.listener.scoring_state.pending_awards;
+    let award = awards.iter().find(|a| a.event.is_some()).unwrap();
+    assert_eq!(award.event.as_ref().unwrap().cash, 4_000);
+    assert_eq!(t.h.content.rewards_for_finish(finish).unwrap().rep, 13_500);
+    let shown = assert_results_present(&t, &delivered, &presented, &banked, award.credit.total);
+    assert_eq!(shown, categories);
+    // The retire after the results credits exactly what they present.
+    let bank = awards.iter().find(|a| a.event.is_none()).unwrap();
+    assert_eq!(bank.credit.total, categories);
+    assert!(
+        t.h.listener.event_scoring_properties(human_id).is_empty(),
+        "the human's session retired with the results"
+    );
 }
 
 /// Every unheld AI leaves before every held racer (drift-prestige runs 1-3;

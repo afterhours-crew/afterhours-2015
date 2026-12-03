@@ -2254,6 +2254,9 @@ impl PlayerListener {
         // addsetparticipantnoevent beside genericintroparticipantlogic in
         // the mode's frame, deleted with it in the countdown frame); the
         // other families create theirs in the countdown frame (E1288 R5).
+        // Their order inside the frame is not grounded: MRO (88.639 s) and
+        // outlaw (80.498 s) send the set first, Amy touge 010 (1932.399 s)
+        // the intro's participant logic first; this host sends the set first.
         let first = if content.family().holds_at_line() {
             Logic::present(
                 content.family(),
@@ -3442,10 +3445,19 @@ impl PlayerListener {
         race.finish = Some(finish);
         race.phase = Phase::Outro;
         race.deadline = None;
-        // The category totals the race's driving-style session wrote; a
-        // touge's human session retired after its holding entry, and the
-        // results present what that retire banked (`touge`).
-        let properties = match race.holding.as_ref().and_then(|h| h.style) {
+        // The category totals the race's driving-style session wrote. A
+        // touge's results present everything its root-disable retire banks
+        // (`touge`): a held human's session retired after its holding entry;
+        // an unheld human's (an AI crossed first and the timer ran out with
+        // the human on the course) retires after these results, so its open
+        // chain is banked into a copy now (official results include every
+        // bank: drift-prestige run 1, the human unheld, [15] 60,667 =
+        // 40,167 + 19,500 + 1,000).
+        let touge_style = race.holding.as_ref().and_then(|h| {
+            h.style
+                .or_else(|| race.logics.get(&Logic::DrivingStyle).copied())
+        });
+        let properties = match touge_style {
             Some(style) => self
                 .event_banked_properties(participant, style, now_ms)
                 .unwrap_or_else(|| {

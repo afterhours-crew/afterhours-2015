@@ -15,14 +15,17 @@
 //! (9), window (13..15) and road multiplier 1 + 0.2 x position (18). The
 //! standings slots (10..12) are hand-modelled (`drift::Standings::touge`).
 //!
-//! The human's category totals are the ones its driving-style session banked
-//! when it retired after the holding entry (the root disable closes the open
-//! drift chain into the categories): the results and awards built at the
-//! timer present them (official results carry the categories and their sum
+//! The human's category totals are the ones its driving-style session banks
+//! when it retires (the root disable closes the open drift chain into the
+//! categories): after the holding entry when the human crossed, or, when an
+//! AI crossed first and the timer runs out with the human on the course,
+//! after the results, whose totals then come from a copy of the live session
+//! retired at the timer. The results and awards built at the timer present
+//! them either way (official results carry the categories and their sum
 //! in [15] after the logics' deletion at the entry: MRO run 1 at 246.944 s
 //! [9]..[13] 1,439, 1,561, 957, 3,641, 4,177 and [15] 26,275 = 11,775 +
-//! 13,500 + the 1,000 award; drift-prestige run 1 [15] 60,667 = 40,167 +
-//! 19,500 + 1,000).
+//! 13,500 + the 1,000 award; drift-prestige run 1, whose human never entered
+//! the holding state, [15] 60,667 = 40,167 + 19,500 + 1,000).
 //!
 //! Not modelled (recorded):
 //! - The holding trigger. This host enters the holding state in the frame of
@@ -136,7 +139,8 @@ pub(super) struct Holding {
     /// The human's driving-style logic at its holding entry. Its session
     /// retires on the next scoring pass, whose root disable banks the open
     /// chain; the results and awards at the timer present the totals that
-    /// retire banked (`event_banked_properties`).
+    /// retire banked (`event_banked_properties`). None while the human is
+    /// on the course: the results then bank a copy of the live session.
     pub style: Option<u16>,
 }
 
