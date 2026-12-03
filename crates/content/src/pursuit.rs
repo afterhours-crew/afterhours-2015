@@ -147,19 +147,20 @@ pub struct Curve {
     pub points: Vec<(f32, f32)>,
 }
 impl Curve {
-    /// Clamped at both ends.
-    pub fn evaluate(&self, x: f32) -> f32 {
+    /// Clamped at both ends; None for a curve without points.
+    pub fn evaluate(&self, x: f32) -> Option<f32> {
         let p = &self.points;
-        if x <= p[0].0 {
-            return p[0].1;
+        let first = p.first()?;
+        if x <= first.0 {
+            return Some(first.1);
         }
         for w in p.windows(2) {
             let ((x0, y0), (x1, y1)) = (w[0], w[1]);
             if x <= x1 {
-                return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+                return Some(y0 + (y1 - y0) * (x - x0) / (x1 - x0));
             }
         }
-        p[p.len() - 1].1
+        p.last().map(|l| l.1)
     }
 }
 
@@ -180,6 +181,53 @@ pub struct ResultTimings {
 pub struct HeatRange {
     pub minimum: i32,
     pub maximum: i32,
+}
+impl HeatRange {
+    /// A usable range: `0 <= minimum <= maximum`.
+    pub fn new(minimum: i32, maximum: i32) -> Option<Self> {
+        (0 <= minimum && minimum <= maximum).then_some(Self { minimum, maximum })
+    }
+    pub fn valid(&self) -> bool {
+        Self::new(self.minimum, self.maximum).is_some()
+    }
+}
+
+/// Why a pursuit activates (escapegamemode entity 2 `[36]`). Each cause
+/// issues its activation fines in a fixed order, each topping the running
+/// total up to [`Rules::activation_total`] (inferred from every official
+/// activation; the client decision is not traced):
+///
+/// - [`Self::IgnoredSurrender`] (the player did not pull over, 7.2-8.9 s
+///   after creation): one IgnoredSurrender fine (drag ep2 195 + 225 + 0 +80
+///   = 500, row 41891; drag ep3 +285, drag ep4 +125, MRO ep3 +450);
+/// - [`Self::NoSurrender`] (a no-surrender trigger such as Racing, in free
+///   roam, 0.2-0.5 s after creation): Racing with the top-up, then
+///   IgnoredSurrender with 0 (MRO ep1 RPCs 16 +345 then 0 +0, row 26970;
+///   Manu ep4 16 +450 then 0 +0, row 38631; E1026 ep3 snapshot (0, 0), (16,
+///   500); MRO ep2 snapshot (0, 0), (11, 50), (16, 450));
+/// - [`Self::Instance`] (an event instance's forced range, TT020_nar):
+///   IgnoredSurrender with the top-up, then Racing with 0 (MRO snapshot (0,
+///   450) then RPC 16 +0 at 2941.480; RPC 0 +405 at 2978.081 row 154839,
+///   then 16 +0 at 2978.282 row 154851).
+///
+/// Whether the fines travel in the creation snapshot or as RPCs after `[36]`
+/// depends on whether the mode is created already active (TT020 row 154829
+/// was created at 95 and topped up by RPC; rows 152846 and 157051 carry the
+/// top-up in their snapshots).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Activation {
+    IgnoredSurrender,
+    NoSurrender,
+    Instance,
+}
+impl Activation {
+    pub fn actions(self) -> &'static [Action] {
+        match self {
+            Self::IgnoredSurrender => &[Action::IgnoredSurrender],
+            Self::NoSurrender => &[Action::Racing, Action::IgnoredSurrender],
+            Self::Instance => &[Action::IgnoredSurrender, Action::Racing],
+        }
+    }
 }
 
 /// The compiled pursuit rules.
@@ -209,8 +257,11 @@ pub struct Rules {
 
 impl Rules {
     /// The heat of a total fine: how many `HeatLevels` thresholds it has
-    /// reached (official: 195 -> 1, 500 -> 2, 1525 -> 3, 3000 -> 4, 5000 ->
-    /// 5, 8000 -> 6, each on the row where the running total crosses).
+    /// reached (official: 195 -> 1, 1525 -> 3, 3000 -> 4, 5000 -> 5, 8000 ->
+    /// 6, each on the row where the running total crosses). Activation is the
+    /// exception: field 16 takes [`Self::activation_heat`] in the `[36]` row,
+    /// before the top-up fine reaches 500 (drag 832.583 row 41887, top-up
+    /// row 41891; MRO ep3 row 127600, top-up 2469.368).
     pub fn heat(&self, total_fine: i64) -> usize {
         self.heat_levels
             .iter()
@@ -219,10 +270,16 @@ impl Rules {
     }
     /// The heat after the authored range: the escape mode never reports a
     /// heat outside `[minimum, maximum]` (official TT020_nar: `values
-    /// [5, 5, 7]` at creation with 500 fine, which alone is heat 2).
-    pub fn clamped_heat(&self, total_fine: i64, range: HeatRange) -> usize {
+    /// [5, 5, 7]` at creation with 500 fine, which alone is heat 2). None for
+    /// an invalid range (a negative bound, or a minimum above the maximum:
+    /// how the client combines an instance minimum above the thread cap is
+    /// not observed).
+    pub fn clamped_heat(&self, total_fine: i64, range: HeatRange) -> Option<usize> {
+        if !range.valid() {
+            return None;
+        }
         let heat = self.heat(total_fine) as i64;
-        heat.clamp(i64::from(range.minimum), i64::from(range.maximum)) as usize
+        Some(heat.clamp(i64::from(range.minimum), i64::from(range.maximum)) as usize)
     }
     /// `VisualHeatPerHeat` at `heat` (the last entry past the end).
     pub fn visual_heat(&self, heat: usize) -> i32 {
@@ -234,11 +291,34 @@ impl Rules {
         let v = &self.rep_per_heat;
         v[heat.min(v.len() - 1)]
     }
-    /// The fine an activation brings the total up to: the threshold of heat
-    /// 2 (official: every [36] activation adds one type 0 or 16 fine that
-    /// makes the total exactly 500).
+    /// The total an activation brings the fine up to: the threshold of heat
+    /// 2 (official: every `[36]` activation ends at a total of exactly 500;
+    /// see [`Activation`]).
     pub fn activation_total(&self) -> i32 {
         self.heat_levels[1]
+    }
+    /// The heat field 16 takes in the `[36]` row (official: 2, before the
+    /// top-up fine arrives).
+    pub fn activation_heat(&self) -> usize {
+        self.heat(i64::from(self.activation_total()))
+    }
+    /// The activation fines for a running `total`, in order: each of the
+    /// cause's actions with `max(0, activation_total - running total)`.
+    /// Inferred (fits all eleven official activations); untraced in the
+    /// client. A total already at or above 500 gives zero amounts (never
+    /// observed).
+    pub fn activation_fines(&self, total: i64, cause: Activation) -> Vec<(Action, i32)> {
+        let target = i64::from(self.activation_total());
+        let mut running = total;
+        cause
+            .actions()
+            .iter()
+            .map(|&action| {
+                let amount = (target - running).max(0);
+                running += amount;
+                (action, amount as i32)
+            })
+            .collect()
     }
     /// The heat cap with `threads` outlaw threads unlocked (the last entry
     /// past the end).
@@ -246,9 +326,15 @@ impl Rules {
         let v = &self.max_heat_per_outlaw_thread;
         v[threads.min(v.len() - 1)]
     }
-    /// Cooldown length in seconds at a heat (evade time of its visual heat;
-    /// official: 10.0 s at heat 2, 15.0 s at 3, 20.0-20.1 s at 5 and 6).
-    pub fn evade_seconds(&self, heat: usize) -> f32 {
+    /// Cooldown length in seconds at a heat: the evade curve read at the
+    /// heat's visual heat. MATCHED, not traced: official cooldowns from the
+    /// last `[47,48,50]` to code 3 are 10.0 s at heat 2, 15.0 s at 3 and
+    /// 20.0-20.1 s at 5 and 6, which this reading reproduces at integer
+    /// visual heat. How the native state evaluates the curve (its x-axis and
+    /// the easing rows' third column, which holds non-zero values, likely
+    /// tangents) and the prefab's timer length (Math #10: Input(-1699486414)
+    /// minus EvadeTime) are not traced; `CrashTimePenalty` is not modelled.
+    pub fn evade_seconds(&self, heat: usize) -> Option<f32> {
         self.evade_time.evaluate(self.visual_heat(heat) as f32)
     }
     pub fn fine(&self, action: Action) -> &Fine {
@@ -355,8 +441,10 @@ pub fn tracker(o: &Object) -> Result<Tracker, Error> {
     })
 }
 
-/// The evade-time curve: its two leading `(x, y)` points (the remaining
-/// rows are the easing table, checked to be the identity).
+/// The evade-time curve: its two leading `(x, y)` points. The remaining rows
+/// are the easing table; only their first two columns are checked (x = y in
+/// [0, 1]). Their third column (installed 13.71, -3.43, 0, 3.43, -13.71) is
+/// not read, so the straight segment matches the curve at its knots only.
 fn evade_curve(o: &Object) -> Result<Curve, Error> {
     let rows = field(o, "EvadeTime")?
         .as_array()

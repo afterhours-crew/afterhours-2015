@@ -1,0 +1,145 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use super::*;
+use crate::progression::tests::{combined, local, tables};
+use crate::pursuit::Outcome;
+use nfs_content::progression::conditions::Condition;
+use nfs_content::progression::pursuits::ScoreFilter;
+use nfs_content::progression::results::Compare;
+
+fn filter(tag: ScoreTag, op: Compare, value: i32) -> ScoreFilter {
+    ScoreFilter { tag, op, value }
+}
+/// Constructed contracts in the installed shapes, on the constructed
+/// catalog's main objective 30: the 2-minute chase (escaped, time >= 120)
+/// and the roadblock objective (escaped, at least two roadblocks).
+fn chase(gates: Vec<Condition>, roadblocks: Option<i32>) -> PursuitCompletion {
+    PursuitCompletion {
+        objective: 30,
+        categories: BTreeSet::from([71]),
+        enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
+        filters: vec![
+            filter(ScoreTag::PursuitResult, Compare::GreaterOrEqual, 3),
+            filter(ScoreTag::Time, Compare::GreaterOrEqual, 120),
+        ],
+        gates,
+        roadblocks,
+    }
+}
+fn result(outcome: Outcome, seconds: f64, roadblocks: u32) -> PursuitResult {
+    PursuitResult {
+        outcome,
+        total_fine: 2340,
+        created: 823.681,
+        activated: Some(832.583),
+        ended: 823.681 + seconds,
+        roadblocks,
+    }
+}
+/// A save where objective 30 is active (or not) after 10 and 20 completed.
+fn loaded_with(active: bool) -> Loaded {
+    let (_, _, mut snapshot) = local();
+    for id in [10, 20, 30] {
+        snapshot.tables.get_mut(&OBJECTIVES).unwrap().rows.insert(
+            id,
+            BTreeMap::from([
+                (ACTIVE, Value::Int(i32::from(id == 30 && active))),
+                (COMPLETED, Value::Int(i32::from(id != 30))),
+            ]),
+        );
+    }
+    tables().view(&snapshot).unwrap()
+}
+
+/// drag ep2: an escape after 169.4 s completes the 2-minute chase; a 119 s
+/// escape, a bust, or the same escape while the objective is inactive do
+/// not (outlaw01 Obj02: escaped and time >= 120, reporter enabled while
+/// active).
+#[test]
+fn an_escape_completes_the_chase_only_when_every_filter_passes() {
+    let content = Content::from_json(&combined())
+        .unwrap()
+        .with_pursuit_completions(vec![chase(Vec::new(), None)])
+        .unwrap();
+    let loaded = loaded_with(true);
+    let objectives = |r: PursuitResult| content.pursuit_objectives(&r, &loaded).unwrap();
+    assert_eq!(objectives(result(Outcome::Evaded, 169.4, 0)), [30]);
+    assert!(objectives(result(Outcome::Evaded, 119.9, 0)).is_empty());
+    assert!(objectives(result(Outcome::Busted, 169.4, 0)).is_empty());
+    assert!(objectives(result(Outcome::Surrendered, 169.4, 0)).is_empty());
+    let inactive = loaded_with(false);
+    assert!(
+        content
+            .pursuit_objectives(&result(Outcome::Evaded, 169.4, 0), &inactive)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// MRO ep3: outlaw02's roadblock gate opens at two smashed roadblocks; a
+/// gate condition that does not hold blocks the completion.
+#[test]
+fn roadblocks_and_gates_hold_back_a_passing_result() {
+    let loaded = loaded_with(true);
+    let roadblocks = Content::from_json(&combined())
+        .unwrap()
+        .with_pursuit_completions(vec![chase(Vec::new(), Some(2))])
+        .unwrap();
+    for (smashed, expected) in [(0, false), (1, false), (2, true), (3, true)] {
+        let done = roadblocks
+            .pursuit_objectives(&result(Outcome::Evaded, 298.0, smashed), &loaded)
+            .unwrap();
+        assert_eq!(done == [30], expected, "{smashed}");
+    }
+    let closed = Content::from_json(&combined())
+        .unwrap()
+        .with_pursuit_completions(vec![chase(
+            vec![Condition::all(&[Fact::Active(30), Fact::Completed(30)]).unwrap()],
+            None,
+        )])
+        .unwrap();
+    assert!(
+        closed
+            .pursuit_objectives(&result(Outcome::Evaded, 169.4, 0), &loaded)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Contracts the session cannot evaluate, or that are not pursuit
+/// contracts, refuse at start.
+#[test]
+fn malformed_pursuit_contracts_refuse() {
+    let attach = |rules: Vec<PursuitCompletion>| {
+        Content::from_json(&combined())
+            .unwrap()
+            .with_pursuit_completions(rules)
+    };
+    let mut position = chase(Vec::new(), None);
+    position.filters = vec![filter(ScoreTag::Position, Compare::Equal, 1)];
+    let mut unknown = chase(Vec::new(), None);
+    unknown.objective = 31;
+    let mut not_own = chase(Vec::new(), None);
+    not_own.enabled = Condition::all(&[Fact::Completed(20)]).unwrap();
+    let mut unknown_gate = chase(Vec::new(), None);
+    unknown_gate.gates = vec![Condition::all(&[Fact::Active(99)]).unwrap()];
+    let mut other_details = chase(Vec::new(), None);
+    other_details.categories = BTreeSet::from([72]);
+    for (i, rules) in [
+        vec![position],
+        vec![unknown],
+        vec![not_own],
+        vec![unknown_gate],
+        vec![chase(Vec::new(), Some(0))],
+        vec![chase(Vec::new(), None), chase(Vec::new(), None)],
+        vec![chase(Vec::new(), None), other_details],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(attach(rules).is_err(), "case {i}");
+    }
+    assert!(attach(Vec::new()).is_ok());
+}

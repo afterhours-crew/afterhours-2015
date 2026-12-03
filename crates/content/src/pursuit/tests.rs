@@ -179,8 +179,8 @@ fn rules() -> Rules {
 }
 
 /// Official totals (creation FineSnapshot plus fine RPCs) on the rows where
-/// escapegamemode field 16 changes: drag 195 (row 41422, 1), 500 (row 41891,
-/// 2), 1525 (row 47197, 3); MRO ep3 3000/5000/8000 (rows 134321, 137627,
+/// escapegamemode field 16 changes: drag 195 (row 41422, 1), 1525 (row
+/// 47197, 3); MRO ep3 3000/5000/8000 (rows 134321, 137627,
 /// 141537: 4, 5, 6); MRO ep3 creation 50 (0); E1026 ep3 creation 500 (2).
 #[test]
 fn heat_counts_the_thresholds_the_total_fine_has_reached() {
@@ -206,6 +206,56 @@ fn heat_counts_the_thresholds_the_total_fine_has_reached() {
         assert_eq!(r.heat(total), heat, "{total}");
     }
     assert_eq!(r.activation_total(), 500);
+    // Activation raises field 16 to 2 in the [36] row, before the total
+    // reaches 500 (drag row 41887 at 195 + 225 = 420; top-up row 41891).
+    assert_eq!(r.activation_heat(), 2);
+    assert_eq!(r.heat(420), 1);
+}
+
+/// Every official activation, as (total before, cause, fines in order).
+#[test]
+fn activation_tops_the_total_up_to_500_in_the_cause_order() {
+    use Action::{IgnoredSurrender as Ignored, Racing};
+    let r = rules();
+    for (total, cause, fines) in [
+        // Drag ep2 (195 + 225), drag ep3 and ep4 (their snapshots are lost:
+        // only the top-up is observed), MRO ep3.
+        (420, Activation::IgnoredSurrender, vec![(Ignored, 80)]),
+        (215, Activation::IgnoredSurrender, vec![(Ignored, 285)]),
+        (375, Activation::IgnoredSurrender, vec![(Ignored, 125)]),
+        (50, Activation::IgnoredSurrender, vec![(Ignored, 450)]),
+        // MRO ep1 (row 26970), Manu ep4 (row 38631), E1026 ep1, E1026 ep3
+        // and MRO ep2 snapshots.
+        (
+            155,
+            Activation::NoSurrender,
+            vec![(Racing, 345), (Ignored, 0)],
+        ),
+        (
+            50,
+            Activation::NoSurrender,
+            vec![(Racing, 450), (Ignored, 0)],
+        ),
+        (
+            95,
+            Activation::NoSurrender,
+            vec![(Racing, 405), (Ignored, 0)],
+        ),
+        (
+            0,
+            Activation::NoSurrender,
+            vec![(Racing, 500), (Ignored, 0)],
+        ),
+        // TT020_nar: snapshot (0, 450) + (9, 50), snapshot (0, 385) +
+        // (10, 115), and RPC 0 +405 after a creation at 95 (row 154839).
+        (50, Activation::Instance, vec![(Ignored, 450), (Racing, 0)]),
+        (115, Activation::Instance, vec![(Ignored, 385), (Racing, 0)]),
+        (95, Activation::Instance, vec![(Ignored, 405), (Racing, 0)]),
+        // Never observed: a total already past 500.
+        (900, Activation::IgnoredSurrender, vec![(Ignored, 0)]),
+    ] {
+        assert_eq!(r.activation_fines(total, cause), fines, "{total} {cause:?}");
+    }
 }
 
 /// TT020_nar creation `values [5, 5, 7]` with 500 total fine (MRO rows
@@ -214,24 +264,25 @@ fn heat_counts_the_thresholds_the_total_fine_has_reached() {
 #[test]
 fn ranges_and_caps_bound_the_heat() {
     let r = rules();
-    let tt020 = HeatRange {
-        minimum: 5,
-        maximum: 7,
-    };
-    assert_eq!(r.clamped_heat(500, tt020), 5);
-    assert_eq!(r.clamped_heat(100_000, tt020), 7);
-    let free = HeatRange {
-        minimum: 0,
-        maximum: r.thread_cap(0),
-    };
+    let tt020 = HeatRange::new(5, 7).unwrap();
+    assert_eq!(r.clamped_heat(500, tt020), Some(5));
+    assert_eq!(r.clamped_heat(100_000, tt020), Some(7));
+    let free = HeatRange::new(0, r.thread_cap(0)).unwrap();
+    // An instance minimum above the cap, or a negative bound, is refused
+    // instead of panicking or wrapping.
+    for (minimum, maximum) in [(5, 4), (-1, 4), (0, -1)] {
+        assert_eq!(HeatRange::new(minimum, maximum), None);
+        let range = HeatRange { minimum, maximum };
+        assert_eq!(r.clamped_heat(500, range), None);
+    }
     assert_eq!(r.thread_cap(0), 4);
     assert_eq!(r.thread_cap(1), 8);
     assert_eq!(r.thread_cap(99), 15);
     // Drag ep4: 22,765 RPC fines under the cap of 4 stays at heat 4, visual
     // heat 2 (owner note: "ceiling heat level 2"; cooldown 15.0 s).
-    let heat = r.clamped_heat(23_040, free);
+    let heat = r.clamped_heat(23_040, free).unwrap();
     assert_eq!((heat, r.visual_heat(heat)), (4, 2));
-    assert_eq!(r.evade_seconds(heat), 15.0);
+    assert_eq!(r.evade_seconds(heat), Some(15.0));
 }
 
 /// Official cooldowns from the last [47,48,50] to code 3: 10.0 s at heat 2,
@@ -247,8 +298,10 @@ fn evade_time_follows_visual_heat() {
         (6, 20.0),
         (9, 30.0),
     ] {
-        assert_eq!(r.evade_seconds(heat), seconds, "heat {heat}");
+        assert_eq!(r.evade_seconds(heat), Some(seconds), "heat {heat}");
     }
+    let empty = Curve { points: Vec::new() };
+    assert_eq!(empty.evaluate(1.0), None);
     assert_eq!(r.rep(3), 2500);
     assert_eq!(r.rep(42), 100000);
 }
@@ -370,6 +423,48 @@ fn installed_pursuit_rules_match_the_official_wire() {
 fn rules_with_installed_extras(installed: &Rules) -> Rules {
     let mut r = rules();
     assert_eq!(installed.heat_level_defs.len(), 10);
+    // Ram manoeuvres from the eighth level (index 7) on (escapegamemode
+    // #22 HeatLevelDefs).
+    assert_eq!(
+        installed
+            .heat_level_defs
+            .iter()
+            .map(|d| d.allow_ram)
+            .collect::<Vec<_>>(),
+        [
+            false, false, false, false, false, false, false, true, true, true
+        ]
+    );
+    // The limiter of every fine (copslogic #11 FineDescriptors): 5 s timers
+    // on CopSmash, CopGrind, VehicleCollision and VehicleNearMiss, 3 s on
+    // WrongWayDriving, 10 s on Racing, once per chase on IgnoredSurrender.
+    let limits: Vec<_> = installed
+        .tracker
+        .fines
+        .iter()
+        .filter(|f| f.limit != Limit::None)
+        .map(|f| (f.action, f.limit, f.limit_time))
+        .collect();
+    assert_eq!(
+        limits,
+        [
+            (Action::IgnoredSurrender, Limit::OncePerChase, 0.0),
+            (Action::CopSmash, Limit::Timer, 5.0),
+            (Action::CopGrind, Limit::Timer, 5.0),
+            (Action::VehicleCollision, Limit::Timer, 5.0),
+            (Action::VehicleNearMiss, Limit::Timer, 5.0),
+            (Action::WrongWayDriving, Limit::Timer, 3.0),
+            (Action::Racing, Limit::Timer, 10.0),
+        ]
+    );
+    let siren: Vec<_> = installed
+        .tracker
+        .fines
+        .iter()
+        .filter(|f| f.no_siren_blip)
+        .map(|f| f.action)
+        .collect();
+    assert_eq!(siren, [Action::ObeyingSpeedLimit]);
     assert_eq!(
         installed
             .heat_level_defs

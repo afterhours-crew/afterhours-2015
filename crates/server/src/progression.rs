@@ -17,6 +17,7 @@ use std::{
 const MAX_ENTRIES: usize = 2048;
 pub mod conditions;
 pub mod entities;
+pub mod pursuits;
 pub mod results;
 pub mod synced_bools;
 pub mod timers;
@@ -250,6 +251,8 @@ pub struct Content {
     /// goes through the account worker before any new objective is published.
     pub objective_delays: Vec<nfs_content::progression::delays::Delay>,
     pub objective_results: Vec<nfs_content::progression::results::Completion>,
+    /// Installed pursuit objective contracts (`progression::pursuits`).
+    pub pursuit_completions: Vec<nfs_content::progression::pursuits::PursuitCompletion>,
     /// The main-story garage composite video mission (installed build01,
     /// the only completer of `BuildFMV02`), attached only together with the
     /// out-driving invitation that enables it (E1288 story-save 5.7.4/5.7.5,
@@ -503,6 +506,7 @@ impl Content {
             activities: None,
             objective_delays: Vec::new(),
             objective_results: Vec::new(),
+            pursuit_completions: Vec::new(),
             garage_composite: None,
             narrative: None,
         }

@@ -43,6 +43,7 @@ pub mod prepare_content;
 pub mod presence;
 pub mod progression;
 pub mod prologue;
+pub mod pursuit;
 pub mod recommendations;
 pub mod record;
 pub mod reputation_account;

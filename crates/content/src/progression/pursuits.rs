@@ -65,6 +65,9 @@ const B: u32 = 177_639;
 const A_LESS: u32 = 193_445_146;
 const A_EQUAL: u32 = 193_445_179;
 const A_GREATER: u32 = 193_445_336;
+/// PropertyChanged's output when its watched value changes (installed
+/// outlaw02 #17 -> CompareInt #37 In).
+const CHANGED: u32 = 613_089_920;
 /// The chapter interface field carrying the pursuit's smashed roadblocks
 /// (progression: `activepursuitinterface` 585783473 -> outlaw02 585783473;
 /// escapegamemode: CopFineTracker 585783473 -> pursuitstatsprefab).
@@ -506,6 +509,11 @@ fn roadblock_gate<S: Source>(graph: &mut Graph<S>, gate: &Site) -> Result<i32, E
     if c.class != "CompareIntEntityData" {
         return Err(bad("roadblock gate comparison class"));
     }
+    // The comparison runs only when the count changes: it does not fire on
+    // its own property changes or at start (installed #37), and its only
+    // event input is a PropertyChanged on the same count (#17 -> In).
+    crate::messages::conditional::flag(&c, "TriggerOnPropertyChange", false)?;
+    crate::messages::conditional::flag(&c, "TriggerOnStart", false)?;
     // A: a SyncedInt fed by the chapter interface's roadblock field.
     let a = graph.property_sources(&compare, A)?;
     let [a] = a.as_slice() else {
@@ -513,6 +521,29 @@ fn roadblock_gate<S: Source>(graph: &mut Graph<S>, gate: &Site) -> Result<i32, E
     };
     if graph.object(&a.site)?.class != "SyncedIntEntityData" || a.port != OUT {
         return Err(bad("roadblock count source"));
+    }
+    let triggers = graph.event_sources(&compare, IN)?;
+    let [(changed, CHANGED)] = triggers.as_slice() else {
+        return Err(bad("roadblock comparison trigger"));
+    };
+    let changed = changed.clone();
+    let p = graph.object(&changed)?;
+    if p.class != "PropertyChangedEntityData" {
+        return Err(bad("roadblock comparison trigger class"));
+    }
+    for (name, value) in [
+        ("Enabled", true),
+        ("AlwaysFire", false),
+        ("SuppressFirstChange", false),
+    ] {
+        crate::messages::conditional::flag(&p, name, value)?;
+    }
+    let watched = match graph.input_ports(&changed)?.as_slice() {
+        [port] => graph.property_sources(&changed, *port)?,
+        _ => return Err(bad("roadblock comparison trigger inputs")),
+    };
+    if watched.as_slice() != std::slice::from_ref(a) || has_event_inputs(graph, &changed)? {
+        return Err(bad("roadblock comparison trigger watches another value"));
     }
     let fed = graph.property_sources(&a.site, IN)?;
     let [fed] = fed.as_slice() else {

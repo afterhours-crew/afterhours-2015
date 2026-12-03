@@ -13,6 +13,8 @@ const FINE_CHASE_2500: u64 = 2_816_389_300_434_692_546;
 const TWO_ROADBLOCKS: u64 = 2_566_646_229_725_851_176;
 const OUTLAW01_OBJ01_DELAY: u64 = 2_820_477_066_109_024_165;
 const OUTLAW02_TIME_TRIAL: u64 = 2_357_013_514_779_745_870;
+/// The PropertyChanged input watched by the fixture (any single port).
+const WATCHED: u32 = 0x5eed;
 
 fn structure(rows: &[(&str, Value)]) -> Value {
     Value::Struct(Fields(
@@ -38,7 +40,8 @@ fn realm() -> Value {
 
 /// outlaw02's roadblock gate as constructed objects: EventGate #1 (#45),
 /// CompareInt #2 (#37), SyncedInt #3 (#4), the chapter interface #4 (#55),
-/// Int #5 (#52, 2) and the escaped filter #6 (#72).
+/// Int #5 (#52, 2), the escaped filter #6 (#72) and the PropertyChanged #7
+/// (#17) on the SyncedInt that runs the comparison.
 fn roadblocks(events: Vec<Value>, minimum: i32, field: u32) -> (Memory, Site) {
     let mut m = Memory::default();
     m.put(
@@ -46,7 +49,7 @@ fn roadblocks(events: Vec<Value>, minimum: i32, field: u32) -> (Memory, Site) {
         0,
         "LogicPrefabBlueprint",
         &[
-            ("Objects", Value::Array((1..=6).map(local).collect())),
+            ("Objects", Value::Array((1..=7).map(local).collect())),
             ("LinkConnections", Value::Array(vec![])),
             (
                 "PropertyConnections",
@@ -54,6 +57,7 @@ fn roadblocks(events: Vec<Value>, minimum: i32, field: u32) -> (Memory, Site) {
                     edge(local(4), field, local(3), IN),
                     edge(local(3), OUT, local(2), A),
                     edge(local(5), VALUE, local(2), B),
+                    edge(local(3), OUT, local(7), WATCHED),
                 ]),
             ),
             ("EventConnections", Value::Array(events)),
@@ -65,7 +69,15 @@ fn roadblocks(events: Vec<Value>, minimum: i32, field: u32) -> (Memory, Site) {
         "EventGateEntityData",
         &[("Realm", realm()), ("Default", Value::Bool(false))],
     );
-    m.put("a", 2, "CompareIntEntityData", &[]);
+    m.put(
+        "a",
+        2,
+        "CompareIntEntityData",
+        &[
+            ("TriggerOnPropertyChange", Value::Bool(false)),
+            ("TriggerOnStart", Value::Bool(false)),
+        ],
+    );
     m.put("a", 3, "SyncedIntEntityData", &[]);
     m.put("a", 4, "InterfaceDescriptorData", &[]);
     m.put(
@@ -79,6 +91,16 @@ fn roadblocks(events: Vec<Value>, minimum: i32, field: u32) -> (Memory, Site) {
         ],
     );
     m.put("a", 6, "ScoreResultFilterEntityData", &[]);
+    m.put(
+        "a",
+        7,
+        "PropertyChangedEntityData",
+        &[
+            ("Enabled", Value::Bool(true)),
+            ("AlwaysFire", Value::Bool(false)),
+            ("SuppressFirstChange", Value::Bool(false)),
+        ],
+    );
     let mut site = Site::root("a");
     site.key.1 = 1;
     (m, site)
@@ -89,6 +111,7 @@ fn installed_events() -> Vec<Value> {
         event(2, A_GREATER, 1, OPEN),
         event(2, A_LESS, 1, CLOSE),
         event(6, PASSED, 1, IN),
+        event(7, CHANGED, 2, IN),
     ]
 }
 
@@ -125,6 +148,54 @@ fn other_roadblock_gate_wiring_refuses() {
         assert!(
             roadblock_gate(&mut Graph::new(&mut m), &site).is_err(),
             "case {i}"
+        );
+    }
+    // The comparison must run only on a change of the count: no trigger, a
+    // second trigger, a trigger watching another value, or a comparison
+    // that also fires at start or on its own property changes refuse.
+    let without_trigger = || {
+        let mut events = installed_events();
+        events.pop();
+        events
+    };
+    let mut cases = vec![
+        roadblocks(without_trigger(), 2, ROADBLOCKS_FIELD),
+        roadblocks(
+            [without_trigger(), vec![event(6, PASSED, 2, IN)]].concat(),
+            2,
+            ROADBLOCKS_FIELD,
+        ),
+        roadblocks(
+            [installed_events(), vec![event(6, PASSED, 2, IN)]].concat(),
+            2,
+            ROADBLOCKS_FIELD,
+        ),
+    ];
+    for (key, value) in [("TriggerOnStart", true), ("TriggerOnPropertyChange", true)] {
+        let (mut m, site) = roadblocks(installed_events(), 2, ROADBLOCKS_FIELD);
+        let mut fields = vec![
+            ("TriggerOnPropertyChange", Value::Bool(false)),
+            ("TriggerOnStart", Value::Bool(false)),
+        ];
+        fields.iter_mut().find(|(k, _)| *k == key).unwrap().1 = Value::Bool(value);
+        m.put("a", 2, "CompareIntEntityData", &fields);
+        cases.push((m, site));
+    }
+    for (key, value) in [("SuppressFirstChange", true), ("Enabled", false)] {
+        let (mut m, site) = roadblocks(installed_events(), 2, ROADBLOCKS_FIELD);
+        let mut fields = vec![
+            ("Enabled", Value::Bool(true)),
+            ("AlwaysFire", Value::Bool(false)),
+            ("SuppressFirstChange", Value::Bool(false)),
+        ];
+        fields.iter_mut().find(|(k, _)| *k == key).unwrap().1 = Value::Bool(value);
+        m.put("a", 7, "PropertyChangedEntityData", &fields);
+        cases.push((m, site));
+    }
+    for (i, (mut m, site)) in cases.into_iter().enumerate() {
+        assert!(
+            roadblock_gate(&mut Graph::new(&mut m), &site).is_err(),
+            "trigger case {i}"
         );
     }
     // A gate that starts open.
