@@ -197,25 +197,28 @@ impl PlayerListener {
             .and_then(|e| e.race.as_mut())
             .ok_or(replication::Error::Shape)?;
         let game_mode = race.game_mode;
-        let mut gone = vec![intro];
+        // Deleted in the official order (E1285 4105.438): the human's intro
+        // goal, the intro-frame logics, the restart and leave logics, the
+        // intro, then the opponent's intro goal (outlaw 001 #3877 and #3880).
+        let mut gone = Vec::new();
         for logic in [
-            Logic::Intro,
-            Logic::Restart,
-            Logic::Leave,
             Logic::CheckLocal,
             Logic::Fpp,
             Logic::FailedStart,
             Logic::ForceManual,
             Logic::PerfectLaunch,
+            Logic::Intro,
+            Logic::Restart,
+            Logic::Leave,
         ] {
             gone.extend(race.logics.remove(&logic));
         }
+        gone.push(intro);
         gone.retain(|g| players.objects().get(*g).is_some());
         players.remove_entities(&gone)?;
-        // The intro's scripted inputs go with the intro, the human's and the
-        // opponent's (outlaw 001 #3877 and #3880).
         let goals = std::mem::take(&mut race.goals);
         release_goals(players, self.persona, participant, goals, out);
+        out.deleted.extend(gone.iter().copied());
         let opponent = race
             .ai
             .as_ref()
@@ -294,7 +297,6 @@ impl PlayerListener {
             .steps
             .push_back((now_ms + START_DELAY_MS, participant, Step::DragStart));
         tracing::info!(participant, game_mode, deleted = ?gone, "owned drag intro done; start areas entered");
-        out.deleted.extend(gone);
         Ok(())
     }
 
