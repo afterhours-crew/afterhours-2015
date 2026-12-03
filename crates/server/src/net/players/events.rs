@@ -260,7 +260,6 @@ enum Step {
     DragLane,
     DragApproach,
     DragAiBurnoutEnd,
-    DragAiArrived,
     DragStart,
     DragCountdown,
     /// A delayed in-event flag call (method 0 sets, 1 clears).
@@ -2439,7 +2438,6 @@ impl PlayerListener {
             Step::DragLane
                 | Step::DragApproach
                 | Step::DragAiBurnoutEnd
-                | Step::DragAiArrived
                 | Step::DragStart
                 | Step::DragCountdown
         ) {
@@ -2505,19 +2503,40 @@ impl PlayerListener {
                     participant,
                 )?);
                 let scene = players.spawn_entities(creations, content.creation_content())?;
-                // A drag creates its leave logic here and its restart logic
-                // after its own logics (official E1285: leave and forcemanualgb
-                // in the join frame, the human's scripted goal, the check, view,
-                // false-start and perfect-launch logics and the restart logic
-                // one frame later, the opponent's goal after them).
-                let drag = content.family() == event_logic::Family::Drag;
-                let first: &[Logic] = if drag {
-                    &[Logic::Telemetry, Logic::Leave]
-                } else {
-                    &[Logic::Telemetry, Logic::Restart, Logic::Leave]
-                };
+                entry
+                    .selected_children
+                    .insert(content.record_id(), [scene[0].id, scene[1].id]);
+                race.scene = vec![scene[2].id];
+                out.records.extend(scene);
+                // A drag's own logics come first: the official host allocates
+                // the check, view, false-start, manual-gearbox and
+                // perfect-launch logics, then the telemetry, restart and leave
+                // logics (E1285 #1794-#1802, outlaw-drag 001 #3866-#3874; the
+                // intro participant and the intro come between telemetry and
+                // restart there, with the mode here). The two captures split
+                // these creations differently over the join frame and the next
+                // (E1285: leave and forcemanualgb in the join frame; outlaw-drag
+                // 001: restart and leave), so that split is not modelled: all
+                // of them go in the join pass, in the allocation order.
+                if content.family() == event_logic::Family::Drag {
+                    self.drag_logics(
+                        content,
+                        players,
+                        race,
+                        participant,
+                        &[
+                            (Logic::CheckLocal, 0),
+                            (Logic::Fpp, 0),
+                            (Logic::FailedStart, 0),
+                            (Logic::ForceManual, 0),
+                            (Logic::PerfectLaunch, 0),
+                        ],
+                        out,
+                    )?;
+                }
+                let first = [Logic::Telemetry, Logic::Restart, Logic::Leave];
                 let mut gm_creations = Vec::new();
-                for &logic in first {
+                for logic in first {
                     let (name, occurrence) = logic
                         .name(content.family())
                         .ok_or(replication::Error::Shape)?;
@@ -2531,25 +2550,10 @@ impl PlayerListener {
                     )?);
                 }
                 let gm_logics = players.spawn_entities(gm_creations, content.creation_content())?;
-                for (&logic, record) in first.iter().zip(&gm_logics) {
+                for (logic, record) in first.into_iter().zip(&gm_logics) {
                     race.logics.insert(logic, record.id);
                 }
-                entry
-                    .selected_children
-                    .insert(content.record_id(), [scene[0].id, scene[1].id]);
-                race.scene = vec![scene[2].id];
-                out.records.extend(scene);
                 out.records.extend(gm_logics);
-                if drag {
-                    self.drag_logics(
-                        content,
-                        players,
-                        race,
-                        participant,
-                        &[(Logic::ForceManual, 0)],
-                        out,
-                    )?;
-                }
                 // The launcher learns its game mode; the route's checkpoints enable.
                 out.rpcs.push(HostRpc::GameMode(event_logic::call(
                     players.objects(),
@@ -2630,22 +2634,6 @@ impl PlayerListener {
                             "owned event intro scripted inputs not assigned"
                         ),
                     }
-                }
-                if drag {
-                    self.drag_logics(
-                        content,
-                        players,
-                        race,
-                        participant,
-                        &[
-                            (Logic::CheckLocal, 0),
-                            (Logic::Fpp, 0),
-                            (Logic::FailedStart, 0),
-                            (Logic::PerfectLaunch, 0),
-                            (Logic::Restart, 0),
-                        ],
-                        out,
-                    )?;
                 }
                 self.event_ai_intro(content, players, race, out)?;
                 // The game mode starts after the launcher's call and the
@@ -2874,7 +2862,6 @@ impl PlayerListener {
             | Step::DragLane
             | Step::DragApproach
             | Step::DragAiBurnoutEnd
-            | Step::DragAiArrived
             | Step::DragStart
             | Step::DragCountdown => {}
             Step::IntroSwitch => {

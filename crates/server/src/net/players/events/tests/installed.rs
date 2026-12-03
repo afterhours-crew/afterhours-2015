@@ -274,6 +274,21 @@ fn drive_with(
     mut resumed: impl FnMut(&mut Harness, u64),
 ) -> Run {
     let id = content.event().game_mode_id.clone();
+    let (mut h, mut run, mut now, mut frame, intro) = drive_to_intro_end(world, content);
+    if h.content.drag_states().is_some() {
+        frame = drive_drag_pre_race(&mut h, &mut run, &mut now, &frame, intro);
+    }
+    assert_eq!(h.race().phase, Phase::Countdown, "{id}: countdown");
+    drive_from_countdown(h, run, now, frame, &mut resumed)
+}
+
+/// From the start volume to the intro's completion: the harness, the run so
+/// far, the time, the completion's delivery and the intro.
+fn drive_to_intro_end(
+    world: &World,
+    content: Arc<event_logic::Content>,
+) -> (Harness, Run, u64, Delivered, u16) {
+    let id = content.event().game_mode_id.clone();
     let mut h = harness(world, content);
     let mut run = Run::default();
     let mut now = 1_000;
@@ -296,11 +311,19 @@ fn drive_with(
     let ready = h.content.intro_ready();
     step(&mut h, vec![logic(ready, intro)], &mut run, &mut now);
     let input = h.completed(intro);
-    let mut frame = step(&mut h, vec![input], &mut run, &mut now);
-    if h.content.drag_states().is_some() {
-        frame = drive_drag_pre_race(&mut h, &mut run, &mut now, &frame, intro);
-    }
-    assert_eq!(h.race().phase, Phase::Countdown, "{id}: countdown");
+    let frame = step(&mut h, vec![input], &mut run, &mut now);
+    (h, run, now, frame, intro)
+}
+
+/// From the countdown frame to the departure.
+fn drive_from_countdown(
+    mut h: Harness,
+    mut run: Run,
+    mut now: u64,
+    frame: Delivered,
+    resumed: &mut impl FnMut(&mut Harness, u64),
+) -> Run {
+    let id = h.content.event().game_mode_id.clone();
     // Every family plays the countdown sequence, created stopping with the
     // human alone, and starts the route in the same frame (E1288).
     assert!(h.content.countdown_over_at_start().unwrap(), "{id}: 0 s");
@@ -1417,13 +1440,69 @@ fn installed_keepers_send_bank_groups_in_the_official_selector_order() {
     ));
 }
 
-/// A drag's pre-race from the intro's completion to the countdown frame, as
-/// the official client drives it (outlaw-drag 001 1057.282-1091.287 s): the
-/// lane choice 0.4 s after the start-area states, the opponent's zone goal
-/// reached, the human stopped inside its zone's lane, the start-countdown
-/// states 20 s after the start areas and the countdown 4 s later. Returns
-/// the countdown frame's delivery.
-fn drive_drag_pre_race(
+/// Place the human's car at `point`, at rest, with a reported pose.
+fn place_car(h: &mut Harness, point: [f32; 3], at: u64) {
+    let players = &mut h.listener.players;
+    let mut physics = players
+        .vehicle_physics(HOST_SELECTOR as u8, fixture::PERSONA, h.car)
+        .unwrap();
+    physics.position =
+        nfs_world::replication::vehicle::Vector::from_position(point, [0.; 3], 7).unwrap();
+    physics.velocity =
+        nfs_world::replication::vehicle::SparseVector::from_vector([0.; 3], 5).unwrap();
+    players
+        .set_vehicle_physics(HOST_SELECTOR as u8, fixture::PERSONA, h.car, physics)
+        .unwrap();
+    players.record_pose(h.car, at).unwrap();
+}
+
+/// The opponent's game-mode calls in a delivery, by (selector, method).
+fn opponent_calls(h: &Harness, delivered: &Delivered, ai: u16) -> Vec<(u16, u32)> {
+    let gm = h.race().game_mode;
+    delivered
+        .rpcs
+        .iter()
+        .chain(delivered.entries.iter().flat_map(|(_, before)| before))
+        .filter_map(|rpc| match rpc {
+            HostRpc::GameMode(call) if call.target == gm && call.reference == Some(ai) => {
+                Some((call.selector, call.method))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The game-mode call on `selector` with method 0 for `participant`.
+fn enable_call(
+    h: &Harness,
+    delivered: &Delivered,
+    selector: u16,
+    participant: u16,
+) -> nfs_world::game_mode::Call {
+    let gm = h.race().game_mode;
+    delivered
+        .rpcs
+        .iter()
+        .chain(delivered.entries.iter().flat_map(|(_, before)| before))
+        .find_map(|rpc| match rpc {
+            HostRpc::GameMode(call)
+                if call.target == gm
+                    && call.selector == selector
+                    && call.method == 0
+                    && call.reference == Some(participant) =>
+            {
+                Some(*call)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no s{selector} m0 for {participant}"))
+}
+
+/// From the pre-game frame to the lane choice, with the human's car between
+/// the zones, nearer zone 2 (5 of the 6 official drags took zone 2): the lane
+/// choice's delivery. Checks the pre-game frame's deletions and the lane
+/// choice's official wire forms.
+fn drag_lane_choice(
     h: &mut Harness,
     run: &mut Run,
     now: &mut u64,
@@ -1431,77 +1510,92 @@ fn drive_drag_pre_race(
     intro: u16,
 ) -> Delivered {
     let id = h.content.event().game_mode_id.clone();
-    // The pre-game frame deletes, in the official order (E1285 4105.438 s),
-    // the human's intro goal, the intro-frame logics, the restart and leave
-    // logics, the intro and last the opponent's intro goal.
+    // The pre-game frame deletes the intro goals, the intro-frame logics,
+    // the restart and leave logics and the intro, in ascending ghost id, as
+    // every official multi-deletion host row does (E1285's and outlaw-drag
+    // 001's orders of the intro and the goals differ only by their ids).
     let deleted = pregame.deleted();
     assert!(deleted.len() >= 10, "{id}: pre-game deletions {deleted:?}");
-    assert_eq!(
-        deleted.iter().position(|&g| g == intro),
-        Some(deleted.len() - 2),
+    assert!(
+        deleted.contains(&intro),
         "{id}: pre-game deletions {deleted:?}"
     );
-    let states = h.content.drag_states().unwrap().clone();
-    let lanes = &states.lanes;
-    let content = h.content.clone();
-    let s = |field: usize| event_logic::selector(content.game_mode_layout(), field).unwrap();
+    assert!(
+        deleted.is_sorted(),
+        "{id}: pre-game deletions {deleted:?} not in ghost-id order"
+    );
+    let lanes = h.content.drag_states().unwrap().lanes.clone();
     assert_eq!(h.race().phase, Phase::PreRace, "{id}: pre-race");
-    let pregame = *now;
-    // The human's car rests between the zones, nearer zone 2 (5 of the 6
-    // official drags took zone 2).
+    let start = *now;
     let [a, b] = lanes.points;
     let near_two = [
         a[0] * 0.25 + b[0] * 0.75,
         a[1] * 0.25 + b[1] * 0.75,
         a[2] * 0.25 + b[2] * 0.75,
     ];
-    let place = |h: &mut Harness, point: [f32; 3], at: u64| {
-        let players = &mut h.listener.players;
-        let mut physics = players
-            .vehicle_physics(HOST_SELECTOR as u8, fixture::PERSONA, h.car)
-            .unwrap();
-        physics.position =
-            nfs_world::replication::vehicle::Vector::from_position(point, [0.; 3], 7).unwrap();
-        physics.velocity =
-            nfs_world::replication::vehicle::SparseVector::from_vector([0.; 3], 5).unwrap();
-        players
-            .set_vehicle_physics(HOST_SELECTOR as u8, fixture::PERSONA, h.car, physics)
-            .unwrap();
-        players.record_pose(h.car, at).unwrap();
-    };
-    place(h, near_two, *now);
+    place_car(h, near_two, *now);
+    let mut frame = None;
     while h.race().drag.as_ref().unwrap().zone.is_none() {
-        step(h, vec![], run, now);
-        assert!(*now < pregame + 1_000, "{id}: lane choice");
+        frame = Some(step(h, vec![], run, now));
+        assert!(*now < start + 1_000, "{id}: lane choice");
     }
-    let chosen = *now;
     assert!(
-        chosen >= pregame + drag_race::SELECT_DELAY_MS,
+        *now >= start + drag_race::SELECT_DELAY_MS,
         "{id}: lane choice after the authored delay"
     );
+    let frame = frame.unwrap();
     let run_state = h.race().drag.clone().unwrap();
     assert_eq!(run_state.zone, Some(1), "{id}: the nearer zone");
     assert_eq!(run_state.human, drag_race::Human::Approach);
-    // The opponent drives to the other zone and reports its goal reached.
-    let goal = match run_state.opponent {
-        Some((_, _, drag_race::Opponent::Approach { goal })) => goal,
-        other => panic!("{id}: opponent {other:?}"),
+    let Some((ai, _, drag_race::Opponent::Approach { goal })) = run_state.opponent else {
+        panic!("{id}: opponent {:?}", run_state.opponent)
     };
-    step(h, vec![rpc(&[goal], 0, 0, &[(0, 7)])], run, now);
-    assert!(
-        matches!(
-            h.race().drag.as_ref().unwrap().opponent,
-            Some((_, _, drag_race::Opponent::Burnout))
-        ),
-        "{id}: opponent burnout"
+    // Both lane filters are enabled with the official argument (E1285
+    // 4105.939 s127/s126 m0 a37 `0...00011`).
+    let content = h.content.clone();
+    let s = |field: usize| event_logic::selector(content.game_mode_layout(), field).unwrap();
+    let official = nfs_world::game_mode::Arguments::VolumeEntryTail {
+        value: 0,
+        flag: false,
+        tail: [false, false, true, true],
+    };
+    for (filter, participant) in [(lanes.filters[1], h.participant), (lanes.filters[0], ai)] {
+        let call = enable_call(h, &frame, s(filter), participant);
+        assert_eq!(call.arguments, official, "{id}: s{} argument", s(filter));
+    }
+    // The opponent's zone goal stops at zone 1's start box (E1285 #1820:
+    // point, 150 m and flags [true, false]).
+    let created = frame
+        .sections
+        .iter()
+        .chain(frame.entries.iter().map(|e| &e.0))
+        .flat_map(|s| &s.records)
+        .find(|r| r.id == goal)
+        .and_then(|r| r.initial.clone());
+    let Some(nfs_world::replication::Initial::GotoWaypointGoal(initial)) = created else {
+        panic!("{id}: zone goal {goal} creation {created:?}")
+    };
+    assert_eq!(initial.flags, [true, false], "{id}: zone goal flags");
+    assert_eq!(initial.radius, 150f32.to_bits(), "{id}: zone goal radius");
+    assert_eq!(
+        initial.points,
+        vec![lanes.points[0].map(f32::to_bits)],
+        "{id}: zone goal point"
     );
-    // The human stops in its lane and the client reports the lane set.
-    place(h, lanes.points[1], *now);
+    frame
+}
+
+/// The human stops in its lane (zone 2) and the client reports the lane set.
+fn drag_human_in_lane(h: &mut Harness, run: &mut Run, now: &mut u64) {
+    let id = h.content.event().game_mode_id.clone();
+    let lanes = h.content.drag_states().unwrap().lanes.clone();
+    place_car(h, lanes.points[1], *now);
     let t = 60.0f64.to_bits();
     let gm = h.race().game_mode;
+    let selector = event_logic::selector(h.content.game_mode_layout(), lanes.filters[1]).unwrap();
     let report = rpc(
         &[gm, h.participant],
-        s(lanes.filters[1]),
+        selector,
         2,
         &[(t >> 32, 32), (t & 0xffff_ffff, 32), (0, 32), (0, 7)],
     );
@@ -1512,21 +1606,89 @@ fn drive_drag_pre_race(
         drag_race::Human::Burnout,
         "{id}: human burnout"
     );
-    // The start-countdown states, then the countdown frame.
+}
+
+/// A drag's pre-race from the intro's completion to the countdown frame, as
+/// the official client drives it (outlaw-drag 001 1057.282-1091.287 s): the
+/// lane choice 0.4 s after the start-area states, the opponent's zone goal
+/// reached, the human stopped inside its zone's lane, the start-countdown
+/// states 20 s after the start areas and the countdown 4 s later. Returns
+/// the countdown frame's delivery.
+fn drive_drag_pre_race(
+    h: &mut Harness,
+    run: &mut Run,
+    now: &mut u64,
+    pregame_frame: &Delivered,
+    intro: u16,
+) -> Delivered {
+    let id = h.content.event().game_mode_id.clone();
+    let states = h.content.drag_states().unwrap().clone();
+    let lanes = &states.lanes;
+    let content = h.content.clone();
+    let s = |field: usize| event_logic::selector(content.game_mode_layout(), field).unwrap();
+    let pregame = *now;
+    drag_lane_choice(h, run, now, pregame_frame, intro);
+    // The opponent drives to the other zone and reports its goal reached.
+    let Some((ai, _, drag_race::Opponent::Approach { goal })) =
+        h.race().drag.as_ref().unwrap().opponent
+    else {
+        panic!("{id}: opponent approach")
+    };
+    let reached = step(h, vec![rpc(&[goal], 0, 0, &[(0, 7)])], run, now);
+    assert!(
+        matches!(
+            h.race().drag.as_ref().unwrap().opponent,
+            Some((_, _, drag_race::Opponent::Burnout))
+        ),
+        "{id}: opponent burnout"
+    );
+    let burnout_goal = reached
+        .sections
+        .iter()
+        .chain(reached.entries.iter().map(|e| &e.0))
+        .flat_map(|s| &s.records)
+        .find(|r| {
+            matches!(
+                r.initial,
+                Some(nfs_world::replication::Initial::ScriptedInputGoal(_))
+            )
+        })
+        .map(|r| r.id);
+    assert!(burnout_goal.is_some(), "{id}: opponent burnout goal");
+    drag_human_in_lane(h, run, now);
+    // The start-countdown states, then the countdown frame. The opponent's
+    // burnout goal goes in the frame of its arrived state (E1285 4115.937).
     let mut frame = None;
+    let mut arrived = false;
     while h.race().phase == Phase::PreRace {
         let delivered = step(h, vec![], run, now);
+        let calls = opponent_calls(h, &delivered, ai);
+        if calls.contains(&(s(lanes.ai_arrived), 0)) {
+            assert!(!arrived, "{id}: arrived twice");
+            arrived = true;
+            assert!(
+                calls.contains(&(s(lanes.ai_burnout), 1)),
+                "{id}: arrived without leaving the burnout state: {calls:?}"
+            );
+            if let Some(goal) = burnout_goal {
+                assert!(
+                    delivered.deleted().contains(&goal),
+                    "{id}: arrived before its burnout goal {goal} went"
+                );
+            }
+        }
         if h.race().phase == Phase::Countdown {
             frame = Some(delivered);
         }
         assert!(*now < pregame + 30_000, "{id}: start");
     }
+    assert!(arrived, "{id}: opponent arrived");
     assert!(
         matches!(
             h.race().drag.as_ref().unwrap().opponent,
-            Some((_, _, drag_race::Opponent::Arrived))
+            Some((_, _, drag_race::Opponent::Started))
         ),
-        "{id}: opponent arrived"
+        "{id}: opponent started"
     );
     let countdown_at = *now;
     assert!(
@@ -1598,4 +1760,186 @@ fn every_prepared_drag_runs_its_pre_race_and_wins() {
         checked += 1;
     }
     assert_eq!(checked, 5);
+}
+
+/// What [`late_opponent_run`] saw from the opponent's start-countdown call on.
+struct LateOpponent {
+    /// The opponent's pre-race calls after its start-countdown call.
+    calls: Vec<(u16, u32)>,
+    /// ScriptedInputGoal creations after it.
+    scripted: usize,
+    stage: drag_race::Opponent,
+}
+
+/// Drive drag_race_001 to its lane choice with the human in its lane; the
+/// opponent's goal-reached report goes `report_goal_at` ms after the
+/// pre-game frame. Steps to the countdown frame and returns the opponent's
+/// pre-race calls (go-to-zone exit, burnout entry and exit, arrived entry)
+/// after its start-countdown call, the ScriptedInputGoal creations after it
+/// and the opponent's final stage.
+fn late_opponent_run(report_goal_at: u64) -> Option<LateOpponent> {
+    let mut installed = installed()?;
+    let id = "gameplay/gamemodes/drag_race_001";
+    let prepared = installed.prepare(&[id]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let world = world(&mut installed, &prepared);
+    let content = Arc::new(prepared.contents().next().unwrap().clone());
+    let (mut h, mut run, mut now, frame, intro) = drive_to_intro_end(&world, content);
+    let lanes = h.content.drag_states().unwrap().lanes.clone();
+    let content = h.content.clone();
+    let s = |field: usize| event_logic::selector(content.game_mode_layout(), field).unwrap();
+    let pregame = now;
+    drag_lane_choice(&mut h, &mut run, &mut now, &frame, intro);
+    let Some((ai, _, drag_race::Opponent::Approach { goal })) =
+        h.race().drag.as_ref().unwrap().opponent
+    else {
+        panic!("opponent approach")
+    };
+    drag_human_in_lane(&mut h, &mut run, &mut now);
+    let pre_race = [
+        (s(lanes.ai_goto[0]), 1),
+        (s(lanes.ai_burnout), 0),
+        (s(lanes.ai_burnout), 1),
+        (s(lanes.ai_arrived), 0),
+    ];
+    let mut started = false;
+    let mut after = Vec::new();
+    let mut scripted = 0;
+    while h.race().phase == Phase::PreRace {
+        let inputs = if now + 100 == pregame + report_goal_at {
+            vec![rpc(&[goal], 0, 0, &[(0, 7)])]
+        } else {
+            vec![]
+        };
+        let delivered = step(&mut h, inputs, &mut run, &mut now);
+        let calls = opponent_calls(&h, &delivered, ai);
+        let from = if started {
+            Some(0)
+        } else {
+            calls
+                .iter()
+                .position(|&c| c == (s(lanes.ai_start), 0))
+                .map(|at| at + 1)
+        };
+        if let Some(from) = from {
+            if started {
+                scripted += delivered
+                    .sections
+                    .iter()
+                    .chain(delivered.entries.iter().map(|e| &e.0))
+                    .flat_map(|s| &s.records)
+                    .filter(|r| {
+                        matches!(
+                            r.initial,
+                            Some(nfs_world::replication::Initial::ScriptedInputGoal(_))
+                        )
+                    })
+                    .count();
+            }
+            started = true;
+            after.extend(calls[from..].iter().filter(|c| pre_race.contains(c)));
+        }
+        assert!(now < pregame + 30_000, "start");
+    }
+    assert!(started, "opponent start-countdown state");
+    let stage = h.race().drag.as_ref().unwrap().opponent.unwrap().2;
+    Some(LateOpponent {
+        calls: after,
+        scripted,
+        stage,
+    })
+}
+
+/// The opponent's goal reached 16 s after the start areas: its 5 s burnout
+/// would end after the start-countdown states (20 s), which end its pre-race
+/// steps, so neither its burnout end nor its arrived state follows them.
+#[test]
+fn a_drag_opponent_burnout_pending_at_the_start_ends_with_the_start_states() {
+    let Some(LateOpponent {
+        calls: after,
+        scripted,
+        stage,
+    }) = late_opponent_run(16_000)
+    else {
+        return;
+    };
+    assert_eq!(after, [], "opponent pre-race calls after its start state");
+    assert_eq!(scripted, 0);
+    assert_eq!(stage, drag_race::Opponent::Started);
+}
+
+/// The opponent's goal reached only after the start-countdown states (22 s):
+/// the late report gives it no burnout state and no scripted burnout goal.
+#[test]
+fn a_late_drag_opponent_goal_report_after_the_start_states_changes_nothing() {
+    let Some(LateOpponent {
+        calls: after,
+        scripted,
+        stage,
+    }) = late_opponent_run(22_000)
+    else {
+        return;
+    };
+    assert_eq!(after, [], "opponent pre-race calls after its start state");
+    assert_eq!(scripted, 0, "a burnout goal after the start states");
+    assert_eq!(stage, drag_race::Opponent::Started);
+}
+
+/// `selectclosestzone` takes zone 1 on a tie (CompareFloat #6: `A<=B` leads
+/// to 'To Zone 1'), the nearer zone otherwise.
+#[test]
+fn the_closest_drag_zone_takes_zone_one_on_a_tie() {
+    let points = [[0., 0., 0.], [2., 0., 0.]];
+    assert_eq!(drag_race::closest_zone([1., 0., 0.], &points), 0);
+    assert_eq!(drag_race::closest_zone([1., 5., -3.], &points), 0);
+    assert_eq!(drag_race::closest_zone([0.9, 0., 0.], &points), 0);
+    assert_eq!(drag_race::closest_zone([1.1, 0., 0.], &points), 1);
+}
+
+/// A drag's join creates its own logics in the official allocation order:
+/// the check, view, false-start, manual-gearbox and perfect-launch logics,
+/// then the telemetry, restart and leave logics (E1285 #1794-#1802 and
+/// outlaw-drag 001 #3866-#3874 agree; how the two split them over the join
+/// frame and the next differs, and is not modelled).
+#[test]
+fn a_drag_join_creates_its_logics_in_the_official_allocation_order() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/drag_race_001"]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let world = world(&mut installed, &prepared);
+    let content = Arc::new(prepared.contents().next().unwrap().clone());
+    let mut h = harness(&world, content);
+    let mut run = Run::default();
+    let mut now = 1_000;
+    let input = start_crossing(&h);
+    step(&mut h, vec![input], &mut run, &mut now);
+    let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
+        .area
+        .clone();
+    let mut created = step(&mut h, vec![logic(START, area[1])], &mut run, &mut now).created();
+    created.extend(step(&mut h, vec![], &mut run, &mut now).created());
+    let logics = &h.race().logics;
+    let positions = [
+        Logic::CheckLocal,
+        Logic::Fpp,
+        Logic::FailedStart,
+        Logic::ForceManual,
+        Logic::PerfectLaunch,
+        Logic::Telemetry,
+        Logic::Restart,
+        Logic::Leave,
+    ]
+    .map(|l| {
+        let id = logics[&l];
+        created
+            .iter()
+            .position(|&c| c == id)
+            .unwrap_or_else(|| panic!("{l:?} #{id} not created in {created:?}"))
+    });
+    assert!(
+        positions.is_sorted(),
+        "join creations {positions:?} of {created:?} out of the allocation order"
+    );
 }

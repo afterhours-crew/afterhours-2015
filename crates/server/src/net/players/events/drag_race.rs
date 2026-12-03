@@ -4,23 +4,34 @@
 
 //! The drag pre-race: from the intro's end to the countdown frame, in the
 //! official host's order (outlaw-drag 001 1057.282-1091.287 s; E1285
-//! 4105.438-4129.439 s; outlaw-drag 002, robyn 003, amy-hard 004 and
-//! outlaw-medium-long 005 agree on every timing below).
+//! 4105.438-4129.439 s). The selectors and the order of the states agree in
+//! both and in outlaw-drag 002, robyn 003, amy-hard 004 and
+//! outlaw-medium-long 005 (amy-hard and outlaw-drag 002 decode with ghost
+//! failures around the opponent's burnout end); timings that differ between
+//! the captures are named where they are used.
 //!
 //! - Intro done: the human goes through the intro-done and first pre-game
 //!   states to its start-area state, the opponent through the intro-done
 //!   state to its own; the intro-frame logics go, a new restart and leave
 //!   logic, the human's `selectstartvolume` and its three check logics come.
+//!   The frame's deletions go out in ascending ghost id, as every official
+//!   multi-deletion host row in the seven drag timelines does (5,193 rows):
+//!   the relative order of the intro goal and the logics is the ids'
+//!   allocation order, not host logic (E1285 deletes the human's intro goal
+//!   first, outlaw-drag 001 the intro #3875 before the goal #3877).
 //! - 0.4 s later (`selectstartvolume` Delay #10, 0.4 s): the human goes to the
-//!   zone whose start box is nearer its car (`selectclosestzone`), the
-//!   opponent to the other; each zone's lane filter is enabled for its
-//!   participant, the opponent gets a go-to-waypoint goal to its start box
-//!   (`aigotozone`: command #2, precision #7 150 m, stop at the waypoint) and
-//!   the human its `waitparticipanttostartarea`.
+//!   zone whose start box is nearer its car (`selectclosestzone`; a tie
+//!   takes zone 1), the opponent to the other; each zone's lane filter is
+//!   enabled for its participant, the opponent gets a go-to-waypoint goal to
+//!   its start box (`aigotozone`: command #2, precision #7 150 m and
+//!   StopAtWaypoint, official E1285 #1820 flags `[true, false]`) and the human
+//!   its `waitparticipanttostartarea`.
 //! - The opponent's goal reached (client `s0 m0` on the goal; outlaw 001
 //!   1063.029 -> 1063.182): its burnout state with a scripted throttle and
 //!   brake goal (`aidoburnoutplb` command #13), which its stopwatch #14 ends
-//!   5.0 s later (goal deleted 1068.184), then its arrived state (1068.384).
+//!   5.0 s later, and its arrived state in the goal's deletion frame (E1285
+//!   4115.937 and outlaw-medium-long 1534.504; outlaw-drag 001 sends the
+//!   arrived calls 200 ms after the deletion, 1068.184 -> 1068.384).
 //! - The human inside its zone's lane set (client `m2` on the zone's filter)
 //!   and slower than 2.5 m/s (`dragracespeedcheck`, the vehicle's linear
 //!   velocity): its burnout state and `waitforburnout` (outlaw 001 c127
@@ -29,9 +40,14 @@
 //!   when every participant is in a start-area state, TriggerOnTime from
 //!   `DragRace_Parameters` 0x7536d678 = DragRaceTuningParameters 20.0;
 //!   outlaw 002 19.7 s, robyn, amy-hard, outlaw-medium-long and E1285
-//!   20.0-20.1 s): both start-countdown states and the human's in-place RPM
-//!   minigame (transitions #220 and #218, whose sources include the burnout
-//!   and arrived states).
+//!   20.0-20.1 s; the account's first drag, outlaw-drag 001, 30.0 s, not
+//!   modelled, below): both start-countdown states and the human's in-place
+//!   RPM minigame (transitions #220 and #218, whose sources include the
+//!   burnout and arrived states). From here the opponent's pre-race steps
+//!   are over: a goal report, burnout end or arrival still pending changes
+//!   nothing, and a burnout goal still running stays until the race start
+//!   gives the opponent its route goals (no official drag shows an opponent
+//!   short of its arrived state at the start; not traced).
 //! - 4.0 s later (StopWatch #215, `DragRace_Parameters` 0x7fbe40f2 = 4.0;
 //!   all six drags 4.0 s): the countdown frame, with the lane filters
 //!   disabled, `forcemanualgb` and `perfectlaunchlogic`.
@@ -44,17 +60,25 @@
 //! sorter queries (s175/s176), the scene lane notification (district02 s36,
 //! mapping not extracted for drags 002-004), the first-drag 30 s start delay
 //! (FloatHub #57's second input, selected when the participant's
-//! `DragRace_Parameters` 0x68528f59 Boolean is false), the false start
-//! (transition #219 into `dragracefailedstartstate`; a human not in its lane
-//! at the start leaves as a timed-out DNF instead), the
-//! `dragraceinstancegamemode` wrapper, the host logic fires on the check
-//! and perfect-launch logics, the host's updates of the mode's two synced
-//! remaining times (created at 20.0 and 4.0, `Content::game_mode`), the
-//! perfect-launch logic's Float (official E1285 `Some(0)`, created unset
-//! here) and the countdown sequence's manager number (official E1285 6, here
-//! 0: no other sequence is live by then). A won drag pays the start area's
-//! first-place rewards; a lost one is refused at its finish (no official
-//! loss).
+//! `DragRace_Parameters` 0x68528f59 Boolean is false: 'Player hasn't done the
+//! tutorial'; who sets that participant property is not traced), the false
+//! start (transition #219 into `dragracefailedstartstate`; a human not in its
+//! lane at the start leaves as a timed-out DNF instead; an opponent short of
+//! its lane is only logged), the `dragraceinstancegamemode` wrapper, the host
+//! logic fires on the check and perfect-launch logics, the host's updates of
+//! the mode's two synced remaining times (created at 20.0 and 4.0,
+//! `Content::game_mode`), the countdown sequence's manager number (official
+//! E1285 6, here 0: no other sequence is live by then), and the property
+//! values of the logics created here, all created unset: the perfect-launch
+//! logic's Float (official E1285 `Some(0)`), `waitforburnout`'s (E1285 +15,498
+//! ms: I32 7440 and 7840, Float 200.0, 7640.0, 6.45 and 1432.5, Bool false)
+//! and `inplacerpmminigame`'s (E1285 +30,698 ms: I32 6692 and 8587). Those are
+//! synced outputs the host computes from the car (`waitforburnout`: the
+//! vehicle physics query's MaxRpm, its burnout query and a RandomFloat), which
+//! the server does not model. The lane filter enable's argument is the
+//! official one copied bit for bit (a template, [`LANE_ENABLE`]). A won drag
+//! pays the start area's first-place rewards; a lost one is refused at its
+//! finish (no official loss).
 use super::*;
 
 /// `selectstartvolume` Delay #10.
@@ -65,9 +89,18 @@ pub(super) const START_DELAY_MS: u64 = event_logic::DRAG_START_DELAY_S as u64 * 
 pub(super) const COUNTDOWN_DELAY_MS: u64 = event_logic::DRAG_COUNTDOWN_DELAY_S as u64 * 1000;
 /// `aidoburnoutplb` StopWatch #14.
 pub(super) const AI_BURNOUT_MS: u64 = 5_000;
-/// The opponent's arrived-state calls after its burnout goal's deletion
-/// (outlaw-drag 001 1068.184 -> 1068.384; observed host timing).
-pub(super) const AI_ARRIVED_MS: u64 = 200;
+/// The lane filter enable's argument (`m0 a37` on the filter with the
+/// participant), a template: every official enable carries value 0, flag
+/// false and the four further bits `0011` before the call's byte alignment
+/// (E1285 4105.939 s127 and s126, outlaw-drag 001 1057.684 s127 and s126,
+/// outlaw-drag 002 2946.700 s127; 2,831 of the 2,858 value-0 volume entries
+/// with a participant in the outlaw-drag capture). What the four bits mean,
+/// and whether the client reads them, is not traced.
+pub(super) const LANE_ENABLE: Arguments = Arguments::VolumeEntryTail {
+    value: 0,
+    flag: false,
+    tail: [false, false, true, true],
+};
 /// `dragracespeedcheck` Math #2: the linear speed below 2.5
 /// (`MathOpCode_ConstF` 0x40200000, `LessF`).
 const STOP_SPEED: f32 = 2.5;
@@ -96,9 +129,13 @@ pub(super) enum Human {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Opponent {
     Select,
-    Approach { goal: u16 },
+    Approach {
+        goal: u16,
+    },
     Burnout,
     Arrived,
+    /// In its start-countdown state: its pre-race steps are over.
+    Started,
 }
 
 #[derive(Clone, Debug)]
@@ -135,8 +172,48 @@ impl Run {
             (Opponent::Approach { .. }, Some(z)) => lanes.ai_goto[1 - z],
             (Opponent::Burnout, _) => lanes.ai_burnout,
             (Opponent::Arrived, _) => lanes.ai_arrived,
+            (Opponent::Started, _) => lanes.ai_start,
         })
     }
+}
+
+/// `selectclosestzone`: the zone whose start box is nearer `position`
+/// (CompareFloat #6 on the two distances: `A<=B` (0x7c7f6a47) leads to
+/// 'To Zone 1', `A>B` (0x0b87bdd8) to zone 2, so a tie takes zone 1).
+pub(super) fn closest_zone(position: [f32; 3], points: &[[f32; 3]; 2]) -> usize {
+    let distance = |z: usize| {
+        (0..3)
+            .map(|k| (position[k] - points[z][k]).powi(2))
+            .sum::<f32>()
+    };
+    if distance(0) <= distance(1) { 0 } else { 1 }
+}
+
+/// The opponent's go-to-zone goal (`aigotozone`): the zone's start box,
+/// precision #7's 150 m radius and its StopAtWaypoint, the go-to-waypoint
+/// goal's first flag (official E1285 #1820: the same point and radius, flags
+/// `[true, false]`; that flag 0 is StopAtWaypoint is inferred from that goal
+/// and its authored command).
+pub(super) fn zone_goal(
+    point: [f32; 3],
+) -> Result<nfs_world::replication::Initial, replication::Error> {
+    let mut goal = event_logic::goto_goals(nfs_content::events::Goto {
+        point,
+        radius: ZONE_RADIUS,
+        speed_limit: 1.,
+    })?
+    .remove(0);
+    let nfs_world::replication::Initial::GotoWaypointGoal(initial) = &mut goal else {
+        return Err(replication::Error::Shape);
+    };
+    initial.flags[0] = true;
+    Ok(goal)
+}
+
+/// Deletions this pass added from `mark` on, in ascending ghost id (the
+/// official host's order in every multi-deletion row, module doc).
+fn sort_deleted(out: &mut Out, mark: usize) {
+    out.deleted[mark..].sort_unstable();
 }
 
 fn drag(content: &event_logic::Content) -> Result<&event_logic::DragStates, replication::Error> {
@@ -197,9 +274,10 @@ impl PlayerListener {
             .and_then(|e| e.race.as_mut())
             .ok_or(replication::Error::Shape)?;
         let game_mode = race.game_mode;
-        // Deleted in the official order (E1285 4105.438): the human's intro
-        // goal, the intro-frame logics, the restart and leave logics, the
-        // intro, then the opponent's intro goal (outlaw 001 #3877 and #3880).
+        // The human's and the opponent's intro goals, the intro-frame logics,
+        // the restart and leave logics and the intro (outlaw 001 #3877 and
+        // #3880 the goals), in ascending ghost id.
+        let mark = out.deleted.len();
         let mut gone = Vec::new();
         for logic in [
             Logic::CheckLocal,
@@ -236,6 +314,7 @@ impl PlayerListener {
                 )?,
             );
         }
+        sort_deleted(out, mark);
         race.sequence = None;
         race.phase = Phase::PreRace;
         self.drag_logics(
@@ -333,21 +412,14 @@ impl PlayerListener {
         };
         let p = Some(participant);
         let mut follow = None;
+        let mark = out.deleted.len();
         match step {
             Step::DragLane => {
                 if run.zone.is_some() {
                     return Ok(());
                 }
-                // `selectclosestzone`: the zone whose start box is nearer the
-                // human's car (CompareFloat #6 on the two distances; its
-                // first event names zone 1), the opponent the other.
-                let position = self.drag_position(players, car)?;
-                let distance = |z: usize| {
-                    (0..3)
-                        .map(|k| (position[k] - lanes.points[z][k]).powi(2))
-                        .sum::<f32>()
-                };
-                let zone = if distance(0) < distance(1) { 0 } else { 1 };
+                // The human to the zone nearer its car, the opponent the other.
+                let zone = closest_zone(self.drag_position(players, car)?, &lanes.points);
                 run.zone = Some(zone);
                 run.human = Human::Approach;
                 let world = players.objects();
@@ -357,10 +429,7 @@ impl PlayerListener {
                     lanes.filters[zone],
                     0,
                     p,
-                    Arguments::VolumeEntry {
-                        value: 0,
-                        flag: false,
-                    },
+                    LANE_ENABLE,
                 )?));
                 for (field, method) in [(states.human_select, 1), (lanes.human_goto[zone], 0)] {
                     out.rpcs.push(HostRpc::GameMode(
@@ -376,10 +445,7 @@ impl PlayerListener {
                         lanes.filters[other],
                         0,
                         Some(ai),
-                        Arguments::VolumeEntry {
-                            value: 0,
-                            flag: false,
-                        },
+                        LANE_ENABLE,
                     )?));
                     for (field, method) in [(states.ai_select, 1), (lanes.ai_goto[other], 0)] {
                         out.rpcs.push(HostRpc::GameMode(content.field_call(
@@ -390,12 +456,7 @@ impl PlayerListener {
                             Some(ai),
                         )?));
                     }
-                    let goal = event_logic::goto_goals(nfs_content::events::Goto {
-                        point: lanes.points[other],
-                        radius: ZONE_RADIUS,
-                        speed_limit: 1.,
-                    })?
-                    .remove(0);
+                    let goal = zone_goal(lanes.points[other])?;
                     let changes = players.replace_ai_goals(
                         HOST_SELECTOR as u8,
                         self.persona,
@@ -475,9 +536,13 @@ impl PlayerListener {
                 }
             }
             Step::DragAiBurnoutEnd => {
-                let Some((_, key, Opponent::Burnout)) = run.opponent else {
+                // The burnout goal goes and the arrived state comes in one
+                // frame (E1285 4115.937, outlaw-medium-long 1534.504).
+                let Some((ai, key, stage @ Opponent::Burnout)) = run.opponent.as_mut() else {
                     return Ok(());
                 };
+                *stage = Opponent::Arrived;
+                let (ai, key) = (*ai, *key);
                 ai::append(
                     out,
                     players.replace_ai_goals(
@@ -488,17 +553,6 @@ impl PlayerListener {
                         None,
                     )?,
                 );
-                follow = Some((now_ms + AI_ARRIVED_MS, Step::DragAiArrived));
-            }
-            Step::DragAiArrived => {
-                let Some((ai, _, stage)) = run.opponent.as_mut() else {
-                    return Ok(());
-                };
-                if *stage != Opponent::Burnout {
-                    return Ok(());
-                }
-                *stage = Opponent::Arrived;
-                let ai = *ai;
                 let world = players.objects();
                 for (field, method) in [(lanes.ai_burnout, 1), (lanes.ai_arrived, 0)] {
                     out.rpcs.push(HostRpc::GameMode(content.field_call(
@@ -547,6 +601,11 @@ impl PlayerListener {
                     out.rpcs.push(HostRpc::GameMode(
                         content.field_call(world, game_mode, field, method, p)?,
                     ));
+                }
+                // The opponent's pre-race steps end here: a late goal report,
+                // burnout end or arrival changes nothing from now on.
+                if let Some((_, _, stage)) = run.opponent.as_mut() {
+                    *stage = Opponent::Started;
                 }
                 if let (Some((ai, _, _)), Some(from)) = (run.opponent, opponent) {
                     for (field, method) in [(from, 1), (lanes.ai_start, 0)] {
@@ -600,6 +659,7 @@ impl PlayerListener {
             }
             _ => return Ok(()),
         }
+        sort_deleted(out, mark);
         if let Some((at, step)) = follow {
             state.steps.push_back((at, participant, step));
         }
