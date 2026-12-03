@@ -502,3 +502,86 @@ fn rules_with_installed_extras(installed: &Rules) -> Rules {
     assert!(installed.fine(Action::ObeyingSpeedLimit).no_siren_blip);
     r
 }
+
+/// The installed escape-state and cooldown-state timings (escapegamemodestateprefab
+/// #20, cooldowngamemodestateprefab #5; research note section 11).
+fn escape_state() -> Object {
+    let mut fields: Vec<(&str, Value)> = [
+        ("TimeHiddenUntilCooldown", 4.0),
+        ("TimeBeforeCooldownAllowed", 5.0),
+        ("SurrenderRequestMinTime", 5.0),
+        ("SurrenderRequestMaxTime", 7.0),
+        ("MinSurrenderPromptTime", 4.0),
+        ("BustTime", 4.0),
+        ("BustEscapeTime", 2.0),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k, Value::Float32(v)))
+    .collect();
+    fields.push(("BustingEnabled", Value::Bool(false)));
+    object("EscapeGameModeStateEntityData", fields)
+}
+fn spotting_cooldown() -> Object {
+    let mut o = cooldown();
+    put_field(&mut o, "MinSpottedTime", Value::Float32(0.5));
+    put_field(&mut o, "MaxSpottedTime", Value::Float32(3.0));
+    o
+}
+fn installed_escape_timings() -> EscapeTimings {
+    EscapeTimings {
+        time_hidden_until_cooldown: 4.0,
+        time_before_cooldown_allowed: 5.0,
+        min_spotted_time: 0.5,
+        max_spotted_time: 3.0,
+        surrender_request_min_time: 5.0,
+        surrender_request_max_time: 7.0,
+        min_surrender_prompt_time: 4.0,
+        bust_time: 4.0,
+        bust_escape_time: 2.0,
+        busting_enabled: false,
+    }
+}
+
+#[test]
+fn escape_timings_read_the_escape_and_cooldown_states() {
+    assert_eq!(
+        escape_timings(&escape_state(), &spotting_cooldown()).unwrap(),
+        installed_escape_timings()
+    );
+    // Wrong classes, a missing or negative time and inverted ranges refuse.
+    assert!(escape_timings(&spotting_cooldown(), &escape_state()).is_err());
+    assert!(escape_timings(&escape_state(), &cooldown()).is_err());
+    let mut negative = escape_state();
+    put_field(
+        &mut negative,
+        "TimeHiddenUntilCooldown",
+        Value::Float32(-1.0),
+    );
+    assert!(escape_timings(&negative, &spotting_cooldown()).is_err());
+    let mut inverted = spotting_cooldown();
+    put_field(&mut inverted, "MinSpottedTime", Value::Float32(4.0));
+    assert!(escape_timings(&escape_state(), &inverted).is_err());
+    let mut flag = escape_state();
+    put_field(&mut flag, "BustingEnabled", Value::Float32(0.0));
+    assert!(escape_timings(&flag, &spotting_cooldown()).is_err());
+}
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`; skipped without it).
+#[test]
+fn installed_escape_timings_match_the_content_dump() {
+    let Some(dir) = crate::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index =
+        AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+    assert_eq!(
+        index.pursuit_escape_timings().unwrap(),
+        installed_escape_timings()
+    );
+}
+fn put_field(o: &mut Object, name: &str, value: Value) {
+    match o.fields.0.iter_mut().find(|(n, _)| n == name) {
+        Some((_, v)) => *v = value,
+        None => o.fields.0.push((name.into(), value)),
+    }
+}

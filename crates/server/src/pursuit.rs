@@ -123,6 +123,17 @@ pub enum Refused {
     Time,
 }
 
+/// The pursuit's phase as the host's report rules see it ([`host`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum State {
+    /// Created, not yet active (heat below the activation heat, or the
+    /// surrender prompt still open).
+    Spotted,
+    Active,
+    Cooldown,
+    Ended,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
     Spotted,
@@ -549,6 +560,17 @@ impl Pursuit {
     pub fn heat(&self) -> usize {
         self.heat
     }
+    pub fn state(&self) -> State {
+        match self.phase {
+            Phase::Spotted => State::Spotted,
+            Phase::Active => State::Active,
+            Phase::Cooldown { .. } => State::Cooldown,
+            Phase::Ended => State::Ended,
+        }
+    }
+    pub fn created(&self) -> f64 {
+        self.created
+    }
     pub fn total_fine(&self) -> i64 {
         self.total
     }
@@ -569,5 +591,6 @@ impl Pursuit {
     }
 }
 
+pub mod host;
 #[cfg(test)]
 mod tests;

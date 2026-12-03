@@ -16,7 +16,7 @@ use nfs_content::pursuit::{Curve, Fine, HeatLevelDef, ResultTimings, Tracker};
 /// The installed rules (escapegamemode #16/#22, copslogic #11/#26, cooldown
 /// #5, bustedtestsequence #20); `installed_rules_match_the_constructed_rules`
 /// pins every field these tests use against the installation.
-fn rules() -> Arc<Rules> {
+pub(super) fn rules() -> Arc<Rules> {
     let limits: BTreeMap<Action, (Limit, f32)> = BTreeMap::from([
         (IgnoredSurrender, (Limit::OncePerChase, 0.0)),
         (CopSmash, (Limit::Timer, 5.0)),

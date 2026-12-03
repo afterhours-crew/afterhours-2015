@@ -21,6 +21,7 @@ pub const ESCAPE_GAME_MODE: &str = "gameplay/cops/gamemodes/escapegamemode";
 pub const COPS_LOGIC: &str = "gameplay/cops/copslogic";
 pub const COOLDOWN_STATE: &str = "gameplay/cops/gamemodes/cooldowngamemodestateprefab";
 pub const BUSTED_SEQUENCE: &str = "gameplay/tests/bustedtestsequence";
+pub const ESCAPE_STATE: &str = "gameplay/cops/gamemodes/escapegamemodestateprefab";
 const MAX_LEVELS: usize = 32;
 const MAX_INSTANCES: usize = 8;
 
@@ -564,6 +565,67 @@ pub fn compile(
     })
 }
 
+/// The escape and cooldown states' timings the host applies to the
+/// client's reports (escapegamemodestateprefab `EscapeGameModeState`,
+/// cooldowngamemodestateprefab `CooldownGameModeState`). Content values;
+/// how the native states use them is not traced. The research note's
+/// section 11 matches them to the official rows: the cooldown starts
+/// `time_hidden_until_cooldown` after the last cop the client reported as
+/// seeing the racer lost it, and not before `time_before_cooldown_allowed
+/// + time_hidden_until_cooldown` after the mode's creation; a re-spot
+/// follows a cop's report after between `min_spotted_time` and
+/// `max_spotted_time`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EscapeTimings {
+    pub time_hidden_until_cooldown: f32,
+    pub time_before_cooldown_allowed: f32,
+    pub min_spotted_time: f32,
+    pub max_spotted_time: f32,
+    pub surrender_request_min_time: f32,
+    pub surrender_request_max_time: f32,
+    pub min_surrender_prompt_time: f32,
+    pub bust_time: f32,
+    pub bust_escape_time: f32,
+    pub busting_enabled: bool,
+}
+
+/// Validate and assemble [`EscapeTimings`] from the escape state and the
+/// cooldown state.
+pub fn escape_timings(escape: &Object, cooldown: &Object) -> Result<EscapeTimings, Error> {
+    if escape.class != "EscapeGameModeStateEntityData"
+        || cooldown.class != "CooldownGameModeStateEntityData"
+    {
+        return Err(bad("pursuit escape timings class"));
+    }
+    let seconds = |o: &Object, name: &str| -> Result<f32, Error> {
+        let v = float(o, name)?;
+        if v < 0. {
+            return Err(bad(&format!("pursuit negative time {name}")));
+        }
+        Ok(v)
+    };
+    let t = EscapeTimings {
+        time_hidden_until_cooldown: seconds(escape, "TimeHiddenUntilCooldown")?,
+        time_before_cooldown_allowed: seconds(escape, "TimeBeforeCooldownAllowed")?,
+        min_spotted_time: seconds(cooldown, "MinSpottedTime")?,
+        max_spotted_time: seconds(cooldown, "MaxSpottedTime")?,
+        surrender_request_min_time: seconds(escape, "SurrenderRequestMinTime")?,
+        surrender_request_max_time: seconds(escape, "SurrenderRequestMaxTime")?,
+        min_surrender_prompt_time: seconds(escape, "MinSurrenderPromptTime")?,
+        bust_time: seconds(escape, "BustTime")?,
+        bust_escape_time: seconds(escape, "BustEscapeTime")?,
+        busting_enabled: field(escape, "BustingEnabled")?
+            .as_bool()
+            .ok_or_else(|| bad("pursuit BustingEnabled"))?,
+    };
+    if t.min_spotted_time > t.max_spotted_time
+        || t.surrender_request_min_time > t.surrender_request_max_time
+    {
+        return Err(bad("pursuit escape timing ranges"));
+    }
+    Ok(t)
+}
+
 /// A heat-instance range, validated.
 pub fn heat_range(o: &Object) -> Result<HeatRange, Error> {
     if o.class != "PursuitHeatInstanceEntityData" {
@@ -605,6 +667,16 @@ impl AssetIndex {
             one(&logic, "PursuitHeatManagerEntityData")?,
             one(&cooldown, "CooldownGameModeStateEntityData")?,
             one(&result, "PursuitResultControllerEntityData")?,
+        )
+    }
+
+    /// The escape and cooldown states' timings ([`EscapeTimings`]).
+    pub fn pursuit_escape_timings(&mut self) -> Result<EscapeTimings, Error> {
+        let escape = self.assets.objects(ESCAPE_STATE)?.to_vec();
+        let cooldown = self.assets.objects(COOLDOWN_STATE)?.to_vec();
+        escape_timings(
+            one(&escape, "EscapeGameModeStateEntityData")?,
+            one(&cooldown, "CooldownGameModeStateEntityData")?,
         )
     }
 
