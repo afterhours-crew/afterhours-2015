@@ -1075,3 +1075,93 @@ fn the_start_frame_leaves_a_named_sound_and_a_retire_with_records() {
         .expect("the retire's own section");
     assert!(own.records.iter().any(|r| r.id == acquisition));
 }
+
+/// E1288 R3, R8: the countdown frame's calls (the intro-state leave,
+/// Countdown `m0` and the race clock, Countdown `m2`) go in the countdown
+/// frame or later, never ahead of it, also when earlier output still waits
+/// in the session. Before, they named only objects the client held, so the
+/// session sent them ahead of a waiting departure's sections, a frame before
+/// the countdown frame that clears the Actor's intro goals: the client got
+/// the race clock while the intro goal still drove the car (seen on the
+/// third race of one session, behind an opponent departure).
+#[test]
+fn countdown_calls_never_leave_ahead_of_the_countdown_frame_behind_a_backlog() {
+    use crate::net::players::{returning, test_wire};
+    use nfs_world::session::REPLICATION_INTERVAL_MS;
+    let mut h = ai::harness();
+    let intro = intro_played(&mut h);
+    let (mut host, mut clock) = test_wire::session_with_world(&h.listener);
+    // A world AI departure produced one tick before the intro's completion:
+    // its calls with an empty section, then two more sections, each an entry
+    // (official shape of a departure: calls, records, deletions). Here the
+    // later two change only the race scene, which no countdown call names.
+    let telemetry = h.race().logics[&Logic::Telemetry];
+    let scene = h.scene();
+    let mut record = h
+        .world()
+        .snapshot()
+        .into_iter()
+        .find(|r| r.id == scene)
+        .unwrap();
+    record.initial = None;
+    let change = packed(vec![record], Vec::new());
+    h.listener
+        .outbound
+        .push_entry((returning::empty_section(), vec![telemetry_fire(telemetry)]));
+    h.listener.outbound.push_entry((change.clone(), Vec::new()));
+    h.listener.outbound.push_entry((change, Vec::new()));
+    test_wire::flush(&mut h.listener, &mut host).unwrap();
+    assert_eq!(host.replication_progress().1, 3);
+    clock += REPLICATION_INTERVAL_MS;
+    host.poll(clock);
+    assert_eq!(
+        host.replication_progress().1,
+        2,
+        "the departure's calls left"
+    );
+    let (published, waiting) = host.rpc_progress();
+    let published_before = published + waiting;
+
+    // The intro completes one tick later: the countdown frame and its calls.
+    h.listener.event_state.inputs.push_back(h.completed(intro));
+    h.listener.advance_events(3_100).unwrap();
+    let countdown = h.race().sequence.unwrap().1;
+    let countdown_state = h.content.state(Gm::Countdown) as u16;
+    let calls: Vec<HostRpc> = h.listener.outbound.rpcs.iter().copied().collect();
+    assert!(
+        calls.iter().any(|r| matches!(r, HostRpc::GameMode(c)
+            if c.selector == countdown_state && c.method == 2)),
+        "the race clock is among the frame's calls: {calls:?}"
+    );
+    assert!(
+        h.listener.outbound.sections.iter().any(|s| s
+            .records
+            .iter()
+            .any(|r| r.id == countdown && r.initial.is_some())),
+        "the countdown frame creates the countdown"
+    );
+    test_wire::flush(&mut h.listener, &mut host).unwrap();
+    assert_eq!(h.listener.outbound.len(), (0, 0, 0));
+    // The session number of the countdown frame's last section.
+    let (sent, waiting) = host.replication_progress();
+    let countdown_frame = sent + waiting;
+    assert!(
+        waiting > 2,
+        "the backlog is still ahead of the countdown frame"
+    );
+    for _ in 0..32 {
+        clock += REPLICATION_INTERVAL_MS;
+        host.poll(clock);
+        let (sections_sent, _) = host.replication_progress();
+        let (calls_sent, calls_waiting) = host.rpc_progress();
+        assert!(
+            calls_sent <= published_before || sections_sent >= countdown_frame,
+            "a countdown call left with section {sections_sent}, ahead of the countdown frame {countdown_frame}"
+        );
+        if calls_waiting == 0 && host.replication_progress().1 == 0 {
+            break;
+        }
+    }
+    assert_eq!(host.rpc_progress(), (published_before + calls.len(), 0));
+    assert_eq!(host.replication_progress().1, 0);
+}

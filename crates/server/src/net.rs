@@ -1301,7 +1301,14 @@ fn flush_owned(
                     rpcs_open = false;
                     continue;
                 };
-                match host.queue_rpc(reply) {
+                // A following call keeps its place behind the sections it
+                // followed here in the session as well (`players::outbound`).
+                let queued = if listener.outbound.rpcs.front_follows() {
+                    host.queue_rpc_after_replication(reply)
+                } else {
+                    host.queue_rpc(reply)
+                };
+                match queued {
                     Ok(()) => listener.rpc_sent(),
                     Err(nfs_world::session::Error::Application(application::Error::Window)) => {
                         rpcs_open = false;

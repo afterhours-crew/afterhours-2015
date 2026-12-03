@@ -373,6 +373,8 @@ enum Made {
     Section(Section),
     Entry,
     Rpc(u16),
+    /// A call queued with `extend_rpcs_after_sections`.
+    Following(u16),
 }
 
 #[test]
@@ -398,7 +400,7 @@ fn ordering_property_holds_for_seeded_interleavings() {
                 }
                 let id = known[random.below(known.len() as u64) as usize];
                 let t = tag(made.len());
-                let item = match random.below(6) {
+                let item = match random.below(7) {
                     0 => {
                         let mut s = section(vec![snapshot(id)], vec![]);
                         s.float_bits = Some(t);
@@ -431,6 +433,10 @@ fn ordering_property_holds_for_seeded_interleavings() {
                         outbound.push_entry((s, vec![fire(id, t)]));
                         Made::Entry
                     }
+                    5 => {
+                        outbound.extend_rpcs_after_sections([fire(id, t)]);
+                        Made::Following(id)
+                    }
                     _ => {
                         outbound.push_rpc(fire(id, t));
                         Made::Rpc(id)
@@ -439,7 +445,7 @@ fn ordering_property_holds_for_seeded_interleavings() {
                 let stamp = match &item {
                     Made::Section(_) => outbound.sections.back_stamp(),
                     Made::Entry => outbound.entries.back_stamp(),
-                    Made::Rpc(_) => outbound.rpcs.back_stamp(),
+                    Made::Rpc(_) | Made::Following(_) => outbound.rpcs.back_stamp(),
                 }
                 .unwrap();
                 made.push((stamp, item));
@@ -500,17 +506,21 @@ fn ordering_property_holds_for_seeded_interleavings() {
                 }
                 let required = match (item_a, item_b) {
                     // A call follows every earlier entry and every earlier
-                    // non-snapshot section touching it.
-                    (Made::Entry, Made::Rpc(_)) => true,
+                    // non-snapshot section touching it; a following call
+                    // every earlier section and entry.
+                    (Made::Entry, Made::Rpc(_) | Made::Following(_)) => true,
+                    (Made::Section(_), Made::Following(_)) => true,
                     (Made::Section(s), Made::Rpc(id)) => {
                         !snapshot_only(s) && touched(s, &[*id]) == vec![*id]
                     }
                     // An entry follows every earlier call; a non-snapshot
                     // section every earlier call naming what it changes.
-                    (Made::Rpc(_), Made::Entry) => true,
-                    (Made::Rpc(id), Made::Section(s)) => !snapshot_only(s) && changes(s, &[*id]),
+                    (Made::Rpc(_) | Made::Following(_), Made::Entry) => true,
+                    (Made::Rpc(id) | Made::Following(id), Made::Section(s)) => {
+                        !snapshot_only(s) && changes(s, &[*id])
+                    }
                     // Sections and entries keep one FIFO; calls theirs.
-                    (Made::Rpc(_), Made::Rpc(_)) => true,
+                    (Made::Rpc(_) | Made::Following(_), Made::Rpc(_) | Made::Following(_)) => true,
                     (Made::Section(_) | Made::Entry, Made::Section(_) | Made::Entry) => true,
                 };
                 if required {
@@ -815,4 +825,50 @@ fn a_held_notification_is_reported_once_with_its_age_and_blocker() {
     listener.report_long_wait(1);
     assert_eq!(listener.long_wait.1, 1);
     assert_eq!(listener.loop_load().oldest_entry_ms, None);
+}
+
+#[test]
+fn a_following_call_waits_for_earlier_unrelated_sections_here_and_in_the_session() {
+    // The ordinary call of `rpc_overtakes_an_earlier_unrelated_lifecycle_
+    // section_while_the_session_is_full`, queued as following: it names a
+    // long-lived object only, yet waits for the section produced before it.
+    let mut b = Bench::new();
+    b.fill_session();
+    let (_, creation) = b.creation();
+    b.listener.outbound.push_section(creation);
+    b.listener
+        .outbound
+        .extend_rpcs_after_sections([fire(b.scenes[0], 7)]);
+    assert_eq!(
+        b.listener.outbound.rpc_blocker().unwrap().kind,
+        "followed section"
+    );
+    b.flush();
+    assert_eq!(b.listener.outbound.len(), (1, 0, 1), "both wait here");
+    assert_eq!(b.host.rpc_progress().1, 0);
+    let mut creation_frame = None;
+    let mut sent_in = None;
+    for _ in 0..80 {
+        let events = b.poll();
+        if notifications(&events) > 0 {
+            sent_in = Some(b.host.replication_progress().0);
+            break;
+        }
+        let queued = b.listener.outbound.sections.len();
+        b.flush();
+        if creation_frame.is_none() && queued == 1 && b.listener.outbound.sections.is_empty() {
+            // Its position among frames sent by this session.
+            let (sent, waiting) = b.host.replication_progress();
+            creation_frame = Some(sent + waiting);
+            // A later unrelated section does not hold the call.
+            let filler = b.change(b.scenes[5]);
+            b.listener.outbound.push_section(filler);
+        }
+    }
+    let (creation_frame, sent_in) = (creation_frame.unwrap(), sent_in.unwrap());
+    assert_eq!(
+        sent_in, creation_frame,
+        "the call rides with the section it follows, not ahead of it nor after the later one"
+    );
+    assert_eq!(b.listener.outbound.rpcs.len(), 0);
 }

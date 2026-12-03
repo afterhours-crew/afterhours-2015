@@ -1925,7 +1925,7 @@ fn waiting_rpc_preserves_its_motion_boundary_without_disabling_later_coalescing(
     host.queue_replication(snapshot(1, 121)).unwrap();
     host.queue_replication(snapshot(1, 122)).unwrap();
     assert_eq!(host.replication_progress(), (0, 3));
-    assert_eq!(host.rpc_queue, [callback, callback]);
+    assert_eq!(host.rpc_queue, [(callback, 0), (callback, 0)]);
     assert_eq!(
         host.replication_queue[2].0.records,
         snapshot(1, 122).records
@@ -3668,4 +3668,5 @@ fn queued_replication_bits_measure_what_the_host_admits() {
 }
 
 mod file_order;
+mod following;
 mod loading;

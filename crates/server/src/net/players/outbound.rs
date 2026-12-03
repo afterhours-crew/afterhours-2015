@@ -17,7 +17,13 @@
 //!   every earlier notification naming an object it changes or deletes, and
 //!   an entry waits for every earlier notification;
 //! - snapshot sections (plain motion and maps) never block and never wait
-//!   for notifications.
+//!   for notifications;
+//! - a following notification ([`Outbound::extend_rpcs_after_sections`])
+//!   also waits for every earlier section and entry, and the session sends
+//!   it in the frame of the last section queued before it or later
+//!   (`Host::queue_rpc_after_replication`): it depends on what those
+//!   sections change without naming it (the countdown frame's calls, E1288
+//!   R3, R8).
 //!
 //! Production order is counted in flush epochs: everything produced between
 //! two flushes is ordered as the flush has always taken it, sections, then
@@ -101,6 +107,9 @@ pub(in crate::net) struct Stamped<T> {
     /// it is queued; empty for sections and entries. Items are never changed
     /// in place except sections (`Lane::back_mut`), so it stays current.
     objects: Box<[u16]>,
+    /// A call that follows every earlier section and entry (see the module
+    /// comment); false for sections and entries.
+    follows: bool,
     item: T,
 }
 
@@ -196,6 +205,11 @@ impl Lane<HostRpc> {
             .iter()
             .map(|stamped| (stamped.stamp, &*stamped.objects))
     }
+    /// Whether the front call follows the sections produced before it
+    /// ([`Outbound::extend_rpcs_after_sections`]).
+    pub(in crate::net) fn front_follows(&self) -> bool {
+        self.items.front().is_some_and(|stamped| stamped.follows)
+    }
 }
 impl<T> std::ops::Index<usize> for Lane<T> {
     type Output = T;
@@ -266,6 +280,7 @@ impl Outbound {
             stamp,
             at_ms: self.clock_ms,
             objects: Box::default(),
+            follows: false,
             item,
         }
     }
@@ -338,6 +353,22 @@ impl Outbound {
     pub(in crate::net) fn extend_rpcs(&mut self, rpcs: impl IntoIterator<Item = HostRpc>) {
         for rpc in rpcs {
             self.push_rpc(rpc);
+        }
+    }
+    /// Queue calls that depend on the sections produced before them without
+    /// naming what those sections change: each waits for every earlier
+    /// section and entry here, and the session sends it in the frame of the
+    /// last section queued before it or later, never ahead of one
+    /// (`Host::queue_rpc_after_replication`).
+    pub(in crate::net) fn extend_rpcs_after_sections(
+        &mut self,
+        rpcs: impl IntoIterator<Item = HostRpc>,
+    ) {
+        for rpc in rpcs {
+            self.push_rpc(rpc);
+            if let Some(stamped) = self.rpcs.items.back_mut() {
+                stamped.follows = true;
+            }
         }
     }
     pub(in crate::net) fn push_entry(&mut self, entry: (Section, Vec<HostRpc>)) {
@@ -478,6 +509,15 @@ impl Outbound {
                 stamp: entry,
                 kind: "entry",
                 touched: Vec::new(),
+            });
+        }
+        if self.rpcs.front_follows()
+            && let Some(section) = self.sections.front_stamp().filter(|&at| at < stamp)
+        {
+            return Some(Blocker {
+                stamp: section,
+                kind: "followed section",
+                touched: touched(&self.sections[0], objects),
             });
         }
         self.sections.stamped().find_map(|(at, section)| {

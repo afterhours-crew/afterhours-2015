@@ -609,7 +609,10 @@ pub struct Host {
     /// new tail is queued, reports on that side may batch while the RPC waits.
     motion_tail_open: bool,
     max_replication_frame_bits: usize,
-    rpc_queue: std::collections::VecDeque<crate::participants::HostRpc>,
+    /// Waiting notifications, each with the count of sections it follows:
+    /// it leaves in the frame of the last of them or later
+    /// (`queue_rpc_after_replication`); 0 for an ordinary notification.
+    rpc_queue: std::collections::VecDeque<(crate::participants::HostRpc, usize)>,
     rpc_sent: usize,
     files: [Option<files::Outgoing>; 2],
     /// Objects the client is told to report movement for (selector 0).
@@ -836,6 +839,30 @@ impl Host {
     }
 
     pub fn queue_rpc(&mut self, reply: crate::participants::HostRpc) -> Result<(), Error> {
+        self.queue_rpc_following(reply, 0)
+    }
+
+    /// Queue a notification that follows every section queued so far: it
+    /// leaves in the frame of the last of them or in a later frame, never
+    /// ahead of one of them. An ordinary notification naming only objects
+    /// the client holds may ride ahead of earlier unrelated sections (the
+    /// eager prefix of `replication`); this one depends on what those
+    /// sections change even though it does not name it. The official host
+    /// sends the countdown frame's calls in that frame or later, never
+    /// before it (E1288 R3, R8).
+    pub fn queue_rpc_after_replication(
+        &mut self,
+        reply: crate::participants::HostRpc,
+    ) -> Result<(), Error> {
+        let follows = self.replication_sent + self.replication_queue.len();
+        self.queue_rpc_following(reply, follows)
+    }
+
+    fn queue_rpc_following(
+        &mut self,
+        reply: crate::participants::HostRpc,
+        follows: usize,
+    ) -> Result<(), Error> {
         if self.stage() == StageName::Closed {
             return Err(Error::Stage);
         }
@@ -843,7 +870,7 @@ impl Host {
             return Err(Error::Application(application::Error::Window));
         }
         self.validate_rpc(reply)?;
-        self.rpc_queue.push_back(reply);
+        self.rpc_queue.push_back((reply, follows));
         self.motion_tail_open = false;
         Ok(())
     }
@@ -1549,23 +1576,27 @@ impl Host {
             // Send notifications for objects already held by the client ahead
             // of these records, so continuous replication cannot starve them.
             // Queue order is kept: the prefix up to the first notification
-            // that names an unsent object, as far as the frame bound allows.
+            // that names an unsent object or follows a section still behind
+            // this one, as far as the frame bound allows.
             let mut before = before.clone();
             let mut eager = 0;
             if before.is_empty() && chunks.is_empty() {
-                for reply in &self.rpc_queue {
+                // This frame's section is number `replication_sent + 1`.
+                let head = self.replication_sent + 1;
+                for &(reply, follows) in &self.rpc_queue {
                     if eager == MAX_EAGER_NOTIFICATIONS
+                        || follows > head
                         || !names_held(
                             &self.sent_objects,
                             &self.retired_participants,
                             &self.scene_keys,
-                            *reply,
+                            reply,
                             self.rpc_sent + eager,
                         )
                     {
                         break;
                     }
-                    before.push(*reply);
+                    before.push(reply);
                     eager += 1;
                 }
             }
@@ -1684,14 +1715,14 @@ impl Host {
             }
             return;
         }
+        // Every section has been sent here, so every notification may leave.
         if !self.rpc_queue.is_empty() {
             let count = self.rpc_queue.len().min(15);
             let builder = reliable(
                 self.rpc_queue
                     .iter()
                     .take(count)
-                    .copied()
-                    .map(rpc_message)
+                    .map(|&(reply, _)| rpc_message(reply))
                     .collect(),
                 world.next_ex_sequence,
             );

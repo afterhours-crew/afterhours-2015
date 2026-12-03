@@ -459,6 +459,11 @@ struct Out {
     /// Score logics retired by an outro in this event pass.
     finished_scores: Vec<u16>,
     rpcs: Vec<HostRpc>,
+    /// The first of `rpcs` that follows the pass's sections, with every call
+    /// after it: it leaves in the frame of the pass's last section or later,
+    /// never ahead of it, even when it names none of their objects (the
+    /// countdown frame's calls, `event_intro_done`).
+    follow_from: Option<usize>,
     entries: Vec<(Section, Vec<HostRpc>)>,
     messages: Vec<nfs_world::content::Message>,
     registrations: Option<crate::vehicle_content::registrations::Registry>,
@@ -1404,7 +1409,10 @@ impl PlayerListener {
             self.cooldown_speedwalls.insert(cooldown, progress);
             self.outbound.push_section(section);
         }
-        self.outbound.extend_rpcs(out.rpcs);
+        let mut rpcs = out.rpcs;
+        let following = rpcs.split_off(out.follow_from.unwrap_or(rpcs.len()).min(rpcs.len()));
+        self.outbound.extend_rpcs(rpcs);
+        self.outbound.extend_rpcs_after_sections(following);
         self.queue_entries(out.entries);
         let barrier = self.outbound.barrier();
         // A restart's relocation follows this pass's output (`restart`).
@@ -3076,7 +3084,15 @@ impl PlayerListener {
         // The human's route goal and the pacing group, with or without
         // opponents (E1288 R6), after the Actor's release above.
         self.event_route_start(content, players, participant, race, now_ms, out)?;
-        // The human's calls come before the opponents' (E1288 R8).
+        // The human's calls come before the opponents' (E1288 R8). They go
+        // in the countdown frame or later, never ahead of it (E1288 R3, R8;
+        // official MRO time trial: frame 2847.279, calls 2847.478): the race
+        // clock must not reach the client while the Actor still lists the
+        // intro goals this frame releases. They name only the game mode and
+        // participant, which the client already holds, so only an explicit
+        // dependency keeps them behind the frame when earlier output still
+        // waits (a departure one tick before, the third race of a session).
+        out.follow_from.get_or_insert(out.rpcs.len());
         let intro_state = content.spawner(content.intro_sequence())?;
         let world = players.objects();
         let p = Some(participant);
