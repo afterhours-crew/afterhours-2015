@@ -2249,7 +2249,19 @@ impl PlayerListener {
             .remove(0);
         let game_mode = gm_record.id;
         let mut creations = Vec::new();
-        let first = Logic::present(content.family(), &[Logic::Sound, Logic::Intro]);
+        // A touge's participant set is created with the intro and goes at
+        // its end (official MRO runs 1-6, outlaw touge 002 and Amy touge 010:
+        // addsetparticipantnoevent beside genericintroparticipantlogic in
+        // the mode's frame, deleted with it in the countdown frame); the
+        // other families create theirs in the countdown frame (E1288 R5).
+        let first = if content.family().holds_at_line() {
+            Logic::present(
+                content.family(),
+                &[Logic::Sound, Logic::AddSet(0), Logic::Intro],
+            )
+        } else {
+            Logic::present(content.family(), &[Logic::Sound, Logic::Intro])
+        };
         for &logic in &first {
             let (name, occurrence) = logic
                 .name(content.family())
@@ -3060,6 +3072,10 @@ impl PlayerListener {
         )?;
         let mut gone = vec![intro];
         gone.extend(race.logics.remove(&Logic::Intro));
+        let touge = content.family().holds_at_line();
+        if touge {
+            gone.extend(race.logics.remove(&Logic::AddSet(0)));
+        }
         players.remove_entities(&gone)?;
         let goals = std::mem::take(&mut race.goals);
         release_goals(players, self.persona, participant, goals, out);
@@ -3070,8 +3086,9 @@ impl PlayerListener {
         race.sequence = Some((Sequence::Countdown, countdown, stopping));
         race.phase = Phase::Countdown;
         out.records.push(record);
-        // The race logics exist in the countdown frame (E1288 R5).
-        let logics = Logic::present(
+        // The race logics exist in the countdown frame (E1288 R5); a touge's
+        // participant set went with its intro.
+        let logics: Vec<Logic> = Logic::present(
             content.family(),
             &[
                 Logic::AddSet(0),
@@ -3080,7 +3097,10 @@ impl PlayerListener {
                 Logic::ResultTracking,
                 Logic::DrivingStyle,
             ],
-        );
+        )
+        .into_iter()
+        .filter(|l| !(touge && *l == Logic::AddSet(0)))
+        .collect();
         let mut creations = Vec::with_capacity(logics.len());
         for &logic in &logics {
             let (name, occurrence) = logic
@@ -3321,14 +3341,20 @@ impl PlayerListener {
             p,
             Arguments::time(deadline),
         )?);
-        // The human's sprint and time-trial checkpoint refresh the DNF
-        // deadline before announcing that crossing (including the finish).
-        if racer == participant
+        if content.family().holds_at_line() {
+            // A touge announces no crossing (official: no Waypoints m2 in
+            // MRO runs 1-6, the outlaw touge 002, Amy touge 010 and
+            // drift-prestige runs 1-3, against a DNF refresh per crossing);
+            // its DNF refresh goes alone.
+            out.rpcs.push(dnf);
+        } else if racer == participant
             && matches!(
                 content.family(),
                 event_logic::Family::Sprint | event_logic::Family::TimeTrial
             )
         {
+            // The human's sprint and time-trial checkpoint refresh the DNF
+            // deadline before announcing that crossing (including the finish).
             out.rpcs.extend([dnf, waypoint]);
         } else {
             out.rpcs.extend([waypoint, dnf]);
@@ -3417,10 +3443,21 @@ impl PlayerListener {
         race.phase = Phase::Outro;
         race.deadline = None;
         // The category totals the race's driving-style session wrote; a
-        // touge's were taken at the human's holding entry, where that
-        // session ended (`touge`).
-        let held = race.holding.as_mut().and_then(|h| h.properties.take());
-        let properties = held.unwrap_or_else(|| self.event_scoring_properties(participant));
+        // touge's human session retired after its holding entry, and the
+        // results present what that retire banked (`touge`).
+        let properties = match race.holding.as_ref().and_then(|h| h.style) {
+            Some(style) => self
+                .event_banked_properties(participant, style, now_ms)
+                .unwrap_or_else(|| {
+                    tracing::warn!(
+                        participant,
+                        style,
+                        "touge results without the driving-style bank; categories absent"
+                    );
+                    BTreeMap::new()
+                }),
+            None => self.event_scoring_properties(participant),
+        };
         let snapshots: Vec<_> = race
             .progress
             .as_ref()

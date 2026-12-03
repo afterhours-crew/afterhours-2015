@@ -58,6 +58,14 @@ struct Touge {
     run: Run,
     now: u64,
     members: Vec<(u16, u16)>,
+    /// The game-mode calls and fires of every `cross_all` crossing.
+    crossings: Vec<Sent>,
+    /// The intro: the logics the mode's start frame created (in order), the
+    /// race logics at the start, and what went from the intro's end to the
+    /// countdown.
+    started: Vec<u16>,
+    intro_logics: BTreeMap<Logic, u16>,
+    intro_ended: Vec<u16>,
 }
 
 fn race_touge(
@@ -75,8 +83,9 @@ fn race_touge(
     let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
         .area
         .clone();
-    step(&mut h, vec![logic(START, area[1])], &mut run, &mut now);
+    let started = step(&mut h, vec![logic(START, area[1])], &mut run, &mut now).created();
     assert_eq!(h.race().phase, Phase::Intro);
+    let intro_logics = h.race().logics.clone();
     step(&mut h, vec![], &mut run, &mut now);
     now += 10_400;
     let intro = h.race().sequence.unwrap().1;
@@ -87,8 +96,8 @@ fn race_touge(
         &mut now,
     );
     let input = h.completed(intro);
-    step(&mut h, vec![input], &mut run, &mut now);
-    step(&mut h, vec![], &mut run, &mut now);
+    let mut intro_ended = step(&mut h, vec![input], &mut run, &mut now).deleted();
+    intro_ended.extend(step(&mut h, vec![], &mut run, &mut now).deleted());
     let countdown = h.race().sequence.unwrap().1;
     let input = h.completed(countdown);
     step(&mut h, vec![input], &mut run, &mut now);
@@ -112,6 +121,10 @@ fn race_touge(
         run,
         now,
         members,
+        crossings: Vec::new(),
+        started,
+        intro_logics,
+        intro_ended,
     }
 }
 
@@ -124,7 +137,9 @@ impl Touge {
         for i in 0..n {
             let seconds = start + 10. * (i + 1) as f64;
             let input = vehicle_crossing(&self.h, vehicle, i, seconds);
-            last = Some(step(&mut self.h, vec![input], &mut self.run, &mut self.now));
+            let delivered = step(&mut self.h, vec![input], &mut self.run, &mut self.now);
+            self.crossings.extend(sent(&self.h, &delivered));
+            last = Some(delivered);
         }
         last.unwrap()
     }
@@ -151,25 +166,61 @@ impl Touge {
     }
 }
 
+/// E1285 row 74752 (`scoring::hosted_tests::SLIDE`): speed (m/s) and slip
+/// angle (rad) of a drifting car.
+const SLIDE: (f32, f32) = (10.973_022, 0.462_644_43);
+
 /// Run the event's driving-style session beside the installed score logic,
-/// as a race does: its category totals feed the results.
+/// as a race does, and slide in it until the crossing: its drift chain is
+/// still open when the session retires (lane run 2 won-touge-014: nothing
+/// in the results categories at the holding entry, 4,044 style banked by
+/// the retire 5 ms later).
 fn driving_style_session(t: &mut Touge, scoring: &crate::scoring::Content) {
     use crate::net::players::scoring::Entity;
+    use nfs_world::scoring::interpreter::{Inputs, Vehicle};
     let which = scoring.event_kind(t.h.content.record_id()).unwrap();
     let ghost = t.h.race().logics[&Logic::DrivingStyle];
-    let inputs = nfs_world::scoring::interpreter::Inputs {
+    let car = t.h.car;
+    let inputs = |speed: Option<f32>, now: f64| Inputs {
         participant: u64::from(t.h.participant),
-        vehicle: None,
+        vehicle: speed.map(|speed| {
+            let mut vehicle = Vehicle::from_motion(
+                u32::from(car),
+                &nfs_world::replication::vehicle::chassis::Motion {
+                    identity: 0,
+                    revision: 0,
+                    position: [0., 0., 0.],
+                    quaternion: [0., 0., 0., 1.],
+                    velocity: [speed * SLIDE.1.sin(), 0., speed * SLIDE.1.cos()],
+                    angular_velocity: [0., 0., 0.],
+                },
+            )
+            .unwrap();
+            vehicle.airborne = Some(false);
+            vehicle.state_3c230e35 = Some(false);
+            vehicle
+        }),
         others: vec![],
         participants: vec![],
         road: None,
         stats: None,
-        now: 5.0,
-        time_scale: 1.0,
+        now,
+        time_scale: crate::scoring::TIME_SCALE,
     };
-    let (session, _) = scoring
-        .start(which, &inputs, &t.h.listener.scoring_state.delays)
+    let (mut session, _) = scoring
+        .start(
+            which,
+            &inputs(None, 5.0),
+            &t.h.listener.scoring_state.delays,
+        )
         .unwrap();
+    // 9 m/s, then the slide through 10 m/s for 4 s (30 Hz walks).
+    for walk in 0..130u32 {
+        let speed = if walk < 10 { 9. } else { SLIDE.0 };
+        session
+            .tick(1. / 30., &inputs(Some(speed), 5.0 + f64::from(walk) / 30.))
+            .unwrap();
+    }
     let live =
         t.h.listener
             .scoring_state
@@ -202,9 +253,12 @@ fn touge_content(
 /// deletes the restart, leave, driving-style and score logics and sends
 /// Waypoints m1, Holding m0 and the game mode's event 2 on entity 8 (the
 /// entry frame of MRO run 1 at 241.845 s; this host enters in the final
-/// crossing's frame, officially 0.5 s later from an untraced trigger), and
-/// keeps the human's category totals for the results, since its sessions
-/// retire before the timer. 5.0 s later the results frame creates the
+/// crossing's frame, officially 0.5 s later from an untraced trigger). The
+/// human's driving-style
+/// session retires after the entry, its root disable banking the open drift
+/// chain, and the results present those categories and add them to the
+/// total REP, whether the retire ran before the timer or not. 5.0 s later
+/// the results frame creates the
 /// participant set, restart, leave, awards and results logics and the outro
 /// in that order, deletes the holding logic, and sends each AI's Waypoints
 /// m1 and outro m0 in spawn order, then the human's Holding m1 and outro m0
@@ -227,7 +281,12 @@ fn a_touge_line_crossing_holds_then_places_by_score_in_the_official_order() {
             .scoring(crate::scoring::Content::new(installed.scoring.clone()).unwrap())
             .unwrap(),
     );
-    for (human, place, (cash, rep)) in [(186_130, 1, (4_000, 13_500)), (10_374, 5, (500, 1_500))] {
+    // The first touge's session retires in a scoring pass before the timer
+    // (the server's order); the second is still live at the timer.
+    for (human, place, (cash, rep), retired) in [
+        (186_130, 1, (4_000, 13_500), true),
+        (10_374, 5, (500, 1_500), false),
+    ] {
         let content = touge_content(&prepared, "gameplay/gamemodes/touge_014_nar");
         let opponents = vec![46_543, 45_469, 39_887, 39_042];
         let mut t = race_touge(
@@ -245,22 +304,80 @@ fn a_touge_line_crossing_holds_then_places_by_score_in_the_official_order() {
             race.logics[&Logic::Score],
         );
         driving_style_session(&mut t, &scoring);
+        // The drift chain is open: the results categories are still empty,
+        // and only the root disable that retires the session banks it.
+        let presented: Vec<_> =
+            t.h.content
+                .presented_properties()
+                .into_iter()
+                .cloned()
+                .collect();
+        let live = t.h.listener.event_scoring_properties(human_id);
+        assert!(!live.is_empty(), "the session's totals");
+        assert!(
+            presented
+                .iter()
+                .all(|p| live.get(p).copied().unwrap_or(0) == 0),
+            "{live:?}"
+        );
+        let banked = {
+            let entity = t.h.listener.scoring_state.live[&human_id]
+                .entities
+                .iter()
+                .find(|e| e.ghost == style)
+                .unwrap();
+            let program = scoring.program(entity.which).unwrap();
+            let root = program
+                .nodes
+                .iter()
+                .position(|n| n.class == "ParticipantLogicEntityData")
+                .unwrap() as u16;
+            let mut session = entity.session.clone();
+            let inputs = nfs_world::scoring::interpreter::Inputs {
+                participant: u64::from(human_id),
+                vehicle: None,
+                others: vec![],
+                participants: vec![],
+                road: None,
+                stats: None,
+                now: t.now as f64 / 1000.,
+                time_scale: crate::scoring::TIME_SCALE,
+            };
+            session
+                .event(root, crate::net::players::scoring::ROOT_DISABLED, &inputs)
+                .unwrap();
+            scoring
+                .event_properties_for(entity.which, &session)
+                .unwrap()
+        };
+        let categories: i32 = presented
+            .iter()
+            .map(|p| banked.get(p).copied().unwrap_or(0))
+            .sum();
+        assert!(
+            categories > 0,
+            "the retire banks the open chain: {banked:?}"
+        );
         let car = t.h.car;
-        let before = t.h.listener.event_scoring_properties(human_id);
-        assert!(!before.is_empty(), "the score session's totals");
         let delivered = t.cross_all(car);
         let holding = t.h.race().logics[&Logic::Holding];
-        // The human's totals are kept at its entry: its sessions retire on
-        // the next scoring pass, before the timer.
-        assert_eq!(
-            t.h.race().holding.as_ref().unwrap().properties.as_ref(),
-            Some(&before)
-        );
-        t.h.listener.advance_scoring(t.now).unwrap();
-        assert!(
-            t.h.listener.event_scoring_properties(human_id).is_empty(),
-            "the human's sessions retired after the entry"
-        );
+        if retired {
+            // Its sessions retire on the next scoring pass, whose root
+            // disable banks the chain as its own credit.
+            t.h.listener.advance_scoring(t.now).unwrap();
+            assert!(
+                t.h.listener.event_scoring_properties(human_id).is_empty(),
+                "the human's sessions retired after the entry"
+            );
+            let bank =
+                t.h.listener
+                    .scoring_state
+                    .pending_awards
+                    .iter()
+                    .find(|a| a.event.is_none())
+                    .unwrap();
+            assert_eq!(bank.credit.total, categories);
+        }
         assert!(delivered.created().contains(&holding));
         let deleted = delivered.deleted();
         for ghost in [restart, leave, style, score] {
@@ -313,17 +430,151 @@ fn a_touge_line_crossing_holds_then_places_by_score_in_the_official_order() {
         let finish = race.finish.unwrap();
         assert_eq!((finish.position, finish.score), (place, Some(human)));
         assert_eq!(finish.participants, 5);
-        // The results and awards were built from the entry's totals (the
-        // finish consumed them), not from the retired sessions.
-        assert!(race.holding.as_ref().unwrap().properties.is_none());
         let award = t.h.listener.scoring_state.pending_awards.back().unwrap();
         assert_eq!(award.event.as_ref().unwrap().cash, cash);
         assert_eq!(t.h.content.rewards_for_finish(finish).unwrap().rep, rep);
+        // The results present the categories the retire banked, and their
+        // total REP adds them to the tier and the award (official MRO run 1:
+        // [9]..[13] 11,775 in all, [15] 26,275 = 11,775 + 13,500 + 1,000).
+        let results = race.logics[&Logic::Outro];
+        let record = delivered
+            .sections
+            .iter()
+            .chain(delivered.entries.iter().map(|e| &e.0))
+            .flat_map(|s| &s.records)
+            .find(|r| r.id == results)
+            .unwrap();
+        let Some(nfs_world::replication::Initial::Entity { fields, .. }) = &record.initial else {
+            panic!("results creation {record:?}");
+        };
+        let layout =
+            t.h.content
+                .logic(
+                    event_logic::Owner::GameMode,
+                    t.h.content.family().results_logic(),
+                    0,
+                )
+                .unwrap();
+        use nfs_world::replication::entity::Initial as Field;
+        let mut shown = 0;
+        for (i, field) in layout.fields.iter().enumerate() {
+            if let Some(p) = &field.mirrors
+                && presented.contains(p)
+            {
+                let value = banked.get(p).copied().unwrap_or(0);
+                assert_eq!(fields[i], Field::I32Property(Some(value)), "results [{i}]");
+                shown += value;
+            }
+        }
+        assert_eq!(shown, categories);
+        let total = categories + award.credit.total;
+        assert!(
+            fields.contains(&Field::I32Property(Some(total))),
+            "results total {total}: {fields:?}"
+        );
         // The Finished step sends nothing more.
         t.now += 100;
         let delivered = step(&mut t.h, vec![], &mut t.run, &mut t.now);
         assert!(sent(&t.h, &delivered).is_empty());
     }
+}
+
+/// A touge's crossings refresh the DNF deadline alone: no Waypoints m2
+/// (Progress) announces them (official: none in MRO runs 1-6 against 404
+/// s22 m0, none in the outlaw touge 002, Amy touge 010 or drift-prestige
+/// runs 1-3).
+#[test]
+fn a_touge_crossing_refreshes_its_dnf_without_announcing_progress() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = ["gameplay/gamemodes/touge_014_nar"];
+    let prepared = installed.prepare(&ids);
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = Arc::new(
+        prepared
+            .scoring(crate::scoring::Content::new(installed.scoring.clone()).unwrap())
+            .unwrap(),
+    );
+    let content = touge_content(&prepared, ids[0]);
+    let mut t = race_touge(
+        &world,
+        content,
+        scoring,
+        &DriftScores {
+            human: 10,
+            opponents: vec![40, 30, 20, 5],
+        },
+    );
+    let human_id = t.h.participant;
+    let (ai, ai_car) = t.members[0];
+    let car = t.h.car;
+    t.cross_all(car);
+    t.cross_all(ai_car);
+    let n = t.h.content.event().game_mode.checkpoints.len();
+    for racer in [human_id, ai] {
+        let dnf = Sent::Call(t.gm(Gm::Dnf), 0, Some(racer));
+        assert_eq!(
+            t.crossings.iter().filter(|s| **s == dnf).count(),
+            n,
+            "{racer}"
+        );
+    }
+    let waypoints = t.gm(Gm::Waypoints);
+    assert!(
+        !t.crossings
+            .iter()
+            .any(|s| matches!(s, Sent::Call(sel, 2, _) if *sel == waypoints)),
+        "{:?}",
+        t.crossings
+    );
+}
+
+/// A touge's intro participant set is created in the mode's start frame,
+/// before the intro's participant logic, and goes with that logic and the
+/// intro sequence at the intro's end; no participant set lives through the
+/// race (official MRO runs 1-6: addsetparticipantnoevent 650 at 88.639 s,
+/// deleted at 99.339 s with genericintroparticipantlogic 653 and
+/// driftintrosequence 654; outlaw touge 002 726 at 80.498 -> 91.399 s; Amy
+/// touge 010 1953 at 1932.399 -> 1943.100 s). The other families create
+/// theirs in the countdown frame (E1288 R5).
+#[test]
+fn a_touge_participant_set_lives_with_its_intro() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = ["gameplay/gamemodes/touge_014_nar"];
+    let prepared = installed.prepare(&ids);
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = Arc::new(
+        prepared
+            .scoring(crate::scoring::Content::new(installed.scoring.clone()).unwrap())
+            .unwrap(),
+    );
+    let content = touge_content(&prepared, ids[0]);
+    let t = race_touge(
+        &world,
+        content,
+        scoring,
+        &DriftScores {
+            human: 10,
+            opponents: vec![40, 30, 20, 5],
+        },
+    );
+    let set = t.intro_logics.get(&Logic::AddSet(0)).copied();
+    let intro = t.intro_logics[&Logic::Intro];
+    let at = |id: u16| t.started.iter().position(|&c| c == id);
+    let set = set.expect("the participant set at the mode's start");
+    assert!(at(set).unwrap() < at(intro).unwrap(), "{:?}", t.started);
+    for ghost in [set, intro] {
+        assert!(
+            t.intro_ended.contains(&ghost),
+            "{ghost} deleted at the intro's end"
+        );
+    }
+    assert!(!t.h.race().logics.contains_key(&Logic::AddSet(0)));
 }
 
 /// An AI crosses first: it enters the holding state (Waypoints m1, Holding
@@ -398,14 +649,15 @@ fn an_ai_first_across_the_line_starts_the_timer_without_the_human() {
     assert!(sent(&t.h, &delivered).is_empty());
 }
 
-/// Held racers leave last, in reverse entry order (drift-prestige run 1:
-/// entries 171, 169, 164, 168, 170, 166, exits 166, 164, 168, 170, 169,
-/// 171; run 2: entries 1485, 1488, 1486, 1483, exits 1483, 1486, 1488,
-/// 1485), and an AI that timed out still counts among the participants
-/// (`rewards_for_finish`: departures must not reduce them): the human is
-/// 4th of 5, not last of 4.
+/// Every unheld AI leaves before every held racer (drift-prestige runs 1-3;
+/// MRO runs 1, 3 and 6 with the human held), and an AI that timed out still
+/// counts among the participants (the server's `rewards_for_finish` rule:
+/// departures must not reduce them; not a touge observation): the human is
+/// 4th of 5, not last of 4. The held racers' order among themselves is not
+/// grounded (pres-run2 fits reverse entry order, pres-run1 does not; no run
+/// holds the human beside an AI), so only their set is checked.
 #[test]
-fn held_racers_leave_in_reverse_entry_order_and_a_timed_out_ai_still_counts() {
+fn unheld_racers_leave_before_held_ones_and_a_timed_out_ai_still_counts() {
     let Some(mut installed) = installed() else {
         return;
     };
@@ -475,17 +727,29 @@ fn held_racers_leave_in_reverse_entry_order_and_a_timed_out_ai_still_counts() {
     assert_eq!(entered, [a, b, human_id]);
     let delivered = t.run_out_timer();
 
-    let mut expected = vec![
-        Sent::Call(t.gm(Gm::Waypoints), 1, Some(c)),
-        Sent::Call(t.outro(), 0, Some(c)),
-        Sent::Call(t.gm(Gm::Holding), 1, Some(human_id)),
-        Sent::Call(t.outro(), 0, Some(human_id)),
-    ];
-    for racer in [b, a] {
-        expected.push(Sent::Call(t.gm(Gm::Holding), 1, Some(racer)));
-        expected.push(Sent::Call(t.outro(), 0, Some(racer)));
-    }
-    assert_eq!(sent(&t.h, &delivered), expected, "the results frame");
+    let calls = sent(&t.h, &delivered);
+    assert_eq!(
+        calls[..2],
+        [
+            Sent::Call(t.gm(Gm::Waypoints), 1, Some(c)),
+            Sent::Call(t.outro(), 0, Some(c)),
+        ],
+        "the unheld AI first"
+    );
+    let mut held: Vec<u16> = calls[2..]
+        .chunks(2)
+        .map(|pair| match pair {
+            [
+                Sent::Call(state, 1, Some(racer)),
+                Sent::Call(outro, 0, Some(again)),
+            ] if *state == t.gm(Gm::Holding) && *outro == t.outro() && racer == again => *racer,
+            _ => panic!("a held racer's Holding m1 and outro m0: {pair:?}"),
+        })
+        .collect();
+    held.sort_unstable();
+    let mut entered = vec![a, b, human_id];
+    entered.sort_unstable();
+    assert_eq!(held, entered, "every held racer, after the unheld");
     let finish = t.h.race().finish.unwrap();
     assert_eq!((finish.position, finish.participants), (4, 5));
 }

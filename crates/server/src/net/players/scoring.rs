@@ -368,6 +368,18 @@ pub(super) struct State {
     pub clock: Clock,
     /// Drift contest opponents' score logics, by AI participant.
     pub drift_ai: BTreeMap<u16, drift::DriftAi>,
+    /// The category totals of each participant's last retired event
+    /// driving-style session as its root disable banked them, with the
+    /// session's ghost (`retire`). A touge's results are built after its
+    /// human's session retired at the holding entry (`events::touge`);
+    /// cleared when the participant's next event session starts.
+    pub retired_event: BTreeMap<
+        u16,
+        (
+            u16,
+            BTreeMap<nfs_content::scoring::participant_properties::Property, i32>,
+        ),
+    >,
 }
 
 /// The world's fixed 30 Hz scoring tick (native host: delta 1/30 per tick,
@@ -1424,6 +1436,24 @@ impl PlayerListener {
         collected
             .awards
             .extend(output.awards.into_iter().map(|award| (participant, award)));
+        // The banked totals stay readable for results built after the
+        // retire (a touge's holding timer).
+        if which.is_event() {
+            match content.event_properties_for(which, &session) {
+                Ok(values) => {
+                    state
+                        .retired_event
+                        .insert(participant, (entity.ghost, values));
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        participant,
+                        ?error,
+                        "retired event scoring properties unreadable"
+                    );
+                }
+            }
+        }
         state.dirty.remove(&entity.ghost);
         if !which.event_owned() {
             players.remove_entities(&[entity.ghost])?;
@@ -1508,6 +1538,9 @@ impl PlayerListener {
             _ => content.start(which, &inputs, &state.delays),
         }
         .map_err(fail("session start"))?;
+        if which.is_event() {
+            state.retired_event.remove(&participant);
+        }
         let (ghost, output) = match (which, event_ghost) {
             (Which::Event | Which::EventFor(_) | Which::EventLogic(_), Some(ghost)) => {
                 (ghost, output)
@@ -1595,6 +1628,48 @@ impl PlayerListener {
                 },
             )
             .unwrap_or_default()
+    }
+
+    /// The category totals of the participant's event driving-style session
+    /// `ghost` as its root-disable retire banks them (the chain still open
+    /// at the retire goes into its categories): the retired session's
+    /// (`State::retired_event`) or, while it is still live, those of a copy
+    /// retired at `now_ms`. None without either.
+    pub(super) fn event_banked_properties(
+        &self,
+        participant: u16,
+        ghost: u16,
+        now_ms: u64,
+    ) -> Option<BTreeMap<nfs_content::scoring::participant_properties::Property, i32>> {
+        if let Some((retired, values)) = self.scoring_state.retired_event.get(&participant)
+            && *retired == ghost
+        {
+            return Some(values.clone());
+        }
+        let content = self.scoring.as_deref()?;
+        let entity = self
+            .scoring_state
+            .live
+            .get(&participant)?
+            .entities
+            .iter()
+            .find(|e| e.ghost == ghost && e.which.is_event())?;
+        let root = content
+            .program(entity.which)
+            .ok()?
+            .nodes
+            .iter()
+            .position(|n| n.class == "ParticipantLogicEntityData")?;
+        let mut session = entity.session.clone();
+        if let Err(error) = session.event(
+            u16::try_from(root).ok()?,
+            ROOT_DISABLED,
+            &idle_inputs(self.persona, now_ms),
+        ) {
+            tracing::warn!(participant, ?error, "event scoring bank unreadable");
+            return None;
+        }
+        content.event_properties_for(entity.which, &session).ok()
     }
 
     /// Queue one section with everything coalesced so far, when the queue

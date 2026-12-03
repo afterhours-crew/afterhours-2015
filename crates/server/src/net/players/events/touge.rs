@@ -15,10 +15,14 @@
 //! (9), window (13..15) and road multiplier 1 + 0.2 x position (18). The
 //! standings slots (10..12) are hand-modelled (`drift::Standings::touge`).
 //!
-//! The human's category totals are taken at its holding entry, where its
-//! driving-style and score logics end: the results and awards built at the
-//! timer use them (official MRO run 1 at 246.944 s still carries results
-//! [9]..[15] and a 1,000 award REP after the logics' deletion at 241.845 s).
+//! The human's category totals are the ones its driving-style session banked
+//! when it retired after the holding entry (the root disable closes the open
+//! drift chain into the categories): the results and awards built at the
+//! timer present them (official results carry the categories and their sum
+//! in [15] after the logics' deletion at the entry: MRO run 1 at 246.944 s
+//! [9]..[13] 1,439, 1,561, 957, 3,641, 4,177 and [15] 26,275 = 11,775 +
+//! 13,500 + the 1,000 award; drift-prestige run 1 [15] 60,667 = 40,167 +
+//! 19,500 + 1,000).
 //!
 //! Not modelled (recorded):
 //! - The holding trigger. This host enters the holding state in the frame of
@@ -61,18 +65,39 @@
 //!   and pacing entry (`route.crossed`) and nothing replaces them until the
 //!   timer. Officially the human's entry deletes its GotoWaypointGoal and
 //!   creates a WanderGoal (MRO run 1 241.943 s, run 3 1308.854, run 6
-//!   1779.160, outlaw 265.002); this host creates none.
+//!   1779.160, outlaw 265.002), and a held AI gets one too (pres-run2
+//!   WanderGoals at 1957.542, 1958.238, 1958.839 and 1959.340 s beside the
+//!   AI entries); this host creates none.
 //! - The end order. Grounded: every unheld AI leaves before every held
-//!   racer, and the held racers leave in reverse entry order (pres-run1:
-//!   entries 171, 169, 164, 168, 170, 166, exits 166, 164, 168, 170, 169,
-//!   171; pres-run2: entries 1485, 1488, 1486, 1483, exits 1483, 1486, 1488,
-//!   1485; with the human held, MRO runs 1, 3, 6 and outlaw: every AI, then
-//!   the human). Not grounded: the unheld AIs' order (spawn order here; it
-//!   matches the score-logic seed order of MRO 1/3/6 and outlaw, not
-//!   pres-run3's), and where an unheld human goes among them (first here,
-//!   as pres-run1; second in pres-run2, fourth in pres-run3). Officially the
-//!   calls spread over two or three frames when the human never crossed;
-//!   this host sends all of them in the results' frame.
+//!   racer (pres-run1, pres-run2, pres-run3; with the human held, MRO runs
+//!   1, 3, 6, the outlaw touge 002 and Amy touge 010: every AI, then the
+//!   human). Not grounded: the held racers' order among themselves. This
+//!   host sends them in reverse entry order, which fits pres-run2 (entries
+//!   1485, 1488, 1486, 1483, exits 1483, 1486, 1488, 1485) but not pres-run1
+//!   (entries 171 at 1798.438 s, 169 at 1799.837, 164 then 168 at 1801.736,
+//!   170 at 1801.937, 166 at 1802.339; exits 166, 164, 168, then 170, 169,
+//!   171: the same-frame pair keeps its entry order and 170 leaves after
+//!   it; only taking the unmatched fire at 1801.437 s as 170's entry and
+//!   keeping same-frame entries in their order would fit both); pres-run3
+//!   holds one racer, and no run holds the human beside an AI. Also not
+//!   grounded: the unheld AIs' order (spawn order here; it matches the
+//!   score-logic seed order of MRO 1/3/6 and outlaw, not pres-run3's), and
+//!   where an unheld human goes among them (first here, as pres-run1; second
+//!   in pres-run2, fourth in pres-run3). Officially the calls spread over two
+//!   or three frames when the human never crossed; this host sends all of
+//!   them in the results' frame.
+//! - A timed-out AI stays among the participants the places count (4th of
+//!   5 with one timed out): the server's `rewards_for_finish` rule for every
+//!   family, not a touge observation; its drift session goes with it, so it
+//!   is placed at score 0 by the tie order.
+//! - Game-mode calls the official host sends at the event's end: s5 m1, s43
+//!   m0 and s0 m4 on the human about 0.9 s after the mode's end calls (s5
+//!   m0, s0 m1): MRO runs 1 and 3-6 at 258.144, 1335.754, 1477.256,
+//!   1609.558 and 1806.461 s, outlaw touge 002 at 291.400 s, Amy touge 010
+//!   at 2102.299 s; at a leave s90 m0/m1, s5 m0, s0 m3, s5 m1, s43 m0 and s0
+//!   m4 for every AI (MRO run 2 1015.151-1015.350 s); s22 m1 on a DNF (MRO
+//!   runs 4 and 5). This host's finished touge sends none of s90, s43 m0,
+//!   s0 m4, s5 m1 or s22 m1; their trigger is not traced.
 //! - The results frame creates the new restart and leave logics (MRO run 6
 //!   created them one frame later). A Restart inside a touge is not observed;
 //!   the generic event restart applies.
@@ -108,10 +133,11 @@ pub(super) struct Holding {
     /// Racers in the holding state with their score at the entry, in entry
     /// order.
     pub entered: Vec<(u16, i32)>,
-    /// The human's category totals at its holding entry, where its
-    /// driving-style and score logics end (their sessions retire on the next
-    /// scoring pass): the results and awards at the timer read these.
-    pub properties: Option<BTreeMap<nfs_content::scoring::participant_properties::Property, i32>>,
+    /// The human's driving-style logic at its holding entry. Its session
+    /// retires on the next scoring pass, whose root disable banks the open
+    /// chain; the results and awards at the timer present the totals that
+    /// retire banked (`event_banked_properties`).
+    pub style: Option<u16>,
 }
 
 impl Holding {
@@ -134,9 +160,10 @@ impl PlayerListener {
     /// the official entry follows it by 0.3-0.8 s from a trigger that is not
     /// traced (module doc). The human's entry also creates the holding logic
     /// and deletes its restart, leave, driving-style and score logics in that
-    /// frame (MRO runs 1, 3 and 6; outlaw touge 002 at 265.002 s), and its
-    /// category totals are kept for the results. The racer's score is frozen
-    /// at the entry. The first entry starts the timer.
+    /// frame (MRO runs 1, 3 and 6; outlaw touge 002 at 265.002 s); its
+    /// driving-style logic is kept to find the totals its retire banks. The
+    /// racer's score is frozen at the entry. The first entry starts the
+    /// timer.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn event_touge_hold(
         &self,
@@ -156,8 +183,6 @@ impl PlayerListener {
                 .copied()
                 .unwrap_or(0)
         };
-        // Read before the human's driving-style session retires.
-        let properties = (racer == participant).then(|| self.event_scoring_properties(participant));
         let race = state
             .entries
             .get_mut(&participant)
@@ -171,8 +196,8 @@ impl PlayerListener {
             return Ok(());
         }
         holding.entered.push((racer, score));
-        if properties.is_some() {
-            holding.properties = properties;
+        if racer == participant {
+            holding.style = race.logics.get(&Logic::DrivingStyle).copied();
         }
         let game_mode = race.game_mode;
         if racer == participant {
@@ -244,10 +269,11 @@ impl PlayerListener {
     /// holding logic and every racer moves to the outro in the results'
     /// frame: an unheld human first (Waypoints m1, outro m0), then each
     /// unheld AI in spawn order (Waypoints m1, outro m0), then the held
-    /// racers in reverse entry order (Holding m1, outro m0). With the human
+    /// racers (Holding m1, outro m0) in reverse entry order. With the human
     /// held this is the official order of MRO runs 1, 3 and 6, Amy touge 010
     /// and outlaw touge 002 (every AI, then the human); the drift-prestige
-    /// runs ground the held racers' place and order (module doc).
+    /// runs ground the held racers' place after every unheld AI, not their
+    /// order among themselves (module doc).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn event_touge_end(
         &self,
@@ -274,7 +300,8 @@ impl PlayerListener {
                 opponents.insert(*racer, *score);
             }
         }
-        // Held racers leave last, in reverse entry order.
+        // Held racers leave last; reverse entry order is this host's choice
+        // (not grounded, module doc).
         let held: Vec<u16> = holding.entered.iter().rev().map(|(p, _)| *p).collect();
         let members: Vec<u16> = race
             .ai
