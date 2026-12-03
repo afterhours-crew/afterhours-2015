@@ -589,6 +589,54 @@ fn out_of_phase_and_out_of_bound_inputs_refuse() {
     assert!(Pursuit::create(rules.clone(), f64::NAN, range, &[], None).is_err());
 }
 
+/// A refused input changes nothing: the periodic fine and the cooldown's
+/// code 3 that fell due before it are still published by the next input,
+/// and the pursuit's clock, total and result are as before the refusal
+/// (step-2 review: lost_sight, respotted and busted ran the clock, then
+/// refused and dropped what it had produced).
+#[test]
+fn refused_inputs_keep_the_outputs_that_fell_due() {
+    let rules = rules();
+    let range = free(&rules, 0);
+    let periodic_fine = Output::Fine {
+        action: Periodic,
+        amount: 0,
+    };
+    // Active from 1.0: the first periodic fine is due at 6.0.
+    let active = || {
+        let (mut p, _) =
+            Pursuit::create(rules.clone(), 0.0, range, &[(Speeding, 50)], None).unwrap();
+        p.activate(1.0, Activation::IgnoredSurrender).unwrap();
+        p
+    };
+    // A re-spot outside cooldown, a negative fine and a negative balance.
+    let mut p = active();
+    assert_eq!(p.respotted(7.0), Err(Refused::Phase));
+    assert_eq!(p.fine(7.0, Speeding, -1), Err(Refused::Bound));
+    assert_eq!(p.busted(7.0, -1), Err(Refused::Phase));
+    assert_eq!(
+        p.advance(7.0).unwrap(),
+        std::slice::from_ref(&periodic_fine)
+    );
+    // A bust or a second lost sight after the cooldown has run out: code 3
+    // is not lost, and there is no result until it is published.
+    let mut p = active();
+    p.lost_sight(2.0).unwrap();
+    assert_eq!(p.busted(20.0, 1_000), Err(Refused::Phase));
+    assert_eq!(p.lost_sight(20.0), Err(Refused::Phase));
+    assert_eq!(p.result(), None);
+    assert_eq!(p.total_fine(), 500);
+    assert_eq!(
+        p.advance(20.0).unwrap(),
+        [Output::Ended(Outcome::Evaded), Output::Deleted]
+    );
+    assert_eq!(p.result().map(|r| r.outcome), Some(Outcome::Evaded));
+    // A refusal does not move the clock either: an earlier input still runs.
+    let mut p = active();
+    assert_eq!(p.respotted(9.0), Err(Refused::Phase));
+    assert_eq!(p.fine(8.0, Spotted, 100).unwrap()[0], periodic_fine);
+}
+
 /// Limiters: a Timer action inside its limit time and a once-per-chase
 /// action charged before are dropped without output; RoadblockSmash fines
 /// count the pursuit's roadblocks; heat never falls.

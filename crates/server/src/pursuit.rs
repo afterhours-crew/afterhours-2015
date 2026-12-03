@@ -314,6 +314,20 @@ impl Pursuit {
         self.activated.get_or_insert(now);
         self.next_periodic = Some(now + f64::from(self.rules.periodic_fine_time));
     }
+    /// Every public input is all-or-nothing: it runs on a copy and commits
+    /// only on success. A refused input leaves the pursuit exactly as it
+    /// was, so the timed outputs that fell due before it (periodic fines,
+    /// the cooldown's code 3) are not consumed and the next input or
+    /// [`Self::advance`] still returns them.
+    fn atomically(
+        &mut self,
+        input: impl FnOnce(&mut Self) -> Result<Vec<Output>, Refused>,
+    ) -> Result<Vec<Output>, Refused> {
+        let mut next = self.clone();
+        let out = input(&mut next)?;
+        *self = next;
+        Ok(out)
+    }
     fn step(&mut self, now: f64) -> Result<(), Refused> {
         if !now.is_finite() || now < self.now {
             return Err(Refused::Time);
@@ -364,6 +378,9 @@ impl Pursuit {
 
     /// A fine the host detected (the detection itself is not modelled).
     pub fn fine(&mut self, now: f64, action: Action, amount: i32) -> Result<Vec<Output>, Refused> {
+        self.atomically(|p| p.fine_now(now, action, amount))
+    }
+    fn fine_now(&mut self, now: f64, action: Action, amount: i32) -> Result<Vec<Output>, Refused> {
         self.live()?;
         self.step(now)?;
         let mut out = self.advance_to(now)?;
@@ -377,6 +394,9 @@ impl Pursuit {
     /// Activation `[36]`: the activation heat in the same row, then the
     /// cause's top-up fines.
     pub fn activate(&mut self, now: f64, cause: Activation) -> Result<Vec<Output>, Refused> {
+        self.atomically(|p| p.activate_now(now, cause))
+    }
+    fn activate_now(&mut self, now: f64, cause: Activation) -> Result<Vec<Output>, Refused> {
         self.live()?;
         self.step(now)?;
         if self.phase != Phase::Spotted {
@@ -399,6 +419,9 @@ impl Pursuit {
     /// mode): code 2, deleted after the surrendered state's delay. Refused
     /// once active or above `SurrenderHeatLevelThreshold`.
     pub fn surrender(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
+        self.atomically(|p| p.surrender_now(now))
+    }
+    fn surrender_now(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
         self.live()?;
         self.step(now)?;
         let threshold = usize::try_from(self.rules.surrender_heat_level_threshold).unwrap_or(0);
@@ -413,6 +436,9 @@ impl Pursuit {
 
     /// The cops lost sight: cooldown for the evade time of the current heat.
     pub fn lost_sight(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
+        self.atomically(|p| p.lost_sight_now(now))
+    }
+    fn lost_sight_now(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
         self.live()?;
         self.step(now)?;
         let mut out = self.advance_to(now)?;
@@ -434,6 +460,9 @@ impl Pursuit {
 
     /// Re-spotted during cooldown: back to the chase.
     pub fn respotted(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
+        self.atomically(|p| p.respotted_now(now))
+    }
+    fn respotted_now(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
         self.live()?;
         self.step(now)?;
         let mut out = self.advance_to(now)?;
@@ -447,6 +476,9 @@ impl Pursuit {
 
     /// Busting completed: code 1, the result phases and the withdrawal.
     pub fn busted(&mut self, now: f64, balance: i64) -> Result<Vec<Output>, Refused> {
+        self.atomically(|p| p.busted_now(now, balance))
+    }
+    fn busted_now(&mut self, now: f64, balance: i64) -> Result<Vec<Output>, Refused> {
         self.live()?;
         self.step(now)?;
         let mut out = self.advance_to(now)?;
@@ -501,6 +533,9 @@ impl Pursuit {
     /// Run the clock: periodic fines, the cooldown's end and the timed
     /// outputs after an ending.
     pub fn advance(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
+        self.atomically(|p| p.advance_now(now))
+    }
+    fn advance_now(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
         self.step(now)?;
         let mut out = self.advance_to(now)?;
         let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.scheduled)
