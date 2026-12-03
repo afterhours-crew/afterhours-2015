@@ -68,6 +68,11 @@ impl State {
     pub(in crate::net::players) fn normal_for_test(participant: u16) -> Self {
         Self::normal_for_tests(&[participant])
     }
+    /// A published membership of `participant` in `site` (tests).
+    #[cfg(test)]
+    pub(in crate::net::players) fn publish_for_test(&mut self, participant: u16, site: Site) {
+        self.published.insert((Some(participant), site));
+    }
     /// Participants after the intro, in Alive (tests).
     #[cfg(test)]
     pub(in crate::net::players) fn normal_for_tests(participants: &[u16]) -> Self {

@@ -17,9 +17,22 @@
 //! `speedlists01` #10 sends through PropertyGate #1 opened by CompareInt
 //! A=B (A = NumberOfSpeedlistsCompleted, B = 0) when RobynIntro activates,
 //! and A>B completes RobynIntro instead.
+//!
+//! Crew 01 (installed `missionchapters/crew01`, read 2026-12-03, #409):
+//! restrictor #52 groups the two Obj01 invitations. #92 highrep sends on And
+//! #31 (In1 = interface field 1839700569, bound in `progression` to style01's
+//! Obj01 Drift Contest Completed; In2 = Obj01 Drift trial IsActive); #91
+//! invite01_01 sends through `missionprefabs/delayedobjectiveisactive` #11
+//! (PropertyGate opened by a 5 s world Delay started on the IsActive edge).
+//! The Obj02 invitations hang off `messagefork_aboveorbelow` #9, whose
+//! Current is the chapter's own server Int #47 (Increment on ScoreResultFilter
+//! #70 "position == 1" of Obj01's result reporter #59) and whose Target is
+//! the chapter interface field -141474860, unbound in `progression`, default
+//! `Int32 1`.
 use super::conditional::*;
 use super::*;
-use std::collections::BTreeSet;
+use crate::progression::results::{Compare, Requirement};
+use std::{collections::BTreeSet, time::Duration};
 
 const COMPLETED: u32 = 1_514_830_046;
 const ACTIVATED: u32 = (-401_323_747i32) as u32;
@@ -36,6 +49,13 @@ const ACCESSOR_VALUE: u32 = 731_416_433;
 const ACCESSOR_CHANNEL: u32 = (-2_045_894_198i32) as u32;
 const MAX_GATE_NODES: usize = 32;
 const MAX_SELECTED: usize = 16;
+/// IntEntityData's increment event.
+const INCREMENT: u32 = 1_736_970_756;
+/// The ParticipantResultReporter's reported event and result link, and a
+/// ScoreResultFilter's pass event (as `progression::results`).
+const REPORTED: u32 = 89_858_563;
+const RESULT: u32 = 1_108_556_351;
+const PASSED: u32 = 519_031_723;
 
 /// A participant integer the server owns, identified by the schematic
 /// channel link the accessor is bound to (never by its debug name).
@@ -155,20 +175,99 @@ impl CountGate {
     }
 }
 
+/// What sets one restrictor member's SendMessage.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Trigger {
+    /// A committed-objective expression that requires the group's objective
+    /// to be active.
+    Gate(Gate),
+    /// `missionprefabs/delayedobjectiveisactive` over the group's objective:
+    /// a CompareBool (on change, not on start) starts a server world-time
+    /// Delay on the objective's activation edge; the Delay opens a
+    /// PropertyGate (WritePropertyOnOpenGate, no close) that then passes the
+    /// objective's Active. An objective restored active counts as that
+    /// change at session load (inferred from `reminderswitchgated`, the same
+    /// CompareBool flags, E1026 flow 9; the server's `Restricting`).
+    DelayedActive(Duration),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Member {
+    pub hash: u32,
+    pub trigger: Trigger,
+}
+
+/// One MessageRestrictor group: its members share the objective attachment,
+/// participant and manager, and at most one of them is ever stored.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Restricted {
+    pub objective: u64,
+    pub manager: usize,
+    /// In selection order.
+    pub members: Vec<Member>,
+}
+impl Restricted {
+    pub fn hashes(&self) -> impl Iterator<Item = u32> + '_ {
+        self.members.iter().map(|m| m.hash)
+    }
+}
+
+/// A server Int owned by the chapter graph (not persisted): `initial`, plus
+/// `step` for every result `objective`'s reporter reports whose score passes
+/// `requirement` (the ScoreResultFilter that increments it).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResultCounter {
+    pub objective: u64,
+    pub requirement: Requirement,
+    pub initial: i32,
+    pub step: i32,
+}
+
+/// `MessageFork_AboveOrBelow` whose Current is a [`ResultCounter`] and whose
+/// Target is a constant: decided once, on `objective`'s activation edge.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CounterFork {
+    pub objective: u64,
+    pub manager: usize,
+    pub counter: ResultCounter,
+    pub threshold: i32,
+    /// Sent when the counter is below the threshold, and at or above it.
+    pub below: u32,
+    pub at_or_above: u32,
+}
+impl CounterFork {
+    pub fn choose(&self, value: i32) -> u32 {
+        if value < self.threshold {
+            self.below
+        } else {
+            self.at_or_above
+        }
+    }
+    pub fn hashes(&self) -> [u32; 2] {
+        [self.below, self.at_or_above]
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Chapters {
     pub gated: Vec<Gated>,
     pub thresholds: Vec<Threshold>,
     pub counts: Vec<CountGate>,
+    pub restricted: Vec<Restricted>,
+    pub counters: Vec<CounterFork>,
 }
 
 /// The selection: gated senders by message asset, threshold forks as
-/// (below, at-or-above) asset pairs, count gates by message asset.
+/// (below, at-or-above) asset pairs, count gates by message asset,
+/// restrictor pairs by their two member assets and counter forks as
+/// (below, at-or-above) asset pairs.
 #[derive(Clone, Debug, Default)]
 pub struct Selection<'a> {
     pub gated: &'a [&'a str],
     pub thresholds: &'a [[&'a str; 2]],
     pub counts: &'a [&'a str],
+    pub restricted: &'a [[&'a str; 2]],
+    pub counters: &'a [[&'a str; 2]],
 }
 
 impl AssetIndex {
@@ -179,6 +278,8 @@ impl AssetIndex {
             .copied()
             .chain(selection.thresholds.iter().flatten().copied())
             .chain(selection.counts.iter().copied())
+            .chain(selection.restricted.iter().flatten().copied())
+            .chain(selection.counters.iter().flatten().copied())
             .collect();
         if names.is_empty()
             || names.len() > MAX_SELECTED
@@ -235,6 +336,14 @@ pub(crate) fn read<S: Source>(
     for name in selection.counts {
         out.counts
             .push(count_gate(g, nodes, world, bindings, stable, name)?);
+    }
+    for pair in selection.restricted {
+        out.restricted
+            .push(restricted(g, nodes, world, bindings, stable, *pair)?);
+    }
+    for pair in selection.counters {
+        out.counters
+            .push(counter_fork(g, nodes, world, bindings, stable, *pair)?);
     }
     Ok(out)
 }
@@ -372,37 +481,7 @@ fn threshold<S: Source>(
         hashes,
         ..
     } = group(g, nodes, world, bindings, selected)?;
-    let latches = [
-        property(g, &senders[0], SEND, VALUE)?,
-        property(g, &senders[1], SEND, VALUE)?,
-    ];
-    check(
-        latches[0] != latches[1],
-        "threshold message distinct latches",
-    )?;
-    let mut compares = Vec::new();
-    for (latch, output) in latches.iter().zip([LESS, AT_LEAST]) {
-        let o = class(g, latch, "BoolEntityData")?;
-        flag(&o, "DefaultValue", false)?;
-        ports(g, latch, &[])?;
-        events(g, latch, &[SET_TRUE])?;
-        compares.push(event(g, latch, SET_TRUE, output)?);
-    }
-    check(
-        compares[0] == compares[1],
-        "threshold message shared comparison",
-    )?;
-    let compare = &compares[0];
-    let o = class(g, compare, "CompareIntEntityData")?;
-    flag(&o, "TriggerOnPropertyChange", false)?;
-    flag(&o, "TriggerOnStart", false)?;
-    ports(g, compare, &[A, B])?;
-    events(g, compare, &[IN])?;
-    let activation_edge = event(g, compare, IN, TRUE)?;
-    check(
-        activation(g, &activation_edge)? == objective,
-        "threshold message activation objective",
-    )?;
+    let compare = &fork(g, &senders, &objective)?;
     let accessor = g.input(compare, A)?;
     let input = property_of(g, &accessor)?;
     let number = property(g, compare, B, VALUE)?;
@@ -468,6 +547,295 @@ fn count_gate<S: Source>(
         input,
         compare: constant,
         hash,
+    })
+}
+
+/// The `MessageFork_AboveOrBelow` body behind two restricted senders: each
+/// SendMessage is a false-default Bool latched by the shared CompareInt's
+/// Less (first sender) or AtLeast (second) output, and the comparison runs
+/// once on `objective`'s activation edge. Returns the CompareInt.
+fn fork<S: Source>(g: &mut Graph<S>, senders: &[Site], objective: &Site) -> Result<Site, Error> {
+    let [first, second] = senders else {
+        return Err(bad("threshold message sender count"));
+    };
+    let latches = [
+        property(g, first, SEND, VALUE)?,
+        property(g, second, SEND, VALUE)?,
+    ];
+    check(
+        latches[0] != latches[1],
+        "threshold message distinct latches",
+    )?;
+    let mut compares = Vec::new();
+    for (latch, output) in latches.iter().zip([LESS, AT_LEAST]) {
+        let o = class(g, latch, "BoolEntityData")?;
+        flag(&o, "DefaultValue", false)?;
+        ports(g, latch, &[])?;
+        events(g, latch, &[SET_TRUE])?;
+        compares.push(event(g, latch, SET_TRUE, output)?);
+    }
+    check(
+        compares[0] == compares[1],
+        "threshold message shared comparison",
+    )?;
+    let compare = compares.remove(0);
+    let o = class(g, &compare, "CompareIntEntityData")?;
+    flag(&o, "TriggerOnPropertyChange", false)?;
+    flag(&o, "TriggerOnStart", false)?;
+    ports(g, &compare, &[A, B])?;
+    events(g, &compare, &[IN])?;
+    let activation_edge = event(g, &compare, IN, TRUE)?;
+    check(
+        activation(g, &activation_edge)? == *objective,
+        "threshold message activation objective",
+    )?;
+    Ok(compare)
+}
+
+/// Whether `gate` can only be open while `objective` is active: a direct
+/// Active term, or a conjunction with one.
+fn requires_active(gate: &Gate, objective: u64) -> bool {
+    match gate {
+        Gate::Active(id) => *id == objective,
+        Gate::And(a, b) => requires_active(a, objective) || requires_active(b, objective),
+        _ => false,
+    }
+}
+
+/// A restrictor group of exactly the two selected senders. Each member is
+/// either an objective expression that needs the group's objective active or
+/// `delayedobjectiveisactive` over that objective; anything else refuses.
+fn restricted<S: Source>(
+    g: &mut Graph<S>,
+    nodes: &[Node],
+    world: &[Node],
+    bindings: &BTreeMap<Key, usize>,
+    stable: u32,
+    selected: [&str; 2],
+) -> Result<Restricted, Error> {
+    let Group {
+        senders,
+        objective,
+        manager,
+        hashes,
+        ..
+    } = group(g, nodes, world, bindings, selected)?;
+    let id = crate::chapter_notifications::stable(g, stable, &objective)?;
+    let mut members = Vec::new();
+    for (sender, hash) in senders.iter().zip(hashes) {
+        let input = g.input(sender, SEND)?;
+        let trigger =
+            if input.port == BOOL_OUT && g.object(&input.site)?.class == "PropertyGateEntityData" {
+                Trigger::DelayedActive(delayed(g, &input, &objective)?)
+            } else {
+                let gate = expression(g, &input, stable, &mut 0)?;
+                check(
+                    requires_active(&gate, id),
+                    "restricted message gate without its objective",
+                )?;
+                Trigger::Gate(gate)
+            };
+        members.push(Member { hash, trigger });
+    }
+    Ok(Restricted {
+        objective: id,
+        manager,
+        members,
+    })
+}
+
+/// A constant reaching `site`'s Int field `port`: an IntEntityData with no
+/// inputs, or a prefab interface field that is unbound all the way up and
+/// declares an `Int32` default.
+fn constant<S: Source>(g: &mut Graph<S>, site: &Site, port: u32) -> Result<i32, Error> {
+    let mut at = Endpoint {
+        site: site.clone(),
+        port,
+    };
+    for _ in 0..crate::scenes::MAX_GRAPH_DEPTH {
+        let sources = g.property_sources(&at.site, at.port)?;
+        // Only an interface field reached from inside its prefab instance
+        // has a default to fall back on (below); the node's own field must
+        // be connected.
+        let source = match sources.as_slice() {
+            [one] => one.clone(),
+            [] => return Err(bad("counter fork unbound constant")),
+            _ => return Err(bad("counter fork constant fan-in")),
+        };
+        let o = g.object(&source.site)?;
+        match o.class.as_str() {
+            "InterfaceDescriptorData" => {
+                let mut parent = source.site.clone();
+                let frame = parent
+                    .parents
+                    .pop()
+                    .ok_or_else(|| bad("counter fork root interface"))?;
+                parent.key = frame.reference;
+                parent.bus = frame.bus;
+                // Keep the interface for its default; step to the instance.
+                let inner = source.clone();
+                let outer = g.property_sources(&parent, source.port)?;
+                match outer.as_slice() {
+                    [] => return interface_int(g, &inner),
+                    [_] => {
+                        at = Endpoint {
+                            site: parent,
+                            port: source.port,
+                        }
+                    }
+                    _ => return Err(bad("counter fork constant fan-in")),
+                }
+            }
+            "IntEntityData" if source.port == VALUE => {
+                class(g, &source.site, "IntEntityData")?;
+                ports(g, &source.site, &[])?;
+                events(g, &source.site, &[])?;
+                return match o.fields.get("DefaultValue") {
+                    Some(Value::Int32(n)) => Ok(*n),
+                    _ => Err(bad("counter fork constant value")),
+                };
+            }
+            _ => return Err(bad("counter fork constant source")),
+        }
+    }
+    Err(bad("counter fork constant depth"))
+}
+
+fn interface_int<S: Source>(g: &mut Graph<S>, field: &Endpoint) -> Result<i32, Error> {
+    let o = g.object(&field.site)?;
+    check(
+        o.class == "InterfaceDescriptorData",
+        "counter fork constant interface",
+    )?;
+    let fields = o
+        .fields
+        .get("Fields")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad("counter fork interface fields"))?;
+    let mut found = fields
+        .iter()
+        .filter_map(Value::as_fields)
+        .filter(|f| f.get("Id").and_then(Value::bits32) == Some(field.port));
+    let (Some(f), None) = (found.next(), found.next()) else {
+        return Err(bad("counter fork interface field"));
+    };
+    check(
+        f.get("AccessType").and_then(Value::as_enum_name) == Some("FieldAccessType_Target")
+            && f.get("ValueRef").and_then(Value::as_pointer)
+                == Some(nfs_frostbite::ebx::Pointer::Null),
+        "counter fork interface field access",
+    )?;
+    let text = f
+        .get("Value")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("counter fork interface default"))?;
+    match crate::scoring::interfaces::default(text)? {
+        Some(nfs_world::scoring::value::Value::Integer(n)) => Ok(n),
+        _ => Err(bad("counter fork interface default type")),
+    }
+}
+
+/// The server Int a fork reads as Current: default `initial`, `step` per
+/// Increment, incremented only by one ScoreResultFilter pass whose result
+/// comes from the reporter that completes one objective.
+fn result_counter<S: Source>(
+    g: &mut Graph<S>,
+    nodes: &[Node],
+    stable: u32,
+    counter: &Endpoint,
+) -> Result<ResultCounter, Error> {
+    check(counter.port == VALUE, "result counter output")?;
+    let o = class(g, &counter.site, "IntEntityData")?;
+    ports(g, &counter.site, &[])?;
+    events(g, &counter.site, &[INCREMENT])?;
+    let (Some(Value::Int32(initial)), Some(Value::Int32(step))) =
+        (o.fields.get("DefaultValue"), o.fields.get("IncDecValue"))
+    else {
+        return Err(bad("result counter values"));
+    };
+    let filter = event(g, &counter.site, INCREMENT, PASSED)?;
+    let f = g.object(&filter)?;
+    check(
+        f.class == "ScoreResultFilterEntityData",
+        "result counter filter",
+    )?;
+    let op = f
+        .fields
+        .get("CompareOperation")
+        .and_then(Value::as_enum_name)
+        .and_then(Compare::from_name)
+        .ok_or_else(|| bad("result counter filter operation"))?;
+    let score = match f.fields.get("Score") {
+        Some(Value::Int32(v)) => *v,
+        Some(Value::UInt32(v)) => {
+            i32::try_from(*v).map_err(|_| bad("result counter filter score"))?
+        }
+        _ => return Err(bad("result counter filter score")),
+    };
+    let tag = g.target_field(&filter, "ScoreId")?.0;
+    let reporter = g.linked_source(&filter, 0)?;
+    check(
+        reporter.port == RESULT
+            && g.object(&reporter.site)?.class == "ParticipantResultReporterEntityData",
+        "result counter reporter",
+    )?;
+    // The objective that reporter completes, directly and alone.
+    let mut completed = Vec::new();
+    for node in nodes
+        .iter()
+        .filter(|n| n.object.class == "RaceObjectiveEntityData")
+    {
+        let sources = g.event_sources(&node.site, COMPLETE)?;
+        if sources
+            .iter()
+            .any(|(s, p)| *s == reporter.site && *p == REPORTED)
+        {
+            check(sources.len() == 1, "result counter objective completion")?;
+            completed.push(node.site.clone());
+        }
+    }
+    let [objective] = completed.as_slice() else {
+        return Err(bad("result counter objective"));
+    };
+    // The completion is a server event connection.
+    crate::progression::delays::server_source(g, objective, COMPLETE)?;
+    Ok(ResultCounter {
+        objective: crate::chapter_notifications::stable(g, stable, objective)?,
+        requirement: Requirement {
+            tag,
+            any: vec![(op, score)],
+        },
+        initial: *initial,
+        step: *step,
+    })
+}
+
+fn counter_fork<S: Source>(
+    g: &mut Graph<S>,
+    nodes: &[Node],
+    world: &[Node],
+    bindings: &BTreeMap<Key, usize>,
+    stable: u32,
+    selected: [&str; 2],
+) -> Result<CounterFork, Error> {
+    let Group {
+        senders,
+        objective,
+        manager,
+        hashes,
+        ..
+    } = group(g, nodes, world, bindings, selected)?;
+    let compare = fork(g, &senders, &objective)?;
+    let current = g.input(&compare, A)?;
+    let counter = result_counter(g, nodes, stable, &current)?;
+    let threshold = constant(g, &compare, B)?;
+    Ok(CounterFork {
+        objective: crate::chapter_notifications::stable(g, stable, &objective)?,
+        manager,
+        counter,
+        threshold,
+        below: hashes[0],
+        at_or_above: hashes[1],
     })
 }
 

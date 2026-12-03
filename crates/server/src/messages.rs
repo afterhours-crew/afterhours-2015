@@ -35,6 +35,20 @@ pub const CHAPTER_SELECTION: nfs_content::messages::chapters::Selection<'static>
             "gameplay/progression/messages/speed_01_obj01_pho_invite_highrep_02",
         ]],
         counts: &["gameplay/progression/messages/speedlist_01_pho_advice_1"],
+        // crew01 restrictor #52: highrep (#92, And(style01 Obj01 Drift
+        // Contest Completed, Obj01 Drift trial IsActive)) and invite01_01
+        // (#91, delayedobjectiveisactive, 5 s). Official Manu Easy: only flat
+        // 223 (highrep), 840 s after StyleFMV01's completion, read 1,032.942 s.
+        restricted: &[[
+            "gameplay/progression/messages/crew_01_obj01_pho_invite_highrep_01",
+            "gameplay/progression/messages/crew_01_obj01_pho_invite01_01",
+        ]],
+        // crew01 Obj02 fork #9 (below, at or above): Int #47 counts Obj01
+        // drift-trial wins (position 1) against the interface default 1.
+        counters: &[[
+            "gameplay/progression/messages/crew_01_obj02_pho_invite_badresult_01",
+            "gameplay/progression/messages/crew_01_obj02_pho_invite_goodresult_01",
+        ]],
     };
 /// Authored server world-time delay objectives of the story chapters: build01
 /// (480 s to the Amy invitation, its two 10 s timers, the 120 s `Obj05
@@ -42,8 +56,14 @@ pub const CHAPTER_SELECTION: nfs_content::messages::chapters::Selection<'static>
 /// sprint), the four chapter delays of 60/120/180/240 s, all activated when
 /// the intro completes, and style01's 900 s `FMV01 Delay`, which starts on
 /// the same chapter enable and activates `StyleFMV01` (Manu's invitation;
-/// E1026 flow 9 935.394 s = 35.394 s world start + 900 s).
-pub const STORY_DELAYS: [(&str, &[u64]); 6] = [
+/// E1026 flow 9 935.394 s = 35.394 s world start + 900 s), and crew01's
+/// 840 s `Obj01 Delay` (#66/Delay #35), activated by `StyleFMV01`'s
+/// completion through `progression` (style01 -42575915 -> crew01 -69246615;
+/// official Manu Easy: flat 223 at 963.094 s = completion 122.981 s +
+/// 840.1 s), whose objective's invitation the session sends from
+/// restrictor #52 (`CHAPTER_SELECTION.restricted`). crew01's later timers
+/// stay held: see [`HELD_STORY_DELAYS`].
+pub const STORY_DELAYS: [(&str, &[u64]); 7] = [
     (
         "gameplay/progression/missionchapters/build01",
         &[
@@ -74,7 +94,42 @@ pub const STORY_DELAYS: [(&str, &[u64]); 6] = [
         "gameplay/progression/missionchapters/style01",
         &[2_385_863_765_285_810_382],
     ),
+    (
+        "gameplay/progression/missionchapters/crew01",
+        &[2_695_293_771_330_722_334],
+    ),
 ];
+/// The story delay objectives the session runs: exactly [`STORY_DELAYS`]
+/// (startup, `cli.rs`), never a [`HELD_STORY_DELAYS`] objective.
+pub fn runtime_story_delays() -> impl Iterator<Item = (&'static str, &'static [u64])> {
+    STORY_DELAYS.into_iter()
+}
+/// Story delay objectives compiled and checked against the installed game but
+/// not run by the session: crew01's three 10 s delays after the 840 s
+/// `Obj01 Delay` ([`STORY_DELAYS`]): `Obj02
+/// Delay` (#67/#33) after Obj01, `Obj03 Delay` (#61/#34) after Obj02 and
+/// `FMV Delay` (#65/#36) after the Obj05 touge, which activates `Crew02FMV`.
+/// Each activates an objective whose invitation officially arrives with it
+/// (flat 394/556 from fork #9, flat 473 from Obj05's recommended fork, flat
+/// 643 from sender #83). Until the session sends those (counter forks, the
+/// recommended fork and #83), running
+/// these timers would advance crew01 without its invitations and write saves
+/// the planned load rule cannot repair, so they stay out of the runtime.
+pub const HELD_STORY_DELAYS: [(&str, &[u64]); 1] = [(
+    "gameplay/progression/missionchapters/crew01",
+    &[
+        2_312_280_903_485_256_741,
+        2_709_211_797_915_522_864,
+        2_854_810_215_125_104_838,
+    ],
+)];
+/// Objective timers behind a gate another objective's completion opens
+/// (`nfs_content::progression::delays::GatedDelay`): outlaw01 `FMVGate`
+/// completes 180 s after it is active with its PropertyGate #19 opened by
+/// `StyleFMV01`'s completion (`progression` CompareBool #75 -> outlaw01 event
+/// 474495419), and activates `OutlawFMV01`. Official Manu Easy: flat 808
+/// `outlaw_01_pho_invitefmv_01` at 303.001 s = completion 122.981 s + 180 s.
+pub const GATED_DELAYS: [u64; 1] = [2_703_073_839_509_526_730];
 /// Gated reminders (`missionprefabs/reminderswitchgated`) a session can reach
 /// from the two-win save: Amy's drift-contest reminder (gate: Obj04 active and
 /// one of its three invitations read), her Obj05 reminder and the speed
@@ -511,7 +566,11 @@ impl Content {
         chapters: nfs_content::messages::chapters::Chapters,
     ) -> Result<Self, nfs_content::Error> {
         let invalid = |what: &str| nfs_content::Error::Content(format!("invalid chapter {what}"));
-        if chapters.gated.len() > 16 || chapters.thresholds.len() > 16 || chapters.counts.len() > 16
+        if chapters.gated.len() > 16
+            || chapters.thresholds.len() > 16
+            || chapters.counts.len() > 16
+            || chapters.restricted.len() > 16
+            || chapters.counters.len() > 16
         {
             return Err(invalid("message bound"));
         }
@@ -561,11 +620,38 @@ impl Content {
                 return Err(invalid("count message"));
             }
         }
+        use nfs_content::messages::chapters::Trigger;
+        for r in &chapters.restricted {
+            // A delayed member waits a bounded world-time span; at least two
+            // members make a group.
+            if !(2..=8).contains(&r.members.len())
+                || !r.hashes().all(|h| accept(r.manager, h))
+                || r.members.iter().any(|m| match &m.trigger {
+                    Trigger::DelayedActive(after) => {
+                        after.is_zero() || *after > std::time::Duration::from_secs(60)
+                    }
+                    Trigger::Gate(_) => false,
+                })
+            {
+                return Err(invalid("restricted message"));
+            }
+        }
+        for f in &chapters.counters {
+            if !f.hashes().iter().all(|&h| accept(f.manager, h))
+                || f.counter.objective == 0
+                || f.counter.step == 0
+                || f.counter.requirement.any.is_empty()
+            {
+                return Err(invalid("counter message"));
+            }
+        }
         for objective in chapters
             .thresholds
             .iter()
             .map(|t| t.objective)
             .chain(chapters.counts.iter().map(|c| c.objective))
+            .chain(chapters.restricted.iter().map(|r| r.objective))
+            .chain(chapters.counters.iter().map(|f| f.objective))
         {
             if objective == 0 || !objectives.insert(objective) {
                 return Err(invalid("message objective"));
@@ -589,6 +675,18 @@ impl Content {
             .chain(
                 self.chapters
                     .thresholds
+                    .iter()
+                    .map(|p| (p.objective, p.manager, p.hashes().to_vec())),
+            )
+            .chain(
+                self.chapters
+                    .restricted
+                    .iter()
+                    .map(|p| (p.objective, p.manager, p.hashes().collect())),
+            )
+            .chain(
+                self.chapters
+                    .counters
                     .iter()
                     .map(|p| (p.objective, p.manager, p.hashes().to_vec())),
             )

@@ -425,3 +425,149 @@ fn chapter_selections_share_the_message_and_objective_namespaces() {
     );
     assert_eq!(groups.conditional_hashes(FORK, Manager::Underground), None);
 }
+
+/// crew01 restrictor #52 (`MessageRestrictor`): the gate member wins while
+/// its gate is open in the committed generation; otherwise the delayed
+/// member fires its span (`delayedobjectiveisactive`, 5 s) after the
+/// session first showed the objective active, an objective restored active
+/// included. Once chosen, the choice holds.
+#[test]
+fn a_restrictor_group_sends_its_open_gate_member_or_its_delayed_member_after_its_span() {
+    use nfs_content::messages::chapters::{Member, Restricted, Trigger};
+    let plan = Restricted {
+        objective: 7,
+        manager: 1,
+        members: vec![
+            Member {
+                hash: 223,
+                trigger: Trigger::Gate(Gate::Completed(5)),
+            },
+            Member {
+                hash: 600,
+                trigger: Trigger::DelayedActive(std::time::Duration::from_secs(5)),
+            },
+        ],
+    };
+    // Gate open: chosen at once.
+    let mut open = Restricting {
+        since_ms: 10_000,
+        gate: Some(223),
+        ..Restricting::default()
+    };
+    open.select(&plan, 10_000);
+    assert_eq!(open.hash, Some(223));
+    // Gate closed, active since 10 s: nothing before 15 s, the delayed
+    // member from 15 s; a later open gate does not replace it.
+    let mut delayed = Restricting {
+        since_ms: 10_000,
+        ..Restricting::default()
+    };
+    delayed.select(&plan, 14_999);
+    assert_eq!(delayed.hash, None);
+    delayed.select(&plan, 15_000);
+    assert_eq!(delayed.hash, Some(600));
+    delayed.gate = Some(223);
+    delayed.select(&plan, 20_000);
+    assert_eq!(delayed.hash, Some(600));
+}
+
+const DELAYED: u64 = FORK;
+fn restrictor() -> Chapters {
+    use nfs_content::messages::chapters::{Member, Restricted, Trigger};
+    Chapters {
+        restricted: vec![Restricted {
+            objective: DELAYED,
+            manager: 3,
+            members: vec![
+                Member {
+                    hash: LOW,
+                    trigger: Trigger::Gate(Gate::And(
+                        Box::new(Gate::Completed(SUPPRESSOR)),
+                        Box::new(Gate::Active(DELAYED)),
+                    )),
+                },
+                Member {
+                    hash: HIGH,
+                    trigger: Trigger::DelayedActive(std::time::Duration::from_secs(5)),
+                },
+            ],
+        }],
+        ..Chapters::default()
+    }
+}
+
+/// Regression (fmv-r3): a session that ends after the objective's
+/// activation but before the delayed member's 5 s still sends it on a later
+/// load, counted from that load (an objective restored active is the
+/// CompareBool's change, as `reminderswitchgated`'s in E1026 flow 9). The
+/// old rule counted only from an in-session inactive-to-active edge, so the
+/// next session never chose a member and crew01 stranded.
+#[tokio::test]
+async fn a_restrictor_delayed_member_is_sent_on_a_later_load_when_the_session_ended_first() {
+    let mut c = Case::new(restrictor());
+    c.listener.world_ms = 1_000;
+    assert!(c.queued().is_empty(), "objective not yet active");
+    c.activate().await;
+    c.listener.world_ms = 2_000;
+    assert!(c.queued().is_empty(), "the 5 s span has not passed");
+    // The session ends here: nothing was chosen or stored.
+    assert!(c.statics().is_empty());
+    let mut next = c.reconnect();
+    next.world_ms = 50_000;
+    next.advance_active_invitations(50_000).unwrap();
+    assert!(next.take_story().is_none(), "5 s from this load");
+    next.world_ms = 54_999;
+    next.advance_active_invitations(54_999).unwrap();
+    assert!(next.take_story().is_none());
+    next.world_ms = 55_000;
+    next.advance_active_invitations(55_000).unwrap();
+    let sent = Action::ConditionalMessage {
+        objective: DELAYED,
+        hash: HIGH,
+        manager: Manager::Normal,
+    };
+    assert_eq!(
+        std::iter::from_fn(|| next.take_story())
+            .map(|r| r.action)
+            .collect::<Vec<_>>(),
+        std::slice::from_ref(&sent)
+    );
+    // Committed, the group holds its member and nothing more is queued.
+    c.commit(sent).await;
+    assert_eq!(c.statics(), [HIGH]);
+    let mut after = c.reconnect();
+    after.world_ms = 90_000;
+    after.advance_active_invitations(90_000).unwrap();
+    assert!(after.take_story().is_none());
+    // In the same session as the activation, the span counts from there.
+    let mut c = Case::new(restrictor());
+    c.listener.world_ms = 0;
+    c.activate().await;
+    assert!(c.queued().is_empty());
+    c.listener.world_ms = 4_999;
+    assert!(c.queued().is_empty());
+    c.listener.world_ms = 5_000;
+    assert_eq!(
+        c.queued(),
+        [Action::ConditionalMessage {
+            objective: DELAYED,
+            hash: HIGH,
+            manager: Manager::Normal,
+        }]
+    );
+    // An open gate at load sends the gate member at once.
+    let mut c = Case::new(restrictor());
+    c.activate().await;
+    c.commit(Action::Complete {
+        objective: SUPPRESSOR,
+    })
+    .await;
+    assert_eq!(
+        c.queued(),
+        [Action::ConditionalMessage {
+            objective: DELAYED,
+            hash: LOW,
+            manager: Manager::Normal,
+        }]
+    );
+}

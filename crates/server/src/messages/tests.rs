@@ -257,3 +257,23 @@ fn read_reports_preserve_both_flag_values_and_require_the_owned_participant() {
         assert!(content.read(world, body.span(), |_| false).is_err());
     }
 }
+
+/// The held crew01 timers stay out of the runtime list until the session
+/// sends the invitations their objectives' activation carries; the startup
+/// (`cli.rs`) runs exactly `runtime_story_delays`, which is `STORY_DELAYS`.
+#[test]
+fn held_story_delays_are_not_run() {
+    let runtime: Vec<_> = runtime_story_delays().collect();
+    assert_eq!(runtime, STORY_DELAYS.to_vec());
+    let run: Vec<u64> = runtime
+        .iter()
+        .flat_map(|(_, ids)| ids.iter().copied())
+        .collect();
+    for (_, ids) in HELD_STORY_DELAYS {
+        assert!(!ids.is_empty());
+        assert!(ids.iter().all(|id| !run.contains(id)));
+    }
+    // crew01's 840 s Obj01 Delay runs; its 10 s successors stay held.
+    assert!(run.contains(&2_695_293_771_330_722_334));
+    assert_eq!(HELD_STORY_DELAYS[0].1.len(), 3);
+}

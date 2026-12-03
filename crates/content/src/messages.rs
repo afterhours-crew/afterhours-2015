@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 pub mod active;
 pub mod chapters;
-mod conditional;
+pub(crate) mod conditional;
 pub mod out_driving;
 pub mod power;
 pub mod reminders;

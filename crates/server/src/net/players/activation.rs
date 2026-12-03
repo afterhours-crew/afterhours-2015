@@ -212,9 +212,15 @@ impl PlayerListener {
                 // A restarted participant's free-roam leave: the six keepers
                 // follow its deactivation (E994: c2 m1, c47 m4, c19 m1, then
                 // the keepers, 3/3).
-                if relocating
-                    && !active.contains(&participant)
-                    && self.event_state.restarting(participant)
+                // A narrative accept's free-roam leave carries the same
+                // refresh: in the accept frame (Manu 113.982 s r5578: s1 m1,
+                // s45 m4, s18 m1, then the six keepers) or one frame after
+                // the Alive leave (s1 m1 and s45 m4 at 380.800 s r18892; s18
+                // m1, the six keepers and the volume leaves at 380.898 s
+                // r18897).
+                if !active.contains(&participant)
+                    && ((relocating && self.event_state.restarting(participant))
+                        || self.participants.in_narrative_movie(participant))
                 {
                     self.queue_zero_refresh(participant);
                 }
@@ -893,6 +899,54 @@ mod tests {
             !listener.outbound.sections.is_empty(),
             "later inflow still waits"
         );
+    }
+
+    /// A narrative accept's free-roam leave queues the six keepers' zero
+    /// refresh after its world deactivation, as a restart's leave does
+    /// (Manu 113.982 s r5578 and 380.898 s r18897: s18 m1, then the six
+    /// keepers); an ordinary leave of free roam (here the crash) does not.
+    #[test]
+    fn a_narrative_leave_of_free_roam_queues_the_keepers_zero_refresh() {
+        let leave = |narrative: bool| {
+            let mut listener = arrived_in_free_roam();
+            let participant = listener.players.player_participants().next().unwrap();
+            let records = listener.players.objects().snapshot();
+            assert!(listener.participants.bind_intro(&records, 502).unwrap());
+            listener.scoring = Some(std::sync::Arc::new(crate::scoring::tests::content()));
+            // The arrival's activation, then the leave.
+            listener.advance_world_activation().unwrap();
+            listener.outbound.rpcs.clear();
+            let intro = listener.participants.intro_bindings().unwrap().opening;
+            if narrative {
+                let left = listener
+                    .participants
+                    .narrative_movie_begin(participant, intro);
+                assert!(matches!(left, Outcome::Advanced(_)), "{left:?}");
+            } else {
+                listener.participants.crashed(participant).unwrap();
+            }
+            listener.advance_world_activation().unwrap();
+            let deactivated = listener
+                .outbound
+                .rpcs
+                .iter()
+                .any(|r| matches!(r, nfs_world::participants::HostRpc::WorldActivation(_)));
+            (
+                participant,
+                listener.scoring_state.zero_banks.clone(),
+                deactivated,
+            )
+        };
+        let (participant, banks, deactivated) = leave(true);
+        assert!(deactivated, "the world deactivation is queued");
+        assert_eq!(
+            banks,
+            [crate::net::players::scoring::ZeroBank {
+                participant,
+                after: 0
+            }]
+        );
+        assert!(leave(false).1.is_empty());
     }
 
     const LIMIT_RELEASE: &str = "free-roam presentation released by its time limit";

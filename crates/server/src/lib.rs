@@ -36,6 +36,7 @@ pub mod matchmaking_session;
 pub mod matchmaking_status;
 pub mod menu_news;
 pub mod messages;
+pub mod narrative;
 pub mod net;
 pub mod persistent;
 pub mod prepare_content;

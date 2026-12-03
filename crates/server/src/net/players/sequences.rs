@@ -47,6 +47,9 @@ impl PlayerListener {
             .inspect_err(|error| {
                 tracing::warn!(?error, world_ms, "garage composite update rejected");
             })?;
+        self.advance_narrative(world_ms).inspect_err(|error| {
+            tracing::warn!(?error, world_ms, "narrative location update rejected");
+        })?;
         self.advance_unlock_notifications(world_ms)
             .inspect_err(|error| {
                 tracing::warn!(?error, world_ms, "unlock notification update rejected");

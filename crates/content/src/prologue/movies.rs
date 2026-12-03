@@ -29,7 +29,7 @@ struct Raw {
     state: Site,
     sequences: [(String, Site, Site); 2],
 }
-pub(super) fn sequence_state<S: Source>(
+pub(crate) fn sequence_state<S: Source>(
     graph: &mut Graph<S>,
     provider: &Site,
 ) -> Result<Site, Error> {
@@ -52,7 +52,7 @@ pub(super) fn sequence_state<S: Source>(
     };
     Ok(state.clone())
 }
-pub(super) fn bound<S: Source>(
+pub(crate) fn bound<S: Source>(
     graph: &mut Graph<S>,
     site: &Site,
     port: u32,

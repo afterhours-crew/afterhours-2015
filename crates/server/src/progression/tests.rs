@@ -454,3 +454,18 @@ fn debug_hides_are_bounded_and_kept_in_installed_order() {
             .is_err()
     );
 }
+
+/// Store objective `id`'s committed state in `snapshot` (tests outside
+/// this module that need a story position without its whole chain).
+pub(crate) fn store_objective(snapshot: &mut Snapshot, id: u64, active: bool, completed: bool) {
+    snapshot.tables.get_mut(&OBJECTIVES).unwrap().rows.insert(
+        id,
+        Row::from([
+            (ACTIVE, nfs_storage::tables::Value::Int(i32::from(active))),
+            (
+                COMPLETED,
+                nfs_storage::tables::Value::Int(i32::from(completed)),
+            ),
+        ]),
+    );
+}

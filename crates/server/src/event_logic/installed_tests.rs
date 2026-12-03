@@ -404,13 +404,14 @@ fn opening_story_events_prepare_with_their_own_result_reporters() {
         assert_eq!(matching, [objective], "{id}");
     }
     // The two opening sprints lead to Amy's contest, her next sprint and
-    // Spike's circuit. His circuit completes on any reported result.
-    assert_eq!(rules.len(), 5);
-    let spike = rules
-        .iter()
-        .find(|r| r.objective == 2_740_464_867_844_456_122)
-        .unwrap();
-    assert!(spike.requirement.is_none());
+    // Spike's circuit. His circuit completes on any reported result, and so
+    // does crew01's Obj01 drift trial (reporter #59; its ScoreResultFilter
+    // #70 only counts wins into the chapter's Int #47).
+    assert_eq!(rules.len(), 6);
+    for objective in [2_740_464_867_844_456_122, 2_690_550_489_176_281_482] {
+        let rule = rules.iter().find(|r| r.objective == objective).unwrap();
+        assert!(rule.requirement.is_none(), "{objective}");
+    }
 }
 
 /// Every authored event of the playable families prepares: the last

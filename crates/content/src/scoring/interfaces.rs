@@ -39,7 +39,7 @@ pub struct Interface {
     pub fields: Vec<Field>,
 }
 
-fn default(value: &str) -> Result<Option<Scalar>, Error> {
+pub(crate) fn default(value: &str) -> Result<Option<Scalar>, Error> {
     if value.is_empty() {
         return Ok(None);
     }

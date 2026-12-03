@@ -232,3 +232,178 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
         .unwrap();
     assert_eq!(content.reminders.len(), 3);
 }
+
+/// Crew 01 stage wiring (#409), resolved from the installation as the server
+/// selects it: crew01's four timers, restrictor #52, the Obj02 counter fork
+/// and outlaw01's gated `FMVGate` timer. Installed `missionchapters/crew01`
+/// rows are cited by node; official timings are Manu Easy (StyleFMV01
+/// completion 122.981 s; flat 223 at 963.094 s, flat 808 at 303.001 s).
+#[test]
+fn installed_crew01_stage_wiring_resolves() {
+    use nfs_content::messages::chapters::{Member, Trigger};
+    use nfs_content::progression::results::Compare;
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index = AssetIndex::open(Path::new(&dir), &Options::default()).unwrap();
+    const STYLE_FMV01: u64 = 2_805_556_753_615_123_311;
+    const STYLE_DRIFT_CONTEST: u64 = 2_518_890_563_418_756_813;
+    const CREW_OBJ01_DELAY: u64 = 2_695_293_771_330_722_334;
+    const CREW_DRIFT_TRIAL: u64 = 2_690_550_489_176_281_482;
+    const CREW_TIME_TRIAL: u64 = 2_654_792_359_488_378_079;
+    const FMV_GATE: u64 = 2_703_073_839_509_526_730;
+    const OUTLAW_OBJ03: u64 = 2_816_389_300_434_692_546;
+    // (a) crew01 #66/#35 840 s (run), #67/#33, #61/#34 and #65/#36 10 s
+    // each (held).
+    let (_, crew) = HELD_STORY_DELAYS
+        .iter()
+        .find(|(chapter, _)| chapter.ends_with("/crew01"))
+        .unwrap();
+    assert!(
+        STORY_DELAYS
+            .iter()
+            .any(|(chapter, ids)| chapter.ends_with("/crew01") && *ids == [CREW_OBJ01_DELAY])
+    );
+    let delays = index
+        .objective_delays(
+            "gameplay/progression/missionchapters/crew01",
+            &crew.iter().copied().chain([CREW_OBJ01_DELAY]).collect(),
+        )
+        .unwrap();
+    let seconds: Vec<_> = delays
+        .iter()
+        .map(|d| (d.objective, d.duration.as_secs_f64()))
+        .collect();
+    assert_eq!(
+        seconds,
+        [
+            (2_312_280_903_485_256_741, 10.),
+            (CREW_OBJ01_DELAY, 840.),
+            (2_709_211_797_915_522_864, 10.),
+            (2_854_810_215_125_104_838, 10.),
+        ]
+    );
+    // The 840 s timer's activation is StyleFMV01's completion, across the
+    // progression interface (style01 -42575915 -> crew01 -69246615); FMVGate
+    // activates on outlaw01 Obj03's completion.
+    let catalog: serde_json::Value = serde_json::from_slice(
+        &nfs_content::progression::build(&mut index, &"00".repeat(32)).unwrap(),
+    )
+    .unwrap();
+    let activation = |id: u64| {
+        catalog["restoration"]["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|b| b["objectives"].as_array().unwrap())
+            .find(|o| o["id"] == id)
+            .map(|o| o["active"].clone())
+            .unwrap()
+    };
+    assert_eq!(
+        activation(CREW_OBJ01_DELAY),
+        serde_json::json!({ "completed": STYLE_FMV01 })
+    );
+    assert_eq!(
+        activation(CREW_DRIFT_TRIAL),
+        serde_json::json!({ "completed": CREW_OBJ01_DELAY })
+    );
+    assert_eq!(
+        activation(FMV_GATE),
+        serde_json::json!({ "completed": OUTLAW_OBJ03 })
+    );
+    // (b) restrictor #52: highrep #92 on And #31 (In1 = interface 1839700569
+    // = style01 #99 Obj01 Drift Contest Completed, In2 = Obj01 Drift trial
+    // IsActive); invite01_01 #91 through delayedobjectiveisactive #11 (5 s).
+    let chapters = index.chapter_messages(&CHAPTER_SELECTION).unwrap();
+    let normal = index.message_managers().unwrap().normal;
+    let [group] = chapters.restricted.as_slice() else {
+        panic!("one restrictor group")
+    };
+    assert_eq!((group.objective, group.manager), (CREW_DRIFT_TRIAL, normal));
+    let [highrep, invite] = group.members.as_slice() else {
+        panic!("two members")
+    };
+    assert_eq!(
+        highrep.trigger,
+        Trigger::Gate(Gate::And(
+            Box::new(Gate::Completed(STYLE_DRIFT_CONTEST)),
+            Box::new(Gate::Active(CREW_DRIFT_TRIAL)),
+        ))
+    );
+    assert_eq!(
+        invite.trigger,
+        Trigger::DelayedActive(Duration::from_secs(5))
+    );
+    // (c) Obj02 fork #9: Int #47 (0, +1) on ScoreResultFilter #70 (position
+    // == 1) of reporter #59, which completes Obj01; Target = interface
+    // field -141474860, unbound, `Int32 1`.
+    let [fork] = chapters.counters.as_slice() else {
+        panic!("one counter fork")
+    };
+    assert_eq!(
+        (fork.objective, fork.manager, fork.threshold),
+        (CREW_TIME_TRIAL, normal, 1)
+    );
+    assert_eq!(fork.counter.objective, CREW_DRIFT_TRIAL);
+    assert_eq!((fork.counter.initial, fork.counter.step), (0, 1), "Int #47");
+    assert_eq!(
+        fork.counter.requirement.tag,
+        "gameplay/scoring/scoretags/positionscoretag"
+    );
+    assert_eq!(fork.counter.requirement.any, [(Compare::Equal, 1)]);
+    assert_eq!(
+        (fork.choose(0), fork.choose(1)),
+        (fork.below, fork.at_or_above)
+    );
+    // The flats of the official catalogue: 223 highrep (Manu Easy 963.094 s),
+    // 600 invite01_01 (never observed), 556 badresult and 394 goodresult
+    // (joined on the PC).
+    let content = Content::prepare(&mut index)
+        .unwrap()
+        .with_chapters(chapters.clone())
+        .unwrap();
+    let flat = |hash: u32| {
+        let m = content.catalog.by_hash(hash).unwrap();
+        assert!(m.persisted);
+        m.flat
+    };
+    let Member { hash: high, .. } = highrep;
+    assert_eq!((flat(*high), flat(invite.hash)), (223, 600));
+    assert_eq!((flat(fork.below), flat(fork.at_or_above)), (556, 394));
+    // One member of each group may be stored, never two.
+    assert_eq!(
+        content.conditional_hashes(CREW_DRIFT_TRIAL, Manager::Normal),
+        Some(vec![*high, invite.hash])
+    );
+    assert_eq!(
+        content.conditional_hashes(CREW_TIME_TRIAL, Manager::Normal),
+        Some(fork.hashes().to_vec())
+    );
+    // (c) drifttrial_023_nar's objective: reporter #59 completes Obj01 on
+    // any reported result; the extra #70 link is the counter's.
+    let rules = index
+        .objective_results(&std::collections::BTreeSet::from([CREW_DRIFT_TRIAL]))
+        .unwrap();
+    let [rule] = rules.as_slice() else {
+        panic!("one result rule")
+    };
+    assert!(rule.requirement.is_none() && rule.feedback.is_empty());
+    assert!(
+        crate::event_logic::request::OPENING_STORY_EVENTS
+            .contains(&("gameplay/gamemodes/drifttrial_023_nar", CREW_DRIFT_TRIAL))
+    );
+    // (d) outlaw01 FMVGate: PropertyGate #19 opened by progression
+    // CompareBool #75 on StyleFMV01 Completed, Delay #37 180 s.
+    let gated = index
+        .objective_gated_delays(&GATED_DELAYS.into_iter().collect())
+        .unwrap();
+    assert_eq!(
+        gated,
+        [nfs_content::progression::delays::GatedDelay {
+            objective: FMV_GATE,
+            opener: STYLE_FMV01,
+            duration: Duration::from_secs(180),
+        }]
+    );
+}

@@ -25,6 +25,8 @@ pub const FORMAT: &str = "nfs-garage-logic";
 pub const VERSION: u64 = 1;
 pub const SUB_ID: u32 = 1;
 const MAX_ENTITIES: usize = 64;
+/// Bound on the captures one [`GarageLogic::recreate`] call creates.
+const MAX_RECREATED: usize = MAX_ENTITIES;
 const MAX_UPDATES: usize = 16;
 const MAX_FIELDS: usize = 512;
 const MAX_EVENTS: usize = 64;
@@ -1344,6 +1346,41 @@ impl GarageLogic {
         output.deleted = ids;
         Ok(output)
     }
+    /// Recreate `captures` for `participant` (an earlier deletion removed
+    /// them), each from the first batch definition that creates it, in the
+    /// given order; captures the participant still holds are skipped. A
+    /// narrative movie's accept retires the free-roam logic with
+    /// [`Which::InWorldTeleport`] and its outro's completion recreates the
+    /// same captures (Manu 113.982 s: seven deleted; 125.181 s: the same
+    /// seven created).
+    pub fn recreate(
+        &self,
+        captures: &[u16],
+        players: &mut Players,
+        participant: u16,
+        ghosts: &mut BTreeMap<u16, u16>,
+    ) -> Result<Vec<replication::Record>, replication::Error> {
+        if participant == 0 || captures.len() > MAX_RECREATED {
+            return Err(replication::Error::Bound);
+        }
+        let mut records = Vec::new();
+        for &capture in captures {
+            if ghosts.contains_key(&capture) {
+                continue;
+            }
+            let definition = self
+                .definitions()
+                .find(|d| d.capture_id == capture)
+                .ok_or(replication::Error::UnknownObject)?;
+            let creation = self.creation(definition, players, participant, ghosts, None)?;
+            let record = players
+                .spawn_entities(vec![creation], &self.content)?
+                .remove(0);
+            ghosts.insert(capture, record.id);
+            records.push(record);
+        }
+        Ok(records)
+    }
     /// A batch applied to a prologue participant. The intro reuses the
     /// ordinary per-participant presentation lifecycle (official career start,
     /// E1183) but skips the garage entry and exit between its phases, so only
@@ -2601,6 +2638,44 @@ pub(crate) mod tests {
         assert!(
             logic
                 .produce(Which::Arrived, &mut players, participant, &mut ghosts)
+                .is_err()
+        );
+    }
+
+    /// A narrative movie retires captures with one batch's deletions and
+    /// recreates exactly those at its outro, each from the batch that first
+    /// creates it; a held capture is skipped and an unknown one refused.
+    #[test]
+    fn recreate_builds_exactly_the_retired_captures() {
+        let mut v = with_exit(presentation_exit());
+        v["arrive"] = deletes(&[400]);
+        let logic = GarageLogic::from_json(&v).unwrap();
+        let (mut players, participant) = world();
+        let mut ghosts = BTreeMap::new();
+        for which in [Which::Spawn, Which::Entry, Which::Exit] {
+            logic
+                .produce(which, &mut players, participant, &mut ghosts)
+                .unwrap();
+        }
+        let (lock, voice) = (ghosts[&400], ghosts[&401]);
+        logic
+            .produce(Which::Arrive, &mut players, participant, &mut ghosts)
+            .unwrap();
+        assert!(!ghosts.contains_key(&400));
+        let records = logic
+            .recreate(&[400, 401], &mut players, participant, &mut ghosts)
+            .unwrap();
+        // Only the retired capture is created, under a new ghost.
+        let [record] = records.as_slice() else {
+            panic!("{records:?}")
+        };
+        assert_eq!(ghosts[&400], record.id);
+        assert_ne!(record.id, lock);
+        assert_eq!(ghosts[&401], voice);
+        assert!(players.objects().get(record.id).is_some());
+        assert!(
+            logic
+                .recreate(&[999], &mut players, participant, &mut ghosts)
                 .is_err()
         );
     }

@@ -35,6 +35,7 @@ mod equipment;
 mod events;
 mod garage;
 mod garage_composite;
+mod narrative;
 mod recommendations;
 pub(super) use equipment::EquipmentRequest;
 pub(super) use garage::{GarageOperation, GarageRequest};
@@ -221,6 +222,8 @@ pub(super) struct PlayerListener {
     garage_composites: prologue::finale::Composites,
     intro_modes: prologue::Modes,
     intro_movies: prologue::movies::Movies,
+    /// Narrative-location triggers and movies (`crate::narrative`).
+    narrative: crate::narrative::Session,
     vehicles: Option<std::sync::Arc<GarageContent>>,
     population: Option<Population>,
     traffic_content: Option<std::sync::Arc<nfs_content::traffic::Content>>,
@@ -1327,6 +1330,7 @@ impl PlayerListener {
             garage_composites: BTreeMap::new(),
             intro_modes: BTreeMap::new(),
             intro_movies: BTreeMap::new(),
+            narrative: crate::narrative::Session::default(),
             vehicles: None,
             population: None,
             traffic_content: None,
@@ -1938,6 +1942,7 @@ impl Listener for PlayerListener {
         let mut activity_inside = self.activity_inside.clone();
         let mut intro_modes = self.intro_modes.clone();
         let mut intro_movies = self.intro_movies.clone();
+        let mut narrative = self.narrative.clone();
         let mut intro_composites = self.intro_composites.clone();
         let mut garage_composites = self.garage_composites.clone();
         let composite_content = self
@@ -1958,6 +1963,9 @@ impl Listener for PlayerListener {
         let mut driving_measurements = Vec::new();
         let mut measurements = Vec::new();
         let mut responses = Vec::new();
+        // A narrative movie's calls follow the sections their input produced
+        // (`crate::narrative`, host order): queued after this frame's output.
+        let mut narrative_following = Vec::new();
         let mut deferred_presentation = Vec::new();
         let logic_result = (|| {
             if let Some(sequences) = &mut sequences {
@@ -1989,6 +1997,20 @@ impl Listener for PlayerListener {
                     &mut story_pending,
                     &message,
                 )? {
+                    continue;
+                }
+                if let Some((sections, calls)) = self.narrative_signal(
+                    narrative::Frame {
+                        session: &mut narrative,
+                        players: &mut players,
+                        participants: &mut participants,
+                        logic_ghosts: &mut logic_ghosts,
+                        story_pending: &mut story_pending,
+                    },
+                    &message,
+                )? {
+                    deferred_sections.extend(sections);
+                    narrative_following.extend(calls);
                     continue;
                 }
                 if self.licence_report(
@@ -2644,6 +2666,26 @@ impl Listener for PlayerListener {
                         Err(error) => return self.refuse_rpc(error, body),
                     });
                     responses.extend(calls);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => return self.refuse_rpc(error, body),
+            }
+            // Before the prologue movies: a finished intro movie kept for its
+            // chapter would otherwise take the narrative FMV state's ack.
+            match self.narrative_input(
+                narrative::Frame {
+                    session: &mut narrative,
+                    players: &mut players,
+                    participants: &mut participants,
+                    logic_ghosts: &mut logic_ghosts,
+                    story_pending: &mut story_pending,
+                },
+                body,
+            ) {
+                Ok(Some((sections, calls))) => {
+                    deferred_sections.extend(sections);
+                    narrative_following.extend(calls);
                     continue;
                 }
                 Ok(None) => {}
@@ -3923,6 +3965,7 @@ impl Listener for PlayerListener {
             &participants,
             responses
                 .iter()
+                .chain(&narrative_following)
                 .chain(entries.iter().flat_map(|(_, calls)| calls)),
             &mut story_pending,
         ) {
@@ -3941,6 +3984,14 @@ impl Listener for PlayerListener {
             responses = match prologue::presentation::present(
                 &ctx,
                 responses,
+                &mut deferred_presentation,
+            ) {
+                Ok(calls) => calls,
+                Err(error) => return self.refuse(error),
+            };
+            narrative_following = match prologue::presentation::present(
+                &ctx,
+                narrative_following,
                 &mut deferred_presentation,
             ) {
                 Ok(calls) => calls,
@@ -4008,10 +4059,14 @@ impl Listener for PlayerListener {
             }
         }
         if let Some(crashes) = &crashes {
-            responses.retain(|rpc| !matches!(
-                rpc,
-                nfs_world::participants::HostRpc::SequenceStop(stop) if crashes.completed(stop.sequence)
-            ));
+            let crashed = |rpc: &nfs_world::participants::HostRpc| {
+                matches!(
+                    rpc,
+                    nfs_world::participants::HostRpc::SequenceStop(stop) if crashes.completed(stop.sequence)
+                )
+            };
+            responses.retain(|rpc| !crashed(rpc));
+            narrative_following.retain(|rpc| !crashed(rpc));
         }
         // Earlier transitions may own objects whose creation has not yet
         // reached the host. All output from this later frame must follow
@@ -4053,7 +4108,7 @@ impl Listener for PlayerListener {
             ),
             (
                 "rpcs",
-                responses.len(),
+                responses.len() + narrative_following.len(),
                 nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len()),
             ),
             (
@@ -4098,6 +4153,7 @@ impl Listener for PlayerListener {
             .or_else(|| {
                 responses
                     .iter()
+                    .chain(&narrative_following)
                     .chain(entries.iter().flat_map(|(_, calls)| calls))
                     .find_map(|call| call.encode().err())
             })
@@ -4141,6 +4197,7 @@ impl Listener for PlayerListener {
         self.activity_inside = activity_inside;
         self.intro_modes = intro_modes;
         self.intro_movies = intro_movies;
+        self.narrative = narrative;
         self.intro_composites = intro_composites;
         self.garage_composites = garage_composites;
         self.pending_intro_presentation
@@ -4277,6 +4334,8 @@ impl Listener for PlayerListener {
         self.outbound
             .append_sections(sections.into_iter().chain(deferred_sections));
         self.outbound.extend_rpcs(responses);
+        self.outbound
+            .extend_rpcs_after_sections(narrative_following);
         self.queue_entries(entries);
         let barrier = self.outbound.barrier();
         self.pending_teleports.extend(

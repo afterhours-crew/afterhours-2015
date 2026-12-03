@@ -26,13 +26,38 @@ pub fn extract(index: &mut AssetIndex, name: &str) -> Result<Option<f64>, Error>
     let composition = index.scoring_events(name)?;
     let mut graph = Graph::new(&mut index.assets);
     let nodes = graph.read(Site::root(name))?;
-    read(&mut graph, &nodes, &composition)
+    read(&mut graph, &nodes, &composition, Tracks::ClientUiOnly)
+}
+
+/// What a timed `Sequence`'s property tracks may drive.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Tracks {
+    /// Only linear client UI alpha curves (every prologue sequence).
+    ClientUiOnly,
+    /// Any tracks: the server keeps only the clock and evaluates none of
+    /// them. For the narrative-location intros, whose camera and vehicle
+    /// tracks belong to the client (`crate::narrative`); their host stop
+    /// matches the official decodes, it is not traced to the tracks.
+    ClockOnly,
+}
+
+/// [`extract`] with an explicit track policy.
+pub fn extract_with(
+    index: &mut AssetIndex,
+    name: &str,
+    tracks: Tracks,
+) -> Result<Option<f64>, Error> {
+    let composition = index.scoring_events(name)?;
+    let mut graph = Graph::new(&mut index.assets);
+    let nodes = graph.read(Site::root(name))?;
+    read(&mut graph, &nodes, &composition, tracks)
 }
 
 fn read<S: Source>(
     graph: &mut Graph<S>,
     nodes: &[Node],
     c: &Composition,
+    policy: Tracks,
 ) -> Result<Option<f64>, Error> {
     let roots = c
         .nodes
@@ -128,7 +153,9 @@ fn read<S: Source>(
                 .and_then(Value::bits32)
                 .filter(|n| *n <= 600_000)
                 .ok_or_else(|| bad("sequence length"))?;
-            tracks::client_only(graph, source, c, edge.source.node, millis)?;
+            if policy == Tracks::ClientUiOnly {
+                tracks::client_only(graph, source, c, edge.source.node, millis)?;
+            }
             f64::from(millis as f32 * 0.001)
         };
         if !seconds.is_finite() || !(0. ..=600.).contains(&seconds) {
@@ -226,12 +253,18 @@ mod tests {
                 },
             ],
         };
-        assert_eq!(read(&mut Graph::new(&mut m), &nodes, &c).unwrap(), Some(2.));
+        assert_eq!(
+            read(&mut Graph::new(&mut m), &nodes, &c, Tracks::ClientUiOnly).unwrap(),
+            Some(2.)
+        );
         c.connections[1].delivery = Delivery::NetworkedClient(Remote { bus: 0, index: 1 });
-        assert_eq!(read(&mut Graph::new(&mut m), &nodes, &c).unwrap(), None);
+        assert_eq!(
+            read(&mut Graph::new(&mut m), &nodes, &c, Tracks::ClientUiOnly).unwrap(),
+            None
+        );
         c.connections[1].delivery = Delivery::Local;
         c.connections[0].source.event = 9;
-        assert!(read(&mut Graph::new(&mut m), &nodes, &c).is_err());
+        assert!(read(&mut Graph::new(&mut m), &nodes, &c, Tracks::ClientUiOnly).is_err());
         c.connections[0].source.event = STARTED;
         let mut looping = nodes.clone();
         looping[1]
@@ -242,6 +275,6 @@ mod tests {
             .find(|(k, _)| k == "Looping")
             .unwrap()
             .1 = Value::Bool(true);
-        assert!(read(&mut Graph::new(&mut m), &looping, &c).is_err());
+        assert!(read(&mut Graph::new(&mut m), &looping, &c, Tracks::ClientUiOnly).is_err());
     }
 }
