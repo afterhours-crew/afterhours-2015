@@ -203,4 +203,93 @@ mod tests {
         assert!(pairs >= 2, "normal and story notification pairs");
         eprintln!("{pairs} installed notification pairs retain independent membership");
     }
+
+    /// O2: the only Mutable fact of any installed membership program is the
+    /// Events scene's bare participant set `layer0_events_schematic#33`. It
+    /// occurs only in the drag notifications (two per drag_race_001..005),
+    /// enters by Union and is listed empty: nothing installed writes it. The
+    /// four drag lane sets of `gameplay/dragracestartvolumes` are not read by
+    /// any map program, so drag_race_001's notification is REP level 5..99
+    /// alone (with the shared prestige exclusion in its visibility).
+    #[test]
+    fn installed_drag_notifications_gate_on_rep_and_an_empty_mutable_union() {
+        let Some(dir) = crate::installed_fixture::game_dir() else {
+            return;
+        };
+        let mut index =
+            AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+        let availability = index.event_availability().unwrap();
+        let mutable: Vec<_> = availability
+            .memberships
+            .iter()
+            .filter(|b| {
+                b.program
+                    .facts()
+                    .any(|f| matches!(f, membership::Fact::Mutable(_)))
+            })
+            .collect();
+        let mut keys: Vec<_> = mutable
+            .iter()
+            .map(|b| (b.notification.scene_key, b.notification.serializer))
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                (1_091_463_629, 16),
+                (1_091_463_629, 19),
+                (1_091_463_629, 43),
+                (1_091_463_629, 46),
+                (3_854_599_180, 13),
+                (3_854_599_180, 16),
+                (3_887_308_879, 13),
+                (3_887_308_879, 16),
+                (3_887_308_879, 38),
+                (3_887_308_879, 41),
+            ]
+        );
+        for binding in &mutable {
+            for fact in binding.program.facts() {
+                if let membership::Fact::Mutable(id) = fact {
+                    assert_eq!(
+                        (id.asset.as_str(), id.index),
+                        ("levels/genesis01/events/layer0_events_schematic", 33)
+                    );
+                    assert!(binding.program.empty_sets().contains(id));
+                }
+            }
+        }
+        let drag = mutable
+            .iter()
+            .find(|b| b.notification.scene_key == 3_854_599_180 && b.notification.serializer == 13)
+            .unwrap();
+        let [range] = drag.program.ranges().values().collect::<Vec<_>>()[..] else {
+            panic!("one REP range");
+        };
+        assert_eq!((range.minimum, range.maximum), (5, 99));
+        for (level, member) in [(4, false), (5, true), (99, true), (100, false)] {
+            let value = drag
+                .program
+                .evaluate(|fact| match fact {
+                    membership::Fact::IntegerRange(_) => Some(range.contains(level)),
+                    // Empty: no installed writer (the server's rule).
+                    membership::Fact::Mutable(id) if drag.program.empty_sets().contains(id) => {
+                        Some(false)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(value, member, "REP level {level}");
+        }
+        // Were the set ever written, the union could only add visibility.
+        assert!(
+            drag.program
+                .evaluate(|fact| match fact {
+                    membership::Fact::IntegerRange(_) => Some(false),
+                    membership::Fact::Mutable(_) => Some(true),
+                    _ => None,
+                })
+                .unwrap()
+        );
+    }
 }

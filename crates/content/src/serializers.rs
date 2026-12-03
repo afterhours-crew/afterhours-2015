@@ -151,6 +151,103 @@ mod tests {
         }
     }
 
+    /// The drag instance mode ends its components with ClearTrafficEntityData
+    /// (`gameplay/gamemodes/dragraceinstancegamemode` #6). The client has no
+    /// twin of the class (strings: only `ServerClearTrafficEntity`), the scene
+    /// table already declares it null, and the E1285 official decode creates
+    /// the mode with 12 fields and 0 host failures under that rule. Without
+    /// the participant-logic row the mode has no profile and every later host
+    /// frame of the drag window fails (`binding: Unsupported`, E1285 4094.739 s).
+    #[test]
+    fn clear_traffic_is_a_known_null_game_mode_class() {
+        use crate::graph::{
+            Graph, Site,
+            tests::{Memory, local},
+        };
+        use nfs_frostbite::ebx::Value;
+        let mut memory = Memory::default();
+        let classes = [
+            "GameModeEntityData",
+            "ParticipantTransitionEntityData",
+            "GameModeStateEntityData",
+            "TrafficManagerEntityData",
+            "ClearTrafficEntityData",
+        ];
+        memory.put(
+            "mode",
+            0,
+            "GameModeBlueprint",
+            &[
+                ("Flags", Value::UInt32(1)),
+                (
+                    "Objects",
+                    Value::Array((1..=classes.len()).map(local).collect()),
+                ),
+            ],
+        );
+        for (ordinal, class) in classes.iter().enumerate() {
+            memory.put("mode", ordinal + 1, class, &[]);
+        }
+        let nodes = Graph::new(&mut memory).read(Site::root("mode")).unwrap();
+        let mut rules = crate::BuildIdentity::supported().participant_logic;
+        let (_, fields) = crate::events::fields(&nodes, &rules, "GameModeEntityData").unwrap();
+        assert_eq!(
+            fields
+                .iter()
+                .map(|(site, _, kind)| (site.key.1, *kind))
+                .collect::<Vec<_>>(),
+            [
+                (1, Kind::GameModeRoot),
+                (2, Kind::Rpc),
+                (3, Kind::RpcReferences),
+            ]
+        );
+        assert_eq!(rules.classes.remove("ClearTrafficEntityData"), Some(None));
+        let error = crate::events::fields(&nodes, &rules, "GameModeEntityData").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported event class ClearTrafficEntityData"),
+            "{error}"
+        );
+    }
+
+    /// The installed drag instance mode: 12 components in the official
+    /// decode's order (E1285 #1804 and outlaw-drag #3876: `fields=12`, its
+    /// 12 published selectors equal its component indexes).
+    #[test]
+    fn installed_drag_instance_profile_is_derived_without_hypotheses() {
+        let Some(dir) = crate::installed_fixture::game_dir() else {
+            return;
+        };
+        let mut index =
+            AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+        let profile = index
+            .serializer_profile("gameplay/gamemodes/dragraceinstancegamemode")
+            .unwrap();
+        assert_eq!(
+            profile.kinds(),
+            [
+                Kind::GameModeRoot,
+                Kind::RpcReference,
+                Kind::RpcReference,
+                Kind::Rpc,
+                Kind::Rpc,
+                Kind::RpcReferences,
+                Kind::RpcReferences,
+                Kind::RpcReference,
+                Kind::RpcReference,
+                Kind::RpcReferences,
+                Kind::RpcReference,
+                Kind::RpcReferences,
+            ]
+        );
+        let drag = index
+            .serializer_profile("gameplay/gamemodes/dragracegamemode")
+            .unwrap();
+        assert_eq!(drag.kinds().len(), 183);
+    }
+
     #[test]
     fn installed_pursuit_sequence_profile_is_derived_without_hypotheses() {
         let Some(dir) = crate::installed_fixture::game_dir() else {
