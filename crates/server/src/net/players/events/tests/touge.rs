@@ -683,11 +683,16 @@ fn an_ai_first_across_the_line_starts_the_timer_without_the_human() {
 
 /// An AI crosses first and the timer runs out with the human on the course
 /// and its drift chain open (the drift-prestige shape: the human never held
-/// in pres-run1/2/3; pres-run1 results [15] 60,667 = 40,167 + 19,500 +
-/// 1,000). The human's driving-style session retires after the results, its
-/// root disable banking the open chain and crediting it; the results present
-/// those banked categories, and their total REP adds them to the tier and the
-/// award, so the presented total is what the human is credited.
+/// in pres-run1/2/3). The human's driving-style session retires after the
+/// results, its root disable banking the open chain and crediting it; the
+/// results present those banked categories, and their total REP adds them to
+/// the tier and the award, so the presented total is what the human is
+/// credited. Official (drift-prestige, fixed-decoder decode with rows,
+/// lane-touge-r3): in pres-run1 the human's style logic 459 last replicates
+/// its categories at 1,802.437 s (field 120 18,854.359), its running drift
+/// value (field 3) reaches 254.18 and drops at 1,803.238 s without a
+/// category update, and the results at 1,803.444 s, which delete 459,
+/// present [12] 19,108: the chain still open at the timer, banked.
 #[test]
 fn an_unheld_human_s_results_present_what_its_retire_banks() {
     let Some(mut installed) = installed() else {
@@ -758,6 +763,82 @@ fn an_unheld_human_s_results_present_what_its_retire_banks() {
     assert!(
         t.h.listener.event_scoring_properties(human_id).is_empty(),
         "the human's session retired with the results"
+    );
+}
+
+/// A drift contest's timer ends it with the human's drift chain open: the
+/// finish banks the session in the same step (`bank_event_scoring`), and the
+/// results present those banked categories, not the live session's.
+/// Official (drift-prestige, fixed-decoder decode with rows, lane-touge-r3):
+/// in all five drift contests the results present at least the human's last
+/// replicated categories, and more wherever a chain was open; results 4613
+/// at 751.534 s present [9] 26,561 and [12] 25,721 while the human's style
+/// logic 3377 last replicated 23,128.885 and 20,660.865 and was still
+/// drifting (field 14 true, running value 697.223).
+#[test]
+fn a_drift_contest_s_results_present_what_its_finish_banks() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let id = "gameplay/gamemodes/driftcontest_029_nar";
+    let prepared = installed.prepare(&[id]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = Arc::new(
+        prepared
+            .scoring(crate::scoring::Content::new(installed.scoring.clone()).unwrap())
+            .unwrap(),
+    );
+    let content = touge_content(&prepared, id);
+    let human = 186_130;
+    let mut t = race_touge(
+        &world,
+        content,
+        scoring.clone(),
+        &DriftScores {
+            human,
+            opponents: vec![46_543, 45_469, 39_887],
+        },
+    );
+    let human_id = t.h.participant;
+    let style = t.h.race().logics[&Logic::DrivingStyle];
+    driving_style_session(&mut t, &scoring);
+    let presented = presented(&t);
+    let banked = banked_properties(&t, &scoring, style);
+    let categories: i32 = presented
+        .iter()
+        .map(|p| banked.get(p).copied().unwrap_or(0))
+        .sum();
+    assert!(
+        categories > 0,
+        "the retire banks the open chain: {banked:?}"
+    );
+    // The chain is still open at the timer: the live categories are empty.
+    let live = t.h.listener.event_scoring_properties(human_id);
+    assert!(
+        presented
+            .iter()
+            .all(|p| live.get(p).copied().unwrap_or(0) == 0),
+        "{live:?}"
+    );
+    let start = t.h.race().start.unwrap();
+    let time = t.h.content.event().game_mode.event_time.unwrap();
+    t.now = ((start + f64::from(time)) * 1000.) as u64 + 50;
+    let delivered = step(&mut t.h, vec![], &mut t.run, &mut t.now);
+    let race = t.h.race().clone();
+    assert_eq!(race.phase, Phase::Outro);
+    assert!(race.holding.is_none(), "a contest never holds");
+    let awards = &t.h.listener.scoring_state.pending_awards;
+    let award = awards.iter().find(|a| a.event.is_some()).unwrap();
+    let shown = assert_results_present(&t, &delivered, &presented, &banked, award.credit.total);
+    assert_eq!(shown, categories);
+    // The finish's bank credits exactly what the results present.
+    let bank = awards.iter().find(|a| a.event.is_none()).unwrap();
+    assert_eq!(bank.credit.total, categories);
+    assert!(
+        t.h.listener.event_scoring_properties(human_id).is_empty(),
+        "the human's session retired with the finish"
     );
 }
 

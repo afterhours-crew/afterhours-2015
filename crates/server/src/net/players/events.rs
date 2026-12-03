@@ -3445,31 +3445,28 @@ impl PlayerListener {
         race.finish = Some(finish);
         race.phase = Phase::Outro;
         race.deadline = None;
-        // The category totals the race's driving-style session wrote. A
-        // touge's results present everything its root-disable retire banks
-        // (`touge`): a held human's session retired after its holding entry;
-        // an unheld human's (an AI crossed first and the timer ran out with
-        // the human on the course) retires after these results, so its open
-        // chain is banked into a copy now (official results include every
-        // bank: drift-prestige run 1, the human unheld, [15] 60,667 =
-        // 40,167 + 19,500 + 1,000).
-        let touge_style = race.holding.as_ref().and_then(|h| {
-            h.style
-                .or_else(|| race.logics.get(&Logic::DrivingStyle).copied())
-        });
-        let properties = match touge_style {
-            Some(style) => self
-                .event_banked_properties(participant, style, now_ms)
-                .unwrap_or_else(|| {
-                    tracing::warn!(
-                        participant,
-                        style,
-                        "touge results without the driving-style bank; categories absent"
-                    );
-                    BTreeMap::new()
-                }),
-            None => self.event_scoring_properties(participant),
-        };
+        // The results present the category totals the race's driving-style
+        // session banks when its root disable retires it, the chain still
+        // open at the finish included. Every family's finish retires it in
+        // this step (`bank_event_scoring`) and an unheld touge human's after
+        // these results, so a copy of the live session is retired now; a
+        // held touge human's retired after its holding entry (`touge`).
+        // Official (drift-prestige, fixed-decoder decode with rows): all
+        // five drift contests and three touges present at least the human's
+        // last replicated categories, and more where a chain was open
+        // (pres-run1: style logic 459 last replicates field 120 18,854.359
+        // at 1,802.437 s, its running drift value drops at 1,803.238 s with
+        // no category update, and the results at 1,803.444 s present [12]
+        // 19,108; drift contest results 4613 at 751.534 s: [12] 25,721
+        // against 20,660.865 with the human still drifting).
+        let style = race
+            .holding
+            .as_ref()
+            .and_then(|h| h.style)
+            .or_else(|| race.logics.get(&Logic::DrivingStyle).copied());
+        let properties = style
+            .and_then(|style| self.event_banked_properties(participant, style, now_ms))
+            .unwrap_or_else(|| self.event_scoring_properties(participant));
         let snapshots: Vec<_> = race
             .progress
             .as_ref()
