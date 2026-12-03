@@ -428,7 +428,7 @@ fn every_authored_playable_event_prepares() {
     assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
     assert_eq!(
         prepared.contents().count(),
-        176,
+        190,
         "of {} authored",
         all.len()
     );
@@ -443,7 +443,7 @@ fn every_authored_playable_event_prepares() {
         let family = content.family();
         let drift = matches!(
             family,
-            super::Family::DriftTrial | super::Family::DriftContest
+            super::Family::DriftTrial | super::Family::DriftContest | super::Family::Touge
         );
         assert_eq!(
             drift,
@@ -808,4 +808,55 @@ fn the_drift_intro_switches_its_scripted_inputs_on_its_timeline() {
             );
         }
     }
+}
+
+/// Every touge variant prepares as the touge family: the holding state sits
+/// between the line and the outro, the DNF deadline is the authored 80 s
+/// (official MRO runs 4 and 5: 79.998 s after the last progress), the result
+/// records COMP 0, and the placement tiers come from `tougerewards` and
+/// `eventreprewards`. Official payouts: touge_014_nar 1st 4,000 / 13,500 and
+/// 5th of 5 ("other") 500 / 1,500 (MRO runs 1 and 3), touge_002 1st 8,000 /
+/// 19,500 (outlaw-medium), touge_010_nar 1st 7,000 / 18,000 (Amy) and
+/// touge_002_nar 1st 12,000 / 29,250 (the Outlaw story).
+#[test]
+fn every_touge_variant_prepares_with_holding_and_placement_tiers() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = installed.family(super::request::TOUGE_MODE);
+    assert_eq!(ids.len(), 14);
+    let prepared = installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    for content in prepared.contents() {
+        let id = &content.event().game_mode_id;
+        assert_eq!(content.family(), super::Family::Touge, "{id}");
+        assert!(content.has_state(super::State::Holding), "{id}");
+        assert!(!content.has_state(super::State::Finish), "{id}");
+        assert_eq!(content.event().dnf_timeout, 80., "{id}");
+        assert_eq!(
+            content.family().record_completion(),
+            super::RecordCompletion::Constant(0)
+        );
+        assert_eq!(
+            content.wall_layout(),
+            nfs_services::speedwall::Layout::ScoreRep,
+            "{id}"
+        );
+        assert!(content.event().placement_rewards.is_some(), "{id}");
+    }
+    let tiers = |id: &str| {
+        prepared
+            .contents()
+            .find(|c| c.event().game_mode_id == format!("gameplay/gamemodes/{id}"))
+            .unwrap()
+            .event()
+            .placement_rewards
+            .unwrap()
+            .map(|r| (r.cash, r.rep))
+    };
+    assert_eq!(tiers("touge_014_nar")[0], (4_000, 13_500));
+    assert_eq!(tiers("touge_014_nar")[3], (500, 1_500));
+    assert_eq!(tiers("touge_002")[0], (8_000, 19_500));
+    assert_eq!(tiers("touge_010_nar")[0], (7_000, 18_000));
+    assert_eq!(tiers("touge_002_nar")[0], (12_000, 29_250));
 }

@@ -1949,3 +1949,39 @@ fn a_time_trial_is_judged_against_its_authored_target() {
     assert_eq!(race.speedwall_position(finish(1)).unwrap(), 1);
     assert_eq!(race.record_completion(), RecordCompletion::Position);
 }
+
+/// The touge family (grounding 2026-12-03): no sound logic (official touge
+/// 002 at 80.498 s), the drift intro, the touge score logic with its chain
+/// at object 8, the contest's result analysis (award before REP), placement
+/// by score after the holding timer and COMP 0.
+#[test]
+fn the_touge_family_follows_its_official_creations() {
+    let touge = Family::of(request::TOUGE_MODE).unwrap();
+    assert_eq!(touge, Family::Touge);
+    assert!(request::PLAYABLE_MODES.contains(&request::TOUGE_MODE));
+    assert_eq!(touge.sound(), None);
+    assert_eq!(
+        touge.intro_sequence(),
+        "gameplay/sequences/driftintrosequence"
+    );
+    assert_eq!(touge.intro_ready(), DRIFT_INTRO_READY);
+    assert_eq!(
+        touge.score_logic(),
+        Some("gameplay/scoring/tougescorelogic")
+    );
+    assert_eq!(touge.score_chain(), Some(8));
+    assert_eq!(touge.result_tracking(), None);
+    assert!(!touge.ongoing_score() && !touge.ranked());
+    assert!(touge.holds_at_line() && touge.scores_opponents());
+    assert!(!Family::DriftContest.holds_at_line() && Family::DriftContest.scores_opponents());
+    assert!(!Family::DriftTrial.scores_opponents());
+    assert_eq!(
+        touge.results_logic(),
+        "gameplay/scoring/driftcontesteventresultanalysislogic"
+    );
+    assert_eq!(
+        ScoreOrder::resolve(touge.results_logic(), "SpeedWall_Touge").unwrap(),
+        ScoreOrder::AwardFirst
+    );
+    assert_eq!(touge.record_completion(), RecordCompletion::Constant(0));
+}

@@ -2475,6 +2475,76 @@ impl PlayerListener {
                     collected,
                 )?;
             }
+            // A touge's score logic ranks every racer's bank and road
+            // position (`tougescorelogic` SortAndRank #45 and #46): the
+            // opponents' banks from their host sessions and the road order
+            // from the race are imported before the tick.
+            if let Some(remaining) = self.event_touge_remaining(participant) {
+                let mut banks = BTreeMap::new();
+                for (&racer, ai) in &state.drift_ai {
+                    if ai.owner == participant
+                        && let Some(bank) =
+                            super::events::drift_bank(content, ai.which, &ai.session, racer)
+                    {
+                        banks.insert(racer, bank);
+                    }
+                }
+                let entities: Vec<(Which, u16)> = state
+                    .live
+                    .get(&participant)
+                    .ok_or(replication::Error::Shape)?
+                    .entities
+                    .iter()
+                    .filter(|e| content.drift_result(e.which).is_some())
+                    .map(|e| (e.which, e.ghost))
+                    .collect();
+                for (which, ghost) in entities {
+                    let bank = content
+                        .drift_result(which)
+                        .ok_or(replication::Error::Shape)?
+                        .clone();
+                    let road = super::events::touge::road_property(
+                        content.program(which)?.as_ref(),
+                        &bank,
+                    );
+                    let entity = state
+                        .live
+                        .get_mut(&participant)
+                        .and_then(|live| live.entity_mut(which))
+                        .ok_or(replication::Error::Shape)?;
+                    let imports = super::events::touge::touge_imports(
+                        &entity.session,
+                        participant,
+                        &bank,
+                        road.as_ref(),
+                        &banks,
+                        remaining,
+                    );
+                    let mut outputs = Vec::with_capacity(imports.len());
+                    for (racer, values) in imports {
+                        outputs.push(
+                            entity
+                                .session
+                                .import_participant_values(u64::from(racer), &values, inputs)
+                                .map_err(fail("touge standings import"))?,
+                        );
+                    }
+                    for output in outputs {
+                        Self::collect_output(
+                            content,
+                            players,
+                            state,
+                            Scope {
+                                participant,
+                                which,
+                                ghost,
+                            },
+                            output,
+                            collected,
+                        )?;
+                    }
+                }
+            }
             let (car, last_ms) = {
                 let live = state
                     .live
@@ -2552,6 +2622,25 @@ impl PlayerListener {
             let Some(ai) = state.drift_ai.get_mut(participant) else {
                 continue;
             };
+            // A touge opponent's score logic reads the road order too.
+            if let Some(remaining) = self.event_touge_remaining(ai.owner)
+                && let Some(bank) = content.drift_result(ai.which)
+            {
+                let road =
+                    super::events::touge::road_property(content.program(ai.which)?.as_ref(), bank);
+                for (racer, values) in super::events::touge::touge_imports(
+                    &ai.session,
+                    *participant,
+                    bank,
+                    road.as_ref(),
+                    &BTreeMap::new(),
+                    remaining,
+                ) {
+                    ai.session
+                        .import_participant_values(u64::from(racer), &values, inputs)
+                        .map_err(fail("touge opponent road import"))?;
+                }
+            }
             if let Some((node, _, left)) = content.timed(ai.which)
                 && let Some(remaining) = self.event_time_left(ai.owner, inputs.now)
             {

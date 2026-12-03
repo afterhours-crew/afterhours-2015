@@ -90,12 +90,15 @@ fn amount<S: Source>(graph: &mut Graph<S>, channel: &Site, port: u32) -> Result<
 }
 
 /// The cash channel a placed mode binds: races `gameplay/racerewards`, drift
-/// contests `gameplay/driftcontestrewards` (the same four position ports).
+/// contests `gameplay/driftcontestrewards` and touges `gameplay/tougerewards`
+/// (the same four position ports; touge first and "other" tiers checked
+/// against the official touge_014_nar 1st and 5th-of-5 results, 4,000 / 13,500
+/// and 500 / 1,500).
 pub(super) fn cash_channel(game_mode: &str) -> &'static str {
-    if game_mode == "gameplay/gamemodes/driftcontestgamemode" {
-        "gameplay/driftcontestrewards"
-    } else {
-        CASH
+    match game_mode {
+        "gameplay/gamemodes/driftcontestgamemode" => "gameplay/driftcontestrewards",
+        "gameplay/gamemodes/tougegamemode" => "gameplay/tougerewards",
+        _ => CASH,
     }
 }
 

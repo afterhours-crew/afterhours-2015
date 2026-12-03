@@ -56,6 +56,7 @@ mod reporting;
 mod restart;
 mod speedwall;
 mod teardown;
+pub(super) mod touge;
 
 /// Client logic events on entity 1 of the named object (E995).
 const START: u32 = 12_645_288;
@@ -147,6 +148,9 @@ enum Logic {
     Outro,
     /// The drift families' score logic.
     Score,
+    /// The touge's holding state logic, from the human's line crossing to
+    /// the holding timer's end.
+    Holding,
 }
 impl Logic {
     /// The blueprint this family creates for the logic, or None when the
@@ -165,6 +169,7 @@ impl Logic {
             Self::Awards => (names::AWARDS, 0),
             Self::Outro => (family.results_logic(), 0),
             Self::Score => (family.score_logic()?, 0),
+            Self::Holding => (family.holds_at_line().then_some(names::TOUGE_HOLDING)?, 0),
         })
     }
     /// The listed logics this family creates, in order.
@@ -266,6 +271,8 @@ struct Race {
     ai: Option<ai::Grid>,
     /// A drift contest's top-three standings, from the score logic's creation.
     standings: Option<drift::Standings>,
+    /// A touge's holding state, from the first line crossing on.
+    holding: Option<touge::Holding>,
     /// Whether the game mode's start fire went to its telemetry logic.
     telemetry_started: bool,
     /// The human's route goal and the pacing group, with the opponents'
@@ -1115,13 +1122,43 @@ impl PlayerListener {
                 .iter()
                 .filter(|(_, e)| {
                     e.race.as_ref().is_some_and(|r| {
-                        r.phase == Phase::Racing && r.finish.is_none() && r.standings.is_some()
+                        r.phase == Phase::Racing
+                            && r.finish.is_none()
+                            && r.standings.is_some()
+                            && r.logics.contains_key(&Logic::Score)
                     })
                 })
                 .map(|(p, _)| *p)
                 .collect();
             for participant in contests {
                 self.event_contest_standings(&players, &mut state, participant, &mut out)?;
+            }
+            // A touge ends when its holding timer runs out: everyone is placed
+            // by score (`touge::event_touge_end`).
+            let held: Vec<u16> = state
+                .entries
+                .iter()
+                .filter(|(_, e)| {
+                    e.race.as_ref().is_some_and(|r| {
+                        r.phase == Phase::Racing
+                            && r.exit.is_none()
+                            && r.finish.is_none()
+                            && r.holding.as_ref().is_some_and(|h| now_ms >= h.due_ms)
+                    })
+                })
+                .map(|(p, _)| *p)
+                .collect();
+            for participant in held {
+                let content = state.content(&catalog, participant)?;
+                self.event_touge_end(
+                    content,
+                    &mut players,
+                    &mut state,
+                    participant,
+                    now_ms,
+                    &mut out,
+                    &mut completions,
+                )?;
             }
             // A drift contest ends when its timer runs out: everyone is ranked
             // by score (official 029: Waypoints m1 for all at EventTime).
@@ -2291,6 +2328,7 @@ impl PlayerListener {
             flags: true,
             ai,
             standings: None,
+            holding: None,
             telemetry_started: false,
             route: None,
             next_pacing: 0,
@@ -2590,6 +2628,11 @@ impl PlayerListener {
                 }
                 self.event_ai_racing_calls(content, players, race, deadline, out)?;
                 tracing::info!(participant, game_mode, deadline, "owned event race running");
+            }
+            // A touge's outro calls went in the results' frame, or wait here
+            // when the human never crossed (`touge`).
+            Step::Finished if content.family().holds_at_line() => {
+                self.event_touge_deferred(content, players, race, participant, now_ms, out)?;
             }
             Step::Finished => {
                 let outro = content.spawner(names::OUTRO_SEQUENCE)?;
@@ -3049,14 +3092,19 @@ impl PlayerListener {
             let layout = content.logic(Owner::GameMode, name, occurrence)?;
             let mut creation =
                 content.game_mode_logic(layout, players.objects(), participant, game_mode, None)?;
-            // A contest's standings slots name the opponents at 0.
-            if logic == Logic::Score && content.family() == event_logic::Family::DriftContest {
+            // A contest's or a touge's standings slots name the opponents
+            // at 0.
+            if logic == Logic::Score && content.family().scores_opponents() {
                 let opponents: Vec<u16> = race
                     .ai
                     .iter()
                     .flat_map(|g| g.racers.members.iter().map(|m| m.ids.participant))
                     .collect();
-                let standings = drift::Standings::new(&opponents)?;
+                let standings = if content.family().holds_at_line() {
+                    drift::Standings::touge(participant, &opponents)?
+                } else {
+                    drift::Standings::new(&opponents)?
+                };
                 drift::seed_slots(&mut creation, standings.holders())?;
                 race.standings = Some(standings);
             }
@@ -3203,7 +3251,8 @@ impl PlayerListener {
         // during the human's outro; a contest timer finishes everyone.
         if race.phase == Phase::Outro
             && (crossing.vehicle == race.car
-                || content.family() == event_logic::Family::DriftContest)
+                || content.family() == event_logic::Family::DriftContest
+                || content.family().holds_at_line())
         {
             return Ok(());
         }
@@ -3310,6 +3359,11 @@ impl PlayerListener {
         let Some(position) = progress.finish else {
             return Ok(());
         };
+        // A touge's line crossing enters the holding state; its timer ends
+        // the event (`touge`).
+        if content.family().holds_at_line() {
+            return self.event_touge_hold(content, players, state, participant, racer, now_ms, out);
+        }
         if racer != participant {
             return self.event_ai_finish(content, players, race, racer, position, now_ms, out);
         }

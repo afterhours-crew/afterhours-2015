@@ -104,6 +104,9 @@ pub enum State {
     DnfState,
     /// Spawn-AI prefab state after its wait; distinct from the root main state.
     AiSpawned,
+    /// The touge's holding state between the first line crossing and the
+    /// outro (`tougeholdinggamemodestateprefab`).
+    Holding,
 }
 /// The installed game-mode families this server models, by the launched
 /// mode's root asset. Event ids do not name their family reliably
@@ -115,6 +118,11 @@ pub enum Family {
     TimeTrial,
     DriftTrial,
     DriftContest,
+    /// `tougegamemode`: a one-lap drift race placed by drift score when the
+    /// holding timer that the first line crossing starts runs out (official
+    /// outlaw-medium, MRO and drift-prestige touge runs, grounding
+    /// 2026-12-03).
+    Touge,
 }
 impl Family {
     pub fn of(game_mode: &str) -> Option<Self> {
@@ -124,43 +132,53 @@ impl Family {
             "gameplay/gamemodes/timetrialgamemode" => Self::TimeTrial,
             "gameplay/gamemodes/drifttrialgamemode" => Self::DriftTrial,
             "gameplay/gamemodes/driftcontestgamemode" => Self::DriftContest,
+            "gameplay/gamemodes/tougegamemode" => Self::Touge,
             _ => return None,
         })
     }
     /// The mode's sound logic, created with the game mode (E1284: races
-    /// `gamemodesoundplb`, drift contests the unruly variant, trials none).
+    /// `gamemodesoundplb`, drift contests the unruly variant, trials none;
+    /// official touge_002 at 80.498 s: the touge creates none).
     pub fn sound(self) -> Option<&'static str> {
         match self {
             Self::Sprint | Self::Circuit => Some(request::SOUND),
             Self::DriftContest => Some("gameplay/gamemodes/gamemodesoundunrulyplb"),
-            Self::TimeTrial | Self::DriftTrial => None,
+            Self::TimeTrial | Self::DriftTrial | Self::Touge => None,
         }
     }
     /// The drift families' score logic, created with the driving style
-    /// (official drift trial 023 ghost 1774, contest 029 ghost 8134).
+    /// (official drift trial 023 ghost 1774, contest 029 ghost 8134, touge
+    /// 002 ghost 772).
     pub fn score_logic(self) -> Option<&'static str> {
         match self {
             Self::DriftTrial => Some("gameplay/scoring/drifttrialscorelogic"),
             Self::DriftContest => Some("gameplay/scoring/driftcontestscorelogic"),
+            Self::Touge => Some("gameplay/scoring/tougescorelogic"),
             Self::Sprint | Self::Circuit | Self::TimeTrial => None,
         }
     }
     /// The score logic's synchronized running chain (official ghost field 6):
-    /// the trial's object 5, the contest's object 6. A finish adds the
-    /// unbanked chain to the bank (official trial 023_nar: bank 30440 plus
-    /// chain 2230 = result 32670).
+    /// the trial's object 5, the contest's object 6, the touge's object 8
+    /// (the SyncedInt the drift core's chain output feeds; official touge
+    /// 002: field 6 climbs 23 -> 5807, then the bank, field 5, is 5807 at
+    /// 120.701 s). A finish adds the unbanked chain to the bank (official
+    /// trial 023_nar: bank 30440 plus chain 2230 = result 32670).
     pub fn score_chain(self) -> Option<usize> {
         match self {
             Self::DriftTrial => Some(5),
             Self::DriftContest => Some(6),
+            Self::Touge => Some(8),
             Self::Sprint | Self::Circuit | Self::TimeTrial => None,
         }
     }
-    /// The intro sequence (drift modes play the drift intro, E1284).
+    /// The intro sequence (drift modes and touges play the drift intro,
+    /// E1284; official touge 002 at 80.699 s).
     pub fn intro_sequence(self) -> &'static str {
         match self {
             Self::Sprint | Self::Circuit | Self::TimeTrial => request::INTRO_SEQUENCE,
-            Self::DriftTrial | Self::DriftContest => "gameplay/sequences/driftintrosequence",
+            Self::DriftTrial | Self::DriftContest | Self::Touge => {
+                "gameplay/sequences/driftintrosequence"
+            }
         }
     }
     /// The client logic event on the intro sequence's entity 1 that reports
@@ -171,7 +189,7 @@ impl Family {
     pub fn intro_ready(self) -> u32 {
         match self {
             Self::Sprint | Self::Circuit | Self::TimeTrial => RACE_INTRO_READY,
-            Self::DriftTrial | Self::DriftContest => DRIFT_INTRO_READY,
+            Self::DriftTrial | Self::DriftContest | Self::Touge => DRIFT_INTRO_READY,
         }
     }
     /// The result-tracking logic created with the race logics, if any.
@@ -179,7 +197,7 @@ impl Family {
         match self {
             Self::Sprint | Self::Circuit => Some(request::RESULT_TRACKING),
             Self::TimeTrial => Some("gameplay/scoring/timetrialeventresulttrackinglogic"),
-            Self::DriftTrial | Self::DriftContest => None,
+            Self::DriftTrial | Self::DriftContest | Self::Touge => None,
         }
     }
     /// Whether the race's ongoing position score runs (races only).
@@ -187,33 +205,50 @@ impl Family {
         matches!(self, Self::Sprint | Self::Circuit)
     }
     /// The results logic the finish creates; it presents the shared result,
-    /// reward and group-play values.
+    /// reward and group-play values. A touge presents the drift contest's
+    /// analysis (official touge 002 at 270.001 s).
     pub fn results_logic(self) -> &'static str {
         match self {
             Self::Sprint | Self::Circuit => request::OUTRO,
             Self::TimeTrial => "gameplay/scoring/timetrialeventresultanalysislogic",
             Self::DriftTrial => "gameplay/scoring/drifttrialeventresultanalysislogic",
-            Self::DriftContest => "gameplay/scoring/driftcontesteventresultanalysislogic",
+            Self::DriftContest | Self::Touge => {
+                "gameplay/scoring/driftcontesteventresultanalysislogic"
+            }
         }
     }
     /// Whether a finish ranks the participants by crossing order. A time
     /// trial is judged against its target instead (E1284: target-93
-    /// position 1 beaten, 0 not).
+    /// position 1 beaten, 0 not); drift contests and touges by score.
     pub fn ranked(self) -> bool {
         matches!(self, Self::Sprint | Self::Circuit)
+    }
+    /// Whether a line crossing enters a holding state whose timer ends the
+    /// event for everyone, placed by score (`tougeholdinggamemodestateprefab`;
+    /// official touge runs: the first entry starts the timer, the human need
+    /// not cross).
+    pub fn holds_at_line(self) -> bool {
+        self == Self::Touge
+    }
+    /// Whether the family's opponents run their own copy of the score logic
+    /// on the host (drift contests, E1026 029; touges, official touge 002:
+    /// AI scores beside the player's in the standings slots).
+    pub fn scores_opponents(self) -> bool {
+        matches!(self, Self::DriftContest | Self::Touge)
     }
     /// The account's 2050/71 `COMP` value this family records (E1288 census
     /// of the final official Amy Hard 2050/71 reply, 282 rows, and E1026): a
     /// constant per speed-wall kind, circuit and drift contest 1, time and
-    /// drift trials 0. Sprints record their 0-based best position: every
-    /// observed official sprint row is 0 (14 of 14) and no second place
-    /// recorded as 1 was ever seen, so this is the current rule, not an
-    /// observation (E1288 O6). A time-attack family would record 1.
+    /// drift trials and touge (4 of 4) 0. Sprints record their 0-based best
+    /// position: every observed official sprint row is 0 (14 of 14) and no
+    /// second place recorded as 1 was ever seen, so this is the current
+    /// rule, not an observation (E1288 O6). A time-attack family would
+    /// record 1.
     pub fn record_completion(self) -> RecordCompletion {
         match self {
             Self::Sprint => RecordCompletion::Position,
             Self::Circuit | Self::DriftContest => RecordCompletion::Constant(1),
-            Self::TimeTrial | Self::DriftTrial => RecordCompletion::Constant(0),
+            Self::TimeTrial | Self::DriftTrial | Self::Touge => RecordCompletion::Constant(0),
         }
     }
 }
@@ -378,16 +413,27 @@ fn resolve_states(event: &Event) -> Result<BTreeMap<State, usize>, Error> {
         }
         states.insert(State::ResultReporting, reporting);
     }
-    // A finish state between the finish line and the outro (races only).
+    // A finish state between the finish line and the outro (races), or the
+    // touge's holding state, which the outro's Triggered transition leaves
+    // together with Waypoints (`tougeholdinggamemodestateprefab`: its shared
+    // timer runs 5.0 s; official touge 002 holding 265.002 s, outro
+    // 270.001 s).
     if let Some(finish) = next(waypoints, TransitionKind::FinishLine)?
         && finish != outro
     {
-        if kind(finish) != Some(StateKind::GameMode)
-            || next(finish, TransitionKind::Completed)? != Some(outro)
-        {
+        if kind(finish) != Some(StateKind::GameMode) {
             return Err(Error::Unsupported);
         }
-        states.insert(State::Finish, finish);
+        if next(finish, TransitionKind::Completed)? == Some(outro) {
+            states.insert(State::Finish, finish);
+        } else if next(finish, TransitionKind::Completed)?.is_none()
+            && next(finish, TransitionKind::Triggered)? == Some(outro)
+            && next(waypoints, TransitionKind::Triggered)? == Some(outro)
+        {
+            states.insert(State::Holding, finish);
+        } else {
+            return Err(Error::Unsupported);
+        }
     }
     if let Some(target) = dnf.target.filter(|e| e.port == 0).map(|e| e.serializer)
         && target != final_state
