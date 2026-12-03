@@ -84,8 +84,7 @@ impl PlayerListener {
         }
         let seconds = world_ms as f64 / 1000.;
         let mut players = self.players.clone();
-        let mut calls = session.advance(&content, &players, seconds)?;
-        let mut records = Vec::new();
+        let (mut records, mut calls) = session.advance(&content, &mut players, seconds)?;
         let mut deleted = Vec::new();
         let owners: Vec<u16> = players.player_participants().collect();
         for participant in owners {
@@ -202,17 +201,24 @@ impl PlayerListener {
             };
             calls.extend(chain.into_iter().map(HostRpc::Participant));
             if let Some(logic) = self.logic.as_deref() {
+                let held = logic_ghosts.entry(participant).or_default();
+                let before: Vec<u16> = held.keys().copied().collect();
                 deleted.extend(
                     logic
                         .produce_present(
                             crate::garage_logic::Which::InWorldTeleport,
                             &mut players,
                             participant,
-                            logic_ghosts.entry(participant).or_default(),
+                            held,
                             crate::garage_logic::Part::Deletions,
                         )?
                         .deleted,
                 );
+                let retired = before
+                    .into_iter()
+                    .filter(|capture| !held.contains_key(capture))
+                    .collect();
+                session.retire_captures(participant, retired);
             }
             tracing::info!(
                 participant,
@@ -287,7 +293,25 @@ impl PlayerListener {
         let mut players = frame.players.clone();
         let mut participants = frame.participants.clone();
         let mut session = frame.session.clone();
+        let mut logic_ghosts = frame.logic_ghosts.clone();
         let seconds = self.world_ms as f64 / 1000.;
+        if let &[_, participant] = envelope.references()
+            && session.intro_report(ghost, participant, route.selector(), route.method_index())
+        {
+            if envelope.words() != [0, 0]
+                || !envelope.remaining().is_empty()
+                || route.arguments().len() != 7
+            {
+                return Err(replication::Error::Shape);
+            }
+            tracing::debug!(
+                participant,
+                sequence = ghost,
+                selector = route.selector(),
+                "narrative intro sequence report"
+            );
+            return Ok(Some((Vec::new(), Vec::new())));
+        }
         let mut out = if route.selector() == 0
             && route.method_index() == 1
             && session.owns_sequence(ghost).is_some()
@@ -305,8 +329,11 @@ impl PlayerListener {
                 participants.state_operation(operation);
             }
             if out.playing {
-                // The video frame retires the participant's actor (Manu
-                // 120.381 s), as a story movie's does.
+                // The video frame retires the participant's actor with the
+                // intro's spline goal (Manu 120.381 s: actor 394, goal 693),
+                // as a story movie's does.
+                out.deleted
+                    .extend(session.release_goal(&mut players, owner)?);
                 out.deleted.push(
                     players
                         .retire_actor(
@@ -326,6 +353,21 @@ impl PlayerListener {
                 };
                 out.calls
                     .extend(chain.into_iter().map(HostRpc::Participant));
+                // The outro's completion frame recreates the free-roam
+                // presentation logic the accept retired (Manu 125.181 s:
+                // alivestateplb, eventresultrep, drivingdataacquisition,
+                // drivingstylescoring, isparticipantinfreedrive,
+                // freeroamstats and driverdetails created with s56 m1); the
+                // world activation then fires its presentation events on
+                // them (125.382 s).
+                if let Some(logic) = self.logic.as_deref() {
+                    out.records.extend(logic.recreate(
+                        &std::mem::take(&mut out.retired),
+                        &mut players,
+                        owner.participant,
+                        logic_ghosts.entry(owner.participant).or_default(),
+                    )?);
+                }
                 tracing::info!(
                     participant = owner.participant,
                     "narrative movie finished; participant alive"
@@ -386,6 +428,7 @@ impl PlayerListener {
         *frame.players = players;
         *frame.participants = participants;
         *frame.session = session;
+        *frame.logic_ghosts = logic_ghosts;
         Ok(Some((sections, out.calls)))
     }
 }

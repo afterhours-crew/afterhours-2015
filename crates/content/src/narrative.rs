@@ -82,6 +82,10 @@ pub struct Location {
     pub notification: (u32, usize),
     pub intro: movies::Sequence,
     pub outro: movies::Sequence,
+    /// The scripted spline goal the intro's `ScriptedSplineCommand` drives
+    /// the participant along (official: the Diner's (21, 5371, 4), catalog
+    /// [(5371, 6)], Manu ghosts 693 and 2269).
+    pub spline: Option<crate::prologue::sequences::Spline>,
     /// Client EventSync wire IDs on the trigger root (entity 1).
     pub accept: u32,
     pub skipped: u32,
@@ -468,6 +472,7 @@ impl AssetIndex {
                 notification: scenes.endpoint(&mut graph, &notification.site)?,
                 intro,
                 outro,
+                spline: None,
                 accept: accept_ids[0],
                 skipped: accept_ids[1],
                 finished: accept_ids[2],
@@ -627,6 +632,19 @@ impl AssetIndex {
                 location,
                 skip_rows,
             });
+        }
+        // The intro spline of every location a mission plays at (the
+        // location without one, `narrativeintrosequence`, is no
+        // ParticipantStateSequence and starts no movie here).
+        let hosting: BTreeSet<usize> = catalog.missions.iter().map(|m| m.location).collect();
+        for (i, location) in catalog.locations.iter_mut().enumerate() {
+            if hosting.contains(&i) {
+                location.spline = crate::prologue::sequences::referenced_spline(
+                    self,
+                    &location.intro.blueprint,
+                    &location.intro.reference,
+                )?;
+            }
         }
         catalog.validate()?;
         Ok(catalog)

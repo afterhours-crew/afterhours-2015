@@ -34,6 +34,7 @@ fn location() -> Location {
         notification: (9, 19),
         intro: sequence("intro", 55),
         outro: sequence("outro", 57),
+        spline: None,
         accept: 1_793_430,
         skipped: 11_885_939,
         finished: 3_015_651,
@@ -172,6 +173,45 @@ fn installed_narrative_missions_resolve_to_their_official_locations_and_wire() {
         diner.outro.blueprint,
         "gameplay/sequences/narrativelocationoutrosequence"
     );
+    // The official Diner trigger creation (Manu r17175, ghost 2090): asset
+    // (21, 3404, 0) and Root value 1 (the creation writes the bus count).
+    assert_eq!(
+        diner.trigger.asset,
+        nfs_world::replication::entity::creation::Asset {
+            bundle: 21,
+            type_id: 3404,
+            local_index: 0
+        }
+    );
+    assert_eq!(diner.trigger.bus_count, 1);
+    // The intro's ScriptedSplineGoal (Manu ghosts 693 at 113.982 s and 2269
+    // at 380.800 s): asset (21, 5371, 4), catalog [(5371, 6)], flag false.
+    assert_eq!(
+        diner.spline,
+        Some(crate::prologue::sequences::Spline {
+            asset: nfs_world::replication::entity::creation::Asset {
+                bundle: 21,
+                type_id: 5371,
+                local_index: 4
+            },
+            catalog: vec![(5371, 6)],
+            flag: false,
+        })
+    );
+    // Every location a mission plays at drives its own spline of the same
+    // registry with its intro; the location without missions has none.
+    let hosting: BTreeSet<usize> = catalog.missions.iter().map(|m| m.location).collect();
+    let mut indices = BTreeSet::new();
+    for (i, location) in catalog.locations.iter().enumerate() {
+        let Some(spline) = location.spline.as_ref() else {
+            assert!(!hosting.contains(&i), "{}", location.intro.blueprint);
+            continue;
+        };
+        assert_eq!(spline.catalog, [(5371, 6)]);
+        assert_eq!((spline.asset.bundle, spline.asset.type_id), (21, 5371));
+        indices.insert(spline.asset.local_index);
+    }
+    assert_eq!(indices.len(), hosting.len());
     // Location -> intro sequence (TIMELINES and the MRO/Spike spot-check).
     for (video, intro, rows) in [
         (

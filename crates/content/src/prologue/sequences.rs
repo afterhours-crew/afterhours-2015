@@ -157,7 +157,7 @@ fn extract_bound(
     name: &str,
     include_services: bool,
     selected: Option<&crate::scoring::events::Identity>,
-) -> Result<(Sequence, ServiceLinks), Error> {
+) -> Result<(Sequence, ServiceLinks, Option<Spline>), Error> {
     if name.is_empty() || name.len() > 512 || name.contains("..") {
         return Err(bad("sequence name"));
     }
@@ -390,6 +390,13 @@ fn extract_bound(
     let manager = unique(&manager_nodes, "StateSequenceManagerEntityData")?;
     let embedded_bus = scenes.embedded_bus(&mut graph, manager)?;
     let (scene_key, manager_index) = scenes.endpoint(&mut graph, manager)?;
+    let spline = spline_site(
+        &mut graph,
+        &sequence_nodes,
+        &bound,
+        &parent_bindings,
+        &sequence_rules,
+    )?;
     let bundle = startup
         .iter()
         .position(|e| e.kind == StartupKind::SubLevel && e.name.eq_ignore_ascii_case(&registry))
@@ -416,7 +423,107 @@ fn extract_bound(
         channels,
     };
     sequence.profile()?;
-    Ok((sequence, service_links))
+    let spline = match spline {
+        None => None,
+        Some((site, flag)) => {
+            // The spline goal's catalog is the registry's spline list, as the
+            // garage exit's (crate::sequences::extract).
+            let splines = index.registered_objects(&registry, "ScriptedAISplineEntityData")?;
+            let local_index = splines
+                .iter()
+                .position(|key| *key == site.key)
+                .ok_or_else(|| bad("sequence spline is not registered"))?;
+            Some(Spline {
+                asset: Asset {
+                    bundle,
+                    type_id: u16::try_from(sequence_rules.spline_class_id)
+                        .map_err(|_| bad("spline class ID"))?,
+                    local_index: u16::try_from(local_index).map_err(|_| bad("spline ordinal"))?,
+                },
+                catalog: vec![(
+                    sequence_rules.spline_class_id,
+                    u32::try_from(splines.len()).map_err(|_| bad("spline count"))?,
+                )],
+                flag,
+            })
+        }
+    };
+    Ok((sequence, service_links, spline))
+}
+
+/// The scripted spline a sequence's `ScriptedSplineCommand` drives the
+/// participant along (`LoopWhenFinished` is its flag): the command's link
+/// (`spline_link`) ends at the sequence's channel reference, which the
+/// referer binds to the scene; the bound end at that port is the
+/// `ScriptedAISplineEntityData`. `None` for a sequence without a command.
+fn spline_site<S: Source>(
+    graph: &mut Graph<S>,
+    sequence_nodes: &[Node],
+    bound: &BTreeMap<Site, Site>,
+    parent_bindings: &BTreeMap<Site, Site>,
+    rules: &crate::sequences::Rules,
+) -> Result<Option<(Site, bool)>, Error> {
+    let commands: Vec<&Node> = sequence_nodes
+        .iter()
+        .filter(|n| n.object.class == "ScriptedSplineCommandEntityData")
+        .collect();
+    let command = match commands.as_slice() {
+        [] => return Ok(None),
+        [command] => *command,
+        _ => return Err(bad("sequence spline command occurrence")),
+    };
+    let flag = command
+        .object
+        .fields
+        .get("LoopWhenFinished")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| bad("sequence spline loop flag"))?;
+    let mut ends = graph.links(&command.site, rules.spline_link)?;
+    let mut visited = BTreeSet::new();
+    loop {
+        let [end] = ends.as_slice() else {
+            return Err(bad("sequence spline link cardinality"));
+        };
+        let end = end.clone();
+        if !visited.insert(end.clone()) || visited.len() > 64 {
+            return Err(bad("sequence spline channel cycle"));
+        }
+        let class = graph.object(&end.site)?.class.clone();
+        if class == "ScriptedAISplineEntityData" {
+            if end.port != 0 {
+                return Err(bad("sequence spline endpoint"));
+            }
+            return Ok(Some((end.site, flag)));
+        }
+        if class != "LinkedSchematicChannelReferenceEntityData" || end.port == 0 {
+            return Err(bad("sequence spline endpoint class"));
+        }
+        let target = bound
+            .get(&end.site)
+            .or_else(|| parent_bindings.get(&end.site))
+            .ok_or_else(|| bad("unbound sequence spline channel"))?;
+        ends = graph.links(target, end.port)?;
+    }
+}
+
+/// A sequence's scripted spline goal definition (installed content).
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Spline {
+    pub asset: Asset,
+    /// The registry's spline list: [(spline class ID, count)].
+    pub catalog: Vec<(u32, u32)>,
+    /// `LoopWhenFinished`.
+    pub flag: bool,
+}
+
+/// The spline goal of a sequence reused through `reference`, as
+/// [`extract_referenced`] binds it. `None` when the sequence drives none.
+pub fn referenced_spline(
+    index: &mut AssetIndex,
+    name: &str,
+    reference: &crate::scoring::events::Identity,
+) -> Result<Option<Spline>, Error> {
+    Ok(extract_bound(index, name, false, Some(reference))?.2)
 }
 
 #[cfg(test)]

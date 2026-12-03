@@ -20,11 +20,23 @@
 //! 2. Prompt: the trigger's server `CompareBool` on the location's volume
 //!    set fires `[4,6]` (prompt Send + debug) on entering and `[5,7]`
 //!    (Cancel + debug) otherwise, one pass after the creation (345.690 s)
-//!    and again on every membership change (99.389 s, 114.481 s).
+//!    and again on every membership change (114.481 s). Inferred timing:
+//!    ours fires on the first pass after the client's entry report;
+//!    officially `[4,6]` follows that report by 0.97-1.59 s (Manu s20 m2
+//!    97.815 -> 99.389 s and 377.509 -> 379.100 s, MRO s16 m2 1832.790 ->
+//!    1833.758 s) while `[5,7]` follows the exit report at once (MRO
+//!    1838.990 -> 1839.159 s). The server's membership rule behind the
+//!    CompareBool's ParticipantSetAccessor is not traced.
 //! 3. Accept: the client's EventSync 1793430 on the trigger starts the one
-//!    enabled mission there: Alive leave (`s1 m1`), the intro sequence and
-//!    IntroState enter (`s54`), handled by `crate::prologue::movies` and the
-//!    lifecycle's `narrative_movie_begin`.
+//!    enabled mission there: the intro's ScriptedSplineGoal (its
+//!    `ScriptedSplineCommand`'s spline, the Diner's (21, 5371, 4)) assigned
+//!    to the participant's actor, Alive leave (`s1 m1`), the intro sequence
+//!    and IntroState enter (`s54`), handled by `crate::prologue::movies` and
+//!    the lifecycle's `narrative_movie_begin`. The actor's first flag follows
+//!    two host frames later ([`ARRIVING_AFTER`], matched). The client
+//!    completes the goal (`s0 m0`, Manu 120.047 s) shortly before the host
+//!    stops the intro on its authored clock (`Sequence` OnFinished -> Stop,
+//!    120.182 s); the completion is accepted and starts nothing.
 //! 4. Video: after the host's intro stop and the client's completion,
 //!    IntroState leave, FMV state enter and the movie (`s54 m1`, `s55 m0`,
 //!    `s55 m2`); `s55 m2`'s argument is the mission's registry video (all
@@ -40,20 +52,27 @@
 //!    the trigger is deleted and the marker goes false in that frame.
 //! 6. Outro: the client's FMV acknowledgement (`s55 m3`) leaves the FMV
 //!    state, enters OutroState and creates the outro sequence; its
-//!    completion leaves OutroState and enters Alive (`s56 m1`, `s1 m0`).
+//!    completion leaves OutroState and enters Alive (`s56 m1`, `s1 m0`) and
+//!    recreates the free-roam presentation logic the accept retired (the
+//!    same captures; Manu 113.982 s seven deleted, 125.181 s seven created).
 //!
-//! Not modelled (recorded): the marker's initial false at session load
-//! before the true (Manu 38.796/39.591 s) and its 5-bit alignment tail
-//! (`01011` at completion, ours zero); the IntroState enter one frame after
-//! the accept (official 114.181 s, after the client's sequence `s3 m0`);
-//! the delays the completion starts (other chapters' timers).
+//! Not modelled (recorded): the markers' false at session load, sent for
+//! several locations whether or not one of them is enabled (Manu 38.796 s:
+//! s18, s14, s10 and s6 m1 @171; E1026 36.888 s: s18 and s14 m1 @195; the
+//! rule choosing them is unknown), and the marker's 5-bit alignment tail
+//! (`01011` at completion, ours zero); `suppressvoip` and the fades of the
+//! accept frame; the IntroState enter one frame after the accept (official
+//! 114.181 s, after the client's sequence `s3 m0`); the gates' closing by
+//! the trigger's ParticipantProviderStateReporter (treated as open from
+//! the accept until the trigger's deletion); the delays the completion
+//! starts (other chapters' timers).
 use crate::prologue::movies;
 use nfs_content::narrative::Catalog;
 use nfs_protocol::world::BitSpan;
 use nfs_world::{
     logic::{EntityRef, Events, Fire},
     participants::{Endpoint, HostRpc},
-    replication::{Error, Record, entity::creation, players::Players},
+    replication::{Error, Record, entity::creation, players::Players, spline},
     sequences::{Completed, Owner},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,6 +87,30 @@ pub struct Content {
     movies: Vec<movies::Content>,
     /// The trigger creation codec of each location (same order).
     codecs: Vec<creation::Content>,
+    /// The intro's scripted spline goal of each location (same order).
+    splines: Vec<Option<spline::Definition>>,
+}
+
+fn spline_definition(
+    s: &nfs_content::prologue::sequences::Spline,
+) -> Result<spline::Definition, Error> {
+    let entries = s
+        .catalog
+        .iter()
+        .map(|&(kind, count)| {
+            Ok((
+                u16::try_from(kind).map_err(|_| Error::Bound)?,
+                u16::try_from(count).map_err(|_| Error::Bound)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let definition = spline::Definition {
+        asset: s.asset,
+        catalog: creation::Catalog::new(s.asset.bundle, &entries)?,
+        flag: s.flag,
+    };
+    definition.validate()?;
+    Ok(definition)
 }
 impl Content {
     pub fn prepare(
@@ -90,10 +133,16 @@ impl Content {
                     after: location.outro.clone(),
                 },
                 // The intros' camera and vehicle tracks are the client's; the
-                // host keeps their authored clock (official stops +6.08/+6.20 s
-                // for the 6.0 s Diner intro, Manu; +8.2 s to the video for the
-                // 8.0 s crew and speed intros, MRO and Spike).
-                nfs_content::prologue::sequences::timing::Tracks::ClockOnly,
+                // host keeps their authored clock: the intro's `Sequence`
+                // (Realm_ClientAndServer) OnFinished -> Stop (official stops
+                // +6.08/+6.20 s for the 6.0 s Diner intro, Manu; +8.2 s to the
+                // video for the 8.0 s crew and speed intros, MRO and Spike).
+                // The outro has client UI alpha tracks only and keeps the
+                // stricter policy.
+                (
+                    nfs_content::prologue::sequences::timing::Tracks::ClockOnly,
+                    nfs_content::prologue::sequences::timing::Tracks::ClientUiOnly,
+                ),
             )?);
         }
         Self::new(catalog, prepared)
@@ -114,10 +163,16 @@ impl Content {
             .iter()
             .map(|l| crate::collectibles::codec(&l.trigger))
             .collect::<Result<_, _>>()?;
+        let splines = catalog
+            .locations
+            .iter()
+            .map(|l| l.spline.as_ref().map(spline_definition).transpose())
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             catalog,
             movies: prepared,
             codecs,
+            splines,
         })
     }
     pub fn movie(&self, mission: usize) -> Option<&movies::Content> {
@@ -151,7 +206,25 @@ struct Playing {
     movie: movies::Active,
     /// VideoFinished passed: the completion is queued.
     finished: bool,
+    /// The intro's scripted spline goal, assigned to the participant's
+    /// actor in the accept frame; released with the actor's retirement.
+    goal: Option<u16>,
+    /// When the actor's first flag is set (accept + [`ARRIVING_AFTER`]),
+    /// until it is.
+    arriving_at: Option<f64>,
+    /// The free-roam presentation captures the accept retired; the outro's
+    /// completion recreates them.
+    retired: Vec<u16>,
 }
+
+/// The actor's first flag follows the spline goal's assignment by two host
+/// frames in both official cycles (Manu 113.982 -> 114.181 s and 380.800
+/// -> 380.999 s). Matched, not traced: the client-side condition is unknown.
+const ARRIVING_AFTER: f64 = 0.2;
+/// The intro sequence's start and end report selectors (its `Rpc`
+/// serializers 3 and 4; Manu 114.014 s s3 m0, 120.214 s s4 m0).
+const INTRO_STARTED: u16 = 3;
+const INTRO_ENDED: u16 = 4;
 
 /// What one narrative step produced, in official order: records (creations
 /// or updates), then deletions, then calls.
@@ -169,6 +242,8 @@ pub struct Output {
     pub released: Option<Endpoint>,
     /// The FMV phase moved from Before to Playing (the drive's actor retires).
     pub playing: bool,
+    /// With `released`: the presentation captures the accept retired.
+    pub retired: Vec<u16>,
 }
 
 /// Every participant's narrative triggers, markers and running movies.
@@ -202,6 +277,26 @@ impl Session {
     /// The sequence ghost a running narrative movie of `participant` owns.
     pub fn sequence(&self, participant: u16) -> Option<u16> {
         self.playing.get(&participant)?.movie.sequence()
+    }
+    /// Whether a client call is the intro sequence's start or end report:
+    /// `s3 m0` 32 ms after its creation and `s4 m0` with the completion
+    /// after the host's stop, `[sequence, participant]`, seven zero bits
+    /// (Manu 114.014 s and 120.214 s on 692; the outro gets none). The
+    /// reports are accepted and answered by nothing.
+    pub fn intro_report(&self, ghost: u16, participant: u16, selector: u16, method: u32) -> bool {
+        method == 0
+            && matches!(selector, INTRO_STARTED | INTRO_ENDED)
+            && self.playing.get(&participant).is_some_and(|p| {
+                p.movie.sequence() == Some(ghost)
+                    && p.movie.phase() == nfs_world::fmv::Phase::Before
+            })
+    }
+    /// Record the free-roam presentation captures `participant`'s accept
+    /// retired (the listener's `InWorldTeleport` deletions).
+    pub fn retire_captures(&mut self, participant: u16, captures: Vec<u16>) {
+        if let Some(playing) = self.playing.get_mut(&participant) {
+            playing.retired = captures;
+        }
     }
     /// Whether `ghost` is a narrative movie's sequence.
     pub fn owns_sequence(&self, ghost: u16) -> Option<u16> {
@@ -458,6 +553,23 @@ impl Session {
             }
             let mission = candidates[0];
             let movie_content = content.movie(mission).ok_or(Error::Shape)?;
+            // The intro's spline goal and its assignment lead the accept
+            // frame (Manu r5578: ScriptedSplineGoal 693, then actor 394's
+            // goal list [693], before the sequence).
+            let goal = match &content.splines[location] {
+                Some(definition) => {
+                    let (goal, assigned) = world.start_spline(
+                        owner.connection,
+                        owner.persona,
+                        participant,
+                        definition,
+                    )?;
+                    let id = goal.id;
+                    out.records.extend([goal, assigned]);
+                    Some(id)
+                }
+                None => None,
+            };
             let (movie, started) =
                 movies::Active::start_at(movie_content, &mut world, owner, seconds)?;
             out.begun = Some(movie.state_bindings().before);
@@ -471,6 +583,9 @@ impl Session {
                     trigger: trigger.ghost,
                     movie,
                     finished: false,
+                    goal,
+                    arriving_at: goal.map(|_| seconds + ARRIVING_AFTER),
+                    retired: Vec::new(),
                 },
             );
         } else {
@@ -521,21 +636,58 @@ impl Session {
         Ok(Some(out))
     }
 
-    /// Host stops of due intro and outro sequences.
+    /// Host stops of due intro and outro sequences, and the actor's first
+    /// flag once due after the spline goal's assignment.
     pub fn advance(
         &mut self,
         content: &Content,
-        players: &Players,
+        players: &mut Players,
         seconds: f64,
-    ) -> Result<Vec<HostRpc>, Error> {
+    ) -> Result<(Vec<Record>, Vec<HostRpc>), Error> {
         let mut staged = self.playing.clone();
+        let mut world = players.clone();
+        let mut records = Vec::new();
         let mut calls = Vec::new();
         for playing in staged.values_mut() {
+            if playing.arriving_at.is_some_and(|due| seconds + 1e-6 >= due) {
+                let owner = playing.movie.owner();
+                records.extend(world.actor_arriving(
+                    owner.connection,
+                    owner.persona,
+                    owner.participant,
+                )?);
+                playing.arriving_at = None;
+            }
             let movie = content.movie(playing.mission).ok_or(Error::Shape)?;
-            calls.extend(playing.movie.advance(movie, players, seconds)?.calls);
+            calls.extend(playing.movie.advance(movie, &world, seconds)?.calls);
         }
         self.playing = staged;
-        Ok(calls)
+        *players = world;
+        Ok((records, calls))
+    }
+
+    /// Release `participant`'s intro spline goal before its actor retires
+    /// (the video frame): the goal is deleted with the actor and the intro
+    /// sequence (Manu 120.381 s: 692, 693 and actor 394; 387.088 s: 2269
+    /// and actor 710), without an actor update of its own. Returns the
+    /// goal to delete.
+    pub fn release_goal(
+        &mut self,
+        players: &mut Players,
+        owner: Owner,
+    ) -> Result<Option<u16>, Error> {
+        let Some(playing) = self.playing.get_mut(&owner.participant) else {
+            return Ok(None);
+        };
+        let Some(goal) = playing.goal else {
+            return Ok(None);
+        };
+        // The cleared actor record is not sent: the actor is deleted in the
+        // same section.
+        players.finish_spline(owner.connection, owner.persona, owner.participant, goal)?;
+        playing.goal = None;
+        playing.arriving_at = None;
+        Ok(Some(goal))
     }
 
     /// A client sequence completion (`s0 m1`) of a narrative movie's intro
@@ -566,6 +718,7 @@ impl Session {
         };
         if done.finished {
             out.released = Some(staged.movie.state_bindings().after);
+            out.retired = staged.retired.clone();
             self.playing.remove(&call.participant);
         } else {
             self.playing.insert(call.participant, staged);

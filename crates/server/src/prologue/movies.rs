@@ -50,7 +50,8 @@ impl Content {
         capability: &str,
     ) -> Result<Self, nfs_content::Error> {
         let data = movies::extract(index, capability)?;
-        Self::from_movie(index, parent, data, sequences::timing::Tracks::ClientUiOnly)
+        let tracks = sequences::timing::Tracks::ClientUiOnly;
+        Self::from_movie(index, parent, data, (tracks, tracks))
     }
     /// Prepare an already resolved movie and its two authored sequences
     /// (a narrative location's intro and outro, `crate::narrative`).
@@ -58,10 +59,10 @@ impl Content {
         index: &mut AssetIndex,
         parent: Asset,
         data: movies::Movie,
-        tracks: sequences::timing::Tracks,
+        tracks: (sequences::timing::Tracks, sequences::timing::Tracks),
     ) -> Result<Self, nfs_content::Error> {
         let mut prepare =
-            |sequence: &movies::Sequence| -> Result<(Authored, f64), nfs_content::Error> {
+            |sequence: &movies::Sequence, tracks| -> Result<(Authored, f64), nfs_content::Error> {
                 let seconds = sequences::timing::extract_with(index, &sequence.blueprint, tracks)?
                     .filter(|s| s.is_finite() && *s >= 0. && *s <= 300.)
                     .ok_or_else(|| nfs_content::Error::Content("movie sequence timer".into()))?;
@@ -73,8 +74,8 @@ impl Content {
                 .map_err(|e| nfs_content::Error::Content(format!("movie sequence: {e:?}")))?;
                 Ok((authored, seconds))
             };
-        let (before, before_seconds) = prepare(&data.before)?;
-        let (after, after_seconds) = prepare(&data.after)?;
+        let (before, before_seconds) = prepare(&data.before, tracks.0)?;
+        let (after, after_seconds) = prepare(&data.after, tracks.1)?;
         Ok(Self {
             data,
             before,

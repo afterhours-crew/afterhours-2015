@@ -78,6 +78,7 @@ fn location(base: usize, sub_id: u32) -> Location {
         notification: (LOCATIONS, base + 1),
         intro: sequence(1),
         outro: sequence(3),
+        spline: None,
         accept: ACCEPT,
         skipped: SKIPPED,
         finished: FINISHED,
@@ -141,9 +142,27 @@ fn fixture_with(missions: Vec<Mission>) -> Fixture {
             &scenes,
         )
         .unwrap();
-    // The Diner (sub-ID 6) and a second location (the Spike pool hall).
+    // The participants drive in free roam: each has its actor.
+    for owner in [a, b] {
+        players
+            .create_actor(owner.connection, owner.persona, owner.participant)
+            .unwrap()
+            .unwrap();
+    }
+    // The Diner (sub-ID 6, its intro's spline) and a second location (the
+    // Spike pool hall, here without a spline).
+    let mut diner = location(1, 6);
+    diner.spline = Some(nfs_content::prologue::sequences::Spline {
+        asset: entity::creation::Asset {
+            bundle: 21,
+            type_id: 5371,
+            local_index: 4,
+        },
+        catalog: vec![(5371, 6)],
+        flag: false,
+    });
     let catalog = Catalog {
-        locations: vec![location(1, 6), location(5, 3)],
+        locations: vec![diner, location(5, 3)],
         missions,
     };
     let movie = |m: &Mission| {
@@ -229,7 +248,7 @@ fn a_video_mission_follows_the_official_host_order_from_enable_to_alive() {
         mut players,
         content,
         a,
-        ..
+        b,
     } = fixture();
     let mut session = Session::default();
     let enabled = set(&[STYLE]);
@@ -265,7 +284,9 @@ fn a_video_mission_follows_the_official_host_order_from_enable_to_alive() {
     }
     assert_eq!(wires(out.calls), [Wire::Rpc(vec![nl], 1, 0)]);
     // 2. The pass after: outside the volume, [5,7] (345.690 s); entering,
-    //    [4,6] (379.100 s); a repeat pass sends nothing.
+    //    [4,6] on the pass after the entry report (inferred: officially
+    //    1.59 s after the client's s20 m2 at 377.509 s, at 379.100 s); a
+    //    repeat pass sends nothing.
     let out = session
         .reconcile(&content, &mut players, p, &enabled, |_| false)
         .unwrap();
@@ -298,8 +319,35 @@ fn a_video_mission_follows_the_official_host_order_from_enable_to_alive() {
         )
         .unwrap()
         .unwrap();
-    assert_eq!(out.records.len(), 1);
-    let intro = out.records[0].id;
+    // The spline goal and the actor's goal list lead the frame (r18892:
+    // ScriptedSplineGoal 2269 (21, 5371, 4), actor 710 references_a
+    // [2269]), then the intro sequence.
+    let [goal, assigned, sequence] = out.records.as_slice() else {
+        panic!("{:?}", out.records)
+    };
+    let actor = players.owned_actor(a.connection, a.persona, p).unwrap();
+    match &goal.initial {
+        Some(nfs_world::replication::Initial::ScriptedSplineGoal(g)) => {
+            assert_eq!(
+                (g.definition.asset.bundle, g.definition.asset.type_id),
+                (21, 5371)
+            );
+            assert_eq!(g.definition.asset.local_index, 4);
+            assert!(!g.definition.flag);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(assigned.id, actor);
+    assert!(matches!(
+        &assigned.update,
+        nfs_world::replication::Update::Actor(u)
+            if u.references_a.as_deref() == Some(&[goal.id][..]) && u.flag_a.is_none()
+    ));
+    let (goal, intro) = (goal.id, sequence.id);
+    // The listener's InWorldTeleport deletions of the accept frame are
+    // recreated at the outro's completion (113.982 s seven deleted, 125.181 s
+    // the same seven created).
+    session.retire_captures(p, vec![22, 23, 27]);
     assert_eq!(wires(out.calls), [Wire::Rpc(vec![psm, p], 0, 0)]);
     assert_eq!(out.begun.map(|e| e.selector), Some(0));
     // The world deactivation removes the participant from the volume sets:
@@ -308,6 +356,32 @@ fn a_video_mission_follows_the_official_host_order_from_enable_to_alive() {
         .reconcile(&content, &mut players, p, &enabled, |_| false)
         .unwrap();
     assert_eq!(wires(out.calls), [Wire::Fire(trigger, 1, vec![5, 7], None)]);
+    // The actor's first flag two host frames after the accept (380.999 s),
+    // once.
+    let (records, calls) = session.advance(&content, &mut players, 10.1).unwrap();
+    assert!(records.is_empty() && calls.is_empty());
+    let (records, calls) = session.advance(&content, &mut players, 10.2).unwrap();
+    assert!(calls.is_empty());
+    assert!(matches!(
+        records.as_slice(),
+        [r] if r.id == actor && matches!(&r.update,
+            nfs_world::replication::Update::Actor(u) if u.flag_a == Some(true))
+    ));
+    assert!(
+        session
+            .advance(&content, &mut players, 10.3)
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    // The intro's start and end reports (s3 m0 at 114.014 s, s4 m0 at
+    // 120.214 s) are accepted on the playing intro only.
+    assert!(session.intro_report(intro, p, 3, 0));
+    assert!(session.intro_report(intro, p, 4, 0));
+    assert!(!session.intro_report(intro, p, 2, 0));
+    assert!(!session.intro_report(intro, p, 3, 1));
+    assert!(!session.intro_report(intro, b.participant, 3, 0));
+    assert!(!session.intro_report(trigger, p, 3, 0));
     // 4. Intro completion (387.088 s): IntroState leave, FMV enter, video.
     let out = session
         .completed(
@@ -330,6 +404,16 @@ fn a_video_mission_follows_the_official_host_order_from_enable_to_alive() {
             Wire::Rpc(vec![psm, p], 1, 2),
         ]
     );
+    // The video frame releases the goal with the actor (387.088 s: 2269 and
+    // actor 710 deleted): the actor then retires; a second release is empty.
+    assert_eq!(session.release_goal(&mut players, a).unwrap(), Some(goal));
+    assert!(players.objects().get(goal).is_none());
+    assert_eq!(session.release_goal(&mut players, a).unwrap(), None);
+    assert!(matches!(
+        players.objects().get(actor).map(|o| &o.current),
+        Some(nfs_world::replication::Update::Actor(u))
+            if u.references_a.as_deref().is_none_or(<[u16]>::is_empty)
+    ));
     // 5. The client's pair (458.618 s): the skip telemetry row on the
     //    progression root for the player, then the completion: the
     //    trigger's deletion and the marker false (458.784 s).
@@ -406,11 +490,12 @@ fn a_video_mission_follows_the_official_host_order_from_enable_to_alive() {
     // The outro's host stop after its authored 2 s (460.882 s).
     assert!(
         session
-            .advance(&content, &players, 21.0)
+            .advance(&content, &mut players, 21.0)
             .unwrap()
+            .1
             .is_empty()
     );
-    let stops = session.advance(&content, &players, 22.0).unwrap();
+    let (_, stops) = session.advance(&content, &mut players, 22.0).unwrap();
     assert!(matches!(stops.as_slice(), [HostRpc::SequenceStop(s)] if s.sequence == outro));
     // 7. Outro completion (461.183 s): OutroState leave; Alive follows from
     //    the lifecycle.
@@ -427,6 +512,7 @@ fn a_video_mission_follows_the_official_host_order_from_enable_to_alive() {
         .unwrap();
     assert_eq!(wires(out.calls), [Wire::Rpc(vec![psm, p], 2, 1)]);
     assert_eq!(out.released.map(|e| e.selector), Some(2));
+    assert_eq!(out.retired, [22, 23, 27]);
     assert_eq!(session.playing(p), None);
     // The commit lands: the mission is no longer enabled, nothing remains.
     let out = session

@@ -213,8 +213,11 @@ impl PlayerListener {
                 // follow its deactivation (E994: c2 m1, c47 m4, c19 m1, then
                 // the keepers, 3/3).
                 // A narrative accept's free-roam leave carries the same
-                // refresh (Manu 113.982 s r5578 and 380.898 s r18897: s1 m1,
-                // s45 m4, s18 m1, then the six keepers).
+                // refresh: in the accept frame (Manu 113.982 s r5578: s1 m1,
+                // s45 m4, s18 m1, then the six keepers) or one frame after
+                // the Alive leave (s1 m1 and s45 m4 at 380.800 s r18892; s18
+                // m1, the six keepers and the volume leaves at 380.898 s
+                // r18897).
                 if !active.contains(&participant)
                     && ((relocating && self.event_state.restarting(participant))
                         || self.participants.in_narrative_movie(participant))
