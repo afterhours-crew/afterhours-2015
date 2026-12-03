@@ -1,0 +1,246 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+use super::*;
+
+fn sequence(blueprint: &str, serializer: usize) -> movies::Sequence {
+    movies::Sequence {
+        blueprint: blueprint.into(),
+        reference: Identity {
+            asset: "a".into(),
+            index: 1,
+            instances: vec![],
+        },
+        state: (7, serializer),
+    }
+}
+fn location() -> Location {
+    Location {
+        instance: ("layer".into(), 55),
+        trigger: Layout {
+            asset: nfs_world::replication::entity::creation::Asset {
+                bundle: 1,
+                type_id: 2,
+                local_index: 3,
+            },
+            catalog: vec![],
+            scene_content_key: 9,
+            owner: crate::participant_logic::Owner::Scene,
+            bus_count: 1,
+            fields: vec![],
+        },
+        sub_id: 6,
+        volume: (9, 21),
+        notification: (9, 19),
+        intro: sequence("intro", 55),
+        outro: sequence("outro", 57),
+        accept: 1_793_430,
+        skipped: 11_885_939,
+        finished: 3_015_651,
+        prompt: vec![(1, 4), (1, 6)],
+        cancel: vec![(1, 5), (1, 7)],
+    }
+}
+fn mission(objective: u64) -> Mission {
+    Mission {
+        chapter: "c".into(),
+        objective,
+        blueprint: "v".into(),
+        video: nfs_world::fmv::Video {
+            bundle: 17,
+            index: 152,
+            count: 200,
+        },
+        state: (7, 56),
+        enabled: Identity {
+            asset: "c".into(),
+            index: 6,
+            instances: vec![],
+        },
+        location: 0,
+        skip_rows: vec![(2, 38)],
+    }
+}
+
+#[test]
+fn catalog_validation_refuses_shapes_the_runtime_cannot_own() {
+    let good = Catalog {
+        locations: vec![location()],
+        missions: vec![mission(5), mission(6)],
+    };
+    good.validate().unwrap();
+    assert_eq!(good.mission(6).map(|m| m.objective), Some(6));
+    let mut bad = good.clone();
+    bad.missions[1].objective = 5;
+    assert!(bad.validate().is_err(), "duplicate objective");
+    let mut bad = good.clone();
+    bad.missions[0].location = 1;
+    assert!(bad.validate().is_err(), "unknown location");
+    let mut bad = good.clone();
+    bad.missions[0].objective = 0;
+    assert!(bad.validate().is_err(), "zero objective");
+    let mut bad = good.clone();
+    bad.missions[0].video.index = 200;
+    assert!(bad.validate().is_err(), "video outside its registry");
+    let mut bad = good.clone();
+    bad.locations[0].outro.state = bad.locations[0].intro.state;
+    assert!(bad.validate().is_err(), "intro and outro share a state");
+    let mut bad = good.clone();
+    bad.locations[0].skipped = bad.locations[0].accept;
+    assert!(bad.validate().is_err(), "a wire ID with two roles");
+    let mut bad = good.clone();
+    bad.locations[0].finished = 0x200_0000;
+    assert!(bad.validate().is_err(), "wire ID above 25 bits");
+    let mut bad = good.clone();
+    bad.locations[0].cancel.clear();
+    assert!(bad.validate().is_err(), "no cancel rows");
+    let mut bad = good;
+    bad.locations = vec![location(); MAX_LOCATIONS + 1];
+    assert!(bad.validate().is_err(), "location bound");
+}
+
+/// The official `s55 m2` argument (21 bits, stream order) of each decoded
+/// cycle: StyleFMV01 and OutlawFMV01 (Manu Easy 120.481 s r5900, 387.088 s
+/// r19204), StyleFMV02 and Crew02FMV (MRO 677.349 s, 1,886.162 s) and the
+/// Spike speed cycle (588.026 s).
+const OFFICIAL_PLAYS: [(&str, &str); 5] = [
+    ("style_01_cin_noncomp", "100000001000110011000"),
+    ("outlaw_01_cin_noncomp", "100000001000101110000"),
+    ("style_02_cin_noncomp", "100000001000101100000"),
+    ("crew_02_cin_noncomp", "100000001000110000000"),
+    ("speed_01_cin_noncomp", "100000001000101011000"),
+];
+
+#[test]
+fn installed_narrative_missions_resolve_to_their_official_locations_and_wire() {
+    let Some(dir) = crate::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index =
+        AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+    let catalog = index.narrative_catalog().unwrap();
+    let psm = crate::assets::scene_key("levels/genesis01/participantstatemachine");
+    let nl = crate::assets::scene_key(LOCATIONS);
+    // Six locations, 22 main-progression video missions.
+    assert_eq!(catalog.locations.len(), 6);
+    assert_eq!(catalog.missions.len(), 22);
+    let by_video = |name: &str| {
+        let found: Vec<_> = catalog
+            .missions
+            .iter()
+            .filter(|m| m.blueprint.contains(&format!("/{name}/")))
+            .collect();
+        assert_eq!(found.len(), 1, "{name}");
+        found[0]
+    };
+    // Every location: the trigger's wire IDs (EventSync #10/#9/#11 Flags),
+    // prompt rows [4,6]/[5,7] (Manu 99.389 s r4857, 40.795 s r1996) and the
+    // participant state machine's IntroState/OutroState (s54/s56).
+    for location in &catalog.locations {
+        assert_eq!(
+            (location.accept, location.skipped, location.finished),
+            (1_793_430, 11_885_939, 3_015_651)
+        );
+        assert_eq!(location.prompt, [(1, 4), (1, 6)]);
+        assert_eq!(location.cancel, [(1, 5), (1, 7)]);
+        assert_eq!(location.intro.state, (psm, 55));
+        assert_eq!(location.outro.state, (psm, 57));
+        assert_eq!(location.volume.0, nl);
+        // A location's four serializers: channel, marker notification,
+        // teleport and volume set.
+        assert_eq!(location.notification, (nl, location.volume.1 - 2));
+    }
+    let style = by_video("style_01_cin_noncomp");
+    assert_eq!(style.objective, 2_805_556_753_615_123_311);
+    assert_eq!(
+        style.chapter,
+        "gameplay/progression/missionchapters/style01"
+    );
+    assert_eq!(style.state, (psm, 56));
+    // Official StyleFMV01 telemetry fire: progression ent 2 [38].
+    assert_eq!(style.skip_rows, [(2, 38)]);
+    let diner = &catalog.locations[style.location];
+    // Manu: x6 m1 volume sets s3..s24 @narrativelocations, the Diner's s20
+    // (client s20 m2/m3 at 125.217 s/380.878 s) and marker s18.
+    assert_eq!(diner.volume, (nl, 21));
+    assert_eq!(diner.notification, (nl, 19));
+    assert_eq!(
+        diner.intro.blueprint,
+        "gameplay/tests/narrativelocationoutlawsequence"
+    );
+    assert_eq!(
+        diner.outro.blueprint,
+        "gameplay/sequences/narrativelocationoutrosequence"
+    );
+    // Location -> intro sequence (TIMELINES and the MRO/Spike spot-check).
+    for (video, intro, rows) in [
+        (
+            "outlaw_01_cin_noncomp",
+            "gameplay/tests/narrativelocationoutlawsequence",
+            [(137, 31)],
+        ),
+        (
+            "style_02_cin_noncomp",
+            "gameplay/tests/narrativelocationstylesequence",
+            [(2, 29)],
+        ),
+        (
+            "crew_02_cin_noncomp",
+            "gameplay/tests/narrativelocationcrewsequence",
+            [(107, 20)],
+        ),
+    ] {
+        let mission = by_video(video);
+        assert_eq!(
+            catalog.locations[mission.location].intro.blueprint, intro,
+            "{video}"
+        );
+        assert_eq!(mission.skip_rows, rows, "{video}");
+    }
+    assert_eq!(by_video("outlaw_01_cin_noncomp").location, style.location);
+    // Official trigger creations: Diner sub-ID 6 with channel selector 17
+    // (Manu, E1026), pool hall 3 / selector 5 (Spike), drift warehouse 4 /
+    // selector 9 and RiskyDevil 5 / selector 13 (MRO).
+    for (video, sub_id, channel) in [
+        ("style_01_cin_noncomp", 6, 18),
+        ("speed_01_cin_noncomp", 3, 6),
+        ("style_02_cin_noncomp", 4, 10),
+        ("crew_02_cin_noncomp", 5, 14),
+    ] {
+        let location = &catalog.locations[by_video(video).location];
+        assert_eq!(location.sub_id, sub_id, "{video}");
+        let channels: Vec<_> = location
+            .trigger
+            .fields
+            .iter()
+            .filter_map(|f| f.channel.clone())
+            .collect();
+        assert_eq!(
+            channels,
+            [crate::participant_logic::Channel::Scene {
+                content_key: nl,
+                serializer: channel
+            }],
+            "{video}"
+        );
+        assert_eq!(location.volume, (nl, channel + 3), "{video}");
+    }
+    // The official argument is the 2-bit kind 2, the 11-bit bundle and the
+    // registry index in the registry's bit width (`fmv::Play`), most
+    // significant first, padded to the payload's byte boundary: every
+    // official video is the one this catalog names.
+    for (video, official) in OFFICIAL_PLAYS {
+        let mission = by_video(video);
+        let field =
+            |range: std::ops::Range<usize>| u16::from_str_radix(&official[range], 2).unwrap();
+        let width = (16 - mission.video.count.leading_zeros()) as usize;
+        assert_eq!(official.len(), 21);
+        assert_eq!(field(0..2), 2, "{video}");
+        assert_eq!(
+            (field(2..13), field(13..13 + width)),
+            (mission.video.bundle, mission.video.index),
+            "{video}"
+        );
+        assert!(official[13 + width..].bytes().all(|b| b == b'0'), "{video}");
+    }
+}

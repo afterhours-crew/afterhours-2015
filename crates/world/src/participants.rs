@@ -17,6 +17,7 @@ const MAX_PARTICIPANTS: usize = 128;
 mod garage_composite;
 pub mod intro;
 pub mod membership;
+mod narrative;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Endpoint {
@@ -281,6 +282,9 @@ pub enum Stage {
     ReturningToGarage,
     /// An owned in-world relocation; its caller drives the teleport handshake.
     Relocating,
+    /// A narrative location's accepted video mission: its intro sequence,
+    /// video and outro hold the participant outside the Alive state.
+    NarrativeMovie,
 }
 /// Garage-exit endpoints of the startup and garage sublevels, by field index:
 /// startup 97 and garage 9 are the client's exit requests, startup 81 its
@@ -1111,6 +1115,7 @@ impl Lifecycle {
                     | Stage::IntroOpening
                     | Stage::IntroStartingDrive
                     | Stage::IntroMovie
+                    | Stage::NarrativeMovie
                     | Stage::IntroRelocating
                     | Stage::LoadingGarage
                     | Stage::EntryBlocked
