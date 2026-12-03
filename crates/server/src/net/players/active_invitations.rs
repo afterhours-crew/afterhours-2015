@@ -37,6 +37,49 @@ pub(super) struct State {
     /// The garage composite mission's `Enabled` in the committed generation:
     /// its synced field's value (`garage_composite::enabled`).
     composite_enabled: bool,
+    /// Restrictor groups (`chapters.restricted`) whose objective is active
+    /// with none of its members held.
+    restricted: BTreeMap<(Manager, u64), Restricting>,
+    /// Restrictor groups seen inactive in this session: only their later
+    /// activation is the in-session edge a delayed member counts from.
+    restricted_inactive: BTreeSet<(Manager, u64)>,
+}
+
+/// One restrictor group's selection (crew01 #52, `MessageRestrictor`: at
+/// most one member is ever stored).
+#[derive(Clone, Copy, Debug, Default)]
+struct Restricting {
+    /// The in-session activation edge (world ms), if seen.
+    edge_ms: Option<u64>,
+    /// The first member, in selection order, whose gate is open in the
+    /// committed generation.
+    gate: Option<u32>,
+    /// The member chosen, and whether its send is queued.
+    hash: Option<u32>,
+    queued: bool,
+}
+impl Restricting {
+    /// The first member, in selection order, that fires at `world_ms`: an
+    /// open gate member, or a delayed member once its span after the
+    /// in-session activation edge has passed (`delayedobjectiveisactive`:
+    /// the CompareBool runs on change, not on start, so an objective already
+    /// active at session load starts no delay).
+    fn select(&mut self, plan: &nfs_content::messages::chapters::Restricted, world_ms: u64) {
+        use nfs_content::messages::chapters::Trigger;
+        if self.hash.is_some() {
+            return;
+        }
+        self.hash = plan.members.iter().find_map(|m| match &m.trigger {
+            Trigger::Gate(_) => (self.gate == Some(m.hash)).then_some(m.hash),
+            Trigger::DelayedActive(after) => self
+                .edge_ms
+                .filter(|edge| {
+                    world_ms
+                        >= edge.saturating_add(u64::try_from(after.as_millis()).unwrap_or(u64::MAX))
+                })
+                .map(|_| m.hash),
+        });
+    }
 }
 
 /// A server-owned participant integer read from committed account state.
@@ -140,6 +183,7 @@ impl PlayerListener {
             && chapters.gated.is_empty()
             && chapters.thresholds.is_empty()
             && chapters.counts.is_empty()
+            && chapters.restricted.is_empty()
             && content.reminders.is_empty()
             && content.out_driving.is_empty()
         {
@@ -269,6 +313,49 @@ impl PlayerListener {
                         next.completing.insert(gate.objective);
                     }
                     nfs_content::messages::chapters::CountOutcome::Nothing => {}
+                }
+            }
+            for plan in &chapters.restricted {
+                use nfs_content::messages::chapters::Trigger;
+                let manager = content
+                    .manager(plan.manager)
+                    .ok_or(replication::Error::Shape)?;
+                let (active, completed) =
+                    state(plan.objective).ok_or(replication::Error::UnknownObject)?;
+                let held_count = plan
+                    .hashes()
+                    .filter(|h| held.contains(&(manager, *h)))
+                    .count();
+                if held_count > 1 {
+                    return Err(replication::Error::Shape);
+                }
+                let key = (manager, plan.objective);
+                if active && !completed && held_count == 0 {
+                    let edge = next.restricted_inactive.contains(&key).then_some(world_ms);
+                    let gate = plan
+                        .members
+                        .iter()
+                        .map(|m| match &m.trigger {
+                            Trigger::Gate(g) => g
+                                .eval(&state)
+                                .map(|open| open.then_some(m.hash))
+                                .ok_or(replication::Error::UnknownObject),
+                            Trigger::DelayedActive(_) => Ok(None),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                        .into_iter()
+                        .flatten()
+                        .next();
+                    let entry = next.restricted.entry(key).or_insert(Restricting {
+                        edge_ms: edge,
+                        ..Restricting::default()
+                    });
+                    entry.gate = gate;
+                } else {
+                    next.restricted.remove(&key);
+                    if !active {
+                        next.restricted_inactive.insert(key);
+                    }
                 }
             }
             next.wanted = wanted;
@@ -460,6 +547,42 @@ impl PlayerListener {
                     },
                 });
                 *queued = true;
+            }
+        }
+        for plan in &chapters.restricted {
+            let manager = content
+                .manager(plan.manager)
+                .ok_or(replication::Error::Shape)?;
+            let Some(choice) = next.restricted.get_mut(&(manager, plan.objective)) else {
+                continue;
+            };
+            let before = choice.hash;
+            choice.select(plan, world_ms);
+            if before.is_none()
+                && let Some(hash) = choice.hash
+            {
+                tracing::info!(
+                    objective = plan.objective,
+                    hash,
+                    gate = choice.gate.is_some(),
+                    "chapter restrictor message chosen"
+                );
+            }
+            if let Some(hash) = choice.hash
+                && !choice.queued
+                && jobs.len() < capacity
+            {
+                jobs.push(Request {
+                    participant,
+                    player_index: u32::from(player_index),
+                    progression: progression.clone(),
+                    action: Action::ConditionalMessage {
+                        objective: plan.objective,
+                        hash,
+                        manager,
+                    },
+                });
+                choice.queued = true;
             }
         }
         let completing: Vec<u64> = next.completing.iter().copied().collect();

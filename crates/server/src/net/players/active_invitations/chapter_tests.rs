@@ -425,3 +425,51 @@ fn chapter_selections_share_the_message_and_objective_namespaces() {
     );
     assert_eq!(groups.conditional_hashes(FORK, Manager::Underground), None);
 }
+
+/// crew01 restrictor #52 (`MessageRestrictor`): the gate member wins while
+/// its gate is open in the committed generation; otherwise the delayed
+/// member fires its span after the in-session activation edge
+/// (`delayedobjectiveisactive`, 5 s); without an edge (active at load) it
+/// never fires. Once chosen, the choice holds.
+#[test]
+fn a_restrictor_group_sends_its_open_gate_member_or_its_delayed_member_after_the_edge() {
+    use nfs_content::messages::chapters::{Member, Restricted, Trigger};
+    let plan = Restricted {
+        objective: 7,
+        manager: 1,
+        members: vec![
+            Member {
+                hash: 223,
+                trigger: Trigger::Gate(Gate::Completed(5)),
+            },
+            Member {
+                hash: 600,
+                trigger: Trigger::DelayedActive(std::time::Duration::from_secs(5)),
+            },
+        ],
+    };
+    // Gate open: chosen at once, even without an edge.
+    let mut open = Restricting {
+        gate: Some(223),
+        ..Restricting::default()
+    };
+    open.select(&plan, 0);
+    assert_eq!(open.hash, Some(223));
+    // Gate closed, edge at 10 s: nothing before 15 s, the delayed member
+    // from 15 s; a later open gate does not replace it.
+    let mut delayed = Restricting {
+        edge_ms: Some(10_000),
+        ..Restricting::default()
+    };
+    delayed.select(&plan, 14_999);
+    assert_eq!(delayed.hash, None);
+    delayed.select(&plan, 15_000);
+    assert_eq!(delayed.hash, Some(600));
+    delayed.gate = Some(223);
+    delayed.select(&plan, 20_000);
+    assert_eq!(delayed.hash, Some(600));
+    // Active at load (no edge) and the gate closed: no member fires.
+    let mut loaded = Restricting::default();
+    loaded.select(&plan, u64::MAX);
+    assert_eq!(loaded.hash, None);
+}

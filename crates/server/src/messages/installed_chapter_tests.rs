@@ -253,15 +253,21 @@ fn installed_crew01_stage_wiring_resolves() {
     const CREW_TIME_TRIAL: u64 = 2_654_792_359_488_378_079;
     const FMV_GATE: u64 = 2_703_073_839_509_526_730;
     const OUTLAW_OBJ03: u64 = 2_816_389_300_434_692_546;
-    // (a) crew01 #66/#35 840 s, #67/#33, #61/#34 and #65/#36 10 s each.
+    // (a) crew01 #66/#35 840 s (run), #67/#33, #61/#34 and #65/#36 10 s
+    // each (held).
     let (_, crew) = HELD_STORY_DELAYS
         .iter()
         .find(|(chapter, _)| chapter.ends_with("/crew01"))
         .unwrap();
+    assert!(
+        STORY_DELAYS
+            .iter()
+            .any(|(chapter, ids)| chapter.ends_with("/crew01") && *ids == [CREW_OBJ01_DELAY])
+    );
     let delays = index
         .objective_delays(
             "gameplay/progression/missionchapters/crew01",
-            &crew.iter().copied().collect(),
+            &crew.iter().copied().chain([CREW_OBJ01_DELAY]).collect(),
         )
         .unwrap();
     let seconds: Vec<_> = delays

@@ -1028,7 +1028,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 let collectibles = nfs_server::collectibles::Content::prepare(&mut index);
                 let activities = nfs_server::activities::Content::prepare(&mut index);
                 let presence = nfs_server::presence::Content::prepare(&mut index);
-                let objective_delays = nfs_server::messages::STORY_DELAYS.iter().try_fold(
+                let objective_delays = nfs_server::messages::runtime_story_delays().try_fold(
                     Vec::new(),
                     |mut all, (chapter, ids)| {
                         all.extend(index.objective_delays(

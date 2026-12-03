@@ -56,9 +56,14 @@ pub const CHAPTER_SELECTION: nfs_content::messages::chapters::Selection<'static>
 /// sprint), the four chapter delays of 60/120/180/240 s, all activated when
 /// the intro completes, and style01's 900 s `FMV01 Delay`, which starts on
 /// the same chapter enable and activates `StyleFMV01` (Manu's invitation;
-/// E1026 flow 9 935.394 s = 35.394 s world start + 900 s). The crew01
-/// timers are compiled but held: see [`HELD_STORY_DELAYS`].
-pub const STORY_DELAYS: [(&str, &[u64]); 6] = [
+/// E1026 flow 9 935.394 s = 35.394 s world start + 900 s), and crew01's
+/// 840 s `Obj01 Delay` (#66/Delay #35), activated by `StyleFMV01`'s
+/// completion through `progression` (style01 -42575915 -> crew01 -69246615;
+/// official Manu Easy: flat 223 at 963.094 s = completion 122.981 s +
+/// 840.1 s), whose objective's invitation the session sends from
+/// restrictor #52 (`CHAPTER_SELECTION.restricted`). crew01's later timers
+/// stay held: see [`HELD_STORY_DELAYS`].
+pub const STORY_DELAYS: [(&str, &[u64]); 7] = [
     (
         "gameplay/progression/missionchapters/build01",
         &[
@@ -89,24 +94,30 @@ pub const STORY_DELAYS: [(&str, &[u64]); 6] = [
         "gameplay/progression/missionchapters/style01",
         &[2_385_863_765_285_810_382],
     ),
+    (
+        "gameplay/progression/missionchapters/crew01",
+        &[2_695_293_771_330_722_334],
+    ),
 ];
+/// The story delay objectives the session runs: exactly [`STORY_DELAYS`]
+/// (startup, `cli.rs`), never a [`HELD_STORY_DELAYS`] objective.
+pub fn runtime_story_delays() -> impl Iterator<Item = (&'static str, &'static [u64])> {
+    STORY_DELAYS.into_iter()
+}
 /// Story delay objectives compiled and checked against the installed game but
-/// not run by the session. crew01's 840 s `Obj01 Delay` (#66/Delay #35),
-/// activated by `StyleFMV01`'s completion through `progression` (style01
-/// -42575915 -> crew01 -69246615; official Manu Easy: flat 223 at 963.094 s
-/// = completion 122.981 s + 840.1 s), and its three 10 s delays: `Obj02
+/// not run by the session: crew01's three 10 s delays after the 840 s
+/// `Obj01 Delay` ([`STORY_DELAYS`]): `Obj02
 /// Delay` (#67/#33) after Obj01, `Obj03 Delay` (#61/#34) after Obj02 and
 /// `FMV Delay` (#65/#36) after the Obj05 touge, which activates `Crew02FMV`.
 /// Each activates an objective whose invitation officially arrives with it
-/// (flat 223 or 600 from restrictor #52, flat 394/556 from fork #9, flat 473
-/// from Obj05's recommended fork, flat 643 from sender #83). Until the
-/// session sends those (restricted groups, counter forks and #83), running
+/// (flat 394/556 from fork #9, flat 473 from Obj05's recommended fork, flat
+/// 643 from sender #83). Until the session sends those (counter forks, the
+/// recommended fork and #83), running
 /// these timers would advance crew01 without its invitations and write saves
 /// the planned load rule cannot repair, so they stay out of the runtime.
 pub const HELD_STORY_DELAYS: [(&str, &[u64]); 1] = [(
     "gameplay/progression/missionchapters/crew01",
     &[
-        2_695_293_771_330_722_334,
         2_312_280_903_485_256_741,
         2_709_211_797_915_522_864,
         2_854_810_215_125_104_838,
