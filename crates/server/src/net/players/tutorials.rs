@@ -368,49 +368,42 @@ impl PlayerListener {
         Ok(true)
     }
 
-    /// Results reported in an event pass: queue the durable seen value of
-    /// every live tutorial whose result reporter takes the mode's categories
-    /// (`tutorials::Session::reported`).
+    /// Results reported in an event pass: the story requests for the durable
+    /// seen value of every live tutorial whose result reporter takes the
+    /// mode's categories (`tutorials::Session::reported`). It runs on the
+    /// pass's own `players` and `sessions` ahead of the pass's commit: the
+    /// requests join the pass's story output, which its capacity check
+    /// covers (a full queue retries the whole pass), and the sessions'
+    /// accepting marks commit only with the pass.
     pub(super) fn tutorial_results(
-        &mut self,
+        &self,
+        players: &Players,
+        sessions: &mut BTreeMap<u16, crate::tutorials::Session>,
         reported: Vec<(u16, BTreeSet<u32>)>,
-    ) -> Result<(), replication::Error> {
+    ) -> Result<Vec<crate::net::items::story::Request>, replication::Error> {
         let (Some(content), Some(progression)) =
             (self.tutorial_content(), self.progression.clone())
         else {
-            return Ok(());
+            return Ok(vec![]);
         };
+        let mut requests = vec![];
         for (participant, categories) in reported {
-            let Some(session) = self.tutorials.get_mut(&participant) else {
+            let Some(session) = sessions.get_mut(&participant) else {
                 continue;
             };
             for key in session.reported(&content, &categories) {
-                let player_index = self
-                    .players
+                let player_index = players
                     .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
                     .ok_or(replication::Error::UnknownObject)?;
-                if self.story_pending.len() >= MAX_PENDING {
-                    session.failed(&content, key);
-                    tracing::warn!(
-                        participant,
-                        key,
-                        producer = "tutorial result",
-                        reason = "story queue full",
-                        "reported result's tutorial not committed"
-                    );
-                    continue;
-                }
-                tracing::info!(participant, key, "tutorial completed by a reported result");
-                self.story_pending
-                    .push_back(crate::net::items::story::Request {
-                        participant,
-                        player_index: u32::from(player_index),
-                        progression: progression.clone(),
-                        action: crate::net::items::story::Action::Tutorial { key },
-                    });
+                requests.push(crate::net::items::story::Request {
+                    participant,
+                    player_index: u32::from(player_index),
+                    progression: progression.clone(),
+                    action: crate::net::items::story::Action::Tutorial { key },
+                });
             }
         }
-        Ok(())
+        Ok(requests)
     }
 
     /// Whether `participant` has done the drag tutorial, the Boolean the drag

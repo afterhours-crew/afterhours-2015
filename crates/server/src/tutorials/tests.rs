@@ -119,6 +119,20 @@ fn content() -> Content {
     Content::new(SCENE_KEY, tutorials, rules).unwrap()
 }
 
+/// Constructed content whose ungated tutorial (`test/tutorial/a`) has a
+/// result reporter taking `categories`, and a session with that
+/// tutorial's logic live, spawned for the module's own constructed
+/// participant and world (`Session::reported` reads only its entries).
+pub(crate) fn reporting(categories: BTreeSet<u32>) -> (Content, Session) {
+    let mut content = content();
+    content.entries[0].tutorial.reported = categories;
+    let (mut players, participant) = world();
+    let mut session = content.session(participant, BTreeSet::new());
+    session.advance(&content, &mut players, 0.0, &[]).unwrap();
+    assert_eq!(session.live.len(), 1, "the ungated tutorial is live");
+    (content, session)
+}
+
 fn world() -> (Players, u16) {
     let mut players = Players::default();
     let player = players

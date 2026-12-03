@@ -22,7 +22,11 @@
 //!   gearbox, perfect launch, telemetry, intro participant, restart, leave,
 //!   intro), so their deletions keep both captures' order; the intro goals'
 //!   ids differ between the captures (E1285 #1789 below the mode, deleted
-//!   first; outlaw-drag 001 #3877 after the intro #3875).
+//!   first; outlaw-drag 001 #3877 after the intro #3875). The events-scene logics
+//!   are allocated around the mode (`eventstartinglogic` and
+//!   `eventlogictelemetrylogic` below it, `participantingamemodelogic`
+//!   right after it) and created in the frame after the mode's, as both
+//!   captures do.
 //! - 0.4 s later (`selectstartvolume` Delay #10, 0.4 s): the human goes to the
 //!   zone whose start box is nearer its car (`selectclosestzone`; a tie
 //!   takes zone 1), the opponent to the other; each zone's lane filter is
@@ -56,8 +60,16 @@
 //!   the account's first drag: 30,001 ms, the voice logic deleted in its
 //!   outro-end frame 1118.884 with an s164 m0 on sub-level #205, inferred to
 //!   be its seen notification from E1026's tutorial flush s164; outlaw-drag
-//!   002 later that session 19.7 s). Then both start-countdown states and the human's
-//!   in-place RPM minigame (transitions #220 and #218, whose sources include
+//!   002 later that session 19.7 s). When the reporter's Reported event
+//!   fires is inferred from that deletion frame only: the server reports a
+//!   result at the outro's end (`event_outro_done`), the finish or the outro
+//!   end being equally possible from the evidence. A drag that ends without
+//!   an outro reports nothing: a timed-out DNF (the false start below
+//!   included), a Restart and an abandon leave the tutorial unseen, so every
+//!   later drag keeps the 30 s start until one is finished normally. Whether
+//!   the official reporter fires for a DNF, a restart or an abandon is not
+//!   traced (no official drag ended that way). Then both start-countdown
+//!   states and the human's in-place RPM minigame (transitions #220 and #218, whose sources include
 //!   the burnout and arrived states). From here the opponent's pre-race
 //!   steps are over: a goal report, burnout end or arrival still pending
 //!   changes nothing, and a burnout goal still running stays until the race
@@ -79,23 +91,35 @@
 //!   `events::rewards::drag_extract`): a lost one-opponent drag is last
 //!   place, the "other" tier (drag_race_001: cash 500, REP 1,500). No
 //!   official drag was lost.
+//! - The outro's end deletes the race and results logics and
+//!   `participantingamemodelogic` with the outro and its goals, the row in
+//!   ascending ghost id, and keeps the mode until the departure (E1285
+//!   4150.747, mode 4151.038; outlaw-drag 001 1118.884, mode 1119.086).
 //!
-//! The human burnout's completion is not modelled, and cannot be from what
-//! the server holds: `waitforburnout` (created on the burnout state) ends
-//! when the host's `RaceVehicleBurnoutQuery` on the human's vehicle has
-//! accumulated the burnout time, DragRaceTuningParameters BurnoutTime_Base
-//! 5.0 plus RandomFloat #80 up to RandomAddition 2.0 (E1285 Float 6.45), with
-//! its RPM window from the vehicle physics query's MaxRpm (E1285 I32 7440 and
-//! 7840 about 7640.0 +- 200.0). The client sends nothing for it: between
-//! E1285's `waitforburnout` creation (4110.237) and its completion (4117.137,
-//! s143 m1, HumansReady s134, `dragracehumanreadylogic` and the check logics
-//! again) the client sent only its periodic s49 m1 and the opponent's goal
-//! report; the host read its own vehicle simulation (completions 6.9, 7.0,
-//! 7.8 and 8.2 s after the creation in E1285, robyn, outlaw-drag 001 and
-//! outlaw-medium-long). The server neither simulates the vehicle nor decodes
-//! a burnout from the client's vehicle reports, so the human stays in its
-//! burnout state until the start, which transition #220 also starts from,
-//! and the ready state, its logic, the RPM pair s166/s167 (host
+//! The human burnout's completion is not modelled: `waitforburnout`
+//! (created on the burnout state) ends when the host's
+//! `RaceVehicleBurnoutQuery` on the human's vehicle has accumulated the
+//! burnout time, DragRaceTuningParameters BurnoutTime_Base 5.0 plus
+//! RandomFloat #80 up to RandomAddition 2.0 (E1285 Float 6.45), with its RPM
+//! window from the vehicle physics query's MaxRpm (E1285 I32 7440 and 7840
+//! about 7640.0 +- 200.0). Between E1285's `waitforburnout` creation
+//! (4110.237) and its completion (4117.137, s143 m1, HumansReady s134,
+//! `dragracehumanreadylogic` and the check logics again) the client sent no
+//! call for it (only its periodic s49 m1 and the opponent's goal report),
+//! but its own vehicle's replicated state carries the burnout (observed,
+//! E1285 re-decode with client ghosts and movement on): standing still with
+//! full throttle and full brake (control values 8 and 9 = 7, the chassis
+//! writer's 4-bit signed throttle and brake, `scoring::donut::Controls`)
+//! from 4111.053 to 4116.969, the rear wheel-pair values at 127 and control
+//! value 2 (meaning not traced) at 645-768 meanwhile; released by 4117.032,
+//! 105 ms before the host's completion row. Whether the host's query reads
+//! this replicated state, or the client ends the burnout itself, is not
+//! traced, and the query's RPM input is not decoded, so the server does not
+//! complete the burnout from the client's reports (official completions
+//! 6.9, 7.0, 7.8 and 8.2 s after the creation in E1285, robyn, outlaw-drag
+//! 001 and outlaw-medium-long). The human stays in its burnout state until
+//! the start, which transition #220 also starts from, and the ready state,
+//! its logic, the RPM pair s166/s167 (host
 //! IntParticipantPropertyClientNotification #87/#86, about 25 Hz from the
 //! burnout state on) and the Booleans s168/s169 (m1 at the burnout entry;
 //! meaning not traced) are not sent.

@@ -434,7 +434,39 @@ fn drive_from_countdown(
     let outro = h.race().sequence.unwrap().1;
     step(&mut h, vec![logic(OUTRO_READY, outro)], &mut run, &mut now);
     let input = h.completed(outro);
-    step(&mut h, vec![input], &mut run, &mut now);
+    let drag = h.content.drag_states().is_some();
+    let race_logics: Vec<u16> = h
+        .race()
+        .logics
+        .values()
+        .chain(&h.race().scene)
+        .copied()
+        .collect();
+    let ended = step(&mut h, vec![input], &mut run, &mut now);
+    if drag {
+        // A drag's outro-end frame deletes its race and results logics and
+        // participantingamemodelogic with the outro, in ascending ghost id,
+        // and keeps the mode for the departure (E1285 4150.747, outlaw-drag
+        // 001 1118.884).
+        let deleted = ended.deleted();
+        assert!(deleted.contains(&outro), "{id}: outro end");
+        for ghost in &race_logics {
+            assert!(
+                deleted.contains(ghost),
+                "{id}: logic #{ghost} not deleted at the outro end: {deleted:?}"
+            );
+        }
+        assert!(
+            ended.sections.iter().all(|s| s.deleted.is_sorted()),
+            "{id}: outro-end deletions not ascending: {:?}",
+            ended
+                .sections
+                .iter()
+                .map(|s| &s.deleted)
+                .collect::<Vec<_>>()
+        );
+        assert!(!deleted.contains(&h.race().game_mode), "{id}: mode kept");
+    }
     resumed(&mut h, now);
     now += 200;
     // A configured storage worker commits the credit; mark it as it would.
@@ -1902,7 +1934,11 @@ fn the_closest_drag_zone_takes_zone_one_on_a_tie() {
 /// #3866-#3875); the pre-game frame deletes them in ascending ghost id, so
 /// this allocation is that frame's official order (the intro after the
 /// leave logic). How the captures split the creations over the join frame
-/// and the next differs, and is not modelled: all go with the mode.
+/// and the next differs, and is not modelled: all go with the mode. The
+/// events-scene logics are allocated around the mode (`eventstartinglogic`
+/// and `eventlogictelemetrylogic` below it, `participantingamemodelogic`
+/// right after it: E1285 #1790, #1791, #1793; outlaw-drag 001 #3862, #3863,
+/// #3865) and created in the frame after the mode's, as both captures do.
 #[test]
 fn a_drag_join_creates_its_logics_in_the_official_allocation_order() {
     let Some(mut installed) = installed() else {
@@ -1920,12 +1956,38 @@ fn a_drag_join_creates_its_logics_in_the_official_allocation_order() {
     let area = h.listener.event_state.entries[&h.participant].areas[&h.content.record_id()]
         .area
         .clone();
-    let mut created = step(&mut h, vec![logic(START, area[1])], &mut run, &mut now).created();
+    let join = step(&mut h, vec![logic(START, area[1])], &mut run, &mut now);
+    let mut created = join.created();
     created.extend(step(&mut h, vec![], &mut run, &mut now).created());
+    // The section (one host frame each) that creates a ghost.
+    let frame = |ghost: u16| {
+        join.sections
+            .iter()
+            .position(|s| s.records.iter().any(|r| r.id == ghost))
+    };
     let race = h.race();
     let Some((Sequence::Intro, intro, _)) = race.sequence else {
         panic!("intro sequence {:?}", race.sequence)
     };
+    let [starting, logic_telemetry] =
+        h.listener.event_state.entries[&h.participant].selected_children[&h.content.record_id()];
+    let [in_game] = race.scene[..] else {
+        panic!("scene logics {:?}", race.scene)
+    };
+    let mode_frame = frame(intro).expect("the intro in the join's sections");
+    for ghost in [starting, logic_telemetry, in_game] {
+        assert_eq!(
+            frame(ghost),
+            Some(mode_frame + 1),
+            "scene logic #{ghost} not created in the frame after the join's (mode to intro)"
+        );
+    }
+    let scene = [starting, logic_telemetry, race.game_mode, in_game];
+    assert!(
+        scene.is_sorted() && in_game < race.logics[&Logic::CheckLocal],
+        "allocation {scene:?} (eventstartinglogic, eventlogictelemetrylogic, mode, \
+         participantingamemodelogic) out of the official order"
+    );
     let mut ids: Vec<u16> = [
         Logic::CheckLocal,
         Logic::Fpp,

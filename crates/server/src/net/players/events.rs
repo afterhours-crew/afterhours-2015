@@ -279,6 +279,9 @@ struct Race {
     logics: BTreeMap<Logic, u16>,
     /// Events-scene logics owned by the held game mode.
     scene: Vec<u16>,
+    /// The Started step ran (a drag's events-scene logics exist from the
+    /// mode's allocation on, `event_start`).
+    started: bool,
     sequence: Option<(Sequence, u16, bool)>,
     start: Option<f64>,
     next: usize,
@@ -505,6 +508,9 @@ struct Out {
     /// Deleted one host frame after the pass's section, ahead of the pass's
     /// calls (a Restart choice's cars and AI participants, `restart`).
     next_frame: Vec<u16>,
+    /// Created in that frame (a drag's events-scene logics, allocated with
+    /// its mode, `event_start`).
+    next_frame_records: Vec<replication::Record>,
     /// Score logics retired by an outro in this event pass.
     finished_scores: Vec<u16>,
     rpcs: Vec<HostRpc>,
@@ -1398,10 +1404,22 @@ impl PlayerListener {
         let sections = packing::pack_deletions(sections, out.deleted);
         // Its own frame, the one after the step's last (queued below, after
         // the choice frame's joins).
-        let next_frame = (!out.next_frame.is_empty()).then(|| packed(Vec::new(), out.next_frame));
+        let next_frame = (!out.next_frame.is_empty() || !out.next_frame_records.is_empty())
+            .then(|| packed(out.next_frame_records, out.next_frame));
         if state.steps.len() > MAX_STEPS {
             return Err(replication::Error::Bound);
         }
+        // Tutorials a reported result completes join the story output ahead
+        // of the capacity check and commit with the pass (`tutorial_results`).
+        let tutorials = if out.reported.is_empty() {
+            None
+        } else {
+            let mut sessions = self.tutorials.clone();
+            let requests =
+                self.tutorial_results(&players, &mut sessions, std::mem::take(&mut out.reported))?;
+            Some((sessions, requests))
+        };
+        let tutorial_requests = tutorials.as_ref().map_or(0, |(_, r)| r.len());
         if out.rpcs.len()
             > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
             || out.entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len())
@@ -1412,7 +1430,8 @@ impl PlayerListener {
             || out.speedwalls.len() + out.cooldowns.len()
                 > MAX_PENDING
                     .saturating_sub(self.pending_speedwalls.len() + self.cooldown_speedwalls.len())
-            || out.story.len() > MAX_PENDING.saturating_sub(self.story_pending.len())
+            || out.story.len() + tutorial_requests
+                > MAX_PENDING.saturating_sub(self.story_pending.len())
         {
             // Retry the same inputs and allocations after the queues drain.
             return Ok(());
@@ -1453,7 +1472,19 @@ impl PlayerListener {
         self.pending_content.extend(out.messages);
         self.pending_speedwalls.extend(out.speedwalls);
         self.story_pending.extend(out.story);
-        self.tutorial_results(out.reported)?;
+        if let Some((sessions, requests)) = tutorials {
+            self.tutorials = sessions;
+            for request in requests {
+                if let crate::net::items::story::Action::Tutorial { key } = &request.action {
+                    tracing::info!(
+                        participant = request.participant,
+                        key,
+                        "tutorial completed by a reported result"
+                    );
+                }
+                self.story_pending.push_back(request);
+            }
+        }
         // A scoring credit can commit before the next scoring tick retires
         // the drift score session. Its buffered updates must not follow the
         // event's committed deletion of that ghost into the world session.
@@ -2303,11 +2334,44 @@ impl PlayerListener {
             .map(|(car, _)| *car)
             .ok_or(replication::Error::Unsupported)?;
         let ai = self.event_grid(content, players, state, out)?;
+        let drag = content.family() == event_logic::Family::Drag;
+        if drag
+            && state.entries.get(&participant).is_some_and(|e| {
+                !e.selected_children.contains_key(&content.record_id())
+                    && e.selected_children.len() >= nfs_content::events::discovery::MAX_EVENTS
+            })
+        {
+            return Err(replication::Error::Bound);
+        }
+        // A drag allocates its events-scene logics around its mode, as both
+        // official drags do: `eventstartinglogic` and
+        // `eventlogictelemetrylogic` below the mode, `participantingamemodelogic`
+        // right after it (E1285 #1790, #1791, mode #1792, #1793; outlaw-drag
+        // 001 #3862, #3863, #3864, #3865). Both create them in the frame after
+        // the mode's, as the Started step does for the other families: they
+        // leave in the pass's next frame (`Out::next_frame_records`).
+        let mut scene = Vec::new();
+        if drag {
+            let mut creations = Vec::new();
+            for name in [names::STARTING, names::LOGIC_TELEMETRY] {
+                let layout = content.logic(Owner::Scene, name, 0)?;
+                creations.push(content.area_logic(layout, players.objects(), participant)?);
+            }
+            scene = players.spawn_entities(creations, content.creation_content())?;
+        }
         let gm = content.game_mode(players.objects(), participant, now)?;
         let gm_record = players
             .spawn_entities(vec![gm], content.creation_content())?
             .remove(0);
         let game_mode = gm_record.id;
+        if drag {
+            let in_game = content.scene_logic_creation(
+                names::IN_GAME_MODE,
+                players.objects(),
+                participant,
+            )?;
+            scene.extend(players.spawn_entities(vec![in_game], content.creation_content())?);
+        }
         let mut creations = Vec::new();
         // A drag allocates its own logics, the telemetry, the intro
         // participant, the restart and the leave logic with its mode, ahead
@@ -2388,6 +2452,16 @@ impl PlayerListener {
             .zip(records[1..].iter().map(|r| r.id))
             .collect();
         entry.selected = Some(content.record_id());
+        let race_scene = match scene.as_slice() {
+            [starting, telemetry, in_game] => {
+                entry
+                    .selected_children
+                    .insert(content.record_id(), [starting.id, telemetry.id]);
+                vec![in_game.id]
+            }
+            _ => Vec::new(),
+        };
+        out.next_frame_records.extend(scene);
         state.steps.retain(|(_, p, _)| *p != participant);
         entry.race = Some(Race {
             event_id: content.record_id(),
@@ -2395,7 +2469,8 @@ impl PlayerListener {
             car,
             phase: Phase::Intro,
             logics,
-            scene: Vec::new(),
+            scene: race_scene,
+            started: false,
             sequence: Some((Sequence::Intro, intro.id, false)),
             start: None,
             next: 0,
@@ -2519,28 +2594,36 @@ impl PlayerListener {
         let mut follow = None;
         match step {
             Step::Started => {
-                if !race.scene.is_empty() {
+                if race.started {
                     return Ok(());
                 }
-                if entry.selected_children.len() >= nfs_content::events::discovery::MAX_EVENTS {
-                    return Err(replication::Error::Bound);
+                race.started = true;
+                // A drag allocated these with its mode (`event_start`).
+                if race.scene.is_empty() {
+                    if entry.selected_children.len() >= nfs_content::events::discovery::MAX_EVENTS {
+                        return Err(replication::Error::Bound);
+                    }
+                    let mut creations = Vec::new();
+                    for name in [names::STARTING, names::LOGIC_TELEMETRY] {
+                        let layout = content.logic(Owner::Scene, name, 0)?;
+                        creations.push(content.area_logic(
+                            layout,
+                            players.objects(),
+                            participant,
+                        )?);
+                    }
+                    creations.push(content.scene_logic_creation(
+                        names::IN_GAME_MODE,
+                        players.objects(),
+                        participant,
+                    )?);
+                    let scene = players.spawn_entities(creations, content.creation_content())?;
+                    entry
+                        .selected_children
+                        .insert(content.record_id(), [scene[0].id, scene[1].id]);
+                    race.scene = vec![scene[2].id];
+                    out.records.extend(scene);
                 }
-                let mut creations = Vec::new();
-                for name in [names::STARTING, names::LOGIC_TELEMETRY] {
-                    let layout = content.logic(Owner::Scene, name, 0)?;
-                    creations.push(content.area_logic(layout, players.objects(), participant)?);
-                }
-                creations.push(content.scene_logic_creation(
-                    names::IN_GAME_MODE,
-                    players.objects(),
-                    participant,
-                )?);
-                let scene = players.spawn_entities(creations, content.creation_content())?;
-                entry
-                    .selected_children
-                    .insert(content.record_id(), [scene[0].id, scene[1].id]);
-                race.scene = vec![scene[2].id];
-                out.records.extend(scene);
                 // A drag created these with its mode (`event_start`).
                 let first: Vec<Logic> = [Logic::Telemetry, Logic::Restart, Logic::Leave]
                     .into_iter()
@@ -3906,6 +3989,23 @@ impl PlayerListener {
         // The outro's goals go with it and the Actor returns to the player (E1280).
         let goals = std::mem::take(&mut race.goals);
         release_goals(players, self.persona, participant, goals, out);
+        // A drag's race and results logics and its `participantingamemodelogic`
+        // go in the outro-end frame too, the row in ascending ghost id, and
+        // the mode stays for the departure (E1285 4150.747: #1793
+        // participantingamemodelogic, #1799 telemetry, the check logics,
+        // forcemanualgb, perfectlaunchlogic, the outro goals, addset, outro
+        // and awards logics and the outro, ascending; the mode at 4151.038;
+        // outlaw-drag 001 1118.884 the same, the mode at 1119.086). Other
+        // families keep them for the departure (not compared here).
+        if content.family() == event_logic::Family::Drag {
+            let mut gone: Vec<u16> = race.logics.values().copied().collect();
+            race.logics.clear();
+            gone.append(&mut race.scene);
+            gone.retain(|g| players.objects().get(*g).is_some());
+            players.remove_entities(&gone)?;
+            out.deleted.extend(gone);
+            out.deleted[first_deletion..].sort_unstable();
+        }
         let cooldown =
             content.scene_logic_creation(names::COOLDOWN, players.objects(), participant)?;
         let record = players
