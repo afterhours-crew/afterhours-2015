@@ -358,3 +358,85 @@ async fn the_intro_sequence_leaves_before_intro_state_through_the_session_queue(
     ));
     assert_eq!(d.listener.narrative.trigger(p, 0), None);
 }
+
+/// Regression (fmv-r4, Manu OutlawFMV01 380.679 s): a narrative input's
+/// calls left as plain answers, ahead of the sections the same input
+/// produced, and later producers' calls with them. Officially no call of
+/// the narrative cycle leads the records it depends on: the accept frame's
+/// goal and intro sequence precede the world deactivation's
+/// narrative-locations leaves (r18892 380.800 s, then r18897 380.898 s),
+/// the outro's creation precedes FMV leave and OutroState enter (r22671
+/// 458.784 s, then r22680 458.982 s) and the outro's deletion precedes
+/// OutroState leave and Alive (r22781 461.084 s, then r22785 461.183 s);
+/// Manu's StyleFMV01 cycle sends each pair in one frame. Here the accept's
+/// Alive leave and a call another producer queues after it (standing in
+/// for the deactivation's zero refresh) leave no earlier than the frame
+/// that carries the accept's last section, also when the session still
+/// holds earlier sections.
+#[tokio::test]
+async fn narrative_calls_and_later_calls_follow_the_sections_of_their_input() {
+    let mut d = drive().await;
+    let p = d.participant;
+    d.pass();
+    let trigger = d.listener.narrative.trigger(p, 0).expect("trigger created");
+    let site = nfs_content::events::discovery::Endpoint {
+        scene_key: places::LOCATIONS,
+        serializer: 4,
+    };
+    d.listener.world_volumes.publish_for_test(p, site);
+    d.listener.activity_inside.insert((p, site), true);
+    d.pass();
+    // Earlier output still waiting in the session (the live accept's goal
+    // and sequence left 100 ms after its calls): two empty sections.
+    for _ in 0..2 {
+        d.host
+            .queue_replication(Section {
+                float_bits: None,
+                flag: false,
+                setup: None,
+                records: Vec::new(),
+                deleted: Vec::new(),
+            })
+            .unwrap();
+    }
+    d.logic(trigger, places::ACCEPT);
+    let leave = d
+        .listener
+        .outbound
+        .rpcs
+        .iter()
+        .copied()
+        .find(|c| {
+            matches!(c,
+                HostRpc::Participant(Notification { call: Call::Leave, participant, .. })
+                    if *participant == p)
+        })
+        .expect("Alive leave queued");
+    assert!(
+        !d.listener.outbound.sections.is_empty(),
+        "the accept produced sections"
+    );
+    // Another producer's call in the next pass.
+    d.listener.outbound.push_rpc(leave);
+    let (records, calls, queued) = d.flush();
+    assert_eq!(queued.len(), 2, "{queued:?}");
+    // Poll frame by frame: the first of these calls is sent only once
+    // every section of the accept frame has been sent.
+    for _ in 0..200 {
+        let (r, _) = d.host.replication_progress();
+        let (c, _) = d.host.rpc_progress();
+        if c > calls.start {
+            assert!(
+                r >= records.end,
+                "call {} sent with sections {r} of {}",
+                calls.start,
+                records.end
+            );
+            assert_eq!(calls.len(), 2);
+            return;
+        }
+        d.now += 50;
+        d.host.poll(d.now);
+    }
+    panic!("calls not sent");
+}

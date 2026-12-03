@@ -63,6 +63,16 @@
 //!    recreates the free-roam presentation logic the accept retired (the
 //!    same captures; Manu 113.982 s seven deleted, 125.181 s seven created).
 //!
+//! Host order: no call of the cycle leads the records it follows. Manu's
+//! OutlawFMV01 cycle shows it across frames (goal and intro sequence at
+//! 380.800 s, the narrative-locations leaves at 380.898 s; outro created at
+//! 458.784 s, FMV leave and OutroState enter at 458.982 s; outro deleted at
+//! 461.084 s, OutroState leave and Alive at 461.183 s), StyleFMV01 within
+//! one frame each. The listener therefore queues the calls of a narrative
+//! input after the sections that input produced (`extend_rpcs_after_sections`),
+//! and later producers' calls, such as the world deactivation's leaves,
+//! queue behind them.
+//!
 //! Not modelled (recorded): the markers' false at session load, sent for
 //! several locations whether or not one of them is enabled (Manu 38.796 s:
 //! s18, s14, s10 and s6 m1 @171; E1026 36.888 s: s18 and s14 m1 @195; the
