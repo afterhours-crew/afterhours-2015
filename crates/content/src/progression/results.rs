@@ -64,7 +64,7 @@ pub enum Compare {
     GreaterOrEqual,
 }
 impl Compare {
-    fn from_name(name: &str) -> Option<Self> {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "CompareOp_Equal" => Self::Equal,
             "CompareOp_NotEqual" => Self::NotEqual,

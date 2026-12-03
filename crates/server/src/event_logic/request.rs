@@ -21,10 +21,13 @@ pub const AMY_OPENING_SPRINTS: [(&str, u64); 2] = [
         2_879_990_053_341_782_397,
     ),
 ];
-/// Narrative events reachable through the opening Build and Speed objectives.
+/// Narrative events reachable through the opening Build and Speed objectives,
+/// and crew01's Obj01 drift trial (reporter #59 completes `Obj01 Drift trial`
+/// on any reported result; its ScoreResultFilter #70 also counts wins into
+/// the chapter's Int #47, which the Obj02 invitation fork reads).
 /// Preparation makes each start available to the session's normal eligibility
 /// check. Its objective's installed result reporter decides when it completes.
-pub const OPENING_STORY_EVENTS: [(&str, u64); 5] = [
+pub const OPENING_STORY_EVENTS: [(&str, u64); 6] = [
     AMY_OPENING_SPRINTS[0],
     AMY_OPENING_SPRINTS[1],
     (
@@ -38,6 +41,10 @@ pub const OPENING_STORY_EVENTS: [(&str, u64); 5] = [
     (
         "gameplay/gamemodes/circuitrace_005_nar",
         2_740_464_867_844_456_122,
+    ),
+    (
+        "gameplay/gamemodes/drifttrial_023_nar",
+        2_690_550_489_176_281_482,
     ),
 ];
 

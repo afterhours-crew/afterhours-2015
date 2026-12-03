@@ -6,26 +6,26 @@ use super::*;
 use nfs_frostbite::ebx::Object;
 use std::{collections::BTreeSet, time::Duration};
 
-pub(super) const ACTIVE: u32 = 1_010_522_579;
-pub(super) const SEND: u32 = 1_037_321_618;
-pub(super) const ATTACHMENT: u32 = (-1_087_517_622i32) as u32;
-pub(super) const CONTEXT: u32 = (-1_232_400_965i32) as u32;
-pub(super) const GROUP: u32 = (-420_521_610i32) as u32;
-pub(super) const VALUE: u32 = 225_375_086;
-pub(super) const IN: u32 = 5_862_146;
-pub(super) const OUT: u32 = 193_453_899;
-pub(super) const BOOL: u32 = 2_088_812_747;
-pub(super) const TRUE: u32 = (-1_433_512_622i32) as u32;
-pub(super) const SET_TRUE: u32 = (-1_541_066_415i32) as u32;
-pub(super) const OPEN: u32 = 2_089_008_817;
-pub(super) const CLOSE: u32 = 212_633_683;
-pub(super) const BOOL_IN: u32 = (-1_615_583_540i32) as u32;
-pub(super) const BOOL_OUT: u32 = (-1_774_651_195i32) as u32;
-pub(super) const OR_INPUTS: [u32; 2] = [193_450_867, 193_450_864];
-pub(super) fn check(ok: bool, reason: &str) -> Result<(), Error> {
+pub(crate) const ACTIVE: u32 = 1_010_522_579;
+pub(crate) const SEND: u32 = 1_037_321_618;
+pub(crate) const ATTACHMENT: u32 = (-1_087_517_622i32) as u32;
+pub(crate) const CONTEXT: u32 = (-1_232_400_965i32) as u32;
+pub(crate) const GROUP: u32 = (-420_521_610i32) as u32;
+pub(crate) const VALUE: u32 = 225_375_086;
+pub(crate) const IN: u32 = 5_862_146;
+pub(crate) const OUT: u32 = 193_453_899;
+pub(crate) const BOOL: u32 = 2_088_812_747;
+pub(crate) const TRUE: u32 = (-1_433_512_622i32) as u32;
+pub(crate) const SET_TRUE: u32 = (-1_541_066_415i32) as u32;
+pub(crate) const OPEN: u32 = 2_089_008_817;
+pub(crate) const CLOSE: u32 = 212_633_683;
+pub(crate) const BOOL_IN: u32 = (-1_615_583_540i32) as u32;
+pub(crate) const BOOL_OUT: u32 = (-1_774_651_195i32) as u32;
+pub(crate) const OR_INPUTS: [u32; 2] = [193_450_867, 193_450_864];
+pub(crate) fn check(ok: bool, reason: &str) -> Result<(), Error> {
     if ok { Ok(()) } else { Err(bad(reason)) }
 }
-pub(super) fn class<S: Source>(g: &mut Graph<S>, s: &Site, name: &str) -> Result<Object, Error> {
+pub(crate) fn class<S: Source>(g: &mut Graph<S>, s: &Site, name: &str) -> Result<Object, Error> {
     let o = g.object(s)?;
     check(o.class == name, "conditional invitation node class")?;
     if name != "RaceObjectiveEntityData" {
@@ -36,13 +36,13 @@ pub(super) fn class<S: Source>(g: &mut Graph<S>, s: &Site, name: &str) -> Result
     }
     Ok(o)
 }
-pub(super) fn flag(o: &Object, key: &str, expected: bool) -> Result<(), Error> {
+pub(crate) fn flag(o: &Object, key: &str, expected: bool) -> Result<(), Error> {
     check(
         o.fields.get(key).and_then(Value::as_bool) == Some(expected),
         "conditional invitation flag",
     )
 }
-pub(super) fn ports<S: Source>(g: &mut Graph<S>, s: &Site, expected: &[u32]) -> Result<(), Error> {
+pub(crate) fn ports<S: Source>(g: &mut Graph<S>, s: &Site, expected: &[u32]) -> Result<(), Error> {
     check(
         g.input_ports(s)?.into_iter().collect::<BTreeSet<_>>()
             == expected.iter().copied().collect(),
@@ -51,7 +51,7 @@ pub(super) fn ports<S: Source>(g: &mut Graph<S>, s: &Site, expected: &[u32]) -> 
 }
 /// Validate every incoming event, including its delivery realm. No ignored
 /// reset/open/alternate event may invalidate a graph reduction.
-pub(super) fn events<S: Source>(g: &mut Graph<S>, s: &Site, expected: &[u32]) -> Result<(), Error> {
+pub(crate) fn events<S: Source>(g: &mut Graph<S>, s: &Site, expected: &[u32]) -> Result<(), Error> {
     let bus = g.source.object(&s.bus)?;
     let rows = bus
         .fields
@@ -89,7 +89,7 @@ pub(super) fn events<S: Source>(g: &mut Graph<S>, s: &Site, expected: &[u32]) ->
         "conditional invitation event inputs",
     )
 }
-pub(super) fn event<S: Source>(
+pub(crate) fn event<S: Source>(
     g: &mut Graph<S>,
     s: &Site,
     input: u32,
@@ -101,7 +101,7 @@ pub(super) fn event<S: Source>(
         _ => Err(bad("conditional invitation event source")),
     }
 }
-pub(super) fn property<S: Source>(
+pub(crate) fn property<S: Source>(
     g: &mut Graph<S>,
     s: &Site,
     input: u32,
@@ -111,7 +111,7 @@ pub(super) fn property<S: Source>(
     check(e.port == output, "conditional invitation property output")?;
     Ok(e.site)
 }
-pub(super) fn activation<S: Source>(g: &mut Graph<S>, compare: &Site) -> Result<Site, Error> {
+pub(crate) fn activation<S: Source>(g: &mut Graph<S>, compare: &Site) -> Result<Site, Error> {
     let o = class(g, compare, "CompareBoolEntityData")?;
     for (name, value) in [
         ("Bool", false),
@@ -125,14 +125,14 @@ pub(super) fn activation<S: Source>(g: &mut Graph<S>, compare: &Site) -> Result<
     events(g, compare, &[])?;
     property(g, compare, BOOL, ACTIVE)
 }
-pub(super) fn gate<S: Source>(g: &mut Graph<S>, site: &Site, input: u32) -> Result<(), Error> {
+pub(crate) fn gate<S: Source>(g: &mut Graph<S>, site: &Site, input: u32) -> Result<(), Error> {
     let o = class(g, site, "PropertyGateEntityData")?;
     flag(&o, "Default", false)?;
     flag(&o, "WritePropertyOnOpenGate", true)?;
     ports(g, site, &[input])?;
     events(g, site, &[OPEN])
 }
-pub(super) fn or<S: Source>(g: &mut Graph<S>, site: &Site) -> Result<[Endpoint; 2], Error> {
+pub(crate) fn or<S: Source>(g: &mut Graph<S>, site: &Site) -> Result<[Endpoint; 2], Error> {
     let o = class(g, site, "OrEntityData")?;
     check(
         o.fields.get("InputCount").and_then(Value::bits32) == Some(2),
@@ -142,7 +142,7 @@ pub(super) fn or<S: Source>(g: &mut Graph<S>, site: &Site) -> Result<[Endpoint; 
     events(g, site, &[])?;
     Ok([g.input(site, OR_INPUTS[0])?, g.input(site, OR_INPUTS[1])?])
 }
-pub(super) fn delayed<S: Source>(
+pub(crate) fn delayed<S: Source>(
     g: &mut Graph<S>,
     endpoint: &Endpoint,
     objective: &Site,
@@ -186,7 +186,7 @@ pub(super) fn delayed<S: Source>(
     }
 }
 
-pub(super) struct Group<const N: usize = 3> {
+pub(crate) struct Group<const N: usize = 3> {
     pub senders: Vec<Site>,
     pub objective: Site,
     pub contexts: Vec<Endpoint>,
@@ -195,7 +195,7 @@ pub(super) struct Group<const N: usize = 3> {
 }
 /// One restrictor group of exactly `N` selected senders sharing their
 /// objective attachment, participant and manager.
-pub(super) fn group<S: Source, const N: usize>(
+pub(crate) fn group<S: Source, const N: usize>(
     g: &mut Graph<S>,
     nodes: &[Node],
     world: &[Node],

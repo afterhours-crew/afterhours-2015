@@ -218,3 +218,232 @@ fn a_fifteen_minute_delay_is_an_authored_duration() {
         }]
     );
 }
+
+/// outlaw01's FMVGate shape across two prefabs: progression "p" holds the
+/// opener CompareBool (#75) between chapter "s" (opener objective 100) and
+/// chapter "o" (gate #19, close #35, start #36, Delay #37, objective 200).
+mod gated {
+    use super::*;
+    use crate::messages::conditional as c;
+    const ACTIVE: u32 = 1_010_522_579;
+    const COMPLETED: u32 = 1_514_830_046;
+    const OPENER_OUT: u32 = 11;
+    const OPEN_IN: u32 = 12;
+    fn compare_bool(m: &mut Memory, asset: &str, index: usize) {
+        m.put(
+            asset,
+            index,
+            "CompareBoolEntityData",
+            &[
+                ("Realm", enumeration("Realm_Server")),
+                ("Bool", Value::Bool(false)),
+                ("TriggerOnPropertyChange", Value::Bool(true)),
+                ("TriggerOnStart", Value::Bool(false)),
+                ("AlwaysSend", Value::Bool(false)),
+            ],
+        );
+    }
+    fn blueprint(m: &mut Memory, asset: &str, objects: usize, tables: [Vec<Value>; 3]) {
+        let [links, properties, events] = tables;
+        m.put(
+            asset,
+            0,
+            "LogicPrefabBlueprint",
+            &[
+                ("Interface", local(1)),
+                ("Objects", Value::Array((2..=objects).map(local).collect())),
+                ("LinkConnections", Value::Array(links)),
+                ("PropertyConnections", Value::Array(properties)),
+                ("EventConnections", Value::Array(events)),
+            ],
+        );
+        m.put(asset, 1, "InterfaceDescriptorData", &[]);
+    }
+    fn objective(m: &mut Memory, asset: &str, id: u64) {
+        m.put(asset, 2, OBJECTIVE, &[]);
+        m.put(
+            asset,
+            3,
+            "StableUniqueIdEntityData",
+            &[("StableUniqueId64", Value::UInt64(id))],
+        );
+    }
+    fn fixture() -> Memory {
+        let mut m = Memory::default();
+        m.put(
+            "p",
+            0,
+            "LogicPrefabBlueprint",
+            &[
+                ("Objects", Value::Array((1..=3).map(local).collect())),
+                ("LinkConnections", Value::Array(vec![])),
+                (
+                    "PropertyConnections",
+                    Value::Array(vec![edge(local(1), OPENER_OUT, local(2), c::BOOL)]),
+                ),
+                (
+                    "EventConnections",
+                    Value::Array(vec![event(2, c::TRUE, 3, OPEN_IN)]),
+                ),
+            ],
+        );
+        for (index, asset) in [(1, "s"), (3, "o")] {
+            m.put(
+                "p",
+                index,
+                "LogicPrefabReferenceObjectData",
+                &[("Blueprint", crate::graph::tests::ptr(asset, 0))],
+            );
+        }
+        compare_bool(&mut m, "p", 2);
+        blueprint(
+            &mut m,
+            "s",
+            3,
+            [
+                vec![edge(local(2), STABLE, local(3), 0)],
+                vec![edge(local(2), COMPLETED, local(1), OPENER_OUT)],
+                vec![],
+            ],
+        );
+        objective(&mut m, "s", 100);
+        blueprint(
+            &mut m,
+            "o",
+            7,
+            [
+                vec![edge(local(2), STABLE, local(3), 0)],
+                vec![
+                    edge(local(2), ACTIVE, local(4), c::BOOL_IN),
+                    edge(local(4), c::BOOL_OUT, local(6), c::BOOL),
+                    edge(local(2), COMPLETED, local(5), c::BOOL),
+                ],
+                vec![
+                    event(1, OPEN_IN, 4, c::OPEN),
+                    event(5, c::TRUE, 4, c::CLOSE),
+                    event(6, c::TRUE, 7, IN),
+                    event(7, OUT, 2, COMPLETE),
+                ],
+            ],
+        );
+        objective(&mut m, "o", 200);
+        m.put(
+            "o",
+            4,
+            "PropertyGateEntityData",
+            &[
+                ("Realm", enumeration("Realm_Server")),
+                ("Default", Value::Bool(false)),
+                ("WritePropertyOnOpenGate", Value::Bool(true)),
+            ],
+        );
+        compare_bool(&mut m, "o", 5);
+        compare_bool(&mut m, "o", 6);
+        m.put(
+            "o",
+            7,
+            "DelayEntityData",
+            &[
+                ("Delay", Value::Float32(180.)),
+                ("Realm", enumeration("Realm_Server")),
+                ("TimeDeltaType", enumeration("TimeDeltaType_World")),
+                ("AutoStart", Value::Bool(false)),
+                ("RunOnce", Value::Bool(false)),
+                ("RemoveDuplicateEvents", Value::Bool(true)),
+            ],
+        );
+        m
+    }
+    fn compile(m: &mut Memory, ids: &[u64]) -> Result<Vec<GatedDelay>, Error> {
+        let mut g = Graph::new(m);
+        let nodes = g.read(Site::root("p"))?;
+        gated(&mut g, &nodes, STABLE, &ids.iter().copied().collect())
+    }
+    fn put_field(m: &mut Memory, key: (&str, usize), name: &str, value: Value) {
+        let fields = &mut m.0.get_mut(&(key.0.into(), key.1)).unwrap().fields.0;
+        match fields.iter_mut().find(|(k, _)| k == name) {
+            Some(field) => field.1 = value,
+            None => fields.push((name.into(), value)),
+        }
+    }
+
+    #[test]
+    fn a_completion_gated_timer_names_its_opener_and_duration() {
+        assert_eq!(
+            compile(&mut fixture(), &[200]).unwrap(),
+            [GatedDelay {
+                objective: 200,
+                opener: 100,
+                duration: Duration::from_secs(180),
+            }]
+        );
+        // The opener itself has no gated timer; an unknown id is refused.
+        assert!(compile(&mut fixture(), &[100]).is_err());
+        assert!(compile(&mut fixture(), &[300]).is_err());
+        assert!(compile(&mut fixture(), &[]).is_err());
+    }
+
+    #[test]
+    fn other_flags_inputs_or_wiring_refuse_the_gated_timer() {
+        let refused: [(&str, usize, &str, Value); 7] = [
+            // The opener firing on start, or with another Bool default.
+            ("p", 2, "TriggerOnStart", Value::Bool(true)),
+            ("p", 2, "Bool", Value::Bool(true)),
+            // A gate that does not write on open or starts open.
+            ("o", 4, "WritePropertyOnOpenGate", Value::Bool(false)),
+            ("o", 4, "Default", Value::Bool(true)),
+            // A client-side start comparison or a real-time delay.
+            ("o", 6, "Realm", enumeration("Realm_Client")),
+            ("o", 7, "TimeDeltaType", enumeration("TimeDeltaType_Real")),
+            ("o", 5, "AlwaysSend", Value::Bool(true)),
+        ];
+        for (asset, index, name, value) in refused {
+            let mut m = fixture();
+            put_field(&mut m, (asset, index), name, value);
+            assert!(compile(&mut m, &[200]).is_err(), "{asset}#{index} {name}");
+        }
+        // The opener watching IsActive instead of Completed.
+        let mut m = fixture();
+        put_field(
+            &mut m,
+            ("s", 0),
+            "PropertyConnections",
+            Value::Array(vec![edge(local(2), ACTIVE, local(1), OPENER_OUT)]),
+        );
+        assert!(compile(&mut m, &[200]).is_err());
+        // No close, or an extra reset into the delay.
+        for events in [
+            vec![
+                event(1, OPEN_IN, 4, c::OPEN),
+                event(6, c::TRUE, 7, IN),
+                event(7, OUT, 2, COMPLETE),
+            ],
+            vec![
+                event(1, OPEN_IN, 4, c::OPEN),
+                event(5, c::TRUE, 4, c::CLOSE),
+                event(6, c::TRUE, 7, IN),
+                event(5, c::TRUE, 7, 99),
+                event(7, OUT, 2, COMPLETE),
+            ],
+        ] {
+            let mut m = fixture();
+            put_field(&mut m, ("o", 0), "EventConnections", Value::Array(events));
+            assert!(compile(&mut m, &[200]).is_err());
+        }
+        // A client delivery of the opening event.
+        let mut m = fixture();
+        let Value::Struct(row) = event(2, c::TRUE, 3, OPEN_IN) else {
+            panic!()
+        };
+        let mut row = row;
+        row.0.iter_mut().find(|(k, _)| k == "TargetType").unwrap().1 =
+            enumeration("EventConnectionTargetType_Client");
+        put_field(
+            &mut m,
+            ("p", 0),
+            "EventConnections",
+            Value::Array(vec![Value::Struct(row)]),
+        );
+        assert!(compile(&mut m, &[200]).is_err());
+    }
+}

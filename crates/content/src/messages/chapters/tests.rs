@@ -270,3 +270,56 @@ fn threshold_and_count_outcomes_follow_the_authored_comparisons() {
     assert_eq!(c.outcome(1), CountOutcome::Complete);
     assert_eq!(c.outcome(-1), CountOutcome::Nothing);
 }
+
+#[test]
+fn a_restricted_gate_needs_its_objective_active_in_every_open_state() {
+    let active = |id| Box::new(Gate::Active(id));
+    let completed = |id| Box::new(Gate::Completed(id));
+    // crew01 #92: And(style01 Drift Contest Completed, Obj01 IsActive).
+    assert!(requires_active(&Gate::And(completed(9), active(5)), 5));
+    assert!(requires_active(&Gate::Active(5), 5));
+    assert!(!requires_active(&Gate::And(completed(9), active(6)), 5));
+    assert!(!requires_active(&Gate::Or(completed(9), active(5)), 5));
+    assert!(!requires_active(&Gate::Not(active(5)), 5));
+    let group = Restricted {
+        objective: 5,
+        manager: 4,
+        members: vec![
+            Member {
+                hash: 1,
+                trigger: Trigger::Gate(Gate::Active(5)),
+            },
+            Member {
+                hash: 2,
+                trigger: Trigger::DelayedActive(Duration::from_secs(5)),
+            },
+        ],
+    };
+    assert_eq!(group.hashes().collect::<Vec<_>>(), [1, 2]);
+}
+
+#[test]
+fn a_counter_fork_compares_the_count_with_its_target() {
+    let fork = CounterFork {
+        objective: 2,
+        manager: 4,
+        counter: ResultCounter {
+            objective: 1,
+            requirement: Requirement {
+                tag: "gameplay/scoring/scoretags/positionscoretag".into(),
+                any: vec![(Compare::Equal, 1)],
+            },
+            initial: 0,
+            step: 1,
+        },
+        threshold: 1,
+        below: 5,
+        at_or_above: 6,
+    };
+    // No win yet: the bad-result invitation; one or more wins: the good one.
+    assert_eq!(fork.choose(fork.counter.initial), 5);
+    assert_eq!(fork.choose(fork.counter.initial + fork.counter.step), 6);
+    assert_eq!(fork.choose(3), 6);
+    assert_eq!(fork.hashes(), [5, 6]);
+    assert!(fork.counter.requirement.accepts(1) && !fork.counter.requirement.accepts(2));
+}
