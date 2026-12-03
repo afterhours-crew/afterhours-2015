@@ -15,10 +15,14 @@
 //!   state to its own; the intro-frame logics go, a new restart and leave
 //!   logic, the human's `selectstartvolume` and its three check logics come.
 //!   The frame's deletions go out in ascending ghost id, as every official
-//!   multi-deletion host row in the seven drag timelines does (5,193 rows):
-//!   the relative order of the intro goal and the logics is the ids'
-//!   allocation order, not host logic (E1285 deletes the human's intro goal
-//!   first, outlaw-drag 001 the intro #3875 before the goal #3877).
+//!   multi-deletion host row in the drag timelines does (5,193 rows counted
+//!   over seven timelines, two of which overlap others; every one
+//!   ascending). The logics and the intro are allocated in the official
+//!   order with the mode (`event_start`: check, view, false start, manual
+//!   gearbox, perfect launch, telemetry, intro participant, restart, leave,
+//!   intro), so their deletions keep both captures' order; the intro goals'
+//!   ids differ between the captures (E1285 #1789 below the mode, deleted
+//!   first; outlaw-drag 001 #3877 after the intro #3875).
 //! - 0.4 s later (`selectstartvolume` Delay #10, 0.4 s): the human goes to the
 //!   zone whose start box is nearer its car (`selectclosestzone`; a tie
 //!   takes zone 1), the opponent to the other; each zone's lane filter is
@@ -38,53 +42,95 @@
 //!   1063.462 -> 1064.084).
 //! - 20.0 s after the start-area states (the mode's StopWatch #214 started
 //!   when every participant is in a start-area state, TriggerOnTime from
-//!   `DragRace_Parameters` 0x7536d678 = DragRaceTuningParameters 20.0;
-//!   outlaw 002 19.7 s, robyn, amy-hard, outlaw-medium-long and E1285
-//!   20.0-20.1 s; the account's first drag, outlaw-drag 001, 30.0 s, not
-//!   modelled, below): both start-countdown states and the human's in-place
-//!   RPM minigame (transitions #220 and #218, whose sources include the
-//!   burnout and arrived states). From here the opponent's pre-race steps
-//!   are over: a goal report, burnout end or arrival still pending changes
-//!   nothing, and a burnout goal still running stays until the race start
-//!   gives the opponent its route goals (no official drag shows an opponent
-//!   short of its arrived state at the start; not traced).
+//!   FloatHub #57: input 0, `DragRace_Parameters` 0x7536d678 =
+//!   DragRaceTuningParameters 20.0; outlaw 002 19.7 s, robyn, amy-hard,
+//!   outlaw-medium-long and E1285 20.0-20.1 s), or 30.0 s (input 1,
+//!   FloatEntity #56) while the human has not done the drag tutorial: when
+//!   StateReporter #210 (state #72) reports the human, CompareBool #40 reads
+//!   its `DragRace_Parameters` 0x68528f59 Boolean (accessor #29) and OnFalse
+//!   selects input 1. That Boolean is the gameplay scene's layer34 #220,
+//!   linked through `levels/genesis01/events` and `dragraces`: the seen value
+//!   of `tutoriallogic_dragracevoice`, whose result reporter sets it when a
+//!   drag's result is reported and which persists with the account's
+//!   tutorials (`tutorials::Session::reported`; official outlaw-drag 001,
+//!   the account's first drag: 30,001 ms, the voice logic deleted in its
+//!   outro-end frame 1118.884 with an s164 m0 on sub-level #205, inferred to
+//!   be its seen notification from E1026's tutorial flush s164; outlaw-drag
+//!   002 later that session 19.7 s). Then both start-countdown states and the human's
+//!   in-place RPM minigame (transitions #220 and #218, whose sources include
+//!   the burnout and arrived states). From here the opponent's pre-race
+//!   steps are over: a goal report, burnout end or arrival still pending
+//!   changes nothing, and a burnout goal still running stays until the race
+//!   start gives the opponent its route goals (no official drag shows an
+//!   opponent short of its arrived state at the start; not traced).
+//! - A human not in its burnout state when the stopwatch fires false-starts:
+//!   splitter #52 fires #219 with #218 and #220, and #219 takes a
+//!   participant in a start-area, approach or pre-game state into
+//!   `dragracefailedstartstate` (its updateable state, c158 officially). The
+//!   state completes into the DNF state; when its update set completes is
+//!   not traced (no official false start), so the human leaves at once as a
+//!   timed-out DNF from that state. An opponent short of its lane is only
+//!   logged: the server drives its approach itself.
 //! - 4.0 s later (StopWatch #215, `DragRace_Parameters` 0x7fbe40f2 = 4.0;
 //!   all six drags 4.0 s): the countdown frame, with the lane filters
 //!   disabled, `forcemanualgb` and `perfectlaunchlogic`.
+//! - The finish pays the placement tiers of the reward prefabs the start
+//!   area scopes (`cashrewarddragrace`, `reprewarddragrace`; content
+//!   `events::rewards::drag_extract`): a lost one-opponent drag is last
+//!   place, the "other" tier (drag_race_001: cash 500, REP 1,500). No
+//!   official drag was lost.
 //!
-//! Not modelled (no host model of the logic that decides it): the human
-//! burnout's completion and its `dragracehumanreadylogic` (`waitforburnout`
-//! reads the vehicle's burnout query and MaxRpm; without it the human stays
-//! in its burnout state, which transition #220 also starts from), the RPM
-//! pair and Boolean notifications (s166/s167, s168/s169), the start-area
-//! sorter queries (s175/s176), the scene lane notification (district02 s36,
-//! mapping not extracted for drags 002-004), the first-drag 30 s start delay
-//! (FloatHub #57's second input, selected when the participant's
-//! `DragRace_Parameters` 0x68528f59 Boolean is false: 'Player hasn't done the
-//! tutorial'; who sets that participant property is not traced), the false
-//! start (transition #219 into `dragracefailedstartstate`; a human not in its
-//! lane at the start leaves as a timed-out DNF instead; an opponent short of
-//! its lane is only logged), the `dragraceinstancegamemode` wrapper, the host
-//! logic fires on the check and perfect-launch logics, the host's updates of
-//! the mode's two synced remaining times (created at 20.0 and 4.0,
-//! `Content::game_mode`), the countdown sequence's manager number (official
-//! E1285 6, here 0: no other sequence is live by then), and the property
-//! values of the logics created here, all created unset: the perfect-launch
-//! logic's Float (official E1285 `Some(0)`), `waitforburnout`'s (E1285 +15,498
-//! ms: I32 7440 and 7840, Float 200.0, 7640.0, 6.45 and 1432.5, Bool false)
-//! and `inplacerpmminigame`'s (E1285 +30,698 ms: I32 6692 and 8587). Those are
-//! synced outputs the host computes from the car (`waitforburnout`: the
-//! vehicle physics query's MaxRpm, its burnout query and a RandomFloat), which
-//! the server does not model. The lane filter enable's argument is the
-//! official one copied bit for bit (a template, [`LANE_ENABLE`]). A won drag
-//! pays the start area's first-place rewards; a lost one is refused at its
-//! finish (no official loss).
+//! The human burnout's completion is not modelled, and cannot be from what
+//! the server holds: `waitforburnout` (created on the burnout state) ends
+//! when the host's `RaceVehicleBurnoutQuery` on the human's vehicle has
+//! accumulated the burnout time, DragRaceTuningParameters BurnoutTime_Base
+//! 5.0 plus RandomFloat #80 up to RandomAddition 2.0 (E1285 Float 6.45), with
+//! its RPM window from the vehicle physics query's MaxRpm (E1285 I32 7440 and
+//! 7840 about 7640.0 +- 200.0). The client sends nothing for it: between
+//! E1285's `waitforburnout` creation (4110.237) and its completion (4117.137,
+//! s143 m1, HumansReady s134, `dragracehumanreadylogic` and the check logics
+//! again) the client sent only its periodic s49 m1 and the opponent's goal
+//! report; the host read its own vehicle simulation (completions 6.9, 7.0,
+//! 7.8 and 8.2 s after the creation in E1285, robyn, outlaw-drag 001 and
+//! outlaw-medium-long). The server neither simulates the vehicle nor decodes
+//! a burnout from the client's vehicle reports, so the human stays in its
+//! burnout state until the start, which transition #220 also starts from,
+//! and the ready state, its logic, the RPM pair s166/s167 (host
+//! IntParticipantPropertyClientNotification #87/#86, about 25 Hz from the
+//! burnout state on) and the Booleans s168/s169 (m1 at the burnout entry;
+//! meaning not traced) are not sent.
+//!
+//! Also not modelled: the start-area sorter queries (s175/s176), the scene
+//! lane notification (district02 s36, mapping not extracted for drags
+//! 002-004), the `dragraceinstancegamemode` wrapper, the host logic fires on
+//! the check and perfect-launch logics, the host's updates of the mode's two
+//! synced remaining times (created at 20.0 and 4.0, `Content::game_mode`;
+//! the first drag's switch to 30.0 is not sent either), the countdown
+//! sequence's manager number (official E1285 6, here 0: no other sequence is
+//! live by then), and the property values of the logics created here, all
+//! created unset: the perfect-launch logic's Float (official E1285
+//! `Some(0)`), `waitforburnout`'s (E1285 +15,498 ms: I32 7440 and 7840, Float
+//! 200.0, 7640.0, 6.45 and 1432.5, Bool false) and `inplacerpmminigame`'s
+//! (E1285 +30,698 ms: I32 6692 and 8587), which the host computes from the
+//! car. The lane filter enable's argument is the official one copied bit for
+//! bit (a template, [`LANE_ENABLE`]).
 use super::*;
 
 /// `selectstartvolume` Delay #10.
 pub(super) const SELECT_DELAY_MS: u64 = 400;
 /// The start-countdown stopwatch (#214) from the start-area states.
 pub(super) const START_DELAY_MS: u64 = event_logic::DRAG_START_DELAY_S as u64 * 1000;
+/// Its trigger time while the human has not done the drag tutorial.
+pub(super) const FIRST_START_DELAY_MS: u64 = event_logic::DRAG_FIRST_START_DELAY_S as u64 * 1000;
+/// The start countdown's delay: FloatHub #57's first input (20 s) once the
+/// drag tutorial is done, its second (30 s) before.
+pub(super) fn start_delay_ms(tutorial_done: bool) -> u64 {
+    if tutorial_done {
+        START_DELAY_MS
+    } else {
+        FIRST_START_DELAY_MS
+    }
+}
 /// The countdown stopwatch (#215) from the start-countdown states.
 pub(super) const COUNTDOWN_DELAY_MS: u64 = event_logic::DRAG_COUNTDOWN_DELAY_S as u64 * 1000;
 /// `aidoburnoutplb` StopWatch #14.
@@ -124,6 +170,9 @@ pub(super) enum Human {
     Approach,
     /// In its zone, in the burnout state.
     Burnout,
+    /// Not in its burnout state at the start: transition #219 put it in
+    /// `dragracefailedstartstate`.
+    FalseStart,
 }
 /// The opponent's pre-race stage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -156,6 +205,7 @@ impl Run {
         states: &event_logic::DragStates,
     ) -> usize {
         match (self.human, self.zone) {
+            (Human::FalseStart, _) => states.false_start,
             (Human::Select, _) | (_, None) => states.human_select,
             (Human::Approach, Some(z)) => lanes.human_goto[z],
             (Human::Burnout, Some(z)) => lanes.human_burnout[z],
@@ -268,6 +318,7 @@ impl PlayerListener {
     ) -> Result<(), replication::Error> {
         let states = drag(content)?;
         let lanes = &states.lanes;
+        let start_delay = start_delay_ms(self.drag_tutorial_done(participant));
         let race = state
             .entries
             .get_mut(&participant)
@@ -275,8 +326,9 @@ impl PlayerListener {
             .ok_or(replication::Error::Shape)?;
         let game_mode = race.game_mode;
         // The human's and the opponent's intro goals, the intro-frame logics,
-        // the restart and leave logics and the intro (outlaw 001 #3877 and
-        // #3880 the goals), in ascending ghost id.
+        // the intro participant, the restart and leave logics and the intro
+        // (outlaw 001 #3877 and #3880 the goals), in ascending ghost id: the
+        // logics' official allocation order (`event_start`).
         let mark = out.deleted.len();
         let mut gone = Vec::new();
         for logic in [
@@ -374,8 +426,8 @@ impl PlayerListener {
             .push_back((now_ms + SELECT_DELAY_MS, participant, Step::DragLane));
         state
             .steps
-            .push_back((now_ms + START_DELAY_MS, participant, Step::DragStart));
-        tracing::info!(participant, game_mode, deleted = ?gone, "owned drag intro done; start areas entered");
+            .push_back((now_ms + start_delay, participant, Step::DragStart));
+        tracing::info!(participant, game_mode, start_delay, deleted = ?gone, "owned drag intro done; start areas entered");
         Ok(())
     }
 
@@ -567,12 +619,28 @@ impl PlayerListener {
             }
             Step::DragStart => {
                 if run.human != Human::Burnout {
-                    // Transition #219 would put the human in the false-start
-                    // state; that state is not modelled (see the module).
+                    // The false start: the start stopwatch's splitter #52
+                    // fires transitions #218-#220 at once, and #219 takes a
+                    // participant still in a start-area, lane-approach or
+                    // pre-game state into `dragracefailedstartstate` (its
+                    // updateable state). That state completes into the DNF
+                    // state; when its update set completes is not traced,
+                    // so the human leaves at once as a timed-out DNF from
+                    // the failed-start state (no official false start).
+                    let from = run.human_state(lanes, states);
+                    if !states.false_start_sources.contains(&from) {
+                        return Err(replication::Error::Shape);
+                    }
+                    run.human = Human::FalseStart;
+                    let world = players.objects();
+                    for (field, method) in [(from, 1), (states.false_start, 0)] {
+                        out.rpcs.push(HostRpc::GameMode(
+                            content.field_call(world, game_mode, field, method, p)?,
+                        ));
+                    }
                     tracing::warn!(
                         participant,
-                        stage = ?run.human,
-                        "owned drag start with the human outside its lane; false start not modelled, timed-out exit"
+                        "owned drag false start: the human was not in its lane at the start; timed-out exit"
                     );
                     return self.event_exit(
                         content,

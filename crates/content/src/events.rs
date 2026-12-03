@@ -1044,6 +1044,17 @@ impl AssetIndex {
             )
         })
         .transpose()?;
+        // A drag's tiers come from the reward prefabs beside its start area
+        // (`rewards::drag_extract`), which the drag mode does not reference.
+        let placement_rewards = match placement_rewards {
+            None if gm_name == drag::MODE => Some(rewards::drag_extract(
+                &mut graph,
+                &scene_nodes,
+                &instance_site,
+                rewards,
+            )?),
+            tiers => tiers,
+        };
         let trial = rewards::trial_cash_channel(&gm_name)
             .map(|channel| rewards::trial_rewards(&mut graph, &gm_binding, channel, rewards))
             .transpose()?;

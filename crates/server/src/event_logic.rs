@@ -44,6 +44,14 @@ pub const DRAG_INTRO_READY: u32 = 15_887_474;
 /// 4.0; observed 19.7-20.1 s and 4.0 s in the official drags).
 pub const DRAG_START_DELAY_S: f32 = 20.;
 pub const DRAG_COUNTDOWN_DELAY_S: f32 = 4.;
+/// The start countdown's delay while the human has not done the drag
+/// tutorial: the mode's FloatHub #57 takes its second input, FloatEntity #56
+/// 30.0, when StateReporter #210 (on state #72) finds the participant's
+/// `DragRace_Parameters` 0x68528f59 Boolean false (BoolParticipantProperty
+/// accessor #29, CompareBool #40 OnFalse). Official outlaw-drag 001, the
+/// account's first drag: 30,001 ms; outlaw-drag 002 later in that session
+/// 19.7 s.
+pub const DRAG_FIRST_START_DELAY_S: f32 = 30.;
 /// The host's event-start fire on `gameplay/eventtelemetrylogic` (E1288): the
 /// logic's only networked connection is its third `EventConnections` row
 /// (index 2, NetworkedClient, server CompareBool `OnTrue` to the client
@@ -1463,16 +1471,12 @@ impl Content {
             self.race_goal()?;
             self.outro_goals()?;
             // Ranked families pay opponents' placings; a time trial does not.
-            // A drag's placement cash is written by its start area's
-            // `cashrewarddragrace` into `gameplay/racerewards`, which the
-            // drag mode does not reference, so no tiers are extracted: a won
-            // drag pays the start area's first-place rewards (every official
-            // drag was won) and a lost one is refused at its finish
-            // (`rewards_for_finish`; no official loss).
+            // A drag's tiers come from the `cashrewarddragrace` and
+            // `reprewarddragrace` prefabs beside its start area (content
+            // `rewards::drag_extract`), so a lost drag pays the "other" tier
+            // like a lost sprint (no official drag loss was captured).
             if self.event.game_mode.pacing.is_none()
-                || (self.family.ranked()
-                    && self.family != Family::Drag
-                    && self.event.placement_rewards.is_none())
+                || (self.family.ranked() && self.event.placement_rewards.is_none())
             {
                 return Err(Error::Unsupported);
             }

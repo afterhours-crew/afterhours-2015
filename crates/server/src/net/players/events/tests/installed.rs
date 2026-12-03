@@ -1896,11 +1896,13 @@ fn the_closest_drag_zone_takes_zone_one_on_a_tie() {
     assert_eq!(drag_race::closest_zone([1.1, 0., 0.], &points), 1);
 }
 
-/// A drag's join creates its own logics in the official allocation order:
-/// the check, view, false-start, manual-gearbox and perfect-launch logics,
-/// then the telemetry, restart and leave logics (E1285 #1794-#1802 and
-/// outlaw-drag 001 #3866-#3874 agree; how the two split them over the join
-/// frame and the next differs, and is not modelled).
+/// A drag's join allocates its own logics, the telemetry, the intro
+/// participant, the restart and the leave logic ahead of the intro, in the
+/// order both official drags allocate them (E1285 #1794-#1803, outlaw-drag 001
+/// #3866-#3875); the pre-game frame deletes them in ascending ghost id, so
+/// this allocation is that frame's official order (the intro after the
+/// leave logic). How the captures split the creations over the join frame
+/// and the next differs, and is not modelled: all go with the mode.
 #[test]
 fn a_drag_join_creates_its_logics_in_the_official_allocation_order() {
     let Some(mut installed) = installed() else {
@@ -1920,26 +1922,80 @@ fn a_drag_join_creates_its_logics_in_the_official_allocation_order() {
         .clone();
     let mut created = step(&mut h, vec![logic(START, area[1])], &mut run, &mut now).created();
     created.extend(step(&mut h, vec![], &mut run, &mut now).created());
-    let logics = &h.race().logics;
-    let positions = [
+    let race = h.race();
+    let Some((Sequence::Intro, intro, _)) = race.sequence else {
+        panic!("intro sequence {:?}", race.sequence)
+    };
+    let mut ids: Vec<u16> = [
         Logic::CheckLocal,
         Logic::Fpp,
         Logic::FailedStart,
         Logic::ForceManual,
         Logic::PerfectLaunch,
         Logic::Telemetry,
+        Logic::Intro,
         Logic::Restart,
         Logic::Leave,
     ]
+    .iter()
     .map(|l| {
-        let id = logics[&l];
-        created
-            .iter()
-            .position(|&c| c == id)
-            .unwrap_or_else(|| panic!("{l:?} #{id} not created in {created:?}"))
-    });
+        let id = race.logics[l];
+        assert!(
+            created.contains(&id),
+            "{l:?} #{id} not created in {created:?}"
+        );
+        id
+    })
+    .collect();
+    ids.push(intro);
     assert!(
-        positions.is_sorted(),
-        "join creations {positions:?} of {created:?} out of the allocation order"
+        ids.is_sorted(),
+        "join allocation {ids:?} (check, fpp, failed start, manual gearbox, perfect launch, \
+         telemetry, intro participant, restart, leave, intro) out of the official order"
     );
+}
+
+/// A human still approaching its lane when the start stopwatch fires takes
+/// transition #219 into `dragracefailedstartstate` (its updateable state, in
+/// the start-countdown frame, instead of the start-countdown state) and
+/// leaves from it as a timed-out DNF (no official false start; the state's
+/// completion into the DNF state is not traced).
+#[test]
+fn a_drag_human_outside_its_lane_at_the_start_false_starts() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/drag_race_001"]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let world = world(&mut installed, &prepared);
+    let content = Arc::new(prepared.contents().next().unwrap().clone());
+    let (mut h, mut run, mut now, frame, intro) = drive_to_intro_end(&world, content);
+    let pregame = now;
+    drag_lane_choice(&mut h, &mut run, &mut now, &frame, intro);
+    let states = h.content.drag_states().unwrap().clone();
+    let layout = h.content.game_mode_layout().clone();
+    let s = |field: usize| event_logic::selector(&layout, field).unwrap();
+    while h.race().exit.is_none() {
+        step(&mut h, vec![], &mut run, &mut now);
+        assert!(now < pregame + 40_000, "no start");
+    }
+    assert!(now >= pregame + drag_race::START_DELAY_MS, "start at {now}");
+    for _ in 0..3 {
+        step(&mut h, vec![], &mut run, &mut now);
+    }
+    assert_eq!(h.race().exit, Some(Exit::TimedOut));
+    let goto = (s(states.lanes.human_goto[1]), 1);
+    let failed = s(states.false_start);
+    let at = run
+        .calls
+        .iter()
+        .position(|&c| c == goto)
+        .unwrap_or_else(|| panic!("no {goto:?} in {:?}", run.calls));
+    assert_eq!(run.calls[at + 1], (failed, 0), "{:?}", run.calls);
+    assert!(
+        run.calls[at + 2..].contains(&(failed, 1)),
+        "{:?}",
+        run.calls
+    );
+    assert!(!run.calls.contains(&(s(states.lanes.human_start), 0)));
 }

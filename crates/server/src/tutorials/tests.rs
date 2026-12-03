@@ -62,6 +62,7 @@ fn tutorial(name: &str, channel: usize, gate: Gate) -> Tutorial {
         accept: Some(1000 + channel as u32),
         context: None,
         distance: None,
+        reported: Default::default(),
     }
 }
 
@@ -619,4 +620,35 @@ fn a_distance_check_commits_when_driven_far_enough_and_prompts_otherwise() {
             assert!(later.calls.is_empty() && later.commits.is_empty());
         }
     }
+}
+
+/// A tutorial whose result reporter takes a category is committed by a
+/// reported result of a mode with that category, once, and only while its
+/// logic is live (installed `tutoriallogic_dragracevoice` on a drag's result;
+/// official outlaw-drag 001 1118.884). The drag tutorial entry answers the
+/// drag mode's tutorial Boolean from the seen values.
+#[test]
+fn a_reported_result_of_its_category_commits_a_result_tutorial() {
+    const DRAG: u32 = 0x92ca_66b7;
+    let mut content = content();
+    content.entries[0].tutorial.reported = [DRAG].into();
+    content.drag = Some(0);
+    let key = crate::persistent::key("test/tutorial/a");
+    let (mut players, participant) = world();
+    let mut session = content.session(participant, BTreeSet::new());
+    // No logic yet: nothing to complete.
+    assert!(session.reported(&content, &[DRAG].into()).is_empty());
+    session.advance(&content, &mut players, 0.0, &[]).unwrap();
+    assert!(session.reported(&content, &[CATEGORY].into()).is_empty());
+    assert_eq!(session.reported(&content, &[DRAG].into()), [key]);
+    // Outstanding: a second result asks for nothing more.
+    assert!(session.reported(&content, &[DRAG].into()).is_empty());
+    assert_eq!(content.drag_done(session.seen()), Some(false));
+    session.committed(&content, key);
+    assert_eq!(content.drag_done(session.seen()), Some(true));
+    let out = session.advance(&content, &mut players, 0.1, &[]).unwrap();
+    assert_eq!(out.deleted.len(), 1);
+    assert!(session.reported(&content, &[DRAG].into()).is_empty());
+    // Constructed content without the drag tutorial answers nothing.
+    assert_eq!(super::tests::content().drag_done(&BTreeSet::new()), None);
 }

@@ -368,6 +368,69 @@ impl PlayerListener {
         Ok(true)
     }
 
+    /// Results reported in an event pass: queue the durable seen value of
+    /// every live tutorial whose result reporter takes the mode's categories
+    /// (`tutorials::Session::reported`).
+    pub(super) fn tutorial_results(
+        &mut self,
+        reported: Vec<(u16, BTreeSet<u32>)>,
+    ) -> Result<(), replication::Error> {
+        let (Some(content), Some(progression)) =
+            (self.tutorial_content(), self.progression.clone())
+        else {
+            return Ok(());
+        };
+        for (participant, categories) in reported {
+            let Some(session) = self.tutorials.get_mut(&participant) else {
+                continue;
+            };
+            for key in session.reported(&content, &categories) {
+                let player_index = self
+                    .players
+                    .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
+                    .ok_or(replication::Error::UnknownObject)?;
+                if self.story_pending.len() >= MAX_PENDING {
+                    session.failed(&content, key);
+                    tracing::warn!(
+                        participant,
+                        key,
+                        producer = "tutorial result",
+                        reason = "story queue full",
+                        "reported result's tutorial not committed"
+                    );
+                    continue;
+                }
+                tracing::info!(participant, key, "tutorial completed by a reported result");
+                self.story_pending
+                    .push_back(crate::net::items::story::Request {
+                        participant,
+                        player_index: u32::from(player_index),
+                        progression: progression.clone(),
+                        action: crate::net::items::story::Action::Tutorial { key },
+                    });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `participant` has done the drag tutorial, the Boolean the drag
+    /// mode reads when the human enters its start area: the live session's
+    /// seen values, else the account's stored ones. Without tutorial content
+    /// (constructed harnesses) the server keeps the 20 s start.
+    pub(super) fn drag_tutorial_done(&self, participant: u16) -> bool {
+        let Some(content) = self.tutorial_content() else {
+            return true;
+        };
+        let seen = match self.tutorials.get(&participant) {
+            Some(session) => session.seen().clone(),
+            None => match self.persistent.as_ref().map(|l| Self::stored_tutorials(l)) {
+                Some(Ok(seen)) => seen,
+                _ => return true,
+            },
+        };
+        content.drag_done(&seen).unwrap_or(true)
+    }
+
     /// A tutorial's seen value is durable: its logic goes at the next advance.
     pub(super) fn tutorial_committed(
         &mut self,

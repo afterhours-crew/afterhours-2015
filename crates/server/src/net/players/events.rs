@@ -530,6 +530,9 @@ struct Out {
     story: Vec<crate::net::items::story::Request>,
     /// Participants whose Restart was chosen in this pass.
     restarted: Vec<u16>,
+    /// Results reported in this pass: the participant and its mode's
+    /// categories (tutorials a reported result completes, `tutorials`).
+    reported: Vec<(u16, BTreeSet<u32>)>,
     // Clone only when a presentation lifecycle changes; commit with the world
     // and output queues so a rejected batch cannot lose or duplicate roles.
     logic_ghosts: Option<BTreeMap<u16, BTreeMap<u16, u16>>>,
@@ -1450,6 +1453,7 @@ impl PlayerListener {
         self.pending_content.extend(out.messages);
         self.pending_speedwalls.extend(out.speedwalls);
         self.story_pending.extend(out.story);
+        self.tutorial_results(out.reported)?;
         // A scoring credit can commit before the next scoring tick retires
         // the drift score session. Its buffered updates must not follow the
         // event's committed deletion of that ghost into the world session.
@@ -2305,7 +2309,36 @@ impl PlayerListener {
             .remove(0);
         let game_mode = gm_record.id;
         let mut creations = Vec::new();
-        let first = Logic::present(content.family(), &[Logic::Sound, Logic::Intro]);
+        // A drag allocates its own logics, the telemetry, the intro
+        // participant, the restart and the leave logic with its mode, ahead
+        // of the intro, as both official drags do (E1285 check #1794 ..
+        // perfect-launch #1798, telemetry #1799, intro participant #1800,
+        // restart #1801, leave #1802, intro #1803; outlaw-drag 001 #3866 ..
+        // #3870, #3871, #3872, #3873, #3874, intro #3875). Their deletions go
+        // out in ascending ghost id (`drag_race`), so this allocation is the
+        // pre-game frame's official order. The captures split these
+        // creations differently over the join frame and the next (E1285
+        // leave and forcemanualgb in the join frame, outlaw-drag 001 restart
+        // and leave); here all go in the join frame.
+        let first = if content.family() == event_logic::Family::Drag {
+            Logic::present(
+                content.family(),
+                &[
+                    Logic::Sound,
+                    Logic::CheckLocal,
+                    Logic::Fpp,
+                    Logic::FailedStart,
+                    Logic::ForceManual,
+                    Logic::PerfectLaunch,
+                    Logic::Telemetry,
+                    Logic::Intro,
+                    Logic::Restart,
+                    Logic::Leave,
+                ],
+            )
+        } else {
+            Logic::present(content.family(), &[Logic::Sound, Logic::Intro])
+        };
         for &logic in &first {
             let (name, occurrence) = logic
                 .name(content.family())
@@ -2508,35 +2541,13 @@ impl PlayerListener {
                     .insert(content.record_id(), [scene[0].id, scene[1].id]);
                 race.scene = vec![scene[2].id];
                 out.records.extend(scene);
-                // A drag's own logics come first: the official host allocates
-                // the check, view, false-start, manual-gearbox and
-                // perfect-launch logics, then the telemetry, restart and leave
-                // logics (E1285 #1794-#1802, outlaw-drag 001 #3866-#3874; the
-                // intro participant and the intro come between telemetry and
-                // restart there, with the mode here). The two captures split
-                // these creations differently over the join frame and the next
-                // (E1285: leave and forcemanualgb in the join frame; outlaw-drag
-                // 001: restart and leave), so that split is not modelled: all
-                // of them go in the join pass, in the allocation order.
-                if content.family() == event_logic::Family::Drag {
-                    self.drag_logics(
-                        content,
-                        players,
-                        race,
-                        participant,
-                        &[
-                            (Logic::CheckLocal, 0),
-                            (Logic::Fpp, 0),
-                            (Logic::FailedStart, 0),
-                            (Logic::ForceManual, 0),
-                            (Logic::PerfectLaunch, 0),
-                        ],
-                        out,
-                    )?;
-                }
-                let first = [Logic::Telemetry, Logic::Restart, Logic::Leave];
+                // A drag created these with its mode (`event_start`).
+                let first: Vec<Logic> = [Logic::Telemetry, Logic::Restart, Logic::Leave]
+                    .into_iter()
+                    .filter(|l| !race.logics.contains_key(l))
+                    .collect();
                 let mut gm_creations = Vec::new();
-                for logic in first {
+                for &logic in &first {
                     let (name, occurrence) = logic
                         .name(content.family())
                         .ok_or(replication::Error::Shape)?;
@@ -3887,6 +3898,11 @@ impl PlayerListener {
         }
         players.remove_entities(&[outro])?;
         out.deleted.push(outro);
+        // The result is reported with the outro's end (official outlaw-drag
+        // 001 1118.884: the drag tutorial's result reporter completes it in
+        // the outro-end frame, with the cooldown's creation).
+        out.reported
+            .push((participant, content.event().categories.clone()));
         // The outro's goals go with it and the Actor returns to the player (E1280).
         let goals = std::mem::take(&mut race.goals);
         release_goals(players, self.persona, participant, goals, out);

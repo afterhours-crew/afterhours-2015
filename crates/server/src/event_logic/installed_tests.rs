@@ -994,5 +994,87 @@ fn every_drag_compiles_resolves_its_pre_race_and_lanes_and_is_offered() {
                 ]
             );
         }
+        // Placement tiers from the reward prefabs beside the start area. A
+        // one-opponent drag lost is last place, the "other" tier.
+        let tiers = content
+            .event()
+            .placement_rewards
+            .unwrap_or_else(|| panic!("{id} has no placement tiers"));
+        assert_eq!(tiers[0], content.event().rewards, "{id}");
+        let lost = content
+            .rewards_for_finish(super::Finish {
+                position: 2,
+                participants: 2,
+                race_ms: 30_000,
+                score: None,
+            })
+            .unwrap();
+        assert_eq!(lost, tiers[3], "{id}");
+        if id == "gameplay/gamemodes/drag_race_001" {
+            // RepLevel 5 (IntEntityData #26) selects each IntHub's input 0
+            // (CompareIntRange 0..10), the non-narrative factor 1.0:
+            // cashrewarddragrace 2000/1000/750/500, reprewarddragrace
+            // 9000/7000/5000/1500 (installed interface defaults).
+            let rewards = |cash, rep| nfs_content::events::Rewards { cash, rep };
+            assert_eq!(
+                tiers,
+                [
+                    rewards(2_000, 9_000),
+                    rewards(1_000, 7_000),
+                    rewards(750, 5_000),
+                    rewards(500, 1_500)
+                ]
+            );
+        }
     }
+}
+
+/// The drag mode's tutorial Boolean (`DragRace_Parameters` 0x68528f59,
+/// forwarded from `levels/genesis01/dragraces` through
+/// `levels/genesis01/events` into the gameplay scene) is the seen value of
+/// `tutoriallogic_dragracevoice` (layer34 #220), the one tutorial whose result
+/// reporter takes the drag category and sets it on a reported result
+/// (installed: Reported 89858563 -> Bool SetTrue -> seen accessor).
+#[test]
+fn the_drag_tutorial_boolean_is_the_drag_voice_tutorial_set_by_a_drag_result() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let seen = installed.index.drag_tutorial_seen().unwrap();
+    let tutorials = installed.index.tutorials().unwrap();
+    let drag: Vec<_> = tutorials.iter().filter(|t| t.seen == seen).collect();
+    assert_eq!(drag.len(), 1, "{seen}");
+    assert_eq!(
+        drag[0].blueprint,
+        "gameplay/tutorial/tutoriallogic_dragracevoice"
+    );
+    assert_eq!(seen, 220);
+    let entry = installed
+        .roster
+        .iter()
+        .find(|e| e.id == "gameplay/gamemodes/drag_race_001")
+        .unwrap()
+        .clone();
+    let context = super::request::event(&entry).unwrap();
+    let resolved = installed.index.event_request(&context).unwrap();
+    let category = installed.index.event(&resolved).unwrap().categories;
+    assert!(!drag[0].reported.is_disjoint(&category), "{category:?}");
+    // No other tutorial is set by a reported result.
+    let reported: Vec<_> = tutorials
+        .iter()
+        .filter(|t| !t.reported.is_empty())
+        .map(|t| t.blueprint.as_str())
+        .collect();
+    assert_eq!(reported, ["gameplay/tutorial/tutoriallogic_dragracevoice"]);
+    let content = crate::tutorials::Content::prepare(&mut installed.index).unwrap();
+    assert_eq!(content.drag_done(&Default::default()), Some(false));
+    assert_eq!(
+        content.drag_done(
+            &[crate::persistent::key(
+                "gameplay/tutorial/tutoriallogic_dragracevoice"
+            )]
+            .into()
+        ),
+        Some(true)
+    );
 }

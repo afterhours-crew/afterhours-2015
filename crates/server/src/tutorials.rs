@@ -54,6 +54,9 @@ pub struct Content {
     entries: Vec<Entry>,
     rules: BTreeMap<String, Vec<(usize, Option<f32>)>>,
     triggers: Vec<Trigger>,
+    /// The entry whose seen value the drag mode reads as "the drag tutorial
+    /// is done" (`nfs_content::tutorials::DRAG_TUTORIAL_LINK`).
+    drag: Option<usize>,
 }
 
 impl Content {
@@ -67,8 +70,25 @@ impl Content {
             let spawn = Definition::prepare(index, SCENE, &tutorial.blueprint)?;
             entries.push((tutorial, spawn));
         }
-        Self::new(nfs_content::assets::scene_key(SCENE), entries, rules)
-            .map_err(|e| nfs_content::Error::Content(format!("tutorials: {e:?}")))
+        let drag = index.drag_tutorial_seen()?;
+        let mut content = Self::new(nfs_content::assets::scene_key(SCENE), entries, rules)
+            .map_err(|e| nfs_content::Error::Content(format!("tutorials: {e:?}")))?;
+        content.drag = Some(
+            content
+                .entries
+                .iter()
+                .position(|e| e.tutorial.seen == drag)
+                .ok_or_else(|| {
+                    nfs_content::Error::Content("tutorials: no drag tutorial spawner".into())
+                })?,
+        );
+        Ok(content)
+    }
+
+    /// Whether the drag tutorial is done in `seen`; None without the drag
+    /// tutorial (constructed content).
+    pub fn drag_done(&self, seen: &BTreeSet<u32>) -> Option<bool> {
+        self.drag.map(|i| seen.contains(&self.entries[i].key))
     }
 
     pub(crate) fn new(
@@ -81,6 +101,7 @@ impl Content {
             entries: vec![],
             rules: BTreeMap::new(),
             triggers: vec![],
+            drag: None,
         };
         for (tutorial, spawn) in tutorials {
             if !spawn.channels().contains(&(scene_key, tutorial.channel)) {
@@ -472,6 +493,29 @@ impl Session {
             // A repeated accept while the commit is outstanding.
             Ok(None)
         }
+    }
+
+    /// A result of a mode with `categories` was reported for this participant:
+    /// the durable keys to commit, one per live tutorial whose result reporter
+    /// takes one of the categories (installed `tutoriallogic_dragracevoice`
+    /// on a drag's result; official outlaw-drag 001 1118.884: the account's
+    /// first drag, its outro-end frame deletes the logic, with an s164 m0 on
+    /// sub-level #205 inferred to be the seen notification). The commit goes
+    /// through storage, so the deletion follows some frames later here. The
+    /// reporter lives in the logic, so a seen or not yet created tutorial
+    /// takes nothing.
+    pub fn reported(&mut self, content: &Content, categories: &BTreeSet<u32>) -> Vec<u32> {
+        let mut keys = vec![];
+        for &index in self.live.keys() {
+            let entry = &content.entries[index];
+            if !entry.tutorial.reported.is_disjoint(categories)
+                && !self.seen.contains(&entry.key)
+                && self.accepting.insert(index)
+            {
+                keys.push(entry.key);
+            }
+        }
+        keys
     }
 
     /// The seen value committed: the logic goes and its notification follows
