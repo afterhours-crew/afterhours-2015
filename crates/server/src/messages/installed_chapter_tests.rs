@@ -254,7 +254,7 @@ fn installed_crew01_stage_wiring_resolves() {
     const FMV_GATE: u64 = 2_703_073_839_509_526_730;
     const OUTLAW_OBJ03: u64 = 2_816_389_300_434_692_546;
     // (a) crew01 #66/#35 840 s, #67/#33, #61/#34 and #65/#36 10 s each.
-    let (_, crew) = STORY_DELAYS
+    let (_, crew) = HELD_STORY_DELAYS
         .iter()
         .find(|(chapter, _)| chapter.ends_with("/crew01"))
         .unwrap();

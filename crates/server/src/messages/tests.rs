@@ -257,3 +257,15 @@ fn read_reports_preserve_both_flag_values_and_require_the_owned_participant() {
         assert!(content.read(world, body.span(), |_| false).is_err());
     }
 }
+
+/// The held crew01 timers stay out of the runtime list until the session
+/// sends the invitations their objectives' activation carries.
+#[test]
+fn held_story_delays_are_not_run() {
+    for (held, ids) in HELD_STORY_DELAYS {
+        for (chapter, run) in STORY_DELAYS {
+            assert_ne!(chapter, held);
+            assert!(ids.iter().all(|id| !run.contains(id)));
+        }
+    }
+}
