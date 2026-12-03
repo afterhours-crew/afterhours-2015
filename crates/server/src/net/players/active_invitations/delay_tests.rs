@@ -936,3 +936,102 @@ async fn the_worker_checks_invitations_before_writing_and_skips_inactive_objecti
     assert_eq!(committed.loaded.generation(), before.generation);
     assert_eq!(f.repository.snapshot(f.account).unwrap(), before);
 }
+
+/// Regression (fmv-r3), official Manu r48531 (963.094 s): crew01's Obj01
+/// Delay expiry sends Obj01 Drift trial's activation (s140 m0), restrictor
+/// #52's open gate member `crew_01_obj01_pho_invite_highrep_01` (flat 223,
+/// s106 m2) and the Delay's completion (s143 m2) in one host frame. The
+/// expiry carries the member its completion opens; with the gate closed the
+/// completion leaves alone and the delayed member follows 5 s after the
+/// activation. The old expiry never considered restrictor groups, so the
+/// gate member left in a later commit than the activation.
+#[tokio::test]
+async fn a_delay_expiry_carries_the_open_gate_member_of_the_restrictor_it_activates() {
+    use nfs_content::messages::chapters::{Chapters, Gate, Member, Restricted, Trigger};
+    let restrictor = |gate: Gate| {
+        chain_messages(false)
+            .with_chapters(Chapters {
+                restricted: vec![Restricted {
+                    objective: NEXT,
+                    manager: 3,
+                    members: vec![
+                        Member {
+                            hash: HASH,
+                            trigger: Trigger::Gate(Gate::And(
+                                Box::new(gate),
+                                Box::new(Gate::Active(NEXT)),
+                            )),
+                        },
+                        Member {
+                            hash: HASH + 1,
+                            trigger: Trigger::DelayedActive(std::time::Duration::from_secs(5)),
+                        },
+                    ],
+                }],
+                ..Chapters::default()
+            })
+            .unwrap()
+    };
+    // The gate (the Delay completed, the objective active) is open once the
+    // Delay completes: only the expiry's own state opens it.
+    let mut f = chain_with_messages(chain_json(), restrictor(Gate::Completed(DELAY))).await;
+    let mut s = Session::new(&f);
+    expire(&mut f, &mut s).await;
+    let [intro, delay] = s.announced.as_slice() else {
+        panic!("{:#?}", s.announced)
+    };
+    assert_eq!(intro.action, Action::Complete { objective: 20 });
+    assert_eq!(
+        delay.action,
+        Action::CompleteAndInvite {
+            objective: DELAY,
+            invitations: vec![Invitation {
+                objective: NEXT,
+                hash: HASH,
+                manager: Manager::Normal,
+            }],
+        }
+    );
+    let [activation, invitation, completion] = delay.calls.as_slice() else {
+        panic!("{:#?}", delay.calls)
+    };
+    assert!(is_query(activation, 0).is_some());
+    assert_eq!(message_flat(invitation), Some(10));
+    assert!(is_query(completion, 2).is_some());
+    assert_eq!(delay.first_sent, delay.last_sent, "{delay:#?}");
+    // The delayed member never follows: the group holds its gate member.
+    for _ in 0..200 {
+        s.pass(&mut f).await;
+    }
+    assert_eq!(s.announced.len(), 2, "{:#?}", s.announced);
+    assert_eq!(held(&f), [HASH]);
+    // A closed gate: the completion alone, then the delayed member.
+    let mut f = chain_with_messages(
+        chain_json(),
+        restrictor(Gate::Not(Box::new(Gate::Completed(DELAY)))),
+    )
+    .await;
+    let mut s = Session::new(&f);
+    expire(&mut f, &mut s).await;
+    assert_eq!(s.announced[1].action, Action::Complete { objective: DELAY });
+    s.until(
+        &mut f,
+        |s| s.announced.get(2).is_some_and(|a| a.last_sent.is_some()),
+        200,
+    )
+    .await;
+    assert_eq!(
+        s.announced[2].action,
+        Action::ConditionalMessage {
+            objective: NEXT,
+            hash: HASH + 1,
+            manager: Manager::Normal,
+        }
+    );
+    let after = s.announced[2].last_sent.unwrap() - s.announced[1].last_sent.unwrap();
+    assert!(
+        (5_000..=5_300).contains(&after),
+        "{after} ms after the activation"
+    );
+    assert_eq!(held(&f), [HASH + 1]);
+}

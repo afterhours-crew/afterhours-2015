@@ -296,7 +296,8 @@ impl PlayerListener {
         let mut logic_ghosts = frame.logic_ghosts.clone();
         let seconds = self.world_ms as f64 / 1000.;
         if let &[_, participant] = envelope.references()
-            && session.intro_report(ghost, participant, route.selector(), route.method_index())
+            && let Some(released) =
+                session.intro_report(ghost, participant, route.selector(), route.method_index())
         {
             if envelope.words() != [0, 0]
                 || !envelope.remaining().is_empty()
@@ -308,9 +309,11 @@ impl PlayerListener {
                 participant,
                 sequence = ghost,
                 selector = route.selector(),
+                released = released.len(),
                 "narrative intro sequence report"
             );
-            return Ok(Some((Vec::new(), Vec::new())));
+            *frame.session = session;
+            return Ok(Some((Vec::new(), released)));
         }
         let mut out = if route.selector() == 0
             && route.method_index() == 1
@@ -432,3 +435,6 @@ impl PlayerListener {
         Ok(Some((sections, out.calls)))
     }
 }
+
+#[cfg(test)]
+mod tests;

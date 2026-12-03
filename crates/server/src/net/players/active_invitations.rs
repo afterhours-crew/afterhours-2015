@@ -40,17 +40,16 @@ pub(super) struct State {
     /// Restrictor groups (`chapters.restricted`) whose objective is active
     /// with none of its members held.
     restricted: BTreeMap<(Manager, u64), Restricting>,
-    /// Restrictor groups seen inactive in this session: only their later
-    /// activation is the in-session edge a delayed member counts from.
-    restricted_inactive: BTreeSet<(Manager, u64)>,
 }
 
 /// One restrictor group's selection (crew01 #52, `MessageRestrictor`: at
 /// most one member is ever stored).
 #[derive(Clone, Copy, Debug, Default)]
 struct Restricting {
-    /// The in-session activation edge (world ms), if seen.
-    edge_ms: Option<u64>,
+    /// When this session's committed state first showed the objective
+    /// active with no member held (world ms): its in-session activation, or
+    /// the session load for an objective restored active.
+    since_ms: u64,
     /// The first member, in selection order, whose gate is open in the
     /// committed generation.
     gate: Option<u32>,
@@ -60,24 +59,34 @@ struct Restricting {
 }
 impl Restricting {
     /// The first member, in selection order, that fires at `world_ms`: an
-    /// open gate member, or a delayed member once its span after the
-    /// in-session activation edge has passed (`delayedobjectiveisactive`:
-    /// the CompareBool runs on change, not on start, so an objective already
-    /// active at session load starts no delay).
+    /// open gate member, or a delayed member once its span after
+    /// [`Self::since_ms`] has passed. `delayedobjectiveisactive` starts its
+    /// Delay from a CompareBool on `IsActive` with TriggerOnPropertyChange
+    /// and without TriggerOnStart; an objective restored active counts as
+    /// that change at session load. Grounding (inferred, not traced in the
+    /// client): `reminderswitchgated` feeds its gate into a CompareBool with
+    /// the same flags and Delay.In, and official E1026 flow 9 sends
+    /// `speed_01_obj01_pho_reminder_highrep_01` (flat 806) at 1,557.994 s,
+    /// 1,522.6 s after world start (in its 1,200-1,800 s draw) although no
+    /// input of its gate (speed01 Obj01 active and its invitation read)
+    /// changed in that session: `speed_01_obj01_pho_invite_lowrep_01` (flat
+    /// 153) is restored read at 36.888 s, and every messageRead of the
+    /// session (s106 m3, 287.617-1,810.346 s) names a message added in the
+    /// session. The 5 s member itself is never seen officially. Counting
+    /// from load also means a session that ends
+    /// between the objective's activation and the send still sends on the
+    /// next load, so the chapter cannot strand.
     fn select(&mut self, plan: &nfs_content::messages::chapters::Restricted, world_ms: u64) {
         use nfs_content::messages::chapters::Trigger;
         if self.hash.is_some() {
             return;
         }
+        let since = self.since_ms;
         self.hash = plan.members.iter().find_map(|m| match &m.trigger {
             Trigger::Gate(_) => (self.gate == Some(m.hash)).then_some(m.hash),
-            Trigger::DelayedActive(after) => self
-                .edge_ms
-                .filter(|edge| {
-                    world_ms
-                        >= edge.saturating_add(u64::try_from(after.as_millis()).unwrap_or(u64::MAX))
-                })
-                .map(|_| m.hash),
+            Trigger::DelayedActive(after) => (world_ms
+                >= since.saturating_add(u64::try_from(after.as_millis()).unwrap_or(u64::MAX)))
+            .then_some(m.hash),
         });
     }
 }
@@ -331,7 +340,6 @@ impl PlayerListener {
                 }
                 let key = (manager, plan.objective);
                 if active && !completed && held_count == 0 {
-                    let edge = next.restricted_inactive.contains(&key).then_some(world_ms);
                     let gate = plan
                         .members
                         .iter()
@@ -347,15 +355,12 @@ impl PlayerListener {
                         .flatten()
                         .next();
                     let entry = next.restricted.entry(key).or_insert(Restricting {
-                        edge_ms: edge,
+                        since_ms: world_ms,
                         ..Restricting::default()
                     });
                     entry.gate = gate;
                 } else {
                     next.restricted.remove(&key);
-                    if !active {
-                        next.restricted_inactive.insert(key);
-                    }
                 }
             }
             next.wanted = wanted;
@@ -704,7 +709,9 @@ impl PlayerListener {
     /// (`Choice::select`, `result::Choice::select`, no time elapsed). A plan
     /// without a hash yet (no car, no answer or result) is not carried: its
     /// choice starts on the activation edge as before; so does a power plan
-    /// while the car's figures cannot be read. Choosing for a plan
+    /// while the car's figures cannot be read. A restrictor group the
+    /// completion activates carries its first open gate member (below).
+    /// Choosing for a plan
     /// the completion does not activate is harmless: the worker writes only
     /// an invitation whose objective is active after the completion.
     pub(super) fn delay_invitations(
@@ -719,7 +726,11 @@ impl PlayerListener {
         let Some(content) = &progression.messages else {
             return Ok(vec![]);
         };
-        if content.active.is_empty() && content.power.is_empty() && content.result.is_empty() {
+        if content.active.is_empty()
+            && content.power.is_empty()
+            && content.result.is_empty()
+            && content.chapters.restricted.is_empty()
+        {
             return Ok(vec![]);
         }
         if content.active.len() > 64 || content.power.len() > 16 || content.result.len() > 16 {
@@ -828,6 +839,53 @@ impl PlayerListener {
                     hash,
                     manager,
                 });
+            }
+        }
+        // A restrictor group whose objective this completion activates: its
+        // first gate member that is open once the completion is applied
+        // (the predecessor completed, the objective active) rides the
+        // expiry, as `Restricting::select` would choose it on the next
+        // generation. Official Manu r48531 (963.094 s): crew01 Obj01 Drift
+        // trial Active (s140 m0), `crew_01_obj01_pho_invite_highrep_01`
+        // (flat 223, s106 m2) and Obj01 Delay Completed (s143 m2) in one
+        // host frame. A delayed member never fires at the expiry; it counts
+        // from the activation on the next generation.
+        for plan in &content.chapters.restricted {
+            use nfs_content::messages::chapters::Trigger;
+            if !progression
+                .catalog
+                .directly_activated_by(plan.objective, predecessor)
+            {
+                continue;
+            }
+            let manager = content
+                .manager(plan.manager)
+                .ok_or(replication::Error::Shape)?;
+            let hashes: Vec<u32> = plan.hashes().collect();
+            if !pending(plan.objective, manager, &hashes)? {
+                continue;
+            }
+            let after = |id: u64| {
+                if id == plan.objective {
+                    Some((true, false))
+                } else if id == predecessor {
+                    Some((false, true))
+                } else {
+                    main.get(&id).map(|o| (o.active, o.completed))
+                }
+            };
+            for member in &plan.members {
+                let Trigger::Gate(gate) = &member.trigger else {
+                    continue;
+                };
+                if gate.eval(&after).ok_or(replication::Error::UnknownObject)? {
+                    chosen.push(crate::net::items::story::Invitation {
+                        objective: plan.objective,
+                        hash: member.hash,
+                        manager,
+                    });
+                    break;
+                }
             }
         }
         Ok(chosen)

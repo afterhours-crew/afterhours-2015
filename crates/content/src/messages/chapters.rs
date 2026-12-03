@@ -185,7 +185,9 @@ pub enum Trigger {
     /// a CompareBool (on change, not on start) starts a server world-time
     /// Delay on the objective's activation edge; the Delay opens a
     /// PropertyGate (WritePropertyOnOpenGate, no close) that then passes the
-    /// objective's Active. The edge is an in-session change.
+    /// objective's Active. An objective restored active counts as that
+    /// change at session load (inferred from `reminderswitchgated`, the same
+    /// CompareBool flags, E1026 flow 9; the server's `Restricting`).
     DelayedActive(Duration),
 }
 

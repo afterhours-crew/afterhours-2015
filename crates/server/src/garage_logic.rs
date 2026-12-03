@@ -1346,11 +1346,6 @@ impl GarageLogic {
         output.deleted = ids;
         Ok(output)
     }
-    /// A batch applied to a prologue participant. The intro reuses the
-    /// ordinary per-participant presentation lifecycle (official career start,
-    /// E1183) but skips the garage entry and exit between its phases, so only
-    /// absent captures are created, present ones deleted, and events fired on
-    /// existing targets. Scene and entity value updates are not applied.
     /// Recreate `captures` for `participant` (an earlier deletion removed
     /// them), each from the first batch definition that creates it, in the
     /// given order; captures the participant still holds are skipped. A
@@ -1386,6 +1381,11 @@ impl GarageLogic {
         }
         Ok(records)
     }
+    /// A batch applied to a prologue participant. The intro reuses the
+    /// ordinary per-participant presentation lifecycle (official career start,
+    /// E1183) but skips the garage entry and exit between its phases, so only
+    /// absent captures are created, present ones deleted, and events fired on
+    /// existing targets. Scene and entity value updates are not applied.
     pub fn produce_present(
         &self,
         which: Which,

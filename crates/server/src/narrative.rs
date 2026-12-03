@@ -30,13 +30,20 @@
 //! 3. Accept: the client's EventSync 1793430 on the trigger starts the one
 //!    enabled mission there: the intro's ScriptedSplineGoal (its
 //!    `ScriptedSplineCommand`'s spline, the Diner's (21, 5371, 4)) assigned
-//!    to the participant's actor, Alive leave (`s1 m1`), the intro sequence
-//!    and IntroState enter (`s54`), handled by `crate::prologue::movies` and
-//!    the lifecycle's `narrative_movie_begin`. The actor's first flag follows
-//!    two host frames later ([`ARRIVING_AFTER`], matched). The client
-//!    completes the goal (`s0 m0`, Manu 120.047 s) shortly before the host
-//!    stops the intro on its authored clock (`Sequence` OnFinished -> Stop,
-//!    120.182 s); the completion is accepted and starts nothing.
+//!    to the participant's actor, Alive leave (`s1 m1`) and the intro
+//!    sequence, handled by `crate::prologue::movies` and the lifecycle's
+//!    `narrative_movie_begin`. IntroState enter (`s54 m0`) is held until
+//!    the client reports the intro started (`s3 m0` on the sequence):
+//!    officially it follows the sequence's creation, that report and the
+//!    participant's world deactivation calls in both cycles (Manu 113.982 ->
+//!    114.014 -> 114.181 s; 380.800 -> 380.846 -> 381.885 s, behind the
+//!    deactivation burst). Matched, not traced: the host's own trigger is
+//!    unknown; an intro completed without the report releases it first,
+//!    with a warning. The actor's first flag follows two host frames after
+//!    the accept ([`ARRIVING_AFTER`], matched). The client completes the
+//!    goal (`s0 m0`, Manu 120.047 s) shortly before the host stops the intro
+//!    on its authored clock (`Sequence` OnFinished -> Stop, 120.182 s); the
+//!    completion is accepted and starts nothing.
 //! 4. Video: after the host's intro stop and the client's completion,
 //!    IntroState leave, FMV state enter and the movie (`s54 m1`, `s55 m0`,
 //!    `s55 m2`); `s55 m2`'s argument is the mission's registry video (all
@@ -61,8 +68,8 @@
 //! s18, s14, s10 and s6 m1 @171; E1026 36.888 s: s18 and s14 m1 @195; the
 //! rule choosing them is unknown), and the marker's 5-bit alignment tail
 //! (`01011` at completion, ours zero); `suppressvoip` and the fades of the
-//! accept frame; the IntroState enter one frame after the accept (official
-//! 114.181 s, after the client's sequence `s3 m0`); the gates' closing by
+//! accept frame as the narrative's own output (the world deactivation's
+//! presentation creates `suppressvoip` a pass later); the gates' closing by
 //! the trigger's ParticipantProviderStateReporter (treated as open from
 //! the accept until the trigger's deletion); the delays the completion
 //! starts (other chapters' timers).
@@ -215,6 +222,9 @@ struct Playing {
     /// The free-roam presentation captures the accept retired; the outro's
     /// completion recreates them.
     retired: Vec<u16>,
+    /// IntroState enter, held from the accept until the client's intro
+    /// start report.
+    intro_enter: Option<HostRpc>,
 }
 
 /// The actor's first flag follows the spline goal's assignment by two host
@@ -278,18 +288,30 @@ impl Session {
     pub fn sequence(&self, participant: u16) -> Option<u16> {
         self.playing.get(&participant)?.movie.sequence()
     }
-    /// Whether a client call is the intro sequence's start or end report:
+    /// A client call that is the intro sequence's start or end report:
     /// `s3 m0` 32 ms after its creation and `s4 m0` with the completion
     /// after the host's stop, `[sequence, participant]`, seven zero bits
-    /// (Manu 114.014 s and 120.214 s on 692; the outro gets none). The
-    /// reports are accepted and answered by nothing.
-    pub fn intro_report(&self, ghost: u16, participant: u16, selector: u16, method: u32) -> bool {
-        method == 0
-            && matches!(selector, INTRO_STARTED | INTRO_ENDED)
-            && self.playing.get(&participant).is_some_and(|p| {
-                p.movie.sequence() == Some(ghost)
-                    && p.movie.phase() == nfs_world::fmv::Phase::Before
-            })
+    /// (Manu 114.014 s and 120.214 s on 692; the outro gets none). Returns
+    /// the calls it releases (`None`: no such report): the start report
+    /// releases the held IntroState enter, once; the end report nothing.
+    pub fn intro_report(
+        &mut self,
+        ghost: u16,
+        participant: u16,
+        selector: u16,
+        method: u32,
+    ) -> Option<Vec<HostRpc>> {
+        if method != 0 || !matches!(selector, INTRO_STARTED | INTRO_ENDED) {
+            return None;
+        }
+        let playing = self.playing.get_mut(&participant).filter(|p| {
+            p.movie.sequence() == Some(ghost) && p.movie.phase() == nfs_world::fmv::Phase::Before
+        })?;
+        Some(if selector == INTRO_STARTED {
+            playing.intro_enter.take().into_iter().collect()
+        } else {
+            Vec::new()
+        })
     }
     /// Record the free-roam presentation captures `participant`'s accept
     /// retired (the listener's `InWorldTeleport` deletions).
@@ -574,7 +596,10 @@ impl Session {
                 movies::Active::start_at(movie_content, &mut world, owner, seconds)?;
             out.begun = Some(movie.state_bindings().before);
             out.records.extend(started.records);
-            out.calls.extend(started.calls);
+            // The movie's only start call is IntroState enter: held for the
+            // client's intro start report (module doc, step 3).
+            let [intro_enter] =
+                <[HostRpc; 1]>::try_from(started.calls).map_err(|_| Error::Shape)?;
             staged.playing.insert(
                 participant,
                 Playing {
@@ -586,6 +611,7 @@ impl Session {
                     goal,
                     arriving_at: goal.map(|_| seconds + ARRIVING_AFTER),
                     retired: Vec::new(),
+                    intro_enter: Some(intro_enter),
                 },
             );
         } else {
@@ -707,10 +733,23 @@ impl Session {
         let mut staged = playing.clone();
         let before = staged.movie.phase();
         let done = staged.movie.completed(players, owner, call)?;
+        // An intro completed without the client's start report still enters
+        // IntroState before leaving it.
+        let mut calls = Vec::new();
+        if let Some(enter) = staged.intro_enter.take() {
+            tracing::warn!(
+                producer = "narrative location",
+                reason = "intro completed without its start report",
+                participant = call.participant,
+                "IntroState enter released at the intro's completion"
+            );
+            calls.push(enter);
+        }
+        calls.extend(done.calls);
         let mut out = Output {
             records: done.records,
             deleted: done.deleted,
-            calls: done.calls,
+            calls,
             state_operations: done.state_operations,
             playing: before == nfs_world::fmv::Phase::Before
                 && staged.movie.phase() == nfs_world::fmv::Phase::Playing,
@@ -773,4 +812,4 @@ impl Session {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

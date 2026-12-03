@@ -22,13 +22,13 @@ use nfs_world::{
     },
 };
 
-const PSM: u32 = 88;
-const LOCATIONS: u32 = 71;
+pub(crate) const PSM: u32 = 88;
+pub(crate) const LOCATIONS: u32 = 71;
 const STYLE: u64 = 2_805_556_753_615_123_311;
 const SPEED: u64 = 77;
-const ACCEPT: u32 = 1_793_430;
-const SKIPPED: u32 = 11_885_939;
-const FINISHED: u32 = 3_015_651;
+pub(crate) const ACCEPT: u32 = 1_793_430;
+pub(crate) const SKIPPED: u32 = 11_885_939;
+pub(crate) const FINISHED: u32 = 3_015_651;
 
 fn identity(index: usize) -> Identity {
     Identity {
@@ -46,7 +46,7 @@ fn sequence(state: usize) -> Sequence {
 }
 /// A location's serializers: channel `base`, marker `base + 1`, volume set
 /// `base + 3` (the installed four-serializer location shape).
-fn location(base: usize, sub_id: u32) -> Location {
+pub(crate) fn location(base: usize, sub_id: u32) -> Location {
     Location {
         instance: ("layer".into(), base),
         trigger: Layout {
@@ -86,7 +86,7 @@ fn location(base: usize, sub_id: u32) -> Location {
         cancel: vec![(1, 5), (1, 7)],
     }
 }
-fn mission(objective: u64, location: usize, rows: Vec<(u32, u32)>) -> Mission {
+pub(crate) fn mission(objective: u64, location: usize, rows: Vec<(u32, u32)>) -> Mission {
     Mission {
         chapter: "gameplay/progression/missionchapters/style01".into(),
         objective,
@@ -118,6 +118,24 @@ fn fixture() -> Fixture {
 }
 fn fixture_with(missions: Vec<Mission>) -> Fixture {
     let (mut players, authored, a, b) = crate::sequence_content::authored::tests::fixture();
+    add_scenes(&mut players, [100, 101]);
+    // The participants drive in free roam: each has its actor.
+    for owner in [a, b] {
+        players
+            .create_actor(owner.connection, owner.persona, owner.participant)
+            .unwrap()
+            .unwrap();
+    }
+    Fixture {
+        players,
+        content: content_with(missions, authored),
+        a,
+        b,
+    }
+}
+/// The participant state machine (`PSM`) and narrative-locations
+/// (`LOCATIONS`) scenes as levels `ids`.
+pub(crate) fn add_scenes(players: &mut Players, ids: [u16; 2]) {
     let rpc = sublevel::Kind::Rpc;
     let scenes = sublevel::Content::new(vec![
         (
@@ -133,22 +151,23 @@ fn fixture_with(missions: Vec<Mission>) -> Fixture {
     .unwrap();
     players
         .create_scenes(
-            &[100, 101],
+            &ids,
             vec![
-                sublevel::passive::creation(100, PSM, Serial::new(10).unwrap(), &scenes).unwrap(),
-                sublevel::passive::creation(101, LOCATIONS, Serial::new(11).unwrap(), &scenes)
+                sublevel::passive::creation(ids[0], PSM, Serial::new(10).unwrap(), &scenes)
+                    .unwrap(),
+                sublevel::passive::creation(ids[1], LOCATIONS, Serial::new(11).unwrap(), &scenes)
                     .unwrap(),
             ],
             &scenes,
         )
         .unwrap();
-    // The participants drive in free roam: each has its actor.
-    for owner in [a, b] {
-        players
-            .create_actor(owner.connection, owner.persona, owner.participant)
-            .unwrap()
-            .unwrap();
-    }
+}
+/// The narrative content of `missions` at the Diner (location 0, with its
+/// intro's spline) and a second location, with `authored` movies.
+pub(crate) fn content_with(
+    missions: Vec<Mission>,
+    authored: crate::sequence_content::authored::Authored,
+) -> Content {
     // The Diner (sub-ID 6, its intro's spline) and a second location (the
     // Spike pool hall, here without a spline).
     let mut diner = location(1, 6);
@@ -180,12 +199,7 @@ fn fixture_with(missions: Vec<Mission>) -> Fixture {
         )
     };
     let prepared = catalog.missions.iter().map(movie).collect();
-    Fixture {
-        players,
-        content: Content::new(catalog, prepared).unwrap(),
-        a,
-        b,
-    }
+    Content::new(catalog, prepared).unwrap()
 }
 
 /// One host call as the client receives it: (references, selector, method)
@@ -348,7 +362,10 @@ fn a_video_mission_follows_the_official_host_order_from_enable_to_alive() {
     // recreated at the outro's completion (113.982 s seven deleted, 125.181 s
     // the same seven created).
     session.retire_captures(p, vec![22, 23, 27]);
-    assert_eq!(wires(out.calls), [Wire::Rpc(vec![psm, p], 0, 0)]);
+    // IntroState enter is not in the accept's output: officially it follows
+    // the sequence's creation and the client's start report (114.014 ->
+    // 114.181 s; 380.846 -> 381.885 s).
+    assert!(out.calls.is_empty(), "{:?}", wires(out.calls));
     assert_eq!(out.begun.map(|e| e.selector), Some(0));
     // The world deactivation removes the participant from the volume sets:
     // [5,7] (382.191 s).
@@ -375,13 +392,18 @@ fn a_video_mission_follows_the_official_host_order_from_enable_to_alive() {
             .is_empty()
     );
     // The intro's start and end reports (s3 m0 at 114.014 s, s4 m0 at
-    // 120.214 s) are accepted on the playing intro only.
-    assert!(session.intro_report(intro, p, 3, 0));
-    assert!(session.intro_report(intro, p, 4, 0));
-    assert!(!session.intro_report(intro, p, 2, 0));
-    assert!(!session.intro_report(intro, p, 3, 1));
-    assert!(!session.intro_report(intro, b.participant, 3, 0));
-    assert!(!session.intro_report(trigger, p, 3, 0));
+    // 120.214 s) are accepted on the playing intro only; the start report
+    // releases IntroState enter (114.181 s), once.
+    assert!(session.intro_report(intro, p, 2, 0).is_none());
+    assert!(session.intro_report(intro, p, 3, 1).is_none());
+    assert!(session.intro_report(intro, b.participant, 3, 0).is_none());
+    assert!(session.intro_report(trigger, p, 3, 0).is_none());
+    assert_eq!(
+        wires(session.intro_report(intro, p, 3, 0).unwrap()),
+        [Wire::Rpc(vec![psm, p], 0, 0)]
+    );
+    assert_eq!(session.intro_report(intro, p, 3, 0), Some(vec![]));
+    assert_eq!(session.intro_report(intro, p, 4, 0), Some(vec![]));
     // 4. Intro completion (387.088 s): IntroState leave, FMV enter, video.
     let out = session
         .completed(
@@ -577,6 +599,84 @@ fn video_events_pass_only_the_trigger_whose_accept_opened_its_gates() {
     assert_eq!(out.deleted, [pool]);
     // The Diner's trigger and marker are untouched.
     assert_eq!(session.trigger(p, 0), Some(diner));
+}
+
+/// Regression (fmv-r3): the accept frame entered IntroState (`s54 m0`)
+/// ahead of the intro sequence's creation, the reverse of both official
+/// cycles. The enter now waits for the client's start report; an intro the
+/// client completes without one enters IntroState before leaving it.
+#[test]
+fn intro_state_enter_follows_the_intro_start_report_or_leads_its_completion() {
+    let Fixture {
+        mut players,
+        content,
+        a,
+        ..
+    } = fixture();
+    let p = a.participant;
+    let psm = players.objects().scene(PSM).unwrap();
+    let enabled = set(&[STYLE]);
+    let inside = |v: (u32, usize)| v == (LOCATIONS, 4);
+    let accept = |session: &mut Session, players: &mut Players| {
+        for _ in 0..2 {
+            session
+                .reconcile(&content, players, p, &enabled, inside)
+                .unwrap();
+        }
+        let trigger = session.trigger(p, 0).unwrap();
+        let out = session
+            .signal(
+                &content,
+                players,
+                a,
+                EntityRef {
+                    ghost: trigger,
+                    entity: 1,
+                },
+                ACCEPT,
+                &enabled,
+                None,
+                1.0,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(out.calls.is_empty());
+        session.sequence(p).unwrap()
+    };
+    let complete = |session: &mut Session, players: &mut Players, intro| {
+        let out = session
+            .completed(
+                players,
+                a,
+                Completed {
+                    sequence: intro,
+                    participant: p,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        wires(out.calls)
+    };
+    let video = [
+        Wire::Rpc(vec![psm, p], 0, 1),
+        Wire::Rpc(vec![psm, p], 1, 0),
+        Wire::Rpc(vec![psm, p], 1, 2),
+    ];
+    // Reported: the enter leaves with the report, the completion only leaves.
+    let mut session = Session::default();
+    let mut world = players.clone();
+    let intro = accept(&mut session, &mut world);
+    assert_eq!(
+        wires(session.intro_report(intro, p, 3, 0).unwrap()),
+        [Wire::Rpc(vec![psm, p], 0, 0)]
+    );
+    assert_eq!(complete(&mut session, &mut world, intro), video);
+    // Unreported: the completion enters, then leaves.
+    let mut session = Session::default();
+    let intro = accept(&mut session, &mut players);
+    let mut expected = vec![Wire::Rpc(vec![psm, p], 0, 0)];
+    expected.extend(video);
+    assert_eq!(complete(&mut session, &mut players, intro), expected);
 }
 
 #[test]
@@ -789,6 +889,99 @@ fn installed_narrative_missions_attach_to_their_synced_gates() {
     assert!(values.unavailable.is_empty(), "{:?}", values.unavailable);
     for field in &narrative.1 {
         assert_eq!(values.values.get(field), Some(&false), "{field}");
+    }
+}
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`): StyleFMV01's
+/// `Enabled` (style01 `#6 syncedand`) opens exactly when the mission is
+/// active and `style_01_pho_invitefmv01_01` (1467366508) is read (official
+/// E1026 flow 9: read 973.043 s, the trigger created 973.196 s), and no
+/// other mission's opens with it; unread or completed it stays closed.
+#[test]
+fn installed_style_fmv01_gate_opens_on_its_read_invitation_and_active_objective() {
+    const INVITATION: u32 = 1_467_366_508;
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let parent = entity::creation::Asset {
+        bundle: 17,
+        type_id: 3404,
+        local_index: 0,
+    };
+    let content = Content::prepare(&mut index, parent).unwrap();
+    let messages = crate::messages::Content::prepare(&mut index).unwrap();
+    let bytes = nfs_content::progression::build(&mut index, &"00".repeat(32)).unwrap();
+    let progression =
+        crate::progression::Content::from_json(&serde_json::from_slice(&bytes).unwrap())
+            .unwrap()
+            .with_messages(messages)
+            .with_narrative(content)
+            .unwrap();
+    let narrative = progression.narrative.as_ref().unwrap();
+    let style = narrative
+        .0
+        .catalog
+        .missions
+        .iter()
+        .position(|m| m.objective == STYLE)
+        .unwrap();
+    let field = narrative.1[style];
+    let gates = |active: bool, completed: bool, read: Option<bool>| {
+        let (_, _, mut snapshot) = crate::progression::tests::local();
+        crate::progression::tests::store_objective(&mut snapshot, STYLE, active, completed);
+        if let Some(read) = read {
+            let column = crate::persistent::key;
+            snapshot
+                .tables
+                .entry(column("StaticMessage"))
+                .or_default()
+                .rows
+                .insert(
+                    0,
+                    nfs_storage::tables::Row::from([
+                        (
+                            column("Asset"),
+                            nfs_storage::tables::Value::Int(INVITATION as i32),
+                        ),
+                        (
+                            column("Read"),
+                            nfs_storage::tables::Value::Int(i32::from(read)),
+                        ),
+                    ]),
+                );
+        }
+        let loaded = crate::progression::synced_bools::tests::tables()
+            .view(&snapshot)
+            .unwrap();
+        let values = progression.synced_bools(&loaded).unwrap();
+        assert!(values.unavailable.is_empty(), "{:?}", values.unavailable);
+        narrative
+            .1
+            .iter()
+            .map(|f| (*f, values.values[f]))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let open = gates(true, false, Some(true));
+    assert!(open[&field]);
+    assert!(
+        open.iter().all(|(f, v)| *f == field || !v),
+        "only StyleFMV01 opens: {open:?}"
+    );
+    for (active, completed, read) in [
+        (true, false, Some(false)),
+        (true, false, None),
+        (false, false, Some(true)),
+        (true, true, Some(true)),
+    ] {
+        assert!(
+            !gates(active, completed, read)[&field],
+            "active {active}, completed {completed}, read {read:?}"
+        );
     }
 }
 

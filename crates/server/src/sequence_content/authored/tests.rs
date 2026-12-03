@@ -18,28 +18,7 @@ use nfs_world::{
 
 pub(crate) fn fixture() -> (Players, Authored, Owner, Owner) {
     let mut players = Players::default();
-    let scene_content = sublevel::Content::new(vec![(
-        7,
-        sublevel::Profile::new(
-            false,
-            &[
-                sublevel::Kind::Noop,
-                sublevel::Kind::Noop,
-                sublevel::Kind::Rpc,
-            ],
-        )
-        .unwrap(),
-    )])
-    .unwrap();
-    players
-        .create_scenes(
-            &[1],
-            vec![
-                sublevel::passive::creation(1, 7, Serial::new(9).unwrap(), &scene_content).unwrap(),
-            ],
-            &scene_content,
-        )
-        .unwrap();
+    add_scene(&mut players, 1);
     let mut join = |connection, persona| {
         let player = players
             .create(
@@ -66,6 +45,42 @@ pub(crate) fn fixture() -> (Players, Authored, Owner, Owner) {
     };
     let a = join(3, 10);
     let b = join(5, 20);
+    for owner in [a, b] {
+        add_participant(&mut players, owner.participant);
+    }
+    (players, authored(), a, b)
+}
+/// The fixture's sequence manager scene (content key 7) as level `id`.
+pub(crate) fn add_scene(players: &mut Players, id: u16) {
+    let scene_content = sublevel::Content::new(vec![(
+        7,
+        sublevel::Profile::new(
+            false,
+            &[
+                sublevel::Kind::Noop,
+                sublevel::Kind::Noop,
+                sublevel::Kind::Rpc,
+            ],
+        )
+        .unwrap(),
+    )])
+    .unwrap();
+    players
+        .create_scenes(
+            &[id],
+            vec![
+                sublevel::passive::creation(id, 7, Serial::new(9).unwrap(), &scene_content)
+                    .unwrap(),
+            ],
+            &scene_content,
+        )
+        .unwrap();
+}
+/// The fixture's per-participant parent entity (asset (4, 8, 0)) for
+// `participant` under the manager scene object `scene`, which the
+/// sequences' participant channel names.
+pub(crate) fn add_participant(players: &mut Players, participant: u16) {
+    let scene = players.objects().scene(7).unwrap();
     let parent = Asset {
         bundle: 4,
         type_id: 8,
@@ -79,13 +94,13 @@ pub(crate) fn fixture() -> (Players, Authored, Owner, Owner) {
         )],
     )
     .unwrap();
-    for owner in [a, b] {
+    {
         players
             .spawn_entities(
                 vec![Creation {
                     prefix: Prefix {
                         parent: None,
-                        blueprint: 1,
+                        blueprint: scene,
                         sub_id: 1,
                         owner: None,
                         asset: parent,
@@ -98,7 +113,7 @@ pub(crate) fn fixture() -> (Players, Authored, Owner, Owner) {
                                     selector: 0,
                                     serial: Serial::new(1).unwrap(),
                                 },
-                                reference: owner.participant,
+                                reference: participant,
                             },
                             Initial::BoolProperty(Some(false)),
                             Initial::Rpc(Rpc {
@@ -113,6 +128,14 @@ pub(crate) fn fixture() -> (Players, Authored, Owner, Owner) {
             )
             .unwrap();
     }
+}
+/// The fixture's authored sequence (manager scene 7, parent (4, 8, 0)).
+pub(crate) fn authored() -> Authored {
+    let parent = Asset {
+        bundle: 4,
+        type_id: 8,
+        local_index: 0,
+    };
     let data = Sequence {
         blueprint: "opening".into(),
         asset: Asset {
@@ -144,21 +167,16 @@ pub(crate) fn fixture() -> (Players, Authored, Owner, Owner) {
             ),
         ]),
     };
-    (
-        players,
-        Authored::new(
-            data,
-            parent,
-            vec![Binding {
-                entity: 1,
-                event: 37,
-                node: 2,
-            }],
-        )
-        .unwrap(),
-        a,
-        b,
+    Authored::new(
+        data,
+        parent,
+        vec![Binding {
+            entity: 1,
+            event: 37,
+            node: 2,
+        }],
     )
+    .unwrap()
 }
 fn fields(record: &Record) -> &[Initial] {
     let Some(replication::Initial::Entity { fields, .. }) = &record.initial else {
