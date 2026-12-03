@@ -35,6 +35,7 @@ mod equipment;
 mod events;
 mod garage;
 mod garage_composite;
+mod narrative;
 mod recommendations;
 pub(super) use equipment::EquipmentRequest;
 pub(super) use garage::{GarageOperation, GarageRequest};
@@ -221,6 +222,8 @@ pub(super) struct PlayerListener {
     garage_composites: prologue::finale::Composites,
     intro_modes: prologue::Modes,
     intro_movies: prologue::movies::Movies,
+    /// Narrative-location triggers and movies (`crate::narrative`).
+    narrative: crate::narrative::Session,
     vehicles: Option<std::sync::Arc<GarageContent>>,
     population: Option<Population>,
     traffic_content: Option<std::sync::Arc<nfs_content::traffic::Content>>,
@@ -1327,6 +1330,7 @@ impl PlayerListener {
             garage_composites: BTreeMap::new(),
             intro_modes: BTreeMap::new(),
             intro_movies: BTreeMap::new(),
+            narrative: crate::narrative::Session::default(),
             vehicles: None,
             population: None,
             traffic_content: None,
@@ -1938,6 +1942,7 @@ impl Listener for PlayerListener {
         let mut activity_inside = self.activity_inside.clone();
         let mut intro_modes = self.intro_modes.clone();
         let mut intro_movies = self.intro_movies.clone();
+        let mut narrative = self.narrative.clone();
         let mut intro_composites = self.intro_composites.clone();
         let mut garage_composites = self.garage_composites.clone();
         let composite_content = self
@@ -1989,6 +1994,20 @@ impl Listener for PlayerListener {
                     &mut story_pending,
                     &message,
                 )? {
+                    continue;
+                }
+                if let Some((sections, calls)) = self.narrative_signal(
+                    narrative::Frame {
+                        session: &mut narrative,
+                        players: &mut players,
+                        participants: &mut participants,
+                        logic_ghosts: &mut logic_ghosts,
+                        story_pending: &mut story_pending,
+                    },
+                    &message,
+                )? {
+                    deferred_sections.extend(sections);
+                    responses.extend(calls);
                     continue;
                 }
                 if self.licence_report(
@@ -2643,6 +2662,26 @@ impl Listener for PlayerListener {
                         Ok(sections) => sections,
                         Err(error) => return self.refuse_rpc(error, body),
                     });
+                    responses.extend(calls);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => return self.refuse_rpc(error, body),
+            }
+            // Before the prologue movies: a finished intro movie kept for its
+            // chapter would otherwise take the narrative FMV state's ack.
+            match self.narrative_input(
+                narrative::Frame {
+                    session: &mut narrative,
+                    players: &mut players,
+                    participants: &mut participants,
+                    logic_ghosts: &mut logic_ghosts,
+                    story_pending: &mut story_pending,
+                },
+                body,
+            ) {
+                Ok(Some((sections, calls))) => {
+                    deferred_sections.extend(sections);
                     responses.extend(calls);
                     continue;
                 }
@@ -4141,6 +4180,7 @@ impl Listener for PlayerListener {
         self.activity_inside = activity_inside;
         self.intro_modes = intro_modes;
         self.intro_movies = intro_movies;
+        self.narrative = narrative;
         self.intro_composites = intro_composites;
         self.garage_composites = garage_composites;
         self.pending_intro_presentation

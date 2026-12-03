@@ -1015,6 +1015,14 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     )?;
                     Ok::<_, nfs_content::Error>((senders, composite))
                 })();
+                // The narrative-location video missions (StyleFMV01 and the
+                // other fmvmission instances), prepared with the main
+                // progression ghost as their sequences' parent.
+                let narrative = main_parent
+                    .ok_or_else(|| {
+                        nfs_content::Error::Content("main participant content missing".into())
+                    })
+                    .and_then(|parent| nfs_server::narrative::Content::prepare(&mut index, parent));
                 let tutorials = nfs_server::tutorials::Content::prepare(&mut index);
                 let chapters = nfs_server::chapter_notifications::Content::prepare(&mut index);
                 let collectibles = nfs_server::collectibles::Content::prepare(&mut index);
@@ -1119,7 +1127,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     event,
                     story,
                     hides,
-                    (messages, garage_composite),
+                    (messages, garage_composite, narrative),
                     tutorials,
                     chapters,
                     collectibles,
@@ -1140,7 +1148,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     event,
                     story,
                     hides,
-                    (messages, garage_composite),
+                    (messages, garage_composite, narrative),
                     tutorials,
                     chapters,
                     collectibles,
@@ -1276,6 +1284,37 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                             tracing::error!(%error, "required phone messages unavailable");
                             return Err(Failure::ProfileConfig);
                         }
+                    }
+                    // A narrative mission whose `Enabled` is not a modelled
+                    // synced Bool cannot be played: the whole set is
+                    // withheld (logged), as the composite is.
+                    if let Some(current) = progression.take() {
+                        let attached =
+                            narrative
+                                .map_err(|error| error.to_string())
+                                .and_then(|content| {
+                                    let missions = content.catalog.missions.len();
+                                    (*current)
+                                        .clone()
+                                        .with_narrative(content)
+                                        .map(|next| (next, missions))
+                                        .map_err(|e| format!("{e:?}"))
+                                });
+                        progression = Some(match attached {
+                            Ok((next, missions)) => {
+                                tracing::info!(missions, "narrative location missions prepared");
+                                Arc::new(next)
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    producer = "narrative locations",
+                                    reason = "content unavailable",
+                                    %error,
+                                    "narrative location missions withheld"
+                                );
+                                current
+                            }
+                        });
                     }
                     match hides {
                         Ok(hides) => {

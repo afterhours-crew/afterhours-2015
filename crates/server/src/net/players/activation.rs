@@ -212,9 +212,12 @@ impl PlayerListener {
                 // A restarted participant's free-roam leave: the six keepers
                 // follow its deactivation (E994: c2 m1, c47 m4, c19 m1, then
                 // the keepers, 3/3).
-                if relocating
-                    && !active.contains(&participant)
-                    && self.event_state.restarting(participant)
+                // A narrative accept's free-roam leave carries the same
+                // refresh (Manu 113.982 s r5578 and 380.898 s r18897: s1 m1,
+                // s45 m4, s18 m1, then the six keepers).
+                if !active.contains(&participant)
+                    && ((relocating && self.event_state.restarting(participant))
+                        || self.participants.in_narrative_movie(participant))
                 {
                     self.queue_zero_refresh(participant);
                 }

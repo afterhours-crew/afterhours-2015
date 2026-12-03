@@ -255,6 +255,9 @@ pub struct Content {
     /// out-driving invitation that enables it (E1288 story-save 5.7.4/5.7.5,
     /// research round 4 build01 composite).
     pub garage_composite: Option<GarageComposite>,
+    /// Narrative-location video missions with the main progression ghost's
+    /// Bool field replicating each one's `Enabled` (`crate::narrative`).
+    pub narrative: Option<Narrative>,
 }
 /// The shared garage composite content, compared by identity (it holds a
 /// float fallback timer), and the main progression ghost's Bool field that
@@ -271,6 +274,19 @@ impl PartialEq for GarageComposite {
     }
 }
 impl Eq for GarageComposite {}
+/// The shared narrative content, compared by identity, and the Bool field
+/// of each catalog mission's `Enabled` (same order as its missions).
+#[derive(Clone, Debug)]
+pub struct Narrative(
+    pub std::sync::Arc<crate::narrative::Content>,
+    pub Vec<usize>,
+);
+impl PartialEq for Narrative {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0) && self.1 == other.1
+    }
+}
+impl Eq for Narrative {}
 /// The shared tutorial content, compared by identity (it holds float delays).
 #[derive(Clone, Debug)]
 pub struct Tutorials(pub std::sync::Arc<crate::tutorials::Content>);
@@ -393,6 +409,65 @@ impl Content {
         self.garage_composite = Some(GarageComposite(std::sync::Arc::new(composite), field));
         Ok(self)
     }
+    /// Attach the narrative-location video missions. Each mission's
+    /// `Enabled` must be a modelled Bool field of the main progression ghost
+    /// whose value is exactly an invitation's read (one of several for
+    /// speed01) and the mission's objective active (style01 `#6 syncedand`:
+    /// `In1` the invitation's MessageRead, `In2` StyleFMV01's IsActive;
+    /// outlaw01 `#1`, crew01 `#4`), on a main objective.
+    pub fn with_narrative(mut self, content: crate::narrative::Content) -> Result<Self, Failure> {
+        use nfs_content::progression::conditions::Fact;
+        let blueprint = self
+            .construction
+            .blueprint(Branch::Main)
+            .ok_or(Failure::ProfileConfig)?;
+        let objectives = self.catalog.objective_ids(Branch::Main);
+        let mut fields = Vec::with_capacity(content.catalog.missions.len());
+        for mission in &content.catalog.missions {
+            if !objectives.contains(&mission.objective) {
+                return Err(Failure::ProfileConfig);
+            }
+            let field = blueprint
+                .bool_field(&mission.enabled)
+                .ok_or(Failure::ProfileConfig)?;
+            let condition = blueprint
+                .bool_conditions()
+                .get(&field)
+                .ok_or(Failure::ProfileConfig)?;
+            let active = Fact::Active(mission.objective);
+            let mut reads: Vec<Fact> = Vec::new();
+            for fact in condition.facts() {
+                match fact {
+                    Fact::MessageRead { .. } if !reads.contains(&fact) => reads.push(fact),
+                    Fact::MessageRead { .. } => {}
+                    f if f == active => {}
+                    _ => return Err(Failure::ProfileConfig),
+                }
+            }
+            if reads.is_empty() || reads.len() > 8 {
+                return Err(Failure::ProfileConfig);
+            }
+            // Exactly: the objective active and one of its invitations read
+            // (speed01's missions take any of four).
+            let exact = (0u32..1 << (reads.len() + 1)).all(|bits| {
+                let a = bits & 1 != 0;
+                let read = |f: &Fact| {
+                    reads
+                        .iter()
+                        .position(|r| r == f)
+                        .map(|i| bits & (2 << i) != 0)
+                };
+                let value = condition.evaluate(|f| if f == active { Some(a) } else { read(&f) });
+                matches!(value, Ok(v) if v == (a && bits >> 1 != 0))
+            });
+            if !exact {
+                return Err(Failure::ProfileConfig);
+            }
+            fields.push(field);
+        }
+        self.narrative = Some(Narrative(std::sync::Arc::new(content), fields));
+        Ok(self)
+    }
     /// Attach the installed debug-print Hide events (bounded).
     pub fn with_debug_hides(mut self, hides: Vec<(u32, u32)>) -> Result<Self, Failure> {
         if hides.len() > MAX_DEBUG_HIDES {
@@ -429,6 +504,7 @@ impl Content {
             objective_delays: Vec::new(),
             objective_results: Vec::new(),
             garage_composite: None,
+            narrative: None,
         }
     }
 }

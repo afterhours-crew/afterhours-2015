@@ -110,6 +110,12 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with(vec![
+        mission(STYLE, 0, vec![(2, 38)]),
+        mission(SPEED, 1, vec![(9, 96)]),
+    ])
+}
+fn fixture_with(missions: Vec<Mission>) -> Fixture {
     let (mut players, authored, a, b) = crate::sequence_content::authored::tests::fixture();
     let rpc = sublevel::Kind::Rpc;
     let scenes = sublevel::Content::new(vec![
@@ -138,10 +144,7 @@ fn fixture() -> Fixture {
     // The Diner (sub-ID 6) and a second location (the Spike pool hall).
     let catalog = Catalog {
         locations: vec![location(1, 6), location(5, 3)],
-        missions: vec![
-            mission(STYLE, 0, vec![(2, 38)]),
-            mission(SPEED, 1, vec![(9, 96)]),
-        ],
+        missions,
     };
     let movie = |m: &Mission| {
         crate::prologue::movies::Content::for_test(
@@ -660,4 +663,79 @@ fn installed_narrative_movies_prepare_with_their_official_sequence_timers() {
         assert!(content.movie(index).unwrap().timed_outro());
     }
     assert!(content.mission_by_objective(STYLE).is_some());
+}
+
+/// The startup attachment (cli.rs): every installed mission's `Enabled` is a
+/// modelled synced Bool of the main progression ghost, exactly its
+/// invitation's read and its objective active, and a fresh account has
+/// every narrative gate closed.
+#[test]
+fn installed_narrative_missions_attach_to_their_synced_gates() {
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let parent = entity::creation::Asset {
+        bundle: 17,
+        type_id: 3404,
+        local_index: 0,
+    };
+    let content = Content::prepare(&mut index, parent).unwrap();
+    let messages = crate::messages::Content::prepare(&mut index).unwrap();
+    let bytes = nfs_content::progression::build(&mut index, &"00".repeat(32)).unwrap();
+    let progression =
+        crate::progression::Content::from_json(&serde_json::from_slice(&bytes).unwrap())
+            .unwrap()
+            .with_messages(messages)
+            .with_narrative(content)
+            .unwrap();
+    let narrative = progression.narrative.as_ref().unwrap();
+    assert_eq!(narrative.1.len(), narrative.0.catalog.missions.len());
+    let (_, _, snapshot) = crate::progression::tests::local();
+    let loaded = crate::progression::synced_bools::tests::tables()
+        .view(&snapshot)
+        .unwrap();
+    let values = progression.synced_bools(&loaded).unwrap();
+    assert!(values.unavailable.is_empty(), "{:?}", values.unavailable);
+    for field in &narrative.1 {
+        assert_eq!(values.values.get(field), Some(&false), "{field}");
+    }
+}
+
+/// A mission attaches only through a modelled main-ghost Bool that is
+/// exactly an invitation read and its objective active (one read, or any
+/// of several), on a main objective.
+#[test]
+fn missions_attach_only_to_an_invitation_and_objective_gate() {
+    use crate::progression::synced_bools::tests::{
+        self as gates, EITHER, GATE, OBJECTIVE, UNMODELLED,
+    };
+    let progression = || {
+        crate::progression::Content::from_json(&gates::gated())
+            .unwrap()
+            .with_messages(gates::messages())
+    };
+    let gated = |field: usize, objective: u64| {
+        let mut m = mission(objective, 0, vec![(2, 38)]);
+        m.enabled = gates::node(field);
+        fixture_with(vec![m]).content
+    };
+    for field in [GATE, EITHER] {
+        let attached = progression()
+            .with_narrative(gated(field, OBJECTIVE))
+            .unwrap();
+        assert_eq!(attached.narrative.unwrap().1, [field]);
+    }
+    // An unmodelled Bool role, a gate of another objective, or a mission on
+    // no main objective is refused.
+    assert!(
+        progression()
+            .with_narrative(gated(UNMODELLED, OBJECTIVE))
+            .is_err()
+    );
+    assert!(progression().with_narrative(gated(GATE, STYLE)).is_err());
 }

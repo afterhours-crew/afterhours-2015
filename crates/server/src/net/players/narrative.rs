@@ -1,0 +1,391 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The listener's narrative-location video missions (`crate::narrative`):
+//! committed `Enabled` values and volume crossings drive the triggers and
+//! prompts once per pass; the client's accept, video events, sequence
+//! completions and FMV acknowledgement are consumed in the input frame.
+//! The accept frame also retires the drive's free-roam presentation logic
+//! (Manu 113.982 s: freeroamstats, driverdetails, isparticipantinfreedrive,
+//! drivingstylescoring, drivingdataacquisition, eventresultrep and
+//! alivestateplb deleted), as a story movie's first frame does; the world
+//! activation re-presents them after the movie (125.181 s).
+use super::*;
+use crate::narrative::{Output, Session};
+use nfs_content::events::discovery::Endpoint as Site;
+use nfs_world::{participants::HostRpc, sequences::Owner};
+
+/// Sections and calls a consumed narrative input queues.
+pub(super) type Queued = (Vec<Section>, Vec<HostRpc>);
+
+/// The input-frame state a narrative signal changes.
+pub(super) struct Frame<'a> {
+    pub session: &'a mut Session,
+    pub players: &'a mut Players,
+    pub participants: &'a mut nfs_world::participants::Lifecycle,
+    pub logic_ghosts: &'a mut BTreeMap<u16, BTreeMap<u16, u16>>,
+    pub story_pending: &'a mut VecDeque<crate::net::items::story::Request>,
+}
+
+impl PlayerListener {
+    fn narrative(&self) -> Option<crate::progression::Narrative> {
+        self.progression.as_ref()?.narrative.clone()
+    }
+
+    /// The missions whose `Enabled` is true in the committed state.
+    fn narrative_enabled(&self, narrative: &crate::progression::Narrative) -> BTreeSet<u64> {
+        let (Some(progression), Some(loaded)) = (&self.progression, self.persistent.as_deref())
+        else {
+            return BTreeSet::new();
+        };
+        let Some(values) = super::synced_bools::evaluate(progression, loaded) else {
+            return BTreeSet::new();
+        };
+        narrative
+            .0
+            .catalog
+            .missions
+            .iter()
+            .zip(&narrative.1)
+            .filter(|(_, field)| values.values.get(field) == Some(&true))
+            .map(|(m, _)| m.objective)
+            .collect()
+    }
+
+    /// Whether `participant` is inside the volume set `volume`: a published
+    /// membership and the client's last crossing report on it (m2 entry).
+    fn narrative_inside(&self, participant: u16, volume: (u32, usize)) -> bool {
+        let site = Site {
+            scene_key: volume.0,
+            serializer: volume.1,
+        };
+        self.world_volumes.member(participant, site)
+            && self.activity_inside.get(&(participant, site)) == Some(&true)
+    }
+
+    /// Triggers, markers and prompts of every entered participant, and the
+    /// host stops of due intro and outro sequences. Queue pressure defers
+    /// the whole pass.
+    pub(super) fn advance_narrative(&mut self, world_ms: u64) -> Result<(), replication::Error> {
+        let Some(narrative) = self.narrative() else {
+            return Ok(());
+        };
+        let content = narrative.0.clone();
+        let enabled = self.narrative_enabled(&narrative);
+        let mut session = self.narrative.clone();
+        session.retain(|p| {
+            self.players
+                .owns_participant(HOST_SELECTOR as u8, self.persona, p)
+        });
+        if enabled.is_empty() && session.is_empty() {
+            self.narrative = session;
+            return Ok(());
+        }
+        let seconds = world_ms as f64 / 1000.;
+        let mut players = self.players.clone();
+        let mut calls = session.advance(&content, &players, seconds)?;
+        let mut records = Vec::new();
+        let mut deleted = Vec::new();
+        let owners: Vec<u16> = players.player_participants().collect();
+        for participant in owners {
+            if !self.entered(participant) {
+                continue;
+            }
+            let out = session.reconcile(&content, &mut players, participant, &enabled, |v| {
+                self.narrative_inside(participant, v)
+            })?;
+            records.extend(out.records);
+            deleted.extend(out.deleted);
+            calls.extend(out.calls);
+        }
+        if records.is_empty() && deleted.is_empty() && calls.is_empty() {
+            self.narrative = session;
+            return Ok(());
+        }
+        let mut sections = split_scenes(records, nfs_world::application::OUTBOUND_FRAME_BITS - 96)?;
+        if !deleted.is_empty() {
+            sections.push(Section {
+                float_bits: None,
+                flag: false,
+                setup: None,
+                records: vec![],
+                deleted,
+            });
+        }
+        if sections.len() > MAX_PENDING.saturating_sub(self.outbound.sections.len())
+            || calls.len()
+                > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.outbound.rpcs.len())
+        {
+            return Ok(());
+        }
+        self.players = players;
+        self.narrative = session;
+        self.outbound.extend_sections(sections);
+        self.outbound.extend_rpcs(calls);
+        Ok(())
+    }
+
+    /// A client EventSync on a narrative trigger: the accept, VideoSkipped
+    /// or VideoFinished. `Ok(None)` when the message is no narrative one.
+    pub(super) fn narrative_signal(
+        &self,
+        frame: Frame<'_>,
+        message: &nfs_world::logic::Message,
+    ) -> Result<Option<Queued>, replication::Error> {
+        let nfs_world::logic::Message::Reached { event, target, .. } = message else {
+            return Ok(None);
+        };
+        let Some(narrative) = self.narrative() else {
+            return Ok(None);
+        };
+        let Some(participant) = frame.players.player_participants().find(|&p| {
+            (0..narrative.0.catalog.locations.len())
+                .any(|l| frame.session.trigger(p, l) == Some(target.ghost))
+        }) else {
+            return Ok(None);
+        };
+        let owner = Owner {
+            connection: HOST_SELECTOR as u8,
+            persona: self.persona,
+            participant,
+        };
+        let enabled = self.narrative_enabled(&narrative);
+        let progression = self.progression.as_deref().and_then(|p| {
+            let root = super::synced_bools::main_root(frame.players, p, participant)?;
+            let index =
+                frame
+                    .players
+                    .runtime_index(owner.connection, owner.persona, participant)?;
+            Some((root, i32::from(index)))
+        });
+        let mut players = frame.players.clone();
+        let mut participants = frame.participants.clone();
+        let mut logic_ghosts = frame.logic_ghosts.clone();
+        let mut session = frame.session.clone();
+        let Some(out) = session.signal(
+            &narrative.0,
+            &mut players,
+            owner,
+            *target,
+            *event,
+            &enabled,
+            progression,
+            self.world_ms as f64 / 1000.,
+        )?
+        else {
+            return Ok(None);
+        };
+        let Output {
+            records,
+            mut deleted,
+            calls: movie_calls,
+            complete,
+            begun,
+            ..
+        } = out;
+        let mut calls = Vec::new();
+        if let Some(intro) = begun {
+            let nfs_world::participants::Outcome::Advanced(chain) =
+                participants.narrative_movie_begin(participant, intro)
+            else {
+                // Not driving in free roam (crashing, returning, relocating):
+                // the accept starts nothing and is consumed.
+                tracing::warn!(
+                    producer = "narrative location",
+                    reason = "participant not in free roam",
+                    participant,
+                    stage = ?frame.participants.stage(participant),
+                    "narrative accept refused"
+                );
+                return Ok(Some((Vec::new(), Vec::new())));
+            };
+            calls.extend(chain.into_iter().map(HostRpc::Participant));
+            if let Some(logic) = self.logic.as_deref() {
+                deleted.extend(
+                    logic
+                        .produce_present(
+                            crate::garage_logic::Which::InWorldTeleport,
+                            &mut players,
+                            participant,
+                            logic_ghosts.entry(participant).or_default(),
+                            crate::garage_logic::Part::Deletions,
+                        )?
+                        .deleted,
+                );
+            }
+            tracing::info!(
+                participant,
+                ghost = target.ghost,
+                "narrative location accepted"
+            );
+        }
+        calls.extend(movie_calls);
+        let mut pending = frame.story_pending.clone();
+        if !complete.is_empty() {
+            let progression = self
+                .progression
+                .clone()
+                .ok_or(replication::Error::Unsupported)?;
+            let player_index = players
+                .runtime_index(owner.connection, owner.persona, participant)
+                .ok_or(replication::Error::UnknownObject)?;
+            for objective in complete {
+                if pending.len() >= MAX_PENDING {
+                    return Err(replication::Error::Bound);
+                }
+                tracing::info!(
+                    participant,
+                    objective,
+                    "narrative video finished; objective completion queued"
+                );
+                pending.push_back(crate::net::items::story::Request {
+                    participant,
+                    player_index: u32::from(player_index),
+                    progression: progression.clone(),
+                    action: crate::net::items::story::Action::Complete { objective },
+                });
+            }
+        }
+        let sections = prologue::movies::sections(records, deleted)?;
+        *frame.players = players;
+        *frame.participants = participants;
+        *frame.logic_ghosts = logic_ghosts;
+        *frame.session = session;
+        *frame.story_pending = pending;
+        Ok(Some((sections, calls)))
+    }
+
+    /// A narrative movie's sequence completion (`s0 m1`) or the client's FMV
+    /// acknowledgement on its FMV state (`m3`). `Ok(None)` when the call is
+    /// no narrative movie's.
+    pub(super) fn narrative_input(
+        &self,
+        frame: Frame<'_>,
+        body: nfs_protocol::world::BitSpan<'_>,
+    ) -> Result<Option<Queued>, replication::Error> {
+        use nfs_protocol::world::rpc::{Envelope, Limits, RouteProfile};
+        let Some(narrative) = self.narrative() else {
+            return Ok(None);
+        };
+        let envelope = Envelope::decode(
+            body,
+            Limits {
+                max_input_bits: 4096,
+                max_references: 32,
+                max_payload_bytes: 256,
+            },
+        )
+        .map_err(|_| replication::Error::Shape)?;
+        let route = envelope
+            .route(RouteProfile::ClientSend)
+            .map_err(|_| replication::Error::Shape)?;
+        let Some(&ghost) = envelope.references().first() else {
+            return Ok(None);
+        };
+        let gameplay = self.roles.as_ref().map(|r| r.gameplay);
+        let mut players = frame.players.clone();
+        let mut participants = frame.participants.clone();
+        let mut session = frame.session.clone();
+        let seconds = self.world_ms as f64 / 1000.;
+        let mut out = if route.selector() == 0
+            && route.method_index() == 1
+            && session.owns_sequence(ghost).is_some()
+        {
+            let completed = nfs_world::sequences::Completed::decode(body)?;
+            let owner = Owner {
+                connection: HOST_SELECTOR as u8,
+                persona: self.persona,
+                participant: completed.participant,
+            };
+            let Some(mut out) = session.completed(&mut players, owner, completed)? else {
+                return Ok(None);
+            };
+            for operation in std::mem::take(&mut out.state_operations) {
+                participants.state_operation(operation);
+            }
+            if out.playing {
+                // The video frame retires the participant's actor (Manu
+                // 120.381 s), as a story movie's does.
+                out.deleted.push(
+                    players
+                        .retire_actor(
+                            gameplay.ok_or(replication::Error::Shape)?,
+                            owner.connection,
+                            owner.persona,
+                            owner.participant,
+                        )?
+                        .ok_or(replication::Error::Shape)?,
+                );
+            }
+            if let Some(outro) = out.released {
+                let nfs_world::participants::Outcome::Advanced(chain) =
+                    participants.narrative_movie_complete(owner.participant, outro)
+                else {
+                    return Err(replication::Error::Shape);
+                };
+                out.calls
+                    .extend(chain.into_iter().map(HostRpc::Participant));
+                tracing::info!(
+                    participant = owner.participant,
+                    "narrative movie finished; participant alive"
+                );
+            }
+            out
+        } else if route.method_index() == 3 {
+            let &[_, participant] = envelope.references() else {
+                return Ok(None);
+            };
+            if session
+                .fmv_state(participant)
+                .is_none_or(|state| state.scene != ghost || state.selector != route.selector())
+            {
+                return Ok(None);
+            }
+            let owner = Owner {
+                connection: HOST_SELECTOR as u8,
+                persona: self.persona,
+                participant,
+            };
+            session.clock(participant, seconds)?;
+            let Some(mut out) =
+                session.receive(&narrative.0, &mut players, owner, body, |staged| {
+                    Ok(vec![
+                        staged
+                            .create_actor(owner.connection, owner.persona, owner.participant)?
+                            .ok_or(replication::Error::Shape)?,
+                    ])
+                })?
+            else {
+                return Ok(None);
+            };
+            for operation in std::mem::take(&mut out.state_operations) {
+                participants.state_operation(operation);
+            }
+            // The timed outro runs with the participant's new actor bound
+            // (Manu 123.182 s: s22 m0 with actor 710).
+            if !out.records.is_empty() {
+                let binding = players
+                    .bind_actor(
+                        gameplay.ok_or(replication::Error::Shape)?,
+                        owner.connection,
+                        owner.persona,
+                        owner.participant,
+                    )?
+                    .ok_or(replication::Error::Shape)?;
+                out.calls.push(HostRpc::Actor(binding));
+            }
+            out
+        } else {
+            return Ok(None);
+        };
+        let sections = prologue::movies::sections(
+            std::mem::take(&mut out.records),
+            std::mem::take(&mut out.deleted),
+        )?;
+        *frame.players = players;
+        *frame.participants = participants;
+        *frame.session = session;
+        Ok(Some((sections, out.calls)))
+    }
+}
