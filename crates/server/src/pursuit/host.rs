@@ -8,6 +8,16 @@
 //! timings ([`EscapeTimings`]). Sans-IO like the machine: the caller passes
 //! the time and the decoded reports and gets the outputs in order.
 //!
+//! Frame convention: a report carries its arrival time. The caller applies
+//! every report received since the last frame, in arrival order and at its
+//! arrival time, and only then advances the clock to the frame;
+//! [`Host::frame`] does both. The clock never runs backwards (the machine
+//! refuses it), so a report held until after `advance(frame)` could only be
+//! applied at the frame time, later than it arrived. That moves decisions:
+//! in Manu mode 4920 cop 3516 sees the racer again 0.042 s before the
+//! creation bound, and the official host started no cooldown; applied at
+//! the next 100 ms frame instead, the report lets the bound start one.
+//!
 //! Grounding (research note "Pursuit specification — 2026-12-03", section
 //! 11; `tools/conformance/pursuit_rules.py` over the nine official
 //! fixtures and the grounding timelines of all decoded episodes). Every
@@ -25,23 +35,42 @@
 //!   amount is sometimes uplifted by 10 % or 25 % rounded to 5 (CopSmash
 //!   165 and 190 for 150): the near/far cop influence, which needs the
 //!   cops' distance from the host's own cop simulation; NOT MODELLED, the
-//!   base amount is used.
+//!   base amount is used. Together the two choices put the offence fines
+//!   of drag ep2 100 above the official total (one spotted fine), drag ep4
+//!   185 below (uplifts) and MRO ep3 15 above (225 spotted, 210 uplift):
+//!   those three fixtures cannot match an exact `total_fine` with this
+//!   host.
 //! - Visibility: the client reports each cop that starts (TargetVisibility
 //!   selector 46 method 2) or stops (method 3) seeing the racer. The
 //!   cooldown starts `TimeHiddenUntilCooldown` (4.0 s) after no cop sees the
 //!   racer, and never earlier than `TimeBeforeCooldownAllowed +
-//!   TimeHiddenUntilCooldown` (9.0 s) after the mode's creation. Of the 36
-//!   official cooldowns the reports can measure, 33 come 0.0-0.4 s (one
-//!   0.58 s) after that prediction, nine of them on the creation bound
-//!   (9.0-9.1 s after creation); three come 0.35-2.8 s early, which fits
-//!   the host removing a cop itself when it despawns or crashes
-//!   ([`Report::CopRemoved`], its own decision: drag ep4's cops 4046 and
-//!   5391 stop reporting for 350 s without a method 3).
+//!   TimeHiddenUntilCooldown` (9.0 s) after the mode's creation. Of the 42
+//!   official cooldowns, 33 come 0.0-0.4 s (one 0.58 s) after that
+//!   prediction, nine of them on the creation bound (9.0-9.1 s after
+//!   creation), and three 0.35-2.8 s early. Drag ep4's cops 4046 and 5391
+//!   send a method 2 and then nothing for 350 s; taken as removed at that
+//!   report, five of its six cooldowns come 0.10-0.23 s after the
+//!   prediction and one 3.8 s early. The early ones fit the host removing
+//!   a cop itself when it despawns or crashes ([`Report::CopRemoved`], its
+//!   own decision). The hidden time counts from the activation at the
+//!   earliest: UNTRACED choice; none of the 24 decoded activations came
+//!   more than 0.5 s after creation with no cop seeing (the ignored-prompt
+//!   ones all had one), so none separates it from counting from creation;
+//!   it keeps a late activation from cooling down in its own frame. Method 4 of the same selector (drag
+//!   ep4 four calls, E1026 mode 985 two) names a participant that is not
+//!   the chased racer and then the null reference; its meaning is not
+//!   traced and no [`Report`] carries it (NOT MODELLED).
 //! - Re-spot: during cooldown, seeing time accumulates and the chase
 //!   resumes once it reaches `MinSpottedTime` (0.5 s); the official re-spots
-//!   come 0.2-1.0 s after the first report, a few up to 2.7 s, the
-//!   distance-scaled spotted time up to `MaxSpottedTime` (3.0 s), which
-//!   needs the cops' distance; NOT MODELLED beyond the minimum.
+//!   come 0.2-1.0 s after the first report, a few up to 2.7 s, and drag
+//!   ep4's five (its silent cops removed as above) after 0.86-3.36 s of
+//!   seeing time, so the host re-spots there up to 2.9 s of seeing time
+//!   early: the distance-scaled spotted time up to `MaxSpottedTime`
+//!   (3.0 s), which needs the cops' distance; NOT MODELLED beyond the
+//!   minimum. Seeing time counts only inside a cooldown: every cooldown,
+//!   the host's own or one the caller starts through
+//!   [`Host::pursuit_mut`], starts it at zero, counting a cop that already
+//!   sees from the first clock step after.
 //! - Surrender: the client's request (LOGIC entity 2 event 3762967).
 //!
 //! NOT decided here (no client report precedes them; they follow the host's
@@ -112,8 +141,11 @@ pub struct Host {
     seeing: BTreeSet<u16>,
     /// When no cop last saw the racer (the creation until a cop reports).
     hidden_since: f64,
+    /// Whether the pursuit was in cooldown at the last clock step: seeing
+    /// time restarts on every change.
+    cooling: bool,
     /// Seeing time accumulated in the current cooldown, and when the
-    /// current seeing stretch began.
+    /// current seeing stretch of the cooldown began.
     spotted: f64,
     seeing_since: Option<f64>,
 }
@@ -129,11 +161,13 @@ impl Host {
             return Err(Refused::Range);
         }
         let hidden_since = pursuit.created();
+        let cooling = pursuit.state() == State::Cooldown;
         Ok(Self {
             pursuit,
             timings,
             seeing: BTreeSet::new(),
             hidden_since,
+            cooling,
             spotted: 0.0,
             seeing_since: None,
         })
@@ -142,7 +176,8 @@ impl Host {
     pub fn pursuit(&self) -> &Pursuit {
         &self.pursuit
     }
-    /// The host's own decisions (activation, behaviour fines, busts).
+    /// The host's own decisions (activation, behaviour fines, busts). A
+    /// cooldown or re-spot decided here is picked up at the next clock step.
     pub fn pursuit_mut(&mut self) -> &mut Pursuit {
         &mut self.pursuit
     }
@@ -150,17 +185,32 @@ impl Host {
         &self.seeing
     }
 
-    /// When the cooldown falls due while active and unseen.
+    /// When the cooldown falls due while active and unseen: the hidden time
+    /// counts from the activation at the earliest (module docs).
     fn lost_sight_due(&self) -> Option<f64> {
         if self.pursuit.state() != State::Active || !self.seeing.is_empty() {
             return None;
         }
         let hidden = f64::from(self.timings.time_hidden_until_cooldown);
         let allowed = f64::from(self.timings.time_before_cooldown_allowed);
-        Some((self.hidden_since + hidden).max(self.pursuit.created() + allowed + hidden))
+        let start = self
+            .pursuit
+            .activated()
+            .map_or(self.hidden_since, |a| a.max(self.hidden_since));
+        Some((start + hidden).max(self.pursuit.created() + allowed + hidden))
     }
     fn spotted_at(&self, now: f64) -> f64 {
         self.spotted + self.seeing_since.map_or(0.0, |s| (now - s).max(0.0))
+    }
+    /// Follow a change into or out of cooldown, whoever decided it: the
+    /// seeing time restarts, from `now` if a cop already sees the racer.
+    fn sync(&mut self, now: f64) {
+        let cooling = self.pursuit.state() == State::Cooldown;
+        if cooling != self.cooling {
+            self.cooling = cooling;
+            self.spotted = 0.0;
+            self.seeing_since = (cooling && !self.seeing.is_empty()).then_some(now);
+        }
     }
 
     /// Run the clock: the machine's timed outputs, then a cooldown or a
@@ -173,21 +223,21 @@ impl Host {
     }
     fn advance_now(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
         let mut out = self.pursuit.advance(now)?;
+        self.sync(now);
         if self.lost_sight_due().is_some_and(|due| due <= now) {
             out.extend(self.pursuit.lost_sight(now)?);
-            self.spotted = 0.0;
-            self.seeing_since = None;
+            self.sync(now);
         }
-        if self.pursuit.state() == State::Cooldown
-            && self.spotted_at(now) >= f64::from(self.timings.min_spotted_time)
-        {
+        if self.cooling && self.spotted_at(now) >= f64::from(self.timings.min_spotted_time) {
             out.extend(self.pursuit.respotted(now)?);
-            self.spotted = 0.0;
+            self.sync(now);
         }
         Ok(out)
     }
 
-    /// Apply one report at `now` (the clock runs first).
+    /// Apply one report at its arrival time `now` (the clock runs first).
+    /// Apply every report that arrived before a frame ahead of
+    /// `advance(frame)`, or use [`Self::frame`] (module docs).
     pub fn report(&mut self, now: f64, report: Report) -> Result<(Vec<Output>, Effect), Refused> {
         let mut next = self.clone();
         let result = next.report_now(now, report)?;
@@ -196,13 +246,12 @@ impl Host {
     }
     fn report_now(&mut self, now: f64, report: Report) -> Result<(Vec<Output>, Effect), Refused> {
         let mut out = self.advance_now(now)?;
-        let cooling = self.pursuit.state() == State::Cooldown;
         match report {
             Report::CopSees(cop) => {
                 if !self.seeing.contains(&cop) && self.seeing.len() >= MAX_COPS {
                     return Err(Refused::Bound);
                 }
-                if self.seeing.is_empty() && cooling {
+                if self.seeing.is_empty() && self.cooling {
                     self.seeing_since = Some(now);
                 }
                 self.seeing.insert(cop);
@@ -216,7 +265,7 @@ impl Host {
                 }
             }
             Report::Offence(offence) => {
-                if cooling || self.pursuit.state() == State::Ended {
+                if self.cooling || self.pursuit.state() == State::Ended {
                     return Ok((out, Effect::Inactive));
                 }
                 let action = offence.action();
@@ -229,6 +278,26 @@ impl Host {
         // accumulated) or open the hidden stretch that ends in a cooldown.
         out.extend(self.advance_now(now)?);
         Ok((out, Effect::Applied))
+    }
+
+    /// One host frame: every report received since the last frame at its
+    /// arrival time, in order, then the clock to `now`. Each output comes
+    /// with the time it was decided. All-or-nothing: a report out of order,
+    /// after `now` or refused leaves the host unchanged.
+    pub fn frame(
+        &mut self,
+        now: f64,
+        reports: &[(f64, Report)],
+    ) -> Result<Vec<(f64, Output)>, Refused> {
+        let mut next = self.clone();
+        let mut out = Vec::new();
+        for &(at, report) in reports {
+            let (produced, _) = next.report_now(at, report)?;
+            out.extend(produced.into_iter().map(|o| (at, o)));
+        }
+        out.extend(next.advance_now(now)?.into_iter().map(|o| (now, o)));
+        *self = next;
+        Ok(out)
     }
 }
 

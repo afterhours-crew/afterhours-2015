@@ -571,6 +571,10 @@ impl Pursuit {
     pub fn created(&self) -> f64 {
         self.created
     }
+    /// The first activation (None while spotted).
+    pub fn activated(&self) -> Option<f64> {
+        self.activated
+    }
     pub fn total_fine(&self) -> i64 {
         self.total
     }
