@@ -298,7 +298,7 @@ fn drive_with(
     let input = h.completed(intro);
     let mut frame = step(&mut h, vec![input], &mut run, &mut now);
     if h.content.drag_states().is_some() {
-        frame = drive_drag_pre_race(&mut h, &mut run, &mut now);
+        frame = drive_drag_pre_race(&mut h, &mut run, &mut now, &frame, intro);
     }
     assert_eq!(h.race().phase, Phase::Countdown, "{id}: countdown");
     // Every family plays the countdown sequence, created stopping with the
@@ -1423,8 +1423,24 @@ fn installed_keepers_send_bank_groups_in_the_official_selector_order() {
 /// reached, the human stopped inside its zone's lane, the start-countdown
 /// states 20 s after the start areas and the countdown 4 s later. Returns
 /// the countdown frame's delivery.
-fn drive_drag_pre_race(h: &mut Harness, run: &mut Run, now: &mut u64) -> Delivered {
+fn drive_drag_pre_race(
+    h: &mut Harness,
+    run: &mut Run,
+    now: &mut u64,
+    pregame: &Delivered,
+    intro: u16,
+) -> Delivered {
     let id = h.content.event().game_mode_id.clone();
+    // The pre-game frame deletes, in the official order (E1285 4105.438 s),
+    // the human's intro goal, the intro-frame logics, the restart and leave
+    // logics, the intro and last the opponent's intro goal.
+    let deleted = pregame.deleted();
+    assert!(deleted.len() >= 10, "{id}: pre-game deletions {deleted:?}");
+    assert_eq!(
+        deleted.iter().position(|&g| g == intro),
+        Some(deleted.len() - 2),
+        "{id}: pre-game deletions {deleted:?}"
+    );
     let states = h.content.drag_states().unwrap().clone();
     let lanes = &states.lanes;
     let content = h.content.clone();
