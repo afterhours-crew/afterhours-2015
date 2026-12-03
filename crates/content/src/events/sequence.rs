@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::{
-    Controls, GOTO_COMMAND, GOTO_PRECISION, Goto, LOCATOR, SPEED_LIMIT, Scripted, Wander, finite,
-    location,
+    Controls, GOTO_COMMAND, GOTO_PRECISION, Goto, LOCATOR, SPEED_LIMIT, Scripted, Switch, Wander,
+    finite, location,
 };
 use crate::{
     Error,
@@ -363,21 +363,34 @@ pub(super) fn scripted<S: Source>(
             }
         }
     }
-    let [(second, switch_ms)] = switches.as_slice() else {
-        return Err(bad("scripted intro switch"));
+    let first_controls = *by_state
+        .get(&first)
+        .ok_or_else(|| bad("scripted intro states without commands"))?;
+    let switch = match switches.as_slice() {
+        // A single held state (installed `dragraceintrosequence`: object 90,
+        // handbrake 1, no TriggeredParticipantTransition; official drags
+        // create one ScriptedInputGoal per participant at the intro and
+        // delete both with the intro, outlaw-drag 1046.503-1057.282 s).
+        [] if by_state.len() == 1 => None,
+        [(second, switch_ms)] => {
+            let controls = *by_state
+                .get(second)
+                .ok_or_else(|| bad("scripted intro states without commands"))?;
+            if *switch_ms == 0 || *switch_ms > 60_000 {
+                return Err(bad("scripted intro switch time"));
+            }
+            Some(Switch {
+                controls,
+                at_ms: *switch_ms,
+                state: second.key.clone(),
+            })
+        }
+        _ => return Err(bad("scripted intro switch")),
     };
-    let states = [first.key.clone(), second.key.clone()];
-    let (Some(first), Some(second)) = (by_state.get(&first), by_state.get(second)) else {
-        return Err(bad("scripted intro states without commands"));
-    };
-    if *switch_ms == 0 || *switch_ms > 60_000 {
-        return Err(bad("scripted intro switch time"));
-    }
     Ok(Some(Scripted {
-        first: *first,
-        second: *second,
-        switch_ms: *switch_ms,
-        states,
+        first: first_controls,
+        first_state: first.key.clone(),
+        switch,
     }))
 }
 

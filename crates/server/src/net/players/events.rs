@@ -2304,9 +2304,9 @@ impl PlayerListener {
         state
             .steps
             .push_back((now_ms + INTRO_FALLBACK_MS, participant, Step::IntroFallback));
-        if let Some(scripted) = content.intro_scripted()? {
+        if let Some(switch) = content.intro_scripted()?.and_then(|s| s.switch.as_ref()) {
             state.steps.push_back((
-                now_ms + u64::from(scripted.switch_ms),
+                now_ms + u64::from(switch.at_ms),
                 participant,
                 Step::IntroSwitch,
             ));
@@ -2728,10 +2728,13 @@ impl PlayerListener {
                 let Some(scripted) = content.intro_scripted()? else {
                     return Ok(());
                 };
+                let Some(switch) = &scripted.switch else {
+                    return Ok(());
+                };
                 if race.phase != Phase::Intro || race.goals.is_empty() {
                     return Ok(());
                 }
-                let goal = event_logic::Content::scripted_goal(&scripted.second)?;
+                let goal = event_logic::Content::scripted_goal(&switch.controls)?;
                 // The opponents switch with the same timeline (official drift
                 // trial 023: the opponent's goal 1758 replaces 1756).
                 if let Some(grid) = &race.ai {
@@ -2761,8 +2764,7 @@ impl PlayerListener {
                         out.records.extend(records);
                         out.deleted.extend(old);
                         let name = content.intro_sequence();
-                        for (state, method) in [(&scripted.states[0], 1), (&scripted.states[1], 0)]
-                        {
+                        for (state, method) in [(&scripted.first_state, 1), (&switch.state, 0)] {
                             out.rpcs.push(HostRpc::GameMode(content.sequence_state_call(
                                 players.objects(),
                                 name,
@@ -3275,12 +3277,16 @@ impl PlayerListener {
             p,
             Arguments::time(deadline),
         )?);
-        // The human's sprint and time-trial checkpoint refresh the DNF
-        // deadline before announcing that crossing (including the finish).
+        // The human's sprint, time-trial and drag checkpoint refresh the DNF
+        // deadline before announcing that crossing (including the finish;
+        // official drag: outlaw-drag 001 gates s8 m0 then s7 m2 at 1098.582,
+        // 1100.885, 1104.586 and 1108.985 s).
         if racer == participant
             && matches!(
                 content.family(),
-                event_logic::Family::Sprint | event_logic::Family::TimeTrial
+                event_logic::Family::Sprint
+                    | event_logic::Family::TimeTrial
+                    | event_logic::Family::Drag
             )
         {
             out.rpcs.extend([dnf, waypoint]);

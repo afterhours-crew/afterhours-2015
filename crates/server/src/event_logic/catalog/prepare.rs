@@ -702,6 +702,10 @@ fn attach(
         .creation_content()
         .binding(asset)
         .map_err(|e| format!("creation binding: {e:?}"))?;
+    // Compiled, bound and resolved, but not offered (see the constant).
+    if content.drag_states().is_some() {
+        return Err(request::DRAG_PRE_RACE_UNMODELLED.into());
+    }
     let written: BTreeSet<_> = program.properties.iter().map(|(_, p)| p).collect();
     if !content
         .presented_properties()

@@ -204,16 +204,25 @@ pub struct Controls {
 }
 
 /// A cinematic intro's scripted inputs: the controls of the state its
-/// participants enter at the start, those of the state one timeline event
-/// moves them to, that event's time after the start, and the two states'
-/// objects (installed `driftintrosequence`: objects 95 and 96, handbrake 1
-/// then 0 at 6000 ms).
+/// participants enter at the start and that state's object, and the
+/// timeline switch to a second state when the intro has one (installed
+/// `driftintrosequence`: objects 95 and 96, handbrake 1 then 0 at 6000 ms;
+/// `dragraceintrosequence`: object 90 only, handbrake 1, no switch).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Scripted {
     pub first: Controls,
-    pub second: Controls,
-    pub switch_ms: u32,
-    pub states: [(String, usize); 2],
+    pub first_state: (String, usize),
+    pub switch: Option<Switch>,
+}
+
+/// The one timeline event that moves a scripted intro's participants to its
+/// second state: that state's controls, the event's time after the start
+/// and the state's object.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Switch {
+    pub controls: Controls,
+    pub at_ms: u32,
+    pub state: (String, usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

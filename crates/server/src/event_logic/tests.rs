@@ -1949,3 +1949,144 @@ fn a_time_trial_is_judged_against_its_authored_target() {
     assert_eq!(race.speedwall_position(finish(1)).unwrap(), 1);
     assert_eq!(race.record_completion(), RecordCompletion::Position);
 }
+
+/// The drag pre-race anchors resolve from the authored graph in the shape of
+/// the installed `dragracegamemode` (component numbers of drag_race_001 in
+/// the comments): the intro spawner completes into a state whose AI filter
+/// sends AI to their start-area choice and humans to their pre-game state;
+/// the human's pre-game state completes into its start-area choice; one
+/// triggered transition from two start-countdown states enters the
+/// countdown; the false-start state is the updateable state completing into
+/// the DNF state, entered by one triggered transition from the start-area
+/// and lane-approach states. A changed shape is refused, never guessed.
+#[test]
+fn drag_pre_race_anchors_resolve_from_the_authored_graph() {
+    use nfs_content::events::lifecycle::{
+        Endpoint, State as Authored, StateConfiguration, StateKind, Transition,
+        TransitionConfiguration, TransitionKind,
+    };
+    let end = |serializer| Endpoint {
+        serializer,
+        port: 0,
+    };
+    let state = |serializer, kind| Authored {
+        serializer,
+        kind,
+        configuration: StateConfiguration::Default,
+        handles_marked_for_delete: false,
+        send_rpc_to_client: true,
+    };
+    let transition = |serializer, kind, sources: &[usize], target: usize| Transition {
+        serializer,
+        kind,
+        sources: sources.iter().map(|&s| end(s)).collect(),
+        target: Some(end(target)),
+        configuration: TransitionConfiguration::Default,
+    };
+    let mut drag = event();
+    let intro = drag
+        .sequences
+        .iter_mut()
+        .find(|s| s.layout.blueprint == request::INTRO_SEQUENCE)
+        .unwrap();
+    intro.layout.blueprint = Family::Drag.intro_sequence().into();
+    let spawner = intro.spawner.unwrap();
+    let states = resolve_states(&drag).unwrap();
+    let (countdown, dnf_state) = (states[&State::Countdown], states[&State::DnfState]);
+    let lifecycle = &mut drag.game_mode.lifecycle;
+    lifecycle
+        .transitions
+        .retain(|t| !(t.kind == TransitionKind::Completed && t.sources == [end(spawner)]));
+    // c168, c155, c99, c100, c112, c133, c158, two lane approaches c102/c96.
+    let [
+        done,
+        pregame,
+        ai,
+        select,
+        start,
+        ai_start,
+        failed,
+        lane,
+        ai_lane,
+    ] = [300, 301, 302, 303, 304, 305, 306, 307, 308];
+    for s in [done, pregame, ai, select, start, ai_start, lane, ai_lane] {
+        lifecycle.states.push(state(s, StateKind::GameMode));
+    }
+    lifecycle.states.push(state(failed, StateKind::Updateable));
+    lifecycle.transitions.extend([
+        transition(400, TransitionKind::Completed, &[spawner], done),
+        Transition {
+            configuration: TransitionConfiguration::AiFilter {
+                manager: category_property(),
+                human_target: Some(end(pregame)),
+            },
+            ..transition(401, TransitionKind::AiFilter, &[done], ai)
+        },
+        transition(402, TransitionKind::Completed, &[pregame], select),
+        transition(
+            403,
+            TransitionKind::Triggered,
+            &[start, ai_start],
+            countdown,
+        ),
+        transition(
+            404,
+            TransitionKind::Triggered,
+            &[lane, ai_lane, ai, select, pregame],
+            failed,
+        ),
+        transition(405, TransitionKind::Completed, &[failed], dnf_state),
+    ]);
+    let resolved = resolve_drag_states(&drag, &states).unwrap();
+    assert_eq!(
+        resolved,
+        DragStates {
+            intro_done: done,
+            human_pregame: pregame,
+            ai_select: ai,
+            human_select: select,
+            start: [start, ai_start],
+            false_start: failed,
+            false_start_sources: vec![lane, ai_lane, ai, select, pregame],
+        }
+    );
+    // Each anchor is required: removing its transition refuses the mode.
+    for serializer in [400, 401, 402, 403, 404, 405] {
+        let mut broken = drag.clone();
+        broken
+            .game_mode
+            .lifecycle
+            .transitions
+            .retain(|t| t.serializer != serializer);
+        assert!(
+            resolve_drag_states(&broken, &states).is_err(),
+            "transition {serializer}"
+        );
+    }
+    // A second countdown entry is ambiguous.
+    let mut twice = drag.clone();
+    twice.game_mode.lifecycle.transitions.push(transition(
+        406,
+        TransitionKind::Triggered,
+        &[select, ai],
+        countdown,
+    ));
+    assert_eq!(
+        resolve_drag_states(&twice, &states),
+        Err(Error::DuplicateObject)
+    );
+    // The AI filter must name the human's state.
+    let mut unfiltered = drag;
+    for t in &mut unfiltered.game_mode.lifecycle.transitions {
+        if t.serializer == 401 {
+            t.configuration = TransitionConfiguration::AiFilter {
+                manager: category_property(),
+                human_target: None,
+            };
+        }
+    }
+    assert_eq!(
+        resolve_drag_states(&unfiltered, &states),
+        Err(Error::Unsupported)
+    );
+}
