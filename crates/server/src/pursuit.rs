@@ -20,10 +20,10 @@
 //!   then the cause's fines top the total up to 500 (observed order, rule
 //!   inferred: [`nfs_content::pursuit::Activation`]);
 //! - the periodic fine (action 18, amount 0) every `PeriodicFineTime` while
-//!   the pursuit is active and not in cooldown (observed: drag 837.882 and
-//!   every 4.9-5.1 s after; 28 periodic fines in drag ep2 and 54 in MRO ep3
-//!   match their active time less the cooldowns). Restarting the period on a
-//!   re-spot is inferred;
+//!   the pursuit is active and not in cooldown (observed: drag 837.882, then
+//!   4.699-5.301 s apart outside cooldown in drag ep2, MRO ep2 and MRO ep3;
+//!   28 periodic fines in drag ep2 and 54 in MRO ep3 match their active time
+//!   less the cooldowns). Restarting the period on a re-spot is inferred;
 //! - cooldown: `evade_seconds(heat)` after the cops lose sight, then code 3
 //!   (matched, see [`nfs_content::pursuit::Rules::evade_seconds`]);
 //! - busted: code 1, then the result phases at `TimeInSummary` and
