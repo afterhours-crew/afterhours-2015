@@ -275,6 +275,33 @@ fn a_sighting_alone_creates_only_the_plb_until_its_cop_decays() {
     assert!(plb(&listener, pursued).is_some_and(|id| id != first));
 }
 
+/// A client call still in flight when the host deleted the plb names a
+/// ghost the host no longer has (police-r7 fix0 run: the drag ep2
+/// fixture's ObjectSmash call reached the server just after the end row):
+/// it is the lane's and dropped, not an unsupported operation. A call on
+/// a ghost the lane never had stays unclaimed.
+#[test]
+fn a_late_call_on_a_deleted_plb_is_dropped() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    sighting(&mut listener, 1_000, cops[0], pursued);
+    listener.advance_pursuit(1_050).unwrap();
+    let first = plb(&listener, pursued).unwrap();
+    for t in (1_100..=2_050).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+    }
+    assert_eq!(plb(&listener, pursued), None);
+    assert!(listener.players.objects().retired(first));
+    let players = listener.players.clone();
+    let smash = client(&[first], 1, 0, 39);
+    assert!(listener.pursuit_claims_rpc(&players, span(&smash)));
+    assert_eq!(
+        listener.pursuit.inputs.last().map(|(_, c)| c),
+        Some(&Claim::Dropped)
+    );
+    let other = client(&[first + 500], 1, 0, 39);
+    assert!(!listener.pursuit_claims_rpc(&players, span(&other)));
+}
+
 /// A trigger on the plb creates the mode, which takes the plb's ghost (no
 /// second plb), names `seen[0]` and starts from the remembered fines; a
 /// sighting during the pursuit is the join path and creates nothing.

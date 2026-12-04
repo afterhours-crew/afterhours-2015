@@ -126,8 +126,14 @@ pub(super) struct Lane {
     /// Each player's illegal-activity record and its plb before a mode
     /// names it (the plb's ids move to the session at the trigger).
     racers: BTreeMap<u16, Racer>,
+    /// The ghosts this lane deleted, newest last (bounded): a client call
+    /// still in flight may name one ([`PlayerListener::pursuit_claims_rpc`]).
+    deleted: std::collections::VecDeque<u16>,
     failed: bool,
 }
+
+/// Bound on [`Lane::deleted`].
+const MAX_DELETED: usize = 256;
 
 /// One racer's tracker and its pre-mode illegalactivityplb.
 #[derive(Clone, Debug)]
@@ -354,17 +360,33 @@ impl PlayerListener {
         }
         let cops = self.pursuit_cops();
         let live = self.pursuit.session.as_ref().map(|(_, live, _)| live);
-        let claimed = claim(players, &cops, live, body).or_else(|| {
-            // A call on a racer's plb before its mode.
-            self.pursuit.racers.iter().find_map(|(&pursued, racer)| {
-                Some(match claim(players, &cops, Some(&racer.plb), body)? {
-                    Claim::Input(ClientInput::IllegalActivity { selector }) => {
-                        Claim::Plb { pursued, selector }
-                    }
-                    _ => Claim::Dropped,
+        let claimed = claim(players, &cops, live, body)
+            .or_else(|| {
+                // A call on a racer's plb before its mode.
+                self.pursuit.racers.iter().find_map(|(&pursued, racer)| {
+                    Some(match claim(players, &cops, Some(&racer.plb), body)? {
+                        Claim::Input(ClientInput::IllegalActivity { selector }) => {
+                            Claim::Plb { pursued, selector }
+                        }
+                        _ => Claim::Dropped,
+                    })
                 })
             })
-        });
+            .or_else(|| {
+                // A late call on a pursuit ghost this lane deleted: the
+                // client calls its plb until the deletion reaches it (drag
+                // ep2: an ObjectSmash call 0.1 s before the end row), so a
+                // call already in flight names a ghost the host no longer
+                // has. INFERRED: it is dropped without effect (the host
+                // has no object to apply it to; IDs are never reused).
+                let target = *route(body)?.0.first()?;
+                (self.pursuit.deleted.contains(&target) && players.objects().retired(target)).then(
+                    || {
+                        tracing::info!(target, "late client call on a deleted pursuit ghost");
+                        Claim::Dropped
+                    },
+                )
+            });
         match claimed {
             Some(claim) => {
                 if self.pursuit.inputs.len() < 256 {
@@ -902,6 +924,12 @@ impl PlayerListener {
         }
         if lane.session.is_none() && lane.racers.values().all(|r| r.plb.ids.is_empty()) {
             lane.referenced.clear();
+        }
+        for &id in &out.deleted {
+            if lane.deleted.len() >= MAX_DELETED {
+                lane.deleted.pop_front();
+            }
+            lane.deleted.push_back(id);
         }
         if out.records.is_empty() && out.calls.is_empty() && out.deleted.is_empty() {
             self.pursuit = lane;
