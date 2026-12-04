@@ -266,18 +266,187 @@ fn a_pursuit_chases_with_its_cop_and_holds_only_the_cops_its_ghosts_name() {
     assert!(!listener.pursuit_held_cops().contains(&later[0].participant));
 }
 
+/// One traffic step as `advance_traffic` runs it, holding `held`, with the
+/// player's focus far from every car (the distance retirement).
+fn far_traffic_step(
+    listener: &mut PlayerListener,
+    content: &nfs_content::traffic::Content,
+    held: BTreeSet<u16>,
+    now: u64,
+) -> Vec<u16> {
+    use crate::traffic_content::population::{Focus, Input};
+    let mut traffic = listener.traffic_population.take().unwrap();
+    traffic.hold_cops(held);
+    let far = Focus {
+        id: 1,
+        position: [1.0e5, 0., 1.0e5],
+        velocity: [0.; 3],
+        forward: [1., 0., 0.],
+    };
+    let mut players = listener.players.clone();
+    let changes = traffic
+        .advance(
+            &mut players,
+            HOST_SELECTOR as u8,
+            100,
+            content,
+            Input {
+                now,
+                focus: &[far],
+                random: [0; 2],
+            },
+        )
+        .unwrap();
+    listener.players = players;
+    listener.traffic_population = Some(traffic);
+    changes.deleted
+}
+
+/// A pursuit with its creation's cop and a cop spawned after the creation
+/// that reports seeing the racer (TargetVisibility method 2), which no
+/// ghost names.
+fn pursuit_with_a_later_seeing_cop(
+    cops: usize,
+) -> (PlayerListener, nfs_content::traffic::Content, u16, u16) {
+    use crate::traffic_content::population::tests::fill;
+    let (mut listener, content, pursued, placed) = hosted(cops);
+    sighting(&mut listener, 1_000, placed[0], pursued);
+    listener.advance_pursuit(1_050).unwrap();
+    let mut traffic = listener.traffic_population.take().unwrap();
+    let later = fill(
+        &mut traffic,
+        &mut listener.players,
+        &content,
+        HOST_SELECTOR as u8,
+        100,
+        1,
+    )[0]
+    .participant;
+    listener.traffic_population = Some(traffic);
+    listener.pursuit.inputs.push((
+        1_100,
+        Claim::Input(ClientInput::Visibility {
+            method: 2,
+            participant: later,
+        }),
+    ));
+    listener.advance_pursuit(1_100).unwrap();
+    let session = &listener.pursuit.session.as_ref().unwrap().0;
+    assert_eq!(*session.host().seeing(), BTreeSet::from([later]));
+    (listener, content, pursued, later)
+}
+
+/// A cop the host counts as seeing the racer is held from the distance
+/// retirement until it stops seeing (review police-r4-1: held were only
+/// the ghosts' cops, so the traffic retired a later seeing cop, it stayed
+/// in the host's seeing set, and the pursuit never cooled down).
+#[test]
+fn a_cop_seeing_the_racer_is_held_until_it_stops_seeing() {
+    let (mut listener, content, _, later) = pursuit_with_a_later_seeing_cop(1);
+    let held = listener.pursuit_held_cops();
+    assert!(held.contains(&later));
+    let deleted = far_traffic_step(&mut listener, &content, held, 200_000);
+    assert!(listener.pursuit_cops().contains(&later), "{deleted:?}");
+    listener.pursuit.inputs.push((
+        1_200,
+        Claim::Input(ClientInput::Visibility {
+            method: 3,
+            participant: later,
+        }),
+    ));
+    listener.advance_pursuit(1_200).unwrap();
+    assert!(!listener.pursuit_held_cops().contains(&later));
+}
+
+/// A seeing cop the session loses anyway (a retirement the hold does not
+/// cover) is removed from the host's seeing set, so the pursuit cools
+/// down instead of staying active for good.
+#[test]
+fn a_seeing_cop_the_traffic_retires_anyway_lets_the_pursuit_cool_down() {
+    let (mut listener, content, _, later) = pursuit_with_a_later_seeing_cop(1);
+    let referenced = listener.pursuit.referenced.clone();
+    assert!(!referenced.contains(&later));
+    far_traffic_step(&mut listener, &content, referenced, 200_000);
+    assert!(!listener.pursuit_cops().contains(&later));
+    let mut cooled = false;
+    for t in (1_150..=60_000).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+        let Some((session, ..)) = &listener.pursuit.session else {
+            break;
+        };
+        assert!(!session.host().seeing().contains(&later), "at {t} ms");
+        cooled |= session.state() == crate::pursuit::State::Cooldown;
+    }
+    assert!(cooled);
+}
+
+/// The goals of a session cop: the initial values its actor names.
+fn cop_goals(listener: &PlayerListener, cop: u16) -> Vec<nfs_world::replication::Initial> {
+    use nfs_world::replication::Update;
+    let key = listener
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_key(cop)
+        .unwrap();
+    let actor = listener
+        .players
+        .ai_ids(HOST_SELECTOR as u8, 100, key)
+        .unwrap()
+        .actor;
+    let Update::Actor(actor) = &listener.players.objects().get(actor).unwrap().current else {
+        panic!("not an actor");
+    };
+    actor
+        .references_a
+        .iter()
+        .flatten()
+        .map(|&goal| {
+            listener
+                .players
+                .objects()
+                .get(goal)
+                .unwrap()
+                .initial
+                .clone()
+        })
+        .collect()
+}
+
 /// Disabling the lane after a fault deletes the live pursuit's ghosts on
-/// the client and releases its cops.
+/// the client, releases its cops and gives its chasers the wander pair.
 #[test]
 fn a_disabled_lane_deletes_its_live_pursuit() {
+    use nfs_world::replication::Initial;
     let (mut listener, _, pursued, cops) = hosted(1);
     sighting(&mut listener, 1_000, cops[0], pursued);
     listener.advance_pursuit(1_050).unwrap();
+    assert!(matches!(
+        cop_goals(&listener, cops[0])[..],
+        [
+            Initial::ChaseTargetGoal(_),
+            Initial::LookForLawbreakersGoal(_)
+        ]
+    ));
     let (_, live, _) = listener.pursuit.session.clone().unwrap();
     assert_eq!(live.ids.len(), 5);
     listener.disable_pursuit();
     assert!(listener.pursuit.session.is_none());
     assert!(listener.pursuit_held_cops().is_empty());
+    assert!(listener.pursuit.chasers.is_empty());
+    assert!(matches!(
+        cop_goals(&listener, cops[0])[..],
+        [
+            Initial::WanderGoal(_),
+            Initial::LookForLawbreakersGoal(
+                nfs_world::replication::target_goal::LookForLawbreakers {
+                    target: 0,
+                    flag: true,
+                    ..
+                }
+            )
+        ]
+    ));
     assert!(
         live.ids
             .values()
@@ -290,8 +459,8 @@ fn a_disabled_lane_deletes_its_live_pursuit() {
 
 /// The goal lists follow the carriers: the creation's cop joins and
 /// chases, every chaser searches at the cooldown and chases at the
-/// re-spot, the outcome resumes the wander pair (released at a bust), and
-/// the end row resumes a released cop.
+/// re-spot, the outcome resumes the wander pair (halted at a bust), and
+/// the end row resumes a halted cop.
 #[test]
 fn the_goal_steps_follow_the_official_carriers() {
     use crate::pursuit::session::ModeCreation;
@@ -329,8 +498,8 @@ fn the_goal_steps_follow_the_official_carriers() {
             (2, Chasers::All, PoliceGoals::Search(7)),
             (3, Chasers::All, PoliceGoals::Chase(7)),
             (4, Chasers::All, PoliceGoals::Resume),
-            (5, Chasers::All, PoliceGoals::Released),
-            (6, Chasers::Released, PoliceGoals::Resume),
+            (5, Chasers::All, PoliceGoals::Halted),
+            (6, Chasers::Halted, PoliceGoals::Resume),
         ]
     );
 }

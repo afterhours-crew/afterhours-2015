@@ -27,10 +27,17 @@ pub enum PoliceGoals {
     Search(u16),
     /// WanderGoal `[false, false, true]` and LookForLawbreakersGoal `{0,
     /// true}`: a chasing cop after the pursuit (E1026 rows 24599 evaded and
-    /// 30173 surrendered; MRO row 31563 after the bust).
+    /// 30173 surrendered; MRO row 31563 after the bust, actor 1695).
     Resume,
-    /// No goal: the chase pair deleted at a bust (MRO 608.949 row 30927).
-    Released,
+    /// One ScriptedInputGoal `{selector 0, serial 1, throttle 0, steering
+    /// 0, brake 0, handbrake 1.0, use_nos false}`: the busting cop at the
+    /// bust (MRO 608.949 row 30927: ScriptedInputGoal 3093, allocation
+    /// serial 12, actor 1695 `[3093]`, its chase pair 2925/2930 deleted).
+    /// Officially the goal is deleted alone at 620.948 (row 31558, the
+    /// actor `[]`) one frame before the wander pair (row 31563); here the
+    /// [`Self::Resume`] list replaces it in one step (DIVERGENCE, one
+    /// frame).
+    Halted,
 }
 
 /// Installed serializer ordinals, supplied by content preparation. They are
@@ -754,8 +761,8 @@ impl Players {
     /// LookForLawbreakersGoal 2260 `{target 0, flag true}` in one row, the
     /// actor naming `[2260]` in the bind row 40648).
     ///
-    /// Both official shapes exist: cop 2257 has this goal only, while Manu
-    /// cop 6866 (row 152657: TrafficGoal 6869 on bundle 68 plus LFL 6870,
+    /// Both official shapes exist: cop 2257 has this goal only, while MRO
+    /// cop 6866 (TT020 ep4, row 152657: TrafficGoal 6869 on bundle 68 plus LFL 6870,
     /// actor `[6869, 6870]`) and the outlaw-drag cop of row 39386
     /// (TrafficGoal 2076 plus LFL 2077) also have a patrol route. Which
     /// shape the host chooses, and whether a cop without a route goal drives
@@ -840,7 +847,19 @@ impl Players {
                 ),
                 look(0, true),
             ],
-            PoliceGoals::Released => vec![],
+            PoliceGoals::Halted => vec![(
+                Initial::ScriptedInputGoal(crate::replication::scripted_input::Initial {
+                    selector: 0,
+                    serial: 1,
+                    allocation_serial: 0,
+                    throttle: 0,
+                    steering: 0,
+                    brake: 0,
+                    handbrake: 1f32.to_bits(),
+                    use_nos: false,
+                }),
+                Update::ScriptedInputGoal,
+            )],
         };
         self.replace_ai_goals(connection, persona, key, list, None)
     }
@@ -1806,11 +1825,32 @@ mod tests {
             ]
         );
         assert!(named(&resumed));
-        let released = world
-            .set_ai_police_goals(1, 100, 1, PoliceGoals::Released)
+        // The bust: MRO row 30927, ScriptedInputGoal 3093 with the
+        // handbrake at 1.0 and nothing else, the actor naming it alone.
+        let halted = world
+            .set_ai_police_goals(1, 100, 1, PoliceGoals::Halted)
             .unwrap();
-        assert_eq!(released.deleted, resumed.goals);
-        assert!(released.goals.is_empty());
+        assert_eq!(halted.deleted, resumed.goals);
+        assert_eq!(
+            initial(&halted),
+            [Initial::ScriptedInputGoal(
+                crate::replication::scripted_input::Initial {
+                    selector: 0,
+                    serial: 1,
+                    allocation_serial: 12,
+                    throttle: 0,
+                    steering: 0,
+                    brake: 0,
+                    handbrake: 1065353216,
+                    use_nos: false,
+                }
+            )]
+        );
+        assert!(named(&halted));
+        let after = world
+            .set_ai_police_goals(1, 100, 1, PoliceGoals::Resume)
+            .unwrap();
+        assert_eq!(after.deleted, halted.goals);
     }
 
     #[test]

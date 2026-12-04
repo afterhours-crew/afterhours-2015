@@ -51,7 +51,7 @@ pub(crate) const RIVAL_KEY_START: u64 = 1 << 40;
 /// 65535, 7-9 byte names; police-r4 trace
 /// `cop-authority/summary-vehicle-bundles.txt`), and every official cop
 /// rides the player Crown Victoria bundle 340685177 or the player Charger
-/// SRT8 bundle on a sub-level the host creates for it (Manu row 152678:
+/// SRT8 bundle on a sub-level the host creates for it (MRO row 152678, TT020 ep4:
 /// SubLevel content key 340685177, then the cop's vehicle on it). So here
 /// traffic the official host leaves alone becomes cops whose sightings can
 /// start pursuits. NOT MODELLED: the player-bundle cops, the official pool
@@ -578,7 +578,7 @@ impl Population {
             .ok_or(Error::UnknownObject)?;
         // A cop takes the targetless LookForLawbreakersGoal alone, without
         // the traffic route goal (cop 2257's shape). INFERRED choice: other
-        // official cops also carry a TrafficGoal on a `D*_Cops` level (Manu
+        // official cops also carry a TrafficGoal on a `D*_Cops` level (MRO
         // 6866, outlaw-drag row 39386); which shape applies, and whether a
         // cop without a route goal drives, is untraced.
         let (goal, assigned) = if cops.is_some() {

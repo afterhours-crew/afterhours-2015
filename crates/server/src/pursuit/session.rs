@@ -38,10 +38,13 @@
 //!   (447.052) names 1214, so the choice is untraced. A creation therefore
 //!   needs a host police participant the client can report (the world
 //!   loop's stand-in cops, `traffic_content::population::POLICE_BUNDLE`).
-//!   The plb comes 0.1-0.4 s before the mode officially (the trigger fine
-//!   between; the host also creates plbs that no mode follows, see
-//!   `net::players::pursuits`); here both go in the creation frame, the
-//!   plb-only stage and the gap NOT MODELLED. The Chase flag is false in free roam
+//!   Officially the plb comes before the mode or in its row: 0.20-0.30 s
+//!   before in seven of Manu's eight creations and 0.503 s in the eighth
+//!   (977.787 -> 978.290), 5.000 s before in E1026 ep3 (442.294 ->
+//!   447.294), and in the same row at E1026 175.690 (row 8746, plb 983
+//!   and mode 985); the host also creates plbs that no mode follows (see
+//!   `net::players::pursuits`). Here both go in the creation frame; the
+//!   plb-only stage and the gap are NOT MODELLED. The Chase flag is false in free roam
 //!   (drag 41422) and true in MRO ep2 (29293); its meaning is untraced, the
 //!   caller supplies it;
 //! - activation: entity 2 `[36]`, fields 10 false and 12 true, entity 1
@@ -487,6 +490,22 @@ impl Session {
         }
         let mut next = self.clone();
         let outputs = decision(next.host.pursuit_mut(), now)?;
+        let mut frame = Frame::default();
+        next.mapped(now, outputs, &mut frame);
+        *self = next;
+        Ok(frame)
+    }
+
+    /// The host lost a cop that the host counts as seeing the racer (the
+    /// traffic retired it): [`Report::CopRemoved`] at `now`, so that the
+    /// hidden time can start. Call it after the frame at `now` (the clock
+    /// never runs backwards). A cop not seeing changes nothing.
+    pub fn remove_cop(&mut self, now: f64, cop: u16) -> Result<Frame, Refused> {
+        if self.mode_deleted {
+            return Err(Refused::Ended);
+        }
+        let mut next = self.clone();
+        let (outputs, _) = next.host.report(now, Report::CopRemoved(cop))?;
         let mut frame = Frame::default();
         next.mapped(now, outputs, &mut frame);
         *self = next;
