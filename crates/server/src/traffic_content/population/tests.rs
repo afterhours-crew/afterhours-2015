@@ -57,6 +57,42 @@ pub(crate) fn fill(
     placed
 }
 
+/// The fixture with its car's bundle as the police bundle and the Cops
+/// sub-level and Gameplay scene the pursuit ghosts need (Cops selector 12
+/// for the bind; four serializers on each for the ghosts' channels):
+/// every car [`fill`] places is a cop.
+pub(crate) fn cop_fixture(connection: u8) -> (Population, Players, Content) {
+    let (mut p, mut world, c) = fixture_with(connection);
+    p.police = name_key(super::super::tests::definition().bundle.as_bytes()).unwrap();
+    let profile = sublevel::Profile::new(
+        false,
+        &std::iter::once(sublevel::Kind::Noop)
+            .chain(std::iter::repeat_n(sublevel::Kind::Rpc, 13))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let keys = [COPS_SCENE, crate::pursuit::wire::GAMEPLAY_SCENE];
+    let scenes =
+        sublevel::Content::new(keys.iter().map(|&k| (k, profile.clone())).collect()).unwrap();
+    let creations = keys
+        .iter()
+        .enumerate()
+        .map(|(i, &key)| {
+            sublevel::ordinary::creation(
+                i as u16 + 3,
+                key,
+                None,
+                Serial::new(0).unwrap(),
+                &sublevel::ordinary::unpopulated(&profile).unwrap(),
+                &scenes,
+            )
+            .unwrap()
+        })
+        .collect();
+    world.create_scenes(&[3, 4], creations, &scenes).unwrap();
+    (p, world, c)
+}
+
 /// Record another owner, as another session's advance would; that owner's
 /// population refuses every other session's change (`UnknownObject`).
 pub(crate) fn set_owner(p: &mut Population, connection: u8, persona: u64) {

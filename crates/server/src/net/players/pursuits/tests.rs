@@ -151,3 +151,186 @@ fn logic_events_reached_on_the_live_mode_are_claimed() {
     assert_eq!(logic(Some(&live), &reached(2382)), None);
     assert_eq!(logic(None, &reached(2381)), None);
 }
+
+/// A listener hosting pursuits over a traffic population of `cops` cops
+/// (`cop_fixture`), the pursued being its player's participant.
+fn hosted(cops: usize) -> (PlayerListener, nfs_content::traffic::Content, u16, Vec<u16>) {
+    use crate::traffic_content::population::tests::{cop_fixture, fill};
+    let connection = HOST_SELECTOR as u8;
+    let (mut traffic, mut world, content) = cop_fixture(connection);
+    let placed = fill(&mut traffic, &mut world, &content, connection, 100, cops);
+    let pursued = world.player_participants().next().unwrap();
+    let hosting = pursuit::Hosting {
+        rules: crate::pursuit::tests::rules(),
+        timings: nfs_content::pursuit::EscapeTimings {
+            time_hidden_until_cooldown: 4.0,
+            time_before_cooldown_allowed: 5.0,
+            min_spotted_time: 0.5,
+            max_spotted_time: 3.0,
+            surrender_request_min_time: 5.0,
+            surrender_request_max_time: 7.0,
+            min_surrender_prompt_time: 4.0,
+            bust_time: 4.0,
+            bust_escape_time: 2.0,
+            busting_enabled: false,
+        },
+        wire: wire::Content::new(crate::pursuit::wire::tests::ghosts()).unwrap(),
+    };
+    let mut listener = PlayerListener::new(100);
+    listener.progression = Some(std::sync::Arc::new(
+        crate::progression::Content::from_json(&crate::progression::tests::combined())
+            .unwrap()
+            .with_pursuit(hosting),
+    ));
+    listener.players = world;
+    listener.traffic_population = Some(traffic);
+    let cops = placed.iter().map(|ids| ids.participant).collect();
+    (listener, content, pursued, cops)
+}
+
+fn sighting(listener: &mut PlayerListener, at: u64, cop: u16, pursued: u16) {
+    listener
+        .pursuit
+        .inputs
+        .push((at, Claim::Sighting { cop, pursued }));
+}
+
+/// Only a sighting of a cop the session still has, naming one of its
+/// players, starts a pursuit: a report queued before the traffic retired
+/// its cop (distance, or every cop at a garage entry, both in the same
+/// tick before the pursuit step) starts nothing.
+#[test]
+fn a_sighting_of_a_cop_the_traffic_retired_starts_no_pursuit() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    assert_eq!(
+        starting_sighting(
+            &[
+                (1, Claim::Sighting { cop: 999, pursued }),
+                (
+                    2,
+                    Claim::Sighting {
+                        cop: cops[0],
+                        pursued: 998
+                    }
+                ),
+                (
+                    3,
+                    Claim::Sighting {
+                        cop: cops[0],
+                        pursued
+                    }
+                ),
+            ],
+            &cops,
+            &[pursued],
+        ),
+        Some((cops[0], pursued))
+    );
+    sighting(&mut listener, 1_000, cops[0], pursued);
+    let mut traffic = listener.traffic_population.take().unwrap();
+    traffic
+        .retire_all(&mut listener.players, HOST_SELECTOR as u8, 100)
+        .unwrap();
+    listener.traffic_population = Some(traffic);
+    listener.advance_pursuit(1_050).unwrap();
+    assert!(listener.pursuit.session.is_none());
+    assert!(listener.pursuit_held_cops().is_empty());
+}
+
+/// The creation's cop takes the chase pair and is the only cop held: a
+/// cop spawned after the creation is named by no ghost and stays free
+/// for the distance retirement.
+#[test]
+fn a_pursuit_chases_with_its_cop_and_holds_only_the_cops_its_ghosts_name() {
+    use crate::traffic_content::population::tests::fill;
+    let (mut listener, content, pursued, cops) = hosted(1);
+    sighting(&mut listener, 1_000, cops[0], pursued);
+    listener.advance_pursuit(1_050).unwrap();
+    assert!(listener.pursuit.session.is_some());
+    assert_eq!(
+        listener.pursuit.chasers,
+        BTreeMap::from([(cops[0], PoliceGoals::Chase(pursued))])
+    );
+    let mut traffic = listener.traffic_population.take().unwrap();
+    let later = fill(
+        &mut traffic,
+        &mut listener.players,
+        &content,
+        HOST_SELECTOR as u8,
+        100,
+        1,
+    );
+    listener.traffic_population = Some(traffic);
+    assert_eq!(listener.pursuit_cops().len(), 2);
+    assert_eq!(listener.pursuit_held_cops(), BTreeSet::from([cops[0]]));
+    assert!(!listener.pursuit_held_cops().contains(&later[0].participant));
+}
+
+/// Disabling the lane after a fault deletes the live pursuit's ghosts on
+/// the client and releases its cops.
+#[test]
+fn a_disabled_lane_deletes_its_live_pursuit() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    sighting(&mut listener, 1_000, cops[0], pursued);
+    listener.advance_pursuit(1_050).unwrap();
+    let (_, live, _) = listener.pursuit.session.clone().unwrap();
+    assert_eq!(live.ids.len(), 5);
+    listener.disable_pursuit();
+    assert!(listener.pursuit.session.is_none());
+    assert!(listener.pursuit_held_cops().is_empty());
+    assert!(
+        live.ids
+            .values()
+            .all(|&id| listener.players.objects().get(id).is_none())
+    );
+    sighting(&mut listener, 2_000, cops[0], pursued);
+    listener.advance_pursuit(2_050).unwrap();
+    assert!(listener.pursuit.session.is_none());
+}
+
+/// The goal lists follow the carriers: the creation's cop joins and
+/// chases, every chaser searches at the cooldown and chases at the
+/// re-spot, the outcome resumes the wander pair (released at a bust), and
+/// the end row resumes a released cop.
+#[test]
+fn the_goal_steps_follow_the_official_carriers() {
+    use crate::pursuit::session::ModeCreation;
+    let snapshot = crate::pursuit::Snapshot {
+        values: [0, 0, 4],
+        entries: vec![],
+    };
+    let logic = |ghost, entity, events: &[u32]| Carrier::Logic {
+        ghost,
+        entity,
+        events: events.to_vec(),
+    };
+    let carriers: Vec<(f64, Carrier)> = [
+        Carrier::Create(Ghost::IllegalActivity),
+        Carrier::CreateMode(ModeCreation {
+            pursued: 7,
+            cop: 9,
+            chase_flag: false,
+            snapshot,
+        }),
+        logic(Ghost::Stats, 1, &[8]),
+        logic(Ghost::Stats, 1, &[10]),
+        logic(Ghost::Mode, 5, &[3]),
+        logic(Ghost::Mode, 5, &[1]),
+        Carrier::Delete(Ghost::IllegalActivity),
+        logic(Ghost::Mode, 1, &[47, 48, 50]),
+    ]
+    .into_iter()
+    .map(|c| (1.0, c))
+    .collect();
+    assert_eq!(
+        goal_steps(7, &carriers),
+        [
+            (1, Chasers::Join(9), PoliceGoals::Chase(7)),
+            (2, Chasers::All, PoliceGoals::Search(7)),
+            (3, Chasers::All, PoliceGoals::Chase(7)),
+            (4, Chasers::All, PoliceGoals::Resume),
+            (5, Chasers::All, PoliceGoals::Released),
+            (6, Chasers::Released, PoliceGoals::Resume),
+        ]
+    );
+}

@@ -34,17 +34,28 @@ pub(crate) const RIVAL_KEY_START: u64 = 1 << 40;
 
 /// Police (#409). The official host creates every cop with its car: a
 /// Participant named after a cop persona, an Actor with flags `true, true`,
-/// words `[persona, 1]` and mode 1, a police Crown Victoria and one
-/// LookForLawbreakersGoal `{target 0, flag true}` (outlaw-drag 808.280 row
-/// 40637, cop 2257; the cop signature holds for every cop of the six
-/// captures, police-r4 trace `cop-rows`), then binds it like traffic plus
-/// the Cops sub-level's selector 12 method 0 `[Cops, cop]` (row 40648),
-/// method 1 at its removal. The persona names are the installed
+/// words `[persona, 1]` and mode 1, a police car and its police goals
+/// (outlaw-drag 808.280 row 40637, cop 2257: one LookForLawbreakersGoal
+/// `{target 0, flag true}`; the cop signature holds for every cop of the
+/// six captures, police-r4 trace `cop-rows`), then binds it like traffic
+/// plus the Cops sub-level's selector 12 method 0 `[Cops, cop]` (row
+/// 40648), method 1 at its removal. The persona names are the installed
 /// `layer14_ai_cop_personas_schematic` ones; that word_a 0 names
 /// `SlowCopCrownVic` (15 bytes, as 2257's name) is INFERRED from their
-/// order. NOT MODELLED: the official pool burst at session start, the spawn
-/// and dispatch rules, the player Crown Victoria bundle 340685177 (here the
-/// traffic police bundle the server already registers), and the
+/// order.
+///
+/// DIVERGENCE (a stand-in, not the official cop): the server gives this
+/// signature to the cars of the traffic Crown Victoria bundle below, which
+/// it already registers and delegates. Officially that bundle's cars are
+/// never cops: in MRO, Manu and E1026 they are plain traffic (Actor word_b
+/// 65535, 7-9 byte names; police-r4 trace
+/// `cop-authority/summary-vehicle-bundles.txt`), and every official cop
+/// rides the player Crown Victoria bundle 340685177 or the player Charger
+/// SRT8 bundle on a sub-level the host creates for it (Manu row 152678:
+/// SubLevel content key 340685177, then the cop's vehicle on it). So here
+/// traffic the official host leaves alone becomes cops whose sightings can
+/// start pursuits. NOT MODELLED: the player-bundle cops, the official pool
+/// burst at session start, the spawn and dispatch rules, and the
 /// drivingdataacquisition (4) and drivingstylescoring (10) binds.
 pub const POLICE_BUNDLE: u32 = 1_665_430_855;
 pub const COPS_SCENE: u32 = 1_909_634_446;
@@ -187,6 +198,12 @@ impl Population {
     /// The live cops' participants.
     pub fn cops(&self) -> Vec<u16> {
         self.cars.values().filter_map(|car| car.cop).collect()
+    }
+    /// The spawn key of a live cop, for its goals.
+    pub fn cop_key(&self, cop: u16) -> Option<u64> {
+        self.cars
+            .iter()
+            .find_map(|(&key, car)| (car.cop == Some(cop)).then_some(key))
     }
 
     pub fn count(&self) -> usize {
@@ -559,6 +576,11 @@ impl Population {
             .objects()
             .scene(spline.scene)
             .ok_or(Error::UnknownObject)?;
+        // A cop takes the targetless LookForLawbreakersGoal alone, without
+        // the traffic route goal (cop 2257's shape). INFERRED choice: other
+        // official cops also carry a TrafficGoal on a `D*_Cops` level (Manu
+        // 6866, outlaw-drag row 39386); which shape applies, and whether a
+        // cop without a route goal drives, is untraced.
         let (goal, assigned) = if cops.is_some() {
             world.start_ai_police_goal(connection, persona, key)?
         } else {

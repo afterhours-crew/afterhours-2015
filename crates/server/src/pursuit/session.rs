@@ -36,10 +36,12 @@
 //!   9; E1026 ep3 names 1115
 //!   (reported at 446.851) while two cops alternate and the last report
 //!   (447.052) names 1214, so the choice is untraced. A creation therefore
-//!   needs a host police participant the client can report; the server has
-//!   none (police vehicles NOT MODELLED). The plb comes 0.1-0.4 s before
-//!   the mode officially (the trigger fine between); here both go in the
-//!   creation frame, the gap NOT MODELLED. The Chase flag is false in free roam
+//!   needs a host police participant the client can report (the world
+//!   loop's stand-in cops, `traffic_content::population::POLICE_BUNDLE`).
+//!   The plb comes 0.1-0.4 s before the mode officially (the trigger fine
+//!   between; the host also creates plbs that no mode follows, see
+//!   `net::players::pursuits`); here both go in the creation frame, the
+//!   plb-only stage and the gap NOT MODELLED. The Chase flag is false in free roam
 //!   (drag 41422) and true in MRO ep2 (29293); its meaning is untraced, the
 //!   caller supplies it;
 //! - activation: entity 2 `[36]`, fields 10 false and 12 true, entity 1
@@ -83,9 +85,9 @@
 //! illegalactivityplb fields 17/18 and its selector 9/10 host calls, the
 //! PursuitInfo ghosts and the Cops sublevel PursuitMaps, the CopMap changes
 //! while active outside a re-spot (a cop joining or leaving: Manu 239.389
-//! `[40, 355]`, 779.186 `[355, 15, 19, 671]`), police vehicles and their
-//! goals. The selector 46 method 4 calls are taken and dropped
-//! ([`Taken::NotModelled`]).
+//! `[40, 355]`, 779.186 `[355, 15, 19, 671]`). The police vehicles and
+//! their goals are the caller's (`net::players::pursuits`). The selector
+//! 46 method 4 calls are taken and dropped ([`Taken::NotModelled`]).
 use super::host::{Effect, Host, Offence, Report};
 use super::{Outcome, Output, Pursuit, PursuitResult, Refused, State};
 use nfs_content::pursuit::{Action, Activation, EscapeTimings, HeatRange, Rules};

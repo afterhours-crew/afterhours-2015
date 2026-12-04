@@ -12,16 +12,37 @@
 //! 0.05-0.24 s before the creation and names the creation's cop in 8 of 9
 //! (research note "Pursuit specification - 2026-12-03" §11.7). Which report
 //! starts a pursuit is untraced. INFERRED rule used here: the first report
-//! naming one of this session's cops and one of its players' participants
-//! while no pursuit lives starts one, created inactive with nothing
-//! remembered, at the free-roam heat range of the completed outlaw chapters
-//! (none completed: [`crate::pursuit::free_roam_range`] with 0; the chapter
-//! count is NOT MODELLED). The mode's creation carriers go out in the
-//! report's tick. The rule is contradicted where no pursuit follows a
-//! report: ref-e1026 has 67 reports and 4 creations, among them six reports
-//! of cop 1731 at 547.8-552.1 s and six more 0.8-5.1 s after ep4's
-//! surrender deletion (583.894 s), none starting a pursuit; the host's
-//! decision (the trigger offence) is untraced.
+//! naming a cop the session still has and a participant of one of its
+//! players while no pursuit lives starts one, created inactive with
+//! nothing remembered, at the free-roam heat range of the completed outlaw
+//! chapters (none completed: [`crate::pursuit::free_roam_range`] with 0;
+//! the chapter count is NOT MODELLED). The illegalactivityplb and the mode
+//! go out together in the report's tick.
+//!
+//! Officially the host works in two stages (§11.9, the trigger lead): it
+//! creates an illegalactivityplb 0.11-0.18 s after the first report of
+//! every series naming the human, and the mode follows only sometimes,
+//! after a trigger offence. ref-e1026 (human 362): 436.579 -> plb 2314 at
+//! 436.693, deleted 442.093 with no mode; 442.170 -> plb 2352 at 442.294,
+//! the mode exactly 5.000 s later at 447.294; 547.831 -> plb 2943 at
+//! 547.994, deleted 553.294 with no mode; 580.044 -> plb 3057 at 580.194,
+//! the mode at 580.398; plb 3088 at 583.994, 0.1 s after the surrender
+//! mode's deletion, deleted 590.095 with no mode; 871.810 -> plb 4134 at
+//! 871.992, deleted 876.492. Plb and mode creations: E1026 8/4, Manu 10/8,
+//! MRO 7/6, outlaw-drag 3/2. (Cop 2560's reports at 695.8-699.3 name
+//! participant 108, not the human.) NOT MODELLED: the plb-only stage (a
+//! plb window of about 5 s) and the offence that adds the mode. Without
+//! it every first report starts a whole pursuit, so a report less than
+//! one sighting period (0.87 s) after a pursuit ends starts the next one,
+//! where officially only a plb follows (the surrender case's second
+//! pursuit).
+//!
+//! The cops' goals follow the official lists ([`goal_steps`],
+//! [`nfs_world::replication::players::ai::PoliceGoals`]): the creation's
+//! cop chases, every chasing cop searches at the cooldown, chases again at
+//! a re-spot and wanders with a targetless LookForLawbreakersGoal after
+//! the pursuit. NOT MODELLED: cops joining a chase (CopJoin; E1026 462.793
+//! a second cop takes the chase pair) and cops chasing other participants.
 //!
 //! The client's LOGIC events reached on the live mode (the surrender
 //! request) are the session's logic inputs. A finished pursuit completes the story
@@ -36,13 +57,15 @@
 use super::*;
 use crate::pursuit::{
     self,
-    session::{ClientInput, Ghost, Session, Start},
+    session::{Carrier, ClientInput, Ghost, Session, Start},
     wire,
 };
 use nfs_protocol::world::{
     BitSpan,
     rpc::{Envelope, Limits, RouteProfile},
 };
+use nfs_world::replication::players::ai::PoliceGoals;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The Cops sub-level's selector of the client's sighting report.
 const SIGHTING_SELECTOR: u16 = 4;
@@ -62,8 +85,116 @@ pub(super) enum Claim {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Lane {
     session: Option<(Session, wire::Live, u16)>,
+    /// The cops the live ghosts reference: every cop at the creation (the
+    /// illegalactivityplb's fields 5 and 6; the mode's `[cop, pursued]`)
+    /// and the cops of a later CopMap. Only these are held from the
+    /// traffic's distance retirement.
+    referenced: BTreeSet<u16>,
+    /// The cops on the pursuit's goal lists, with their current list.
+    chasers: BTreeMap<u16, PoliceGoals>,
     inputs: Vec<(u64, Claim)>,
     failed: bool,
+}
+
+impl Lane {
+    /// The cops a live pursuit keeps from the traffic's distance
+    /// retirement: the ones its ghosts reference, not every session cop
+    /// (cops spawned after the creation are named by no ghost).
+    fn held(&self) -> BTreeSet<u16> {
+        if self.session.is_none() {
+            return BTreeSet::new();
+        }
+        self.referenced.clone()
+    }
+
+    /// Stop taking pursuits: the queued inputs go, and the live pursuit is
+    /// handed back for its ghosts' deletion (its referenced cops are kept
+    /// until that succeeds).
+    fn disable(&mut self) -> Option<(Session, wire::Live, u16)> {
+        self.failed = true;
+        self.inputs.clear();
+        self.chasers.clear();
+        self.session.take()
+    }
+}
+
+/// The sighting that starts a pursuit: the first one naming a cop the
+/// session still has (`cops`, after this tick's traffic retirement) and a
+/// participant of one of its players (`players`). A cop retired in the
+/// same tick, or every cop gone at a garage entry, starts nothing.
+fn starting_sighting(inputs: &[(u64, Claim)], cops: &[u16], players: &[u16]) -> Option<(u16, u16)> {
+    inputs.iter().find_map(|(_, claim)| match *claim {
+        Claim::Sighting { cop, pursued } if cops.contains(&cop) && players.contains(&pursued) => {
+            Some((cop, pursued))
+        }
+        _ => None,
+    })
+}
+
+/// Whose goals one carrier changes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Chasers {
+    /// The creation's cop joins the chasers.
+    Join(u16),
+    /// Every chaser.
+    All,
+    /// Every chaser whose goals were released (a bust).
+    Released,
+}
+
+/// The police goal lists a frame's carriers give the cops, in carrier
+/// order, after the carrier at the same index (official rows):
+///
+/// - the mode's creation: its cop chases the pursued (outlaw-drag row
+///   41422, E1026 row 23014; E1026 ep4 one frame later, row 30049);
+/// - the cooldown (pursuitstatsplb entity 1 `[8]`): every chaser searches
+///   (outlaw-drag rows 44062 and 49550, E1026 row 24064);
+/// - the re-spot (pursuitstatsplb `[10]`): every chaser chases again
+///   (outlaw-drag row 44151, one frame after the `[10]` at row 44145;
+///   here in its frame);
+/// - the outcome (mode entity 5): evaded and surrendered resume the wander
+///   pair (E1026 row 30173 with the code 2; row 24599, one frame before
+///   the code 3, here in its frame); busted releases every goal (MRO row
+///   30927);
+/// - the end row (the illegalactivityplb's deletion): a released cop takes
+///   the wander pair (MRO 621.047 row 31563, 0.1 s before the end row of
+///   621.147). INFERRED: that the MRO wander pair is the busting cop's.
+fn goal_steps(pursued: u16, carriers: &[(f64, Carrier)]) -> Vec<(usize, Chasers, PoliceGoals)> {
+    use pursuit::Outcome;
+    let mut steps = Vec::new();
+    for (n, (_, carrier)) in carriers.iter().enumerate() {
+        let step = match carrier {
+            Carrier::CreateMode(mode) => {
+                Some((Chasers::Join(mode.cop), PoliceGoals::Chase(pursued)))
+            }
+            Carrier::Logic {
+                ghost: Ghost::Stats,
+                entity: 1,
+                events,
+            } => match events.as_slice() {
+                [8] => Some((Chasers::All, PoliceGoals::Search(pursued))),
+                [10] => Some((Chasers::All, PoliceGoals::Chase(pursued))),
+                _ => None,
+            },
+            Carrier::Logic {
+                ghost: Ghost::Mode,
+                entity: 5,
+                events,
+            } => match events.as_slice() {
+                [code] if *code == Outcome::Busted as u32 => {
+                    Some((Chasers::All, PoliceGoals::Released))
+                }
+                [_] => Some((Chasers::All, PoliceGoals::Resume)),
+                _ => None,
+            },
+            Carrier::Delete(Ghost::IllegalActivity) => {
+                Some((Chasers::Released, PoliceGoals::Resume))
+            }
+            _ => None,
+        };
+        steps.extend(step.map(|(who, goals)| (n, who, goals)));
+    }
+    steps
 }
 
 fn route(body: BitSpan<'_>) -> Option<(Vec<u16>, u16, u32)> {
@@ -252,13 +383,9 @@ impl PlayerListener {
     }
 
     /// The cops a live pursuit keeps from the traffic's distance
-    /// retirement: every session cop while a pursuit lives (its plb names
-    /// the cops at its creation).
-    pub(super) fn pursuit_held_cops(&self) -> std::collections::BTreeSet<u16> {
-        if self.pursuit.session.is_none() {
-            return Default::default();
-        }
-        self.pursuit_cops().into_iter().collect()
+    /// retirement: the ones its ghosts reference ([`Lane::held`]).
+    pub(super) fn pursuit_held_cops(&self) -> BTreeSet<u16> {
+        self.pursuit.held()
     }
 
     /// Delete a live pursuit's ghosts at once, with no outcome, when the
@@ -267,10 +394,25 @@ impl PlayerListener {
     /// entry or a map travel is untraced (research note section 7); no
     /// result is reported.
     pub(super) fn abandon_pursuit(&mut self) -> Result<(), replication::Error> {
-        let Some(hosting) = self.pursuit_hosting() else {
+        let Some((_, live, pursued)) = self.pursuit.session.clone() else {
             return Ok(());
         };
-        let Some((_, mut live, pursued)) = self.pursuit.session.clone() else {
+        self.delete_pursuit_ghosts(live, pursued)?;
+        tracing::info!(pursued, "pursuit abandoned: the player left the world");
+        self.pursuit.session = None;
+        self.pursuit.referenced.clear();
+        self.pursuit.chasers.clear();
+        self.pursuit.inputs.clear();
+        Ok(())
+    }
+
+    /// Delete the ghosts of a pursuit in one transaction.
+    fn delete_pursuit_ghosts(
+        &mut self,
+        mut live: wire::Live,
+        pursued: u16,
+    ) -> Result<(), replication::Error> {
+        let Some(hosting) = self.pursuit_hosting() else {
             return Ok(());
         };
         let mut players = self.players.clone();
@@ -296,17 +438,30 @@ impl PlayerListener {
             )?;
         }
         let entries = traffic::ai_entries(out.records, &[], out.calls, out.deleted)?;
-        tracing::info!(pursued, "pursuit abandoned: the player left the world");
         self.players = players;
-        self.pursuit.session = None;
-        self.pursuit.inputs.clear();
         self.queue_entries(entries);
         Ok(())
     }
 
+    /// Stop hosting pursuits after a fault: the live pursuit's ghosts are
+    /// deleted on the client, with no outcome, so that its cops are no
+    /// longer held. If even the deletion fails, the pursuit stays recorded
+    /// and its referenced cops stay held: the state refuses to remove a
+    /// participant a ghost still references.
     pub(in crate::net) fn disable_pursuit(&mut self) {
-        self.pursuit.failed = true;
-        self.pursuit.inputs.clear();
+        let Some((session, live, pursued)) = self.pursuit.disable() else {
+            return;
+        };
+        match self.delete_pursuit_ghosts(live.clone(), pursued) {
+            Ok(()) => self.pursuit.referenced.clear(),
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "disabled pursuit's ghosts not deleted; its cops stay held"
+                );
+                self.pursuit.session = Some((session, live, pursued));
+            }
+        }
     }
 
     pub(in crate::net) fn advance_pursuit(
@@ -329,10 +484,10 @@ impl PlayerListener {
         let carriers;
         match &mut lane.session {
             None => {
-                let Some((cop, pursued)) = inputs.iter().find_map(|(_, claim)| match claim {
-                    Claim::Sighting { cop, pursued } => Some((*cop, *pursued)),
-                    _ => None,
-                }) else {
+                // The traffic advanced first in this tick: a cop it retired
+                // (distance, or every cop at a garage entry) is gone here.
+                let participants: Vec<u16> = players.player_participants().collect();
+                let Some((cop, pursued)) = starting_sighting(&inputs, &cops, &participants) else {
                     self.pursuit = lane;
                     return Ok(());
                 };
@@ -392,7 +547,9 @@ impl PlayerListener {
                 .player_participants()
                 .filter(|p| !cops.contains(p))
                 .collect();
-            for (at, carrier) in &carriers {
+            let steps = goal_steps(*pursued, &carriers);
+            let population = self.traffic_population.as_ref();
+            for (n, (at, carrier)) in carriers.iter().enumerate() {
                 hosting.wire.apply(
                     &mut players,
                     live,
@@ -405,10 +562,51 @@ impl PlayerListener {
                     carrier,
                     &mut out,
                 )?;
+                match carrier {
+                    Carrier::Create(Ghost::IllegalActivity) => {
+                        lane.referenced.extend(cops.iter().copied());
+                    }
+                    Carrier::CreateMode(mode) => {
+                        lane.referenced.insert(mode.cop);
+                    }
+                    Carrier::CopMap(map) => lane
+                        .referenced
+                        .extend(map.iter().copied().filter(|p| cops.contains(p))),
+                    _ => {}
+                }
+                for &(_, who, goals) in steps.iter().filter(|(at, ..)| *at == n) {
+                    let targets: Vec<u16> = match who {
+                        Chasers::Join(cop) => vec![cop],
+                        Chasers::All => lane.chasers.keys().copied().collect(),
+                        Chasers::Released => lane
+                            .chasers
+                            .iter()
+                            .filter(|&(_, &g)| g == PoliceGoals::Released)
+                            .map(|(&cop, _)| cop)
+                            .collect(),
+                    };
+                    for cop in targets {
+                        let Some(key) = population.and_then(|p| p.cop_key(cop)) else {
+                            lane.chasers.remove(&cop);
+                            continue;
+                        };
+                        let changes = players.set_ai_police_goals(
+                            HOST_SELECTOR as u8,
+                            self.persona,
+                            key,
+                            goals,
+                        )?;
+                        out.records.extend(changes.records);
+                        out.deleted.extend(changes.deleted);
+                        lane.chasers.insert(cop, goals);
+                    }
+                }
             }
             if session.finished() {
                 tracing::info!("pursuit ghosts deleted");
                 lane.session = None;
+                lane.referenced.clear();
+                lane.chasers.clear();
             }
         }
         if out.records.is_empty() && out.calls.is_empty() && out.deleted.is_empty() {

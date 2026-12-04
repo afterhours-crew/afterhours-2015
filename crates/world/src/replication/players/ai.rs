@@ -11,6 +11,28 @@ pub const MAX_AI: usize = 128;
 mod goals;
 pub use goals::GoalChanges;
 
+/// A cop's official goal lists around a pursuit (#409), each replacing the
+/// last ([`Players::set_ai_police_goals`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PoliceGoals {
+    /// ChaseTargetGoal and LookForLawbreakersGoal `{target, flag false}`:
+    /// the cop of a pursuit's creation (outlaw-drag row 41422: 2380 serial
+    /// 4 and 2382 serial 5 on target 401, the targetless 2260 deleted;
+    /// E1026 row 23014; E1026 ep4 one frame after, row 30049) and every
+    /// chasing cop at a re-spot (outlaw-drag 875.982 row 44151).
+    Chase(u16),
+    /// SearchFindTargetGoal, SearchGotoGoal and LookForLawbreakersGoal
+    /// `{target, flag false}`: every chasing cop at the cooldown
+    /// (outlaw-drag rows 44062 and 49550, E1026 row 24064).
+    Search(u16),
+    /// WanderGoal `[false, false, true]` and LookForLawbreakersGoal `{0,
+    /// true}`: a chasing cop after the pursuit (E1026 rows 24599 evaded and
+    /// 30173 surrendered; MRO row 31563 after the bust).
+    Resume,
+    /// No goal: the chase pair deleted at a bust (MRO 608.949 row 30927).
+    Released,
+}
+
 /// Installed serializer ordinals, supplied by content preparation. They are
 /// distinct from RPC selector numbers and allocated scene ghost IDs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -726,11 +748,18 @@ impl Players {
         })
     }
 
-    /// Attach the police goal of a cop created with its car: a
-    /// LookForLawbreakersGoal with no target and its flag set, the cop's only
-    /// goal (official outlaw-drag 808.280 row 40637: cop 2257, Actor 2258,
-    /// vehicle 2259 and LookForLawbreakersGoal 2260 `{target 0, flag true}`
-    /// in one row, the actor naming `[2260]` in the bind row 40648).
+    /// Attach the police goal of a cop created with its car: one
+    /// LookForLawbreakersGoal with no target and its flag set (official
+    /// outlaw-drag 808.280 row 40637: cop 2257, Actor 2258, vehicle 2259 and
+    /// LookForLawbreakersGoal 2260 `{target 0, flag true}` in one row, the
+    /// actor naming `[2260]` in the bind row 40648).
+    ///
+    /// Both official shapes exist: cop 2257 has this goal only, while Manu
+    /// cop 6866 (row 152657: TrafficGoal 6869 on bundle 68 plus LFL 6870,
+    /// actor `[6869, 6870]`) and the outlaw-drag cop of row 39386
+    /// (TrafficGoal 2076 plus LFL 2077) also have a patrol route. Which
+    /// shape the host chooses, and whether a cop without a route goal drives
+    /// at all, is untraced; the caller's choice of this shape is INFERRED.
     pub fn start_ai_police_goal(
         &mut self,
         connection: u8,
@@ -749,6 +778,71 @@ impl Players {
                 Update::LookForLawbreakersGoal,
             )
         })
+    }
+
+    /// Replace a cop's goals with one of the official police goal lists
+    /// ([`PoliceGoals`]), with consecutive allocation serials; the old goals
+    /// are deleted ([`Self::replace_ai_goals`]).
+    pub fn set_ai_police_goals(
+        &mut self,
+        connection: u8,
+        persona: u64,
+        key: u64,
+        goals: PoliceGoals,
+    ) -> Result<GoalChanges, Error> {
+        use crate::replication::target_goal::{
+            Chase, LookForLawbreakers, SearchFindTarget, SearchGoto,
+        };
+        let look = |target, flag| {
+            (
+                Initial::LookForLawbreakersGoal(LookForLawbreakers {
+                    allocation_serial: 0,
+                    target,
+                    flag,
+                }),
+                Update::LookForLawbreakersGoal,
+            )
+        };
+        let list = match goals {
+            PoliceGoals::Chase(target) => vec![
+                (
+                    Initial::ChaseTargetGoal(Chase {
+                        allocation_serial: 0,
+                        target,
+                    }),
+                    Update::ChaseTargetGoal,
+                ),
+                look(target, false),
+            ],
+            PoliceGoals::Search(target) => vec![
+                (
+                    Initial::SearchFindTargetGoal(SearchFindTarget {
+                        allocation_serial: 0,
+                        target,
+                    }),
+                    Update::SearchFindTargetGoal,
+                ),
+                (
+                    Initial::SearchGotoGoal(SearchGoto {
+                        allocation_serial: 0,
+                    }),
+                    Update::SearchGotoGoal,
+                ),
+                look(target, false),
+            ],
+            PoliceGoals::Resume => vec![
+                (
+                    Initial::WanderGoal(wander::Initial {
+                        allocation_serial: 0,
+                        flags: [false, false, true],
+                    }),
+                    Update::WanderGoal,
+                ),
+                look(0, true),
+            ],
+            PoliceGoals::Released => vec![],
+        };
+        self.replace_ai_goals(connection, persona, key, list, None)
     }
 
     fn start_ai_goal(
@@ -1505,10 +1599,6 @@ mod tests {
         );
     }
 
-    /// A cop's official goal lists (#409, outlaw-drag): patrol TrafficGoal +
-    /// LookForLawbreakers with consecutive serials (row 39386: 2076 serial
-    /// 44, 2077 serial 45), the chase pair at the pursuit (row 41422) and the
-    /// search triple at the cooldown (row 44062), each replacing the last.
     /// Official outlaw-drag row 40637: a cop created with its car carries one
     /// LookForLawbreakersGoal `{target 0, flag true}` at the next allocation
     /// serial, and its actor names it.
@@ -1540,6 +1630,10 @@ mod tests {
         );
     }
 
+    /// A cop's official goal lists (#409, outlaw-drag): patrol TrafficGoal +
+    /// LookForLawbreakers with consecutive serials (row 39386: 2076 serial
+    /// 44, 2077 serial 45), the chase pair at the pursuit (row 41422) and the
+    /// search triple at the cooldown (row 44062), each replacing the last.
     #[test]
     fn police_goal_lists_replace_each_other_with_consecutive_serials() {
         use crate::replication::target_goal::{
@@ -1636,6 +1730,87 @@ mod tests {
         let released = world.replace_ai_goals(1, 100, 1, vec![], None).unwrap();
         assert_eq!(released.deleted, search.goals);
         assert!(search.goals.iter().all(|g| world.objects.get(*g).is_none()));
+    }
+
+    /// The pursuit goal lists (E1026 ep3 rows 23014, 24064 and 24599): the
+    /// cop's targetless LFL gives way to the chase pair at the creation
+    /// (serials 5 and 6 after 4), the search triple at the cooldown and the
+    /// wander `[false, false, true]` plus targetless LFL after the pursuit;
+    /// each list deletes the last and the actor names the new one.
+    #[test]
+    fn a_cop_takes_the_official_pursuit_goal_lists_in_turn() {
+        use crate::replication::target_goal::{Chase, LookForLawbreakers, SearchFindTarget};
+        let mut world = world();
+        let (car, content) = car();
+        let spawned = world
+            .spawn_ai_vehicle(1, 100, request(1), car, &content)
+            .unwrap()
+            .unwrap();
+        world.goal_allocation_serial = 3;
+        let (patrol, _) = world.start_ai_police_goal(1, 100, 1).unwrap();
+        let racer = spawned.ids.participant;
+        let initial = |c: &GoalChanges| {
+            c.records
+                .iter()
+                .filter_map(|r| r.initial.clone())
+                .collect::<Vec<_>>()
+        };
+        let named = |c: &GoalChanges| {
+            matches!(&c.records.last().unwrap().update,
+                Update::Actor(a) if a.references_a.as_deref() == Some(&c.goals[..]))
+        };
+        let chase = world
+            .set_ai_police_goals(1, 100, 1, PoliceGoals::Chase(racer))
+            .unwrap();
+        assert_eq!(chase.deleted, [patrol.id]);
+        assert_eq!(
+            initial(&chase),
+            [
+                Initial::ChaseTargetGoal(Chase {
+                    allocation_serial: 5,
+                    target: racer
+                }),
+                Initial::LookForLawbreakersGoal(LookForLawbreakers {
+                    allocation_serial: 6,
+                    target: racer,
+                    flag: false
+                }),
+            ]
+        );
+        assert!(named(&chase));
+        let search = world
+            .set_ai_police_goals(1, 100, 1, PoliceGoals::Search(racer))
+            .unwrap();
+        assert_eq!(search.deleted, chase.goals);
+        assert_eq!(search.goals.len(), 3);
+        assert!(matches!(
+            initial(&search)[0],
+            Initial::SearchFindTargetGoal(SearchFindTarget { target, .. }) if target == racer
+        ));
+        let resumed = world
+            .set_ai_police_goals(1, 100, 1, PoliceGoals::Resume)
+            .unwrap();
+        assert_eq!(resumed.deleted, search.goals);
+        assert_eq!(
+            initial(&resumed),
+            [
+                Initial::WanderGoal(wander::Initial {
+                    allocation_serial: 10,
+                    flags: [false, false, true]
+                }),
+                Initial::LookForLawbreakersGoal(LookForLawbreakers {
+                    allocation_serial: 11,
+                    target: 0,
+                    flag: true
+                }),
+            ]
+        );
+        assert!(named(&resumed));
+        let released = world
+            .set_ai_police_goals(1, 100, 1, PoliceGoals::Released)
+            .unwrap();
+        assert_eq!(released.deleted, resumed.goals);
+        assert!(released.goals.is_empty());
     }
 
     #[test]

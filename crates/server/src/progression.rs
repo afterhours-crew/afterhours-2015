@@ -379,8 +379,11 @@ impl Content {
     /// so a session restored with the opener already completed runs the
     /// delay from its first tick; officially the gate opens on the opener's
     /// in-session completion edge (Manu Easy: FMVGate active at login,
-    /// StyleFMV01 completed at 122.981 s, the delay's invitation at
-    /// 303.001 s); a restored open gate is untraced.
+    /// StyleFMV01 completed at 122.981 s; at 303.001 s the invitation
+    /// `outlaw_01_pho_invitefmv_01` and the next objective's activation,
+    /// selector 177 method 0 row 15000; FMVGate's completion, selector 178
+    /// method 2 row 15005, at 303.095 s. 122.981 + 180 = 302.981, so the
+    /// 180 s fit holds within 0.12 s); a restored open gate is untraced.
     pub(crate) fn timer_objective(
         &self,
         id: u64,

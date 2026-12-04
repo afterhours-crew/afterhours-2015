@@ -41,7 +41,7 @@ fn kinds(names: &str) -> Vec<Kind> {
 
 /// The official kinds (outlaw-drag ep2) with constructed channel targets on
 /// two small scenes.
-fn ghosts() -> Ghosts {
+pub(crate) fn ghosts() -> Ghosts {
     let asset = |type_id, local_index| Asset {
         bundle: 48,
         type_id,
@@ -126,7 +126,7 @@ fn ghosts() -> Ghosts {
 
 /// A world with the Gameplay scene and the Cops sub-level, a pursued player
 /// and a second participant standing in for the cop.
-fn world() -> (Players, u16, u16) {
+pub(crate) fn world() -> (Players, u16, u16) {
     let mut world = Players::default();
     let mut participants = Vec::new();
     for connection in [1, 2] {
