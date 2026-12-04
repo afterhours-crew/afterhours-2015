@@ -691,6 +691,7 @@ pub(crate) fn event() -> Event {
         scene_notifications: vec![5],
         game_mode_notifications: FLAGS.to_vec(),
         dnf_timeout: 80.,
+        drag: None,
     }
 }
 
@@ -1984,4 +1985,299 @@ fn the_touge_family_follows_its_official_creations() {
         ScoreOrder::AwardFirst
     );
     assert_eq!(touge.record_completion(), RecordCompletion::Constant(0));
+}
+
+/// The drag pre-race anchors resolve from the authored graph in the shape of
+/// the installed `dragracegamemode` (component numbers of drag_race_001 in
+/// the comments): the intro spawner completes into a state whose AI filter
+/// sends AI to their start-area choice and humans to their pre-game state;
+/// the human's pre-game state completes into its start-area choice; one
+/// triggered transition from two start-countdown states enters the
+/// countdown; the false-start state is the updateable state completing into
+/// the DNF state, entered by one triggered transition from the start-area
+/// and lane-approach states. A changed shape is refused, never guessed.
+#[test]
+fn drag_pre_race_anchors_resolve_from_the_authored_graph() {
+    use nfs_content::events::lifecycle::{
+        Endpoint, State as Authored, StateConfiguration, StateKind, Transition,
+        TransitionConfiguration, TransitionKind,
+    };
+    let end = |serializer| Endpoint {
+        serializer,
+        port: 0,
+    };
+    let state = |serializer, kind| Authored {
+        serializer,
+        kind,
+        configuration: StateConfiguration::Default,
+        handles_marked_for_delete: false,
+        send_rpc_to_client: true,
+    };
+    let transition = |serializer, kind, sources: &[usize], target: usize| Transition {
+        serializer,
+        kind,
+        sources: sources.iter().map(|&s| end(s)).collect(),
+        target: Some(end(target)),
+        configuration: TransitionConfiguration::Default,
+    };
+    let mut drag = event();
+    let intro = drag
+        .sequences
+        .iter_mut()
+        .find(|s| s.layout.blueprint == request::INTRO_SEQUENCE)
+        .unwrap();
+    intro.layout.blueprint = Family::Drag.intro_sequence().into();
+    let spawner = intro.spawner.unwrap();
+    let states = resolve_states(&drag).unwrap();
+    let (countdown, dnf_state) = (states[&State::Countdown], states[&State::DnfState]);
+    let lifecycle = &mut drag.game_mode.lifecycle;
+    lifecycle
+        .transitions
+        .retain(|t| !(t.kind == TransitionKind::Completed && t.sources == [end(spawner)]));
+    // c168, c155, c99, c100, c112, c133, c158, two lane approaches c102/c96.
+    let [
+        done,
+        pregame,
+        ai,
+        select,
+        start,
+        ai_start,
+        failed,
+        lane,
+        ai_lane,
+    ] = [300, 301, 302, 303, 304, 305, 306, 307, 308];
+    for s in [done, pregame, ai, select, start, ai_start, lane, ai_lane] {
+        lifecycle.states.push(state(s, StateKind::GameMode));
+    }
+    lifecycle.states.push(state(failed, StateKind::Updateable));
+    lifecycle.transitions.extend([
+        transition(400, TransitionKind::Completed, &[spawner], done),
+        Transition {
+            configuration: TransitionConfiguration::AiFilter {
+                manager: category_property(),
+                human_target: Some(end(pregame)),
+            },
+            ..transition(401, TransitionKind::AiFilter, &[done], ai)
+        },
+        transition(402, TransitionKind::Completed, &[pregame], select),
+        transition(
+            403,
+            TransitionKind::Triggered,
+            &[start, ai_start],
+            countdown,
+        ),
+        transition(
+            404,
+            TransitionKind::Triggered,
+            &[lane, ai_lane, ai, select, pregame],
+            failed,
+        ),
+        transition(405, TransitionKind::Completed, &[failed], dnf_state),
+    ]);
+    // The spawned logics' channels (installed drag_race_001: c99/c100
+    // selectstartvolume to c96/c101 and c102/c103, waitparticipanttostartarea
+    // to c95/c145, aigotozone to c94, aidoburnoutplb to c106, the in-place
+    // RPM minigame in c112; waitforburnout to c75/c134 or back to the
+    // approach, the ready logics in c75/c134, the check logics held by the
+    // adapter #201 states).
+    use nfs_content::events::drag::{
+        DragRace, Held, SOURCE_STATE, Spawned, TARGET_STATE, ZONE_TARGETS, Zone,
+    };
+    let [
+        ai_goto1,
+        ai_goto2,
+        goto1,
+        goto2,
+        burn1,
+        burn2,
+        ai_burn,
+        arrived,
+        ready1,
+        ready2,
+    ] = [320, 321, 322, 323, 324, 325, 326, 327, 328, 329];
+    let spawned = |blueprint: &str, occurrence, state, links: &[(u32, usize)]| Spawned {
+        blueprint: blueprint.into(),
+        occurrence,
+        state,
+        links: links.to_vec(),
+    };
+    let [z1, z2] = ZONE_TARGETS;
+    drag.drag = Some(DragRace {
+        zones: [
+            Zone {
+                point: [0.; 3],
+                filter: 310,
+            },
+            Zone {
+                point: [10., 0., 0.],
+                filter: 311,
+            },
+        ],
+        spawned: vec![
+            spawned(
+                "gameplay/selectstartvolume",
+                0,
+                ai,
+                &[(z1, ai_goto1), (z2, ai_goto2), (SOURCE_STATE, ai)],
+            ),
+            spawned(
+                "gameplay/selectstartvolume",
+                1,
+                select,
+                &[(z1, goto1), (z2, goto2), (SOURCE_STATE, select)],
+            ),
+            spawned(
+                "levels/genesis01/waitparticipanttostartarea",
+                0,
+                goto1,
+                &[(TARGET_STATE, burn1), (SOURCE_STATE, goto1)],
+            ),
+            spawned(
+                "levels/genesis01/waitparticipanttostartarea",
+                1,
+                goto2,
+                &[(TARGET_STATE, burn2), (SOURCE_STATE, goto2)],
+            ),
+            spawned(
+                "gameplay/waitforburnout",
+                0,
+                burn1,
+                &[(TARGET_STATE, ready1), (TARGET_STATE, goto1)],
+            ),
+            spawned(
+                "gameplay/waitforburnout",
+                1,
+                burn2,
+                &[(TARGET_STATE, goto2), (TARGET_STATE, ready2)],
+            ),
+            spawned("dragracehumanreadylogic", 0, ready1, &[]),
+            spawned("dragracehumanreadylogic", 1, ready2, &[]),
+            spawned(
+                "gameplay/aigotozone",
+                0,
+                ai_goto1,
+                &[(TARGET_STATE, ai_burn), (SOURCE_STATE, ai_goto1)],
+            ),
+            spawned(
+                "gameplay/aigotozone",
+                1,
+                ai_goto2,
+                &[(TARGET_STATE, ai_burn), (SOURCE_STATE, ai_goto2)],
+            ),
+            spawned(
+                "gameplay/gamemodes/aidoburnoutplb",
+                0,
+                ai_burn,
+                &[(TARGET_STATE, arrived), (SOURCE_STATE, ai_burn)],
+            ),
+            spawned("levels/genesis01/inplacerpmminigame", 0, start, &[]),
+        ],
+        held: [
+            "gameplay/dragracechecklocalplayerplb",
+            "gameplay/fpptoippconverterlogic",
+        ]
+        .map(|blueprint| Held {
+            blueprint: blueprint.into(),
+            occurrence: 0,
+            states: vec![select, goto1, burn1, ready1, goto2, ready2],
+        })
+        .to_vec(),
+    });
+    let resolved = resolve_drag_states(&drag, &states).unwrap();
+    assert_eq!(
+        resolved,
+        DragStates {
+            intro_done: done,
+            human_pregame: pregame,
+            ai_select: ai,
+            human_select: select,
+            start: [start, ai_start],
+            false_start: failed,
+            false_start_sources: vec![lane, ai_lane, ai, select, pregame],
+            lanes: DragLanes {
+                points: [[0.; 3], [10., 0., 0.]],
+                filters: [310, 311],
+                human_select_logic: 1,
+                human_goto: [goto1, goto2],
+                human_wait_logic: [0, 1],
+                human_burnout: [burn1, burn2],
+                burnout_logic: [0, 1],
+                human_ready: [ready1, ready2],
+                ready_logic: [0, 1],
+                check_states: vec![select, goto1, burn1, ready1, goto2, ready2],
+                ai_goto: [ai_goto1, ai_goto2],
+                ai_burnout: ai_burn,
+                ai_arrived: arrived,
+                human_start: start,
+                ai_start,
+                rpm_logic: 0,
+            },
+        }
+    );
+    // Every lane link is required: a logic whose bound channel does not
+    // name its spawning state, or a missing logic, refuses the mode.
+    for missing in 0..12 {
+        let mut broken = drag.clone();
+        broken.drag.as_mut().unwrap().spawned.remove(missing);
+        assert!(
+            resolve_drag_states(&broken, &states).is_err(),
+            "logic {missing}"
+        );
+    }
+    let mut foreign = drag.clone();
+    foreign.drag.as_mut().unwrap().spawned[2].links[1] = (SOURCE_STATE, goto2);
+    assert!(resolve_drag_states(&foreign, &states).is_err());
+    // A burnout logic needs exactly its two targets, and the check logics
+    // one shared set of holding states.
+    let mut single = drag.clone();
+    single.drag.as_mut().unwrap().spawned[4].links.remove(1);
+    assert!(resolve_drag_states(&single, &states).is_err());
+    let mut split = drag.clone();
+    split.drag.as_mut().unwrap().held[1].states.pop();
+    assert!(resolve_drag_states(&split, &states).is_err());
+    let mut unheld = drag.clone();
+    unheld.drag.as_mut().unwrap().held.clear();
+    assert!(resolve_drag_states(&unheld, &states).is_err());
+    let mut none = drag.clone();
+    none.drag = None;
+    assert_eq!(resolve_drag_states(&none, &states), Err(Error::Unsupported));
+    // Each anchor is required: removing its transition refuses the mode.
+    for serializer in [400, 401, 402, 403, 404, 405] {
+        let mut broken = drag.clone();
+        broken
+            .game_mode
+            .lifecycle
+            .transitions
+            .retain(|t| t.serializer != serializer);
+        assert!(
+            resolve_drag_states(&broken, &states).is_err(),
+            "transition {serializer}"
+        );
+    }
+    // A second countdown entry is ambiguous.
+    let mut twice = drag.clone();
+    twice.game_mode.lifecycle.transitions.push(transition(
+        406,
+        TransitionKind::Triggered,
+        &[select, ai],
+        countdown,
+    ));
+    assert_eq!(
+        resolve_drag_states(&twice, &states),
+        Err(Error::DuplicateObject)
+    );
+    // The AI filter must name the human's state.
+    let mut unfiltered = drag;
+    for t in &mut unfiltered.game_mode.lifecycle.transitions {
+        if t.serializer == 401 {
+            t.configuration = TransitionConfiguration::AiFilter {
+                manager: category_property(),
+                human_target: None,
+            };
+        }
+    }
+    assert_eq!(
+        resolve_drag_states(&unfiltered, &states),
+        Err(Error::Unsupported)
+    );
 }

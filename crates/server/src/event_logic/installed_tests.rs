@@ -415,7 +415,8 @@ fn opening_story_events_prepare_with_their_own_result_reporters() {
 }
 
 /// Every authored event of the playable families prepares: the last
-/// refusal (drifttrial_025_pres) pays its channels now. Refusal isolation
+/// refusal (drifttrial_025_pres) pays its channels now, and the five drags
+/// run their pre-race (181 = 176 + drag_race_001..005). Refusal isolation
 /// (an `Err` per event becomes a `Refusal`, the batch continues) has no
 /// installed case left to exercise.
 #[test]
@@ -428,7 +429,7 @@ fn every_authored_playable_event_prepares() {
     assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
     assert_eq!(
         prepared.contents().count(),
-        190,
+        195,
         "of {} authored",
         all.len()
     );
@@ -731,9 +732,13 @@ fn drift_contest_score_links_resolve_the_scene_curves_and_player_set() {
 /// The drift intro holds the car with handbrake, throttle and brake, then
 /// releases the handbrake when its timeline reaches 6.0 s (official drift
 /// trial 023 and contest 029: the switch 5.99-6.0 s after the intro's
-/// creation). The race intro drives to its waypoint instead.
+/// creation). The drag intro holds the car on its handbrake alone and never
+/// switches (installed `dragraceintrosequence` object 90; official drags
+/// keep one ScriptedInputGoal per participant from the intro's creation to
+/// its deletion, outlaw-drag 1046.503-1057.282 s). The race intro drives to
+/// its waypoint instead.
 #[test]
-fn the_drift_intro_switches_its_scripted_inputs_on_its_timeline() {
+fn the_cinematic_intros_hold_their_scripted_inputs_on_their_timelines() {
     let Some(mut installed) = installed() else {
         return;
     };
@@ -745,6 +750,10 @@ fn the_drift_intro_switches_its_scripted_inputs_on_its_timeline() {
         (
             "gameplay/gamemodes/driftcontest_029_nar",
             "gameplay/sequences/driftintrosequence",
+        ),
+        (
+            "gameplay/gamemodes/drag_race_001",
+            "gameplay/sequences/dragraceintrosequence",
         ),
         (
             "gameplay/gamemodes/sprint_race_007",
@@ -770,34 +779,50 @@ fn the_drift_intro_switches_its_scripted_inputs_on_its_timeline() {
             .find(|s| s.layout.blueprint == intro)
             .unwrap();
         let Some(scripted) = &sequence.scripted else {
-            assert!(!intro.contains("drift"), "{id}");
+            assert!(!intro.contains("drift") && !intro.contains("drag"), "{id}");
             assert!(sequence.goto.is_some(), "{id}");
             continue;
         };
-        let held = nfs_content::events::Controls {
-            throttle: 1.,
-            steering: 0.,
-            brake: 1.,
-            handbrake: 1.,
-            use_nos: false,
-        };
-        assert_eq!(scripted.first, held, "{id}");
-        assert_eq!(
-            scripted.second,
-            nfs_content::events::Controls {
-                handbrake: 0.,
-                ..held
-            },
-            "{id}"
-        );
-        assert_eq!(scripted.switch_ms, 6_000, "{id}");
-        assert_eq!(
-            scripted.states,
-            [(intro.to_owned(), 95), (intro.to_owned(), 96)],
-            "{id}"
-        );
-        // Both states are serializers of the sequence the host calls.
-        for (asset, object) in &scripted.states {
+        let mut states = vec![&scripted.first_state];
+        if intro.contains("drag") {
+            assert_eq!(
+                scripted.first,
+                nfs_content::events::Controls {
+                    throttle: 0.,
+                    steering: 0.,
+                    brake: 0.,
+                    handbrake: 1.,
+                    use_nos: false,
+                },
+                "{id}"
+            );
+            assert_eq!(scripted.first_state, (intro.to_owned(), 90), "{id}");
+            assert_eq!(scripted.switch, None, "{id}");
+        } else {
+            let held = nfs_content::events::Controls {
+                throttle: 1.,
+                steering: 0.,
+                brake: 1.,
+                handbrake: 1.,
+                use_nos: false,
+            };
+            assert_eq!(scripted.first, held, "{id}");
+            let switch = scripted.switch.as_ref().unwrap();
+            assert_eq!(
+                switch.controls,
+                nfs_content::events::Controls {
+                    handbrake: 0.,
+                    ..held
+                },
+                "{id}"
+            );
+            assert_eq!(switch.at_ms, 6_000, "{id}");
+            assert_eq!(scripted.first_state, (intro.to_owned(), 95), "{id}");
+            assert_eq!(switch.state, (intro.to_owned(), 96), "{id}");
+            states.push(&switch.state);
+        }
+        // Every state is a serializer of the sequence the host calls.
+        for (asset, object) in states {
             assert!(
                 sequence
                     .layout
@@ -859,4 +884,270 @@ fn every_touge_variant_prepares_with_holding_and_placement_tiers() {
     assert_eq!(tiers("touge_002")[0], (8_000, 19_500));
     assert_eq!(tiers("touge_010_nar")[0], (7_000, 18_000));
     assert_eq!(tiers("touge_002_nar")[0], (12_000, 29_250));
+}
+
+/// Every installed drag (drag_race_001..005) compiles through the shared
+/// preparation, binds, resolves its lifecycle, pre-race anchors and lanes,
+/// and is offered. The anchors' and lanes' selectors are the official
+/// ones (E1285 #1792 publication; the same in outlaw-drag 001 #3864):
+/// intro done s165, FirstHumanPreGame s153, AISelectStartArea s99,
+/// HumanSelectStartArea s100, StartCountDown s112, AIStartCountDown s131,
+/// countdown s3, waypoints s7, DNF s8, finish s62, outro s57, result
+/// reporting s54, final s5, the root's secondary state s139, wait-for-AI
+/// s49 and spawn-AI s50.
+#[test]
+fn every_drag_compiles_resolves_its_pre_race_and_lanes_and_is_offered() {
+    use super::{Content, Family, State, selector};
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let ids = installed.family(super::request::DRAG_MODE);
+    assert_eq!(
+        ids,
+        (1..=5)
+            .map(|n| format!("gameplay/gamemodes/drag_race_00{n}"))
+            .collect::<Vec<_>>()
+    );
+    // A catalog needs one offered event; the sprint is prepared beside them.
+    let sprint = "gameplay/gamemodes/sprint_race_007";
+    let mut batch: Vec<_> = ids.iter().map(String::as_str).collect();
+    batch.push(sprint);
+    let prepared = installed.prepare(&batch);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let mut offered: Vec<_> = prepared
+        .contents()
+        .map(|c| c.event().game_mode_id.clone())
+        .collect();
+    offered.sort();
+    let mut expected = ids.clone();
+    expected.push(sprint.to_owned());
+    assert_eq!(offered, expected);
+    for id in &ids {
+        let entry = installed
+            .roster
+            .iter()
+            .find(|e| &e.id == id)
+            .unwrap()
+            .clone();
+        let context = super::request::event(&entry).unwrap();
+        let resolved = installed.index.event_request(&context).unwrap();
+        let event = installed.index.event(&resolved).unwrap();
+        let content = Content::new(
+            event,
+            super::DRAG_WALL.into(),
+            nfs_services::speedwall::Layout::TimeRep,
+        )
+        .unwrap();
+        assert_eq!(content.family(), Family::Drag, "{id}");
+        assert_eq!(content.score_order(), super::ScoreOrder::RepFirst, "{id}");
+        assert_eq!(
+            content.record_completion(),
+            super::RecordCompletion::Constant(0),
+            "{id}"
+        );
+        let layout = content.game_mode_layout();
+        let s = |field: usize| selector(layout, field).unwrap();
+        let drag = content.drag_states().unwrap();
+        assert_eq!(
+            [
+                s(drag.intro_done),
+                s(drag.human_pregame),
+                s(drag.ai_select),
+                s(drag.human_select),
+                s(drag.start[0]),
+                s(drag.start[1]),
+            ],
+            [165, 153, 99, 100, 112, 131],
+            "{id}"
+        );
+        for (state, official) in [
+            (State::Countdown, 3),
+            (State::Waypoints, 7),
+            (State::Dnf, 8),
+            (State::Finish, 62),
+            (State::ResultReporting, 54),
+            (State::Final, 5),
+            (State::Main, 139),
+            (State::WaitForAi, 49),
+            (State::AiSpawned, 50),
+            (State::Positions, 69),
+            (State::LocalPosition, 70),
+        ] {
+            assert_eq!(s(content.state(state)), official, "{id} {state:?}");
+        }
+        assert_eq!(
+            s(content.spawner("gameplay/sequences/wanderoutro").unwrap()),
+            57,
+            "{id}"
+        );
+        assert_eq!(
+            s(content
+                .spawner("gameplay/sequences/dragraceintrosequence")
+                .unwrap()),
+            159,
+            "{id}"
+        );
+        // The false-start rule: dragracefailedstartstate's updateable state,
+        // entered from the start-area and lane-approach states, completing
+        // into the DNF state (80 s DNF transition on the waypoints state).
+        let layout_field = &layout.fields[drag.false_start];
+        assert_eq!(
+            (layout_field.asset.as_str(), layout_field.class.as_str()),
+            (
+                "gameplay/gamemodes/dragracefailedstartstate",
+                "UpdateableParticipantStateEntityData"
+            ),
+            "{id}"
+        );
+        let mut sources: Vec<_> = drag.false_start_sources.iter().map(|&f| s(f)).collect();
+        sources.sort_unstable();
+        // HumanGoToZone1/2 s102/s103, AIGoToZone1/2 s96/s101, the two
+        // select states s99/s100, FirstHumanPreGame s153, and #76/#78
+        // (s150/s149, not seen in any decode).
+        assert_eq!(sources, [96, 99, 100, 101, 102, 103, 149, 150, 153], "{id}");
+        assert_eq!(content.event().dnf_timeout, 80., "{id}");
+        // Lanes (E1285 and outlaw-drag 001 publications): filters s126/s127,
+        // HumanGoToZone1/2 s102/s103, HumanWaitForBurnoutState1/2 s95/s143,
+        // AIGoToZone1/2 s96/s101, AIWaitForBurnoutEnd s94, AIArrived s106.
+        let lanes = &drag.lanes;
+        assert_eq!(
+            [
+                s(lanes.filters[0]),
+                s(lanes.filters[1]),
+                s(lanes.human_goto[0]),
+                s(lanes.human_goto[1]),
+                s(lanes.human_burnout[0]),
+                s(lanes.human_burnout[1]),
+                s(lanes.ai_goto[0]),
+                s(lanes.ai_goto[1]),
+                s(lanes.ai_burnout),
+                s(lanes.ai_arrived),
+                s(lanes.human_start),
+                s(lanes.ai_start),
+            ],
+            [126, 127, 102, 103, 95, 143, 96, 101, 94, 106, 112, 131],
+            "{id}"
+        );
+        // HumansReady1/2 s114/s134 (robyn 003 2550.528, E1285 4117.137).
+        // The check logics' adapter holds zone 1's burnout state, not zone
+        // 2's (robyn keeps them through its burnout; E1285 deletes them),
+        // both ready states and the human start-countdown state (adapter
+        // #201's StartCountDownState #63).
+        assert_eq!(
+            [s(lanes.human_ready[0]), s(lanes.human_ready[1])],
+            [114, 134],
+            "{id}"
+        );
+        let held = |state: usize| lanes.check_states.contains(&state);
+        assert_eq!(
+            [
+                held(lanes.human_burnout[0]),
+                held(lanes.human_burnout[1]),
+                held(lanes.human_ready[0]),
+                held(lanes.human_ready[1]),
+                held(lanes.human_start),
+            ],
+            [true, false, true, true, true],
+            "{id}"
+        );
+        // The zones are the start boxes the scene binds: district02
+        // drag_race_001's two `dragrace_startbox` references (layer0 #8 and
+        // #10), 12.7 m apart; every drag's two zones lie side by side.
+        let gap = (0..3)
+            .map(|k| (lanes.points[0][k] - lanes.points[1][k]).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        assert!((4. ..20.).contains(&gap), "{id} zones {gap} m apart");
+        if id == "gameplay/gamemodes/drag_race_001" {
+            assert_eq!(
+                lanes.points,
+                [
+                    [548.0897, 112.01462, -643.4777],
+                    [547.834, 112.01312, -630.7783]
+                ]
+            );
+        }
+        // Placement tiers from the reward prefabs beside the start area. A
+        // one-opponent drag lost is last place, the "other" tier.
+        let tiers = content
+            .event()
+            .placement_rewards
+            .unwrap_or_else(|| panic!("{id} has no placement tiers"));
+        assert_eq!(tiers[0], content.event().rewards, "{id}");
+        let lost = content
+            .rewards_for_finish(super::Finish {
+                position: 2,
+                participants: 2,
+                race_ms: 30_000,
+                score: None,
+            })
+            .unwrap();
+        assert_eq!(lost, tiers[3], "{id}");
+        if id == "gameplay/gamemodes/drag_race_001" {
+            // RepLevel 5 (IntEntityData #26) selects each IntHub's input 0
+            // (CompareIntRange 0..10), the non-narrative factor 1.0:
+            // cashrewarddragrace 2000/1000/750/500, reprewarddragrace
+            // 9000/7000/5000/1500 (installed interface defaults).
+            let rewards = |cash, rep| nfs_content::events::Rewards { cash, rep };
+            assert_eq!(
+                tiers,
+                [
+                    rewards(2_000, 9_000),
+                    rewards(1_000, 7_000),
+                    rewards(750, 5_000),
+                    rewards(500, 1_500)
+                ]
+            );
+        }
+    }
+}
+
+/// The drag mode's tutorial Boolean (`DragRace_Parameters` 0x68528f59,
+/// forwarded from `levels/genesis01/dragraces` through
+/// `levels/genesis01/events` into the gameplay scene) is the seen value of
+/// `tutoriallogic_dragracevoice` (layer34 #220), the one tutorial whose result
+/// reporter takes the drag category and sets it on a reported result
+/// (installed: Reported 89858563 -> Bool SetTrue -> seen accessor).
+#[test]
+fn the_drag_tutorial_boolean_is_the_drag_voice_tutorial_set_by_a_drag_result() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let seen = installed.index.drag_tutorial_seen().unwrap();
+    let tutorials = installed.index.tutorials().unwrap();
+    let drag: Vec<_> = tutorials.iter().filter(|t| t.seen == seen).collect();
+    assert_eq!(drag.len(), 1, "{seen}");
+    assert_eq!(
+        drag[0].blueprint,
+        "gameplay/tutorial/tutoriallogic_dragracevoice"
+    );
+    assert_eq!(seen, 220);
+    let entry = installed
+        .roster
+        .iter()
+        .find(|e| e.id == "gameplay/gamemodes/drag_race_001")
+        .unwrap()
+        .clone();
+    let context = super::request::event(&entry).unwrap();
+    let resolved = installed.index.event_request(&context).unwrap();
+    let category = installed.index.event(&resolved).unwrap().categories;
+    assert!(!drag[0].reported.is_disjoint(&category), "{category:?}");
+    // No other tutorial is set by a reported result.
+    let reported: Vec<_> = tutorials
+        .iter()
+        .filter(|t| !t.reported.is_empty())
+        .map(|t| t.blueprint.as_str())
+        .collect();
+    assert_eq!(reported, ["gameplay/tutorial/tutoriallogic_dragracevoice"]);
+    let content = crate::tutorials::Content::prepare(&mut installed.index).unwrap();
+    assert_eq!(content.drag_done(&Default::default()), Some(false));
+    assert_eq!(
+        content.drag_done(
+            &[crate::persistent::key(
+                "gameplay/tutorial/tutoriallogic_dragracevoice"
+            )]
+            .into()
+        ),
+        Some(true)
+    );
 }

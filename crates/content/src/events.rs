@@ -29,6 +29,7 @@ pub mod ai;
 pub mod awards;
 pub mod bounds;
 pub mod discovery;
+pub mod drag;
 pub mod intro;
 mod invitations;
 pub mod lifecycle;
@@ -204,16 +205,25 @@ pub struct Controls {
 }
 
 /// A cinematic intro's scripted inputs: the controls of the state its
-/// participants enter at the start, those of the state one timeline event
-/// moves them to, that event's time after the start, and the two states'
-/// objects (installed `driftintrosequence`: objects 95 and 96, handbrake 1
-/// then 0 at 6000 ms).
+/// participants enter at the start and that state's object, and the
+/// timeline switch to a second state when the intro has one (installed
+/// `driftintrosequence`: objects 95 and 96, handbrake 1 then 0 at 6000 ms;
+/// `dragraceintrosequence`: object 90 only, handbrake 1, no switch).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Scripted {
     pub first: Controls,
-    pub second: Controls,
-    pub switch_ms: u32,
-    pub states: [(String, usize); 2],
+    pub first_state: (String, usize),
+    pub switch: Option<Switch>,
+}
+
+/// The one timeline event that moves a scripted intro's participants to its
+/// second state: that state's controls, the event's time after the start
+/// and the state's object.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Switch {
+    pub controls: Controls,
+    pub at_ms: u32,
+    pub state: (String, usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -292,6 +302,10 @@ pub struct Event {
     pub game_mode_notifications: Vec<(u32, usize)>,
     /// The game mode's DNF transition time-out, in seconds.
     pub dnf_timeout: f32,
+    /// A drag mode.s start zones and state-spawned logics; None for the
+    /// other families.
+    #[serde(default)]
+    pub drag: Option<drag::DragRace>,
 }
 
 /// The Events scene's invitation-availability output. Its threshold is authored
@@ -1032,6 +1046,17 @@ impl AssetIndex {
             )
         })
         .transpose()?;
+        // A drag's tiers come from the reward prefabs beside its start area
+        // (`rewards::drag_extract`), which the drag mode does not reference.
+        let placement_rewards = match placement_rewards {
+            None if gm_name == drag::MODE => Some(rewards::drag_extract(
+                &mut graph,
+                &scene_nodes,
+                &instance_site,
+                rewards,
+            )?),
+            tiers => tiers,
+        };
         let trial = rewards::trial_cash_channel(&gm_name)
             .map(|channel| rewards::trial_rewards(&mut graph, &gm_binding, channel, rewards))
             .transpose()?;
@@ -1447,6 +1472,7 @@ impl AssetIndex {
             }
         }
         let mut game_mode_logics = Vec::new();
+        let mut gm_spawners = Vec::new();
         let mut award_values = BTreeMap::new();
         for name in &request.game_mode_logics {
             let spawners = spawner_for(&mut graph, &gm_nodes, name, &|_| true)?;
@@ -1465,6 +1491,7 @@ impl AssetIndex {
                     let targets = bind(&mut graph, &refs, &fields[0].0, spawner, &rules)?;
                     award_values = awards::bound_values(&mut graph, &refs, targets, &gm_binding)?;
                 }
+                gm_spawners.push((name.to_lowercase(), occurrence, spawner.clone()));
                 game_mode_logics.push(spawned(
                     &mut graph,
                     &mut scenes,
@@ -1575,6 +1602,9 @@ impl AssetIndex {
         phase("invitations");
         let restart = restart::destinations(&mut graph, &instance_site)?;
         phase("restart");
+        let drag = (gm_name == drag::MODE)
+            .then(|| drag::extract(&mut graph, &gm_fields, &gm_index, &gm_binding, &gm_spawners))
+            .transpose()?;
         Ok(Event {
             award_values,
             ai,
@@ -1600,6 +1630,7 @@ impl AssetIndex {
             scene_notifications,
             game_mode_notifications,
             dnf_timeout,
+            drag,
         })
     }
     /// The SpeedWall category of a game-mode ID: the `CategoryName` of the SpeedWall

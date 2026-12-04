@@ -220,6 +220,7 @@ fn spawners_yield_channel_seen_gate_notification_and_accept() {
                 accept: Some(1234),
                 context: None,
                 distance: None,
+                reported: Default::default(),
             },
             Tutorial {
                 blueprint: "gameplay/tutorial/b".into(),
@@ -230,6 +231,7 @@ fn spawners_yield_channel_seen_gate_notification_and_accept() {
                 accept: None,
                 context: None,
                 distance: None,
+                reported: Default::default(),
             },
             Tutorial {
                 blueprint: "gameplay/tutorial/c".into(),
@@ -240,6 +242,7 @@ fn spawners_yield_channel_seen_gate_notification_and_accept() {
                 accept: Some(77),
                 context: None,
                 distance: None,
+                reported: Default::default(),
             },
         ]
     );

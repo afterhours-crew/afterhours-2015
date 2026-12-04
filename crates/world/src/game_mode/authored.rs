@@ -34,6 +34,11 @@ pub struct Instance {
     pub waypoints: Vec<(u16, u16)>,
     /// States containing this participant when the creation is published.
     pub members: BTreeSet<usize>,
+    /// Authored values of property and query fields by serializer, where a
+    /// mode has them (the drag mode's synced start delays and its first
+    /// sorter query, official E1285 #1792). Unlisted fields carry the empty
+    /// form: no value, a false RPC Boolean, no query result.
+    pub values: std::collections::BTreeMap<usize, Initial>,
 }
 
 impl Blueprint {
@@ -60,6 +65,10 @@ impl Blueprint {
                         | Kind::RpcGuid
                         | Kind::RpcSet64
                         | Kind::RpcEventOutroPlayers
+                        | Kind::FloatProperty
+                        | Kind::BoolProperty
+                        | Kind::RpcBool
+                        | Kind::RpcOptionalReferenceI32
                 )
             })
         {
@@ -101,11 +110,18 @@ impl Blueprint {
         }
         let mut initial = Vec::with_capacity(self.profile.kinds().len());
         let mut updates = Vec::with_capacity(self.profile.kinds().len());
+        // RPC selectors number the RPC-bearing fields only: a property field
+        // takes none (official E1285 drag mode: c171 is selector 168 after
+        // two synced floats and a synced Boolean).
+        let mut selector = 0u16;
         for (index, kind) in self.profile.kinds().iter().enumerate() {
             let rpc = Rpc {
-                selector: index as u16,
+                selector,
                 serial: Serial::new(1).expect("fresh lifetime"),
             };
+            if !matches!(kind, Kind::FloatProperty | Kind::BoolProperty) {
+                selector += 1;
+            }
             let field = match kind {
                 Kind::GameModeRoot => Initial::GameModeRoot(Box::new(GameModeRoot {
                     value: self.bus_count,
@@ -159,6 +175,31 @@ impl Blueprint {
                 Kind::RpcGuid => Initial::RpcGuid { rpc, guid: None },
                 Kind::RpcSet64 => Initial::RpcSet64(rpc),
                 Kind::RpcEventOutroPlayers => Initial::RpcEventOutroPlayers(rpc),
+                Kind::FloatProperty => match instance.values.get(&index) {
+                    Some(v @ Initial::FloatProperty(_)) => v.clone(),
+                    None => Initial::FloatProperty(None),
+                    Some(_) => return Err(Error::TypeMismatch),
+                },
+                Kind::BoolProperty => match instance.values.get(&index) {
+                    Some(v @ Initial::BoolProperty(_)) => v.clone(),
+                    None => Initial::BoolProperty(None),
+                    Some(_) => return Err(Error::TypeMismatch),
+                },
+                Kind::RpcBool => match instance.values.get(&index) {
+                    Some(Initial::RpcBool { value, .. }) => Initial::RpcBool { rpc, value: *value },
+                    None => Initial::RpcBool { rpc, value: false },
+                    Some(_) => return Err(Error::TypeMismatch),
+                },
+                Kind::RpcOptionalReferenceI32 => match instance.values.get(&index) {
+                    Some(Initial::RpcOptionalReferenceI32 { value, .. }) => {
+                        if value.is_some_and(|(id, _)| !valid((id, 0))) {
+                            return Err(Error::Bound);
+                        }
+                        Initial::RpcOptionalReferenceI32 { rpc, value: *value }
+                    }
+                    None => Initial::RpcOptionalReferenceI32 { rpc, value: None },
+                    Some(_) => return Err(Error::TypeMismatch),
+                },
                 _ => return Err(Error::Unsupported),
             };
             initial.push(field);
@@ -167,6 +208,8 @@ impl Blueprint {
             updates.push(Some(match kind {
                 Kind::RpcSet64 => Update::Set64(Some(Set64 { entries: None })),
                 Kind::RpcEventOutroPlayers => Update::EventOutroPlayers(Some(None)),
+                Kind::FloatProperty => Update::FloatProperty(None),
+                Kind::BoolProperty => Update::BoolProperty(None),
                 _ => Update::Noop,
             }));
         }
@@ -218,7 +261,101 @@ mod tests {
             laps: 1,
             waypoints: vec![(35, 20)],
             members: BTreeSet::from([3]),
+            values: Default::default(),
         }
+    }
+    /// The drag mode (official E1285 #1792): property fields take no RPC
+    /// selector, so the RPCs after its synced floats and Boolean keep the
+    /// RPC-bearing count (c171 is selector 168); its authored values and
+    /// the empty forms survive the wire.
+    #[test]
+    fn property_and_query_fields_keep_rpc_selectors_and_values() {
+        let b = Blueprint::new(
+            Asset {
+                bundle: 2,
+                type_id: 6,
+                local_index: 1,
+            },
+            3,
+            2,
+            &[
+                Kind::GameModeRoot,
+                Kind::FloatProperty,
+                Kind::FloatProperty,
+                Kind::BoolProperty,
+                Kind::RpcBool,
+                Kind::RpcOptionalReferenceI32,
+                Kind::RpcOptionalReferenceI32,
+                Kind::RpcReferences,
+            ],
+        )
+        .unwrap();
+        let rpc = |selector| Rpc {
+            selector,
+            serial: Serial::new(1).unwrap(),
+        };
+        let c = b
+            .creation(
+                Instance {
+                    values: std::collections::BTreeMap::from([
+                        (1, Initial::FloatProperty(Some(4f32.to_bits()))),
+                        (
+                            5,
+                            Initial::RpcOptionalReferenceI32 {
+                                rpc: rpc(0),
+                                value: Some((42, 0)),
+                            },
+                        ),
+                    ]),
+                    members: BTreeSet::from([7]),
+                    ..instance()
+                },
+                |_| unreachable!(),
+            )
+            .unwrap();
+        let first = c.body.initial.as_ref().unwrap();
+        assert_eq!(
+            first[1..],
+            [
+                Initial::FloatProperty(Some(4f32.to_bits())),
+                Initial::FloatProperty(None),
+                Initial::BoolProperty(None),
+                Initial::RpcBool {
+                    rpc: rpc(1),
+                    value: false
+                },
+                Initial::RpcOptionalReferenceI32 {
+                    rpc: rpc(2),
+                    value: Some((42, 0))
+                },
+                Initial::RpcOptionalReferenceI32 {
+                    rpc: rpc(3),
+                    value: None
+                },
+                Initial::RpcReferences {
+                    rpc: rpc(4),
+                    references: vec![42]
+                },
+            ]
+        );
+        let bits = c.body.encode(b.profile()).unwrap();
+        assert_eq!(
+            Body::decode(bits.span(), b.profile(), true).unwrap().body,
+            c.body
+        );
+        // A value of another kind is refused.
+        assert_eq!(
+            b.creation(
+                Instance {
+                    values: std::collections::BTreeMap::from([(3, Initial::FloatProperty(None))]),
+                    members: BTreeSet::from([7]),
+                    ..instance()
+                },
+                |_| unreachable!(),
+            )
+            .unwrap_err(),
+            Error::TypeMismatch
+        );
     }
     #[test]
     fn authored_initial_state_and_live_context_survive_wire_encoding() {

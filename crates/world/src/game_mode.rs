@@ -37,6 +37,16 @@ pub enum Arguments {
         value: u32,
         flag: bool,
     },
+    /// [`Arguments::VolumeEntry`] followed by the four bits the call's byte
+    /// alignment would otherwise leave zero, in wire order: a template for
+    /// calls whose official form sets them (the drag lane filter enables,
+    /// `0011`). Their meaning, and whether the client reads them, is not
+    /// traced.
+    VolumeEntryTail {
+        value: u32,
+        flag: bool,
+        tail: [bool; 4],
+    },
     /// Event-info collector method 0: position and membership in the active
     /// standings. Clearing membership removes the participant from the client's
     /// event-info service; it is not padding after the position.
@@ -119,6 +129,15 @@ impl Call {
                     return Err(Error::Shape);
                 }
                 payload.put(value.into(), 32).put(u64::from(flag), 1);
+            }
+            Arguments::VolumeEntryTail { value, flag, tail } => {
+                if self.method != 0 || self.reference.is_none() {
+                    return Err(Error::Shape);
+                }
+                payload.put(value.into(), 32).put(u64::from(flag), 1);
+                for bit in tail {
+                    payload.put(u64::from(bit), 1);
+                }
             }
             Arguments::EventPosition { position, active } => {
                 // The collector's initial-state snapshot stores positions in

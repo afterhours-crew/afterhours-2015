@@ -116,6 +116,78 @@ fn volume_entries_encode_a_word_and_boolean_before_alignment() {
     }
 }
 
+/// The drag lane filter enable as the official host sends it (E1285
+/// 4105.939 s127 m0 a37 `0000000000000000000000000000000000011`): the tail
+/// fills the four bits the plain entry leaves to alignment, so the
+/// arguments stay 37 bits.
+#[test]
+fn volume_entries_with_a_tail_set_the_bits_before_alignment() {
+    let official = "0000000000000000000000000000000000011";
+    let (refs, selector, method, args) = route(
+        &call(
+            0,
+            Some(351),
+            Arguments::VolumeEntryTail {
+                value: 0,
+                flag: false,
+                tail: [false, false, true, true],
+            },
+        )
+        .encode()
+        .unwrap(),
+    );
+    assert_eq!((refs, selector, method), (vec![1503, 351], 7, 0));
+    let bits: String = args.iter().map(|&b| if b { '1' } else { '0' }).collect();
+    assert_eq!(bits, official);
+    // The plain entry leaves those bits zero.
+    let (_, _, _, plain) = route(
+        &call(
+            0,
+            Some(351),
+            Arguments::VolumeEntry {
+                value: 0,
+                flag: false,
+            },
+        )
+        .encode()
+        .unwrap(),
+    );
+    assert_eq!(plain.len(), 37);
+    assert!(plain.iter().all(|b| !b));
+    let (_, _, _, args) = route(
+        &call(
+            0,
+            Some(351),
+            Arguments::VolumeEntryTail {
+                value: 0x8000_0001,
+                flag: true,
+                tail: [true, false, false, false],
+            },
+        )
+        .encode()
+        .unwrap(),
+    );
+    assert_eq!(
+        (word(&args, 0), args[32], &args[33..]),
+        (0x8000_0001, true, &[true, false, false, false][..])
+    );
+    for (method, reference) in [(1, Some(351)), (0, None)] {
+        assert_eq!(
+            call(
+                method,
+                reference,
+                Arguments::VolumeEntryTail {
+                    value: 0,
+                    flag: false,
+                    tail: [false; 4],
+                },
+            )
+            .encode(),
+            Err(Error::Shape)
+        );
+    }
+}
+
 #[test]
 fn event_positions_include_membership_before_alignment_padding() {
     // A word-only payload has the same byte size, but its zero padding tells

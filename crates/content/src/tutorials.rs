@@ -80,6 +80,12 @@ pub struct Tutorial {
     pub context: Option<Context>,
     /// A server driven-distance check (accelerate).
     pub distance: Option<Distance>,
+    /// The game-mode categories whose reported participant result sets the
+    /// seen value: a server `ParticipantResultReporterEntityData` whose
+    /// Reported event (89858563) sets the server Bool that the logic's seen
+    /// accessor writes (installed `tutoriallogic_dragracevoice`: the drag
+    /// category; empty for every other tutorial).
+    pub reported: BTreeSet<u32>,
 }
 
 /// A server `ParticipantContextReporter` feeding a server CompareBool that
@@ -326,6 +332,7 @@ impl AssetIndex {
                 accept: None,
                 context: None,
                 distance: None,
+                reported: BTreeSet::new(),
             });
         }
         let mut volumes = vec![];
@@ -362,6 +369,7 @@ impl AssetIndex {
             let nodes = graph.read(Site::root(&tutorial.blueprint))?;
             tutorial.context = context(&mut graph, &nodes, &network)?;
             tutorial.distance = distance::distance(&mut graph, &nodes, &network)?;
+            tutorial.reported = reported(&mut graph, &nodes)?;
             let mut accept = nodes
                 .iter()
                 .filter(|n| n.object.class == "EventSyncEntityData")
@@ -435,6 +443,76 @@ fn context<S: Source>(
         }
     }
     Ok(found)
+}
+
+/// Reported-result writers of the logic's seen value: a server
+/// `BoolEntityData` whose `Value` feeds a `BoolParticipantPropertyAccessor`
+/// and whose SetTrue (0xa4253151) a `ParticipantResultReporterEntityData`'s
+/// Reported event drives; the union of those reporters' categories.
+fn reported<S: Source>(graph: &mut Graph<S>, nodes: &[Node]) -> Result<BTreeSet<u32>, Error> {
+    const ACCESSOR: &str = "BoolParticipantPropertyAccessorEntityData";
+    const RESULT_REPORTER: &str = "ParticipantResultReporterEntityData";
+    const VALUE: u32 = crate::events::values::name("Value");
+    const SET_TRUE: u32 = 0xa425_3151;
+    const REPORTED: u32 = 89_858_563;
+    let mut out = BTreeSet::new();
+    for accessor in nodes.iter().filter(|n| n.object.class == ACCESSOR) {
+        for source in graph.property_sources(&accessor.site, VALUE)? {
+            let object = graph.object(&source.site)?;
+            if object.class != "BoolEntityData" || !server(&object) {
+                continue;
+            }
+            for (reporter, event) in graph.event_sources(&source.site, SET_TRUE)? {
+                if event == REPORTED && class(graph, &reporter)? == RESULT_REPORTER {
+                    let categories = crate::events::intro::results::categories(graph, &reporter)?;
+                    if categories.is_empty() {
+                        return Err(bad("tutorial result reporter categories"));
+                    }
+                    out.extend(categories);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The tutorial Boolean the drag mode reads when the human enters its start
+/// area (`DragRace_Parameters` link [`DRAG_TUTORIAL_LINK`], published by
+/// `dragracetuningparameters` in `levels/genesis01/dragraces`, forwarded by
+/// `levels/genesis01/events` and bound in the gameplay scene to a
+/// `layer34_tutorial_schematic` seen property): the object index of that
+/// seen property, which one tutorial's spawner predicate tests (installed
+/// `tutoriallogic_dragracevoice`, #220). FloatHub #57 of the mode starts the
+/// race 30 s after the start areas instead of 20 s while it is false.
+pub const DRAG_TUTORIAL_LINK: u32 = 0x6852_8f59;
+const EVENTS_SCENE: &str = "levels/genesis01/events";
+impl AssetIndex {
+    pub fn drag_tutorial_seen(&mut self) -> Result<usize, Error> {
+        let mut graph = Graph::new(&mut self.assets);
+        let nodes = graph.read(Site::root(GAMEPLAY))?;
+        let mut found = Vec::new();
+        for node in nodes.iter().filter(|n| {
+            n.object.class == "SubWorldReferenceObjectData"
+                && n.site.parents.is_empty()
+                && n.object
+                    .fields
+                    .get("BundleName")
+                    .and_then(Value::as_str)
+                    .is_some_and(|b| b.eq_ignore_ascii_case(EVENTS_SCENE))
+        }) {
+            for target in graph.link_targets(&node.site, DRAG_TUTORIAL_LINK)? {
+                if target.site.key.0.eq_ignore_ascii_case(LAYER)
+                    && class(&mut graph, &target.site)? == PROPERTY
+                {
+                    found.push(target.site.key.1);
+                }
+            }
+        }
+        let [seen] = found.as_slice() else {
+            return Err(bad("drag tutorial property"));
+        };
+        Ok(*seen)
+    }
 }
 
 /// The scene of a location volume reached through a sub-world reference,
