@@ -365,6 +365,28 @@ impl Content {
         }
         Ok(values)
     }
+    /// Tests: the value of the synchronized serializer field `serializer`
+    /// (the replicated field index) in `session`.
+    #[cfg(test)]
+    pub(crate) fn synced_value(
+        &self,
+        which: Which,
+        session: &Session,
+        serializer: usize,
+    ) -> Option<Value> {
+        let field = self
+            .fields(which)
+            .ok()?
+            .iter()
+            .find(|f| f.serializer == serializer)?;
+        session
+            .read(Port {
+                node: field.node,
+                field: synced::OUT,
+            })
+            .ok()
+            .flatten()
+    }
     /// Attach the item definitions (stock vehicle figures).
     pub fn with_items(mut self, items: Arc<nfs_world::items::InventoryCatalog>) -> Self {
         self.items = Some(items);

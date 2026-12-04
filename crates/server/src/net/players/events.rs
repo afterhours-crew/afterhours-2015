@@ -56,6 +56,7 @@ mod reporting;
 mod restart;
 mod speedwall;
 mod teardown;
+pub(super) mod touge;
 
 /// Client logic events on entity 1 of the named object (E995).
 const START: u32 = 12_645_288;
@@ -147,6 +148,9 @@ enum Logic {
     Outro,
     /// The drift families' score logic.
     Score,
+    /// The touge's holding state logic, from the human's line crossing to
+    /// the holding timer's end.
+    Holding,
 }
 impl Logic {
     /// The blueprint this family creates for the logic, or None when the
@@ -165,6 +169,7 @@ impl Logic {
             Self::Awards => (names::AWARDS, 0),
             Self::Outro => (family.results_logic(), 0),
             Self::Score => (family.score_logic()?, 0),
+            Self::Holding => (family.holds_at_line().then_some(names::TOUGE_HOLDING)?, 0),
         })
     }
     /// The listed logics this family creates, in order.
@@ -266,6 +271,8 @@ struct Race {
     ai: Option<ai::Grid>,
     /// A drift contest's top-three standings, from the score logic's creation.
     standings: Option<drift::Standings>,
+    /// A touge's holding state, from the first line crossing on.
+    holding: Option<touge::Holding>,
     /// Whether the game mode's start fire went to its telemetry logic.
     telemetry_started: bool,
     /// The human's route goal and the pacing group, with the opponents'
@@ -481,6 +488,10 @@ struct Out {
     story: Vec<crate::net::items::story::Request>,
     /// Participants whose Restart was chosen in this pass.
     restarted: Vec<u16>,
+    /// Participants whose race logics this pass created (the countdown
+    /// frame): a previous event's retired driving-style totals are dropped
+    /// with the commit, so they can never be presented for this race.
+    raced: Vec<u16>,
     // Clone only when a presentation lifecycle changes; commit with the world
     // and output queues so a rejected batch cannot lose or duplicate roles.
     logic_ghosts: Option<BTreeMap<u16, BTreeMap<u16, u16>>>,
@@ -1115,13 +1126,43 @@ impl PlayerListener {
                 .iter()
                 .filter(|(_, e)| {
                     e.race.as_ref().is_some_and(|r| {
-                        r.phase == Phase::Racing && r.finish.is_none() && r.standings.is_some()
+                        r.phase == Phase::Racing
+                            && r.finish.is_none()
+                            && r.standings.is_some()
+                            && r.logics.contains_key(&Logic::Score)
                     })
                 })
                 .map(|(p, _)| *p)
                 .collect();
             for participant in contests {
                 self.event_contest_standings(&players, &mut state, participant, &mut out)?;
+            }
+            // A touge ends when its holding timer runs out: everyone is placed
+            // by score (`touge::event_touge_end`).
+            let held: Vec<u16> = state
+                .entries
+                .iter()
+                .filter(|(_, e)| {
+                    e.race.as_ref().is_some_and(|r| {
+                        r.phase == Phase::Racing
+                            && r.exit.is_none()
+                            && r.finish.is_none()
+                            && r.holding.as_ref().is_some_and(|h| now_ms >= h.due_ms)
+                    })
+                })
+                .map(|(p, _)| *p)
+                .collect();
+            for participant in held {
+                let content = state.content(&catalog, participant)?;
+                self.event_touge_end(
+                    content,
+                    &mut players,
+                    &mut state,
+                    participant,
+                    now_ms,
+                    &mut out,
+                    &mut completions,
+                )?;
             }
             // A drift contest ends when its timer runs out: everyone is ranked
             // by score (official 029: Waypoints m1 for all at EventTime).
@@ -1361,6 +1402,13 @@ impl PlayerListener {
         self.scene_membership = scene_membership.session;
         self.published_membership = scene_membership.published;
         self.event_state = state;
+        // A new race's driving-style logic may reuse the ghost of the last
+        // event's retired one; its banked totals must not stand in for the
+        // new session's (`event_banked_properties`) when that session has not
+        // started by the finish.
+        for participant in &out.raced {
+            self.scoring_state.retired_event.remove(participant);
+        }
         self.world_volumes = world_volumes;
         self.activity_inside
             .retain(|(p, s), _| self.world_volumes.member(*p, *s));
@@ -2212,7 +2260,22 @@ impl PlayerListener {
             .remove(0);
         let game_mode = gm_record.id;
         let mut creations = Vec::new();
-        let first = Logic::present(content.family(), &[Logic::Sound, Logic::Intro]);
+        // A touge's participant set is created with the intro and goes at
+        // its end (official MRO runs 1-6, outlaw touge 002 and Amy touge 010:
+        // addsetparticipantnoevent beside genericintroparticipantlogic in
+        // the mode's frame, deleted with it in the countdown frame); the
+        // other families create theirs in the countdown frame (E1288 R5).
+        // Their order inside the frame is not grounded: MRO (88.639 s) and
+        // outlaw (80.498 s) send the set first, Amy touge 010 (1932.399 s)
+        // the intro's participant logic first; this host sends the set first.
+        let first = if content.family().holds_at_line() {
+            Logic::present(
+                content.family(),
+                &[Logic::Sound, Logic::AddSet(0), Logic::Intro],
+            )
+        } else {
+            Logic::present(content.family(), &[Logic::Sound, Logic::Intro])
+        };
         for &logic in &first {
             let (name, occurrence) = logic
                 .name(content.family())
@@ -2291,6 +2354,7 @@ impl PlayerListener {
             flags: true,
             ai,
             standings: None,
+            holding: None,
             telemetry_started: false,
             route: None,
             next_pacing: 0,
@@ -2591,6 +2655,8 @@ impl PlayerListener {
                 self.event_ai_racing_calls(content, players, race, deadline, out)?;
                 tracing::info!(participant, game_mode, deadline, "owned event race running");
             }
+            // A touge's outro calls went in the results' frame (`touge`).
+            Step::Finished if content.family().holds_at_line() => {}
             Step::Finished => {
                 let outro = content.spawner(names::OUTRO_SEQUENCE)?;
                 let p = Some(participant);
@@ -3020,6 +3086,10 @@ impl PlayerListener {
         )?;
         let mut gone = vec![intro];
         gone.extend(race.logics.remove(&Logic::Intro));
+        let touge = content.family().holds_at_line();
+        if touge {
+            gone.extend(race.logics.remove(&Logic::AddSet(0)));
+        }
         players.remove_entities(&gone)?;
         let goals = std::mem::take(&mut race.goals);
         release_goals(players, self.persona, participant, goals, out);
@@ -3030,8 +3100,9 @@ impl PlayerListener {
         race.sequence = Some((Sequence::Countdown, countdown, stopping));
         race.phase = Phase::Countdown;
         out.records.push(record);
-        // The race logics exist in the countdown frame (E1288 R5).
-        let logics = Logic::present(
+        // The race logics exist in the countdown frame (E1288 R5); a touge's
+        // participant set went with its intro.
+        let logics: Vec<Logic> = Logic::present(
             content.family(),
             &[
                 Logic::AddSet(0),
@@ -3040,7 +3111,10 @@ impl PlayerListener {
                 Logic::ResultTracking,
                 Logic::DrivingStyle,
             ],
-        );
+        )
+        .into_iter()
+        .filter(|l| !(touge && *l == Logic::AddSet(0)))
+        .collect();
         let mut creations = Vec::with_capacity(logics.len());
         for &logic in &logics {
             let (name, occurrence) = logic
@@ -3049,14 +3123,19 @@ impl PlayerListener {
             let layout = content.logic(Owner::GameMode, name, occurrence)?;
             let mut creation =
                 content.game_mode_logic(layout, players.objects(), participant, game_mode, None)?;
-            // A contest's standings slots name the opponents at 0.
-            if logic == Logic::Score && content.family() == event_logic::Family::DriftContest {
+            // A contest's or a touge's standings slots name the opponents
+            // at 0.
+            if logic == Logic::Score && content.family().scores_opponents() {
                 let opponents: Vec<u16> = race
                     .ai
                     .iter()
                     .flat_map(|g| g.racers.members.iter().map(|m| m.ids.participant))
                     .collect();
-                let standings = drift::Standings::new(&opponents)?;
+                let standings = if content.family().holds_at_line() {
+                    drift::Standings::touge(participant, &opponents)?
+                } else {
+                    drift::Standings::new(&opponents)?
+                };
                 drift::seed_slots(&mut creation, standings.holders())?;
                 race.standings = Some(standings);
             }
@@ -3067,6 +3146,7 @@ impl PlayerListener {
             race.logics.insert(logic, record.id);
         }
         out.records.extend(records);
+        out.raced.push(participant);
         let start = now + COUNTDOWN_LEAD_S;
         race.start = Some(start);
         race.progress = Some(nfs_world::race_progress::Race::new(
@@ -3203,7 +3283,8 @@ impl PlayerListener {
         // during the human's outro; a contest timer finishes everyone.
         if race.phase == Phase::Outro
             && (crossing.vehicle == race.car
-                || content.family() == event_logic::Family::DriftContest)
+                || content.family() == event_logic::Family::DriftContest
+                || content.family().holds_at_line())
         {
             return Ok(());
         }
@@ -3275,14 +3356,20 @@ impl PlayerListener {
             p,
             Arguments::time(deadline),
         )?);
-        // The human's sprint and time-trial checkpoint refresh the DNF
-        // deadline before announcing that crossing (including the finish).
-        if racer == participant
+        if content.family().holds_at_line() {
+            // A touge announces no crossing (official: no Waypoints m2 in
+            // MRO runs 1-6, the outlaw touge 002, Amy touge 010 and
+            // drift-prestige runs 1-3, against a DNF refresh per crossing);
+            // its DNF refresh goes alone.
+            out.rpcs.push(dnf);
+        } else if racer == participant
             && matches!(
                 content.family(),
                 event_logic::Family::Sprint | event_logic::Family::TimeTrial
             )
         {
+            // The human's sprint and time-trial checkpoint refresh the DNF
+            // deadline before announcing that crossing (including the finish).
             out.rpcs.extend([dnf, waypoint]);
         } else {
             out.rpcs.extend([waypoint, dnf]);
@@ -3310,6 +3397,11 @@ impl PlayerListener {
         let Some(position) = progress.finish else {
             return Ok(());
         };
+        // A touge's line crossing enters the holding state; its timer ends
+        // the event (`touge`).
+        if content.family().holds_at_line() {
+            return self.event_touge_hold(content, players, state, participant, racer, now_ms, out);
+        }
         if racer != participant {
             return self.event_ai_finish(content, players, race, racer, position, now_ms, out);
         }
@@ -3365,15 +3457,55 @@ impl PlayerListener {
         race.finish = Some(finish);
         race.phase = Phase::Outro;
         race.deadline = None;
-        // The category totals the race's driving-style session wrote.
-        let properties = self.event_scoring_properties(participant);
+        // The results present the category totals the race's driving-style
+        // session banks when its root disable retires it, the chain still
+        // open at the finish included. Every family's finish retires it in
+        // this step (`bank_event_scoring`) and an unheld touge human's after
+        // these results, so a copy of the live session is retired now; a
+        // held touge human's retired after its holding entry (`touge`).
+        // Official (drift-prestige, fixed-decoder decode with rows): all
+        // five drift contests and three touges present at least the human's
+        // last replicated categories, and more where a chain was open
+        // (pres-run1: style logic 459 last replicates field 120 18,854.359
+        // at 1,802.437 s, its chain ends at 1,803.238 s with field 11 at
+        // 254.281 and no category update, and the results at 1,803.444 s
+        // present [12] 19,108 = 18,854.359 + 254.281; drift contest results
+        // 4613 at 751.534 s: [12] 25,721 against 20,660.865 with the human
+        // still drifting and field 11 at 5,060.198; module `touge`). Not
+        // modelled: contest results 1428 present 634.2 more than field 11,
+        // an unexplained exception (contest 7679 had the same drift building
+        // at its finish and matched; module `touge`).
+        // Inferred, not compared: sprints, circuits, time trials and drift
+        // trials present the banked categories the same way. No official
+        // finish of theirs with a chain open at the finish has been compared
+        // with its results; their finish banks the open chain like every
+        // family's (E1288), and the presentation follows that bank. Story
+        // cases drive a finish with the chain open only for touges
+        // (won-touge-014-behind); a drift contest's is checked by unit test
+        // alone (no contest slide variant reaching the timer, and the
+        // results check reads touge results only).
+        let style = race
+            .holding
+            .as_ref()
+            .and_then(|h| h.style)
+            .or_else(|| race.logics.get(&Logic::DrivingStyle).copied());
+        let properties = style
+            .and_then(|style| self.event_banked_properties(participant, style, now_ms))
+            .unwrap_or_else(|| self.event_scoring_properties(participant));
         let snapshots: Vec<_> = race
             .progress
             .as_ref()
             .ok_or(replication::Error::Shape)?
             .participants()
             .iter()
-            .map(|p| (u64::from(p.id), self.event_scoring_properties(p.id)))
+            .map(|p| {
+                let values = if p.id == participant {
+                    properties.clone()
+                } else {
+                    self.event_scoring_properties(p.id)
+                };
+                (u64::from(p.id), values)
+            })
             .collect();
         let awards = content.evaluate_awards(participant, &snapshots)?;
         tracing::info!(

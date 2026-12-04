@@ -61,17 +61,22 @@ pub fn sprint(entry: &nfs_content::events::discovery::Entry) -> Option<Request> 
 
 /// The installed game modes this server prepares and offers. Every other
 /// family stays visible on the map without a start prompt.
-pub const PLAYABLE_MODES: [&str; 5] = [
+pub const PLAYABLE_MODES: [&str; 6] = [
     SPRINT_MODE,
     CIRCUIT_MODE,
     TIME_TRIAL_MODE,
     DRIFT_TRIAL_MODE,
     DRIFT_CONTEST_MODE,
+    TOUGE_MODE,
 ];
 pub const CIRCUIT_MODE: &str = "gameplay/gamemodes/circuitracegamemode";
 pub const TIME_TRIAL_MODE: &str = "gameplay/gamemodes/timetrialgamemode";
 pub const DRIFT_TRIAL_MODE: &str = "gameplay/gamemodes/drifttrialgamemode";
 pub const DRIFT_CONTEST_MODE: &str = "gameplay/gamemodes/driftcontestgamemode";
+pub const TOUGE_MODE: &str = "gameplay/gamemodes/tougegamemode";
+/// The touge's holding state logic, created when a participant first crosses
+/// the line (official touge 002 ghost 1903, MRO runs 1/3/6).
+pub const TOUGE_HOLDING: &str = "gameplay/gamemodes/states/tougeholdingstatelogic";
 
 /// Select any event of a playable family. The template's start-area,
 /// game-mode and sequence lists are replaced by the installed composition

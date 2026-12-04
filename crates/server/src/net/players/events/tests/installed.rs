@@ -197,7 +197,7 @@ fn endpoint(h: &Harness, key: u32, serializer: usize) -> (u16, u16) {
         .unwrap_or_else(|| panic!("scene {key} serializer {serializer} is not in the world"))
 }
 
-fn start_crossing(h: &Harness) -> Input {
+pub(super) fn start_crossing(h: &Harness) -> Input {
     let event = h.content.event();
     let (scene, selector) = endpoint(h, event.scene_content_key, event.start_volume);
     let t = 12.5f64.to_bits();
@@ -253,7 +253,7 @@ fn spawner(h: &Harness, name: &str) -> u16 {
     .unwrap()
 }
 
-fn step(h: &mut Harness, inputs: Vec<Input>, run: &mut Run, now: &mut u64) -> Delivered {
+pub(super) fn step(h: &mut Harness, inputs: Vec<Input>, run: &mut Run, now: &mut u64) -> Delivered {
     *now += 100;
     let delivered = h.run(*now, inputs);
     run.calls.extend(own_calls(h, &delivered));
@@ -578,7 +578,11 @@ pub(super) struct DriftRun {
 
 /// Start the human's and every opponent's score logic on the race's score
 /// entity and put the given scores in their participant store.
-fn install_scores(h: &mut Harness, scoring: &Arc<crate::scoring::Content>, scores: &DriftScores) {
+pub(super) fn install_scores(
+    h: &mut Harness,
+    scoring: &Arc<crate::scoring::Content>,
+    scores: &DriftScores,
+) {
     use crate::net::players::scoring::{Entity, Live};
     let which = scoring
         .event_logic_kind(h.content.record_id())
