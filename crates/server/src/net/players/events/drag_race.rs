@@ -944,7 +944,9 @@ impl PlayerListener {
                 }
                 // The burnout or ready state's own logic goes (E1285
                 // 4125.437 and outlaw-drag 001 1087.283: the ready logic
-                // only).
+                // only). The calls above go in this frame, as in those two;
+                // outlaw-medium-long and robyn 003 send them one frame later
+                // (not traced, `drag_human_ready`).
                 let mut gone = Vec::new();
                 for logic in [Logic::WaitBurnout, Logic::HumanReady] {
                     gone.extend(race.logics.remove(&logic));
@@ -1009,9 +1011,13 @@ impl PlayerListener {
     /// create and delete the same in their ready row but send s143 m1 and
     /// s134 m0 later: two frames later in outlaw-drag 001 (1072.084, with the
     /// host logic fire on the new check logic), one in outlaw-medium-long
-    /// (1539.005). Why the calls trail the creations there is not traced;
-    /// the server sends them in the creation frame, as E1285 and robyn 003
-    /// do.
+    /// (1539.005). The start row splits too, in a different pair of
+    /// captures: outlaw-medium-long (1544.203 -> 1544.304) and robyn 003
+    /// (2557.029 -> 2557.129) send its calls one frame after its creations,
+    /// E1285 (4125.437) and outlaw-drag 001 (1087.283) in that frame. So the
+    /// trailing calls are not tied to the ready row or to a capture; why
+    /// they trail is not traced. The server sends each row's calls in its
+    /// creation frame.
     #[allow(clippy::too_many_arguments)]
     fn drag_human_ready(
         &self,
