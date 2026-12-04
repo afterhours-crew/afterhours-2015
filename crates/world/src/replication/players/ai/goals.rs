@@ -163,6 +163,23 @@ impl Players {
                 Initial::TrafficGoal(g) => {
                     g.allocation_serial = serial;
                 }
+                // Police goals (#409): official cops carry a patrol or chase
+                // goal with a LookForLawbreakersGoal in one list (outlaw-drag
+                // row 39386 TrafficGoal 2076 serial 44 + LFL 2077 serial 45;
+                // row 41422 ChaseTarget + LFL; cooldown SearchFindTarget +
+                // SearchGoto + LFL).
+                Initial::LookForLawbreakersGoal(g) => {
+                    g.allocation_serial = serial;
+                }
+                Initial::ChaseTargetGoal(g) => {
+                    g.allocation_serial = serial;
+                }
+                Initial::SearchFindTargetGoal(g) => {
+                    g.allocation_serial = serial;
+                }
+                Initial::SearchGotoGoal(g) => {
+                    g.allocation_serial = serial;
+                }
                 _ => return Err(Error::Unsupported),
             }
             let record = next.spawn(initial, update)?;

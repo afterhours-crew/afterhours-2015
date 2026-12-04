@@ -1480,6 +1480,108 @@ mod tests {
         );
     }
 
+    /// A cop's official goal lists (#409, outlaw-drag): patrol TrafficGoal +
+    /// LookForLawbreakers with consecutive serials (row 39386: 2076 serial
+    /// 44, 2077 serial 45), the chase pair at the pursuit (row 41422) and the
+    /// search triple at the cooldown (row 44062), each replacing the last.
+    #[test]
+    fn police_goal_lists_replace_each_other_with_consecutive_serials() {
+        use crate::replication::target_goal::{
+            Chase, LookForLawbreakers, SearchFindTarget, SearchGoto,
+        };
+        let mut world = world();
+        let (car, content) = car();
+        let spawned = world
+            .spawn_ai_vehicle(1, 100, request(1), car, &content)
+            .unwrap()
+            .unwrap();
+        let racer = spawned.ids.participant;
+        world.goal_allocation_serial = 43;
+        let lfl = |target, flag| {
+            (
+                Initial::LookForLawbreakersGoal(LookForLawbreakers {
+                    allocation_serial: 0,
+                    target,
+                    flag,
+                }),
+                Update::LookForLawbreakersGoal,
+            )
+        };
+        let patrol = world
+            .replace_ai_goals(
+                1,
+                100,
+                1,
+                vec![
+                    (Initial::TrafficGoal(goal()), Update::TrafficGoal),
+                    lfl(0, true),
+                ],
+                None,
+            )
+            .unwrap();
+        let serials: Vec<_> = patrol
+            .records
+            .iter()
+            .filter_map(|r| match &r.initial {
+                Some(Initial::TrafficGoal(g)) => Some(g.allocation_serial),
+                Some(Initial::LookForLawbreakersGoal(g)) => Some(g.allocation_serial),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(serials, [44, 45]);
+        assert!(matches!(&patrol.records.last().unwrap().update,
+            Update::Actor(a) if a.references_a.as_deref() == Some(&patrol.goals[..])));
+        let chase = world
+            .replace_ai_goals(
+                1,
+                100,
+                1,
+                vec![
+                    (
+                        Initial::ChaseTargetGoal(Chase {
+                            allocation_serial: 0,
+                            target: racer,
+                        }),
+                        Update::ChaseTargetGoal,
+                    ),
+                    lfl(racer, false),
+                ],
+                None,
+            )
+            .unwrap();
+        assert_eq!(chase.deleted, patrol.goals);
+        assert_eq!(chase.goals.len(), 2);
+        let search = world
+            .replace_ai_goals(
+                1,
+                100,
+                1,
+                vec![
+                    (
+                        Initial::SearchFindTargetGoal(SearchFindTarget {
+                            allocation_serial: 0,
+                            target: racer,
+                        }),
+                        Update::SearchFindTargetGoal,
+                    ),
+                    (
+                        Initial::SearchGotoGoal(SearchGoto {
+                            allocation_serial: 0,
+                        }),
+                        Update::SearchGotoGoal,
+                    ),
+                    lfl(racer, false),
+                ],
+                None,
+            )
+            .unwrap();
+        assert_eq!(search.deleted, chase.goals);
+        assert_eq!(world.goal_allocation_serial, 50);
+        let released = world.replace_ai_goals(1, 100, 1, vec![], None).unwrap();
+        assert_eq!(released.deleted, search.goals);
+        assert!(search.goals.iter().all(|g| world.objects.get(*g).is_none()));
+    }
+
     #[test]
     fn suppressed_control_is_released_once_per_spawn_and_isolated() {
         let mut world = world();

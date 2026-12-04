@@ -414,3 +414,62 @@ fn score_award_encodes_total_then_amount_and_needs_the_participant() {
         assert!(bad.encode().is_err());
     }
 }
+
+/// Outlaw-drag 824.782 s (row 41487): the escape mode's fine tracker,
+/// selector 12 serial 1 method 0 on `[2381]`, carries the action and the
+/// amount then five alignment bits (a69, 214 wire bits).
+#[test]
+fn fines_encode_action_then_amount_without_a_participant() {
+    let official = [
+        (
+            4,
+            150,
+            "000000000000000000000000000001000000000000000000000000001001011000000",
+        ),
+        (
+            7,
+            75,
+            "000000000000000000000000000001110000000000000000000000000100101100000",
+        ),
+        (
+            0,
+            80,
+            "000000000000000000000000000000000000000000000000000000000101000000000",
+        ),
+    ];
+    for (action, amount, bits) in official {
+        let call = Call {
+            target: 2381,
+            selector: 12,
+            serial: Serial::new(1).unwrap(),
+            method: 0,
+            reference: None,
+            arguments: Arguments::Fine { action, amount },
+        };
+        let body = call.encode().unwrap();
+        assert_eq!(body.len(), 214);
+        let bytes = body.bytes();
+        let span = nfs_protocol::world::BitSpan::new(bytes, 0, 214).unwrap();
+        let args = 64 + 8 + 13 + 9 + 9 + 10 + 32;
+        let wire: String = (args..214)
+            .map(|i| {
+                if span.read_u32(i, 1).unwrap() == 1 {
+                    '1'
+                } else {
+                    '0'
+                }
+            })
+            .collect();
+        assert_eq!(wire, bits);
+        assert_eq!(span.read_u32(64 + 8 + 13 + 9, 9).unwrap(), 12);
+        for bad in [
+            Call { method: 1, ..call },
+            Call {
+                reference: Some(401),
+                ..call
+            },
+        ] {
+            assert_eq!(bad.encode(), Err(Error::Shape));
+        }
+    }
+}

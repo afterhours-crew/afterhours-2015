@@ -14,6 +14,7 @@
 //! (method 4 with the game mode as the second reference).
 use crate::bits::BitWriter;
 pub mod authored;
+pub mod pursuit;
 use nfs_protocol::world::{
     BitSpan,
     rpc::{Envelope, Limits, RouteProfile, Serial},
@@ -61,6 +62,14 @@ pub enum Arguments {
     /// then this award's amount (official E1026 923.725 s: s58 72, 39).
     ScoreAward {
         total: u32,
+        amount: u32,
+    },
+    /// The escape game mode's cop fine tracker, method 0 on its own
+    /// selector (12 at drag ep2): the fined action, then the amount, with
+    /// no participant reference (official outlaw-drag row 41487: actions 4
+    /// and 7, amounts 150 and 75, then five alignment bits; 214 wire bits).
+    Fine {
+        action: u32,
         amount: u32,
     },
     /// Waypoints method 2 (client reader `0x14445e5d0`): passed and next checkpoint
@@ -159,6 +168,12 @@ impl Call {
                     return Err(Error::Shape);
                 }
                 payload.put(total.into(), 32).put(amount.into(), 32);
+            }
+            Arguments::Fine { action, amount } => {
+                if self.method != 0 || self.reference.is_some() {
+                    return Err(Error::Shape);
+                }
+                payload.put(action.into(), 32).put(amount.into(), 32);
             }
             Arguments::Progress {
                 passed,
