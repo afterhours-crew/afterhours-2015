@@ -28,8 +28,12 @@
 //!   cops, then the pursued. In every fixture creation the last client
 //!   Cops sublevel selector 4 method 0 report `[cop, pursued]` comes
 //!   0.05-0.24 s before the plb (or the mode, when the plb already
-//!   existed: drag ep4, E1026 ep3), and the creation names a cop those
-//!   reports named: the last report's in 8 of 9; E1026 ep3 names 1115
+//!   existed: E1026 ep3, plb created 5.0 s before the mode; drag ep4, plb
+//!   6315 created 1463.285 row 74512, 0.08 s after an earlier report
+//!   naming the same cop and 1.8 s before the mode, read from a full
+//!   redecode because the grounding timeline loses that row), and the
+//!   creation names a cop those reports named: the last report's in 8 of
+//!   9; E1026 ep3 names 1115
 //!   (reported at 446.851) while two cops alternate and the last report
 //!   (447.052) names 1214, so the choice is untraced. A creation therefore
 //!   needs a host police participant the client can report; the server has
