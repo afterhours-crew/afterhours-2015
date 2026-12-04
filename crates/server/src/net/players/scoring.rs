@@ -372,7 +372,8 @@ pub(super) struct State {
     /// driving-style session as its root disable banked them, with the
     /// session's ghost (`retire`). A touge's results are built after its
     /// human's session retired at the holding entry (`events::touge`);
-    /// cleared when the participant's next event session starts.
+    /// cleared when the participant's next race creates its logics (the
+    /// countdown frame, `events`) and when its next event session starts.
     pub retired_event: BTreeMap<
         u16,
         (

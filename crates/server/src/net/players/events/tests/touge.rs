@@ -74,6 +74,18 @@ fn race_touge(
     scoring: Arc<crate::scoring::Content>,
     scores: &DriftScores,
 ) -> Touge {
+    race_touge_with(world, content, scoring, scores, |_| {})
+}
+
+/// `race_touge`, with `before_countdown` called just before the intro's
+/// completion, whose pass creates the race logics (the countdown frame).
+fn race_touge_with(
+    world: &World,
+    content: Arc<event_logic::Content>,
+    scoring: Arc<crate::scoring::Content>,
+    scores: &DriftScores,
+    before_countdown: impl FnOnce(&mut Harness),
+) -> Touge {
     let mut h = harness(world, content);
     h.listener.scoring = Some(scoring.clone());
     let mut run = Run::default();
@@ -96,6 +108,7 @@ fn race_touge(
         &mut now,
     );
     let input = h.completed(intro);
+    before_countdown(&mut h);
     let mut intro_ended = step(&mut h, vec![input], &mut run, &mut now).deleted();
     intro_ended.extend(step(&mut h, vec![], &mut run, &mut now).deleted());
     let countdown = h.race().sequence.unwrap().1;
@@ -279,6 +292,56 @@ fn banked_properties(t: &Touge, scoring: &crate::scoring::Content, style: u16) -
     scoring
         .event_properties_for(entity.which, &session)
         .unwrap()
+}
+
+/// The open chain the retire banks goes into results [12] by the style
+/// logic's field 11 (mirrored at 83) at the chain's end, as officially
+/// observed: in the drift-prestige decode with rows the results' [12] less
+/// the last replicated field 120 matches field 11 within 1 (pres-run1
+/// results 1298: 19,108 - 18,854.359 against 254.281; contest results
+/// 4613: 25,721 - 20,660.865 against 5,060.198). The server's live session
+/// `style` must bank its own field 11 into [12]'s property; the increase
+/// is returned.
+fn assert_chain_banks_field_11(
+    t: &Touge,
+    scoring: &crate::scoring::Content,
+    style: u16,
+    banked: &Properties,
+) -> i32 {
+    use nfs_world::scoring::value::Value;
+    let entity = t.h.listener.scoring_state.live[&t.h.participant]
+        .entities
+        .iter()
+        .find(|e| e.ghost == style)
+        .unwrap();
+    let Some(Value::Float(chain)) = scoring.synced_value(entity.which, &entity.session, 11) else {
+        panic!("style logic field 11 unset");
+    };
+    assert_eq!(
+        scoring.synced_value(entity.which, &entity.session, 83),
+        Some(Value::Float(chain)),
+        "field 83 mirrors field 11"
+    );
+    assert!(chain > 0., "the chain is open: {chain}");
+    let layout =
+        t.h.content
+            .logic(
+                event_logic::Owner::GameMode,
+                t.h.content.family().results_logic(),
+                0,
+            )
+            .unwrap();
+    let property = layout.fields[12].mirrors.clone().expect("results [12]");
+    let live = scoring
+        .event_properties_for(entity.which, &entity.session)
+        .unwrap();
+    let increase =
+        banked.get(&property).copied().unwrap_or(0) - live.get(&property).copied().unwrap_or(0);
+    assert!(
+        (f64::from(increase) - f64::from(chain)).abs() <= 1.,
+        "[12] {property:?} banked +{increase} against field 11 {chain}"
+    );
+    increase
 }
 
 /// The results logic's creation in the results frame: each presented
@@ -689,10 +752,11 @@ fn an_ai_first_across_the_line_starts_the_timer_without_the_human() {
 /// the tier and the award, so the presented total is what the human is
 /// credited. Official (drift-prestige, fixed-decoder decode with rows,
 /// lane-touge-r3): in pres-run1 the human's style logic 459 last replicates
-/// its categories at 1,802.437 s (field 120 18,854.359), its running drift
-/// value (field 3) reaches 254.18 and drops at 1,803.238 s without a
-/// category update, and the results at 1,803.444 s, which delete 459,
-/// present [12] 19,108: the chain still open at the timer, banked.
+/// its categories at 1,802.437 s (field 120 18,854.359), its chain ends at
+/// 1,803.238 s without a category update with field 11 (mirrored at 83) at
+/// 254.281, and the results at 1,803.444 s, which delete 459, present [12]
+/// 19,108 = 18,854.359 + 254.281: the chain still open at the timer,
+/// banked.
 #[test]
 fn an_unheld_human_s_results_present_what_its_retire_banks() {
     let Some(mut installed) = installed() else {
@@ -732,6 +796,7 @@ fn an_unheld_human_s_results_present_what_its_retire_banks() {
         categories > 0,
         "the retire banks the open chain: {banked:?}"
     );
+    assert_chain_banks_field_11(&t, &scoring, style, &banked);
     let (first, vehicle) = t.members[0];
     t.cross_all(vehicle);
     let holding = t.h.race().holding.clone().unwrap();
@@ -774,7 +839,8 @@ fn an_unheld_human_s_results_present_what_its_retire_banks() {
 /// replicated categories, and more wherever a chain was open; results 4613
 /// at 751.534 s present [9] 26,561 and [12] 25,721 while the human's style
 /// logic 3377 last replicated 23,128.885 and 20,660.865 and was still
-/// drifting (field 14 true, running value 697.223).
+/// drifting (field 14 true) with field 11 at 5,060.198, the [12] increase
+/// (25,721 - 20,660.865 = 5,060.1).
 #[test]
 fn a_drift_contest_s_results_present_what_its_finish_banks() {
     let Some(mut installed) = installed() else {
@@ -814,6 +880,7 @@ fn a_drift_contest_s_results_present_what_its_finish_banks() {
         categories > 0,
         "the retire banks the open chain: {banked:?}"
     );
+    assert_chain_banks_field_11(&t, &scoring, style, &banked);
     // The chain is still open at the timer: the live categories are empty.
     let live = t.h.listener.event_scoring_properties(human_id);
     assert!(
@@ -840,6 +907,73 @@ fn a_drift_contest_s_results_present_what_its_finish_banks() {
         t.h.listener.event_scoring_properties(human_id).is_empty(),
         "the human's session retired with the finish"
     );
+}
+
+/// A previous event's retired driving-style totals never stand in for a new
+/// race's. The race's driving-style logic here reuses the ghost of the
+/// retired one (ghost numbers are reused), and its session has not started
+/// by the finish: the countdown frame that creates the race logics dropped
+/// the retired totals, so the results present the live (empty) categories,
+/// not the previous event's.
+#[test]
+fn a_previous_event_s_retired_totals_are_never_presented_for_a_new_race() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let id = "gameplay/gamemodes/driftcontest_029_nar";
+    let prepared = installed.prepare(&[id]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = Arc::new(
+        prepared
+            .scoring(crate::scoring::Content::new(installed.scoring.clone()).unwrap())
+            .unwrap(),
+    );
+    let content = touge_content(&prepared, id);
+    let scores = DriftScores {
+        human: 186_130,
+        opponents: vec![46_543, 45_469, 39_887],
+    };
+    // The ghost this race's driving-style logic gets (allocation is
+    // deterministic).
+    let style = race_touge(&world, content.clone(), scoring.clone(), &scores)
+        .h
+        .race()
+        .logics[&Logic::DrivingStyle];
+    let presented: Vec<_> = content
+        .presented_properties()
+        .into_iter()
+        .cloned()
+        .collect();
+    assert!(!presented.is_empty());
+    let stale: Properties = presented.iter().map(|p| (p.clone(), 7_777)).collect();
+    let mut t = race_touge_with(&world, content, scoring.clone(), &scores, |h| {
+        h.listener
+            .scoring_state
+            .retired_event
+            .insert(h.participant, (style, stale.clone()));
+    });
+    assert_eq!(
+        t.h.race().logics[&Logic::DrivingStyle],
+        style,
+        "the race's driving-style logic reuses the retired ghost"
+    );
+    let start = t.h.race().start.unwrap();
+    let time = t.h.content.event().game_mode.event_time.unwrap();
+    t.now = ((start + f64::from(time)) * 1000.) as u64 + 50;
+    let delivered = step(&mut t.h, vec![], &mut t.run, &mut t.now);
+    assert_eq!(t.h.race().phase, Phase::Outro);
+    let awards = &t.h.listener.scoring_state.pending_awards;
+    let award = awards.iter().find(|a| a.event.is_some()).unwrap();
+    let shown = assert_results_present(
+        &t,
+        &delivered,
+        &presented,
+        &Properties::new(),
+        award.credit.total,
+    );
+    assert_eq!(shown, 0);
 }
 
 /// Every unheld AI leaves before every held racer (drift-prestige runs 1-3;

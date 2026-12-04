@@ -29,10 +29,17 @@
 //! (lane-touge-r3), not by the [15] identity, which holds either way: in
 //! pres-run1 the human's `eventdrivingstylescoringparticipantlogic` 459 last
 //! replicates its categories at 1,802.437 s (field 120 18,854.359; fields
-//! 119..123 map onto [13], [12], [10], [9], [11]), its running drift value
-//! (field 3, meaning inferred) climbs to 254.18 and drops at 1,803.238 s
-//! with no category update, and the results at 1,803.444 s, which delete
-//! 459, present [12] 19,108 = the replicated 18,854 plus that chain.
+//! 119..123 map onto [13], [12], [10], [9], [11]), its chain ends at
+//! 1,803.238 s with no category update and field 11 (mirrored at 83) at
+//! 254.281, and the results at 1,803.444 s, which delete 459, present
+//! [12] 19,108 = 18,854.359 + 254.281: the open chain, banked. Field 11 at
+//! the chain's end is the observed banked value: the results' [12] less
+//! the last replicated field 120 matches it within 1 in every
+//! drift-prestige results checked (contest 4613 5,060.1 for 5,060.198;
+//! 4020 490.0 for 490.122; 2983 5,066.1 for 5,066.198; 6241 256.1 for
+//! 256.163; 7679 894.3 for 895.123), while field 3 does not (697.223 at
+//! 4613, 150.396 at 4020). Field 11's meaning is observed from these
+//! values, not traced in the client.
 //!
 //! Not modelled (recorded):
 //! - The holding trigger. This host enters the holding state in the frame of
@@ -115,10 +122,10 @@
 //!   s35 m1, s14 m1 and s7 m1) are sent as zeros, as for every family.
 //! - When the official host banks an unheld human's open chain: no category
 //!   update replicates it before the style logic's deletion with the
-//!   results (pres-run1 1,803.238 -> 1,803.444 s), so the native moment and
-//!   the chain's value are not traced; this host retires a copy at the timer
-//!   with idle inputs. That the amount added to field 120 (253.6 to 254.6,
-//!   from the whole [12]) is the 254.18 of field 3 is inferred from the sum.
+//!   results (pres-run1 1,803.238 -> 1,803.444 s), so the native moment is
+//!   not traced; this host retires a copy at the timer with idle inputs. The
+//!   amount banked is observed (field 11 at the chain's end, above); the
+//!   native code that adds it is not traced.
 //! - The DNF calls follow the deletion frame by one frame (officially the
 //!   same frame, MRO runs 4 and 5).
 //! - With crash recovery owning the human at the timer, the outro calls go

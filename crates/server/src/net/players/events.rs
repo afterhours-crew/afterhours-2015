@@ -488,6 +488,10 @@ struct Out {
     story: Vec<crate::net::items::story::Request>,
     /// Participants whose Restart was chosen in this pass.
     restarted: Vec<u16>,
+    /// Participants whose race logics this pass created (the countdown
+    /// frame): a previous event's retired driving-style totals are dropped
+    /// with the commit, so they can never be presented for this race.
+    raced: Vec<u16>,
     // Clone only when a presentation lifecycle changes; commit with the world
     // and output queues so a rejected batch cannot lose or duplicate roles.
     logic_ghosts: Option<BTreeMap<u16, BTreeMap<u16, u16>>>,
@@ -1398,6 +1402,13 @@ impl PlayerListener {
         self.scene_membership = scene_membership.session;
         self.published_membership = scene_membership.published;
         self.event_state = state;
+        // A new race's driving-style logic may reuse the ghost of the last
+        // event's retired one; its banked totals must not stand in for the
+        // new session's (`event_banked_properties`) when that session has not
+        // started by the finish.
+        for participant in &out.raced {
+            self.scoring_state.retired_event.remove(participant);
+        }
         self.world_volumes = world_volumes;
         self.activity_inside
             .retain(|(p, s), _| self.world_volumes.member(*p, *s));
@@ -3135,6 +3146,7 @@ impl PlayerListener {
             race.logics.insert(logic, record.id);
         }
         out.records.extend(records);
+        out.raced.push(participant);
         let start = now + COUNTDOWN_LEAD_S;
         race.start = Some(start);
         race.progress = Some(nfs_world::race_progress::Race::new(
@@ -3455,10 +3467,20 @@ impl PlayerListener {
         // five drift contests and three touges present at least the human's
         // last replicated categories, and more where a chain was open
         // (pres-run1: style logic 459 last replicates field 120 18,854.359
-        // at 1,802.437 s, its running drift value drops at 1,803.238 s with
-        // no category update, and the results at 1,803.444 s present [12]
-        // 19,108; drift contest results 4613 at 751.534 s: [12] 25,721
-        // against 20,660.865 with the human still drifting).
+        // at 1,802.437 s, its chain ends at 1,803.238 s with field 11 at
+        // 254.281 and no category update, and the results at 1,803.444 s
+        // present [12] 19,108 = 18,854.359 + 254.281; drift contest results
+        // 4613 at 751.534 s: [12] 25,721 against 20,660.865 with the human
+        // still drifting and field 11 at 5,060.198; module `touge`).
+        // Inferred, not compared: sprints, circuits, time trials and drift
+        // trials present the banked categories the same way. No official
+        // finish of theirs with a chain open at the finish has been compared
+        // with its results; their finish banks the open chain like every
+        // family's (E1288), and the presentation follows that bank. Story
+        // cases drive a finish with the chain open only for touges
+        // (won-touge-014-behind); a drift contest's is checked by unit test
+        // alone (no contest slide variant reaching the timer, and the
+        // results check reads touge results only).
         let style = race
             .holding
             .as_ref()
