@@ -744,6 +744,10 @@ impl PlayerListener {
                         &mut out,
                     )?;
                     lane.referenced.extend(cops.iter().copied());
+                    // The plb's road query runs from the next frame with
+                    // that frame's elapsed time (an entity update per
+                    // frame), not from zero.
+                    racer.driven = Some(now);
                     tracing::info!(pursued, "illegalactivityplb created on a sighting");
                 }
                 Tracked::PlbDeleted => {
