@@ -585,3 +585,69 @@ fn put_field(o: &mut Object, name: &str, value: Value) {
         None => o.fields.0.push((name.into(), value)),
     }
 }
+
+/// The traced Rep (0x144569600) against the official episodes' totals
+/// (police-r5-trace `fines/out/episodes.tsv`, `rep_traced`, all from the
+/// installed RepPerHeat and HeatLevels).
+#[test]
+fn escape_rep_follows_the_traced_formula() {
+    let mut r = rules();
+    r.heat_levels = vec![
+        100, 500, 1500, 3000, 5000, 8000, 11000, 14000, 17000, 25000, 1_000_000,
+    ];
+    r.rep_per_heat = vec![
+        0, 100, 1000, 2500, 5000, 10000, 20000, 40000, 57000, 70000, 100_000,
+    ];
+    for (heat, total, rep) in [
+        (0, 50, 0),       // drag ep1
+        (3, 2340, 1840),  // drag ep2
+        (3, 2640, 2140),  // drag ep3
+        (4, 23040, 5000), // drag ep4
+        (2, 500, 100),    // e1026 ep1
+        (1, 115, 3),      // e1026 ep2
+        (2, 810, 379),    // e1026 ep3
+        (2, 740, 316),    // manu ep1
+        (2, 1055, 599),   // manu ep2
+        (2, 1200, 730),   // mro ep2
+        (6, 8470, 11566), // mro ep3
+        (5, 505, 5000),   // mro ep4 (TT020 heat floor)
+    ] {
+        assert_eq!(r.escape_rep(heat, total), rep, "heat {heat} total {total}");
+    }
+}
+
+/// Installed prompt thresholds and the plb's road query (gated on
+/// `AFTERHOURS_GAME_DIR`): EscapeGameModeState #20 and illegalactivityplb
+/// #34 with Float #20 = 70.0 on its speed override.
+#[test]
+fn installed_prompt_and_plb_road_match_the_content_dump() {
+    let Some(dir) = crate::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index =
+        AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+    assert_eq!(
+        index.pursuit_prompt().unwrap(),
+        Prompt {
+            start_speed_mph: 20.0,
+            end_speed_mph: 30.0,
+            delay_time: 0.0,
+            min_prompt_time: 4.0,
+            allowed_without_stopping: 25.0,
+            allowed_total: 30.0,
+        }
+    );
+    let road = index.pursuit_plb_road().unwrap();
+    assert_eq!(road.speed_limit_override, 70.0);
+    let c = road.configuration;
+    assert_eq!(
+        (
+            c.max_distance_to_segment,
+            c.speeding_min_time,
+            c.speeding_over_limit,
+            c.excessive_speeding_over_limit,
+            c.speeding_debounce_time,
+        ),
+        (10.0, 0.25, 0.0, 30.0, 10.0)
+    );
+}

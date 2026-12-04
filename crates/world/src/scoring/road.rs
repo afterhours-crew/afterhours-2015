@@ -130,6 +130,28 @@ impl Node {
         self.snapshot
     }
 
+    /// One query tick on an owned sample outside a scoring graph, in the
+    /// order `Dispatch::road` runs it: off-road ends wrong-way driving,
+    /// otherwise the speed event, then the wrong-way event. Returns the
+    /// events as `(id, integer)` (the limit publication is the caller's).
+    pub fn tick(
+        &mut self,
+        frame: Frame,
+        sample: Option<Sample>,
+    ) -> Result<Vec<(u32, Option<i32>)>, Error> {
+        let Some(reading) = self.prepare(frame, sample)? else {
+            return Ok(Vec::new());
+        };
+        let mut events = Vec::new();
+        if !reading.on_road {
+            events.extend(self.leave_road());
+        } else {
+            events.extend(self.speeding(reading)?);
+            events.extend(self.wrong_way(reading));
+        }
+        Ok(events.into_iter().map(|e| (e.id, e.integer)).collect())
+    }
+
     pub(crate) fn prepare(
         &mut self,
         frame: Frame,

@@ -341,6 +341,28 @@ impl Rules {
     pub fn fine(&self, action: Action) -> &Fine {
         &self.tracker.fines[action as usize]
     }
+    /// The escape REP of a finished pursuit at `heat` (the capped heat,
+    /// `+0x1d8`) with total fine `total`: TRACED, `0x144569600(RepPerHeat,
+    /// HeatLevels, heat, total)`, written to `CopFineTracker +0x220`
+    /// (`Rep`, hash 0x0b880a82) and wired to the evaded prefab's Rep, then
+    /// `pursuitscoring_escaped` Score. With `e = min(heat, len(R) - 1)`:
+    /// `base = R[e - 1]` (0 at `e = 0`); past the levels table it is `base`;
+    /// otherwise `base + trunc((R[e] - base) * frac)` with `frac =
+    /// clamp((total - L[e - 1]) / (L[e] - L[e - 1]), 0, 1)` in float (`L[-1]`
+    /// read as 0). Official checks: E1026 ep3 heat 2, 810 -> 379; drag ep4
+    /// heat 4, 23,040 -> 5,000.
+    pub fn escape_rep(&self, heat: usize, total: i64) -> i32 {
+        let (r, l) = (&self.rep_per_heat, &self.heat_levels);
+        let e = heat.min(r.len() - 1);
+        let base = if e == 0 { 0 } else { r[e - 1] };
+        if e >= l.len() {
+            return base;
+        }
+        let lo = if e == 0 { 0 } else { l[e - 1] };
+        let span = (l[e] - lo) as f32;
+        let frac = ((total as f32 - lo as f32) / span).clamp(0.0, 1.0);
+        base + ((r[e] - base) as f32 * frac) as i32
+    }
 }
 
 fn field<'a>(o: &'a Object, name: &str) -> Result<&'a Value, Error> {
@@ -626,6 +648,59 @@ pub fn escape_timings(escape: &Object, cooldown: &Object) -> Result<EscapeTiming
     Ok(t)
 }
 
+/// The escape state's surrender prompt thresholds (`EscapeGameModeState`
+/// #20 of escapegamemodestateprefab). TRACED use, `updatePrompt`
+/// 0x14466cb40: state 0 -> 1 when the racer drops below `start_speed_mph`,
+/// with the deadline `elapsed + min_prompt_time`; state 1 activates once
+/// past the deadline above `end_speed_mph`; `allowed_without_stopping`
+/// caps state 0 and `allowed_total` the whole prompt (seconds from the
+/// mode's creation).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Prompt {
+    pub start_speed_mph: f32,
+    pub end_speed_mph: f32,
+    pub delay_time: f32,
+    pub min_prompt_time: f32,
+    pub allowed_without_stopping: f32,
+    pub allowed_total: f32,
+}
+
+/// Validate and read [`Prompt`] from the escape state.
+pub fn prompt(escape: &Object) -> Result<Prompt, Error> {
+    if escape.class != "EscapeGameModeStateEntityData" {
+        return Err(bad("pursuit prompt class"));
+    }
+    let value = |name: &str| -> Result<f32, Error> {
+        let v = float(escape, name)?;
+        if v < 0. {
+            return Err(bad(&format!("pursuit negative prompt value {name}")));
+        }
+        Ok(v)
+    };
+    let p = Prompt {
+        start_speed_mph: value("SurrenderStartSpeedMph")?,
+        end_speed_mph: value("SurrenderEndSpeedMph")?,
+        delay_time: value("SurrenderPromptDelayTime")?,
+        min_prompt_time: value("MinSurrenderPromptTime")?,
+        allowed_without_stopping: value("SurrenderAllowedTimeWithoutStopping")?,
+        allowed_total: value("SurrenderAllowedTimeTotal")?,
+    };
+    if p.allowed_without_stopping > p.allowed_total {
+        return Err(bad("pursuit prompt caps"));
+    }
+    Ok(p)
+}
+
+/// The illegalactivityplb's road-driving query (#34) and the speed limit
+/// its `Float` (#20, `DefaultValue` 70.0) overrides it with through the
+/// query's `SpeedLimitOverride` property (traced: the host query
+/// 0x1446a0b10 uses the override when above 0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlbRoad {
+    pub configuration: nfs_world::scoring::road::Configuration,
+    pub speed_limit_override: f32,
+}
+
 /// A heat-instance range, validated.
 pub fn heat_range(o: &Object) -> Result<HeatRange, Error> {
     if o.class != "PursuitHeatInstanceEntityData" {
@@ -678,6 +753,45 @@ impl AssetIndex {
             one(&escape, "EscapeGameModeStateEntityData")?,
             one(&cooldown, "CooldownGameModeStateEntityData")?,
         )
+    }
+
+    /// The surrender prompt thresholds ([`Prompt`]).
+    pub fn pursuit_prompt(&mut self) -> Result<Prompt, Error> {
+        let escape = self.assets.objects(ESCAPE_STATE)?.to_vec();
+        prompt(one(&escape, "EscapeGameModeStateEntityData")?)
+    }
+
+    /// The illegalactivityplb's road query and its override ([`PlbRoad`]):
+    /// exactly one query in the plb, whose `SpeedLimitOverride` property
+    /// has exactly one source, a `FloatEntityData`.
+    pub fn pursuit_plb_road(&mut self) -> Result<PlbRoad, Error> {
+        use crate::graph::{Graph, Site};
+        let mut graph = Graph::new(&mut self.assets);
+        let rows = graph.read(Site::root(ghosts::ILLEGAL_ACTIVITY))?;
+        let mut queries = rows
+            .iter()
+            .filter(|r| r.object.class == "RaceVehicleRoadDrivingQueryEntityData");
+        let (Some(query), None) = (queries.next(), queries.next()) else {
+            return Err(bad("pursuit plb needs exactly one road query"));
+        };
+        let configuration = crate::scoring::road::compile(&query.object)?;
+        let sources =
+            graph.property_sources(&query.site, nfs_world::scoring::road::SPEED_LIMIT_OVERRIDE)?;
+        let [source] = sources.as_slice() else {
+            return Err(bad("pursuit plb speed override source"));
+        };
+        let float = graph.object(&source.site)?;
+        if float.class != "FloatEntityData" {
+            return Err(bad("pursuit plb speed override class"));
+        }
+        let speed_limit_override = match float.fields.get("DefaultValue") {
+            Some(Value::Float32(v)) if v.is_finite() && *v >= 0. => *v,
+            _ => return Err(bad("pursuit plb speed override value")),
+        };
+        Ok(PlbRoad {
+            configuration,
+            speed_limit_override,
+        })
     }
 
     /// The forced heat range of an event instance's schematic: every
