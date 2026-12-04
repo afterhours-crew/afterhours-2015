@@ -597,5 +597,30 @@ impl Pursuit {
 
 pub mod host;
 pub mod session;
+pub mod wire;
+
+/// What a session needs to host pursuits: the installed rules, the escape
+/// timings and the pursuit ghosts.
+#[derive(Clone, Debug)]
+pub struct Hosting {
+    pub rules: Arc<Rules>,
+    pub timings: nfs_content::pursuit::EscapeTimings,
+    pub wire: wire::Content,
+}
+impl Hosting {
+    pub fn prepare(
+        index: &mut nfs_content::assets::AssetIndex,
+    ) -> Result<Self, nfs_content::Error> {
+        let rules = Arc::new(index.pursuit_rules()?);
+        let timings = index.pursuit_escape_timings()?;
+        let wire = wire::Content::new(index.pursuit_ghosts()?)
+            .map_err(|e| nfs_content::Error::Content(format!("pursuit ghosts: {e:?}")))?;
+        Ok(Self {
+            rules,
+            timings,
+            wire,
+        })
+    }
+}
 #[cfg(test)]
 mod tests;

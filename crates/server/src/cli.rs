@@ -1028,6 +1028,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 let collectibles = nfs_server::collectibles::Content::prepare(&mut index);
                 let activities = nfs_server::activities::Content::prepare(&mut index);
                 let presence = nfs_server::presence::Content::prepare(&mut index);
+                let pursuit = nfs_server::pursuit::Hosting::prepare(&mut index);
                 let objective_delays = nfs_server::messages::runtime_story_delays().try_fold(
                     Vec::new(),
                     |mut all, (chapter, ids)| {
@@ -1140,7 +1141,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     keepers,
                     objective_delays,
                     (objective_results, pursuit_completions),
-                    presence,
+                    (presence, pursuit),
                 ))
             })
             .await
@@ -1161,7 +1162,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     keepers,
                     objective_delays,
                     (objective_results, pursuit_completions),
-                    presence,
+                    (presence, pursuit),
                 )) => {
                     let objective_delays = objective_delays.map_err(|error| {
                         tracing::error!(%error,"authored story timers unavailable");
@@ -1228,6 +1229,19 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         Err(error) => tracing::warn!(
                             %error,
                             "tutorials unavailable; no tutorial logics are created"
+                        ),
+                    }
+                    match pursuit {
+                        Ok(pursuit) => {
+                            if let Some(current) = progression.take() {
+                                tracing::info!("pursuit hosting read from the installation");
+                                progression =
+                                    Some(Arc::new((*current).clone().with_pursuit(pursuit)));
+                            }
+                        }
+                        Err(error) => tracing::warn!(
+                            %error,
+                            "pursuit hosting unavailable; no pursuits are hosted"
                         ),
                     }
                     match presence {

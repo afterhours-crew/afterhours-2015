@@ -238,6 +238,9 @@ pub struct Content {
     /// Installed Rich Presence participant logic, read at start (None
     /// without the installation).
     pub presence: Option<Presence>,
+    /// Installed pursuit hosting (#409), read at start (None without the
+    /// installation): police pursuits are not hosted without it.
+    pub pursuit: Option<PursuitHosting>,
     /// Installed mission-chapter values on scene notifications (markers,
     /// entrance prompt gate, car-selection camera).
     pub chapter_notifications: Option<std::sync::Arc<crate::chapter_notifications::Content>>,
@@ -299,6 +302,15 @@ impl PartialEq for Tutorials {
     }
 }
 impl Eq for Tutorials {}
+/// The shared pursuit hosting, compared by identity.
+#[derive(Clone, Debug)]
+pub struct PursuitHosting(pub std::sync::Arc<crate::pursuit::Hosting>);
+impl PartialEq for PursuitHosting {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for PursuitHosting {}
 /// The shared presence content, compared by identity.
 #[derive(Clone, Debug)]
 pub struct Presence(pub std::sync::Arc<crate::presence::Content>);
@@ -334,6 +346,10 @@ impl Content {
     }
     pub fn with_tutorials(mut self, tutorials: crate::tutorials::Content) -> Self {
         self.tutorials = Some(Tutorials(std::sync::Arc::new(tutorials)));
+        self
+    }
+    pub fn with_pursuit(mut self, hosting: crate::pursuit::Hosting) -> Self {
+        self.pursuit = Some(PursuitHosting(std::sync::Arc::new(hosting)));
         self
     }
     pub fn with_presence(mut self, presence: crate::presence::Content) -> Self {
@@ -501,6 +517,7 @@ impl Content {
             messages: None,
             tutorials: None,
             presence: None,
+            pursuit: None,
             chapter_notifications: None,
             collectibles: None,
             activities: None,

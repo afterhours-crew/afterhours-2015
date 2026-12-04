@@ -1158,6 +1158,14 @@ fn world_ticks(
             );
         }
         timing.record(loop_timing::Stage::Events, Instant::now());
+        if let Err(error) = listener.advance_pursuit(tick) {
+            warn!(
+                connection,
+                ?error,
+                "pursuit rejected; pursuits disabled for this session"
+            );
+            listener.disable_pursuit();
+        }
         // After the event step: a mode it created is observed in this tick.
         if let Err(error) = listener.advance_presence(tick) {
             warn!(

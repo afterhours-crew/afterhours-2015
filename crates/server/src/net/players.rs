@@ -51,6 +51,7 @@ mod output;
 mod presence;
 mod prologue;
 mod purchases;
+mod pursuits;
 mod refusal;
 #[cfg(test)]
 mod result_tests;
@@ -319,6 +320,8 @@ pub(super) struct PlayerListener {
     mode_notified: BTreeMap<(u16, usize), bool>,
     /// Rich Presence logics per participant (`crate::presence`).
     presence: presence::Lane,
+    /// The hosted police pursuit (#409, `crate::pursuit`).
+    pursuit: pursuits::Lane,
     /// Tutorial logics per participant (`crate::tutorials`).
     tutorials: BTreeMap<u16, crate::tutorials::Session>,
     /// Last driven-distance sample per participant (position, seconds).
@@ -1395,6 +1398,7 @@ impl PlayerListener {
             world_volumes: prologue::volumes::State::default(),
             mode_notified: BTreeMap::new(),
             presence: presence::Lane::default(),
+            pursuit: pursuits::Lane::default(),
             tutorials: BTreeMap::new(),
             tutorial_samples: BTreeMap::new(),
             activity_inside: BTreeMap::new(),
@@ -2509,6 +2513,9 @@ impl Listener for PlayerListener {
                 }
                 Ok(None) => {}
                 Err(error) => return self.refuse_rpc(error, body),
+            }
+            if self.pursuit_claims_rpc(&players, body) {
+                continue;
             }
             if self.event_claims_rpc(body) {
                 event_inputs.push(Self::event_input_rpc(body));
