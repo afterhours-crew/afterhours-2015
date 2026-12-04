@@ -1044,6 +1044,11 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         .map(|(event, objective)| (event.to_owned(), objective))
                         .unzip();
                 let objective_results = index.objective_results(&result_objectives);
+                let pursuit_completions = index.pursuit_completions(
+                    &nfs_server::progression::pursuits::PURSUIT_OBJECTIVES
+                        .into_iter()
+                        .collect(),
+                );
                 tracing::info!(
                     phase = "shared_content",
                     elapsed_ms = stage.elapsed().as_millis(),
@@ -1134,7 +1139,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     activities,
                     keepers,
                     objective_delays,
-                    objective_results,
+                    (objective_results, pursuit_completions),
                     presence,
                 ))
             })
@@ -1155,7 +1160,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     activities,
                     keepers,
                     objective_delays,
-                    objective_results,
+                    (objective_results, pursuit_completions),
                     presence,
                 )) => {
                     let objective_delays = objective_delays.map_err(|error| {
@@ -1177,6 +1182,23 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                                 .with_objective_delays(objective_delays)?
                                 .with_objective_results(objective_results)?,
                         ));
+                    }
+                    match pursuit_completions {
+                        Ok(rules) => {
+                            if let Some(current) = progression.take() {
+                                tracing::info!(
+                                    contracts = rules.len(),
+                                    "pursuit objective contracts read from the installation"
+                                );
+                                progression = Some(Arc::new(
+                                    (*current).clone().with_pursuit_completions(rules)?,
+                                ));
+                            }
+                        }
+                        Err(error) => tracing::warn!(
+                            %error,
+                            "pursuit objective contracts unavailable; pursuits complete no objective"
+                        ),
                     }
                     match chapters {
                         Ok(chapters) => {

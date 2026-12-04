@@ -143,3 +143,27 @@ fn malformed_pursuit_contracts_refuse() {
     }
     assert!(attach(Vec::new()).is_ok());
 }
+
+/// The startup path (`cli.rs`): the installed contracts of
+/// [`PURSUIT_OBJECTIVES`] compile and attach to the installed progression
+/// content, one per objective.
+#[test]
+fn installed_pursuit_contracts_attach_to_the_installed_progression() {
+    let Some(mut installed) = crate::event_logic::installed_tests::installed() else {
+        return;
+    };
+    let rules = installed
+        .index
+        .pursuit_completions(&PURSUIT_OBJECTIVES.into_iter().collect())
+        .unwrap();
+    let content = Content::load(&installed.generated.progression_content)
+        .unwrap()
+        .with_pursuit_completions(rules)
+        .unwrap();
+    let objectives: BTreeSet<u64> = content
+        .pursuit_completions
+        .iter()
+        .map(|r| r.objective)
+        .collect();
+    assert_eq!(objectives, PURSUIT_OBJECTIVES.into_iter().collect());
+}

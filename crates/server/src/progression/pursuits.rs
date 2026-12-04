@@ -21,6 +21,16 @@ use nfs_content::progression::{
     pursuits::{PursuitCompletion, ScoreTag},
 };
 
+/// The story objectives a finished pursuit can complete, compiled at start
+/// (`cli.rs`): outlaw01 `1000 fines`, `Obj02 2 min chase and escape`,
+/// `Obj03 2500 fine chase and escape` and outlaw02 `Obj01 2 Roadblocks
+/// escape` (research §5).
+pub const PURSUIT_OBJECTIVES: [u64; 4] = [
+    2_374_737_825_278_157_855,
+    2_320_941_771_764_199_010,
+    2_816_389_300_434_692_546,
+    2_566_646_229_725_851_176,
+];
 /// Bound on pursuit contracts (the installed story has four).
 pub const MAX_PURSUIT_COMPLETIONS: usize = 16;
 
