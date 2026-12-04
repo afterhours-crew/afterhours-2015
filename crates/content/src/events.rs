@@ -427,7 +427,7 @@ fn class_kind(rules: &Rules, class: &str) -> Result<Option<Kind>, Error> {
         .ok_or_else(|| bad(&format!("unsupported event class {class}")))
 }
 /// The reference class a channel class binds, or the channel class a reference names.
-fn channel_class(reference: &str) -> Option<&'static str> {
+pub(crate) fn channel_class(reference: &str) -> Option<&'static str> {
     Some(match reference {
         "LinkedSchematicChannelReferenceEntityData" => "LinkedSchematicChannelEntityData",
         "WaypointListChannelReferenceEntityData" => WAYPOINTS_CHANNEL,
@@ -640,7 +640,7 @@ fn score_links<S: Source>(
     Ok(links)
 }
 
-fn bind<S: Source>(
+pub(crate) fn bind<S: Source>(
     graph: &mut Graph<S>,
     references: &[(Site, String)],
     root: &Site,

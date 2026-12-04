@@ -700,5 +700,8 @@ impl AssetIndex {
     }
 }
 
+pub mod ghosts;
+#[cfg(test)]
+mod ghosts_installed_tests;
 #[cfg(test)]
 mod tests;
