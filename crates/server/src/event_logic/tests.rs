@@ -2041,9 +2041,11 @@ fn drag_pre_race_anchors_resolve_from_the_authored_graph() {
     // The spawned logics' channels (installed drag_race_001: c99/c100
     // selectstartvolume to c96/c101 and c102/c103, waitparticipanttostartarea
     // to c95/c145, aigotozone to c94, aidoburnoutplb to c106, the in-place
-    // RPM minigame in c112).
+    // RPM minigame in c112; waitforburnout to c75/c134 or back to the
+    // approach, the ready logics in c75/c134, the check logics held by the
+    // adapter #201 states).
     use nfs_content::events::drag::{
-        DragRace, SOURCE_STATE, Spawned, TARGET_STATE, ZONE_TARGETS, Zone,
+        DragRace, Held, SOURCE_STATE, Spawned, TARGET_STATE, ZONE_TARGETS, Zone,
     };
     let [
         ai_goto1,
@@ -2054,7 +2056,9 @@ fn drag_pre_race_anchors_resolve_from_the_authored_graph() {
         burn2,
         ai_burn,
         arrived,
-    ] = [320, 321, 322, 323, 324, 325, 326, 327];
+        ready1,
+        ready2,
+    ] = [320, 321, 322, 323, 324, 325, 326, 327, 328, 329];
     let spawned = |blueprint: &str, occurrence, state, links: &[(u32, usize)]| Spawned {
         blueprint: blueprint.into(),
         occurrence,
@@ -2098,8 +2102,20 @@ fn drag_pre_race_anchors_resolve_from_the_authored_graph() {
                 goto2,
                 &[(TARGET_STATE, burn2), (SOURCE_STATE, goto2)],
             ),
-            spawned("gameplay/waitforburnout", 0, burn1, &[]),
-            spawned("gameplay/waitforburnout", 1, burn2, &[]),
+            spawned(
+                "gameplay/waitforburnout",
+                0,
+                burn1,
+                &[(TARGET_STATE, ready1), (TARGET_STATE, goto1)],
+            ),
+            spawned(
+                "gameplay/waitforburnout",
+                1,
+                burn2,
+                &[(TARGET_STATE, goto2), (TARGET_STATE, ready2)],
+            ),
+            spawned("dragracehumanreadylogic", 0, ready1, &[]),
+            spawned("dragracehumanreadylogic", 1, ready2, &[]),
             spawned(
                 "gameplay/aigotozone",
                 0,
@@ -2120,6 +2136,16 @@ fn drag_pre_race_anchors_resolve_from_the_authored_graph() {
             ),
             spawned("levels/genesis01/inplacerpmminigame", 0, start, &[]),
         ],
+        held: [
+            "gameplay/dragracechecklocalplayerplb",
+            "gameplay/fpptoippconverterlogic",
+        ]
+        .map(|blueprint| Held {
+            blueprint: blueprint.into(),
+            occurrence: 0,
+            states: vec![select, goto1, burn1, ready1, goto2, ready2],
+        })
+        .to_vec(),
     });
     let resolved = resolve_drag_states(&drag, &states).unwrap();
     assert_eq!(
@@ -2140,6 +2166,9 @@ fn drag_pre_race_anchors_resolve_from_the_authored_graph() {
                 human_wait_logic: [0, 1],
                 human_burnout: [burn1, burn2],
                 burnout_logic: [0, 1],
+                human_ready: [ready1, ready2],
+                ready_logic: [0, 1],
+                check_states: vec![select, goto1, burn1, ready1, goto2, ready2],
                 ai_goto: [ai_goto1, ai_goto2],
                 ai_burnout: ai_burn,
                 ai_arrived: arrived,
@@ -2151,7 +2180,7 @@ fn drag_pre_race_anchors_resolve_from_the_authored_graph() {
     );
     // Every lane link is required: a logic whose bound channel does not
     // name its spawning state, or a missing logic, refuses the mode.
-    for missing in 0..10 {
+    for missing in 0..12 {
         let mut broken = drag.clone();
         broken.drag.as_mut().unwrap().spawned.remove(missing);
         assert!(
@@ -2162,6 +2191,17 @@ fn drag_pre_race_anchors_resolve_from_the_authored_graph() {
     let mut foreign = drag.clone();
     foreign.drag.as_mut().unwrap().spawned[2].links[1] = (SOURCE_STATE, goto2);
     assert!(resolve_drag_states(&foreign, &states).is_err());
+    // A burnout logic needs exactly its two targets, and the check logics
+    // one shared set of holding states.
+    let mut single = drag.clone();
+    single.drag.as_mut().unwrap().spawned[4].links.remove(1);
+    assert!(resolve_drag_states(&single, &states).is_err());
+    let mut split = drag.clone();
+    split.drag.as_mut().unwrap().held[1].states.pop();
+    assert!(resolve_drag_states(&split, &states).is_err());
+    let mut unheld = drag.clone();
+    unheld.drag.as_mut().unwrap().held.clear();
+    assert!(resolve_drag_states(&unheld, &states).is_err());
     let mut none = drag.clone();
     none.drag = None;
     assert_eq!(resolve_drag_states(&none, &states), Err(Error::Unsupported));

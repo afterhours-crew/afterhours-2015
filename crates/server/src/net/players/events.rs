@@ -160,6 +160,7 @@ enum Logic {
     SelectStart,
     WaitArea,
     WaitBurnout,
+    HumanReady,
     InPlaceRpm,
 }
 /// A drag-only logic's blueprint.
@@ -197,6 +198,7 @@ impl Logic {
                 0,
             ),
             Self::WaitBurnout => (drag(family, "gameplay/waitforburnout")?, 0),
+            Self::HumanReady => (drag(family, "dragracehumanreadylogic")?, 0),
             Self::InPlaceRpm => (drag(family, "levels/genesis01/inplacerpmminigame")?, 0),
         })
     }
@@ -260,6 +262,8 @@ enum Step {
     DragLane,
     DragApproach,
     DragAiBurnoutEnd,
+    /// The human burnout query's ticks and its Delay #34 (`drag_race`).
+    DragBurnout,
     DragStart,
     DragCountdown,
     /// A delayed in-event flag call (method 0 sets, 1 clears).
@@ -2546,6 +2550,7 @@ impl PlayerListener {
             Step::DragLane
                 | Step::DragApproach
                 | Step::DragAiBurnoutEnd
+                | Step::DragBurnout
                 | Step::DragStart
                 | Step::DragCountdown
         ) {
@@ -2956,6 +2961,7 @@ impl PlayerListener {
             | Step::DragLane
             | Step::DragApproach
             | Step::DragAiBurnoutEnd
+            | Step::DragBurnout
             | Step::DragStart
             | Step::DragCountdown => {}
             Step::IntroSwitch => {
@@ -3992,11 +3998,14 @@ impl PlayerListener {
         // A drag's race and results logics and its `participantingamemodelogic`
         // go in the outro-end frame too, the row in ascending ghost id, and
         // the mode stays for the departure (E1285 4150.747: #1793
-        // participantingamemodelogic, #1799 telemetry, the check logics,
-        // forcemanualgb, perfectlaunchlogic, the outro goals, addset, outro
-        // and awards logics and the outro, ascending; the mode at 4151.038;
-        // outlaw-drag 001 1118.884 the same, the mode at 1119.086). Other
-        // families keep them for the departure (not compared here).
+        // participantingamemodelogic, #1799 telemetry, the check logics
+        // #1837-#1839 its ready state created, forcemanualgb,
+        // perfectlaunchlogic, the outro goals, addset, outro and awards
+        // logics and the outro, ascending; the mode at 4151.038;
+        // outlaw-drag 001 1118.884 the same, the mode at 1119.086). The
+        // logics deleted are the ones held here: a zone-2 human that never
+        // reached its ready state has no check logics left to delete.
+        // Other families keep them for the departure (not compared here).
         if content.family() == event_logic::Family::Drag {
             let mut gone: Vec<u16> = race.logics.values().copied().collect();
             race.logics.clear();

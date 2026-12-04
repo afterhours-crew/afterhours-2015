@@ -2061,3 +2061,144 @@ fn a_drag_human_outside_its_lane_at_the_start_false_starts() {
     );
     assert!(!run.calls.contains(&(s(states.lanes.human_start), 0)));
 }
+
+/// Report the human's car at rest burning out (E1285 4111.053-4116.969 s:
+/// control values 8 and 9 at 7, full throttle and brake, and the rear wheel
+/// pairs' slip at 127, 5.0) or released (both 0, no slip), received at `at`.
+fn report_burnout(h: &mut Harness, burning: bool, at: u64) {
+    let players = &mut h.listener.players;
+    let mut physics = players
+        .vehicle_physics(HOST_SELECTOR as u8, fixture::PERSONA, h.car)
+        .unwrap();
+    let pedal = if burning { 7 } else { 0 };
+    physics.controls.values[8] = pedal;
+    physics.controls.values[9] = pedal;
+    let slip = if burning { 127 } else { 0 };
+    physics.controls.wheel_pairs = Some([[0, 0], [0, 0], [slip, 0], [slip, 0]]);
+    players
+        .set_vehicle_physics(HOST_SELECTOR as u8, fixture::PERSONA, h.car, physics)
+        .unwrap();
+    players.record_pose(h.car, at).unwrap();
+}
+
+/// drag_race_001 to the human's burnout state in zone 2 with the burnout
+/// reported from then on; released after `release_ms` when given. Steps
+/// until the ready state and returns the harness, the run, the time, the
+/// burnout's start and the ready frame's delivery.
+fn drag_burnout_to_ready(release_ms: Option<u64>) -> Option<(Harness, Run, u64, u64, Delivered)> {
+    let mut installed = installed()?;
+    let prepared = installed.prepare(&["gameplay/gamemodes/drag_race_001"]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let world = world(&mut installed, &prepared);
+    let content = Arc::new(prepared.contents().next().unwrap().clone());
+    let (mut h, mut run, mut now, frame, intro) = drive_to_intro_end(&world, content);
+    drag_lane_choice(&mut h, &mut run, &mut now, &frame, intro);
+    drag_human_in_lane(&mut h, &mut run, &mut now);
+    let wait = h.race().logics[&Logic::WaitBurnout];
+    let begin = now;
+    report_burnout(&mut h, true, now);
+    loop {
+        if release_ms.is_some_and(|ms| now >= begin + ms) {
+            report_burnout(&mut h, false, now);
+        }
+        let delivered = step(&mut h, vec![], &mut run, &mut now);
+        let human = h.race().drag.as_ref().unwrap().human;
+        if human == drag_race::Human::Ready {
+            assert!(
+                delivered.deleted().contains(&wait),
+                "waitforburnout #{wait} not deleted with the ready state"
+            );
+            return Some((h, run, now, begin, delivered));
+        }
+        assert_eq!(human, drag_race::Human::Burnout);
+        assert!(!delivered.deleted().contains(&wait), "waitforburnout gone");
+        assert!(now < begin + 9_000, "no ready state");
+    }
+}
+
+/// A burnout released before its target ends `waitforburnout` at the
+/// release (its query's count, CompareInt #33 into transition #73; E1285:
+/// released 4116.969 s after 5.9 s, ready row 4117.137): the human's burnout
+/// and ready calls (s143 m1, s134 m0), the burnout logic deleted, the ready
+/// logic and the three check logics created in the official order (#1836
+/// ready, #1837-#1839). At the start the ready state goes (s134 m1, s112 m0)
+/// with only its own logic (E1285 4125.437, outlaw-drag 001 1087.283).
+#[test]
+fn a_drag_burnout_released_completes_into_the_ready_state() {
+    let Some((mut h, mut run, mut now, begin, frame)) = drag_burnout_to_ready(Some(2_000)) else {
+        return;
+    };
+    assert!(
+        (begin + 2_000..=begin + 2_200).contains(&now),
+        "ready at {now}, burnout from {begin}"
+    );
+    let lanes = h.content.drag_states().unwrap().lanes.clone();
+    let layout = h.content.game_mode_layout().clone();
+    let s = |field: usize| event_logic::selector(&layout, field).unwrap();
+    assert_eq!(
+        [s(lanes.human_burnout[1]), s(lanes.human_ready[1])],
+        [143, 134],
+        "official selectors"
+    );
+    let at = run
+        .calls
+        .iter()
+        .position(|&c| c == (143, 1))
+        .unwrap_or_else(|| panic!("no s143 m1 in {:?}", run.calls));
+    assert_eq!(run.calls[at + 1], (134, 0), "{:?}", run.calls);
+    let race = h.race();
+    let ids = [
+        Logic::HumanReady,
+        Logic::CheckLocal,
+        Logic::Fpp,
+        Logic::FailedStart,
+    ]
+    .map(|l| race.logics[&l]);
+    let created = frame.created();
+    for id in ids {
+        assert!(created.contains(&id), "#{id} not created in {created:?}");
+    }
+    assert!(
+        ids.is_sorted(),
+        "ready creations {ids:?} out of the official order"
+    );
+    let ready = ids[0];
+    while h.race().phase == Phase::PreRace {
+        let delivered = step(&mut h, vec![], &mut run, &mut now);
+        if run.calls.contains(&(134, 1)) {
+            assert!(delivered.deleted().contains(&ready), "ready logic kept");
+            for id in &ids[1..] {
+                assert!(
+                    !delivered.deleted().contains(id),
+                    "check logic #{id} deleted"
+                );
+            }
+            break;
+        }
+        assert!(now < begin + 30_000, "no start");
+    }
+    let at = run
+        .calls
+        .iter()
+        .position(|&c| c == (134, 1))
+        .expect("the ready state left at the start");
+    assert_eq!(run.calls[at + 1], (s(lanes.human_start), 0));
+}
+
+/// A burnout held past its target ends `waitforburnout` 0.5 s after the
+/// target (Math #52 into Delay #34; outlaw-medium-long: target Float
+/// 6.348, the query's time from about 1532.0 s, ready row 1538.906 while
+/// the client still burned): BurnoutTime_Base 5.0 plus up to
+/// RandomAddition 2.0, then the delay.
+#[test]
+fn a_drag_burnout_held_past_its_target_completes_after_the_delay() {
+    let Some((h, _, now, begin, _)) = drag_burnout_to_ready(None) else {
+        return;
+    };
+    let elapsed = now - begin;
+    assert!(
+        (5_500..=7_700).contains(&elapsed),
+        "ready {elapsed} ms after the burnout began"
+    );
+    assert!(h.race().logics.contains_key(&Logic::HumanReady));
+}

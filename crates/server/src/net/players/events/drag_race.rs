@@ -43,7 +43,11 @@
 //! - The human inside its zone's lane set (client `m2` on the zone's filter)
 //!   and slower than 2.5 m/s (`dragracespeedcheck`, the vehicle's linear
 //!   velocity): its burnout state and `waitforburnout` (outlaw 001 c127
-//!   1063.462 -> 1064.084).
+//!   1063.462 -> 1064.084). The check logics go with the start-area logic
+//!   unless the burnout state holds them (zone 1's does, zone 2's not:
+//!   `event_logic::DragLanes::check_states`).
+//! - Its burnout done (below): the ready state, `waitforburnout` deleted,
+//!   `dragracehumanreadylogic` and, in zone 2, the check logics again.
 //! - 20.0 s after the start-area states (the mode's StopWatch #214 started
 //!   when every participant is in a start-area state, TriggerOnTime from
 //!   FloatHub #57: input 0, `DragRace_Parameters` 0x7536d678 =
@@ -67,8 +71,10 @@
 //!   an outro reports nothing: a timed-out DNF (the false start below
 //!   included), a Restart and an abandon leave the tutorial unseen, so every
 //!   later drag keeps the 30 s start until one is finished normally. Whether
-//!   the official reporter fires for a DNF, a restart or an abandon is not
-//!   traced (no official drag ended that way). Then both start-countdown
+//!   the official reporter (a `ServerParticipantResultReporterEntity`, class
+//!   name at 0x1422c4ea8) fires for a DNF, a restart or an abandon is not
+//!   traced: no official drag ended that way, and its result handler was not
+//!   followed in the client. Then both start-countdown
 //!   states and the human's in-place RPM minigame (transitions #220 and #218, whose sources include
 //!   the burnout and arrived states). From here the opponent's pre-race
 //!   steps are over: a goal report, burnout end or arrival still pending
@@ -96,33 +102,52 @@
 //!   ascending ghost id, and keeps the mode until the departure (E1285
 //!   4150.747, mode 4151.038; outlaw-drag 001 1118.884, mode 1119.086).
 //!
-//! The human burnout's completion is not modelled: `waitforburnout`
-//! (created on the burnout state) ends when the host's
-//! `RaceVehicleBurnoutQuery` on the human's vehicle has accumulated the
-//! burnout time, DragRaceTuningParameters BurnoutTime_Base 5.0 plus
-//! RandomFloat #80 up to RandomAddition 2.0 (E1285 Float 6.45), with its RPM
-//! window from the vehicle physics query's MaxRpm (E1285 I32 7440 and 7840
-//! about 7640.0 +- 200.0). Between E1285's `waitforburnout` creation
-//! (4110.237) and its completion (4117.137, s143 m1, HumansReady s134,
-//! `dragracehumanreadylogic` and the check logics again) the client sent no
-//! call for it (only its periodic s49 m1 and the opponent's goal report),
-//! but its own vehicle's replicated state carries the burnout (observed,
-//! E1285 re-decode with client ghosts and movement on): standing still with
-//! full throttle and full brake (control values 8 and 9 = 7, the chassis
-//! writer's 4-bit signed throttle and brake, `scoring::donut::Controls`)
-//! from 4111.053 to 4116.969, the rear wheel-pair values at 127 and control
-//! value 2 (meaning not traced) at 645-768 meanwhile; released by 4117.032,
-//! 105 ms before the host's completion row. Whether the host's query reads
-//! this replicated state, or the client ends the burnout itself, is not
-//! traced, and the query's RPM input is not decoded, so the server does not
-//! complete the burnout from the client's reports (official completions
-//! 6.9, 7.0, 7.8 and 8.2 s after the creation in E1285, robyn, outlaw-drag
-//! 001 and outlaw-medium-long). The human stays in its burnout state until
-//! the start, which transition #220 also starts from, and the ready state,
-//! its logic, the RPM pair s166/s167 (host
-//! IntParticipantPropertyClientNotification #87/#86, about 25 Hz from the
-//! burnout state on) and the Booleans s168/s169 (m1 at the burnout entry;
-//! meaning not traced) are not sent.
+//! The human burnout's completion: `waitforburnout` (created on the burnout
+//! state) runs the host's `RaceVehicleBurnoutQuery` #78 on the human's car
+//! (traced: `ServerRaceVehicleBurnoutQueryEntity`, update native
+//! 0x144736170, the rule of `nfs_world::scoring::burnout`). Every host tick
+//! (1/30 s) it reads the newest chassis report the host holds: active while
+//! the linear speed is under 20 mph, the angular speed under 1, the throttle
+//! (control value 8) above 0.7 and either axle's two tire slips (the wheel
+//! pairs' first values x 5) above 1; brake and RPM are not read. Active
+//! ticks add to its time; the tick that ends a burnout longer than 0.5 s
+//! adds one to its count and the time restarts at 0. The client sends no
+//! call for it: the burnout is the vehicle state alone (E1285 re-decode with
+//! client ghosts and movement on: at rest with full throttle and brake,
+//! control values 8 and 9 at 7, from 4111.053 to 4116.969, the rear pairs
+//! at 127 (the first sample 98), control value 2 (meaning not traced)
+//! rising from 120 to 666 by 4111.652 and then between 645 and 776; released
+//! by 4117.032). Transition #73 to the ready state fires on whichever comes
+//! first:
+//! - the count reaching 1 (CompareInt #33): E1285's burnout ended at the
+//!   4117.000 tick after 5.93 s, under its target 6.45 (the logic's Float),
+//!   and the ready row followed at 4117.137;
+//! - 0.5 s (Delay #34) after the time passed the target, BurnoutTime_Base
+//!   5.0 plus RandomFloat #80 up to RandomAddition 2.0 (drawn here from the
+//!   session's AI stream: its native seed is not reproduced):
+//!   outlaw-medium-long's query ran from about 1532.0 (its RPM pair and
+//!   window fields start moving), passed its target 6.348 near 1538.37,
+//!   and the ready row came at 1538.906 while the client still burned;
+//! - the car leaving its lane set or reaching 2.5 m/s (And #24 falling)
+//!   while the burnout has run 0.5 s (CompareBool #31). Leaving before that
+//!   takes #74 back to the approach state, which is not modelled (logged).
+//!
+//! The host's view can lag the client's reports: in outlaw-drag 001 the
+//! client burned from 1064.0 to 1068.295, but the host's window fields and
+//! its RPM pair moved from 1065.68 and its Bool (time >= 0.5 and active)
+//! stayed true until the ready row at 1071.885, about 6.2 s of host burnout
+//! under its target 6.584, so a count at the host's own release; why the
+//! host lagged (1.6 s at the start, 3.6 s at the release) is not traced. The
+//! server samples the reports as it receives them. Not sent: the RPM pair
+//! s166/s167 (host IntParticipantPropertyClientNotification #87/#86, about
+//! 30 Hz while the query's time changes), the Booleans s168/s169 (m1 at the
+//! burnout entry; meaning not traced), the ready logic's FullBrake modifier
+//! and its own way back to the approach (its transition to
+//! `waitparticipanttostartarea` 2/3 when the car leaves its lane), and the
+//! host logic fire on the new check logic (E1285 4117.239). A zone-2 human
+//! that reaches the start from its burnout state starts without the check
+//! logics; the adapter also lists the start-countdown state, so the
+//! official host may create them there (no capture shows it).
 //!
 //! Also not modelled: the start-area sorter queries (s175/s176), the scene
 //! lane notification (district02 s36, mapping not extracted for drags
@@ -134,11 +159,24 @@
 //! live by then), and the property values of the logics created here, all
 //! created unset: the perfect-launch logic's Float (official E1285
 //! `Some(0)`), `waitforburnout`'s (E1285 +15,498 ms: I32 7440 and 7840, Float
-//! 200.0, 7640.0, 6.45 and 1432.5, Bool false) and `inplacerpmminigame`'s
+//! 200.0, 7640.0, its target 6.45 and 1432.5, Bool false; the RPM window and
+//! the 200.0 then follow the query's time, the Bool turns true 0.5 s into
+//! the burnout), the ready logic's four fields and `inplacerpmminigame`'s
 //! (E1285 +30,698 ms: I32 6692 and 8587), which the host computes from the
 //! car. The lane filter enable's argument is the official one copied bit for
 //! bit (a template, [`LANE_ENABLE`]).
+//!
+//! The events-scene pair `eventstartinglogic` and `eventlogictelemetrylogic`
+//! leaves with the other start-area objects when the human leaves free roam
+//! (`event_part`; won-drag-001 at its garage entry). The official host keeps
+//! it there: outlaw-drag 001's pair (#3862/#3863, created 1046.583) is not
+//! deleted to the end of the decodable capture, and E1026's pairs are
+//! deleted only when the next event's pair replaces them (1528.303) or at
+//! 1827.497, while its garage entry (1951.706) keeps every pair to the
+//! capture's end. That is common to every family and is recorded here, not
+//! changed.
 use super::*;
+use nfs_world::scoring::burnout;
 
 /// `selectstartvolume` Delay #10.
 pub(super) const SELECT_DELAY_MS: u64 = 400;
@@ -176,6 +214,30 @@ pub(super) const LANE_ENABLE: Arguments = Arguments::VolumeEntryTail {
 const STOP_SPEED: f32 = 2.5;
 /// `aigotozone` GotoWaypointCommandPrecision #7 `LocationReachedRadius`.
 const ZONE_RADIUS: f32 = 150.;
+/// `waitforburnout` RaceVehicleBurnoutQuery #78: MaxLinearVelocityMph 20,
+/// MaxAngularVelocity 1, MinimumThrottle 0.7, MinimumBurnoutTime 0.5,
+/// MinTireSlipFront 1, MinTireSlipRear 1 (the query's rule is native
+/// 0x144736170, `nfs_world::scoring::burnout`).
+const BURNOUT: burnout::Configuration = burnout::Configuration {
+    max_linear_mph: 20.,
+    max_angular: 1.,
+    min_throttle: 0.7,
+    min_time: 0.5,
+    min_slip_front: 1.,
+    min_slip_rear: 1.,
+};
+/// The burnout target: DragRaceTuningParameters BurnoutTime_Base 5.0
+/// (FloatEntity #27, channel 0xe9458e9f) plus RandomFloat #80 between Min 0
+/// and RandomAddition 2.0 (#29, 0x6249f3e5), MathOp #70.
+const BURNOUT_BASE_S: f32 = 5.;
+const BURNOUT_RANDOM_S: f32 = 2.;
+/// Delay #34 (0.5 s, RemoveDuplicateEvents) from CompareBool #30's OnTrue.
+const BURNOUT_DELAY_MS: u64 = 500;
+/// FloatEntity #37: CompareFloat #32's `A>=B` time into Bool #25.
+const BURNOUT_HELD_S: f32 = 0.5;
+/// The host's world tick: the query's update runs every frame with dt =
+/// interval x 1/30 s (`0x3d088889`, native 0x144736170).
+const TICK_MS: f64 = 1000. / 30.;
 /// `aidoburnoutplb` ScriptedInputCommand #13: throttle 1, brake 1.
 const AI_BURNOUT: nfs_content::events::Controls = nfs_content::events::Controls {
     throttle: 1.,
@@ -194,6 +256,8 @@ pub(super) enum Human {
     Approach,
     /// In its zone, in the burnout state.
     Burnout,
+    /// Its burnout done: the ready state (`HumansReady1/2`).
+    Ready,
     /// Not in its burnout state at the start: transition #219 put it in
     /// `dragracefailedstartstate`.
     FalseStart,
@@ -220,6 +284,106 @@ pub(super) struct Run {
     pub inside: [bool; 2],
     /// The opponent's participant, car key and stage.
     pub opponent: Option<(u16, u64, Opponent)>,
+    /// The human's `waitforburnout` while it runs.
+    pub burnout: Option<Burnout>,
+}
+
+/// `waitforburnout` on the host: its burnout query on the human's car and
+/// the three ways its graph reaches the ready transition #73.
+#[derive(Clone, Debug)]
+pub(super) struct Burnout {
+    query: burnout::State,
+    /// The query's control state (wheel slips kept when a report omits them).
+    controls: Option<burnout::Controls>,
+    /// The next host tick, world ms.
+    tick_ms: f64,
+    /// MathOp #70: the time Math #52 compares against.
+    target: f32,
+    /// Math #52 (`time > target`) on the last sampled tick.
+    above: bool,
+    /// And #24 (`dragracespeedcheck` and the lane gate) on the last tick.
+    gate: bool,
+    /// Delay #34's firing time, once started.
+    due: Option<u64>,
+}
+impl Burnout {
+    fn new(target: f32, now_ms: u64) -> Self {
+        Self {
+            query: burnout::State::default(),
+            controls: None,
+            tick_ms: now_ms as f64 + TICK_MS,
+            target,
+            above: false,
+            gate: true,
+            due: None,
+        }
+    }
+    /// Sample every host tick up to `now_ms` from the reports `players`
+    /// held at each (`Players::physics_at`; a tick before the first report
+    /// is skipped). Returns why #73 fired, if it did; a Delay #34 started on
+    /// the way is left in `due`.
+    fn advance(
+        &mut self,
+        players: &Players,
+        car: u16,
+        inside: bool,
+        now_ms: u64,
+    ) -> Result<Option<&'static str>, replication::Error> {
+        while self.tick_ms <= now_ms as f64 {
+            let at = self.tick_ms;
+            self.tick_ms += TICK_MS;
+            let Some(physics) = players.physics_at(car, at) else {
+                continue;
+            };
+            let motion = physics
+                .decode([0.; 3])
+                .map_err(|_| replication::Error::Shape)?;
+            let Some(controls) = burnout::Controls::from_wire(&physics.controls, self.controls)
+                .map_err(|_| replication::Error::Shape)?
+            else {
+                continue;
+            };
+            self.controls = Some(controls);
+            let count = self.query.count();
+            self.query
+                .sample(
+                    BURNOUT,
+                    motion.velocity,
+                    motion.angular_velocity,
+                    controls,
+                    (TICK_MS / 1000.) as f32,
+                )
+                .map_err(|_| replication::Error::Shape)?;
+            // CompareInt #33 (TriggerOnPropertyChange): count >= 1.
+            if self.query.count() != count && self.query.count() >= 1 {
+                return Ok(Some("burnout ended (count)"));
+            }
+            // Math #52 into CompareBool #30 (TriggerOnPropertyChange): its
+            // OnTrue starts Delay #34, which drops a second In while running.
+            let above = self.query.time() > self.target;
+            if above && !self.above && self.due.is_none() {
+                self.due = Some(at.ceil() as u64 + BURNOUT_DELAY_MS);
+            }
+            self.above = above;
+            // And #24 falling (the car at 2.5 m/s or more, or out of its
+            // lane set): CompareBool #31 on And #23 (time >= 0.5 and active).
+            let speed = motion.velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let gate = speed < STOP_SPEED && inside;
+            if self.gate && !gate {
+                if self.query.active() && self.query.time() >= BURNOUT_HELD_S {
+                    return Ok(Some("lane or speed left mid-burnout"));
+                }
+                tracing::warn!(
+                    car,
+                    speed,
+                    inside,
+                    "owned drag human left its lane before burning: the way back to the approach (#74) is not modelled"
+                );
+            }
+            self.gate = gate;
+        }
+        Ok(None)
+    }
 }
 impl Run {
     /// The human's current pre-race state.
@@ -233,6 +397,7 @@ impl Run {
             (Human::Select, _) | (_, None) => states.human_select,
             (Human::Approach, Some(z)) => lanes.human_goto[z],
             (Human::Burnout, Some(z)) => lanes.human_burnout[z],
+            (Human::Ready, Some(z)) => lanes.human_ready[z],
         }
     }
     fn opponent_state(
@@ -444,6 +609,7 @@ impl PlayerListener {
             human: Human::Select,
             inside: [false; 2],
             opponent,
+            burnout: None,
         });
         state
             .steps
@@ -584,17 +750,31 @@ impl PlayerListener {
                             content.field_call(world, game_mode, field, method, p)?,
                         ));
                     }
+                    // The check logics go unless the burnout state is one
+                    // of their adapter's states (zone 1's is, zone 2's not).
+                    let mut leaving = vec![Logic::WaitArea];
+                    if !lanes.check_states.contains(&lanes.human_burnout[zone]) {
+                        leaving.extend([Logic::CheckLocal, Logic::Fpp, Logic::FailedStart]);
+                    }
                     let mut gone = Vec::new();
-                    for logic in [
-                        Logic::CheckLocal,
-                        Logic::Fpp,
-                        Logic::FailedStart,
-                        Logic::WaitArea,
-                    ] {
+                    for logic in leaving {
                         gone.extend(race.logics.remove(&logic));
                     }
                     players.remove_entities(&gone)?;
                     out.deleted.extend(gone);
+                    // `waitforburnout`'s start event: RandomFloat #80's draw
+                    // (TrueRandom false; its native seed is not reproduced,
+                    // only the authored range) and the query's reset.
+                    let seed = self.ai_random.word(
+                        now_ms,
+                        crate::seeds::AiStream::DragBurnout,
+                        u64::from(participant),
+                    );
+                    let target = BURNOUT_BASE_S
+                        + nfs_world::scoring::random_float::draw(seed, 0., BURNOUT_RANDOM_S)
+                            .map_err(|_| replication::Error::Shape)?;
+                    run.burnout = Some(Burnout::new(target, now_ms));
+                    follow = Some((now_ms + FOLLOW_MS, Step::DragBurnout));
                     let logic = lanes.burnout_logic[zone];
                     self.drag_logics(
                         content,
@@ -607,9 +787,50 @@ impl PlayerListener {
                     tracing::info!(
                         participant,
                         zone,
+                        target,
                         "owned drag human in its lane; burnout state"
                     );
                 }
+            }
+            Step::DragBurnout => {
+                let Some(zone) = run.zone else {
+                    return Ok(());
+                };
+                if run.human != Human::Burnout {
+                    return Ok(());
+                }
+                let inside = run.inside[zone];
+                let Some(burnout) = run.burnout.as_mut() else {
+                    return Ok(());
+                };
+                let mut fired = burnout.advance(players, car, inside, now_ms)?;
+                if fired.is_none() && burnout.due.is_some_and(|due| due <= now_ms) {
+                    fired = Some("burnout time above its target (Delay #34)");
+                }
+                let Some(why) = fired else {
+                    // The next tick batch, or Delay #34 if it fires first.
+                    let next = burnout
+                        .due
+                        .map_or(now_ms + FOLLOW_MS, |due| due.min(now_ms + FOLLOW_MS));
+                    state
+                        .steps
+                        .push_back((next, participant, Step::DragBurnout));
+                    return Ok(());
+                };
+                let (time, count, target) =
+                    (burnout.query.time(), burnout.query.count(), burnout.target);
+                run.burnout = None;
+                run.human = Human::Ready;
+                self.drag_human_ready(content, players, race, participant, zone, lanes, out)?;
+                tracing::info!(
+                    participant,
+                    zone,
+                    why,
+                    time,
+                    count,
+                    target,
+                    "owned drag human burnout done; ready state"
+                );
             }
             Step::DragAiBurnoutEnd => {
                 // The burnout goal goes and the arrived state comes in one
@@ -642,7 +863,9 @@ impl PlayerListener {
                 tracing::info!(participant, ai, "owned drag opponent arrived");
             }
             Step::DragStart => {
-                if run.human != Human::Burnout {
+                // `waitforburnout` and its query end with the state.
+                run.burnout = None;
+                if !matches!(run.human, Human::Burnout | Human::Ready) {
                     // The false start: the start stopwatch's splitter #52
                     // fires transitions #218-#220 at once, and #219 takes a
                     // participant still in a start-area, lane-approach or
@@ -710,11 +933,13 @@ impl PlayerListener {
                         )?));
                     }
                 }
-                let gone: Vec<u16> = race
-                    .logics
-                    .remove(&Logic::WaitBurnout)
-                    .into_iter()
-                    .collect();
+                // The burnout or ready state's own logic goes (E1285
+                // 4125.437 and outlaw-drag 001 1087.283: the ready logic
+                // only).
+                let mut gone = Vec::new();
+                for logic in [Logic::WaitBurnout, Logic::HumanReady] {
+                    gone.extend(race.logics.remove(&logic));
+                }
                 players.remove_entities(&gone)?;
                 out.deleted.extend(gone);
                 self.drag_logics(
@@ -756,6 +981,54 @@ impl PlayerListener {
             state.steps.push_back((at, participant, step));
         }
         Ok(())
+    }
+
+    /// `waitforburnout`'s transition #73: the human's burnout and ready
+    /// calls, the burnout logic deleted and the ready logic created, with the
+    /// check logics again when the burnout state had deleted them (E1285
+    /// 4117.137: #1836 ready, #1837-#1839 check, view and false-start
+    /// logics, #1829 deleted, s143 m1 and s134 m0; outlaw-drag 001 1071.885
+    /// and outlaw-medium-long 1538.906 the same; robyn 003 zone 1 2550.528:
+    /// the ready logic only).
+    #[allow(clippy::too_many_arguments)]
+    fn drag_human_ready(
+        &self,
+        content: &event_logic::Content,
+        players: &mut Players,
+        race: &mut Race,
+        participant: u16,
+        zone: usize,
+        lanes: &event_logic::DragLanes,
+        out: &mut Out,
+    ) -> Result<(), replication::Error> {
+        let world = players.objects();
+        for (field, method) in [(lanes.human_burnout[zone], 1), (lanes.human_ready[zone], 0)] {
+            out.rpcs.push(HostRpc::GameMode(content.field_call(
+                world,
+                race.game_mode,
+                field,
+                method,
+                Some(participant),
+            )?));
+        }
+        let gone: Vec<u16> = race
+            .logics
+            .remove(&Logic::WaitBurnout)
+            .into_iter()
+            .collect();
+        players.remove_entities(&gone)?;
+        out.deleted.extend(gone);
+        let mut logics = vec![(Logic::HumanReady, lanes.ready_logic[zone])];
+        if lanes.check_states.contains(&lanes.human_ready[zone])
+            && !race.logics.contains_key(&Logic::CheckLocal)
+        {
+            logics.extend([
+                (Logic::CheckLocal, 0),
+                (Logic::Fpp, 0),
+                (Logic::FailedStart, 0),
+            ]);
+        }
+        self.drag_logics(content, players, race, participant, &logics, out)
     }
 
     /// A client report on a drag lane filter (`m2` inside, `m3` outside;

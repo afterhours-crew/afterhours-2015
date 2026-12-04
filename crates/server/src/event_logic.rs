@@ -473,12 +473,12 @@ const STANDINGS: &str = "gameplay/gamemodes/ongoingscoringprefab";
 /// spawn (`selectstartvolume`, `waitparticipanttostartarea`,
 /// `waitforburnout`, `dragracehumanreadylogic`, `aigotozone`,
 /// `aidoburnoutplb`), which run on the host and read the participant's
-/// vehicle (burnout and physics queries) and its lane-volume sets. Those
-/// hosted logics. The ones the host model drives (the lane choice, the
-/// approaches, the opponent's burnout and arrival) are resolved through the
-/// channels their spawners bind ([`DragLanes`]); the human burnout's
-/// completion (`waitforburnout` reading the vehicle's burnout query) is not
-/// modelled.
+/// vehicle (burnout and physics queries) and its lane-volume sets. The ones
+/// the host model drives (the lane choice, the approaches, the human
+/// burnout's completion, the opponent's burnout and arrival) are resolved
+/// through the channels their spawners bind ([`DragLanes`]); the ready
+/// logic's own way back to the approach is not modelled
+/// (`net::players::events::drag_race`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DragStates {
     /// Entered from the intro spawner's completion [s165 = c168]; its AI
@@ -526,6 +526,21 @@ pub struct DragLanes {
     pub human_burnout: [usize; 2],
     /// Each burnout state's `waitforburnout` occurrence.
     pub burnout_logic: [usize; 2],
+    /// Each burnout's completion target `HumansReady1/2` [s95's ready
+    /// state, s134]: the `waitforburnout` target link that is not its way
+    /// back to the approach (#73 and #74 in `waitforburnout`), and the
+    /// `dragracehumanreadylogic` occurrence it spawns.
+    pub human_ready: [usize; 2],
+    pub ready_logic: [usize; 2],
+    /// The states that hold the human's check logics
+    /// (`dragracechecklocalplayerplb` and `fpptoippconverterlogic`, one
+    /// adapter, `dragracegamemode` #201; `dragracefailedstartmessages`
+    /// follows them in every official row): zone 1's burnout state is one
+    /// of them, zone 2's is not (official
+    /// robyn 003 keeps them through its zone-1 burnout; E1285, outlaw-drag
+    /// 001 and outlaw-medium-long delete them at the zone-2 burnout entry and
+    /// create them again at the ready state).
+    pub check_states: Vec<usize>,
     /// The AI's zone targets `AIGoToZone1/2` [s96, s101], their shared
     /// target `AIWaitForBurnoutEnd` [s94] and its target `AIArrived` [s106].
     pub ai_goto: [usize; 2],
@@ -678,6 +693,11 @@ fn resolve_drag_lanes(
     const SELECT: &str = "gameplay/selectstartvolume";
     const WAIT_AREA: &str = "levels/genesis01/waitparticipanttostartarea";
     const WAIT_BURNOUT: &str = "gameplay/waitforburnout";
+    const READY: &str = "dragracehumanreadylogic";
+    const CHECKS: [&str; 2] = [
+        "gameplay/dragracechecklocalplayerplb",
+        "gameplay/fpptoippconverterlogic",
+    ];
     const AI_GOTO: &str = "gameplay/aigotozone";
     const AI_BURNOUT: &str = "gameplay/gamemodes/aidoburnoutplb";
     const RPM: &str = "levels/genesis01/inplacerpmminigame";
@@ -702,14 +722,45 @@ fn resolve_drag_lanes(
     let mut human_wait_logic = [0; 2];
     let mut human_burnout = [0; 2];
     let mut burnout_logic = [0; 2];
+    let mut human_ready = [0; 2];
+    let mut ready_logic = [0; 2];
     for zone in 0..2 {
         human_goto[zone] = link(SELECT, human_select, ZONE_TARGETS[zone])?;
         ai_goto[zone] = link(SELECT, ai_select, ZONE_TARGETS[zone])?;
         human_wait_logic[zone] = spawned(WAIT_AREA, human_goto[zone])?.occurrence;
         from(WAIT_AREA, human_goto[zone])?;
         human_burnout[zone] = link(WAIT_AREA, human_goto[zone], TARGET_STATE)?;
-        burnout_logic[zone] = spawned(WAIT_BURNOUT, human_burnout[zone])?.occurrence;
+        let burnout = spawned(WAIT_BURNOUT, human_burnout[zone])?;
+        burnout_logic[zone] = burnout.occurrence;
+        // Its two targets: back to the approach (#74) and the ready state
+        // (#73, the completion).
+        let targets: Vec<usize> = burnout
+            .links
+            .iter()
+            .filter(|(port, _)| *port == TARGET_STATE)
+            .map(|&(_, state)| state)
+            .collect();
+        let ready: Vec<usize> = targets
+            .iter()
+            .copied()
+            .filter(|&s| s != human_goto[zone])
+            .collect();
+        let ([ready], 2) = (ready.as_slice(), targets.len()) else {
+            return Err(Error::Unsupported);
+        };
+        human_ready[zone] = *ready;
+        ready_logic[zone] = spawned(READY, *ready)?.occurrence;
         from(AI_GOTO, ai_goto[zone])?;
+    }
+    // The check and view logics share one adapter: the same holding states.
+    // The false-start messages logic is not spawned by a state-controlled
+    // spawner; every official row creates and deletes it with these two
+    // (E1285, outlaw-drag 001, outlaw-medium-long, robyn 003), so it follows
+    // them.
+    let mut held = CHECKS.iter().map(|name| drag.held_in(name));
+    let check_states = held.next().flatten().ok_or(Error::Unsupported)?.to_vec();
+    if held.any(|states| states != Some(check_states.as_slice())) {
+        return Err(Error::Unsupported);
     }
     let ai_burnout = link(AI_GOTO, ai_goto[0], TARGET_STATE)?;
     if link(AI_GOTO, ai_goto[1], TARGET_STATE)? != ai_burnout {
@@ -740,6 +791,9 @@ fn resolve_drag_lanes(
         human_wait_logic,
         human_burnout,
         burnout_logic,
+        human_ready,
+        ready_logic,
+        check_states,
         ai_goto,
         ai_burnout,
         ai_arrived,

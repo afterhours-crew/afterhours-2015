@@ -977,6 +977,26 @@ fn every_drag_compiles_resolves_its_pre_race_and_lanes_and_is_offered() {
             [126, 127, 102, 103, 95, 143, 96, 101, 94, 106, 112, 131],
             "{id}"
         );
+        // HumansReady1/2 s114/s134 (robyn 003 2550.528, E1285 4117.137).
+        // The check logics' adapter holds zone 1's burnout state, not zone
+        // 2's (robyn keeps them through its burnout; E1285 deletes them),
+        // and both ready states.
+        assert_eq!(
+            [s(lanes.human_ready[0]), s(lanes.human_ready[1])],
+            [114, 134],
+            "{id}"
+        );
+        let held = |state: usize| lanes.check_states.contains(&state);
+        assert_eq!(
+            [
+                held(lanes.human_burnout[0]),
+                held(lanes.human_burnout[1]),
+                held(lanes.human_ready[0]),
+                held(lanes.human_ready[1]),
+            ],
+            [true, false, true, true],
+            "{id}"
+        );
         // The zones are the start boxes the scene binds: district02
         // drag_race_001's two `dragrace_startbox` references (layer0 #8 and
         // #10), 12.7 m apart; every drag's two zones lie side by side.

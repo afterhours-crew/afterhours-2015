@@ -74,14 +74,38 @@ pub struct Spawned {
     pub links: Vec<(u32, usize)>,
 }
 
+/// One game-mode logic occurrence whose spawner several states control: it
+/// lives while the participant is in any of them.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Held {
+    pub blueprint: String,
+    pub occurrence: usize,
+    /// The game-mode serializers of the controlling states.
+    pub states: Vec<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DragRace {
     pub zones: [Zone; 2],
     /// Every game-mode logic occurrence whose spawner a state controls
     /// directly, in the event's logic order.
     pub spawned: Vec<Spawned>,
+    /// Every occurrence whose spawner several states control (the check
+    /// logics' adapter, `dragracegamemode` #201), in the event's logic order.
+    #[serde(default)]
+    pub held: Vec<Held>,
 }
 impl DragRace {
+    /// The states that hold the occurrence of `blueprint`, when one
+    /// multi-state spawner spawns it.
+    pub fn held_in(&self, blueprint: &str) -> Option<&[usize]> {
+        let mut found = self
+            .held
+            .iter()
+            .filter(|h| h.blueprint.eq_ignore_ascii_case(blueprint));
+        let first = found.next()?;
+        found.next().is_none().then_some(first.states.as_slice())
+    }
     /// The occurrence of `blueprint` that `state` spawns.
     /// The occurrence of `blueprint` that `state` spawns, with its links.
     pub fn spawned_in(&self, blueprint: &str, state: usize) -> Option<&Spawned> {
@@ -171,6 +195,7 @@ pub(super) fn extract<S: Source>(
         return Err(bad("drag lane filters"));
     };
     let mut spawned = Vec::new();
+    let mut held = Vec::new();
     for (blueprint, occurrence, spawner) in spawners {
         if graph.object(spawner)?.class != SPAWNER_CLASS {
             continue;
@@ -203,6 +228,12 @@ pub(super) fn extract<S: Source>(
                 state: *state,
                 links,
             });
+        } else if states.len() > 1 {
+            held.push(Held {
+                blueprint: blueprint.clone(),
+                occurrence: *occurrence,
+                states,
+            });
         }
     }
     Ok(DragRace {
@@ -217,6 +248,7 @@ pub(super) fn extract<S: Source>(
             },
         ],
         spawned,
+        held,
     })
 }
 
