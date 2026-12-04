@@ -30,12 +30,14 @@ impl PlayerListener {
             let Some(race) = entry.race.as_ref() else {
                 continue;
             };
+            // A touge's opponents keep scoring while the human waits in the
+            // holding state, until its timer places everyone.
             if !matches!(race.phase, Phase::Countdown | Phase::Racing)
                 || race.finish.is_some()
-                || !race.logics.contains_key(&Logic::Score)
+                || !(race.logics.contains_key(&Logic::Score) || race.holding.is_some())
                 || catalog
                     .get(race.event_id)
-                    .is_none_or(|c| c.family() != event_logic::Family::DriftContest)
+                    .is_none_or(|c| !c.family().scores_opponents())
             {
                 continue;
             }
@@ -53,7 +55,7 @@ impl PlayerListener {
     }
 
     /// Each contest opponent's score at this moment (bank plus chain).
-    fn event_drift_opponent_scores(
+    pub(super) fn event_drift_opponent_scores(
         &self,
         content: &event_logic::Content,
         owner: u16,
@@ -221,11 +223,15 @@ const FIRST_SLOT_SELECTOR: u16 = 4;
 ///
 /// Sorting follows the traced small-grid contract (`rank_sorter`): rows in
 /// first-notification order, equal scores keep their order.
+///
+/// A touge's slots show a window around the human instead (`window`).
 #[derive(Clone, Debug)]
 pub(in crate::net::players) struct Standings {
     sorter: nfs_world::scoring::rank_sorter::Sorter,
     notified: BTreeMap<u16, i32>,
     slots: [Option<nfs_world::scoring::rank_query::Row>; SLOTS],
+    /// The touge's human, whose rank centres the slot window.
+    window: Option<u16>,
 }
 
 impl Standings {
@@ -248,13 +254,64 @@ impl Standings {
             sorter,
             notified,
             slots,
+            window: None,
         })
+    }
+
+    /// A touge's standings (`tougescorelogic` fields 10..12, the
+    /// `participantscorelistlogic` queries #6, #4 and #5 in serializer
+    /// order): the creation names the opponents at 0 in spawn order, as a
+    /// contest's (official touge 002 at 91.498 s: 716, 715 and 719 at 0).
+    pub(in crate::net::players) fn touge(
+        human: u16,
+        opponents: &[u16],
+    ) -> Result<Self, replication::Error> {
+        let mut standings = Self::new(opponents)?;
+        standings.window = Some(human);
+        Ok(standings)
     }
 
     /// The slots' holders for the score logic's creation.
     pub(in crate::net::players) fn holders(&self) -> [Option<(u16, i32)>; SLOTS] {
         self.slots
             .map(|row| row.and_then(|r| u16::try_from(r.participant).ok().map(|p| (p, r.value))))
+    }
+
+    /// The human's rank and the participant count as `tougescorelogic`'s
+    /// SortAndRank #45 publishes them (the interpreter's contract: a
+    /// descending stable sort over the stored values in participant order),
+    /// once the human has a stored value.
+    pub(in crate::net::players) fn rank(&self) -> Option<(usize, usize)> {
+        let human = self.window?;
+        if !self.notified.contains_key(&human) {
+            return None;
+        }
+        let mut values: Vec<(u16, i32)> = self.notified.iter().map(|(&p, &v)| (p, v)).collect();
+        values.sort_by_key(|v| std::cmp::Reverse(v.1));
+        let rank = values.iter().position(|(p, _)| *p == human)? + 1;
+        Some((rank, values.len()))
+    }
+
+    /// The sorter rows the slots show. A contest shows the top three. A
+    /// touge shows the window that `participantscorelistlogic`'s Math #12
+    /// centres on the human's rank R of N, `clamp(R, min(2, N-1), N-1) -
+    /// min(N-3, 0)`, with Math #13/#10/#11 indexing ranks centre-1, centre
+    /// and centre+1 (fields 13..15; content). When the human is last of
+    /// three or more, the official slots carry ranks 1 and 2 and only s6
+    /// follows field 15 (observed: MRO touge runs 3, 4 and 5 at their ends,
+    /// outlaw-medium touge 002 at 108.399 s; the native cause is not traced).
+    fn shown(&self) -> [Option<usize>; SLOTS] {
+        let Some((rank, count)) = self.rank() else {
+            return [Some(0), Some(1), Some(2)];
+        };
+        if count >= 3 && rank == count {
+            return [Some(0), Some(1), Some(count - 1)];
+        }
+        let (rank, count) = (rank as i64, count as i64);
+        let low = 2.min(count - 1);
+        let high = count - 1;
+        let centre = rank.max(low).min(high) - (count - 3).min(0);
+        [centre - 2, centre - 1, centre].map(|i| usize::try_from(i).ok())
     }
 
     /// A racer's banked score; the slots whose holder or score changed. An
@@ -268,13 +325,17 @@ impl Standings {
             return Ok(Vec::new());
         }
         self.notified.insert(racer, score);
-        let rows = self
-            .sorter
+        self.sorter
             .notify(u64::from(racer), score)
             .map_err(|_| replication::Error::Bound)?;
+        let rows = self.sorter.rows().to_vec();
+        let shown = match self.window {
+            Some(_) => self.shown(),
+            None => [Some(0), Some(1), Some(2)],
+        };
         let mut changed = Vec::new();
         for (slot, current) in self.slots.iter_mut().enumerate() {
-            let row = rows.get(slot).copied();
+            let row = shown[slot].and_then(|index| rows.get(index).copied());
             if row != *current {
                 *current = row;
                 if let Some(row) = row {
@@ -465,6 +526,121 @@ mod tests {
             s.holders(),
             [Some((2628, 4872)), Some((2635, 30)), Some((2636, 0))]
         );
+    }
+
+    fn touge(human: u16, opponents: &[u16], scores: &[(u16, i32)]) -> Standings {
+        let mut s = Standings::touge(human, opponents).unwrap();
+        for &(racer, score) in scores {
+            s.notify(racer, score).unwrap();
+        }
+        s
+    }
+
+    /// The touge's creation names the opponents at 0 in spawn order (official
+    /// touge 002 at 91.498 s: 716, 715, 719), like a contest's.
+    #[test]
+    fn touge_standings_start_with_the_opponents_in_spawn_order() {
+        let s = Standings::touge(438, &[716, 715, 719, 718, 717, 714]).unwrap();
+        assert_eq!(
+            s.holders(),
+            [Some((716, 0)), Some((715, 0)), Some((719, 0))]
+        );
+        assert_eq!(s.rank(), None, "no rank before the human's bank is stored");
+    }
+
+    /// The window: ranks centre-1, centre and centre+1 around the human's
+    /// rank (content Math #12, clamped to 2..N-1). Official touge 002: 1st of
+    /// 7 shows ranks 1-3 (s4 438, s5 714, s6 719 at the end), 5th of 7 shows
+    /// ranks 4-6 (127.398 s: s4 717, s5 438, s6 718).
+    #[test]
+    fn touge_standings_centre_a_window_on_the_human() {
+        let opponents = [716, 715, 719, 718, 717, 714];
+        let first = touge(
+            438,
+            &opponents,
+            &[
+                (438, 134_522),
+                (714, 84_290),
+                (719, 82_479),
+                (718, 82_146),
+                (715, 81_893),
+                (717, 80_337),
+                (716, 20_252),
+            ],
+        );
+        assert_eq!(first.rank(), Some((1, 7)));
+        assert_eq!(
+            first.holders(),
+            [
+                Some((438, 134_522)),
+                Some((714, 84_290)),
+                Some((719, 82_479))
+            ]
+        );
+        let fifth = touge(
+            438,
+            &opponents,
+            &[
+                (714, 30_000),
+                (715, 25_000),
+                (719, 20_850),
+                (717, 14_568),
+                (438, 12_712),
+                (718, 11_863),
+                (716, 10_326),
+            ],
+        );
+        assert_eq!(fifth.rank(), Some((5, 7)));
+        assert_eq!(
+            fifth.holders(),
+            [
+                Some((717, 14_568)),
+                Some((438, 12_712)),
+                Some((718, 11_863))
+            ]
+        );
+    }
+
+    /// A last human sees ranks 1 and 2 and its own row (official MRO touge
+    /// run 3 at the end: s4 6214 35,496, s5 6213 34,996, s6 377 10,374 while
+    /// fields 13..15 are 3, 4, 5); the window rule alone would show ranks 3-5.
+    #[test]
+    fn a_last_touge_human_sees_the_top_two_and_its_own_row() {
+        let s = touge(
+            377,
+            &[6212, 6213, 6214, 6215],
+            &[
+                (377, 10_374),
+                (6214, 35_496),
+                (6213, 34_996),
+                (6215, 29_708),
+                (6212, 16_642),
+            ],
+        );
+        assert_eq!(s.rank(), Some((5, 5)));
+        assert_eq!(
+            s.holders(),
+            [
+                Some((6214, 35_496)),
+                Some((6213, 34_996)),
+                Some((377, 10_374))
+            ]
+        );
+        // One opponent: both rows, a last human included (Outlaw story
+        // touge 002: s4 291, s5 6025).
+        let duel = touge(291, &[6025], &[(291, 0), (6025, 59_832)]);
+        assert_eq!(duel.holders(), [Some((6025, 59_832)), Some((291, 0)), None]);
+        // A contest's standings stay the top three.
+        let mut contest = Standings::new(&[6212, 6213, 6214, 6215]).unwrap();
+        for (racer, score) in [
+            (377, 10_374),
+            (6214, 35_496),
+            (6213, 34_996),
+            (6215, 29_708),
+        ] {
+            contest.notify(racer, score).unwrap();
+        }
+        assert_eq!(contest.holders()[2], Some((6215, 29_708)));
     }
 
     #[test]

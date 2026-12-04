@@ -32,6 +32,26 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const RACE_INTRO_READY: u32 = 14_506_768;
 /// The drift intro's played event (`driftintrosequence`, E1026/E1284).
 pub const DRIFT_INTRO_READY: u32 = 26_372_973;
+/// The drag intro's played event: the client reports it on the
+/// `dragraceintrosequence`'s entity 1 (its EventSync #76, driven by the last
+/// camera mode, stops the sequence), and the host's Stop follows (official
+/// outlaw-drag 001: first report 1056.904, Stop 1057.083; E1285 4105.1-4105.5).
+pub const DRAG_INTRO_READY: u32 = 15_887_474;
+/// The drag start countdown's delay from the start-area states and the
+/// countdown's from the start-countdown states (`DragRace_Parameters`
+/// 0x7536d678 and 0x7fbe40f2 from DragRaceTuningParameters, 20.0 and 4.0;
+/// the mode's synced remaining times at creation, E1285 c132 20.0 and c131
+/// 4.0; observed 19.7-20.1 s and 4.0 s in the official drags).
+pub const DRAG_START_DELAY_S: f32 = 20.;
+pub const DRAG_COUNTDOWN_DELAY_S: f32 = 4.;
+/// The start countdown's delay while the human has not done the drag
+/// tutorial: the mode's FloatHub #57 takes its second input, FloatEntity #56
+/// 30.0, when StateReporter #210 (on state #72) finds the participant's
+/// `DragRace_Parameters` 0x68528f59 Boolean false (BoolParticipantProperty
+/// accessor #29, CompareBool #40 OnFalse). Official outlaw-drag 001, the
+/// account's first drag: 30,001 ms; outlaw-drag 002 later in that session
+/// 19.7 s.
+pub const DRAG_FIRST_START_DELAY_S: f32 = 30.;
 /// The host's event-start fire on `gameplay/eventtelemetrylogic` (E1288): the
 /// logic's only networked connection is its third `EventConnections` row
 /// (index 2, NetworkedClient, server CompareBool `OnTrue` to the client
@@ -104,6 +124,9 @@ pub enum State {
     DnfState,
     /// Spawn-AI prefab state after its wait; distinct from the root main state.
     AiSpawned,
+    /// The touge's holding state between the first line crossing and the
+    /// outro (`tougeholdinggamemodestateprefab`).
+    Holding,
 }
 /// The installed game-mode families this server models, by the launched
 /// mode's root asset. Event ids do not name their family reliably
@@ -115,6 +138,14 @@ pub enum Family {
     TimeTrial,
     DriftTrial,
     DriftContest,
+    /// `tougegamemode`: a one-lap drift race placed by drift score when the
+    /// holding timer that the first line crossing starts runs out (official
+    /// outlaw-medium, MRO and drift-prestige touge runs, grounding
+    /// 2026-12-03).
+    Touge,
+    /// `dragracegamemode`, drag_race_001..005 (E1285, outlaw-drag, robyn,
+    /// amy-hard and outlaw-medium-long official decodes).
+    Drag,
 }
 impl Family {
     pub fn of(game_mode: &str) -> Option<Self> {
@@ -124,43 +155,57 @@ impl Family {
             "gameplay/gamemodes/timetrialgamemode" => Self::TimeTrial,
             "gameplay/gamemodes/drifttrialgamemode" => Self::DriftTrial,
             "gameplay/gamemodes/driftcontestgamemode" => Self::DriftContest,
+            "gameplay/gamemodes/tougegamemode" => Self::Touge,
+            "gameplay/gamemodes/dragracegamemode" => Self::Drag,
             _ => return None,
         })
     }
     /// The mode's sound logic, created with the game mode (E1284: races
-    /// `gamemodesoundplb`, drift contests the unruly variant, trials none).
+    /// `gamemodesoundplb`, drift contests the unruly variant, trials none;
+    /// official touge_002 at 80.498 s: the touge creates none).
     pub fn sound(self) -> Option<&'static str> {
         match self {
             Self::Sprint | Self::Circuit => Some(request::SOUND),
             Self::DriftContest => Some("gameplay/gamemodes/gamemodesoundunrulyplb"),
-            Self::TimeTrial | Self::DriftTrial => None,
+            // No sound logic among the official drag creations (outlaw-drag
+            // 001 1046.503-1046.683 s, E1285 4094.739-4096.038 s).
+            Self::TimeTrial | Self::DriftTrial | Self::Touge | Self::Drag => None,
         }
     }
     /// The drift families' score logic, created with the driving style
-    /// (official drift trial 023 ghost 1774, contest 029 ghost 8134).
+    /// (official drift trial 023 ghost 1774, contest 029 ghost 8134, touge
+    /// 002 ghost 772).
     pub fn score_logic(self) -> Option<&'static str> {
         match self {
             Self::DriftTrial => Some("gameplay/scoring/drifttrialscorelogic"),
             Self::DriftContest => Some("gameplay/scoring/driftcontestscorelogic"),
-            Self::Sprint | Self::Circuit | Self::TimeTrial => None,
+            Self::Touge => Some("gameplay/scoring/tougescorelogic"),
+            Self::Sprint | Self::Circuit | Self::TimeTrial | Self::Drag => None,
         }
     }
     /// The score logic's synchronized running chain (official ghost field 6):
-    /// the trial's object 5, the contest's object 6. A finish adds the
-    /// unbanked chain to the bank (official trial 023_nar: bank 30440 plus
-    /// chain 2230 = result 32670).
+    /// the trial's object 5, the contest's object 6, the touge's object 8
+    /// (the SyncedInt the drift core's chain output feeds; official touge
+    /// 002: field 6 climbs 23 -> 5807, then the bank, field 5, is 5807 at
+    /// 120.701 s). A finish adds the unbanked chain to the bank (official
+    /// trial 023_nar: bank 30440 plus chain 2230 = result 32670).
     pub fn score_chain(self) -> Option<usize> {
         match self {
             Self::DriftTrial => Some(5),
             Self::DriftContest => Some(6),
-            Self::Sprint | Self::Circuit | Self::TimeTrial => None,
+            Self::Touge => Some(8),
+            Self::Sprint | Self::Circuit | Self::TimeTrial | Self::Drag => None,
         }
     }
-    /// The intro sequence (drift modes play the drift intro, E1284).
+    /// The intro sequence (drift modes and touges play the drift intro,
+    /// E1284; official touge 002 at 80.699 s).
     pub fn intro_sequence(self) -> &'static str {
         match self {
             Self::Sprint | Self::Circuit | Self::TimeTrial => request::INTRO_SEQUENCE,
-            Self::DriftTrial | Self::DriftContest => "gameplay/sequences/driftintrosequence",
+            Self::DriftTrial | Self::DriftContest | Self::Touge => {
+                "gameplay/sequences/driftintrosequence"
+            }
+            Self::Drag => "gameplay/sequences/dragraceintrosequence",
         }
     }
     /// The client logic event on the intro sequence's entity 1 that reports
@@ -171,49 +216,78 @@ impl Family {
     pub fn intro_ready(self) -> u32 {
         match self {
             Self::Sprint | Self::Circuit | Self::TimeTrial => RACE_INTRO_READY,
-            Self::DriftTrial | Self::DriftContest => DRIFT_INTRO_READY,
+            Self::DriftTrial | Self::DriftContest | Self::Touge => DRIFT_INTRO_READY,
+            Self::Drag => DRAG_INTRO_READY,
         }
     }
     /// The result-tracking logic created with the race logics, if any.
     pub fn result_tracking(self) -> Option<&'static str> {
         match self {
-            Self::Sprint | Self::Circuit => Some(request::RESULT_TRACKING),
+            // Official drags create it in the countdown frame (outlaw-drag
+            // 001 #4062 at 1091.287 s).
+            Self::Sprint | Self::Circuit | Self::Drag => Some(request::RESULT_TRACKING),
             Self::TimeTrial => Some("gameplay/scoring/timetrialeventresulttrackinglogic"),
-            Self::DriftTrial | Self::DriftContest => None,
+            Self::DriftTrial | Self::DriftContest | Self::Touge => None,
         }
     }
     /// Whether the race's ongoing position score runs (races only).
     pub fn ongoing_score(self) -> bool {
-        matches!(self, Self::Sprint | Self::Circuit)
+        // Drags too (outlaw-drag 001 #4061 raceeventongoingscore, with the
+        // ongoing collector's s69/s70 calls from the countdown frame on).
+        matches!(self, Self::Sprint | Self::Circuit | Self::Drag)
     }
     /// The results logic the finish creates; it presents the shared result,
-    /// reward and group-play values.
+    /// reward and group-play values. A touge presents the drift contest's
+    /// analysis (official touge 002 at 270.001 s).
     pub fn results_logic(self) -> &'static str {
         match self {
-            Self::Sprint | Self::Circuit => request::OUTRO,
+            // Official drags create the race outro logic at the finish
+            // (outlaw-drag 001 #4149 at 1109.493 s).
+            Self::Sprint | Self::Circuit | Self::Drag => request::OUTRO,
             Self::TimeTrial => "gameplay/scoring/timetrialeventresultanalysislogic",
             Self::DriftTrial => "gameplay/scoring/drifttrialeventresultanalysislogic",
-            Self::DriftContest => "gameplay/scoring/driftcontesteventresultanalysislogic",
+            Self::DriftContest | Self::Touge => {
+                "gameplay/scoring/driftcontesteventresultanalysislogic"
+            }
         }
     }
     /// Whether a finish ranks the participants by crossing order. A time
     /// trial is judged against its target instead (E1284: target-93
-    /// position 1 beaten, 0 not).
+    /// position 1 beaten, 0 not); drift contests and touges by score.
     pub fn ranked(self) -> bool {
-        matches!(self, Self::Sprint | Self::Circuit)
+        // A drag is ranked against its one opponent (every official drag:
+        // target-93 position 1 of 2, telemetry ENDS plce=1).
+        matches!(self, Self::Sprint | Self::Circuit | Self::Drag)
+    }
+    /// Whether a line crossing enters a holding state whose timer ends the
+    /// event for everyone, placed by score (`tougeholdinggamemodestateprefab`;
+    /// official touge runs: the first entry starts the timer, the human need
+    /// not cross).
+    pub fn holds_at_line(self) -> bool {
+        self == Self::Touge
+    }
+    /// Whether the family's opponents run their own copy of the score logic
+    /// on the host (drift contests, E1026 029; touges, official touge 002:
+    /// AI scores beside the player's in the standings slots).
+    pub fn scores_opponents(self) -> bool {
+        matches!(self, Self::DriftContest | Self::Touge)
     }
     /// The account's 2050/71 `COMP` value this family records (E1288 census
     /// of the final official Amy Hard 2050/71 reply, 282 rows, and E1026): a
     /// constant per speed-wall kind, circuit and drift contest 1, time and
-    /// drift trials 0. Sprints record their 0-based best position: every
-    /// observed official sprint row is 0 (14 of 14) and no second place
-    /// recorded as 1 was ever seen, so this is the current rule, not an
-    /// observation (E1288 O6). A time-attack family would record 1.
+    /// drift trials and touge (4 of 4) 0. Sprints record their 0-based best
+    /// position: every observed official sprint row is 0 (14 of 14) and no
+    /// second place recorded as 1 was ever seen, so this is the current
+    /// rule, not an observation (E1288 O6). A time-attack family would
+    /// record 1.
     pub fn record_completion(self) -> RecordCompletion {
         match self {
             Self::Sprint => RecordCompletion::Position,
             Self::Circuit | Self::DriftContest => RecordCompletion::Constant(1),
-            Self::TimeTrial | Self::DriftTrial => RecordCompletion::Constant(0),
+            // DragRace COMP 0 in all 5 rows of the same census.
+            Self::TimeTrial | Self::DriftTrial | Self::Touge | Self::Drag => {
+                RecordCompletion::Constant(0)
+            }
         }
     }
 }
@@ -378,16 +452,27 @@ fn resolve_states(event: &Event) -> Result<BTreeMap<State, usize>, Error> {
         }
         states.insert(State::ResultReporting, reporting);
     }
-    // A finish state between the finish line and the outro (races only).
+    // A finish state between the finish line and the outro (races), or the
+    // touge's holding state, which the outro's Triggered transition leaves
+    // together with Waypoints (`tougeholdinggamemodestateprefab`: its shared
+    // timer runs 5.0 s; official touge 002 holding 265.002 s, outro
+    // 270.001 s).
     if let Some(finish) = next(waypoints, TransitionKind::FinishLine)?
         && finish != outro
     {
-        if kind(finish) != Some(StateKind::GameMode)
-            || next(finish, TransitionKind::Completed)? != Some(outro)
-        {
+        if kind(finish) != Some(StateKind::GameMode) {
             return Err(Error::Unsupported);
         }
-        states.insert(State::Finish, finish);
+        if next(finish, TransitionKind::Completed)? == Some(outro) {
+            states.insert(State::Finish, finish);
+        } else if next(finish, TransitionKind::Completed)?.is_none()
+            && next(finish, TransitionKind::Triggered)? == Some(outro)
+            && next(waypoints, TransitionKind::Triggered)? == Some(outro)
+        {
+            states.insert(State::Holding, finish);
+        } else {
+            return Err(Error::Unsupported);
+        }
     }
     if let Some(target) = dnf.target.filter(|e| e.port == 0).map(|e| e.serializer)
         && target != final_state
@@ -423,6 +508,350 @@ fn resolve_states(event: &Event) -> Result<BTreeMap<State, usize>, Error> {
     Ok(states)
 }
 const STANDINGS: &str = "gameplay/gamemodes/ongoingscoringprefab";
+
+/// The drag mode's pre-race states that its own authored transitions reach,
+/// resolved from the installed lifecycle (`dragracegamemode`; official
+/// selectors of E1285 #1792 and outlaw-drag #3864 in brackets, both decodes
+/// publish selector = component below c131 and component - 2 from c133).
+///
+/// The states between the start-area choice and the start countdown (lane
+/// approach `GoToZone1/2`, `HumanWaitForBurnoutState1/2`, `HumansReady1/2`,
+/// `AIGoToZone1/2`, `AIWaitForBurnoutEnd`, `AIArrived`) are entered by
+/// `ParticipantLogicParticipantTransition`s inside the logics those states
+/// spawn (`selectstartvolume`, `waitparticipanttostartarea`,
+/// `waitforburnout`, `dragracehumanreadylogic`, `aigotozone`,
+/// `aidoburnoutplb`), which run on the host and read the participant's
+/// vehicle (burnout and physics queries) and its lane-volume sets. The ones
+/// the host model drives (the lane choice, the approaches, the human
+/// burnout's completion, the opponent's burnout and arrival) are resolved
+/// through the channels their spawners bind ([`DragLanes`]); the ready
+/// logic's own way back to the approach is not modelled
+/// (`net::players::events::drag_race`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragStates {
+    /// Entered from the intro spawner's completion [s165 = c168]; its AI
+    /// filter sends AI to `ai_select` and humans to `human_pregame`.
+    pub intro_done: usize,
+    /// `FirstHumanPreGameState` [s153 = c155].
+    pub human_pregame: usize,
+    /// `AISelectStartAreaState` [s99 = c99].
+    pub ai_select: usize,
+    /// `HumanSelectStartAreaState` [s100 = c100], the human pre-game state's
+    /// completion.
+    pub human_select: usize,
+    /// The start countdown's two sources, entered and left together
+    /// (`StartCountDownState` [s112 = c112] and `AIStartCountDownState`
+    /// [s131 = c133]; E1285 both m0 at 4125.437 and m1 at 4129.439 s); their
+    /// triggered transition enters the countdown state.
+    pub start: [usize; 2],
+    /// `dragracefailedstartstate`'s updateable state [c158]: the content's
+    /// false-start rule. A triggered transition reaches it from every lane
+    /// approach and start-area state (`false_start_sources`), and it
+    /// completes into the DNF state. No official decode has a false start.
+    pub false_start: usize,
+    pub false_start_sources: Vec<usize>,
+    /// The lanes, their approach states and their logics.
+    pub lanes: DragLanes,
+}
+
+/// The two lanes of a drag and the states and logics the host model drives,
+/// read from the spawners' bound channels (`nfs_content::events::drag`).
+/// Index 0 is zone 1, 1 is zone 2 (official selectors in brackets; E1285,
+/// outlaw-drag 001).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DragLanes {
+    /// Each zone's start-box locator (world position).
+    pub points: [[f32; 3]; 2],
+    /// Each zone's `VolumeParticipantSetFilter` [s126, s127].
+    pub filters: [usize; 2],
+    /// The human's `selectstartvolume` occurrence (spawned in the human
+    /// start-area state) and its zone targets `HumanGoToZone1/2` [s102, s103].
+    pub human_select_logic: usize,
+    pub human_goto: [usize; 2],
+    /// Each human approach's `waitparticipanttostartarea` occurrence and its
+    /// target `HumanWaitForBurnoutState1/2` [s95, s143].
+    pub human_wait_logic: [usize; 2],
+    pub human_burnout: [usize; 2],
+    /// Each burnout state's `waitforburnout` occurrence.
+    pub burnout_logic: [usize; 2],
+    /// Each burnout's completion target `HumansReady1/2` [s95's ready
+    /// state, s134]: the `waitforburnout` target link that is not its way
+    /// back to the approach (#73 and #74 in `waitforburnout`), and the
+    /// `dragracehumanreadylogic` occurrence it spawns.
+    pub human_ready: [usize; 2],
+    pub ready_logic: [usize; 2],
+    /// The states that hold the human's check logics
+    /// (`dragracechecklocalplayerplb` and `fpptoippconverterlogic`, one
+    /// adapter, `dragracegamemode` #201; `dragracefailedstartmessages`
+    /// follows them in every official row): zone 1's burnout state is one
+    /// of them, zone 2's is not (official
+    /// robyn 003 keeps them through its zone-1 burnout; E1285, outlaw-drag
+    /// 001 and outlaw-medium-long delete them at the zone-2 burnout entry and
+    /// create them again at the ready state). The human start-countdown
+    /// state is one too (`StartCountDownState` #63; no capture shows a human
+    /// entering it from its zone-2 burnout state).
+    pub check_states: Vec<usize>,
+    /// The AI's zone targets `AIGoToZone1/2` [s96, s101], their shared
+    /// target `AIWaitForBurnoutEnd` [s94] and its target `AIArrived` [s106].
+    pub ai_goto: [usize; 2],
+    pub ai_burnout: usize,
+    pub ai_arrived: usize,
+    /// The `inplacerpmminigame` occurrence spawned in the human start
+    /// countdown state.
+    /// `StartCountDownState` [s112] and `AIStartCountDownState` [s131].
+    pub human_start: usize,
+    pub ai_start: usize,
+    pub rpm_logic: usize,
+}
+
+fn resolve_drag_states(
+    event: &Event,
+    states: &BTreeMap<State, usize>,
+) -> Result<DragStates, Error> {
+    use nfs_content::events::lifecycle::{StateKind, TransitionConfiguration, TransitionKind};
+    let lifecycle = &event.game_mode.lifecycle;
+    let kind = |serializer: usize| {
+        lifecycle
+            .states
+            .iter()
+            .find(|s| s.serializer == serializer)
+            .map(|s| s.kind)
+    };
+    let from = |t: &nfs_content::events::lifecycle::Transition, source: usize| {
+        t.sources
+            .iter()
+            .any(|e| e.port == 0 && e.serializer == source)
+    };
+    let target = |t: &nfs_content::events::lifecycle::Transition| {
+        t.target.filter(|e| e.port == 0).map(|e| e.serializer)
+    };
+    fn only(
+        found: Vec<&nfs_content::events::lifecycle::Transition>,
+    ) -> Result<&nfs_content::events::lifecycle::Transition, Error> {
+        match found.as_slice() {
+            [one] => Ok(*one),
+            [] => Err(Error::Unsupported),
+            _ => Err(Error::DuplicateObject),
+        }
+    }
+    let completed = |source: usize| {
+        only(
+            lifecycle
+                .transitions
+                .iter()
+                .filter(|t| t.kind == TransitionKind::Completed && from(t, source))
+                .collect(),
+        )
+        .and_then(|t| target(t).ok_or(Error::Unsupported))
+    };
+    let intro = event
+        .sequences
+        .iter()
+        .find(|s| s.layout.blueprint == Family::Drag.intro_sequence())
+        .and_then(|s| s.spawner)
+        .ok_or(Error::Unsupported)?;
+    let intro_done = completed(intro)?;
+    let filter = only(
+        lifecycle
+            .transitions
+            .iter()
+            .filter(|t| t.kind == TransitionKind::AiFilter && from(t, intro_done))
+            .collect(),
+    )?;
+    let ai_select = target(filter).ok_or(Error::Unsupported)?;
+    let TransitionConfiguration::AiFilter {
+        human_target: Some(human),
+        ..
+    } = filter.configuration
+    else {
+        return Err(Error::Unsupported);
+    };
+    if human.port != 0 {
+        return Err(Error::Unsupported);
+    }
+    let human_pregame = human.serializer;
+    let human_select = completed(human_pregame)?;
+    let countdown = states[&State::Countdown];
+    let start = only(
+        lifecycle
+            .transitions
+            .iter()
+            .filter(|t| t.kind == TransitionKind::Triggered && target(t) == Some(countdown))
+            .collect(),
+    )?;
+    let [a, b] = start.sources.as_slice() else {
+        return Err(Error::Unsupported);
+    };
+    if a.port != 0 || b.port != 0 || a.serializer == b.serializer {
+        return Err(Error::Unsupported);
+    }
+    let start = [a.serializer, b.serializer];
+    let dnf_state = *states.get(&State::DnfState).ok_or(Error::Unsupported)?;
+    let failed: Vec<_> = lifecycle
+        .states
+        .iter()
+        .filter(|s| s.kind == StateKind::Updateable)
+        .map(|s| s.serializer)
+        .filter(|&s| completed(s).ok() == Some(dnf_state))
+        .collect();
+    let [false_start] = failed.as_slice() else {
+        return Err(Error::Unsupported);
+    };
+    let entry = only(
+        lifecycle
+            .transitions
+            .iter()
+            .filter(|t| t.kind == TransitionKind::Triggered && target(t) == Some(*false_start))
+            .collect(),
+    )?;
+    if entry.sources.iter().any(|e| e.port != 0) || !from(entry, human_select) {
+        return Err(Error::Unsupported);
+    }
+    let false_start_sources = entry.sources.iter().map(|e| e.serializer).collect();
+    for state in [
+        intro_done,
+        human_pregame,
+        ai_select,
+        human_select,
+        start[0],
+        start[1],
+    ] {
+        if kind(state) != Some(StateKind::GameMode) {
+            return Err(Error::Unsupported);
+        }
+    }
+    let lanes = resolve_drag_lanes(event, human_select, ai_select, start)?;
+    Ok(DragStates {
+        intro_done,
+        human_pregame,
+        ai_select,
+        human_select,
+        start,
+        false_start: *false_start,
+        false_start_sources,
+        lanes,
+    })
+}
+
+fn resolve_drag_lanes(
+    event: &Event,
+    human_select: usize,
+    ai_select: usize,
+    start: [usize; 2],
+) -> Result<DragLanes, Error> {
+    use nfs_content::events::drag::{SOURCE_STATE, TARGET_STATE, ZONE_TARGETS};
+    const SELECT: &str = "gameplay/selectstartvolume";
+    const WAIT_AREA: &str = "levels/genesis01/waitparticipanttostartarea";
+    const WAIT_BURNOUT: &str = "gameplay/waitforburnout";
+    const READY: &str = "dragracehumanreadylogic";
+    const CHECKS: [&str; 2] = [
+        "gameplay/dragracechecklocalplayerplb",
+        "gameplay/fpptoippconverterlogic",
+    ];
+    const AI_GOTO: &str = "gameplay/aigotozone";
+    const AI_BURNOUT: &str = "gameplay/gamemodes/aidoburnoutplb";
+    const RPM: &str = "levels/genesis01/inplacerpmminigame";
+    let drag = event.drag.as_ref().ok_or(Error::Unsupported)?;
+    let spawned =
+        |blueprint: &str, state: usize| drag.spawned_in(blueprint, state).ok_or(Error::Unsupported);
+    let link = |blueprint: &str, state: usize, port: u32| {
+        drag.link(blueprint, state, port).ok_or(Error::Unsupported)
+    };
+    // Every hosted transition leaves the state that spawned its logic.
+    let from = |blueprint: &str, state: usize| -> Result<(), Error> {
+        if link(blueprint, state, SOURCE_STATE)? != state {
+            return Err(Error::Unsupported);
+        }
+        Ok(())
+    };
+    let human_select_logic = spawned(SELECT, human_select)?.occurrence;
+    from(SELECT, human_select)?;
+    from(SELECT, ai_select)?;
+    let mut human_goto = [0; 2];
+    let mut ai_goto = [0; 2];
+    let mut human_wait_logic = [0; 2];
+    let mut human_burnout = [0; 2];
+    let mut burnout_logic = [0; 2];
+    let mut human_ready = [0; 2];
+    let mut ready_logic = [0; 2];
+    for zone in 0..2 {
+        human_goto[zone] = link(SELECT, human_select, ZONE_TARGETS[zone])?;
+        ai_goto[zone] = link(SELECT, ai_select, ZONE_TARGETS[zone])?;
+        human_wait_logic[zone] = spawned(WAIT_AREA, human_goto[zone])?.occurrence;
+        from(WAIT_AREA, human_goto[zone])?;
+        human_burnout[zone] = link(WAIT_AREA, human_goto[zone], TARGET_STATE)?;
+        let burnout = spawned(WAIT_BURNOUT, human_burnout[zone])?;
+        burnout_logic[zone] = burnout.occurrence;
+        // Its two targets: back to the approach (#74) and the ready state
+        // (#73, the completion).
+        let targets: Vec<usize> = burnout
+            .links
+            .iter()
+            .filter(|(port, _)| *port == TARGET_STATE)
+            .map(|&(_, state)| state)
+            .collect();
+        let ready: Vec<usize> = targets
+            .iter()
+            .copied()
+            .filter(|&s| s != human_goto[zone])
+            .collect();
+        let ([ready], 2) = (ready.as_slice(), targets.len()) else {
+            return Err(Error::Unsupported);
+        };
+        human_ready[zone] = *ready;
+        ready_logic[zone] = spawned(READY, *ready)?.occurrence;
+        from(AI_GOTO, ai_goto[zone])?;
+    }
+    // The check and view logics share one adapter: the same holding states.
+    // The false-start messages logic is not spawned by a state-controlled
+    // spawner; every official row creates and deletes it with these two
+    // (E1285, outlaw-drag 001, outlaw-medium-long, robyn 003), so it follows
+    // them.
+    let mut held = CHECKS.iter().map(|name| drag.held_in(name));
+    let check_states = held.next().flatten().ok_or(Error::Unsupported)?.to_vec();
+    if held.any(|states| states != Some(check_states.as_slice())) {
+        return Err(Error::Unsupported);
+    }
+    let ai_burnout = link(AI_GOTO, ai_goto[0], TARGET_STATE)?;
+    if link(AI_GOTO, ai_goto[1], TARGET_STATE)? != ai_burnout {
+        return Err(Error::Unsupported);
+    }
+    from(AI_BURNOUT, ai_burnout)?;
+    let ai_arrived = link(AI_BURNOUT, ai_burnout, TARGET_STATE)?;
+    // The human start-countdown state spawns the in-place RPM minigame (the
+    // opponent's spawns `aiinplacerpmminigame`).
+    let rpm: Vec<_> = start
+        .iter()
+        .filter_map(|&s| drag.spawned_in(RPM, s).map(|l| (s, l.occurrence)))
+        .collect();
+    let [(human_start, rpm_logic)] = rpm.as_slice() else {
+        return Err(Error::Unsupported);
+    };
+    let (human_start, rpm_logic) = (*human_start, *rpm_logic);
+    let ai_start = if start[0] == human_start {
+        start[1]
+    } else {
+        start[0]
+    };
+    Ok(DragLanes {
+        points: [drag.zones[0].point, drag.zones[1].point],
+        filters: [drag.zones[0].filter, drag.zones[1].filter],
+        human_select_logic,
+        human_goto,
+        human_wait_logic,
+        human_burnout,
+        burnout_logic,
+        human_ready,
+        ready_logic,
+        check_states,
+        ai_goto,
+        ai_burnout,
+        ai_arrived,
+        human_start,
+        ai_start,
+        rpm_logic,
+    })
+}
 
 /// The race family's former fixed table, kept as the installed regression
 /// oracle for the structural resolution above.
@@ -750,6 +1179,8 @@ pub struct Content {
     states: BTreeMap<State, usize>,
     /// The finish's REP and award call order, resolved at preparation.
     score_order: ScoreOrder,
+    /// The drag mode's pre-race anchors; None for the other families.
+    drag: Option<DragStates>,
     ai: Option<std::sync::Arc<crate::event_ai::Content>>,
     navigation: Option<std::sync::Arc<crate::event_ai::navigation::Navigation>>,
     awards: Option<std::sync::Arc<nfs_content::events::awards::Content>>,
@@ -903,6 +1334,26 @@ impl Content {
         for &index in states.values() {
             selector(&event.game_mode.layout, index)?;
         }
+        let drag = match family {
+            Family::Drag => {
+                let drag = resolve_drag_states(&event, &states)?;
+                for &index in [
+                    drag.intro_done,
+                    drag.human_pregame,
+                    drag.ai_select,
+                    drag.human_select,
+                    drag.start[0],
+                    drag.start[1],
+                ]
+                .iter()
+                .chain(&drag.false_start_sources)
+                {
+                    selector(&event.game_mode.layout, index)?;
+                }
+                Some(drag)
+            }
+            _ => None,
+        };
         // The ongoing race-position collector and its repeating timer exist
         // together: race families have both, score/time families neither.
         if states.contains_key(&State::Positions) != event.game_mode.standings_interval.is_some() {
@@ -936,6 +1387,7 @@ impl Content {
             creation,
             states,
             score_order,
+            drag,
             ai: None,
             navigation: None,
             awards: None,
@@ -1123,6 +1575,10 @@ impl Content {
             self.race_goal()?;
             self.outro_goals()?;
             // Ranked families pay opponents' placings; a time trial does not.
+            // A drag's tiers come from the `cashrewarddragrace` and
+            // `reprewarddragrace` prefabs beside its start area (content
+            // `rewards::drag_extract`), so a lost drag pays the "other" tier
+            // like a lost sprint (no official drag loss was captured).
             if self.event.game_mode.pacing.is_none()
                 || (self.family.ranked() && self.event.placement_rewards.is_none())
             {
@@ -1273,6 +1729,11 @@ impl Content {
     }
     pub fn family(&self) -> Family {
         self.family
+    }
+    /// The drag mode's pre-race anchors ([`DragStates`]); None for the other
+    /// families.
+    pub fn drag_states(&self) -> Option<&DragStates> {
+        self.drag.as_ref()
     }
     /// The order of the finish's REP and award calls ([`ScoreOrder`]).
     pub fn score_order(&self) -> ScoreOrder {
@@ -1625,6 +2086,7 @@ impl Content {
                 members: BTreeSet::from([self.spawner(self.intro_sequence())?]),
                 laps: self.event.game_mode.laps,
                 waypoints,
+                values: self.game_mode_values(participant),
             },
             |index| {
                 let binding = layout.fields[index].binding.ok_or(Error::Unsupported)?;
@@ -1633,6 +2095,52 @@ impl Content {
         )?;
         creation.encode(&self.creation)?;
         Ok(creation)
+    }
+
+    /// Authored values of the game mode's property and query fields at
+    /// creation. A drag publishes its two remaining-time floats at their
+    /// full length (SyncedFloat #2 = FloatHub #57 minus StopWatch #214's time,
+    /// #3 = the countdown time minus StopWatch #215's; official E1285 #1792:
+    /// c132 20.0, c131 4.0) and its first sorter query (#100, c173) naming
+    /// the human with 0 (E1285: `Some((348, 0))`). The host's later updates
+    /// of the remaining times are not modelled.
+    fn game_mode_values(
+        &self,
+        participant: u16,
+    ) -> BTreeMap<usize, nfs_world::replication::entity::Initial> {
+        let mut values = BTreeMap::new();
+        if self.family != Family::Drag {
+            return values;
+        }
+        for (index, field) in self.event.game_mode.layout.fields.iter().enumerate() {
+            if field.asset != nfs_content::events::drag::MODE {
+                continue;
+            }
+            let value = match (field.class.as_str(), field.object) {
+                ("SyncedFloatEntityData", 2) => {
+                    nfs_world::replication::entity::Initial::FloatProperty(Some(
+                        DRAG_START_DELAY_S.to_bits(),
+                    ))
+                }
+                ("SyncedFloatEntityData", 3) => {
+                    nfs_world::replication::entity::Initial::FloatProperty(Some(
+                        DRAG_COUNTDOWN_DELAY_S.to_bits(),
+                    ))
+                }
+                ("IntParticipantPropertySorterQueryByIndexEntityData", 100) => {
+                    nfs_world::replication::entity::Initial::RpcOptionalReferenceI32 {
+                        rpc: nfs_world::replication::entity::Rpc {
+                            selector: 0,
+                            serial: Serial::new(1).expect("fresh lifetime"),
+                        },
+                        value: Some((participant, 0)),
+                    }
+                }
+                _ => continue,
+            };
+            values.insert(index, value);
+        }
+        values
     }
 
     /// The sequence manager's endpoint in the live world.
@@ -1728,6 +2236,19 @@ impl Content {
         }
         self.state_call(world, game_mode, state, method, reference, arguments)
             .map(Some)
+    }
+    /// A call with arguments on a game-mode serializer by index.
+    pub fn field_call_with(
+        &self,
+        world: &World,
+        game_mode: u16,
+        field: usize,
+        method: u32,
+        reference: Option<u16>,
+        arguments: Arguments,
+    ) -> Result<Call, Error> {
+        let selector = selector(&self.event.game_mode.layout, field)?;
+        call(world, game_mode, selector, method, reference, arguments)
     }
     /// A call on a game-mode serializer by index (sequence spawner states).
     pub fn field_call(
@@ -2011,6 +2532,15 @@ pub(crate) fn logic_creation_fields(
                 Initial::RpcOptionalReferenceI32 {
                     rpc: take()?,
                     value: None,
+                },
+                Update::Noop,
+            ),
+            // An optional reference starts unset (official E1285: the drag
+            // false-start messages' field 2, `reference: None`).
+            Kind::RpcOptionalReference => (
+                Initial::RpcOptionalReference {
+                    rpc: take()?,
+                    reference: None,
                 },
                 Update::Noop,
             ),

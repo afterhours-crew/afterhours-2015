@@ -368,6 +368,19 @@ pub(super) struct State {
     pub clock: Clock,
     /// Drift contest opponents' score logics, by AI participant.
     pub drift_ai: BTreeMap<u16, drift::DriftAi>,
+    /// The category totals of each participant's last retired event
+    /// driving-style session as its root disable banked them, with the
+    /// session's ghost (`retire`). A touge's results are built after its
+    /// human's session retired at the holding entry (`events::touge`);
+    /// cleared when the participant's next race creates its logics (the
+    /// countdown frame, `events`) and when its next event session starts.
+    pub retired_event: BTreeMap<
+        u16,
+        (
+            u16,
+            BTreeMap<nfs_content::scoring::participant_properties::Property, i32>,
+        ),
+    >,
 }
 
 /// The world's fixed 30 Hz scoring tick (native host: delta 1/30 per tick,
@@ -1424,6 +1437,24 @@ impl PlayerListener {
         collected
             .awards
             .extend(output.awards.into_iter().map(|award| (participant, award)));
+        // The banked totals stay readable for results built after the
+        // retire (a touge's holding timer).
+        if which.is_event() {
+            match content.event_properties_for(which, &session) {
+                Ok(values) => {
+                    state
+                        .retired_event
+                        .insert(participant, (entity.ghost, values));
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        participant,
+                        ?error,
+                        "retired event scoring properties unreadable"
+                    );
+                }
+            }
+        }
         state.dirty.remove(&entity.ghost);
         if !which.event_owned() {
             players.remove_entities(&[entity.ghost])?;
@@ -1508,6 +1539,9 @@ impl PlayerListener {
             _ => content.start(which, &inputs, &state.delays),
         }
         .map_err(fail("session start"))?;
+        if which.is_event() {
+            state.retired_event.remove(&participant);
+        }
         let (ghost, output) = match (which, event_ghost) {
             (Which::Event | Which::EventFor(_) | Which::EventLogic(_), Some(ghost)) => {
                 (ghost, output)
@@ -1595,6 +1629,48 @@ impl PlayerListener {
                 },
             )
             .unwrap_or_default()
+    }
+
+    /// The category totals of the participant's event driving-style session
+    /// `ghost` as its root-disable retire banks them (the chain still open
+    /// at the retire goes into its categories): the retired session's
+    /// (`State::retired_event`) or, while it is still live, those of a copy
+    /// retired at `now_ms`. None without either.
+    pub(super) fn event_banked_properties(
+        &self,
+        participant: u16,
+        ghost: u16,
+        now_ms: u64,
+    ) -> Option<BTreeMap<nfs_content::scoring::participant_properties::Property, i32>> {
+        if let Some((retired, values)) = self.scoring_state.retired_event.get(&participant)
+            && *retired == ghost
+        {
+            return Some(values.clone());
+        }
+        let content = self.scoring.as_deref()?;
+        let entity = self
+            .scoring_state
+            .live
+            .get(&participant)?
+            .entities
+            .iter()
+            .find(|e| e.ghost == ghost && e.which.is_event())?;
+        let root = content
+            .program(entity.which)
+            .ok()?
+            .nodes
+            .iter()
+            .position(|n| n.class == "ParticipantLogicEntityData")?;
+        let mut session = entity.session.clone();
+        if let Err(error) = session.event(
+            u16::try_from(root).ok()?,
+            ROOT_DISABLED,
+            &idle_inputs(self.persona, now_ms),
+        ) {
+            tracing::warn!(participant, ?error, "event scoring bank unreadable");
+            return None;
+        }
+        content.event_properties_for(entity.which, &session).ok()
     }
 
     /// Queue one section with everything coalesced so far, when the queue
@@ -2475,6 +2551,76 @@ impl PlayerListener {
                     collected,
                 )?;
             }
+            // A touge's score logic ranks every racer's bank and road
+            // position (`tougescorelogic` SortAndRank #45 and #46): the
+            // opponents' banks from their host sessions and the road order
+            // from the race are imported before the tick.
+            if let Some(remaining) = self.event_touge_remaining(participant) {
+                let mut banks = BTreeMap::new();
+                for (&racer, ai) in &state.drift_ai {
+                    if ai.owner == participant
+                        && let Some(bank) =
+                            super::events::drift_bank(content, ai.which, &ai.session, racer)
+                    {
+                        banks.insert(racer, bank);
+                    }
+                }
+                let entities: Vec<(Which, u16)> = state
+                    .live
+                    .get(&participant)
+                    .ok_or(replication::Error::Shape)?
+                    .entities
+                    .iter()
+                    .filter(|e| content.drift_result(e.which).is_some())
+                    .map(|e| (e.which, e.ghost))
+                    .collect();
+                for (which, ghost) in entities {
+                    let bank = content
+                        .drift_result(which)
+                        .ok_or(replication::Error::Shape)?
+                        .clone();
+                    let road = super::events::touge::road_property(
+                        content.program(which)?.as_ref(),
+                        &bank,
+                    );
+                    let entity = state
+                        .live
+                        .get_mut(&participant)
+                        .and_then(|live| live.entity_mut(which))
+                        .ok_or(replication::Error::Shape)?;
+                    let imports = super::events::touge::touge_imports(
+                        &entity.session,
+                        participant,
+                        &bank,
+                        road.as_ref(),
+                        &banks,
+                        remaining,
+                    );
+                    let mut outputs = Vec::with_capacity(imports.len());
+                    for (racer, values) in imports {
+                        outputs.push(
+                            entity
+                                .session
+                                .import_participant_values(u64::from(racer), &values, inputs)
+                                .map_err(fail("touge standings import"))?,
+                        );
+                    }
+                    for output in outputs {
+                        Self::collect_output(
+                            content,
+                            players,
+                            state,
+                            Scope {
+                                participant,
+                                which,
+                                ghost,
+                            },
+                            output,
+                            collected,
+                        )?;
+                    }
+                }
+            }
             let (car, last_ms) = {
                 let live = state
                     .live
@@ -2552,6 +2698,25 @@ impl PlayerListener {
             let Some(ai) = state.drift_ai.get_mut(participant) else {
                 continue;
             };
+            // A touge opponent's score logic reads the road order too.
+            if let Some(remaining) = self.event_touge_remaining(ai.owner)
+                && let Some(bank) = content.drift_result(ai.which)
+            {
+                let road =
+                    super::events::touge::road_property(content.program(ai.which)?.as_ref(), bank);
+                for (racer, values) in super::events::touge::touge_imports(
+                    &ai.session,
+                    *participant,
+                    bank,
+                    road.as_ref(),
+                    &BTreeMap::new(),
+                    remaining,
+                ) {
+                    ai.session
+                        .import_participant_values(u64::from(racer), &values, inputs)
+                        .map_err(fail("touge opponent road import"))?;
+                }
+            }
             if let Some((node, _, left)) = content.timed(ai.which)
                 && let Some(remaining) = self.event_time_left(ai.owner, inputs.now)
             {

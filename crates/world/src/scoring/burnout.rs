@@ -87,6 +87,18 @@ impl State {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
+    /// The `active` output (0x408215ac).
+    pub fn active(self) -> bool {
+        self.active
+    }
+    /// The `count` output (0x74b6ee0e): burnouts ended after the minimum time.
+    pub fn count(self) -> i32 {
+        self.count
+    }
+    /// The `time` output (0x536cf0dc): seconds of the current burnout.
+    pub fn time(self) -> f32 {
+        self.time
+    }
     pub fn outputs(self) -> [(u32, Value); 3] {
         [
             (ACTIVE, Value::Boolean(self.active)),

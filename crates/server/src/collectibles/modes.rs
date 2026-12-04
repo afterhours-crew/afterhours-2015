@@ -313,6 +313,7 @@ impl Modes {
                 members,
                 laps: 1,
                 waypoints: vec![],
+                values: Default::default(),
             },
             |index| {
                 let binding = layout.fields[index].binding.ok_or(Error::Unsupported)?;

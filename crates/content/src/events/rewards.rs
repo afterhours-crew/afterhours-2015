@@ -90,12 +90,15 @@ fn amount<S: Source>(graph: &mut Graph<S>, channel: &Site, port: u32) -> Result<
 }
 
 /// The cash channel a placed mode binds: races `gameplay/racerewards`, drift
-/// contests `gameplay/driftcontestrewards` (the same four position ports).
+/// contests `gameplay/driftcontestrewards` and touges `gameplay/tougerewards`
+/// (the same four position ports; touge first and "other" tiers checked
+/// against the official touge_014_nar 1st and 5th-of-5 results, 4,000 / 13,500
+/// and 500 / 1,500).
 pub(super) fn cash_channel(game_mode: &str) -> &'static str {
-    if game_mode == "gameplay/gamemodes/driftcontestgamemode" {
-        "gameplay/driftcontestrewards"
-    } else {
-        CASH
+    match game_mode {
+        "gameplay/gamemodes/driftcontestgamemode" => "gameplay/driftcontestrewards",
+        "gameplay/gamemodes/tougegamemode" => "gameplay/tougerewards",
+        _ => CASH,
     }
 }
 
@@ -107,6 +110,65 @@ pub(super) fn extract<S: Source>(
 ) -> Result<[Rewards; 4], Error> {
     let cash = channel(graph, bindings, cash)?;
     let rep = channel(graph, bindings, REP)?;
+    tiers(graph, &cash, &rep, first)
+}
+
+/// The drag mode references no reward channel: each drag's own schematic
+/// places `gameplay/scoring/cashrewarddragrace` and
+/// `gameplay/scoring/reprewarddragrace` for its start area
+/// (`dragracestartarea(set)`), whose scope link ([`AREA_SCOPE`]) binds the
+/// two prefab instances ([`PREFAB_SCOPE`]); their channel instances,
+/// `gameplay/racerewards` and `gameplay/scoring/eventreprewards`, take the
+/// same four position ports as the races' (installed district02
+/// `dragrace_001_content` #7 links `dragrace_001_schematic` #12 and #7). A
+/// district scene holds two drags, so the prefabs are the start area's own,
+/// not every one beside it.
+pub(super) fn drag_extract<S: Source>(
+    graph: &mut Graph<S>,
+    nodes: &[Node],
+    area: &Site,
+    first: Rewards,
+) -> Result<[Rewards; 4], Error> {
+    let scoped: BTreeSet<Key> = graph
+        .link_targets(area, AREA_SCOPE)?
+        .into_iter()
+        .filter(|e| e.port == PREFAB_SCOPE)
+        .map(|e| e.site.key)
+        .collect();
+    let mut own = |asset: &str| -> Result<Site, Error> {
+        let mut found = Vec::new();
+        for node in nodes.iter().filter(|n| {
+            n.object.class == "LinkedSchematicChannelEntityData"
+                && n.site.parents.len() == area.parents.len() + 1
+                && n.site.parents.starts_with(&area.parents)
+                && n.site
+                    .parents
+                    .last()
+                    .is_some_and(|f| scoped.contains(&f.reference))
+        }) {
+            if graph.target_field(&node.site, "ChannelAsset")?.0 == asset {
+                found.push(node.site.clone());
+            }
+        }
+        let [site] = <[Site; 1]>::try_from(found)
+            .map_err(|_| bad(&format!("missing or ambiguous drag reward channel {asset}")))?;
+        Ok(site)
+    };
+    let cash = own(CASH)?;
+    let rep = own(REP)?;
+    tiers(graph, &cash, &rep, first)
+}
+/// The drag start area's scope link and the reward prefabs' scope input.
+const AREA_SCOPE: u32 = 0x9658_9f98;
+const PREFAB_SCOPE: u32 = 0xb141_5049;
+
+fn tiers<S: Source>(
+    graph: &mut Graph<S>,
+    cash: &Site,
+    rep: &Site,
+    first: Rewards,
+) -> Result<[Rewards; 4], Error> {
+    let (cash, rep) = (cash.clone(), rep.clone());
     let mut tiers = [first; 4];
     for (index, reward) in tiers.iter_mut().enumerate() {
         *reward = Rewards {

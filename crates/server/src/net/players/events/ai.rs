@@ -20,6 +20,11 @@ pub(super) struct Grid {
     /// Racers that left a restarted event: car and actor gone, participant
     /// kept until the game mode's deletion (participant, slot key).
     pub(super) departed: Vec<(u16, u64)>,
+    /// Each active racer's remaining route distance in millimetres at the
+    /// last measurement (`Navigation::measure`), which a touge's score logic
+    /// reads as its road position (`tougescorechannel` property 635200989;
+    /// inferred from the grounding, not traced).
+    pub(super) remaining: BTreeMap<u16, i32>,
 }
 
 /// The game-mode calls of one racer leaving a mode that a Restart or an
@@ -226,6 +231,7 @@ impl PlayerListener {
             outros: BTreeMap::new(),
             deadlines: BTreeMap::new(),
             departed: Vec::new(),
+            remaining: BTreeMap::new(),
         }))
     }
 
@@ -433,7 +439,15 @@ impl PlayerListener {
         let Some(grid) = &race.ai else {
             return Ok(());
         };
-        let intro = content.spawner(content.intro_sequence())?;
+        // A drag's opponent leaves its start-countdown state and its lane
+        // filter goes (outlaw-drag 001 1091.287: s131 m1, s3 m0, s126 m1).
+        let drag = content
+            .drag_states()
+            .zip(race.drag.as_ref().and_then(|r| r.zone));
+        let intro = match drag {
+            Some((states, _)) => states.lanes.ai_start,
+            None => content.spawner(content.intro_sequence())?,
+        };
         for member in &grid.racers.members {
             let p = Some(member.ids.participant);
             out.rpcs.push(HostRpc::GameMode(content.field_call(
@@ -451,6 +465,15 @@ impl PlayerListener {
                 p,
                 Arguments::None,
             )?));
+            if let Some((states, zone)) = drag {
+                out.rpcs.push(HostRpc::GameMode(content.field_call(
+                    players.objects(),
+                    race.game_mode,
+                    states.lanes.filters[1 - zone],
+                    1,
+                    p,
+                )?));
+            }
         }
         Ok(())
     }
@@ -666,7 +689,9 @@ impl PlayerListener {
             };
             if commands.members().is_empty()
                 || matches!(race.phase, Phase::Intro | Phase::Countdown)
-                || (now_ms < race.next_pacing && now_ms < grid.next_positions)
+                || (now_ms < race.next_pacing
+                    && now_ms < grid.next_positions
+                    && !content.family().holds_at_line())
                 || matches!(
                     race.exit,
                     Some(Exit::Restart | Exit::Abandon | Exit::TimedOut)
@@ -694,6 +719,8 @@ impl PlayerListener {
                     &samples,
                     reference,
                 )?;
+            // A touge's score logics read the road order every tick.
+            grid.remaining = measured.remaining.iter().copied().collect();
             if now_ms >= race.next_pacing {
                 out.records
                     .extend(commands.pace(players, &measured.skills)?);
@@ -781,6 +808,10 @@ impl PlayerListener {
         now_ms: u64,
         out: &mut Out,
     ) -> Result<(), replication::Error> {
+        // A touge racer waiting in the holding state leaves it instead of
+        // Waypoints (official MRO and drift-prestige touge ends: s84 m1 then
+        // the outro's s14 m0).
+        let held = race.holding.as_ref().is_some_and(|h| h.held(participant));
         let grid = race.ai.as_mut().ok_or(replication::Error::Shape)?;
         grid.deadlines.remove(&participant);
         let member = grid
@@ -791,7 +822,11 @@ impl PlayerListener {
             .ok_or(replication::Error::UnknownObject)?;
         let p = Some(participant);
         for (state, method, arguments) in [
-            (Gm::Waypoints, 1, Arguments::None),
+            (
+                if held { Gm::Holding } else { Gm::Waypoints },
+                1,
+                Arguments::None,
+            ),
             (
                 Gm::Positions,
                 0,

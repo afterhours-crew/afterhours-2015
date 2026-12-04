@@ -130,6 +130,9 @@ pub enum AiStream {
     TrafficCar = 3,
     /// Phone reminder delays (`net::players::active_invitations::reminders`).
     Reminder = 4,
+    /// A drag human's burnout target (`waitforburnout` RandomFloat #80,
+    /// `net::players::events::drag_race`).
+    DragBurnout = 5,
 }
 
 impl AiRandom {

@@ -385,6 +385,7 @@ impl Modes {
                 members: BTreeSet::from([mode.game_mode.lifecycle.initial]),
                 laps: mode.game_mode.laps.max(1),
                 waypoints,
+                values: Default::default(),
             },
             |index| {
                 let binding = layout.fields[index].binding.ok_or(Error::Unsupported)?;

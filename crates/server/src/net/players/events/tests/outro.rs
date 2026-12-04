@@ -423,3 +423,78 @@ fn outro_fallback_timers_are_per_participant() {
     let after = h.run(FALLBACK_AT + 5_000 + OUTRO_COMPLETION_MS, vec![]);
     assert!(stops(&after).is_empty() && !after.deleted().contains(&outros[1]));
 }
+
+/// The outro's end reports the result: a live tutorial whose result reporter
+/// takes the mode's category is committed (installed
+/// `tutoriallogic_dragracevoice` on a drag). Its story request is part of
+/// the pass's output: with the story queue full the whole outro-end pass
+/// waits (nothing of it commits) and goes out with the request once the
+/// queue drains, instead of committing the outro's end and dropping the
+/// tutorial for the rest of the session.
+#[test]
+fn a_full_story_queue_holds_the_outro_end_with_its_reported_tutorial() {
+    const CATEGORY: u32 = 0x92ca_66b7;
+    let mut h = started();
+    let mut event = crate::event_logic::tests::wander_content().event().clone();
+    event.categories = [CATEGORY].into();
+    h.content = Arc::new(
+        event_logic::Content::new(
+            event,
+            "SpeedWall_SprintRace".into(),
+            nfs_services::speedwall::Layout::TimeRep,
+        )
+        .unwrap(),
+    );
+    h.listener.events = Some(Arc::new(h.content.as_ref().clone().into()));
+    let (tutorials, session) = crate::tutorials::tests::reporting([CATEGORY].into());
+    let progression = Arc::new(
+        crate::progression::Content::from_json(&crate::progression::tests::combined())
+            .unwrap()
+            .with_tutorials(tutorials),
+    );
+    h.listener.progression = Some(progression.clone());
+    h.listener.tutorials.insert(h.participant, session);
+    h.run(6_000, vec![h.checkpoint(6, 30.)]);
+    h.run(7_000, vec![h.checkpoint(7, 60.)]);
+    h.run(7_200, vec![]);
+    let Some((Sequence::Outro, outro, false)) = h.race().sequence else {
+        panic!("a running outro: {:?}", h.race().sequence)
+    };
+    assert_eq!(
+        stops(&h.run(8_000, vec![logic(OUTRO_READY, outro)])),
+        vec![outro]
+    );
+    let filler = crate::net::items::story::Request {
+        participant: h.participant,
+        player_index: 0,
+        progression,
+        action: crate::net::items::story::Action::Tutorial { key: 0 },
+    };
+    h.listener.story_pending = std::iter::repeat_n(filler, MAX_PENDING).collect();
+    let tutorial = |h: &Harness| {
+        h.listener
+            .story_pending
+            .iter()
+            .filter(|r| {
+                matches!(r.action, crate::net::items::story::Action::Tutorial { key } if key != 0)
+            })
+            .count()
+    };
+    let held = h.run(8_400, vec![h.completed(outro)]);
+    assert!(
+        !held.deleted().contains(&outro),
+        "the outro's end waits for story room"
+    );
+    assert_eq!(h.race().sequence, Some((Sequence::Outro, outro, true)));
+    h.listener.story_pending.clear();
+    let ended = h.run(8_500, vec![]);
+    assert!(ended.deleted().contains(&outro));
+    assert_eq!(h.race().exit, Some(Exit::Completed));
+    assert_eq!(
+        tutorial(&h),
+        1,
+        "the reported result's tutorial is queued once"
+    );
+    h.run(8_700, vec![]);
+    assert_eq!(tutorial(&h), 1);
+}

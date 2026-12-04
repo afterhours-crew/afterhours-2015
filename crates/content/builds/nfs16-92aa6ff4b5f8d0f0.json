@@ -1457,6 +1457,7 @@
       "ParticipantInstanceAssignmentEntityData": null,
       "ParticipantSetListEntityData": null,
       "TrafficManagerEntityData": null,
+      "ClearTrafficEntityData": null,
       "ParticipantSetBoolPropertyAdapterEntityData": null,
       "ParticipantSetEntityData": null,
       "ParticipantSetPlayerAdapterEntityData": null,

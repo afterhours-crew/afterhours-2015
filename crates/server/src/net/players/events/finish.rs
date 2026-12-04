@@ -62,8 +62,33 @@ impl PlayerListener {
         };
         let finish = race.finish.ok_or(replication::Error::Shape)?;
         let game_mode = race.game_mode;
+        // A touge's results frame also creates a new restart and leave
+        // logic, after the participant set and before the awards (official
+        // touge 002 at 270.001 s: ghosts 1945 addset, 1946 restart, 1947
+        // leave, 1948 awards, 1949 results, 1950 outro; MRO runs 1 and 3,
+        // Amy touge 010, the Outlaw story touge 002; MRO run 6 created the
+        // restart and leave one frame later). The holding logic and any
+        // earlier restart and leave logic go in the same frame.
+        let touge = content.family().holds_at_line();
+        let mut gone = Vec::new();
+        if touge {
+            for logic in [Logic::Holding, Logic::Restart, Logic::Leave] {
+                gone.extend(race.logics.remove(&logic));
+            }
+        }
+        let created: &[Logic] = if touge {
+            &[
+                Logic::AddSet(1),
+                Logic::Restart,
+                Logic::Leave,
+                Logic::Awards,
+                Logic::Outro,
+            ]
+        } else {
+            &[Logic::AddSet(1), Logic::Outro, Logic::Awards]
+        };
         let mut creations = Vec::new();
-        for logic in [Logic::AddSet(1), Logic::Outro, Logic::Awards] {
+        for &logic in created {
             let (name, occurrence) = logic
                 .name(content.family())
                 .ok_or(replication::Error::Shape)?;
@@ -81,10 +106,7 @@ impl PlayerListener {
             )?);
         }
         let mut records = players.spawn_entities(creations, content.creation_content())?;
-        for (logic, record) in [Logic::AddSet(1), Logic::Outro, Logic::Awards]
-            .into_iter()
-            .zip(&records)
-        {
+        for (&logic, record) in created.iter().zip(&records) {
             race.logics.insert(logic, record.id);
         }
         let outro = content.sequence_creation(
@@ -134,7 +156,6 @@ impl PlayerListener {
         }
         out.finished_scores
             .extend(race.logics.get(&Logic::Score).copied());
-        let mut gone = Vec::new();
         for logic in [
             Logic::Restart,
             Logic::Leave,
@@ -144,6 +165,10 @@ impl PlayerListener {
             Logic::DrivingStyle,
             Logic::Score,
         ] {
+            // A touge keeps the restart and leave logics it just created.
+            if touge && matches!(logic, Logic::Restart | Logic::Leave) {
+                continue;
+            }
             gone.extend(race.logics.remove(&logic));
         }
         players.remove_entities(&gone)?;
