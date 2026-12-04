@@ -2202,3 +2202,237 @@ fn a_drag_burnout_held_past_its_target_completes_after_the_delay() {
     );
     assert!(h.race().logics.contains_key(&Logic::HumanReady));
 }
+
+/// The check logics a drag's human holds (check, view, false-start
+/// messages), when it holds them.
+fn check_logics(h: &Harness) -> Option<[u16; 3]> {
+    let logics = &h.race().logics;
+    Some([
+        *logics.get(&Logic::CheckLocal)?,
+        *logics.get(&Logic::Fpp)?,
+        *logics.get(&Logic::FailedStart)?,
+    ])
+}
+
+/// The human stops in zone `zone`'s lane and the client reports its lane
+/// set (`m2` on the zone's filter).
+fn drag_human_in_zone_lane(h: &mut Harness, run: &mut Run, now: &mut u64, zone: usize) {
+    let lanes = h.content.drag_states().unwrap().lanes.clone();
+    place_car(h, lanes.points[zone], *now);
+    lane_report(h, run, now, zone, true);
+    step(h, vec![], run, now);
+    assert_eq!(
+        h.race().drag.as_ref().unwrap().human,
+        drag_race::Human::Burnout,
+        "human burnout in zone {zone}"
+    );
+}
+
+/// The client's report on zone `zone`'s lane filter: `m2` inside, `m3`
+/// outside (official s126/s127 `m2 a103`).
+fn lane_report(h: &mut Harness, run: &mut Run, now: &mut u64, zone: usize, inside: bool) {
+    let lanes = h.content.drag_states().unwrap().lanes.clone();
+    let t = 60.0f64.to_bits();
+    let gm = h.race().game_mode;
+    let selector =
+        event_logic::selector(h.content.game_mode_layout(), lanes.filters[zone]).unwrap();
+    let report = rpc(
+        &[gm, h.participant],
+        selector,
+        if inside { 2 } else { 3 },
+        &[(t >> 32, 32), (t & 0xffff_ffff, 32), (0, 32), (0, 7)],
+    );
+    step(h, vec![report], run, now);
+}
+
+/// A zone-2 human still in its burnout state when the start stopwatch fires
+/// (never burned, so `waitforburnout` never completed) gets the check
+/// logics back with the start-countdown state: their adapter
+/// (`dragracegamemode` #201) lists `StartCountDownState` #63, and the
+/// zone-2 burnout state had deleted them. No capture shows this path; the
+/// frame's order (the minigame, then the check logics) is inferred.
+#[test]
+fn a_zone_two_drag_human_starting_from_its_burnout_gets_its_check_logics() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/drag_race_001"]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let world = world(&mut installed, &prepared);
+    let content = Arc::new(prepared.contents().next().unwrap().clone());
+    let (mut h, mut run, mut now, frame, intro) = drive_to_intro_end(&world, content);
+    drag_lane_choice(&mut h, &mut run, &mut now, &frame, intro);
+    drag_human_in_lane(&mut h, &mut run, &mut now);
+    assert_eq!(check_logics(&h), None, "zone 2's burnout deletes them");
+    let lanes = h.content.drag_states().unwrap().lanes.clone();
+    let layout = h.content.game_mode_layout().clone();
+    let s = |field: usize| event_logic::selector(&layout, field).unwrap();
+    let begin = now;
+    let start = loop {
+        let delivered = step(&mut h, vec![], &mut run, &mut now);
+        if run.calls.contains(&(s(lanes.human_start), 0)) {
+            break delivered;
+        }
+        assert_eq!(
+            h.race().drag.as_ref().unwrap().human,
+            drag_race::Human::Burnout
+        );
+        assert!(now < begin + 40_000, "no start");
+    };
+    let at = run
+        .calls
+        .iter()
+        .position(|&c| c == (s(lanes.human_start), 0))
+        .unwrap();
+    assert_eq!(run.calls[at - 1], (s(lanes.human_burnout[1]), 1));
+    let checks = check_logics(&h).expect("check logics with the start-countdown state");
+    let rpm = h.race().logics[&Logic::InPlaceRpm];
+    let created = start.created();
+    for id in checks.iter().chain([&rpm]) {
+        assert!(created.contains(id), "#{id} not created in {created:?}");
+    }
+    assert!(
+        [rpm, checks[0], checks[1], checks[2]].is_sorted(),
+        "start creations {rpm} {checks:?}"
+    );
+}
+
+/// Zone 1's burnout state holds the check logics (official robyn 003: kept
+/// through its burnout entry 2543.528, the ready row 2550.528 creating only
+/// the ready logic with s95 m1 and s114 m0); the start deletes the ready
+/// logic only.
+#[test]
+fn a_zone_one_drag_human_keeps_its_check_logics_through_its_burnout() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/drag_race_001"]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let world = world(&mut installed, &prepared);
+    let content = Arc::new(prepared.contents().next().unwrap().clone());
+    let (mut h, mut run, mut now, _, _) = drive_to_intro_end(&world, content);
+    let lanes = h.content.drag_states().unwrap().lanes.clone();
+    let layout = h.content.game_mode_layout().clone();
+    let s = |field: usize| event_logic::selector(&layout, field).unwrap();
+    assert_eq!(
+        [s(lanes.human_burnout[0]), s(lanes.human_ready[0])],
+        [95, 114],
+        "official selectors"
+    );
+    let [a, b] = lanes.points;
+    place_car(&mut h, [0, 1, 2].map(|k| a[k] * 0.75 + b[k] * 0.25), now);
+    let begin = now;
+    while h.race().drag.as_ref().unwrap().zone.is_none() {
+        step(&mut h, vec![], &mut run, &mut now);
+        assert!(now < begin + 1_000, "lane choice");
+    }
+    assert_eq!(h.race().drag.as_ref().unwrap().zone, Some(0));
+    let checks = check_logics(&h).expect("check logics before the burnout");
+    let wait = h.race().logics[&Logic::WaitArea];
+    place_car(&mut h, lanes.points[0], now);
+    lane_report(&mut h, &mut run, &mut now, 0, true);
+    let entry = step(&mut h, vec![], &mut run, &mut now);
+    for id in checks {
+        assert!(!entry.deleted().contains(&id), "#{id} deleted at the entry");
+    }
+    assert_eq!(
+        h.race().drag.as_ref().unwrap().human,
+        drag_race::Human::Burnout
+    );
+    assert!(
+        !h.race().logics.contains_key(&Logic::WaitArea),
+        "#{wait} kept"
+    );
+    assert_eq!(
+        check_logics(&h),
+        Some(checks),
+        "zone 1's burnout keeps them"
+    );
+    let burn = now;
+    report_burnout(&mut h, true, now);
+    let ready = loop {
+        if now >= burn + 2_000 {
+            report_burnout(&mut h, false, now);
+        }
+        let delivered = step(&mut h, vec![], &mut run, &mut now);
+        for id in checks {
+            assert!(!delivered.deleted().contains(&id), "#{id} deleted");
+        }
+        if h.race().drag.as_ref().unwrap().human == drag_race::Human::Ready {
+            break delivered;
+        }
+        assert!(now < burn + 9_000, "no ready state");
+    };
+    let at = run
+        .calls
+        .iter()
+        .position(|&c| c == (95, 1))
+        .unwrap_or_else(|| panic!("no s95 m1 in {:?}", run.calls));
+    assert_eq!(run.calls[at + 1], (114, 0), "{:?}", run.calls);
+    let ready_logic = h.race().logics[&Logic::HumanReady];
+    let created = ready.created();
+    assert!(created.contains(&ready_logic), "{created:?}");
+    for id in checks {
+        assert!(!created.contains(&id), "#{id} created again");
+    }
+    assert_eq!(check_logics(&h), Some(checks));
+    loop {
+        let delivered = step(&mut h, vec![], &mut run, &mut now);
+        if run.calls.contains(&(114, 1)) {
+            assert!(delivered.deleted().contains(&ready_logic));
+            for id in checks {
+                assert!(!delivered.created().contains(&id));
+                assert!(!delivered.deleted().contains(&id));
+            }
+            break;
+        }
+        assert!(now < burn + 40_000, "no start");
+    }
+    assert_eq!(check_logics(&h), Some(checks));
+}
+
+/// A held burnout whose lane gate falls (the client reports the car out of
+/// its lane set) after 0.5 s completes into the ready state at once
+/// (`waitforburnout` CompareBool #29 OnFalse into CompareBool #31 on And
+/// #23, OnTrue into #73). No official capture shows this path.
+#[test]
+fn a_drag_burnout_leaving_its_lane_after_half_a_second_completes() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let prepared = installed.prepare(&["gameplay/gamemodes/drag_race_001"]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let world = world(&mut installed, &prepared);
+    let content = Arc::new(prepared.contents().next().unwrap().clone());
+    let (mut h, mut run, mut now, frame, intro) = drive_to_intro_end(&world, content);
+    drag_lane_choice(&mut h, &mut run, &mut now, &frame, intro);
+    drag_human_in_zone_lane(&mut h, &mut run, &mut now, 1);
+    let begin = now;
+    report_burnout(&mut h, true, now);
+    while now < begin + 1_500 {
+        step(&mut h, vec![], &mut run, &mut now);
+        assert_eq!(
+            h.race().drag.as_ref().unwrap().human,
+            drag_race::Human::Burnout
+        );
+    }
+    report_burnout(&mut h, true, now);
+    lane_report(&mut h, &mut run, &mut now, 1, false);
+    let left = now;
+    while h.race().drag.as_ref().unwrap().human == drag_race::Human::Burnout {
+        report_burnout(&mut h, true, now);
+        step(&mut h, vec![], &mut run, &mut now);
+        assert!(now < left + 500, "no ready state after the lane gate fell");
+    }
+    assert_eq!(
+        h.race().drag.as_ref().unwrap().human,
+        drag_race::Human::Ready
+    );
+    let at = run
+        .calls
+        .iter()
+        .position(|&c| c == (143, 1))
+        .unwrap_or_else(|| panic!("no s143 m1 in {:?}", run.calls));
+    assert_eq!(run.calls[at + 1], (134, 0), "{:?}", run.calls);
+    assert!(check_logics(&h).is_some());
+}

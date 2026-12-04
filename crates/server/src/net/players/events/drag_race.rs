@@ -121,7 +121,12 @@
 //! first:
 //! - the count reaching 1 (CompareInt #33): E1285's burnout ended at the
 //!   4117.000 tick after 5.93 s, under its target 6.45 (the logic's Float),
-//!   and the ready row followed at 4117.137;
+//!   and the ready row followed at 4117.137; outlaw-drag 001's human car
+//!   (#1994; the opponent is #3878) burned on its rear pairs from 1065.596
+//!   (the host's RPM pair and window fields move from 1065.68) and
+//!   released (throttle 5 of 7 at 1071.711, 0 at 1071.775); its burnout
+//!   ended at the 1071.8 tick after 6.20 s, under its target 6.584, and the
+//!   ready row followed at 1071.885, 85 ms later;
 //! - 0.5 s (Delay #34) after the time passed the target, BurnoutTime_Base
 //!   5.0 plus RandomFloat #80 up to RandomAddition 2.0 (drawn here from the
 //!   session's AI stream: its native seed is not reproduced):
@@ -132,22 +137,21 @@
 //!   while the burnout has run 0.5 s (CompareBool #31). Leaving before that
 //!   takes #74 back to the approach state, which is not modelled (logged).
 //!
-//! The host's view can lag the client's reports: in outlaw-drag 001 the
-//! client burned from 1064.0 to 1068.295, but the host's window fields and
-//! its RPM pair moved from 1065.68 and its Bool (time >= 0.5 and active)
-//! stayed true until the ready row at 1071.885, about 6.2 s of host burnout
-//! under its target 6.584, so a count at the host's own release; why the
-//! host lagged (1.6 s at the start, 3.6 s at the release) is not traced. The
-//! server samples the reports as it receives them. Not sent: the RPM pair
+//! The server samples the reports as it receives them. Not sent: the RPM pair
 //! s166/s167 (host IntParticipantPropertyClientNotification #87/#86, about
 //! 30 Hz while the query's time changes), the Booleans s168/s169 (m1 at the
 //! burnout entry; meaning not traced), the ready logic's FullBrake modifier
 //! and its own way back to the approach (its transition to
 //! `waitparticipanttostartarea` 2/3 when the car leaves its lane), and the
-//! host logic fire on the new check logic (E1285 4117.239). A zone-2 human
-//! that reaches the start from its burnout state starts without the check
-//! logics; the adapter also lists the start-countdown state, so the
-//! official host may create them there (no capture shows it).
+//! host logic fire on the new check logic (E1285 4117.239).
+//!
+//! A human that reaches the start from a burnout state that does not hold
+//! the check logics (zone 2's) gets them with the start-countdown state:
+//! their adapter (`dragracegamemode` #201) lists `StartCountDownState` #63
+//! among its states (EBX; `event_logic::DragLanes::check_states`). No
+//! capture shows a human starting from its burnout state, so the frame's
+//! order (the in-place RPM minigame, then the check logics, as the ready
+//! row creates its state's logic before them) is inferred.
 //!
 //! Also not modelled: the start-area sorter queries (s175/s176), the scene
 //! lane notification (district02 s36, mapping not extracted for drags
@@ -173,8 +177,10 @@
 //! deleted to the end of the decodable capture, and E1026's pairs are
 //! deleted only when the next event's pair replaces them (1528.303) or at
 //! 1827.497, while its garage entry (1951.706) keeps every pair to the
-//! capture's end. That is common to every family and is recorded here, not
-//! changed.
+//! capture's end (E1026 rows extract: #644/#645 created 100.088, deleted
+//! 1827.497; #5317/#5318 deleted at 1528.303 when #6909/#6910 come; the
+//! other five pairs live to its last row, 1977.395). That is common to
+//! every family and is recorded here, not changed.
 use super::*;
 use nfs_world::scoring::burnout;
 
@@ -320,15 +326,16 @@ impl Burnout {
     }
     /// Sample every host tick up to `now_ms` from the reports `players`
     /// held at each (`Players::physics_at`; a tick before the first report
-    /// is skipped). Returns why #73 fired, if it did; a Delay #34 started on
-    /// the way is left in `due`.
+    /// is skipped). Returns why #73 fired and the query's time on the tick
+    /// before (on the count path the ending tick has already reset it), if
+    /// it did; a Delay #34 started on the way is left in `due`.
     fn advance(
         &mut self,
         players: &Players,
         car: u16,
         inside: bool,
         now_ms: u64,
-    ) -> Result<Option<&'static str>, replication::Error> {
+    ) -> Result<Option<(&'static str, f32)>, replication::Error> {
         while self.tick_ms <= now_ms as f64 {
             let at = self.tick_ms;
             self.tick_ms += TICK_MS;
@@ -344,7 +351,7 @@ impl Burnout {
                 continue;
             };
             self.controls = Some(controls);
-            let count = self.query.count();
+            let (count, before) = (self.query.count(), self.query.time());
             self.query
                 .sample(
                     BURNOUT,
@@ -356,7 +363,7 @@ impl Burnout {
                 .map_err(|_| replication::Error::Shape)?;
             // CompareInt #33 (TriggerOnPropertyChange): count >= 1.
             if self.query.count() != count && self.query.count() >= 1 {
-                return Ok(Some("burnout ended (count)"));
+                return Ok(Some(("burnout ended (count)", before)));
             }
             // Math #52 into CompareBool #30 (TriggerOnPropertyChange): its
             // OnTrue starts Delay #34, which drops a second In while running.
@@ -371,7 +378,7 @@ impl Burnout {
             let gate = speed < STOP_SPEED && inside;
             if self.gate && !gate {
                 if self.query.active() && self.query.time() >= BURNOUT_HELD_S {
-                    return Ok(Some("lane or speed left mid-burnout"));
+                    return Ok(Some(("lane or speed left mid-burnout", self.query.time())));
                 }
                 tracing::warn!(
                     car,
@@ -805,9 +812,12 @@ impl PlayerListener {
                 };
                 let mut fired = burnout.advance(players, car, inside, now_ms)?;
                 if fired.is_none() && burnout.due.is_some_and(|due| due <= now_ms) {
-                    fired = Some("burnout time above its target (Delay #34)");
+                    fired = Some((
+                        "burnout time above its target (Delay #34)",
+                        burnout.query.time(),
+                    ));
                 }
-                let Some(why) = fired else {
+                let Some((why, time)) = fired else {
                     // The next tick batch, or Delay #34 if it fires first.
                     let next = burnout
                         .due
@@ -817,8 +827,7 @@ impl PlayerListener {
                         .push_back((next, participant, Step::DragBurnout));
                     return Ok(());
                 };
-                let (time, count, target) =
-                    (burnout.query.time(), burnout.query.count(), burnout.target);
+                let (count, target) = (burnout.query.count(), burnout.target);
                 run.burnout = None;
                 run.human = Human::Ready;
                 self.drag_human_ready(content, players, race, participant, zone, lanes, out)?;
@@ -942,14 +951,21 @@ impl PlayerListener {
                 }
                 players.remove_entities(&gone)?;
                 out.deleted.extend(gone);
-                self.drag_logics(
-                    content,
-                    players,
-                    race,
-                    participant,
-                    &[(Logic::InPlaceRpm, lanes.rpm_logic)],
-                    out,
-                )?;
+                // The check logics come with the start-countdown state when
+                // the human starts from a burnout state that had deleted
+                // them (zone 2's): their adapter lists it (#63). The order
+                // after the minigame is inferred from the ready row's.
+                let mut logics = vec![(Logic::InPlaceRpm, lanes.rpm_logic)];
+                if lanes.check_states.contains(&lanes.human_start)
+                    && !race.logics.contains_key(&Logic::CheckLocal)
+                {
+                    logics.extend([
+                        (Logic::CheckLocal, 0),
+                        (Logic::Fpp, 0),
+                        (Logic::FailedStart, 0),
+                    ]);
+                }
+                self.drag_logics(content, players, race, participant, &logics, out)?;
                 tracing::info!(participant, "owned drag start countdown states entered");
                 follow = Some((now_ms + COUNTDOWN_DELAY_MS, Step::DragCountdown));
             }
@@ -987,9 +1003,15 @@ impl PlayerListener {
     /// calls, the burnout logic deleted and the ready logic created, with the
     /// check logics again when the burnout state had deleted them (E1285
     /// 4117.137: #1836 ready, #1837-#1839 check, view and false-start
-    /// logics, #1829 deleted, s143 m1 and s134 m0; outlaw-drag 001 1071.885
-    /// and outlaw-medium-long 1538.906 the same; robyn 003 zone 1 2550.528:
-    /// the ready logic only).
+    /// logics, #1829 deleted, s143 m1 and s134 m0 in that frame; robyn 003
+    /// zone 1 2550.528: the ready logic only, s95 m1 and s114 m0 in that
+    /// frame). outlaw-drag 001 (1071.885) and outlaw-medium-long (1538.906)
+    /// create and delete the same in their ready row but send s143 m1 and
+    /// s134 m0 later: two frames later in outlaw-drag 001 (1072.084, with the
+    /// host logic fire on the new check logic), one in outlaw-medium-long
+    /// (1539.005). Why the calls trail the creations there is not traced;
+    /// the server sends them in the creation frame, as E1285 and robyn 003
+    /// do.
     #[allow(clippy::too_many_arguments)]
     fn drag_human_ready(
         &self,

@@ -980,7 +980,8 @@ fn every_drag_compiles_resolves_its_pre_race_and_lanes_and_is_offered() {
         // HumansReady1/2 s114/s134 (robyn 003 2550.528, E1285 4117.137).
         // The check logics' adapter holds zone 1's burnout state, not zone
         // 2's (robyn keeps them through its burnout; E1285 deletes them),
-        // and both ready states.
+        // both ready states and the human start-countdown state (adapter
+        // #201's StartCountDownState #63).
         assert_eq!(
             [s(lanes.human_ready[0]), s(lanes.human_ready[1])],
             [114, 134],
@@ -993,8 +994,9 @@ fn every_drag_compiles_resolves_its_pre_race_and_lanes_and_is_offered() {
                 held(lanes.human_burnout[1]),
                 held(lanes.human_ready[0]),
                 held(lanes.human_ready[1]),
+                held(lanes.human_start),
             ],
-            [true, false, true, true],
+            [true, false, true, true, true],
             "{id}"
         );
         // The zones are the start boxes the scene binds: district02

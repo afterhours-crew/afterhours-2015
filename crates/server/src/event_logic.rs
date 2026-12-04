@@ -539,7 +539,9 @@ pub struct DragLanes {
     /// of them, zone 2's is not (official
     /// robyn 003 keeps them through its zone-1 burnout; E1285, outlaw-drag
     /// 001 and outlaw-medium-long delete them at the zone-2 burnout entry and
-    /// create them again at the ready state).
+    /// create them again at the ready state). The human start-countdown
+    /// state is one too (`StartCountDownState` #63; no capture shows a human
+    /// entering it from its zone-2 burnout state).
     pub check_states: Vec<usize>,
     /// The AI's zone targets `AIGoToZone1/2` [s96, s101], their shared
     /// target `AIWaitForBurnoutEnd` [s94] and its target `AIArrived` [s106].
