@@ -41,12 +41,14 @@
 //! contests 2983 5,066.1 for 5,066.198, 6241 256.1 for 256.163 and 7679
 //! 894.3 for 895.123), and field 11 at the results where the chain was
 //! still open then (field 14 true: touge 4020 490.0 for 490.122, contest
-//! 4613 5,060.1 for 5,060.198). Field 3 does not match those two (697.223
-//! at 4613, 150.396 at 4020). The eighth does not match: drift contest
-//! results 1428 (235.943 s, style logic 781 deleted in that frame) present
-//! [12] 19,120, 1,978.461 over field 120's 17,141.539 (last replicated at
-//! 228.533 s), against field 11 1,344.283 (final at 235.336 s), 634.2
-//! more. A new drift was building at
+//! 4613 5,060.1 for 5,060.198). Field 3 does not match: at the results it
+//! is 697.223 at 4613 and 150.396 at 4020, and its last value before the
+//! chain ended is 1,201.185 at 2983, 257.079 at 2423 and 226.232 at 7679;
+//! it coincides only at 6241 (256.163) and is 0.1 short at 1298 (254.18).
+//! The eighth does not match: drift contest results 1428 (235.943 s, style
+//! logic 781 deleted in that frame) present [12] 19,120, 1,978.461 over
+//! field 120's 17,141.539 (last replicated at 228.533 s), against field 11
+//! 1,344.283 (final at 235.336 s), 634.2 more. A new drift was building at
 //! its finish (field 3 back up to 145.24 at 235.834 s, field 14 false,
 //! field 11 unchanged by it), but that does not explain the extra: contest
 //! 7679 has the same shape and matches (its chain ends at 1,532.737 s with
