@@ -1971,6 +1971,7 @@ impl Listener for PlayerListener {
         // (`crate::narrative`, host order): queued after this frame's output.
         let mut narrative_following = Vec::new();
         let mut deferred_presentation = Vec::new();
+        let mut pursuit_logic = Vec::new();
         let logic_result = (|| {
             if let Some(sequences) = &mut sequences {
                 Self::refresh_readiness(
@@ -1985,6 +1986,10 @@ impl Listener for PlayerListener {
             for body in logic_events {
                 let message = nfs_world::logic::Message::decode(82, body)
                     .map_err(|_| replication::Error::Shape)?;
+                if let Some(claim) = self.pursuit_claims_logic(&message) {
+                    pursuit_logic.push(claim);
+                    continue;
+                }
                 if let Some(p) = destinations::State::confirmed_owner(
                     self.logic.as_deref(),
                     &logic_ghosts,
@@ -4198,6 +4203,7 @@ impl Listener for PlayerListener {
         self.selection = selection;
         self.selection_execution = selection_execution;
         self.story_pending = story_pending;
+        self.pursuit_logic(pursuit_logic);
         self.tutorials = tutorial_sessions;
         self.licence_reported = licence_reported;
         self.held_alive = held_alive;

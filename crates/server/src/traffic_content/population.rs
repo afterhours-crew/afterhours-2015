@@ -92,6 +92,9 @@ pub struct Population {
     traffic_percent: u16,
     /// The vehicle bundle whose cars are cops ([`POLICE_BUNDLE`]).
     police: u32,
+    /// Cops a live pursuit names: kept out of the distance retirement
+    /// ([`Self::hold_cops`]).
+    held: BTreeSet<u16>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -153,6 +156,7 @@ impl Population {
             owner: None,
             traffic_percent: 100,
             police: POLICE_BUNDLE,
+            held: BTreeSet::new(),
         })
     }
 
@@ -173,6 +177,13 @@ impl Population {
         self.traffic_percent
     }
 
+    /// Keep these cops out of the distance retirement while a pursuit names
+    /// them (its ghosts reference their participants). INFERRED: officially
+    /// a cop chasing the player stays; the host's cop despawn rules are
+    /// untraced. An advance without a focus still retires them.
+    pub fn hold_cops(&mut self, cops: BTreeSet<u16>) {
+        self.held = cops;
+    }
     /// The live cops' participants.
     pub fn cops(&self) -> Vec<u16> {
         self.cars.values().filter_map(|car| car.cop).collect()
@@ -267,7 +278,9 @@ impl Population {
             .iter()
             .filter(|(_, car)| {
                 focus.is_empty()
-                    || (now - car.born > 2000 && !focus.iter().any(|p| p.retains(car.anchor)))
+                    || (now - car.born > 2000
+                        && !focus.iter().any(|p| p.retains(car.anchor))
+                        && !car.cop.is_some_and(|c| self.held.contains(&c)))
             })
             .map(|(&key, _)| key)
             .collect();

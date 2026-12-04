@@ -742,6 +742,27 @@ fn a_police_bundle_car_is_a_cop_bound_to_the_cops_sub_level() {
         })
     };
     assert!(bind(&changes.calls, 0));
+    // A cop a live pursuit holds stays out of the distance retirement; once
+    // released it retires like traffic, its leave call first.
+    let anchor = p.cars[&1].anchor;
+    let far = Focus {
+        position: [anchor[0] - 500., 0., 0.],
+        ..focus()
+    };
+    p.hold_cops([ids.participant].into());
+    let held = p
+        .advance(&mut world, 1, 100, &c, input(180_001, &[far]))
+        .unwrap();
+    assert!(!held.deleted.contains(&ids.vehicle));
+    assert_eq!(p.cops(), [ids.participant]);
+    let mut released = p.clone();
+    let mut released_world = world.clone();
+    released.hold_cops(Default::default());
+    let gone = released
+        .advance(&mut released_world, 1, 100, &c, input(180_002, &[far]))
+        .unwrap();
+    assert!(gone.deleted.contains(&ids.vehicle));
+    assert!(bind(&gone.leave, 1));
     let retired = p.retire_all(&mut world, 1, 100).unwrap();
     assert!(bind(&retired.leave, 1));
     assert!(p.cops().is_empty());

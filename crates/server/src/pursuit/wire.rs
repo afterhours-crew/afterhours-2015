@@ -504,9 +504,31 @@ impl Content {
                 }));
                 Ok(())
             }
+            // The mode, pursuitvfx and pursuitstats go in one row (drag
+            // 996.687), mode first; the plbs are bound to the mode, so the
+            // state drops them together with it, and the deletions keep the
+            // official order.
+            Carrier::Delete(Ghost::Mode) => {
+                let Some(mode) = live.ids.remove(&Ghost::Mode) else {
+                    out.dropped += 1;
+                    return Ok(());
+                };
+                let bound: Vec<u16> = [Ghost::Vfx, Ghost::Stats]
+                    .iter()
+                    .filter_map(|g| live.ids.remove(g))
+                    .collect();
+                let state: Vec<u16> = bound.iter().copied().chain([mode]).collect();
+                players.remove_entities(&state)?;
+                out.deleted.push(mode);
+                out.deleted.extend(bound);
+                Ok(())
+            }
             Carrier::Delete(ghost) => {
                 let Some(id) = live.ids.remove(ghost) else {
-                    out.dropped += 1;
+                    // Already deleted with the mode, or never created.
+                    if !matches!(ghost, Ghost::Vfx | Ghost::Stats) {
+                        out.dropped += 1;
+                    }
                     return Ok(());
                 };
                 players.remove_entities(&[id])?;

@@ -526,3 +526,47 @@ fn inputs_map_to_reports_or_are_refused_singly() {
     assert_eq!(fines, vec![(4, 150), (7, 75), (8, 25), (15, 100)]);
     assert_eq!(s.frame(0.9, &[]).unwrap_err(), Refused::Time);
 }
+
+/// A pursuit created inactive with no surrender request activates with
+/// the prompt ignored once the authored request window (7.0 s) is over:
+/// `[36]`, the heat and the IgnoredSurrender top-up; an active, surrendered
+/// or deleted pursuit is never due.
+#[test]
+fn an_ignored_prompt_activates_after_the_request_window() {
+    let (mut s, _) = start(401, 2257, range(0, 4), &[], None);
+    run(&mut s, 0.1, 6.9, &[]);
+    assert_eq!(s.ignored_prompt_due(&timings(), 6.9), None);
+    assert_eq!(s.ignored_prompt_due(&timings(), 7.0), Some(7.0));
+    let frame = s
+        .decide(7.0, |p, now| p.activate(now, Activation::IgnoredSurrender))
+        .unwrap();
+    assert!(
+        frame
+            .carriers
+            .contains(&(7.0, logic(Ghost::Mode, 2, &[36])))
+    );
+    assert!(
+        frame
+            .carriers
+            .iter()
+            .any(|(_, c)| matches!(c, Carrier::Fine { action: 0, .. }))
+    );
+    assert_eq!(s.state(), State::Active);
+    assert_eq!(s.ignored_prompt_due(&timings(), 8.0), None);
+    let (created_active, _) = start(401, 2257, range(0, 4), &[], Some(Activation::NoSurrender));
+    assert_eq!(created_active.ignored_prompt_due(&timings(), 8.0), None);
+    let (mut surrendered, _) = start(401, 2257, range(0, 4), &[], None);
+    run(
+        &mut surrendered,
+        0.1,
+        3.0,
+        &[(
+            2.0,
+            ClientInput::Logic {
+                entity: SURRENDER_ENTITY,
+                event: SURRENDER_EVENT,
+            },
+        )],
+    );
+    assert_eq!(surrendered.ignored_prompt_due(&timings(), 8.0), None);
+}

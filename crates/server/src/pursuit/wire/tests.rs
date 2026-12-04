@@ -363,3 +363,84 @@ fn the_installed_pursuit_hosting_prepares() {
     );
     assert_eq!(hosting.wire.ghosts.mode.channels.len(), 8);
 }
+
+/// A whole surrendered pursuit (E1026 ep4 inputs) through the session and
+/// this wire layer: every carrier of every frame applies, from the
+/// creation to the mode's deletion on the client call, and a second
+/// pursuit can then be created on a fresh `Live`.
+#[test]
+fn a_surrendered_session_applies_from_creation_to_deletion() {
+    use super::super::session::{ClientInput, SURRENDER_ENTITY, SURRENDER_EVENT, Session, Start};
+    let content = Content::new(ghosts()).unwrap();
+    let (mut players, pursued, cop) = world();
+    let start = |now| {
+        Session::start(Start {
+            rules: super::super::tests::rules(),
+            timings: nfs_content::pursuit::EscapeTimings {
+                time_hidden_until_cooldown: 4.0,
+                time_before_cooldown_allowed: 5.0,
+                min_spotted_time: 0.5,
+                max_spotted_time: 3.0,
+                surrender_request_min_time: 5.0,
+                surrender_request_max_time: 7.0,
+                min_surrender_prompt_time: 4.0,
+                bust_time: 4.0,
+                bust_escape_time: 2.0,
+                busting_enabled: false,
+            },
+            now,
+            pursued,
+            cop,
+            chase_flag: false,
+            range: nfs_content::pursuit::HeatRange::new(0, 4).unwrap(),
+            remembered: &[],
+            active: None,
+        })
+        .unwrap()
+    };
+    let apply = |players: &mut Players, live: &mut Live, carriers: &[(f64, Carrier)]| {
+        let mut out = Out::default();
+        for (at, carrier) in carriers {
+            let context = Context {
+                pursued,
+                cops: &[cop],
+                others: &[],
+                seconds: *at,
+            };
+            content
+                .apply(players, live, &context, carrier, &mut out)
+                .unwrap_or_else(|e| panic!("{carrier:?}: {e:?}"));
+        }
+        out
+    };
+    let (mut session, created) = start(10.0);
+    let mut live = Live::default();
+    apply(&mut players, &mut live, &created);
+    let inputs = [
+        (
+            12.118,
+            ClientInput::Logic {
+                entity: SURRENDER_ENTITY,
+                event: SURRENDER_EVENT,
+            },
+        ),
+        (13.318, ClientInput::ModeRoot { method: 0 }),
+    ];
+    let mut next = 0;
+    for tick in 101..=140 {
+        let now = f64::from(tick) / 10.0;
+        let mut batch = vec![];
+        while next < inputs.len() && inputs[next].0 <= now {
+            batch.push(inputs[next]);
+            next += 1;
+        }
+        let frame = session.frame(now, &batch).unwrap();
+        apply(&mut players, &mut live, &frame.carriers);
+    }
+    assert!(session.finished());
+    assert!(live.ids.is_empty(), "{:?}", live.ids);
+    let (_, created) = start(20.0);
+    let mut again = Live::default();
+    apply(&mut players, &mut again, &created);
+    assert_eq!(again.ids.len(), 5);
+}

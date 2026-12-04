@@ -80,10 +80,23 @@ fn sightings_and_calls_on_the_pursuit_ghosts_are_claimed_by_role() {
         Some(Claim::Sighting { cop, pursued })
     );
     assert_eq!(claim(&players, &[], None, span(&report)), None);
-    let other = client(&[cops, cop, 999], 4, 0, 7);
-    assert_eq!(claim(&players, &[cop], None, span(&other)), None);
-    let other_method = client(&[cops, cop, pursued], 4, 1, 7);
-    assert_eq!(claim(&players, &[cop], None, span(&other_method)), None);
+    // A session cop's other Cops reports are accepted without effect: a
+    // sighting of a non-player, another method, and selector 0 method 8
+    // (`[Cops, cop]`, 39 argument bits) and selector 11.
+    for other in [
+        client(&[cops, cop, 999], 4, 0, 7),
+        client(&[cops, cop, pursued], 4, 1, 7),
+        client(&[cops, cop], 0, 8, 39),
+        client(&[cops, cop, 999], 11, 0, 7),
+    ] {
+        assert_eq!(
+            claim(&players, &[cop], None, span(&other)),
+            Some(Claim::Dropped)
+        );
+        assert_eq!(claim(&players, &[], None, span(&other)), None);
+    }
+    let unknown = client(&[cops, cop], 9, 0, 7);
+    assert_eq!(claim(&players, &[cop], None, span(&unknown)), None);
     // No pursuit: calls on unknown ghosts are not claimed.
     let visibility = client(&[2381, cop], 46, 2, 7);
     assert_eq!(claim(&players, &[cop], None, span(&visibility)), None);
@@ -112,4 +125,29 @@ fn sightings_and_calls_on_the_pursuit_ghosts_are_claimed_by_role() {
         claim(&players, &[cop], Some(&live), span(&unmodelled)),
         Some(Claim::Dropped)
     );
+}
+
+/// The surrender request (mode entity 2, a LOGIC event reached on the
+/// mode) is the session's logic input while the mode lives; a reach on
+/// another ghost, or with no pursuit, is not the lane's.
+#[test]
+fn logic_events_reached_on_the_live_mode_are_claimed() {
+    use nfs_world::logic::{EntityRef, Message};
+    let reached = |ghost| Message::Reached {
+        event: 77,
+        target: EntityRef { ghost, entity: 2 },
+        player: 0,
+    };
+    let live = wire::Live {
+        ids: [(Ghost::Mode, 2381)].into(),
+    };
+    assert_eq!(
+        logic(Some(&live), &reached(2381)),
+        Some(Claim::Input(ClientInput::Logic {
+            entity: 2,
+            event: 77
+        }))
+    );
+    assert_eq!(logic(Some(&live), &reached(2382)), None);
+    assert_eq!(logic(None, &reached(2381)), None);
 }

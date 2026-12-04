@@ -17,12 +17,22 @@
 //! remembered, at the free-roam heat range of the completed outlaw chapters
 //! (none completed: [`crate::pursuit::free_roam_range`] with 0; the chapter
 //! count is NOT MODELLED). The mode's creation carriers go out in the
-//! report's tick.
+//! report's tick. The rule is contradicted where no pursuit follows a
+//! report: ref-e1026 has 67 reports and 4 creations, among them six reports
+//! of cop 1731 at 547.8-552.1 s and six more 0.8-5.1 s after ep4's
+//! surrender deletion (583.894 s), none starting a pursuit; the host's
+//! decision (the trigger offence) is untraced.
 //!
-//! NOT MODELLED: the client's logic events on the mode (the surrender
-//! request) are not claimed yet. A finished pursuit completes the story
+//! The client's LOGIC events reached on the live mode (the surrender
+//! request) are the session's logic inputs. A finished pursuit completes the story
 //! objectives its result satisfies; its REP, feedback messages and the
-//! busted withdrawal from the bank are not applied.
+//! busted withdrawal from the bank are not applied. The world loop supplies
+//! none of the fines the session leaves to its caller (the behaviour fines
+//! Speeding, ExcessiveSpeeding, ObeyingSpeedLimit, WrongWayDriving, Hooning
+//! and Racing, Spotted, CopJoin, the roadblock fines and ResistedArrest;
+//! `pursuit::host`): they are NOT MODELLED, so a pursuit's total is its
+//! activation top-up plus the offences of the client's reports and the
+//! periodic fines.
 use super::*;
 use crate::pursuit::{
     self,
@@ -82,12 +92,24 @@ pub(super) fn claim(
     let cops_scene = players
         .objects()
         .scene(crate::traffic_content::population::COPS_SCENE);
-    if Some(target) == cops_scene && selector == SIGHTING_SELECTOR && method == 0 {
-        let &[_, cop, pursued] = refs.as_slice() else {
+    if Some(target) == cops_scene {
+        let cop = *refs.get(1)?;
+        if !cops.contains(&cop) {
             return None;
-        };
-        let player = players.player_participants().any(|p| p == pursued);
-        return (cops.contains(&cop) && player).then_some(Claim::Sighting { cop, pursued });
+        }
+        if selector == SIGHTING_SELECTOR
+            && method == 0
+            && let &[_, _, pursued] = refs.as_slice()
+            && players.player_participants().any(|p| p == pursued)
+        {
+            return Some(Claim::Sighting { cop, pursued });
+        }
+        // The client's other Cops sub-level reports naming one of the
+        // session's cops (nine fixtures: selector 0 methods 6, 7 and 8
+        // `[Cops, cop]`, selector 11 method 0 `[Cops, cop, vehicle]`, and
+        // sightings of non-players). NOT MODELLED: no official host answer
+        // to them is identified; they are accepted without effect.
+        return matches!(selector, 0 | SIGHTING_SELECTOR | 11).then_some(Claim::Dropped);
     }
     let live = live?;
     let role = live
@@ -111,6 +133,23 @@ pub(super) fn claim(
         }
         _ => Claim::Dropped,
     })
+}
+
+/// What one client LOGIC message is to the pursuit lane: an event reached
+/// on the live mode is a logic input; anything else is not the lane's.
+pub(super) fn logic(
+    live: Option<&wire::Live>,
+    message: &nfs_world::logic::Message,
+) -> Option<Claim> {
+    let nfs_world::logic::Message::Reached { event, target, .. } = message else {
+        return None;
+    };
+    (live?.ids.get(&Ghost::Mode) == Some(&target.ghost)).then_some(Claim::Input(
+        ClientInput::Logic {
+            entity: target.entity,
+            event: *event,
+        },
+    ))
 }
 
 impl PlayerListener {
@@ -187,6 +226,84 @@ impl PlayerListener {
         }
     }
 
+    /// A client LOGIC event reached on the live pursuit's mode (the
+    /// surrender request, research note section 11.2): the session's
+    /// `ClientInput::Logic`.
+    pub(super) fn pursuit_claims_logic(
+        &self,
+        message: &nfs_world::logic::Message,
+    ) -> Option<Claim> {
+        if self.pursuit.failed {
+            return None;
+        }
+        logic(
+            self.pursuit.session.as_ref().map(|(_, live, _)| live),
+            message,
+        )
+    }
+
+    /// Queue the logic events claimed in a pass for the next world tick.
+    pub(super) fn pursuit_logic(&mut self, claims: Vec<Claim>) {
+        for claim in claims {
+            if self.pursuit.inputs.len() < 256 {
+                self.pursuit.inputs.push((self.world_ms, claim));
+            }
+        }
+    }
+
+    /// The cops a live pursuit keeps from the traffic's distance
+    /// retirement: every session cop while a pursuit lives (its plb names
+    /// the cops at its creation).
+    pub(super) fn pursuit_held_cops(&self) -> std::collections::BTreeSet<u16> {
+        if self.pursuit.session.is_none() {
+            return Default::default();
+        }
+        self.pursuit_cops().into_iter().collect()
+    }
+
+    /// Delete a live pursuit's ghosts at once, with no outcome, when the
+    /// player leaves the world (the traffic retires every car, its cops
+    /// too). NOT MODELLED: how the official host ends a pursuit on a garage
+    /// entry or a map travel is untraced (research note section 7); no
+    /// result is reported.
+    pub(super) fn abandon_pursuit(&mut self) -> Result<(), replication::Error> {
+        let Some(hosting) = self.pursuit_hosting() else {
+            return Ok(());
+        };
+        let Some((_, mut live, pursued)) = self.pursuit.session.clone() else {
+            return Ok(());
+        };
+        let mut players = self.players.clone();
+        let mut out = wire::Out::default();
+        let cops = self.pursuit_cops();
+        for ghost in [
+            Ghost::IllegalActivity,
+            Ghost::RoadblockCollision,
+            Ghost::BustedSequence,
+            Ghost::Mode,
+        ] {
+            hosting.wire.apply(
+                &mut players,
+                &mut live,
+                &wire::Context {
+                    pursued,
+                    cops: &cops,
+                    others: &[],
+                    seconds: self.world_ms as f64 / 1000.,
+                },
+                &pursuit::session::Carrier::Delete(ghost),
+                &mut out,
+            )?;
+        }
+        let entries = traffic::ai_entries(out.records, &[], out.calls, out.deleted)?;
+        tracing::info!(pursued, "pursuit abandoned: the player left the world");
+        self.players = players;
+        self.pursuit.session = None;
+        self.pursuit.inputs.clear();
+        self.queue_entries(entries);
+        Ok(())
+    }
+
     pub(in crate::net) fn disable_pursuit(&mut self) {
         self.pursuit.failed = true;
         self.pursuit.inputs.clear();
@@ -257,7 +374,17 @@ impl PlayerListener {
                     tracing::info!(?result, "pursuit finished");
                     finished = Some((*pursued, *result));
                 }
-                carriers = frame.carriers;
+                let mut all = frame.carriers;
+                if let Some(at) = session.ignored_prompt_due(&hosting.timings, seconds(now_ms)) {
+                    let frame = session
+                        .decide(seconds(now_ms), |p, now| {
+                            p.activate(now, nfs_content::pursuit::Activation::IgnoredSurrender)
+                        })
+                        .map_err(|_| replication::Error::Shape)?;
+                    tracing::info!(at, "pursuit activated: surrender prompt ignored");
+                    all.extend(frame.carriers);
+                }
+                carriers = all;
             }
         }
         if let Some((session, live, pursued)) = &mut lane.session {

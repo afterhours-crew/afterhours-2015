@@ -138,16 +138,26 @@ impl PlayerListener {
         if self.ai_busy() {
             return Ok(());
         }
-        let (Some(content), Some(population)) = (&self.traffic_content, &self.traffic_population)
-        else {
+        if self.traffic_content.is_none() || self.traffic_population.is_none() {
             return Ok(());
-        };
-        let mut population = population.clone();
+        }
         let focus = if self.traffic_failed {
             vec![]
         } else {
             self.ai_focus()?
         };
+        // Without a focus every car retires, the pursuit's cops too: the
+        // pursuit goes first (`abandon_pursuit`).
+        if focus.is_empty() {
+            self.abandon_pursuit()?;
+        }
+        let held = self.pursuit_held_cops();
+        let (Some(content), Some(population)) = (&self.traffic_content, &self.traffic_population)
+        else {
+            return Ok(());
+        };
+        let mut population = population.clone();
+        population.hold_cops(held);
         let mut players = self.players.clone();
         let changes = population.advance(
             &mut players,

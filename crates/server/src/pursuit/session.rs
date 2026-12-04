@@ -491,6 +491,20 @@ impl Session {
         Ok(frame)
     }
 
+    /// When a pursuit created inactive activates with its surrender prompt
+    /// ignored, if that is due by `now`: INFERRED rule, creation +
+    /// `SurrenderRequestMaxTime` (7.0 s installed) while still spotted, the
+    /// end of the authored window in which the client may request a
+    /// surrender. The official prompt-ignored activations came 7.2-8.9 s
+    /// after creation (research note section 1.3: MRO ep3 +7.2, drag ep2
+    /// +8.9), so this is 0.2-1.9 s early; the host's prompt and pull-over
+    /// logic is untraced. The caller activates through [`Self::decide`] at
+    /// its frame (at most one frame after the returned time).
+    pub fn ignored_prompt_due(&self, timings: &EscapeTimings, now: f64) -> Option<f64> {
+        let at = self.pursuit().created() + f64::from(timings.surrender_request_max_time);
+        (!self.mode_deleted && self.state() == State::Spotted && now >= at).then_some(at)
+    }
+
     /// The pursuit's state for the caller's own decisions.
     pub fn state(&self) -> State {
         self.host.pursuit().state()
