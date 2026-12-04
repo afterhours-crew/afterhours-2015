@@ -43,7 +43,7 @@ pub(crate) fn rules() -> Arc<Rules> {
                     action,
                     CopSmash | Speeding | ExcessiveSpeeding | Racing | Hooning
                 ),
-                no_surrender: false,
+                no_surrender: matches!(action, IgnoredSurrender | Racing),
                 no_siren_blip: action == ObeyingSpeedLimit,
             }
         })
@@ -73,10 +73,10 @@ pub(crate) fn rules() -> Arc<Rules> {
         tracker: Tracker {
             fines,
             excessive_speeding_extra_fine: 20,
-            client_vis_update_time: 0.0,
-            server_vis_decay_time: 0.0,
-            fine_remember_time: 0.0,
-            cop_hit_remember_time: 0.0,
+            client_vis_update_time: 0.8,
+            server_vis_decay_time: 1.0,
+            fine_remember_time: 3.0,
+            cop_hit_remember_time: 3.0,
         },
         manager_range: HeatRange {
             minimum: 0,
@@ -293,6 +293,8 @@ fn drag_ep2_escape_follows_the_official_order() {
     assert_eq!(result.score(ScoreTag::Fine), Some(2340));
     assert_eq!(result.score(ScoreTag::Time), Some(169));
     assert_eq!(result.roadblocks, 0);
+    // The traced Rep at heat 3 and 2,340 (0x144569600).
+    assert_eq!((result.heat, result.rep), (3, 1840));
     assert!(p.deleted());
     assert_eq!(p.fine(997.0, Speeding, 50), Err(Refused::Ended));
 }
@@ -433,6 +435,9 @@ fn mro_ep1_racing_activation_follows_the_official_order() {
 /// ref-mro TT020_nar: 7108 created at 95 with `values [5, 5, 7]` and topped
 /// up by RPC (IgnoredSurrender +405 at 2978.081 row 154839, Racing +0 at
 /// 2978.282); its cooldown at heat 5 lasts 20.0 s (2988.882 -> 3008.882).
+/// Here the heat floor 5 (above SurrenderHeatLevelThreshold) activates it
+/// at its creation (BustingEnabled, TRACED), so the top-up travels in the
+/// snapshot as for 6892: DIVERGENCE for 7108, 0.2 s early.
 /// 6892 was created already active: snapshot (0, 450), (9, 50), then Racing
 /// +0 as a fine.
 #[test]
@@ -444,44 +449,43 @@ fn tt020_instance_pursuits_follow_the_official_order() {
         2977.884,
         tt020,
         &[(ExcessiveSpeeding, 95)],
-        None,
+        Some(Activation::Instance),
     )
     .unwrap();
     assert_eq!(
         created,
-        [Output::Created(Snapshot {
-            values: [5, 5, 7],
-            entries: vec![(ExcessiveSpeeding, 95)],
-        })]
+        [
+            Output::Created(Snapshot {
+                values: [5, 5, 7],
+                entries: vec![(IgnoredSurrender, 405), (ExcessiveSpeeding, 95)],
+            }),
+            Output::Activated,
+            Output::Fine {
+                action: Racing,
+                amount: 0
+            },
+        ]
     );
     let out = run(
         &mut p,
         2977.9,
         3013.0,
         &[
-            (2978.081, Step::Activate(Activation::Instance)),
             (2981.783, Step::Fine(WrongWayDriving, 5)),
             (2986.984, Step::Fine(WrongWayDriving, 5)),
             (2988.182, Step::Fine(ExcessiveSpeeding, 135)),
-            // 10.4 s after the activation's Racing +0: past its 10 s limit.
+            // 10.8 s after the creation's Racing +0: past its 10 s limit.
             (2988.682, Step::Fine(Racing, 50)),
             (2988.882, Step::LostSight),
         ],
     );
     let order: Vec<_> = out.iter().map(|(_, o)| o.clone()).collect();
     assert_eq!(
-        &order[..3],
-        [
-            Output::Activated,
-            Output::Fine {
-                action: IgnoredSurrender,
-                amount: 405
-            },
-            Output::Fine {
-                action: Racing,
-                amount: 0
-            },
-        ]
+        order[0],
+        Output::Fine {
+            action: WrongWayDriving,
+            amount: 5
+        }
     );
     assert!(!order.iter().any(|o| matches!(o, Output::Heat(_))));
     assert!(order.contains(&Output::CooldownStarted { seconds: 20.0 }));
@@ -567,14 +571,19 @@ fn out_of_phase_and_out_of_bound_inputs_refuse() {
     assert_eq!(p.fine(5.0, Speeding, 50), Err(Refused::Time));
     assert_eq!(p.fine(12.0, Speeding, -1), Err(Refused::Bound));
     assert_eq!(p.fine(12.0, Speeding, MAX_FINE + 1), Err(Refused::Bound));
-    // Heat 2 by fines alone, never activated: no surrender either.
+    // Heat 2 by fines alone: BustingEnabled activates the mode (TRACED
+    // 0x14466b42c), so no surrender either.
     let mut p = fresh(&[(ExcessiveSpeeding, 95)]);
     p.fine(11.0, RoadblockSmash, 300).unwrap();
     p.fine(11.0, Spotted, 100).unwrap();
-    p.fine(11.0, Speeding, 50).unwrap();
-    assert_eq!((p.total_fine(), p.heat()), (545, 2));
+    assert_eq!(p.state(), State::Spotted);
+    let out = p.fine(11.0, Speeding, 50).unwrap();
+    assert!(out.contains(&Output::Activated));
+    assert_eq!(
+        (p.total_fine(), p.heat(), p.state()),
+        (545, 2, State::Active)
+    );
     assert_eq!(p.surrender(12.0), Err(Refused::Phase));
-    assert_eq!(p.busted(12.0, 0), Err(Refused::Phase));
     // An invalid range, a heat above the snapshot byte, a non-finite clock.
     let bad = HeatRange {
         minimum: 5,
@@ -701,5 +710,189 @@ fn installed_rules_match_the_constructed_rules() {
             (a.action, a.amount, a.limit, a.limit_time),
             (b.action, b.amount, b.limit, b.limit_time)
         );
+        assert_eq!(
+            (a.pursuit_trigger, a.no_surrender, a.no_siren_blip),
+            (b.pursuit_trigger, b.no_surrender, b.no_siren_blip),
+            "{:?}",
+            a.action
+        );
     }
+    let (t, u) = (&installed.tracker, &ours.tracker);
+    assert_eq!(
+        (
+            t.excessive_speeding_extra_fine,
+            t.client_vis_update_time,
+            t.server_vis_decay_time,
+            t.fine_remember_time,
+            t.cop_hit_remember_time
+        ),
+        (
+            u.excessive_speeding_extra_fine,
+            u.client_vis_update_time,
+            u.server_vis_decay_time,
+            u.fine_remember_time,
+            u.cop_hit_remember_time
+        )
+    );
+    assert_eq!(installed.rep_per_heat, ours.rep_per_heat);
+    assert_eq!(
+        (installed.near_cop_radius, installed.near_cop_fine_influence),
+        (ours.near_cop_radius, ours.near_cop_fine_influence)
+    );
+    assert_eq!(
+        (installed.far_cop_radius, installed.far_cop_fine_influence),
+        (ours.far_cop_radius, ours.far_cop_fine_influence)
+    );
+}
+
+/// fineAdd (0x144600e80): the first IsNoSurrender fine tops the total up to
+/// 500 whatever was passed; other fines are `5 * ((trunc(base * m) + 4) /
+/// 5)` with the near/far uplift `m` (0x144605cf0). Official uplifts: drag
+/// ep4 CopSmash 165 and 190 for 150 (m 1.10 and 1.25); ExcessiveSpeeding
+/// passes 75 + 20k (E1026 ep3 95 at k 1, drag ep2 195 at k 6).
+#[test]
+fn fines_follow_the_traced_fine_add() {
+    let rules = rules();
+    assert_eq!(excessive_speeding_amount(&rules, 1), 95);
+    assert_eq!(excessive_speeding_amount(&rules, 6), 195);
+    let (mut p, _) = Pursuit::create(rules.clone(), 0.0, free(&rules, 0), &[], None).unwrap();
+    // Racing's first fine: the top-up, not the passed 50.
+    assert_eq!(
+        p.fine(1.0, Racing, 50).unwrap()[0],
+        Output::Fine {
+            action: Racing,
+            amount: 500
+        }
+    );
+    let (mut p, _) = Pursuit::create(rules.clone(), 0.0, free(&rules, 0), &[], None).unwrap();
+    let smash = |p: &mut Pursuit, t: f64| {
+        p.fine(t, CopSmash, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|o| match o {
+                Output::Fine {
+                    action: CopSmash,
+                    amount,
+                } => Some(amount),
+                _ => None,
+            })
+            .unwrap()
+    };
+    // One cop: the nearest is dropped, no uplift.
+    p.set_cop_distances(&[3.0]);
+    assert_eq!(smash(&mut p, 1.0), 150);
+    // A second cop within 30 m: m 1.1 -> 165.
+    p.set_cop_distances(&[3.0, 20.0]);
+    assert_eq!(smash(&mut p, 7.0), 165);
+    // A second cop within 15 m: m 1.25 -> 187.5 -> 190.
+    p.set_cop_distances(&[12.0, 3.0]);
+    assert_eq!(smash(&mut p, 13.0), 190);
+    // Near and far: m 1.35 -> 202.5 -> 205; beyond 30 m adds nothing.
+    p.set_cop_distances(&[3.0, 10.0, 20.0, 40.0]);
+    assert_eq!(smash(&mut p, 19.0), 205);
+}
+
+/// The creation replays the remembered fines (onPursuitCreated
+/// 0x144634d70) and BustingEnabled activates a mode created above heat 1:
+/// E1026 ep3 (Racing trigger: snapshot (0, 0), (16, 500), `[2, 0, 4]`), MRO
+/// ep2 (snapshot (0, 0), (11, 50), (16, 450)), against drag ep2 (195, heat
+/// 1, not active).
+#[test]
+fn a_mode_above_heat_one_is_created_active_with_its_replayed_snapshot() {
+    let rules = rules();
+    let range = free(&rules, 0);
+    let (p, out) = Pursuit::create(rules.clone(), 447.294, range, &[(Racing, 0)], None).unwrap();
+    assert_eq!(
+        out,
+        [
+            Output::Created(Snapshot {
+                values: [2, 0, 4],
+                entries: vec![(IgnoredSurrender, 0), (Racing, 500)],
+            }),
+            Output::Activated,
+        ]
+    );
+    assert_eq!((p.state(), p.total_fine()), (State::Active, 500));
+    // Racing remembered before ObeyingSpeedLimit still replays after it.
+    let (_, out) = Pursuit::create(
+        rules.clone(),
+        579.451,
+        free(&rules, 1),
+        &[(Racing, 0), (ObeyingSpeedLimit, 0)],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        out[0],
+        Output::Created(Snapshot {
+            values: [2, 0, 8],
+            entries: vec![
+                (IgnoredSurrender, 0),
+                (ObeyingSpeedLimit, 50),
+                (Racing, 450)
+            ],
+        })
+    );
+    let (p, out) = Pursuit::create(
+        rules.clone(),
+        823.681,
+        range,
+        &[(ExcessiveSpeeding, excessive_speeding_amount(&rules, 6))],
+        None,
+    )
+    .unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(p.state(), State::Spotted);
+}
+
+pub(crate) fn prompt_rules() -> nfs_content::pursuit::Prompt {
+    nfs_content::pursuit::Prompt {
+        start_speed_mph: 20.0,
+        end_speed_mph: 30.0,
+        delay_time: 0.0,
+        min_prompt_time: 4.0,
+        allowed_without_stopping: 25.0,
+        allowed_total: 30.0,
+    }
+}
+
+/// updatePrompt (0x14466cb40): drag ep3 never dropped below 20 mph and
+/// activated at exactly 25.000 s; a racer that slows below 20 mph gets the
+/// prompt and activates once 4 s have passed and it is above 30 mph (drag
+/// ep2 and ep4); a stopped racer activates at the 30 s total.
+#[test]
+fn the_surrender_prompt_activates_on_the_traced_speed_rule() {
+    let rules = rules();
+    let prompt = prompt_rules();
+    let activated_at = |speeds: &dyn Fn(f64) -> Option<f32>| {
+        let (mut p, _) = Pursuit::create(
+            rules.clone(),
+            100.0,
+            free(&rules, 0),
+            &[(Speeding, 50)],
+            None,
+        )
+        .unwrap();
+        let mut t = 100.0;
+        while t < 140.0 {
+            let out = p.prompt(t, speeds(t - 100.0), &prompt).unwrap();
+            if out.contains(&Output::Activated) {
+                return Some(t - 100.0);
+            }
+            t = ((t * 20.0).round() + 1.0) / 20.0;
+        }
+        None
+    };
+    let cap = activated_at(&|_| Some(60.0)).unwrap();
+    assert!((cap - 25.0).abs() < 1e-6, "{cap}");
+    assert_eq!(activated_at(&|_| None), Some(25.0));
+    // Slows below 20 at 2.0 s (deadline 6.0), speeds up past 30 at 8.0 s.
+    let slowed = activated_at(&|t| Some(if (2.0..8.0).contains(&t) { 10.0 } else { 50.0 }));
+    assert_eq!(slowed, Some(8.0));
+    // Above 30 before the deadline does not activate: 2.0 -> 6.0.
+    let early = activated_at(&|t| Some(if (2.0..3.0).contains(&t) { 10.0 } else { 50.0 }));
+    assert!((early.unwrap() - 6.05).abs() < 1e-6, "{early:?}");
+    // Stopped after the prompt: the 30 s total.
+    let stopped = activated_at(&|t| Some(if t < 2.0 { 50.0 } else { 0.0 }));
+    assert!((stopped.unwrap() - 30.0).abs() < 1e-6, "{stopped:?}");
 }

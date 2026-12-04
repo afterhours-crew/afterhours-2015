@@ -395,6 +395,7 @@ fn a_surrendered_session_applies_from_creation_to_deletion() {
             range: nfs_content::pursuit::HeatRange::new(0, 4).unwrap(),
             remembered: &[],
             active: None,
+            plb: false,
         })
         .unwrap()
     };

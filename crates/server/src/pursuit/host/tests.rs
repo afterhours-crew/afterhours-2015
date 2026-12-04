@@ -388,12 +388,15 @@ fn offence_reports_are_fined_unless_limited_or_inactive() {
             (Action::ObjectSmash, 100),
             (Action::ObjectSmash, 100),
             (Action::VehicleNearMiss, 25),
+            // 500 is heat 2, above SurrenderHeatLevelThreshold: BustingEnabled
+            // activates the mode (0x14466b42c), whose IgnoredSurrender report
+            // tops nothing up.
+            (Action::IgnoredSurrender, 0),
         ]
     );
-    // Active, then unseen into cooldown: an offence there is not fined.
-    h.pursuit_mut()
-        .activate(4.0, Activation::IgnoredSurrender)
-        .unwrap();
+    // Active (BustingEnabled at 500), then unseen into cooldown: an
+    // offence there is not fined.
+    assert_eq!(h.pursuit().state(), State::Active);
     let out = h.advance(9.0).unwrap();
     assert!(
         out.iter()

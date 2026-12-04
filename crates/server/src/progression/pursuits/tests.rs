@@ -36,6 +36,8 @@ fn result(outcome: Outcome, seconds: f64, roadblocks: u32) -> PursuitResult {
         activated: Some(832.583),
         ended: 823.681 + seconds,
         roadblocks,
+        heat: 3,
+        rep: 1840,
     }
 }
 /// A save where objective 30 is active (or not) after 10 and 20 completed.

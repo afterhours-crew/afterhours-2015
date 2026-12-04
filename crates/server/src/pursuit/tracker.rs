@@ -1,0 +1,327 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The host's illegal-activity tracker for one racer (#409, police-r7),
+//! sans-IO: the two-stage trigger that comes before a [`super::Pursuit`].
+//! TRACED in the client executable's host code (police-r5 trigger trace,
+//! research note "Pursuit specification - 2026-12-03" §11.12):
+//!
+//! - Sighting callback 0x14462c2e0 `(cop, racer)`: while the racer is in a
+//!   pursuit (PursuitManager isInPursuit 0x14462f580) the report goes to the
+//!   join path 0x144636a80 and never touches the seen list ([`Event::Join`]);
+//!   otherwise a known cop's time is refreshed and a new cop is appended to
+//!   the seen list (16-byte `{cop, time}` entries at `rec+0x08`), and the
+//!   first entry of an empty list creates the racer's illegalactivityplb
+//!   (0x144055cf0 with `r8b = 1`, [`Event::PlbCreated`]).
+//! - Update 0x144636fa0: entries older than `ServerVisDecayTime` (1.0 s) are
+//!   dropped by swap-with-last, which reorders the list (E1026 ep3 names cop
+//!   1115 because 1214 decayed and was re-appended behind it); an empty list
+//!   with no pursuit deletes the plb ([`Event::PlbDeleted`]); remembered
+//!   fines older than `FineRememberTime` (3.0 s) are dropped.
+//! - onActionDetected 0x144630170 `(racer, other, action, value)`: in a
+//!   pursuit the offence goes to the pursuit's fine tracker
+//!   ([`Event::Fine`]; its limiter is the pursuit's). Not in a pursuit the
+//!   cop is `seen[0]` (0x14462e020); with nobody seeing, nothing is
+//!   remembered and nothing triggers. Otherwise the limiter 0x14462ca20
+//!   (per racer and action) runs, `{action, value, now}` is remembered
+//!   (`rec+0x48`) and tryStart 0x144636b30 starts a pursuit if the action's
+//!   descriptor is an IsPursuitTrigger (CopSmash, Speeding,
+//!   ExcessiveSpeeding, Racing, Hooning), naming `seen[0]`
+//!   ([`Event::Start`], method 9's reason = the trigger action).
+//! - The plb's road query (`RaceVehicleRoadDrivingQuery` #34, host update
+//!   0x1446a0b10, with Float #20 = 70 mph as its speed-limit override)
+//!   raises Speeding, ExcessiveSpeeding (`k = trunc((mph - (limit + 30)) *
+//!   0.1)`) and ObeyingSpeedLimit from the racer's velocity
+//!   ([`Tracker::drive`]); the query lives with the plb.
+//!
+//! NOT MODELLED (untraced or without inputs): the host-run cop vision that
+//! also feeds the sighting callback for cops the client does not drive
+//! (E1026 r8760, plb 1686); tryStart's exclusion vector `[this+0x1c8]`
+//! (member hash 0x9e1c6488) and startPursuit's facing check (`dot(racer -
+//! cop, cop forward) > 1e-6` for actions other than 4 and 6: the cops'
+//! poses are not used); the join path's effect (CopJoin); the siren blip
+//! after a refused trigger; the Racing input (a CompareBool over two
+//! ParticipantContextReporters, re-polled every 0.5 s), Hooning and
+//! WrongWayDriving (road direction); the road segment's own limit and the
+//! on-road test (the racer counts as on a road with the 70 mph override:
+//! the police-r5 speed fit, 213 of 245 official speed fines within -0.2 to
+//! +0.6 s, used the same simplification). INFERRED: the once-per-chase
+//! slots reset when a pursuit ends.
+use super::{Action, Limit, Rules, excessive_speeding_amount};
+use nfs_world::scoring::road;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// Bound on the seen list (the official lists hold a few cops).
+pub const MAX_SEEN: usize = 64;
+/// Bound on the remembered fines (3 s of offences).
+pub const MAX_REMEMBERED: usize = 64;
+
+/// What the tracker asks the host to do, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// Create the racer's illegalactivityplb (the seen list became
+    /// non-empty while no pursuit lives).
+    PlbCreated,
+    /// Delete it (the seen list emptied while no pursuit lives).
+    PlbDeleted,
+    /// tryStart succeeded: create the escape game mode naming `cop`, with
+    /// the remembered fines (passed amounts, report order) for its snapshot
+    /// and `reason` for method 9.
+    Start {
+        cop: u16,
+        reason: Action,
+        remembered: Vec<(Action, i32)>,
+    },
+    /// An offence during the pursuit, for its fine tracker (passed amount).
+    Fine { action: Action, passed: i32 },
+    /// A cop seen during the pursuit (the join path; its effect untraced).
+    Join(u16),
+}
+
+/// The plb's road query: its installed thresholds and override.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Road {
+    pub configuration: road::Configuration,
+    pub speed_limit_override: f32,
+}
+
+/// The illegal-activity record of one racer.
+#[derive(Clone, Debug)]
+pub struct Tracker {
+    rules: Arc<Rules>,
+    road: Road,
+    query: Option<road::Node>,
+    seen: Vec<(u16, f64)>,
+    plb: bool,
+    pursuit: bool,
+    remembered: Vec<(Action, i32, f64)>,
+    last: BTreeMap<Action, f64>,
+    once: BTreeSet<Action>,
+    now: f64,
+}
+
+impl Tracker {
+    pub fn new(rules: Arc<Rules>, road: Road) -> Self {
+        Self {
+            rules,
+            road,
+            query: None,
+            seen: Vec::new(),
+            plb: false,
+            pursuit: false,
+            remembered: Vec::new(),
+            last: BTreeMap::new(),
+            once: BTreeSet::new(),
+            now: f64::NEG_INFINITY,
+        }
+    }
+
+    pub fn seen(&self) -> impl Iterator<Item = u16> + '_ {
+        self.seen.iter().map(|(cop, _)| *cop)
+    }
+    /// The plb lives (before or during a pursuit).
+    pub fn plb(&self) -> bool {
+        self.plb
+    }
+    pub fn in_pursuit(&self) -> bool {
+        self.pursuit
+    }
+    /// The time of the last accepted call (a report stamped earlier is
+    /// taken at this time by the caller).
+    pub fn now(&self) -> f64 {
+        self.now
+    }
+
+    /// Drop the seen entries of cops the host no longer has (INFERRED: a
+    /// deleted cop cannot be named by tryStart; the official list keeps an
+    /// entry until its decay, untraced for a deleted cop).
+    pub fn forget(&mut self, present: &[u16]) {
+        self.seen.retain(|(cop, _)| present.contains(cop));
+    }
+
+    fn clock(&mut self, now: f64) -> bool {
+        if !now.is_finite() || now < self.now {
+            return false;
+        }
+        self.now = now;
+        true
+    }
+
+    fn create_plb(&mut self, out: &mut Vec<Event>) {
+        if !self.plb {
+            self.plb = true;
+            // The query is part of the plb: a fresh one per plb, its last
+            // speeding times zeroed by the constructor (traced).
+            self.query = road::Node::from_state(
+                self.road.configuration,
+                road::Snapshot {
+                    last_speeding_time: 0.0,
+                    last_not_speeding_time: 0.0,
+                    speeding_duration: 0.0,
+                    excessive_duration: 0.0,
+                    not_speeding_duration: 0.0,
+                    wrong_way_distance: 0.0,
+                    speed_limit: 0.0,
+                    wrong_way: false,
+                    immediate_speeding_check: false,
+                },
+                false,
+            )
+            .ok();
+            out.push(Event::PlbCreated);
+        }
+    }
+
+    /// A client sighting report (Cops sub-level selector 4 method 0 `[cop,
+    /// racer]`) received at `now`.
+    pub fn sighting(&mut self, now: f64, cop: u16) -> Vec<Event> {
+        if !self.clock(now) {
+            return Vec::new();
+        }
+        if self.pursuit {
+            return vec![Event::Join(cop)];
+        }
+        let mut out = Vec::new();
+        if let Some(entry) = self.seen.iter_mut().find(|(c, _)| *c == cop) {
+            entry.1 = now;
+        } else if self.seen.len() < MAX_SEEN {
+            let first = self.seen.is_empty();
+            self.seen.push((cop, now));
+            if first {
+                self.create_plb(&mut out);
+            }
+        }
+        out
+    }
+
+    /// The tracker's update at `now`: decay, plb deletion, remembered fines.
+    pub fn update(&mut self, now: f64) -> Vec<Event> {
+        if !self.clock(now) {
+            return Vec::new();
+        }
+        let decay = f64::from(self.rules.tracker.server_vis_decay_time);
+        let mut i = 0;
+        while i < self.seen.len() {
+            if now - self.seen[i].1 > decay {
+                self.seen.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        let remember = f64::from(self.rules.tracker.fine_remember_time);
+        self.remembered.retain(|(_, _, t)| now - t <= remember);
+        let mut out = Vec::new();
+        if self.seen.is_empty() && !self.pursuit && self.plb {
+            self.plb = false;
+            self.query = None;
+            self.remembered.clear();
+            out.push(Event::PlbDeleted);
+        }
+        out
+    }
+
+    /// The limiter 0x14462ca20: a Timer action passes `LimitTime` after its
+    /// last pass, a once-per-chase action once; a refused offence does not
+    /// move the slot.
+    fn limited(&mut self, now: f64, action: Action) -> bool {
+        let fine = *self.rules.fine(action);
+        let refused = match fine.limit {
+            Limit::None => false,
+            Limit::OncePerChase => self.once.contains(&action),
+            Limit::Timer => self
+                .last
+                .get(&action)
+                .is_some_and(|&t| now - t < f64::from(fine.limit_time)),
+        };
+        if !refused {
+            self.last.insert(action, now);
+            if fine.limit == Limit::OncePerChase {
+                self.once.insert(action);
+            }
+        }
+        refused
+    }
+
+    /// An offence detected at `now` with its passed amount (0: the
+    /// descriptor's).
+    pub fn offence(&mut self, now: f64, action: Action, passed: i32) -> Vec<Event> {
+        if !self.clock(now) {
+            return Vec::new();
+        }
+        if self.pursuit {
+            return vec![Event::Fine { action, passed }];
+        }
+        let Some(&(cop, _)) = self.seen.first() else {
+            return Vec::new();
+        };
+        if self.limited(now, action) || self.remembered.len() >= MAX_REMEMBERED {
+            return Vec::new();
+        }
+        self.remembered.push((action, passed, now));
+        if !self.rules.fine(action).pursuit_trigger {
+            return Vec::new();
+        }
+        self.pursuit = true;
+        let remembered = std::mem::take(&mut self.remembered)
+            .into_iter()
+            .map(|(a, p, _)| (a, p))
+            .collect();
+        vec![Event::Start {
+            cop,
+            reason: action,
+            remembered,
+        }]
+    }
+
+    /// The racer's speed for the plb's road query at `now` (`elapsed`
+    /// since the last call): its Speeding, ExcessiveSpeeding and
+    /// ObeyingSpeedLimit become offences. Nothing without a plb.
+    pub fn drive(&mut self, now: f64, elapsed: f32, speed_mps: f32) -> Vec<Event> {
+        if !self.plb || !speed_mps.is_finite() || !elapsed.is_finite() || elapsed < 0.0 {
+            return Vec::new();
+        }
+        let Some(query) = self.query.as_mut() else {
+            return Vec::new();
+        };
+        let sample = road::Sample {
+            speed_limit: 0.0,
+            speed_limit_override: Some(self.road.speed_limit_override),
+            distance_to_segment: 0.0,
+            speed_metres_per_second: speed_mps.abs(),
+            wrong_direction: false,
+        };
+        let Ok(events) = query.tick(road::Frame { now, elapsed }, Some(sample)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (id, integer) in events {
+            let (action, passed) = match id {
+                road::SPEEDING => (Action::Speeding, 0),
+                road::EXCESSIVE_SPEEDING => (
+                    Action::ExcessiveSpeeding,
+                    excessive_speeding_amount(&self.rules, integer.unwrap_or(0)),
+                ),
+                road::NOT_SPEEDING => (Action::ObeyingSpeedLimit, 0),
+                _ => continue,
+            };
+            out.extend(self.offence(now, action, passed));
+        }
+        out
+    }
+
+    /// The racer's pursuit ended (its end row: the plb is deleted with the
+    /// mode's ending, in the frame the pursuit leaves the manager's list).
+    pub fn pursuit_ended(&mut self, now: f64) {
+        self.clock(now);
+        self.pursuit = false;
+        self.plb = false;
+        self.query = None;
+        self.remembered.clear();
+        self.once.clear();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

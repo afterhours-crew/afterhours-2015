@@ -134,6 +134,26 @@ pub enum State {
     Ended,
 }
 
+/// The escape state's prompt sub-state while spotted (`updatePrompt`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PromptState {
+    /// State 0: no prompt yet.
+    Waiting,
+    /// State 1: prompt shown, activation allowed after `deadline` (seconds
+    /// from the creation).
+    Shown { deadline: f64 },
+}
+
+/// The amount `onActionDetected` passes for an ExcessiveSpeeding report of
+/// step `k`: `ExcessiveSpeedingExtraFine * k + Amount` (TRACED
+/// 0x14463022b-0x14463023c; installed 20k + 75).
+pub fn excessive_speeding_amount(rules: &Rules, k: i32) -> i32 {
+    let extra = rules.tracker.excessive_speeding_extra_fine;
+    extra
+        .saturating_mul(k.max(0))
+        .saturating_add(rules.fine(Action::ExcessiveSpeeding).amount)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
     Spotted,
@@ -154,6 +174,12 @@ pub struct PursuitResult {
     /// smashed-roadblock count, field 585783473: MRO ep3 escaped with two
     /// and completed `Run 2 roadblocks`).
     pub roadblocks: u32,
+    /// The heat at the end (field 16).
+    pub heat: usize,
+    /// The CopFineTracker's Rep output at the end ([`Rules::escape_rep`],
+    /// TRACED), which the evaded state credits through
+    /// `pursuitscoring_escaped` (content); meaningful for an escape.
+    pub rep: i32,
 }
 impl PursuitResult {
     /// The score a result filter compares. UNTRACED, inferred: the pursuit
@@ -191,6 +217,13 @@ pub struct Pursuit {
     next_periodic: Option<f64>,
     last_fine: BTreeMap<Action, f64>,
     charged_once: BTreeSet<Action>,
+    /// Actions fined at least once (the per-action count of `fineAdd`
+    /// 0x144600e80: the first fine of an IsNoSurrender action tops the
+    /// total up).
+    fined: BTreeSet<Action>,
+    /// The near/far cop uplift `m` (0x144605cf0), 1.0 without cops.
+    uplift: f32,
+    prompt: PromptState,
     roadblocks: u32,
     ended: Option<(Outcome, f64)>,
     /// Pending timed outputs after the end, in time order.
@@ -239,31 +272,50 @@ impl Pursuit {
             next_periodic: None,
             last_fine: BTreeMap::new(),
             charged_once: BTreeSet::new(),
+            fined: BTreeSet::new(),
+            uplift: 1.0,
+            prompt: PromptState::Waiting,
             roadblocks: 0,
             ended: None,
             scheduled: Vec::new(),
         };
         let mut entries: BTreeMap<Action, i32> = BTreeMap::new();
-        let mut charge = |p: &mut Self, action: Action, amount: i32| -> Result<(), Refused> {
-            p.add(action, amount)?;
+        let mut charge = |p: &mut Self, action: Action, passed: i32| -> Result<(), Refused> {
+            let amount = p.add(action, passed)?;
             p.last_fine.insert(action, now);
             let entry = entries.entry(action).or_default();
             *entry = entry.checked_add(amount).ok_or(Refused::Bound)?;
             Ok(())
         };
-        for &(action, amount) in remembered {
-            charge(&mut pursuit, action, amount)?;
+        // onPursuitCreated 0x144634d70 replays the remembered fines into the
+        // new tracker. INFERRED order (police-r5 fines trace): the
+        // non-IsNoSurrender entries first, then the IsNoSurrender ones, each
+        // group in report order; it is the only order with which every
+        // official top-up fits (MRO ep2: ObeyingSpeedLimit 50, then Racing
+        // 450, then the activation's IgnoredSurrender 0).
+        let (plain, no_surrender): (Vec<_>, Vec<_>) = remembered
+            .iter()
+            .partition(|(action, _)| !pursuit.rules.fine(*action).no_surrender);
+        for &(action, passed) in plain.into_iter().chain(no_surrender) {
+            charge(&mut pursuit, action, passed)?;
         }
         let mut after = Vec::new();
-        if let Some(cause) = active {
-            let fines = pursuit.rules.activation_fines(pursuit.total, cause);
-            for (i, (action, amount)) in fines.into_iter().enumerate() {
+        // BustingEnabled (HeatEscalation: heat above
+        // SurrenderHeatLevelThreshold) activates the mode at once
+        // (0x14466b42c -> activate 0x14466a8d0): state 4, `[36]` and the
+        // IgnoredSurrender report, whose top-up travels in the snapshot
+        // (E1026 ep3 (0, 0), MRO ep2 (0, 0), TT020 ep4 (0, 450)). DIVERGENCE:
+        // TT020 ep5 (7108) received it as an RPC 0.2 s after its creation.
+        let busting = pursuit.clamped(pursuit.total)? > pursuit.threshold();
+        let cause = active.or(busting.then_some(Activation::IgnoredSurrender));
+        if let Some(cause) = cause {
+            for (i, &action) in cause.actions().iter().enumerate() {
                 if cause == Activation::Instance && i > 0 {
-                    pursuit.add(action, amount)?;
+                    let amount = pursuit.add(action, 0)?;
                     pursuit.last_fine.insert(action, now);
                     after.push(Output::Fine { action, amount });
                 } else {
-                    charge(&mut pursuit, action, amount)?;
+                    charge(&mut pursuit, action, 0)?;
                 }
             }
             pursuit.start_active(now);
@@ -271,7 +323,7 @@ impl Pursuit {
         if entries.len() > MAX_ENTRIES {
             return Err(Refused::Bound);
         }
-        let floor = if active.is_some() {
+        let floor = if cause.is_some() {
             pursuit.rules.activation_heat()
         } else {
             0
@@ -288,7 +340,7 @@ impl Pursuit {
             entries: entries.into_iter().collect(),
         };
         let mut out = vec![Output::Created(snapshot)];
-        if active.is_some() {
+        if cause.is_some() {
             out.push(Output::Activated);
         }
         out.extend(after);
@@ -303,7 +355,36 @@ impl Pursuit {
             .clamped_heat(total, self.range)
             .ok_or(Refused::Range)
     }
-    fn add(&mut self, action: Action, amount: i32) -> Result<(), Refused> {
+    fn threshold(&self) -> usize {
+        usize::try_from(self.rules.surrender_heat_level_threshold).unwrap_or(0)
+    }
+    /// The amount `fineAdd` (0x144600e80) charges for a `passed` amount,
+    /// TRACED: the first fine of an IsNoSurrender action (IgnoredSurrender,
+    /// Racing) is `max(0, HeatLevels[1] - total)`, ignoring the passed
+    /// amount and the uplift (0x14460100d-0x144601031); any other fine is
+    /// the passed amount, or the descriptor's when 0, times the uplift `m`,
+    /// truncated and rounded up to a multiple of 5 (`5 * ((trunc(f32(base)
+    /// * m) + 4) / 5)`, the /5 magic at 0x144601059).
+    fn amount(&self, action: Action, passed: i32) -> Result<i32, Refused> {
+        let fine = self.rules.fine(action);
+        if fine.no_surrender && !self.fined.contains(&action) {
+            let target = i64::from(self.rules.activation_total());
+            return i32::try_from((target - self.total).max(0)).map_err(|_| Refused::Bound);
+        }
+        let base = if passed != 0 { passed } else { fine.amount };
+        if !(0..=MAX_FINE).contains(&base) {
+            return Err(Refused::Bound);
+        }
+        let scaled = (base as f32 * self.uplift).trunc();
+        if !(0.0..=MAX_FINE as f32).contains(&scaled) {
+            return Err(Refused::Bound);
+        }
+        Ok(5 * ((scaled as i32 + 4) / 5))
+    }
+    /// Charge `action` for a `passed` amount ([`Self::amount`]); the amount
+    /// charged.
+    fn add(&mut self, action: Action, passed: i32) -> Result<i32, Refused> {
+        let amount = self.amount(action, passed)?;
         if !(0..=MAX_FINE).contains(&amount) {
             return Err(Refused::Bound);
         }
@@ -312,13 +393,44 @@ impl Pursuit {
             return Err(Refused::Bound);
         }
         self.total = total;
+        self.fined.insert(action);
         if action == Action::RoadblockSmash {
             self.roadblocks = self.roadblocks.saturating_add(1);
         }
         if self.rules.fine(action).limit == Limit::OncePerChase {
             self.charged_once.insert(action);
         }
-        Ok(())
+        Ok(amount)
+    }
+
+    /// The pursuing cops' distances from the racer (metres): the uplift `m`
+    /// of the next fines, TRACED (0x144605cf0): 1.0, the distances sorted
+    /// and the nearest dropped, then each other cop adds
+    /// `NearCopFineInfluence` (0.25) within `NearCopRadius` (15 m), else
+    /// `FarCopFineInfluence` (0.10) within `FarCopRadius` (30 m); squared
+    /// distances in float32. Which cops the list holds (`[+0x258]+0x2e0`
+    /// less `[+0x328]`) is INFERRED to be the pursuit's own.
+    pub fn set_cop_distances(&mut self, distances: &[f32]) {
+        let r = &self.rules;
+        let mut squared: Vec<f32> = distances
+            .iter()
+            .filter(|d| d.is_finite())
+            .map(|d| d * d)
+            .collect();
+        squared.sort_by(f32::total_cmp);
+        let (near, far) = (
+            r.near_cop_radius * r.near_cop_radius,
+            r.far_cop_radius * r.far_cop_radius,
+        );
+        self.uplift = squared.iter().skip(1).fold(1.0f32, |m, &d2| {
+            if d2 < near {
+                m + r.near_cop_fine_influence
+            } else if d2 < far {
+                m + r.far_cop_fine_influence
+            } else {
+                m
+            }
+        });
     }
     fn start_active(&mut self, now: f64) {
         self.phase = Phase::Active;
@@ -376,7 +488,7 @@ impl Pursuit {
         if limited {
             return Ok(());
         }
-        self.add(action, amount)?;
+        let amount = self.add(action, amount)?;
         self.last_fine.insert(action, self.now);
         out.push(Output::Fine { action, amount });
         let heat = self.clamped(self.total)?.max(self.heat);
@@ -387,7 +499,12 @@ impl Pursuit {
         Ok(())
     }
 
-    /// A fine the host detected (the detection itself is not modelled).
+    /// A fine the host detected, for a `passed` amount (0: the descriptor's;
+    /// ExcessiveSpeeding passes `ExcessiveSpeedingExtraFine * k + Amount`,
+    /// [`excessive_speeding_amount`]). The charged amount follows
+    /// `fineAdd` (see `amount`). A fine that lifts the heat of a mode still
+    /// spotted above `SurrenderHeatLevelThreshold` activates it
+    /// (BustingEnabled, TRACED 0x14466b42c).
     pub fn fine(&mut self, now: f64, action: Action, amount: i32) -> Result<Vec<Output>, Refused> {
         self.atomically(|p| p.fine_now(now, action, amount))
     }
@@ -399,6 +516,61 @@ impl Pursuit {
             return Ok(out);
         }
         self.charge_and_publish(action, amount, &mut out)?;
+        if self.phase == Phase::Spotted && self.heat > self.threshold() {
+            out.extend(self.activate_now(now, Activation::IgnoredSurrender)?);
+        }
+        Ok(out)
+    }
+
+    /// The surrender prompt (`updatePrompt` 0x14466cb40, TRACED) at the
+    /// racer's speed `speed_mph` (None: no motion known, only the caps
+    /// apply): state 0 -> 1 below `start_speed_mph` with the deadline
+    /// `elapsed + min_prompt_time`; state 1 activates past the deadline
+    /// above `end_speed_mph`; `allowed_without_stopping` caps state 0 and
+    /// `allowed_total` the whole prompt (elapsed from the creation). Losing
+    /// sight in state <= 1 (state 3) and the re-sight activation are NOT
+    /// MODELLED (never in the 34 official episodes). Nothing once active.
+    pub fn prompt(
+        &mut self,
+        now: f64,
+        speed_mph: Option<f32>,
+        prompt: &nfs_content::pursuit::Prompt,
+    ) -> Result<Vec<Output>, Refused> {
+        self.atomically(|p| p.prompt_now(now, speed_mph, prompt))
+    }
+    fn prompt_now(
+        &mut self,
+        now: f64,
+        speed_mph: Option<f32>,
+        prompt: &nfs_content::pursuit::Prompt,
+    ) -> Result<Vec<Output>, Refused> {
+        self.live()?;
+        self.step(now)?;
+        let mut out = self.advance_to(now)?;
+        if self.phase != Phase::Spotted {
+            return Ok(out);
+        }
+        let elapsed = now - self.created;
+        let speed = speed_mph.filter(|s| s.is_finite());
+        let due = match self.prompt {
+            _ if elapsed >= f64::from(prompt.allowed_total) => true,
+            PromptState::Waiting => {
+                if speed.is_some_and(|s| s < prompt.start_speed_mph) {
+                    self.prompt = PromptState::Shown {
+                        deadline: elapsed + f64::from(prompt.min_prompt_time),
+                    };
+                    false
+                } else {
+                    elapsed >= f64::from(prompt.allowed_without_stopping)
+                }
+            }
+            PromptState::Shown { deadline } => {
+                elapsed > deadline && speed.is_some_and(|s| s > prompt.end_speed_mph)
+            }
+        };
+        if due {
+            out.extend(self.activate_now(now, Activation::IgnoredSurrender)?);
+        }
         Ok(out)
     }
 
@@ -420,8 +592,10 @@ impl Pursuit {
             self.heat = heat;
             out.push(Output::Heat(heat));
         }
-        for (action, amount) in self.rules.activation_fines(self.total, cause) {
-            self.charge_and_publish(action, amount, &mut out)?;
+        // activate() reports the cause's actions with no amount; the first
+        // fine of each (IsNoSurrender) tops the total up ([`Self::amount`]).
+        for &action in cause.actions() {
+            self.charge_and_publish(action, 0, &mut out)?;
         }
         Ok(out)
     }
@@ -591,12 +765,15 @@ impl Pursuit {
             activated: self.activated,
             ended,
             roadblocks: self.roadblocks,
+            heat: self.heat,
+            rep: self.rules.escape_rep(self.heat, self.total),
         })
     }
 }
 
 pub mod host;
 pub mod session;
+pub mod tracker;
 pub mod wire;
 
 /// What a session needs to host pursuits: the installed rules, the escape
@@ -605,6 +782,10 @@ pub mod wire;
 pub struct Hosting {
     pub rules: Arc<Rules>,
     pub timings: nfs_content::pursuit::EscapeTimings,
+    /// The escape state's surrender prompt thresholds.
+    pub prompt: nfs_content::pursuit::Prompt,
+    /// The illegalactivityplb's road query.
+    pub road: tracker::Road,
     pub wire: wire::Content,
 }
 impl Hosting {
@@ -613,11 +794,18 @@ impl Hosting {
     ) -> Result<Self, nfs_content::Error> {
         let rules = Arc::new(index.pursuit_rules()?);
         let timings = index.pursuit_escape_timings()?;
+        let prompt = index.pursuit_prompt()?;
+        let plb = index.pursuit_plb_road()?;
         let wire = wire::Content::new(index.pursuit_ghosts()?)
             .map_err(|e| nfs_content::Error::Content(format!("pursuit ghosts: {e:?}")))?;
         Ok(Self {
             rules,
             timings,
+            prompt,
+            road: tracker::Road {
+                configuration: plb.configuration,
+                speed_limit_override: plb.speed_limit_override,
+            },
             wire,
         })
     }

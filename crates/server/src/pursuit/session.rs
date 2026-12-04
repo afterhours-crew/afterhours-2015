@@ -233,6 +233,10 @@ pub struct Start<'a> {
     pub range: HeatRange,
     pub remembered: &'a [(Action, i32)],
     pub active: Option<Activation>,
+    /// The racer's illegalactivityplb already exists (created at the
+    /// start of its sighting series, `tracker`): the creation sends the mode
+    /// and its three plbs only.
+    pub plb: bool,
 }
 
 /// One pursuit and its ghosts' carriers.
@@ -272,7 +276,9 @@ impl Session {
         for output in outputs {
             match output {
                 Output::Created(snapshot) => {
-                    carriers.push(Carrier::Create(Ghost::IllegalActivity));
+                    if !start.plb {
+                        carriers.push(Carrier::Create(Ghost::IllegalActivity));
+                    }
                     carriers.push(Carrier::CreateMode(ModeCreation {
                         pursued: start.pursued,
                         cop: start.cop,
@@ -512,18 +518,22 @@ impl Session {
         Ok(frame)
     }
 
-    /// When a pursuit created inactive activates with its surrender prompt
-    /// ignored, if that is due by `now`: INFERRED rule, creation +
-    /// `SurrenderRequestMaxTime` (7.0 s installed) while still spotted, the
-    /// end of the authored window in which the client may request a
-    /// surrender. The official prompt-ignored activations came 7.2-8.9 s
-    /// after creation (research note section 1.3: MRO ep3 +7.2, drag ep2
-    /// +8.9), so this is 0.2-1.9 s early; the host's prompt and pull-over
-    /// logic is untraced. The caller activates through [`Self::decide`] at
-    /// its frame (at most one frame after the returned time).
-    pub fn ignored_prompt_due(&self, timings: &EscapeTimings, now: f64) -> Option<f64> {
-        let at = self.pursuit().created() + f64::from(timings.surrender_request_max_time);
-        (!self.mode_deleted && self.state() == State::Spotted && now >= at).then_some(at)
+    /// The surrender prompt at the racer's speed (`speed_mph`, None when no
+    /// motion is known): [`Pursuit::prompt`], TRACED `updatePrompt`
+    /// 0x14466cb40, mapped to its carriers. It replaces police-r4's inferred
+    /// activation at creation + `SurrenderRequestMaxTime` (7.0 s). Official
+    /// fits on the racer's motion: drag ep3 activates at the 25.000 s cap,
+    /// drag ep2 and ep4 0.118 s and 0.287 s after the rule's prediction.
+    pub fn prompt(
+        &mut self,
+        now: f64,
+        speed_mph: Option<f32>,
+        prompt: &nfs_content::pursuit::Prompt,
+    ) -> Result<Frame, Refused> {
+        if self.mode_deleted || self.state() != State::Spotted {
+            return Ok(Frame::default());
+        }
+        self.decide(now, |p, now| p.prompt(now, speed_mph, prompt))
     }
 
     /// The pursuit's state for the caller's own decisions.

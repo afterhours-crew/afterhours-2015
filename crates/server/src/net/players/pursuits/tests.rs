@@ -175,6 +175,8 @@ fn hosted(cops: usize) -> (PlayerListener, nfs_content::traffic::Content, u16, V
             busting_enabled: false,
         },
         wire: wire::Content::new(crate::pursuit::wire::tests::ghosts()).unwrap(),
+        prompt: crate::pursuit::tests::prompt_rules(),
+        road: crate::pursuit::tracker::tests::road(),
     };
     let mut listener = PlayerListener::new(100);
     listener.progression = Some(std::sync::Arc::new(
@@ -195,38 +197,37 @@ fn sighting(listener: &mut PlayerListener, at: u64, cop: u16, pursued: u16) {
         .push((at, Claim::Sighting { cop, pursued }));
 }
 
+/// A sighting and, at the same time, a CopSmash on the racer's plb (a
+/// pursuit trigger, TRACED tryStart): the plb and the mode in one tick.
+fn trigger(listener: &mut PlayerListener, at: u64, cop: u16, pursued: u16) {
+    sighting(listener, at, cop, pursued);
+    listener.pursuit.inputs.push((
+        at,
+        Claim::Plb {
+            pursued,
+            selector: 4,
+        },
+    ));
+}
+
+/// The ids of the racer's pre-mode plb.
+fn plb(listener: &PlayerListener, pursued: u16) -> Option<u16> {
+    let racer = listener.pursuit.racers.get(&pursued)?;
+    racer.plb.ids.get(&Ghost::IllegalActivity).copied()
+}
+
 /// Only a sighting of a cop the session still has, naming one of its
-/// players, starts a pursuit: a report queued before the traffic retired
-/// its cop (distance, or every cop at a garage entry, both in the same
-/// tick before the pursuit step) starts nothing.
+/// players, counts: a report queued before the traffic retired its cop
+/// (distance, or every cop at a garage entry, both in the same tick before
+/// the pursuit step), or naming no player, creates no plb and no pursuit.
 #[test]
 fn a_sighting_of_a_cop_the_traffic_retired_starts_no_pursuit() {
     let (mut listener, _, pursued, cops) = hosted(1);
-    assert_eq!(
-        starting_sighting(
-            &[
-                (1, Claim::Sighting { cop: 999, pursued }),
-                (
-                    2,
-                    Claim::Sighting {
-                        cop: cops[0],
-                        pursued: 998
-                    }
-                ),
-                (
-                    3,
-                    Claim::Sighting {
-                        cop: cops[0],
-                        pursued
-                    }
-                ),
-            ],
-            &cops,
-            &[pursued],
-        ),
-        Some((cops[0], pursued))
-    );
-    sighting(&mut listener, 1_000, cops[0], pursued);
+    sighting(&mut listener, 900, 999, pursued);
+    sighting(&mut listener, 950, cops[0], 998);
+    listener.advance_pursuit(1_000).unwrap();
+    assert_eq!(plb(&listener, pursued), None);
+    trigger(&mut listener, 1_000, cops[0], pursued);
     let mut traffic = listener.traffic_population.take().unwrap();
     traffic
         .retire_all(&mut listener.players, HOST_SELECTOR as u8, 100)
@@ -234,7 +235,90 @@ fn a_sighting_of_a_cop_the_traffic_retired_starts_no_pursuit() {
     listener.traffic_population = Some(traffic);
     listener.advance_pursuit(1_050).unwrap();
     assert!(listener.pursuit.session.is_none());
+    assert_eq!(plb(&listener, pursued), None);
     assert!(listener.pursuit_held_cops().is_empty());
+}
+
+/// The plb-first stage (TRACED sighting callback and tryStart, police-r7):
+/// a sighting creates the racer's illegalactivityplb alone and holds the
+/// cops it names; with no trigger the plb is deleted once its cop's
+/// sighting decays (1.0 s), and a later sighting starts a new plb. The old
+/// lane started a whole pursuit on the first sighting.
+#[test]
+fn a_sighting_alone_creates_only_the_plb_until_its_cop_decays() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    sighting(&mut listener, 1_000, cops[0], pursued);
+    listener.advance_pursuit(1_050).unwrap();
+    assert!(listener.pursuit.session.is_none());
+    let first = plb(&listener, pursued).expect("the plb");
+    assert!(listener.players.objects().get(first).is_some());
+    assert_eq!(listener.pursuit_held_cops(), BTreeSet::from([cops[0]]));
+    // A non-trigger offence is remembered, nothing more (ObjectSmash).
+    listener.pursuit.inputs.push((
+        1_100,
+        Claim::Plb {
+            pursued,
+            selector: 1,
+        },
+    ));
+    for t in (1_100..=2_000).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+    }
+    assert_eq!(plb(&listener, pursued), Some(first));
+    listener.advance_pursuit(2_050).unwrap();
+    assert_eq!(plb(&listener, pursued), None);
+    assert!(listener.players.objects().get(first).is_none());
+    assert!(listener.pursuit_held_cops().is_empty());
+    assert!(listener.pursuit.session.is_none());
+    sighting(&mut listener, 3_000, cops[0], pursued);
+    listener.advance_pursuit(3_000).unwrap();
+    assert!(plb(&listener, pursued).is_some_and(|id| id != first));
+}
+
+/// A trigger on the plb creates the mode, which takes the plb's ghost (no
+/// second plb), names `seen[0]` and starts from the remembered fines; a
+/// sighting during the pursuit is the join path and creates nothing.
+#[test]
+fn a_trigger_promotes_the_plb_to_a_pursuit() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    sighting(&mut listener, 1_000, cops[0], pursued);
+    listener.advance_pursuit(1_050).unwrap();
+    let first = plb(&listener, pursued).unwrap();
+    listener.pursuit.inputs.push((
+        1_100,
+        Claim::Plb {
+            pursued,
+            selector: 4,
+        },
+    ));
+    listener.advance_pursuit(1_100).unwrap();
+    let (session, live, _) = listener.pursuit.session.as_ref().expect("the pursuit");
+    assert_eq!(live.ids.get(&Ghost::IllegalActivity), Some(&first));
+    assert_eq!(live.ids.len(), 5);
+    assert_eq!(plb(&listener, pursued), None);
+    // CopSmash 150 (no uplift without the cops' distances), still spotted.
+    assert_eq!(session.pursuit().total_fine(), 150);
+    assert_eq!(session.state(), crate::pursuit::State::Spotted);
+    sighting(&mut listener, 1_200, cops[0], pursued);
+    listener.advance_pursuit(1_200).unwrap();
+    assert_eq!(plb(&listener, pursued), None);
+}
+
+/// The surrender prompt runs on the racer's speed (TRACED updatePrompt):
+/// with no motion known the mode stays spotted past the old inferred 7 s
+/// and activates at the 25 s cap (`SurrenderAllowedTimeWithoutStopping`).
+#[test]
+fn the_prompt_activates_at_its_traced_cap_without_motion() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    trigger(&mut listener, 1_000, cops[0], pursued);
+    listener.advance_pursuit(1_000).unwrap();
+    let state = |l: &PlayerListener| l.pursuit.session.as_ref().unwrap().0.state();
+    for t in (1_050..=25_950).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+        assert_eq!(state(&listener), crate::pursuit::State::Spotted, "at {t}");
+    }
+    listener.advance_pursuit(26_000).unwrap();
+    assert_eq!(state(&listener), crate::pursuit::State::Active);
 }
 
 /// The creation's cop takes the chase pair and is the only cop held: a
@@ -244,7 +328,7 @@ fn a_sighting_of_a_cop_the_traffic_retired_starts_no_pursuit() {
 fn a_pursuit_chases_with_its_cop_and_holds_only_the_cops_its_ghosts_name() {
     use crate::traffic_content::population::tests::fill;
     let (mut listener, content, pursued, cops) = hosted(1);
-    sighting(&mut listener, 1_000, cops[0], pursued);
+    trigger(&mut listener, 1_000, cops[0], pursued);
     listener.advance_pursuit(1_050).unwrap();
     assert!(listener.pursuit.session.is_some());
     assert_eq!(
@@ -310,7 +394,7 @@ fn pursuit_with_a_later_seeing_cop(
 ) -> (PlayerListener, nfs_content::traffic::Content, u16, u16) {
     use crate::traffic_content::population::tests::fill;
     let (mut listener, content, pursued, placed) = hosted(cops);
-    sighting(&mut listener, 1_000, placed[0], pursued);
+    trigger(&mut listener, 1_000, placed[0], pursued);
     listener.advance_pursuit(1_050).unwrap();
     let mut traffic = listener.traffic_population.take().unwrap();
     let later = fill(
@@ -419,7 +503,7 @@ fn cop_goals(listener: &PlayerListener, cop: u16) -> Vec<nfs_world::replication:
 fn a_disabled_lane_deletes_its_live_pursuit() {
     use nfs_world::replication::Initial;
     let (mut listener, _, pursued, cops) = hosted(1);
-    sighting(&mut listener, 1_000, cops[0], pursued);
+    trigger(&mut listener, 1_000, cops[0], pursued);
     listener.advance_pursuit(1_050).unwrap();
     assert!(matches!(
         cop_goals(&listener, cops[0])[..],
@@ -452,7 +536,7 @@ fn a_disabled_lane_deletes_its_live_pursuit() {
             .values()
             .all(|&id| listener.players.objects().get(id).is_none())
     );
-    sighting(&mut listener, 2_000, cops[0], pursued);
+    trigger(&mut listener, 2_000, cops[0], pursued);
     listener.advance_pursuit(2_050).unwrap();
     assert!(listener.pursuit.session.is_none());
 }
