@@ -295,11 +295,13 @@ fn banked_properties(t: &Touge, scoring: &crate::scoring::Content, style: u16) -
 }
 
 /// The open chain the retire banks goes into results [12] by the style
-/// logic's field 11 (mirrored at 83) at the chain's end, as officially
-/// observed for a single chain: in 7 of the drift-prestige decode's 8
-/// results the results' [12] less the last replicated field 120 matches
-/// field 11 within 1 (pres-run1 results 1298: 19,108 - 18,854.359 against
-/// 254.281; contest results 4613: 25,721 - 20,660.865 against 5,060.198).
+/// logic's field 11 (mirrored at 83), as officially observed for a single
+/// chain: in 7 of the drift-prestige decode's 8 results the results' [12]
+/// less the last replicated field 120 matches field 11 within 1, field 11 at
+/// the chain's end where it ended before the results (pres-run1 results
+/// 1298: 19,108 - 18,854.359 against 254.281) and at the results where it
+/// was still open (field 14 true; contest results 4613: 25,721 - 20,660.865
+/// against 5,060.198).
 /// The eighth, contest results 1428, banks 634.2 more than field 11 for a
 /// reason not known (contest 7679 had the same drift building at its finish
 /// and matched); that exception is not modelled and this helper does not
