@@ -596,5 +596,6 @@ impl Pursuit {
 }
 
 pub mod host;
+pub mod session;
 #[cfg(test)]
 mod tests;

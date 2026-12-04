@@ -1,0 +1,513 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Transition tests: each official transition's carriers, in the official
+//! row's order, driven by the client inputs of the research fixtures
+//! (`tools/conformance/fixtures/pursuit-order-*.json`, times from
+//! creation, participant ids of the decode) in 100 ms frames.
+use super::*;
+use crate::pursuit::tests::rules;
+use nfs_content::progression::pursuits::ScoreTag;
+
+fn timings() -> EscapeTimings {
+    EscapeTimings {
+        time_hidden_until_cooldown: 4.0,
+        time_before_cooldown_allowed: 5.0,
+        min_spotted_time: 0.5,
+        max_spotted_time: 3.0,
+        surrender_request_min_time: 5.0,
+        surrender_request_max_time: 7.0,
+        min_surrender_prompt_time: 4.0,
+        bust_time: 4.0,
+        bust_escape_time: 2.0,
+        busting_enabled: false,
+    }
+}
+
+fn range(minimum: i32, maximum: i32) -> HeatRange {
+    HeatRange::new(minimum, maximum).unwrap()
+}
+
+fn start(
+    pursued: u16,
+    cop: u16,
+    range: HeatRange,
+    remembered: &[(Action, i32)],
+    active: Option<Activation>,
+) -> (Session, Vec<(f64, Carrier)>) {
+    Session::start(Start {
+        rules: rules(),
+        timings: timings(),
+        now: 0.0,
+        pursued,
+        cop,
+        chase_flag: false,
+        range,
+        remembered,
+        active,
+    })
+    .unwrap()
+}
+
+/// Drive the session in 100 ms frames from creation with the inputs at
+/// their arrival times; every input must be taken. Returns the carriers
+/// with their times and the frames' results and withdrawals.
+fn run(
+    session: &mut Session,
+    from: f64,
+    end: f64,
+    inputs: &[(f64, ClientInput)],
+) -> (Vec<(f64, Carrier)>, Vec<PursuitResult>, Vec<i64>) {
+    let (mut carriers, mut results, mut withdrawals) = (Vec::new(), Vec::new(), Vec::new());
+    let mut next = 0;
+    let mut ms = (from * 1000.0).round() as i64;
+    while ms <= (end * 1000.0).round() as i64 {
+        let now = ms as f64 / 1000.0;
+        let mut batch = Vec::new();
+        while next < inputs.len() && inputs[next].0 <= now + 1e-9 {
+            batch.push(inputs[next]);
+            next += 1;
+        }
+        let frame = session.frame(now, &batch).unwrap();
+        assert!(frame.inputs.iter().all(Result::is_ok), "{frame:?}");
+        carriers.extend(frame.carriers);
+        results.extend(frame.result);
+        withdrawals.extend(frame.withdrawal);
+        ms += 100;
+    }
+    (carriers, results, withdrawals)
+}
+
+fn vis(list: &[(f64, bool, u16)]) -> Vec<(f64, ClientInput)> {
+    list.iter()
+        .map(|&(t, seen, cop)| {
+            (
+                t,
+                ClientInput::Visibility {
+                    method: if seen { 2 } else { 3 },
+                    participant: cop,
+                },
+            )
+        })
+        .collect()
+}
+
+fn logic(ghost: Ghost, entity: u8, events: &[u32]) -> Carrier {
+    Carrier::Logic {
+        ghost,
+        entity,
+        events: events.to_vec(),
+    }
+}
+
+/// The carriers decided at `t` (within half a frame).
+fn at(carriers: &[(f64, Carrier)], t: f64) -> Vec<Carrier> {
+    carriers
+        .iter()
+        .filter(|(when, _)| (when - t).abs() < 0.05)
+        .map(|(_, c)| c.clone())
+        .collect()
+}
+
+fn first(carriers: &[(f64, Carrier)], wanted: &Carrier) -> f64 {
+    carriers
+        .iter()
+        .find(|(_, c)| c == wanted)
+        .map(|(t, _)| *t)
+        .unwrap_or_else(|| panic!("no {wanted:?} in {carriers:?}"))
+}
+
+fn activation() -> Vec<Carrier> {
+    vec![
+        logic(Ghost::Mode, 2, &[36]),
+        Carrier::Bool {
+            field: 9,
+            value: false,
+        },
+        Carrier::Bool {
+            field: 10,
+            value: false,
+        },
+        Carrier::Bool {
+            field: 12,
+            value: true,
+        },
+        logic(Ghost::Mode, 1, &[60, 61, 63, 64]),
+    ]
+}
+
+/// Drag ep2 creation (row 41422): the illegalactivityplb, the mode with
+/// Chase {1, 401, false}, the snapshot `[1, 0, 4]` with (10, 1, 195) and
+/// the cop map [2257, 401], then the three plbs.
+#[test]
+fn creation_sends_the_plb_the_mode_and_its_three_plbs() {
+    let (session, carriers) = start(
+        401,
+        2257,
+        range(0, 4),
+        &[(Action::ExcessiveSpeeding, 195)],
+        None,
+    );
+    assert_eq!(
+        carriers.into_iter().map(|(_, c)| c).collect::<Vec<_>>(),
+        vec![
+            Carrier::Create(Ghost::IllegalActivity),
+            Carrier::CreateMode(ModeCreation {
+                pursued: 401,
+                cop: 2257,
+                chase_flag: false,
+                snapshot: crate::pursuit::Snapshot {
+                    values: [1, 0, 4],
+                    entries: vec![(Action::ExcessiveSpeeding, 195)],
+                },
+            }),
+            Carrier::Create(Ghost::RoadblockCollision),
+            Carrier::Create(Ghost::Stats),
+            Carrier::Create(Ghost::Vfx),
+        ]
+    );
+    assert_eq!(session.state(), State::Spotted);
+}
+
+/// Drag ep2 activation (row 41887, +8.902 s): `[36]`, fields 9/10 false and
+/// 12 true, `[60, 61, 63, 64]`, field 16 = 2, then the IgnoredSurrender
+/// top-up (row 41891). The ObjectSmash at +3.081 is fined here (the
+/// official host did not: research §11.2, unexplained).
+#[test]
+fn activation_sends_the_official_row_then_the_top_up() {
+    let (mut s, _) = start(
+        401,
+        2257,
+        range(0, 4),
+        &[(Action::ExcessiveSpeeding, 195)],
+        None,
+    );
+    let (carriers, ..) = run(
+        &mut s,
+        0.1,
+        8.9,
+        &[
+            (
+                0.055,
+                ClientInput::Visibility {
+                    method: 2,
+                    participant: 2257,
+                },
+            ),
+            (3.081, ClientInput::IllegalActivity { selector: 1 }),
+        ],
+    );
+    assert_eq!(
+        at(&carriers, 3.081),
+        vec![Carrier::Fine {
+            action: 15,
+            amount: 100
+        }]
+    );
+    let frame = s
+        .decide(8.902, |p, now| {
+            p.activate(now, Activation::IgnoredSurrender)
+        })
+        .unwrap();
+    let mut wanted = activation();
+    wanted.extend([
+        Carrier::Heat(2),
+        Carrier::Fine {
+            action: 0,
+            amount: 500 - 195 - 100,
+        },
+    ]);
+    assert_eq!(
+        frame
+            .carriers
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect::<Vec<_>>(),
+        wanted
+    );
+    assert_eq!(s.state(), State::Active);
+}
+
+/// Drag ep2's first cooldown and re-spot (official [47, 48, 50] at 50.700,
+/// [54, 56, 57] at 52.202) from the client's visibility reports.
+#[test]
+fn cooldown_and_respot_send_the_official_rows() {
+    let (mut s, _) = start(
+        401,
+        2257,
+        range(0, 4),
+        &[(Action::ExcessiveSpeeding, 195)],
+        None,
+    );
+    let mut inputs = vis(&[
+        (0.055, true, 2257),
+        (46.315, false, 2257),
+        (46.348, true, 2257),
+        (46.482, false, 2257),
+        (51.485, true, 2257),
+        (51.818, false, 2257),
+        (51.985, true, 2257),
+    ]);
+    inputs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    run(&mut s, 0.1, 8.9, &inputs[..1]);
+    s.decide(8.902, |p, now| {
+        p.activate(now, Activation::IgnoredSurrender)
+    })
+    .unwrap();
+    let (carriers, ..) = run(&mut s, 9.0, 53.0, &inputs[1..]);
+    let cooling = logic(Ghost::Mode, 1, &[47, 48, 50]);
+    let t = first(&carriers, &cooling);
+    assert!((t - 50.7).abs() <= 0.3, "{t}");
+    let row = at(&carriers, t);
+    assert_eq!(
+        row.iter()
+            .filter(|c| !matches!(c, Carrier::Fine { .. }))
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![
+            logic(Ghost::Stats, 1, &[8]),
+            cooling,
+            Carrier::CopMap(vec![])
+        ]
+    );
+    let respot = logic(Ghost::Mode, 1, &[54, 56, 57]);
+    let t = first(&carriers, &respot);
+    assert!(t < 51.985 + 0.5 && (t - 52.202).abs() <= 0.3, "{t}");
+    assert_eq!(
+        at(&carriers, t),
+        vec![
+            logic(Ghost::Stats, 1, &[10]),
+            respot,
+            logic(Ghost::Mode, 4, &[8]),
+            Carrier::CopMap(vec![2257, 401]),
+        ]
+    );
+}
+
+/// TT020 ep4 (mode 6892, created active at heat 5): the cooldown on the
+/// creation bound (9.002), code 3 20 s later (29.004) with the
+/// roadblockcollisionplb deleted in its row, the end row 3.6 s after, and
+/// the mode, vfx and stats deleted on the client's GameModeRoot s0 m0
+/// (official 32.841, deleted 33.002). The result goes out once, in the
+/// outcome's frame.
+#[test]
+fn escape_sends_code_3_the_end_row_and_deletes_on_the_client_call() {
+    let (mut s, created) = start(
+        377,
+        6866,
+        range(5, 7),
+        &[(Action::Speeding, 50)],
+        Some(Activation::Instance),
+    );
+    let created: Vec<_> = created.into_iter().map(|(_, c)| c).collect();
+    assert_eq!(&created[5..10], activation().as_slice());
+    assert_eq!(
+        created[10],
+        Carrier::Fine {
+            action: 16,
+            amount: 0
+        }
+    );
+    let mut inputs = vis(&[
+        (0.012, false, 6866),
+        (0.11, true, 6866),
+        (4.075, false, 6866),
+    ]);
+    inputs.push((32.841, ClientInput::ModeRoot { method: 0 }));
+    let (carriers, results, _) = run(&mut s, 0.1, 33.0, &inputs);
+    let t = first(&carriers, &logic(Ghost::Mode, 1, &[47, 48, 50]));
+    assert!((t - 9.002).abs() <= 0.3, "{t}");
+    let code = logic(Ghost::Mode, 5, &[3]);
+    let t = first(&carriers, &code);
+    assert!((t - 29.004).abs() <= 0.3, "{t}");
+    assert_eq!(
+        at(&carriers, t),
+        vec![code, Carrier::Delete(Ghost::RoadblockCollision)]
+    );
+    let end = first(&carriers, &Carrier::Delete(Ghost::IllegalActivity));
+    assert!((end - t - 3.6).abs() <= 0.11, "{end}");
+    assert_eq!(
+        at(&carriers, end),
+        vec![
+            Carrier::Chase {
+                value: 0,
+                participant: 0,
+                flag: false
+            },
+            Carrier::TargetVisibility {
+                participant: 0,
+                references: None
+            },
+            Carrier::Delete(Ghost::IllegalActivity),
+        ]
+    );
+    assert_eq!(
+        at(&carriers, 32.841),
+        [Ghost::Mode, Ghost::Vfx, Ghost::Stats].map(Carrier::Delete)
+    );
+    assert!(s.finished());
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].outcome, Outcome::Evaded);
+    assert_eq!(results[0].score(ScoreTag::PursuitResult), Some(3));
+}
+
+/// E1026 ep4 (mode 1692): the client's surrender event (+2.118) ends the
+/// pursuit with code 2 (official +2.297), the end row 1.0 s later, the
+/// mode deleted on the client call (+3.318).
+#[test]
+fn surrender_request_sends_code_2_and_deletes_on_the_client_call() {
+    let (mut s, _) = start(
+        2240,
+        1650,
+        range(0, 4),
+        &[(Action::ExcessiveSpeeding, 115)],
+        None,
+    );
+    let inputs = [
+        (
+            0.5,
+            ClientInput::Visibility {
+                method: 2,
+                participant: 1650,
+            },
+        ),
+        (
+            2.118,
+            ClientInput::Logic {
+                entity: SURRENDER_ENTITY,
+                event: SURRENDER_EVENT,
+            },
+        ),
+        (3.318, ClientInput::ModeRoot { method: 0 }),
+    ];
+    let (carriers, results, _) = run(&mut s, 0.1, 3.5, &inputs);
+    let code = logic(Ghost::Mode, 5, &[2]);
+    let t = first(&carriers, &code);
+    assert!((t - 2.297).abs() <= 0.3, "{t}");
+    let end = first(&carriers, &Carrier::Delete(Ghost::IllegalActivity));
+    assert!((end - t - 1.0).abs() <= 0.11, "{end}");
+    assert_eq!(first(&carriers, &Carrier::Delete(Ghost::Mode)), 3.318);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].score(ScoreTag::PursuitResult), Some(2));
+}
+
+/// MRO ep2 (mode 2926) bust at +29.498: code 1, `[22]`, `CopMap []`, the
+/// roadblockcollisionplb deleted, the busted sequence created with tag 1,
+/// tag 2 at +6 s and tag 4 at +12 s with the end row (official 41.497 and
+/// the plb at 41.696), the withdrawal `min(total, balance)`, the mode
+/// deleted on the client call (+41.744).
+#[test]
+fn bust_sends_the_result_sequence_and_the_withdrawal() {
+    let (mut s, _) = start(
+        377,
+        1694,
+        range(0, 8),
+        &[(Action::ObeyingSpeedLimit, 50)],
+        Some(Activation::NoSurrender),
+    );
+    // Cop 1694 sees the racer throughout (no cooldown before the bust).
+    run(&mut s, 0.1, 29.4, &vis(&[(0.1, true, 1694)]));
+    let frame = s.decide(29.498, |p, now| p.busted(now, 104_732)).unwrap();
+    let total = s.pursuit().total_fine();
+    let words = [104_732, u32::try_from(total).unwrap()];
+    assert_eq!(
+        frame
+            .carriers
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect::<Vec<_>>(),
+        vec![
+            logic(Ghost::Mode, 5, &[1]),
+            logic(Ghost::Mode, 2, &[22]),
+            Carrier::CopMap(vec![]),
+            Carrier::Delete(Ghost::RoadblockCollision),
+            Carrier::Create(Ghost::BustedSequence),
+            Carrier::ResultTag { words, tag: 1 },
+        ]
+    );
+    assert_eq!(frame.withdrawal, Some(total));
+    assert_eq!(frame.result.map(|r| r.outcome), Some(Outcome::Busted));
+    let (carriers, results, _) = run(
+        &mut s,
+        29.5,
+        41.8,
+        &[(41.744, ClientInput::ModeRoot { method: 0 })],
+    );
+    assert!(results.is_empty(), "the result goes out once");
+    let t2 = first(&carriers, &Carrier::ResultTag { words, tag: 2 });
+    let t4 = first(&carriers, &Carrier::ResultTag { words, tag: 4 });
+    assert!((t2 - 35.502).abs() <= 0.11 && (t4 - 41.497).abs() <= 0.11);
+    assert_eq!(
+        &at(&carriers, t4)[1..],
+        &[
+            Carrier::Chase {
+                value: 0,
+                participant: 0,
+                flag: false
+            },
+            Carrier::TargetVisibility {
+                participant: 0,
+                references: None
+            },
+            Carrier::Delete(Ghost::IllegalActivity),
+            Carrier::Delete(Ghost::BustedSequence),
+        ]
+    );
+    assert_eq!(first(&carriers, &Carrier::Delete(Ghost::Mode)), 41.744);
+}
+
+/// Offence calls map to their fines (illegalactivityplb selectors 4, 8, 1
+/// and the near-miss call); method 4 is taken and dropped; an unknown call,
+/// an input after the frame or out of order is refused singly; a mode call
+/// before the end does nothing.
+#[test]
+fn inputs_map_to_reports_or_are_refused_singly() {
+    let (mut s, _) = start(401, 7, range(0, 4), &[], Some(Activation::NoSurrender));
+    let frame = s
+        .frame(
+            1.0,
+            &[
+                (0.2, ClientInput::IllegalActivity { selector: 4 }),
+                (0.3, ClientInput::IllegalActivity { selector: 8 }),
+                (
+                    0.4,
+                    ClientInput::Visibility {
+                        method: 4,
+                        participant: 33,
+                    },
+                ),
+                (0.5, ClientInput::IllegalActivity { selector: 9 }),
+                (0.45, ClientInput::NearMiss),
+                (0.6, ClientInput::ModeRoot { method: 0 }),
+                (0.7, ClientInput::IllegalActivity { selector: 1 }),
+                (1.5, ClientInput::NearMiss),
+                (0.8, ClientInput::NearMiss),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        frame.inputs,
+        vec![
+            Ok(Taken::Report(Effect::Applied)),
+            Ok(Taken::Report(Effect::Applied)),
+            Ok(Taken::NotModelled),
+            Err(Refused::Range),
+            Ok(Taken::Report(Effect::Applied)),
+            Ok(Taken::Ignored),
+            Ok(Taken::Report(Effect::Applied)),
+            Err(Refused::Time),
+            Ok(Taken::Report(Effect::Applied)),
+        ]
+    );
+    let fines: Vec<_> = frame
+        .carriers
+        .iter()
+        .filter_map(|(_, c)| match c {
+            Carrier::Fine { action, amount } => Some((*action, *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fines, vec![(4, 150), (7, 75), (8, 25), (15, 100)]);
+    assert_eq!(s.frame(0.9, &[]).unwrap_err(), Refused::Time);
+}

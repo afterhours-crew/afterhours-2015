@@ -1,0 +1,469 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! One pursuit on the wire (#409, police round 4): a [`Session`] couples the
+//! report rules of [`Host`] with the official carriers of every transition,
+//! sans-IO. The caller decodes the pursued client's calls into
+//! [`ClientInput`]s (the official wire coordinates below), passes them with
+//! their arrival times once per host frame, and sends the [`Carrier`]s it
+//! gets back on the pursuit's ghosts ([`Ghost`]) in order. The finished
+//! pursuit comes back once as a [`PursuitResult`] for the progression
+//! (`Content::pursuit_objectives`) and the busted withdrawal for the bank.
+//!
+//! Carriers per transition (official decodes; research note "Pursuit
+//! specification — 2026-12-03" §1, grounding `index/episodes-*.txt`):
+//!
+//! - creation: the illegalactivityplb, then the mode with field 14 `Chase
+//!   {1, pursued, flag}`, field 16 `CopFineTracker` (the FineSnapshot and the
+//!   heat), field 32 `true`, field 50 `CopMap [cop, pursued]` and field 53
+//!   `TargetVisibility {pursued, [cop]}`, and the roadblockcollision,
+//!   pursuitstats and pursuitvfx plbs (drag ep2 row 41422, MRO ep2 row
+//!   29293). The plb comes 0.1-0.4 s before the mode officially (the
+//!   client's Cops sublevel selector 4 method 0 and the trigger fine
+//!   between); here both go in the creation frame, the gap NOT MODELLED.
+//!   The Chase flag is false in free roam (drag 41422) and true in MRO ep2
+//!   (29293); its meaning is untraced, the caller supplies it;
+//! - activation: entity 2 `[36]`, fields 9 and 10 false and 12 true, entity
+//!   1 `[60, 61, 63, 64]`, then field 16 (drag 832.583 row 41887, MRO
+//!   579.550 row 29299, TT020 2941.179 row 152852). A mode created active
+//!   gets them in its creation frame; officially they come one frame (0.1 s)
+//!   later (NOT MODELLED);
+//! - heat: field 16; fine: escapegamemode selector 12 (action, amount, tail
+//!   `00000`);
+//! - cooldown: pursuitstatsplb entity 1 `[8]`, mode entity 1 `[47, 48, 50]`
+//!   and field 50 `CopMap []` (drag 978.080 row 49550; at 874.284 the map
+//!   went one frame earlier);
+//! - re-spot: pursuitstatsplb `[10]`, mode entity 1 `[54, 56, 57]`, entity
+//!   4 `[8]` and field 50 `CopMap [seeing cops, pursued]` (drag 875.883 row
+//!   44145);
+//! - outcome: entity 5 with the code and the roadblockcollisionplb deleted
+//!   in the same row (34 episodes); busted adds entity 2 `[22]`, `CopMap
+//!   []` and the `gameplay/tests/bustedtestsequence` created with
+//!   `PursuitResult {words, 1}` (MRO 608.949 row 30927), its tag updated to
+//!   2 and 4 ([`Pursuit::busted`] timings);
+//! - end: when the machine's ending sequence is over (evaded 3.6 s,
+//!   surrendered 1.0 s, busted the tag-4 time), field 14 `Chase {0, 0,
+//!   false}`, field 53 `TargetVisibility {0, absent}` and the
+//!   illegalactivityplb (and the busted sequence) deleted (drag 996.687,
+//!   MRO 621.147); the mode and its two remaining plbs are deleted after
+//!   the client's GameModeRoot selector 0 method 0 on the mode, which comes
+//!   in every official episode 0.02-0.25 s after that row and 0.16-0.18 s
+//!   before the deletion (9 of 9 fixtures). INFERRED: the deletion answers
+//!   the client's call.
+//!
+//! NOT MODELLED (no rule; the carriers are not sent): the escapegamemode
+//! per-frame floats (fields 2, 23, 25, 54), field 49 and the 0/1 toggles of
+//! field 56, fields 9/10 turning true before activation (the surrender
+//! prompt), entity 1 `[3]` pairs, the busting meter `[16]/[17]`, the Chase
+//! value 2 and the busted Chase changes before the end, the
+//! illegalactivityplb fields 17/18 and its selector 9/10 host calls, the
+//! PursuitInfo ghosts and the Cops sublevel PursuitMaps, police vehicles and
+//! their goals. The selector 46 method 4 calls are taken and dropped
+//! ([`Taken::NotModelled`]).
+use super::host::{Effect, Host, Offence, Report};
+use super::{Outcome, Output, Pursuit, PursuitResult, Refused, State};
+use nfs_content::pursuit::{Action, Activation, EscapeTimings, HeatRange, Rules};
+use std::sync::Arc;
+
+/// The client LOGIC event on the mode's entity 2 that requests surrender
+/// (§1.2: 0.14-0.28 s before each code 2).
+pub const SURRENDER_ENTITY: u32 = 2;
+pub const SURRENDER_EVENT: u32 = 3_762_967;
+/// The escapegamemode selector of the client's visibility calls (field 53,
+/// `RpcTargetVisibilityUpdate`).
+pub const VISIBILITY_SELECTOR: u8 = 46;
+/// The escapegamemode selector of the fine RPC (field 16).
+pub const FINE_SELECTOR: u8 = 12;
+
+/// The pursuit's ghosts, in official creation order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Ghost {
+    /// `gameplay/cops/illegalactivityplb`.
+    IllegalActivity,
+    /// `gameplay/cops/gamemodes/escapegamemode`.
+    Mode,
+    /// `gameplay/cops/roadblockcollisionplb`.
+    RoadblockCollision,
+    /// `gameplay/cops/pursuitstatsplb`.
+    Stats,
+    /// `gameplay/cops/pursuitvfxplb`.
+    Vfx,
+    /// `gameplay/tests/bustedtestsequence`.
+    BustedSequence,
+}
+
+/// The values the official mode creation sets.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ModeCreation {
+    pub pursued: u16,
+    pub cop: u16,
+    pub chase_flag: bool,
+    /// Field 16: `values [heat, minimum, maximum]`, then `(action, 1,
+    /// amount)` entries.
+    pub snapshot: super::Snapshot,
+}
+
+/// One host carrier on the pursuit's ghosts, in send order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Carrier {
+    Create(Ghost),
+    /// The mode with its creation fields; the three plbs follow as
+    /// [`Carrier::Create`].
+    CreateMode(ModeCreation),
+    /// Mode fields 9, 10 and 12 (`BoolProperty`).
+    Bool {
+        field: u8,
+        value: bool,
+    },
+    /// Mode field 14 (`RpcChaseUpdate`).
+    Chase {
+        value: u8,
+        participant: u16,
+        flag: bool,
+    },
+    /// Mode field 16 (`RpcCopFineTracker` byte update).
+    Heat(u8),
+    /// Mode field 50 (`RpcCopMapUpdate`).
+    CopMap(Vec<u16>),
+    /// Mode field 53 (`RpcTargetVisibilityUpdate`).
+    TargetVisibility {
+        participant: u16,
+        references: Option<Vec<u16>>,
+    },
+    /// Mode selector 12 method 0: the 69-bit (action, amount, tail 00000).
+    Fine {
+        action: u8,
+        amount: u32,
+    },
+    Logic {
+        ghost: Ghost,
+        entity: u8,
+        events: Vec<u32>,
+    },
+    /// The busted sequence's `PursuitResult` (created with tag 1).
+    ResultTag {
+        words: [u32; 2],
+        tag: u8,
+    },
+    Delete(Ghost),
+}
+
+/// A decoded call of the pursued client on the pursuit's ghosts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClientInput {
+    /// Mode selector 46 with its method and named participant.
+    Visibility { method: u8, participant: u16 },
+    /// illegalactivityplb RpcBool selectors 1, 4 and 8, method 0.
+    IllegalActivity { selector: u8 },
+    /// The illegalactivityplb near-miss call (its selector is not read by
+    /// the decoder).
+    NearMiss,
+    /// A client LOGIC event on the mode.
+    Logic { entity: u32, event: u32 },
+    /// GameModeRoot (selector 0) on the mode, with its method.
+    ModeRoot { method: u8 },
+}
+
+/// What one client input did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Taken {
+    /// A host report ([`Report`]) applied with this effect.
+    Report(Effect),
+    /// Selector 46 method 4: meaning untraced, dropped.
+    NotModelled,
+    /// The client's mode call after the end: the mode was deleted.
+    Deleted,
+    /// A mode call before the end: nothing follows from it.
+    Ignored,
+}
+
+/// What one [`Session::frame`] did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Frame {
+    pub carriers: Vec<(f64, Carrier)>,
+    /// Per input, in input order.
+    pub inputs: Vec<Result<Taken, Refused>>,
+    /// The busted fine to take from the bank.
+    pub withdrawal: Option<i64>,
+    /// The finished pursuit, once, in the frame of its outcome.
+    pub result: Option<PursuitResult>,
+}
+
+/// The creation inputs, all host decisions.
+#[derive(Clone, Debug)]
+pub struct Start<'a> {
+    pub rules: Arc<Rules>,
+    pub timings: EscapeTimings,
+    pub now: f64,
+    pub pursued: u16,
+    /// The cop whose sighting the client reported (Cops s4 m0).
+    pub cop: u16,
+    pub chase_flag: bool,
+    pub range: HeatRange,
+    pub remembered: &'a [(Action, i32)],
+    pub active: Option<Activation>,
+}
+
+/// One pursuit and its ghosts' carriers.
+#[derive(Clone, Debug)]
+pub struct Session {
+    host: Host,
+    pursued: u16,
+    /// The end row went out; the mode waits for the client's call.
+    ending_sent: bool,
+    mode_deleted: bool,
+    result_sent: bool,
+    /// The busted sequence exists.
+    sequence: bool,
+}
+
+impl Session {
+    /// Create the pursuit: the creation carriers (and, for a mode created
+    /// active, the activation's).
+    pub fn start(start: Start<'_>) -> Result<(Self, Vec<(f64, Carrier)>), Refused> {
+        let (pursuit, outputs) = Pursuit::create(
+            start.rules,
+            start.now,
+            start.range,
+            start.remembered,
+            start.active,
+        )?;
+        let host = Host::new(pursuit, start.timings)?;
+        let mut session = Self {
+            host,
+            pursued: start.pursued,
+            ending_sent: false,
+            mode_deleted: false,
+            result_sent: false,
+            sequence: false,
+        };
+        let mut carriers = Vec::new();
+        for output in outputs {
+            match output {
+                Output::Created(snapshot) => {
+                    carriers.push(Carrier::Create(Ghost::IllegalActivity));
+                    carriers.push(Carrier::CreateMode(ModeCreation {
+                        pursued: start.pursued,
+                        cop: start.cop,
+                        chase_flag: start.chase_flag,
+                        snapshot,
+                    }));
+                    carriers.extend(
+                        [Ghost::RoadblockCollision, Ghost::Stats, Ghost::Vfx].map(Carrier::Create),
+                    );
+                }
+                other => session.map(other, &mut carriers, &mut Frame::default()),
+            }
+        }
+        Ok((
+            session,
+            carriers.into_iter().map(|c| (start.now, c)).collect(),
+        ))
+    }
+
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+    pub fn pursuit(&self) -> &Pursuit {
+        self.host.pursuit()
+    }
+    /// The mode is deleted: the session has nothing more to send.
+    pub fn finished(&self) -> bool {
+        self.mode_deleted
+    }
+
+    fn map(&mut self, output: Output, out: &mut Vec<Carrier>, frame: &mut Frame) {
+        let logic = |ghost, entity, events: &[u32]| Carrier::Logic {
+            ghost,
+            entity,
+            events: events.to_vec(),
+        };
+        match output {
+            // Only Session::start creates.
+            Output::Created(_) => {}
+            Output::Activated => out.extend([
+                logic(Ghost::Mode, 2, &[36]),
+                Carrier::Bool {
+                    field: 9,
+                    value: false,
+                },
+                Carrier::Bool {
+                    field: 10,
+                    value: false,
+                },
+                Carrier::Bool {
+                    field: 12,
+                    value: true,
+                },
+                logic(Ghost::Mode, 1, &[60, 61, 63, 64]),
+            ]),
+            Output::Heat(heat) => out.push(Carrier::Heat(u8::try_from(heat).unwrap_or(u8::MAX))),
+            Output::Fine { action, amount } => out.push(Carrier::Fine {
+                action: action as u8,
+                amount: u32::try_from(amount).unwrap_or(0),
+            }),
+            Output::CooldownStarted { .. } => out.extend([
+                logic(Ghost::Stats, 1, &[8]),
+                logic(Ghost::Mode, 1, &[47, 48, 50]),
+                Carrier::CopMap(Vec::new()),
+            ]),
+            Output::CooldownAborted => {
+                let mut map: Vec<u16> = self.host.seeing().iter().copied().collect();
+                map.push(self.pursued);
+                out.extend([
+                    logic(Ghost::Stats, 1, &[10]),
+                    logic(Ghost::Mode, 1, &[54, 56, 57]),
+                    logic(Ghost::Mode, 4, &[8]),
+                    Carrier::CopMap(map),
+                ]);
+            }
+            Output::Ended(outcome) => {
+                out.push(logic(Ghost::Mode, 5, &[outcome as u32]));
+                if outcome == Outcome::Busted {
+                    out.push(logic(Ghost::Mode, 2, &[22]));
+                    out.push(Carrier::CopMap(Vec::new()));
+                }
+                out.push(Carrier::Delete(Ghost::RoadblockCollision));
+                if !self.result_sent {
+                    self.result_sent = true;
+                    frame.result = self.host.pursuit().result();
+                }
+            }
+            Output::ResultTag { words, tag } => {
+                if !self.sequence {
+                    self.sequence = true;
+                    out.push(Carrier::Create(Ghost::BustedSequence));
+                }
+                out.push(Carrier::ResultTag { words, tag });
+            }
+            Output::Withdrawal(amount) => frame.withdrawal = Some(amount),
+            Output::Deleted => {
+                self.ending_sent = true;
+                out.extend([
+                    Carrier::Chase {
+                        value: 0,
+                        participant: 0,
+                        flag: false,
+                    },
+                    Carrier::TargetVisibility {
+                        participant: 0,
+                        references: None,
+                    },
+                    Carrier::Delete(Ghost::IllegalActivity),
+                ]);
+                if self.sequence {
+                    out.push(Carrier::Delete(Ghost::BustedSequence));
+                }
+            }
+        }
+    }
+    fn mapped(&mut self, at: f64, outputs: Vec<Output>, frame: &mut Frame) {
+        let mut carriers = Vec::new();
+        for output in outputs {
+            self.map(output, &mut carriers, frame);
+        }
+        frame.carriers.extend(carriers.into_iter().map(|c| (at, c)));
+    }
+
+    fn take(&mut self, at: f64, input: ClientInput, frame: &mut Frame) -> Result<Taken, Refused> {
+        let report = match input {
+            ClientInput::Visibility {
+                method: 2,
+                participant,
+            } => Report::CopSees(participant),
+            ClientInput::Visibility {
+                method: 3,
+                participant,
+            } => Report::CopLost(participant),
+            ClientInput::Visibility { method: 4, .. } => return Ok(Taken::NotModelled),
+            ClientInput::IllegalActivity { selector: 1 } => Report::Offence(Offence::ObjectSmash),
+            ClientInput::IllegalActivity { selector: 4 } => Report::Offence(Offence::CopSmash),
+            ClientInput::IllegalActivity { selector: 8 } => {
+                Report::Offence(Offence::VehicleCollision)
+            }
+            ClientInput::NearMiss => Report::Offence(Offence::NearMiss),
+            ClientInput::Logic {
+                entity: SURRENDER_ENTITY,
+                event: SURRENDER_EVENT,
+            } => Report::SurrenderRequest,
+            ClientInput::ModeRoot { method: 0 } => {
+                if !self.ending_sent || self.mode_deleted {
+                    return Ok(Taken::Ignored);
+                }
+                self.mode_deleted = true;
+                frame.carriers.extend(
+                    [Ghost::Mode, Ghost::Vfx, Ghost::Stats].map(|g| (at, Carrier::Delete(g))),
+                );
+                return Ok(Taken::Deleted);
+            }
+            _ => return Err(Refused::Range),
+        };
+        if self.mode_deleted {
+            return Err(Refused::Ended);
+        }
+        let (outputs, effect) = self.host.report(at, report)?;
+        self.mapped(at, outputs, frame);
+        Ok(Taken::Report(effect))
+    }
+
+    /// One host frame: every client input received since the last frame at
+    /// its arrival time, in order, then the clock to `now` (the frame
+    /// convention of [`Host`]). Each input is taken on its own; a refused
+    /// one (out of order, after `now`, unknown, or a report the rules
+    /// refuse) changes nothing. Only a frame before the clock refuses all.
+    pub fn frame(&mut self, now: f64, inputs: &[(f64, ClientInput)]) -> Result<Frame, Refused> {
+        if !now.is_finite() || now < self.host.pursuit().now {
+            return Err(Refused::Time);
+        }
+        let mut frame = Frame::default();
+        for &(at, input) in inputs {
+            let taken = if at > now || !at.is_finite() {
+                Err(Refused::Time)
+            } else {
+                let mut next = self.clone();
+                let mut partial = Frame::default();
+                let taken = next.take(at, input, &mut partial);
+                if taken.is_ok() {
+                    *self = next;
+                    frame.carriers.append(&mut partial.carriers);
+                    frame.withdrawal = frame.withdrawal.or(partial.withdrawal);
+                    frame.result = frame.result.or(partial.result);
+                }
+                taken
+            };
+            frame.inputs.push(taken);
+        }
+        if !self.mode_deleted {
+            let outputs = self.host.advance(now)?;
+            self.mapped(now, outputs, &mut frame);
+        }
+        Ok(frame)
+    }
+
+    /// A host decision taken through the machine (activation, a behaviour
+    /// fine, a bust) at `now`, mapped to its carriers.
+    pub fn decide(
+        &mut self,
+        now: f64,
+        decision: impl FnOnce(&mut Pursuit, f64) -> Result<Vec<Output>, Refused>,
+    ) -> Result<Frame, Refused> {
+        if self.mode_deleted {
+            return Err(Refused::Ended);
+        }
+        let mut next = self.clone();
+        let outputs = decision(next.host.pursuit_mut(), now)?;
+        let mut frame = Frame::default();
+        next.mapped(now, outputs, &mut frame);
+        *self = next;
+        Ok(frame)
+    }
+
+    /// The pursuit's state for the caller's own decisions.
+    pub fn state(&self) -> State {
+        self.host.pursuit().state()
+    }
+}
+
+#[cfg(test)]
+mod tests;
