@@ -296,12 +296,15 @@ fn banked_properties(t: &Touge, scoring: &crate::scoring::Content, style: u16) -
 
 /// The open chain the retire banks goes into results [12] by the style
 /// logic's field 11 (mirrored at 83) at the chain's end, as officially
-/// observed: in the drift-prestige decode with rows the results' [12] less
-/// the last replicated field 120 matches field 11 within 1 (pres-run1
-/// results 1298: 19,108 - 18,854.359 against 254.281; contest results
-/// 4613: 25,721 - 20,660.865 against 5,060.198). The server's live session
-/// `style` must bank its own field 11 into [12]'s property; the increase
-/// is returned.
+/// observed for a single chain: in 7 of the drift-prestige decode's 8
+/// results the results' [12] less the last replicated field 120 matches
+/// field 11 within 1 (pres-run1 results 1298: 19,108 - 18,854.359 against
+/// 254.281; contest results 4613: 25,721 - 20,660.865 against 5,060.198).
+/// The eighth, contest results 1428, banks 634.2 more than field 11 while a
+/// new drift builds at the finish; that shape is not modelled and this
+/// helper does not apply to it (module `touge`). The server's live session
+/// `style`, one constructed chain, must bank its own field 11 into [12]'s
+/// property; the increase is returned.
 fn assert_chain_banks_field_11(
     t: &Touge,
     scoring: &crate::scoring::Content,

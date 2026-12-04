@@ -3471,7 +3471,9 @@ impl PlayerListener {
         // 254.281 and no category update, and the results at 1,803.444 s
         // present [12] 19,108 = 18,854.359 + 254.281; drift contest results
         // 4613 at 751.534 s: [12] 25,721 against 20,660.865 with the human
-        // still drifting and field 11 at 5,060.198; module `touge`).
+        // still drifting and field 11 at 5,060.198; module `touge`). Not
+        // modelled: contest results 1428 present 634.2 more than field 11
+        // with a new drift building at the finish (module `touge`).
         // Inferred, not compared: sprints, circuits, time trials and drift
         // trials present the banked categories the same way. No official
         // finish of theirs with a chain open at the finish has been compared
