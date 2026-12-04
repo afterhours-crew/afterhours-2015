@@ -16,14 +16,28 @@
 //!
 //! - creation: the illegalactivityplb, then the mode with field 14 `Chase
 //!   {1, pursued, flag}`, field 16 `CopFineTracker` (the FineSnapshot and the
-//!   heat), field 32 `true`, field 50 `CopMap [cop, pursued]` and field 53
-//!   `TargetVisibility {pursued, [cop]}`, and the roadblockcollision,
-//!   pursuitstats and pursuitvfx plbs (drag ep2 row 41422, MRO ep2 row
-//!   29293). The plb comes 0.1-0.4 s before the mode officially (the
-//!   client's Cops sublevel selector 4 method 0 and the trigger fine
-//!   between); here both go in the creation frame, the gap NOT MODELLED.
-//!   The Chase flag is false in free roam (drag 41422) and true in MRO ep2
-//!   (29293); its meaning is untraced, the caller supplies it;
+//!   heat), field 32 `true`, field 50 `CopMap` naming the cop and the
+//!   pursued and field 53 `TargetVisibility {pursued, [cop]}`, and the
+//!   roadblockcollision, pursuitstats and pursuitvfx plbs (drag ep2 row
+//!   41422, MRO ep2 row 29293). The CopMap order varies: the pursued comes
+//!   first in 7 of the 9 fixture creations (E1026 ep3/ep4, drag ep4, MRO
+//!   ep3, TT020 ep4-ep6) and the cop first in drag ep2 and MRO ep2; later
+//!   maps put the pursued first, between or last (Manu 235.095 `[24, 40,
+//!   355]`, 940.789 `[468, 355, 3504]`). The order rule is NOT MODELLED:
+//!   [`ModeCreation`] carries both and the re-spot map lists the seeing
+//!   cops, then the pursued. In every fixture creation the last client
+//!   Cops sublevel selector 4 method 0 report `[cop, pursued]` comes
+//!   0.05-0.24 s before the plb (or the mode, when the plb already
+//!   existed: drag ep4, E1026 ep3), and the creation names a cop those
+//!   reports named: the last report's in 8 of 9; E1026 ep3 names 1115
+//!   (reported at 446.851) while two cops alternate and the last report
+//!   (447.052) names 1214, so the choice is untraced. A creation therefore
+//!   needs a host police participant the client can report; the server has
+//!   none (police vehicles NOT MODELLED). The plb comes 0.1-0.4 s before
+//!   the mode officially (the trigger fine between); here both go in the
+//!   creation frame, the gap NOT MODELLED. The Chase flag is false in free roam
+//!   (drag 41422) and true in MRO ep2 (29293); its meaning is untraced, the
+//!   caller supplies it;
 //! - activation: entity 2 `[36]`, fields 10 false and 12 true, entity 1
 //!   `[60, 61, 63, 64]`, then field 16 (drag 832.583 row 41887; MRO ep1
 //!   536.149 row 26965; Manu 230.284 row 11317). Field 9 goes false there
@@ -38,8 +52,9 @@
 //!   and field 50 `CopMap []` (drag 978.080 row 49550; at 874.284 the map
 //!   went one frame earlier);
 //! - re-spot: pursuitstatsplb `[10]`, mode entity 1 `[54, 56, 57]`, entity
-//!   4 `[8]` and field 50 `CopMap [seeing cops, pursued]` (drag 875.883 row
-//!   44145);
+//!   4 `[8]` and field 50 `CopMap` with the seeing cops and the pursued
+//!   (drag 875.883 row 44145 `[2257, 401]`; Manu 282.384 `[355, 30]` puts
+//!   the pursued first; order NOT MODELLED, see the creation);
 //! - outcome: entity 5 with the code and the roadblockcollisionplb deleted
 //!   in the same row (34 episodes); surrender adds field 10 false (E1026
 //!   301.793 row 15443, 582.695 row 30173); busted adds entity 2 `[22]`, `CopMap
@@ -62,8 +77,10 @@
 //! prompt), entity 1 `[3]` pairs, the busting meter `[16]/[17]`, the Chase
 //! value 2 and the busted Chase changes before the end, the
 //! illegalactivityplb fields 17/18 and its selector 9/10 host calls, the
-//! PursuitInfo ghosts and the Cops sublevel PursuitMaps, police vehicles and
-//! their goals. The selector 46 method 4 calls are taken and dropped
+//! PursuitInfo ghosts and the Cops sublevel PursuitMaps, the CopMap changes
+//! while active outside a re-spot (a cop joining or leaving: Manu 239.389
+//! `[40, 355]`, 779.186 `[355, 15, 19, 671]`), police vehicles and their
+//! goals. The selector 46 method 4 calls are taken and dropped
 //! ([`Taken::NotModelled`]).
 use super::host::{Effect, Host, Offence, Report};
 use super::{Outcome, Output, Pursuit, PursuitResult, Refused, State};
