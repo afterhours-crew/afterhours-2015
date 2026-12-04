@@ -205,39 +205,119 @@ fn maximal_lists_roundtrip_and_encoding_rejects_overflow_and_wrong_types() {
 }
 
 #[test]
-fn inspection_support_cannot_silently_become_owned_police_gameplay() {
-    for kind in profile()
-        .kinds()
-        .iter()
-        .copied()
-        .filter(|k| k.inspection_only())
-    {
-        let asset = Asset {
-            bundle: 1,
-            type_id: 1,
-            local_index: 0,
-        };
-        let content = Content::new(
-            vec![Catalog::new(1, &[(1, 1)]).unwrap()],
-            vec![(asset, Profile::new(&[Kind::Root, kind]).unwrap())],
-        )
+fn the_state_owner_keeps_each_pursuit_part_the_changes_sent() {
+    // Created with the official mode creation's field changes (Chase {1,
+    // racer, false}, heat 1, the cop map, the visibility), then the end row
+    // (Chase {0, 0, false}, visibility {0, absent}) and a heat change: the
+    // snapshot repeats every part the client holds.
+    let asset = Asset {
+        bundle: 1,
+        type_id: 1,
+        local_index: 0,
+    };
+    let content = Content::new(
+        vec![Catalog::new(1, &[(1, 1)]).unwrap()],
+        vec![(asset, profile())],
+    )
+    .unwrap();
+    let rpc = |selector| Rpc {
+        selector,
+        serial: nfs_protocol::world::rpc::Serial::new(1).unwrap(),
+    };
+    let creation = Creation {
+        prefix: Prefix {
+            parent: None,
+            blueprint: 0,
+            sub_id: 2,
+            owner: None,
+            asset,
+        },
+        body: Body {
+            initial: Some(vec![
+                Initial::Root {
+                    value: 1,
+                    rpc: rpc(0),
+                    reference: 0,
+                },
+                Initial::RpcBoolUpdate(rpc(1)),
+                Initial::RpcChaseUpdate(rpc(2)),
+                Initial::RpcCopFineTracker {
+                    rpc: rpc(3),
+                    snapshot: FineSnapshot {
+                        values: [1, 0, 4],
+                        entries: vec![(10, 1, 195)],
+                    },
+                },
+                Initial::RpcCopMapUpdate(rpc(4)),
+                Initial::RpcTargetVisibilityUpdate(rpc(5)),
+                Initial::BoolProperty(None),
+            ]),
+            updates: vec![
+                Some(Update::Noop),
+                Some(Update::BoolProperty(Some(true))),
+                Some(Update::Chase(ChaseUpdate {
+                    value: Some(1),
+                    participant: Some(401),
+                    flag: Some(false),
+                })),
+                Some(Update::CopFineTracker(Some(1))),
+                Some(Update::CopMap(Some(vec![2257, 401]))),
+                Some(Update::TargetVisibility(TargetVisibilityUpdate {
+                    participant: Some(401),
+                    references: Some(vec![2257]),
+                })),
+                Some(Update::BoolProperty(None)),
+            ],
+        },
+    };
+    let mut state = state::State::new(creation.clone(), &content, |_| true).unwrap();
+    assert_eq!(state.snapshot(), creation);
+    state
+        .apply(vec![
+            None,
+            None,
+            Some(Update::Chase(ChaseUpdate {
+                value: Some(0),
+                participant: Some(0),
+                flag: Some(false),
+            })),
+            Some(Update::CopFineTracker(Some(2))),
+            None,
+            Some(Update::TargetVisibility(TargetVisibilityUpdate {
+                participant: Some(0),
+                references: None,
+            })),
+            None,
+        ])
         .unwrap();
-        let creation = Creation {
-            prefix: Prefix {
-                parent: None,
-                blueprint: 0,
-                sub_id: 0,
-                owner: None,
-                asset,
-            },
-            body: Body {
-                initial: None,
-                updates: vec![],
-            },
-        };
-        assert_eq!(
-            state::State::new(creation, &content, |_| true),
-            Err(Error::Unsupported)
-        );
-    }
+    let updates = state.snapshot().body.updates;
+    assert_eq!(
+        updates[2],
+        Some(Update::Chase(ChaseUpdate {
+            value: Some(0),
+            participant: Some(0),
+            flag: Some(false),
+        }))
+    );
+    assert_eq!(updates[3], Some(Update::CopFineTracker(Some(2))));
+    assert_eq!(updates[4], Some(Update::CopMap(Some(vec![2257, 401]))));
+    assert_eq!(
+        updates[5],
+        Some(Update::TargetVisibility(TargetVisibilityUpdate {
+            participant: Some(0),
+            references: Some(vec![2257]),
+        }))
+    );
+    assert_eq!(
+        state.apply(vec![
+            None,
+            Some(Update::CopMap(None)),
+            None,
+            None,
+            None,
+            None,
+            None
+        ]),
+        Err(Error::TypeMismatch)
+    );
 }

@@ -666,3 +666,83 @@ fn retire_all_retires_young_retained_cars_at_once() {
     assert!(world.ai_ids(1, 100, 1).is_none());
     assert!(p.retire_all(&mut world, 1, 100).unwrap().deleted.is_empty());
 }
+
+/// A car of the police bundle is a cop (official outlaw-drag row 40637,
+/// cop 2257): the cop persona's name, words `[0, 1]` and mode 1, one
+/// targetless LookForLawbreakersGoal instead of the road goal, and the
+/// Cops sub-level's selector 12 method 0 `[Cops, cop]` among its binds;
+/// method 1 at its removal, before the deletion. Without the Cops
+/// sub-level the car stays traffic.
+#[test]
+fn a_police_bundle_car_is_a_cop_bound_to_the_cops_sub_level() {
+    use nfs_world::replication::{Initial, Update, target_goal::LookForLawbreakers};
+    let (population, content) = population();
+    let d = super::super::tests::definition();
+    let mut keys: Vec<u32> = ["constructed/gameplay", &d.bundle]
+        .iter()
+        .map(|name| name_key(name.as_bytes()).unwrap())
+        .collect();
+    let (mut p, mut world, c) = world_with(1, population, content, &keys);
+    p.police = keys[1];
+    // Without the Cops sub-level: traffic.
+    let plain = spawn(&mut p.clone(), &mut world.clone(), &c, 1);
+    assert!(
+        plain
+            .records
+            .iter()
+            .any(|r| matches!(r.initial, Some(Initial::TrafficGoal(_))))
+    );
+    // With it.
+    keys.push(COPS_SCENE);
+    let profile = sublevel::Profile::new(
+        false,
+        &std::iter::once(sublevel::Kind::Noop)
+            .chain(std::iter::repeat_n(sublevel::Kind::Rpc, 13))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let scenes = sublevel::Content::new(vec![(COPS_SCENE, profile.clone())]).unwrap();
+    let creation = sublevel::ordinary::creation(
+        3,
+        COPS_SCENE,
+        None,
+        Serial::new(0).unwrap(),
+        &sublevel::ordinary::unpopulated(&profile).unwrap(),
+        &scenes,
+    )
+    .unwrap();
+    world.create_scenes(&[3], vec![creation], &scenes).unwrap();
+    let cops = world.objects().scene(COPS_SCENE).unwrap();
+    let changes = spawn(&mut p, &mut world, &c, 1);
+    let ids = changes.spawned.unwrap();
+    assert_eq!(p.cops(), [ids.participant]);
+    assert!(changes.records.iter().any(|r| matches!(
+        &r.update,
+        Update::Actor(a) if a.word_pair == Some([COP_PERSONA_INDEX, 1]) && a.word_c == Some(1)
+    )));
+    assert!(changes.records.iter().any(|r| matches!(
+        r.initial,
+        Some(Initial::LookForLawbreakersGoal(LookForLawbreakers {
+            target: 0,
+            flag: true,
+            ..
+        }))
+    )));
+    assert!(
+        !changes
+            .records
+            .iter()
+            .any(|r| matches!(r.initial, Some(Initial::TrafficGoal(_))))
+    );
+    let bind = |calls: &[HostRpc], method| {
+        calls.iter().any(|call| {
+            matches!(call,
+            HostRpc::GameMode(c) if c.target == cops && c.selector == COPS_BIND_SELECTOR
+                && c.method == method && c.reference == Some(ids.participant))
+        })
+    };
+    assert!(bind(&changes.calls, 0));
+    let retired = p.retire_all(&mut world, 1, 100).unwrap();
+    assert!(bind(&retired.leave, 1));
+    assert!(p.cops().is_empty());
+}

@@ -21,6 +21,11 @@ pub struct State {
     /// which clears first. Only a new entity (deletion or recreation) resets it.
     outro: std::collections::BTreeMap<usize, super::OutroPlayers>,
     sequence_references: std::collections::BTreeMap<usize, super::VehicleSequenceUpdate>,
+    /// The pursuit carriers (#409) by serializer index: the latest value of
+    /// each part a change sent (Chase, TargetVisibility and PursuitResult
+    /// merge per part; the fine tracker byte, the cop map and the Boolean
+    /// update replace), so a snapshot repeats the state the client holds.
+    pursuit: std::collections::BTreeMap<usize, Update>,
 }
 impl State {
     pub fn new(
@@ -28,14 +33,6 @@ impl State {
         content: &Content,
         known: impl Fn(u16) -> bool,
     ) -> Result<Self, Error> {
-        if content
-            .profile(creation.prefix.asset)?
-            .kinds()
-            .iter()
-            .any(|kind| kind.inspection_only())
-        {
-            return Err(Error::Unsupported);
-        }
         creation.encode(content)?;
         let initial = creation.body.initial.ok_or(Error::Shape)?;
         let prefix = creation.prefix;
@@ -98,6 +95,7 @@ impl State {
             sets: Default::default(),
             outro: Default::default(),
             sequence_references: Default::default(),
+            pursuit: Default::default(),
         };
         result.apply(creation.body.updates)?;
         result.validate_sequence_references(known)?;
@@ -134,6 +132,7 @@ impl State {
         let mut sets = self.sets.clone();
         let mut outro = self.outro.clone();
         let mut sequence_references = self.sequence_references.clone();
+        let mut pursuit = self.pursuit.clone();
         for (index, (value, update)) in initial.iter_mut().zip(updates).enumerate() {
             match (value, update) {
                 (Initial::VehicleSequenceRoot { .. }, Some(Update::VehicleSequence(next))) => {
@@ -161,9 +160,18 @@ impl State {
                     Initial::RpcGhostReference { reference, .. },
                     Some(Update::GhostReference(Some(next))),
                 ) => *reference = next,
+                (_, Some(next)) if self.profile.kinds()[index].pursuit() => {
+                    merge_pursuit(
+                        pursuit
+                            .entry(index)
+                            .or_insert_with(|| empty_pursuit(self.profile.kinds()[index])),
+                        next,
+                    )?;
+                }
                 _ => (),
             }
         }
+        self.pursuit = pursuit;
         self.initial = initial;
         self.sets = sets;
         self.outro = outro;
@@ -216,9 +224,11 @@ impl State {
                     | Kind::RpcCopFineTracker
                     | Kind::RpcCopMapUpdate
                     | Kind::RpcTargetVisibilityUpdate
-                    | Kind::RpcPursuitResult => {
-                        unreachable!("inspection-only profile rejected at construction")
-                    }
+                    | Kind::RpcPursuitResult => self
+                        .pursuit
+                        .get(&index)
+                        .cloned()
+                        .unwrap_or_else(|| empty_pursuit(*kind)),
                 })
             })
             .collect();
@@ -230,6 +240,60 @@ impl State {
             },
         }
     }
+}
+
+/// A pursuit field never changed: the empty form each change starts from
+/// (the creation defaults of `game_mode::pursuit::creation`).
+fn empty_pursuit(kind: Kind) -> Update {
+    match kind {
+        Kind::RpcBoolUpdate => Update::BoolProperty(None),
+        Kind::RpcChaseUpdate => Update::Chase(super::ChaseUpdate::default()),
+        Kind::RpcCopFineTracker => Update::CopFineTracker(None),
+        Kind::RpcCopMapUpdate => Update::CopMap(None),
+        Kind::RpcTargetVisibilityUpdate => {
+            Update::TargetVisibility(super::TargetVisibilityUpdate::default())
+        }
+        _ => Update::PursuitResult(super::PursuitResultUpdate::default()),
+    }
+}
+
+/// Merge one pursuit change into the field's state: a part a change sends
+/// replaces that part.
+fn merge_pursuit(state: &mut Update, next: Update) -> Result<(), Error> {
+    match (state, next) {
+        (Update::BoolProperty(v), Update::BoolProperty(n)) => {
+            if n.is_some() {
+                *v = n;
+            }
+        }
+        (Update::Chase(v), Update::Chase(n)) => {
+            v.value = n.value.or(v.value);
+            v.participant = n.participant.or(v.participant);
+            v.flag = n.flag.or(v.flag);
+        }
+        (Update::CopFineTracker(v), Update::CopFineTracker(n)) => {
+            if n.is_some() {
+                *v = n;
+            }
+        }
+        (Update::CopMap(v), Update::CopMap(n)) => {
+            if n.is_some() {
+                *v = n;
+            }
+        }
+        (Update::TargetVisibility(v), Update::TargetVisibility(n)) => {
+            v.participant = n.participant.or(v.participant);
+            if n.references.is_some() {
+                v.references = n.references;
+            }
+        }
+        (Update::PursuitResult(v), Update::PursuitResult(n)) => {
+            v.words = n.words.or(v.words);
+            v.tag = n.tag.or(v.tag);
+        }
+        _ => return Err(Error::TypeMismatch),
+    }
+    Ok(())
 }
 
 #[cfg(test)]

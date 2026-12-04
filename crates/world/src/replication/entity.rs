@@ -85,9 +85,10 @@ pub use pursuit::{
 };
 
 impl Kind {
-    /// These layouts can be inspected, but their gameplay/state semantics are
-    /// deliberately not part of the generic entity state owner yet.
-    fn inspection_only(self) -> bool {
+    /// The pursuit carriers (#409): their state is kept per part by the
+    /// entity state owner (`state::merge_pursuit`); their creations and
+    /// changes are grounded bit for bit in `game_mode::pursuit`.
+    pub(crate) fn pursuit(self) -> bool {
         matches!(
             self,
             Self::RpcBoolUpdate

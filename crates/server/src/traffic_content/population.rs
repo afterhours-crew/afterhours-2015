@@ -32,6 +32,26 @@ pub const MAX_CARS: usize = ai::MAX_AI - crate::ai_settings::RIVAL_CAR_RESERVE;
 /// These are server bookkeeping keys, never client object IDs.
 pub(crate) const RIVAL_KEY_START: u64 = 1 << 40;
 
+/// Police (#409). The official host creates every cop with its car: a
+/// Participant named after a cop persona, an Actor with flags `true, true`,
+/// words `[persona, 1]` and mode 1, a police Crown Victoria and one
+/// LookForLawbreakersGoal `{target 0, flag true}` (outlaw-drag 808.280 row
+/// 40637, cop 2257; the cop signature holds for every cop of the six
+/// captures, police-r4 trace `cop-rows`), then binds it like traffic plus
+/// the Cops sub-level's selector 12 method 0 `[Cops, cop]` (row 40648),
+/// method 1 at its removal. The persona names are the installed
+/// `layer14_ai_cop_personas_schematic` ones; that word_a 0 names
+/// `SlowCopCrownVic` (15 bytes, as 2257's name) is INFERRED from their
+/// order. NOT MODELLED: the official pool burst at session start, the spawn
+/// and dispatch rules, the player Crown Victoria bundle 340685177 (here the
+/// traffic police bundle the server already registers), and the
+/// drivingdataacquisition (4) and drivingstylescoring (10) binds.
+pub const POLICE_BUNDLE: u32 = 1_665_430_855;
+pub const COPS_SCENE: u32 = 1_909_634_446;
+pub const COP_PERSONA: &str = "SlowCopCrownVic";
+pub const COP_PERSONA_INDEX: u16 = 0;
+pub const COPS_BIND_SELECTOR: u16 = 12;
+
 pub struct Input<'a> {
     pub now: u64,
     pub focus: &'a [Focus],
@@ -46,6 +66,8 @@ struct Timer {
 
 #[derive(Clone, Debug)]
 struct Car {
+    /// A cop: its participant (bound to the Cops sub-level).
+    cop: Option<u16>,
     anchor: [f32; 3],
     velocity: [f32; 3],
     forward: [f32; 3],
@@ -68,6 +90,8 @@ pub struct Population {
     owner: Option<(u8, u64)>,
     /// Player-chosen amount, percent of the original traffic (100 default).
     traffic_percent: u16,
+    /// The vehicle bundle whose cars are cops ([`POLICE_BUNDLE`]).
+    police: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -128,6 +152,7 @@ impl Population {
             clock: 0,
             owner: None,
             traffic_percent: 100,
+            police: POLICE_BUNDLE,
         })
     }
 
@@ -146,6 +171,11 @@ impl Population {
 
     pub fn traffic_percent(&self) -> u16 {
         self.traffic_percent
+    }
+
+    /// The live cops' participants.
+    pub fn cops(&self) -> Vec<u16> {
+        self.cars.values().filter_map(|car| car.cop).collect()
     }
 
     pub fn count(&self) -> usize {
@@ -347,6 +377,21 @@ impl Population {
         key: u64,
         changes: &mut Changes,
     ) -> Result<(), Error> {
+        if let Some(cop) = self.cars.get(&key).and_then(|car| car.cop)
+            && let Some(scene) = world.objects().scene(COPS_SCENE)
+        {
+            changes.leave.push(HostRpc::GameMode(
+                crate::event_logic::call(
+                    world.objects(),
+                    scene,
+                    COPS_BIND_SELECTOR,
+                    1,
+                    Some(cop),
+                    nfs_world::game_mode::Arguments::None,
+                )
+                .map_err(|_| Error::Shape)?,
+            ));
+        }
         let removed = world.remove_ai_vehicle(connection, persona, key)?;
         changes.records.extend(removed.records);
         changes
@@ -385,6 +430,9 @@ impl Population {
             .get(&selected.vehicle)
             .ok_or(Error::Shape)?;
         let content_key = name_key(definition.bundle.as_bytes()).map_err(|_| Error::Shape)?;
+        let cops = (content_key == self.police)
+            .then(|| world.objects().scene(COPS_SCENE))
+            .flatten();
         let registration = self
             .bindings
             .root_child(content_key)
@@ -437,12 +485,21 @@ impl Population {
             .spawn_ai_vehicle(
                 connection,
                 persona,
-                ai::Request {
-                    key,
-                    name: selected.name.as_bytes().to_vec(),
-                    flags: [true, true],
-                    words: [selected.index, u16::MAX],
-                    mode: 0,
+                match cops {
+                    Some(_) => ai::Request {
+                        key,
+                        name: COP_PERSONA.as_bytes().to_vec(),
+                        flags: [true, true],
+                        words: [COP_PERSONA_INDEX, 1],
+                        mode: 1,
+                    },
+                    None => ai::Request {
+                        key,
+                        name: selected.name.as_bytes().to_vec(),
+                        flags: [true, true],
+                        words: [selected.index, u16::MAX],
+                        mode: 0,
+                    },
                 },
                 vehicle::EntityCreation {
                     prefix: Prefix {
@@ -463,6 +520,19 @@ impl Population {
         let bound = world.bind_ai_managers(connection, persona, key, content.managers)?;
         changes.calls.extend(bound.add.map(HostRpc::Participant));
         changes.calls.extend(bound.bind.map(HostRpc::Actor));
+        if let Some(scene) = cops {
+            changes.calls.push(HostRpc::GameMode(
+                crate::event_logic::call(
+                    world.objects(),
+                    scene,
+                    COPS_BIND_SELECTOR,
+                    0,
+                    Some(spawned.ids.participant),
+                    nfs_world::game_mode::Arguments::None,
+                )
+                .map_err(|_| Error::Shape)?,
+            ));
+        }
         changes.calls.extend(bound.enter.map(HostRpc::Participant));
         changes
             .calls
@@ -476,27 +546,35 @@ impl Population {
             .objects()
             .scene(spline.scene)
             .ok_or(Error::UnknownObject)?;
-        let (goal, assigned) = world.start_ai_traffic_goal(
-            connection,
-            persona,
-            key,
-            traffic::Initial {
-                asset: Asset {
-                    bundle: level.id,
-                    type_id: content.spline_class,
-                    local_index: spline.index,
+        let (goal, assigned) = if cops.is_some() {
+            world.start_ai_police_goal(connection, persona, key)?
+        } else {
+            world.start_ai_traffic_goal(
+                connection,
+                persona,
+                key,
+                traffic::Initial {
+                    asset: Asset {
+                        bundle: level.id,
+                        type_id: content.spline_class,
+                        local_index: spline.index,
+                    },
+                    catalog: Catalog::new(
+                        level.id,
+                        &[(content.spline_class, spline.catalog_count)],
+                    )?,
+                    allocation_serial: 0,
+                    asset_mode: 2,
                 },
-                catalog: Catalog::new(level.id, &[(content.spline_class, spline.catalog_count)])?,
-                allocation_serial: 0,
-                asset_mode: 2,
-            },
-        )?;
+            )?
+        };
         changes.records.extend([goal, assigned]);
         changes.spawned = Some(spawned.ids);
         self.next = key.checked_add(1).ok_or(Error::Bound)?;
         self.cars.insert(
             key,
             Car {
+                cop: cops.map(|_| spawned.ids.participant),
                 anchor: placement.pose.position,
                 velocity: [0.; 3],
                 forward: placement.pose.basis[2],

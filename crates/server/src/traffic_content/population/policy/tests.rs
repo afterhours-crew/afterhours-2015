@@ -35,6 +35,7 @@ fn model(points: &[Candidate]) -> Policy {
 }
 fn car(position: [f32; 3], velocity: [f32; 3], forward: [f32; 3]) -> Car {
     Car {
+        cop: None,
         anchor: position,
         velocity,
         forward,

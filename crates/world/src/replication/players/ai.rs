@@ -726,6 +726,31 @@ impl Players {
         })
     }
 
+    /// Attach the police goal of a cop created with its car: a
+    /// LookForLawbreakersGoal with no target and its flag set, the cop's only
+    /// goal (official outlaw-drag 808.280 row 40637: cop 2257, Actor 2258,
+    /// vehicle 2259 and LookForLawbreakersGoal 2260 `{target 0, flag true}`
+    /// in one row, the actor naming `[2260]` in the bind row 40648).
+    pub fn start_ai_police_goal(
+        &mut self,
+        connection: u8,
+        persona: u64,
+        key: u64,
+    ) -> Result<(Record, Record), Error> {
+        self.start_ai_goal(connection, persona, key, |serial| {
+            (
+                Initial::LookForLawbreakersGoal(
+                    crate::replication::target_goal::LookForLawbreakers {
+                        allocation_serial: serial,
+                        target: 0,
+                        flag: true,
+                    },
+                ),
+                Update::LookForLawbreakersGoal,
+            )
+        })
+    }
+
     fn start_ai_goal(
         &mut self,
         connection: u8,
@@ -1484,6 +1509,37 @@ mod tests {
     /// LookForLawbreakers with consecutive serials (row 39386: 2076 serial
     /// 44, 2077 serial 45), the chase pair at the pursuit (row 41422) and the
     /// search triple at the cooldown (row 44062), each replacing the last.
+    /// Official outlaw-drag row 40637: a cop created with its car carries one
+    /// LookForLawbreakersGoal `{target 0, flag true}` at the next allocation
+    /// serial, and its actor names it.
+    #[test]
+    fn a_police_goal_is_a_targetless_look_for_lawbreakers() {
+        let mut world = world();
+        let (car, content) = car();
+        world
+            .spawn_ai_vehicle(1, 100, request(1), car, &content)
+            .unwrap()
+            .unwrap();
+        world.goal_allocation_serial = 11;
+        let (goal, assigned) = world.start_ai_police_goal(1, 100, 1).unwrap();
+        assert!(matches!(
+            goal.initial,
+            Some(Initial::LookForLawbreakersGoal(
+                crate::replication::target_goal::LookForLawbreakers {
+                    allocation_serial: 12,
+                    target: 0,
+                    flag: true
+                }
+            ))
+        ));
+        assert!(matches!(&assigned.update,
+            Update::Actor(a) if a.references_a.as_deref() == Some(&[goal.id][..])));
+        assert_eq!(
+            world.start_ai_police_goal(1, 100, 1),
+            Err(Error::DuplicateObject)
+        );
+    }
+
     #[test]
     fn police_goal_lists_replace_each_other_with_consecutive_serials() {
         use crate::replication::target_goal::{

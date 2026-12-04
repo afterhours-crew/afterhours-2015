@@ -157,7 +157,9 @@ fn pursuit_result_rejects_invalid_tags_and_types_without_mutating_objects() {
 }
 
 #[test]
-fn pursuit_result_inspection_cannot_construct_owned_gameplay() {
+/// The busted sequence's result is owned state (#409): its tag changes (2,
+/// then 4, ref-mro 614-621 s) merge into what a snapshot repeats.
+fn pursuit_result_state_keeps_the_last_tag_and_words() {
     let asset = Asset {
         bundle: 1,
         type_id: 1,
@@ -180,8 +182,24 @@ fn pursuit_result_inspection_cannot_construct_owned_gameplay() {
             .unwrap()
             .body,
     };
+    let mut state = state::State::new(creation, &content, |_| true).unwrap();
+    let tag = |tag| {
+        vec![
+            None,
+            Some(Update::PursuitResult(PursuitResultUpdate {
+                words: None,
+                tag: Some(tag),
+            })),
+            None,
+        ]
+    };
+    state.apply(tag(2)).unwrap();
+    state.apply(tag(4)).unwrap();
     assert_eq!(
-        state::State::new(creation, &content, |_| true),
-        Err(Error::Unsupported)
+        state.snapshot().body.updates[1],
+        Some(Update::PursuitResult(PursuitResultUpdate {
+            words: None,
+            tag: Some(4),
+        }))
     );
 }
