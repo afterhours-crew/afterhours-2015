@@ -118,13 +118,10 @@ fn first(carriers: &[(f64, Carrier)], wanted: &Carrier) -> f64 {
         .unwrap_or_else(|| panic!("no {wanted:?} in {carriers:?}"))
 }
 
+/// The activation row after creation (field 9 stays: no prompt is modelled).
 fn activation() -> Vec<Carrier> {
     vec![
         logic(Ghost::Mode, 2, &[36]),
-        Carrier::Bool {
-            field: 9,
-            value: false,
-        },
         Carrier::Bool {
             field: 10,
             value: false,
@@ -301,9 +298,16 @@ fn escape_sends_code_3_the_end_row_and_deletes_on_the_client_call() {
         Some(Activation::Instance),
     );
     let created: Vec<_> = created.into_iter().map(|(_, c)| c).collect();
-    assert_eq!(&created[5..10], activation().as_slice());
+    // Created active: the LOGIC events only, no field change (row 152852).
     assert_eq!(
-        created[10],
+        &created[5..7],
+        &[
+            logic(Ghost::Mode, 2, &[36]),
+            logic(Ghost::Mode, 1, &[60, 61, 63, 64])
+        ]
+    );
+    assert_eq!(
+        created[7],
         Carrier::Fine {
             action: 16,
             amount: 0
@@ -385,6 +389,17 @@ fn surrender_request_sends_code_2_and_deletes_on_the_client_call() {
     let code = logic(Ghost::Mode, 5, &[2]);
     let t = first(&carriers, &code);
     assert!((t - 2.297).abs() <= 0.3, "{t}");
+    assert_eq!(
+        at(&carriers, t),
+        vec![
+            code,
+            Carrier::Bool {
+                field: 10,
+                value: false
+            },
+            Carrier::Delete(Ghost::RoadblockCollision)
+        ]
+    );
     let end = first(&carriers, &Carrier::Delete(Ghost::IllegalActivity));
     assert!((end - t - 1.0).abs() <= 0.11, "{end}");
     assert_eq!(first(&carriers, &Carrier::Delete(Ghost::Mode)), 3.318);

@@ -24,11 +24,14 @@
 //!   between); here both go in the creation frame, the gap NOT MODELLED.
 //!   The Chase flag is false in free roam (drag 41422) and true in MRO ep2
 //!   (29293); its meaning is untraced, the caller supplies it;
-//! - activation: entity 2 `[36]`, fields 9 and 10 false and 12 true, entity
-//!   1 `[60, 61, 63, 64]`, then field 16 (drag 832.583 row 41887, MRO
-//!   579.550 row 29299, TT020 2941.179 row 152852). A mode created active
-//!   gets them in its creation frame; officially they come one frame (0.1 s)
-//!   later (NOT MODELLED);
+//! - activation: entity 2 `[36]`, fields 10 false and 12 true, entity 1
+//!   `[60, 61, 63, 64]`, then field 16 (drag 832.583 row 41887; MRO ep1
+//!   536.149 row 26965; Manu 230.284 row 11317). Field 9 goes false there
+//!   only after it went true (the surrender prompt, drag 825.383; not
+//!   modelled, so never sent). A mode created active sends no field change,
+//!   only the two LOGIC events (MRO ep2 579.550 row 29299, TT020 2941.179
+//!   row 152852, E1026 ep3), here in its creation frame, officially one
+//!   frame (0.1 s) later (NOT MODELLED);
 //! - heat: field 16; fine: escapegamemode selector 12 (action, amount, tail
 //!   `00000`);
 //! - cooldown: pursuitstatsplb entity 1 `[8]`, mode entity 1 `[47, 48, 50]`
@@ -38,7 +41,8 @@
 //!   4 `[8]` and field 50 `CopMap [seeing cops, pursued]` (drag 875.883 row
 //!   44145);
 //! - outcome: entity 5 with the code and the roadblockcollisionplb deleted
-//!   in the same row (34 episodes); busted adds entity 2 `[22]`, `CopMap
+//!   in the same row (34 episodes); surrender adds field 10 false (E1026
+//!   301.793 row 15443, 582.695 row 30173); busted adds entity 2 `[22]`, `CopMap
 //!   []` and the `gameplay/tests/bustedtestsequence` created with
 //!   `PursuitResult {words, 1}` (MRO 608.949 row 30927), its tag updated to
 //!   2 and 4 ([`Pursuit::busted`] timings);
@@ -253,7 +257,7 @@ impl Session {
                         [Ghost::RoadblockCollision, Ghost::Stats, Ghost::Vfx].map(Carrier::Create),
                     );
                 }
-                other => session.map(other, &mut carriers, &mut Frame::default()),
+                other => session.map(other, &mut carriers, &mut Frame::default(), true),
             }
         }
         Ok((
@@ -273,7 +277,8 @@ impl Session {
         self.mode_deleted
     }
 
-    fn map(&mut self, output: Output, out: &mut Vec<Carrier>, frame: &mut Frame) {
+    /// Map one machine output; `creating` for the outputs of the creation.
+    fn map(&mut self, output: Output, out: &mut Vec<Carrier>, frame: &mut Frame, creating: bool) {
         let logic = |ghost, entity, events: &[u32]| Carrier::Logic {
             ghost,
             entity,
@@ -282,22 +287,22 @@ impl Session {
         match output {
             // Only Session::start creates.
             Output::Created(_) => {}
-            Output::Activated => out.extend([
-                logic(Ghost::Mode, 2, &[36]),
-                Carrier::Bool {
-                    field: 9,
-                    value: false,
-                },
-                Carrier::Bool {
-                    field: 10,
-                    value: false,
-                },
-                Carrier::Bool {
-                    field: 12,
-                    value: true,
-                },
-                logic(Ghost::Mode, 1, &[60, 61, 63, 64]),
-            ]),
+            Output::Activated => {
+                out.push(logic(Ghost::Mode, 2, &[36]));
+                if !creating {
+                    out.extend([
+                        Carrier::Bool {
+                            field: 10,
+                            value: false,
+                        },
+                        Carrier::Bool {
+                            field: 12,
+                            value: true,
+                        },
+                    ]);
+                }
+                out.push(logic(Ghost::Mode, 1, &[60, 61, 63, 64]));
+            }
             Output::Heat(heat) => out.push(Carrier::Heat(u8::try_from(heat).unwrap_or(u8::MAX))),
             Output::Fine { action, amount } => out.push(Carrier::Fine {
                 action: action as u8,
@@ -320,6 +325,12 @@ impl Session {
             }
             Output::Ended(outcome) => {
                 out.push(logic(Ghost::Mode, 5, &[outcome as u32]));
+                if outcome == Outcome::Surrendered {
+                    out.push(Carrier::Bool {
+                        field: 10,
+                        value: false,
+                    });
+                }
                 if outcome == Outcome::Busted {
                     out.push(logic(Ghost::Mode, 2, &[22]));
                     out.push(Carrier::CopMap(Vec::new()));
@@ -361,7 +372,7 @@ impl Session {
     fn mapped(&mut self, at: f64, outputs: Vec<Output>, frame: &mut Frame) {
         let mut carriers = Vec::new();
         for output in outputs {
-            self.map(output, &mut carriers, frame);
+            self.map(output, &mut carriers, frame, false);
         }
         frame.carriers.extend(carriers.into_iter().map(|c| (at, c)));
     }
