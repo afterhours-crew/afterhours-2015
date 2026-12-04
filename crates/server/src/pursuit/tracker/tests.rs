@@ -192,3 +192,104 @@ fn the_road_query_raises_speeding_triggers_from_the_racers_speed() {
         );
     }
 }
+
+/// One limiter per racer and action spans the plb stage, the pursuit and
+/// after it (onActionDetected calls 0x14462ca20 on both paths): a
+/// VehicleCollision remembered 2 s before the creation passes again 5 s
+/// after it was charged, not 5 s after the creation; a CopSmash fined 2 s
+/// before the pursuit ends refuses another 2 s after the end, so it starts
+/// no new pursuit.
+#[test]
+fn one_limiter_spans_the_plb_stage_the_pursuit_and_after() {
+    let mut t = tracker();
+    t.sighting(10.0, 9);
+    assert!(t.offence(10.0, Action::VehicleCollision, 0).is_empty());
+    assert!(matches!(
+        t.offence(12.0, Action::Speeding, 0).as_slice(),
+        [Event::Start { .. }]
+    ));
+    // In the pursuit: refused until 15.0 (5 s after 10.0), then passed.
+    assert!(t.offence(14.9, Action::VehicleCollision, 0).is_empty());
+    assert_eq!(
+        t.offence(15.0, Action::VehicleCollision, 0),
+        [Event::Fine {
+            action: Action::VehicleCollision,
+            passed: 0
+        }]
+    );
+    assert_eq!(
+        t.offence(38.0, Action::CopSmash, 0),
+        [Event::Fine {
+            action: Action::CopSmash,
+            passed: 0
+        }]
+    );
+    t.pursuit_ended(40.0);
+    assert!(t.update(40.1).is_empty());
+    assert_eq!(t.sighting(40.5, 9), [Event::PlbCreated]);
+    // 4 s after the CopSmash charged in the pursuit: refused, no trigger.
+    assert!(t.offence(42.0, Action::CopSmash, 0).is_empty());
+    assert!(!t.in_pursuit());
+    // 5 s after it: passed, and CopSmash is an IsPursuitTrigger.
+    assert!(matches!(
+        t.offence(43.0, Action::CopSmash, 0).as_slice(),
+        [Event::Start {
+            reason: Action::CopSmash,
+            ..
+        }]
+    ));
+}
+
+/// The plb's deletion keeps the remembered fines (update 0x144636fa0
+/// deletes only the plb); they leave by FineRememberTime alone. A new
+/// sighting and a trigger inside the 3 s carry the earlier offence.
+#[test]
+fn the_plb_deletion_keeps_the_remembered_fines() {
+    let mut t = tracker();
+    t.sighting(10.0, 9);
+    assert!(t.offence(10.1, Action::VehicleCollision, 0).is_empty());
+    assert_eq!(t.update(11.05), [Event::PlbDeleted]);
+    assert_eq!(t.sighting(11.5, 9), [Event::PlbCreated]);
+    assert_eq!(
+        t.offence(12.0, Action::Speeding, 0),
+        [Event::Start {
+            cop: 9,
+            reason: Action::Speeding,
+            remembered: vec![(Action::VehicleCollision, 0), (Action::Speeding, 0)],
+        }]
+    );
+}
+
+/// Expiry and a deleted cop's entry use the client's swap-with-last
+/// removal (0x14463719d, 0x14463704a), so the list order changes: the
+/// replay follows that order (onPursuitCreated walks the list).
+#[test]
+fn removals_swap_the_last_entry_into_place() {
+    let mut t = tracker();
+    t.sighting(10.0, 7);
+    t.sighting(10.1, 8);
+    t.sighting(10.2, 9);
+    t.forget(&[8, 9]);
+    assert_eq!(t.seen().collect::<Vec<_>>(), [9, 8]);
+    let mut t = tracker();
+    t.sighting(10.0, 9);
+    t.offence(10.0, Action::VehicleCollision, 0);
+    t.sighting(10.8, 9);
+    t.offence(11.0, Action::ObjectSmash, 0);
+    t.sighting(11.6, 9);
+    t.sighting(12.4, 9);
+    t.offence(12.5, Action::ObeyingSpeedLimit, 0);
+    assert!(t.update(13.05).is_empty());
+    assert_eq!(
+        t.offence(13.1, Action::Speeding, 0),
+        [Event::Start {
+            cop: 9,
+            reason: Action::Speeding,
+            remembered: vec![
+                (Action::ObeyingSpeedLimit, 0),
+                (Action::ObjectSmash, 0),
+                (Action::Speeding, 0)
+            ],
+        }]
+    );
+}

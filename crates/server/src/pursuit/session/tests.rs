@@ -570,4 +570,30 @@ fn the_traced_prompt_activates_a_racer_that_never_stops() {
             .carriers
             .is_empty()
     );
+    // A surrendered pursuit (code 2 at 2.0) never activates from the
+    // prompt, at its caps or with the racer driving off.
+    let (mut surrendered, _) = start(401, 2257, range(0, 4), &[], None);
+    run(
+        &mut surrendered,
+        0.1,
+        3.0,
+        &[(
+            2.0,
+            ClientInput::Logic {
+                entity: SURRENDER_ENTITY,
+                event: SURRENDER_EVENT,
+            },
+        )],
+    );
+    for (t, mph) in [(25.0, Some(60.0)), (30.0, None)] {
+        let frame = surrendered.prompt(t, mph, &prompt).unwrap();
+        assert!(
+            !frame
+                .carriers
+                .iter()
+                .any(|(_, c)| *c == logic(Ghost::Mode, 2, &[36])),
+            "{frame:?}"
+        );
+    }
+    assert_ne!(surrendered.state(), State::Active);
 }

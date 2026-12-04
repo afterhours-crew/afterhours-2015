@@ -14,21 +14,29 @@
 //!   the seen list (16-byte `{cop, time}` entries at `rec+0x08`), and the
 //!   first entry of an empty list creates the racer's illegalactivityplb
 //!   (0x144055cf0 with `r8b = 1`, [`Event::PlbCreated`]).
-//! - Update 0x144636fa0: entries older than `ServerVisDecayTime` (1.0 s) are
-//!   dropped by swap-with-last, which reorders the list (E1026 ep3 names cop
-//!   1115 because 1214 decayed and was re-appended behind it); an empty list
-//!   with no pursuit deletes the plb ([`Event::PlbDeleted`]); remembered
-//!   fines older than `FineRememberTime` (3.0 s) are dropped.
-//! - onActionDetected 0x144630170 `(racer, other, action, value)`: in a
-//!   pursuit the offence goes to the pursuit's fine tracker
-//!   ([`Event::Fine`]; its limiter is the pursuit's). Not in a pursuit the
-//!   cop is `seen[0]` (0x14462e020); with nobody seeing, nothing is
-//!   remembered and nothing triggers. Otherwise the limiter 0x14462ca20
-//!   (per racer and action) runs, `{action, value, now}` is remembered
-//!   (`rec+0x48`) and tryStart 0x144636b30 starts a pursuit if the action's
-//!   descriptor is an IsPursuitTrigger (CopSmash, Speeding,
-//!   ExcessiveSpeeding, Racing, Hooning), naming `seen[0]`
-//!   ([`Event::Start`], method 9's reason = the trigger action).
+//! - Update 0x144636fa0: entries whose cop handle is null (a deleted cop,
+//!   0x144637022-0x14463702b) or older than `ServerVisDecayTime` (1.0 s,
+//!   strict `>`, 0x14463703e) are dropped by swap-with-last, which reorders
+//!   the list (E1026 ep3 names cop 1115 because 1214 decayed and was
+//!   re-appended behind it); an empty list with no pursuit deletes the plb
+//!   (0x1446370a4-0x1446370dc, [`Event::PlbDeleted`]) and keeps the
+//!   remembered fines; those leave only by `FineRememberTime` (3.0 s, strict
+//!   `>`, swap-with-last too: the loop from 0x144637175).
+//! - onActionDetected 0x144630170 `(racer, other, action, value)`: the
+//!   limiter 0x14462ca20 (one per racer and action: a float slot at
+//!   `rec+0x70+4*action`) runs on both paths, so one limiter state spans
+//!   the plb stage, the pursuit and after it (in a pursuit
+//!   0x14463020c-0x144630216, before it 0x1446302a6-0x1446302b0). In a
+//!   pursuit a passed offence goes to the pursuit's fineAdd
+//!   ([`Event::Fine`], passed amount 0 except ExcessiveSpeeding). Not in a
+//!   pursuit the cop is `seen[0]` (0x14462e020); with nobody seeing,
+//!   nothing is remembered and nothing triggers. Otherwise a passed offence
+//!   is remembered as `{action, value, now}` (`rec+0x48`) and tryStart
+//!   0x144636b30 starts a pursuit if the action's descriptor is an
+//!   IsPursuitTrigger (CopSmash, Speeding, ExcessiveSpeeding, Racing,
+//!   Hooning), naming `seen[0]` ([`Event::Start`], method 9's reason = the
+//!   trigger action); onPursuitCreated 0x144634d70 replays the list in
+//!   list order and clears it.
 //! - The plb's road query (`RaceVehicleRoadDrivingQuery` #34, host update
 //!   0x1446a0b10, with Float #20 = 70 mph as its speed-limit override)
 //!   raises Speeding, ExcessiveSpeeding (`k = trunc((mph - (limit + 30)) *
@@ -47,7 +55,10 @@
 //! on-road test (the racer counts as on a road with the 70 mph override:
 //! the police-r5 speed fit, 213 of 245 official speed fines within -0.2 to
 //! +0.6 s, used the same simplification). INFERRED: the once-per-chase
-//! slots reset when a pursuit ends.
+//! slots reset when a pursuit ends (the reset is not traced; the slot
+//! passes while it is `<= 0`, 0x14462ca87); a deleted cop's entry leaves
+//! at the start of the tick ([`Tracker::forget`]) rather than inside the
+//! update, an order the trace does not fix within one frame.
 use super::{Action, Limit, Rules, excessive_speeding_amount};
 use nfs_world::scoring::road;
 use std::collections::{BTreeMap, BTreeSet};
@@ -134,11 +145,12 @@ impl Tracker {
         self.now
     }
 
-    /// Drop the seen entries of cops the host no longer has (INFERRED: a
-    /// deleted cop cannot be named by tryStart; the official list keeps an
-    /// entry until its decay, untraced for a deleted cop).
+    /// Drop the seen entries of cops the host no longer has. TRACED: the
+    /// update removes an entry whose cop handle is null
+    /// (0x144637022-0x14463702b) by swap-with-last, as a decayed one
+    /// ([`swap_remove_where`]); here at the start of the tick.
     pub fn forget(&mut self, present: &[u16]) {
-        self.seen.retain(|(cop, _)| present.contains(cop));
+        swap_remove_where(&mut self.seen, |(cop, _)| !present.contains(cop));
     }
 
     fn clock(&mut self, now: f64) -> bool {
@@ -202,29 +214,24 @@ impl Tracker {
             return Vec::new();
         }
         let decay = f64::from(self.rules.tracker.server_vis_decay_time);
-        let mut i = 0;
-        while i < self.seen.len() {
-            if now - self.seen[i].1 > decay {
-                self.seen.swap_remove(i);
-            } else {
-                i += 1;
-            }
-        }
-        let remember = f64::from(self.rules.tracker.fine_remember_time);
-        self.remembered.retain(|(_, _, t)| now - t <= remember);
+        swap_remove_where(&mut self.seen, |(_, t)| now - t > decay);
         let mut out = Vec::new();
+        // The plb's deletion keeps the remembered fines (TRACED: the
+        // deletion at 0x1446370dc touches only the plb).
         if self.seen.is_empty() && !self.pursuit && self.plb {
             self.plb = false;
             self.query = None;
-            self.remembered.clear();
             out.push(Event::PlbDeleted);
         }
+        let remember = f64::from(self.rules.tracker.fine_remember_time);
+        swap_remove_where(&mut self.remembered, |(_, _, t)| now - t > remember);
         out
     }
 
-    /// The limiter 0x14462ca20: a Timer action passes `LimitTime` after its
-    /// last pass, a once-per-chase action once; a refused offence does not
-    /// move the slot.
+    /// The limiter 0x14462ca20, per racer and action and shared by the plb
+    /// stage and the pursuit (TRACED): a Timer action passes `LimitTime`
+    /// after its last pass (`>=`, 0x14462cab9), a once-per-chase action
+    /// once; a refused offence does not move the slot.
     fn limited(&mut self, now: f64, action: Action) -> bool {
         let fine = *self.rules.fine(action);
         let refused = match fine.limit {
@@ -251,6 +258,9 @@ impl Tracker {
             return Vec::new();
         }
         if self.pursuit {
+            if self.limited(now, action) {
+                return Vec::new();
+            }
             return vec![Event::Fine { action, passed }];
         }
         let Some(&(cop, _)) = self.seen.first() else {
@@ -313,6 +323,8 @@ impl Tracker {
 
     /// The racer's pursuit ended (its end row: the plb is deleted with the
     /// mode's ending, in the frame the pursuit leaves the manager's list).
+    /// The Timer slots stay (one limiter per racer); the once-per-chase
+    /// slots reset (INFERRED, module docs).
     pub fn pursuit_ended(&mut self, now: f64) {
         self.clock(now);
         self.pursuit = false;
@@ -320,6 +332,19 @@ impl Tracker {
         self.query = None;
         self.remembered.clear();
         self.once.clear();
+    }
+}
+
+/// The client's removal loop (update 0x144636fa0): an entry that goes is
+/// replaced by the last one, which is then tested in its place.
+fn swap_remove_where<T>(list: &mut Vec<T>, gone: impl Fn(&T) -> bool) {
+    let mut i = 0;
+    while i < list.len() {
+        if gone(&list[i]) {
+            list.swap_remove(i);
+        } else {
+            i += 1;
+        }
     }
 }
 

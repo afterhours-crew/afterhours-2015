@@ -288,15 +288,14 @@ impl Pursuit {
             Ok(())
         };
         // onPursuitCreated 0x144634d70 replays the remembered fines into the
-        // new tracker. INFERRED order (police-r5 fines trace): the
-        // non-IsNoSurrender entries first, then the IsNoSurrender ones, each
-        // group in report order; it is the only order with which every
-        // official top-up fits (MRO ep2: ObeyingSpeedLimit 50, then Racing
-        // 450, then the activation's IgnoredSurrender 0).
-        let (plain, no_surrender): (Vec<_>, Vec<_>) = remembered
-            .iter()
-            .partition(|(action, _)| !pursuit.rules.fine(*action).no_surrender);
-        for &(action, passed) in plain.into_iter().chain(no_surrender) {
+        // new tracker in list order, TRACED: the loop over `[rec+0x48,
+        // rec+0x50)` at 0x144634e10-0x144634e62 calls fineAdd per entry
+        // (passed 0, or `ExcessiveSpeedingExtraFine * k + Amount` for
+        // action 10), then clears the list. MRO ep2 fits it: ObeyingSpeedLimit
+        // was reported before the Racing trigger (50, then Racing 450, then
+        // the activation's IgnoredSurrender 0). The list order is the
+        // tracker's (swap-with-last on expiry, [`tracker`]).
+        for &(action, passed) in remembered {
             charge(&mut pursuit, action, passed)?;
         }
         let mut after = Vec::new();
@@ -304,8 +303,12 @@ impl Pursuit {
         // SurrenderHeatLevelThreshold) activates the mode at once
         // (0x14466b42c -> activate 0x14466a8d0): state 4, `[36]` and the
         // IgnoredSurrender report, whose top-up travels in the snapshot
-        // (E1026 ep3 (0, 0), MRO ep2 (0, 0), TT020 ep4 (0, 450)). DIVERGENCE:
-        // TT020 ep5 (7108) received it as an RPC 0.2 s after its creation.
+        // (E1026 ep3 (0, 0), MRO ep2 (0, 0), TT020 ep4 (0, 450)).
+        // DIVERGENCE, UNTRACED: TT020 ep5 (7108) was created inactive at
+        // heat 5 with only (10, 95) and received IgnoredSurrender +405 as an RPC 0.197 s after its
+        // creation (Racing +0 0.2 s later), so above the threshold the
+        // official mode is not always active at the creation instant; what
+        // separates 7108 from 6892 is not traced.
         let busting = pursuit.clamped(pursuit.total)? > pursuit.threshold();
         let cause = active.or(busting.then_some(Activation::IgnoredSurrender));
         if let Some(cause) = cause {
@@ -465,26 +468,31 @@ impl Pursuit {
             Ok(())
         }
     }
-    /// Charge a fine and publish it, then any heat change it causes. A fine
-    /// inside its action's limiter is dropped without output (content
-    /// `FineLimit`: a Timer action within `LimitTime` of its last charge, a
-    /// once-per-chase action charged before; inferred from the field names
-    /// and consistent with the official counts).
+    /// Charge a fine and publish it, then any heat change it causes. With
+    /// `limit`, a fine inside its action's limiter is dropped without output
+    /// (content `FineLimit`: a Timer action within `LimitTime` of its last
+    /// charge, a once-per-chase action charged before). This is the
+    /// pursuit's own limiter, for callers without a tracker (the client
+    /// reports of [`host`] and the activation's top-ups); an offence the
+    /// racer's [`tracker::Tracker`] passed went through the client's one
+    /// per-racer limiter already ([`Self::detected`]).
     fn charge_and_publish(
         &mut self,
         action: Action,
         amount: i32,
+        limit: bool,
         out: &mut Vec<Output>,
     ) -> Result<(), Refused> {
         let fine = *self.rules.fine(action);
-        let limited = match fine.limit {
-            Limit::None => false,
-            Limit::OncePerChase => self.charged_once.contains(&action),
-            Limit::Timer => self
-                .last_fine
-                .get(&action)
-                .is_some_and(|&t| self.now - t < f64::from(fine.limit_time)),
-        };
+        let limited = limit
+            && match fine.limit {
+                Limit::None => false,
+                Limit::OncePerChase => self.charged_once.contains(&action),
+                Limit::Timer => self
+                    .last_fine
+                    .get(&action)
+                    .is_some_and(|&t| self.now - t < f64::from(fine.limit_time)),
+            };
         if limited {
             return Ok(());
         }
@@ -506,16 +514,34 @@ impl Pursuit {
     /// spotted above `SurrenderHeatLevelThreshold` activates it
     /// (BustingEnabled, TRACED 0x14466b42c).
     pub fn fine(&mut self, now: f64, action: Action, amount: i32) -> Result<Vec<Output>, Refused> {
-        self.atomically(|p| p.fine_now(now, action, amount))
+        self.atomically(|p| p.fine_now(now, action, amount, true))
     }
-    fn fine_now(&mut self, now: f64, action: Action, amount: i32) -> Result<Vec<Output>, Refused> {
+    /// An offence the racer's tracker passed through its limiter
+    /// ([`tracker::Event::Fine`]): charged as [`Self::fine`] without the
+    /// pursuit's own limiter (TRACED: onActionDetected runs the one
+    /// per-racer limiter 0x14462ca20 before fineAdd, 0x14463020c-0x144630248).
+    pub fn detected(
+        &mut self,
+        now: f64,
+        action: Action,
+        amount: i32,
+    ) -> Result<Vec<Output>, Refused> {
+        self.atomically(|p| p.fine_now(now, action, amount, false))
+    }
+    fn fine_now(
+        &mut self,
+        now: f64,
+        action: Action,
+        amount: i32,
+        limit: bool,
+    ) -> Result<Vec<Output>, Refused> {
         self.live()?;
         self.step(now)?;
         let mut out = self.advance_to(now)?;
         if self.phase == Phase::Ended {
             return Ok(out);
         }
-        self.charge_and_publish(action, amount, &mut out)?;
+        self.charge_and_publish(action, amount, limit, &mut out)?;
         if self.phase == Phase::Spotted && self.heat > self.threshold() {
             out.extend(self.activate_now(now, Activation::IgnoredSurrender)?);
         }
@@ -524,12 +550,20 @@ impl Pursuit {
 
     /// The surrender prompt (`updatePrompt` 0x14466cb40, TRACED) at the
     /// racer's speed `speed_mph` (None: no motion known, only the caps
-    /// apply): state 0 -> 1 below `start_speed_mph` with the deadline
-    /// `elapsed + min_prompt_time`; state 1 activates past the deadline
-    /// above `end_speed_mph`; `allowed_without_stopping` caps state 0 and
-    /// `allowed_total` the whole prompt (elapsed from the creation). Losing
-    /// sight in state <= 1 (state 3) and the re-sight activation are NOT
-    /// MODELLED (never in the 34 official episodes). Nothing once active.
+    /// apply), elapsed from the creation. First the state's cap
+    /// (0x14466cb69-0x14466cb9c): `allowed_without_stopping` (`+0x38`) in
+    /// state 0, `allowed_total` (`+0x3c`) in state 1, activating at
+    /// `elapsed >= cap`. Then the state's rule: state 0 -> 1 once
+    /// `elapsed >= delay_time` (`+0x30` SurrenderPromptDelayTime, `ja` skip
+    /// at 0x14466cd74; installed 0.0) and below `start_speed_mph` (strict,
+    /// squared speeds, 0x14466cdfb), with the deadline `elapsed +
+    /// min_prompt_time` (`+0x34`); state 1 activates at `elapsed >=
+    /// deadline` (`jb` skip at 0x14466cbc6) above `end_speed_mph` (strict,
+    /// 0x14466cc4d). Without a racer vehicle neither rule runs. Losing sight
+    /// in state <= 1 (state 3) and the re-sight activation are NOT MODELLED
+    /// (never in the 34 official episodes). Nothing once active. The
+    /// client's elapsed is a float32 sum of frame times; here it is the f64
+    /// difference from the creation.
     pub fn prompt(
         &mut self,
         now: f64,
@@ -552,22 +586,26 @@ impl Pursuit {
         }
         let elapsed = now - self.created;
         let speed = speed_mph.filter(|s| s.is_finite());
-        let due = match self.prompt {
-            _ if elapsed >= f64::from(prompt.allowed_total) => true,
-            PromptState::Waiting => {
-                if speed.is_some_and(|s| s < prompt.start_speed_mph) {
-                    self.prompt = PromptState::Shown {
-                        deadline: elapsed + f64::from(prompt.min_prompt_time),
-                    };
-                    false
-                } else {
-                    elapsed >= f64::from(prompt.allowed_without_stopping)
-                }
-            }
-            PromptState::Shown { deadline } => {
-                elapsed > deadline && speed.is_some_and(|s| s > prompt.end_speed_mph)
-            }
+        let cap = match self.prompt {
+            PromptState::Waiting => prompt.allowed_without_stopping,
+            PromptState::Shown { .. } => prompt.allowed_total,
         };
+        let due = elapsed >= f64::from(cap)
+            || match self.prompt {
+                PromptState::Waiting => {
+                    if elapsed >= f64::from(prompt.delay_time)
+                        && speed.is_some_and(|s| s < prompt.start_speed_mph)
+                    {
+                        self.prompt = PromptState::Shown {
+                            deadline: elapsed + f64::from(prompt.min_prompt_time),
+                        };
+                    }
+                    false
+                }
+                PromptState::Shown { deadline } => {
+                    elapsed >= deadline && speed.is_some_and(|s| s > prompt.end_speed_mph)
+                }
+            };
         if due {
             out.extend(self.activate_now(now, Activation::IgnoredSurrender)?);
         }
@@ -595,7 +633,7 @@ impl Pursuit {
         // activate() reports the cause's actions with no amount; the first
         // fine of each (IsNoSurrender) tops the total up ([`Self::amount`]).
         for &action in cause.actions() {
-            self.charge_and_publish(action, 0, &mut out)?;
+            self.charge_and_publish(action, 0, true, &mut out)?;
         }
         Ok(out)
     }
@@ -701,7 +739,7 @@ impl Pursuit {
                         break;
                     };
                     self.next_periodic = Some(due + f64::from(self.rules.periodic_fine_time));
-                    self.charge_and_publish(Action::Periodic, 0, &mut out)?;
+                    self.charge_and_publish(Action::Periodic, 0, true, &mut out)?;
                 }
                 Phase::Cooldown { ends } if ends <= now => {
                     self.end(ends, Outcome::Evaded);

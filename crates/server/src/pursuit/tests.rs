@@ -435,11 +435,14 @@ fn mro_ep1_racing_activation_follows_the_official_order() {
 /// ref-mro TT020_nar: 7108 created at 95 with `values [5, 5, 7]` and topped
 /// up by RPC (IgnoredSurrender +405 at 2978.081 row 154839, Racing +0 at
 /// 2978.282); its cooldown at heat 5 lasts 20.0 s (2988.882 -> 3008.882).
-/// Here the heat floor 5 (above SurrenderHeatLevelThreshold) activates it
-/// at its creation (BustingEnabled, TRACED), so the top-up travels in the
-/// snapshot as for 6892: DIVERGENCE for 7108, 0.2 s early.
-/// 6892 was created already active: snapshot (0, 450), (9, 50), then Racing
-/// +0 as a fine.
+/// DIVERGENCE (UNTRACED, research note §11.13): the world loop creates
+/// every mode with `active: None`, and the heat floor 5 (above
+/// SurrenderHeatLevelThreshold) activates it at its creation (BustingEnabled,
+/// TRACED for E1026 ep3 and MRO ep2), so the IgnoredSurrender top-up
+/// travels in the snapshot 0.197 s early and no Racing +0 follows. The
+/// official order stays pinned in the ignored
+/// `tt020_7108_official_creation_order`. 6892 was created already active:
+/// snapshot (0, 450), (9, 50), then Racing +0 as a fine.
 #[test]
 fn tt020_instance_pursuits_follow_the_official_order() {
     let rules = rules();
@@ -449,7 +452,7 @@ fn tt020_instance_pursuits_follow_the_official_order() {
         2977.884,
         tt020,
         &[(ExcessiveSpeeding, 95)],
-        Some(Activation::Instance),
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -460,10 +463,6 @@ fn tt020_instance_pursuits_follow_the_official_order() {
                 entries: vec![(IgnoredSurrender, 405), (ExcessiveSpeeding, 95)],
             }),
             Output::Activated,
-            Output::Fine {
-                action: Racing,
-                amount: 0
-            },
         ]
     );
     let out = run(
@@ -474,7 +473,9 @@ fn tt020_instance_pursuits_follow_the_official_order() {
             (2981.783, Step::Fine(WrongWayDriving, 5)),
             (2986.984, Step::Fine(WrongWayDriving, 5)),
             (2988.182, Step::Fine(ExcessiveSpeeding, 135)),
-            // 10.8 s after the creation's Racing +0: past its 10 s limit.
+            // Racing's first fine: the IsNoSurrender top-up to 500 is
+            // already reached, so it adds 0 (official: +50 after the
+            // activation's Racing +0; DIVERGENCE with the creation above).
             (2988.682, Step::Fine(Racing, 50)),
             (2988.882, Step::LostSight),
         ],
@@ -494,7 +495,8 @@ fn tt020_instance_pursuits_follow_the_official_order() {
         &[3008.882],
         0.1,
     );
-    assert_eq!(p.total_fine(), 95 + 405 + 5 + 5 + 135 + 50);
+    // Official 7108 total: 95 + 405 + 5 + 5 + 135 + 50 = 695.
+    assert_eq!(p.total_fine(), 95 + 405 + 5 + 5 + 135);
 
     let (_, created) = Pursuit::create(
         rules.clone(),
@@ -813,12 +815,12 @@ fn a_mode_above_heat_one_is_created_active_with_its_replayed_snapshot() {
         ]
     );
     assert_eq!((p.state(), p.total_fine()), (State::Active, 500));
-    // Racing remembered before ObeyingSpeedLimit still replays after it.
+    // MRO ep2: ObeyingSpeedLimit reported before the Racing trigger.
     let (_, out) = Pursuit::create(
         rules.clone(),
         579.451,
         free(&rules, 1),
-        &[(Racing, 0), (ObeyingSpeedLimit, 0)],
+        &[(ObeyingSpeedLimit, 0), (Racing, 0)],
         None,
     )
     .unwrap();
@@ -833,6 +835,28 @@ fn a_mode_above_heat_one_is_created_active_with_its_replayed_snapshot() {
             ],
         })
     );
+    // The replay walks the list in order (0x144634e10): Racing first tops
+    // the total up to 500, ObeyingSpeedLimit then adds its 50.
+    let (p, out) = Pursuit::create(
+        rules.clone(),
+        579.451,
+        free(&rules, 1),
+        &[(Racing, 0), (ObeyingSpeedLimit, 0)],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        out[0],
+        Output::Created(Snapshot {
+            values: [2, 0, 8],
+            entries: vec![
+                (IgnoredSurrender, 0),
+                (ObeyingSpeedLimit, 50),
+                (Racing, 500)
+            ],
+        })
+    );
+    assert_eq!(p.total_fine(), 550);
     let (p, out) = Pursuit::create(
         rules.clone(),
         823.681,
@@ -889,10 +913,130 @@ fn the_surrender_prompt_activates_on_the_traced_speed_rule() {
     // Slows below 20 at 2.0 s (deadline 6.0), speeds up past 30 at 8.0 s.
     let slowed = activated_at(&|t| Some(if (2.0..8.0).contains(&t) { 10.0 } else { 50.0 }));
     assert_eq!(slowed, Some(8.0));
-    // Above 30 before the deadline does not activate: 2.0 -> 6.0.
+    // Above 30 before the deadline does not activate: 2.0 -> 6.0, at the
+    // deadline itself (`jb` skip, so `elapsed >= deadline`).
     let early = activated_at(&|t| Some(if (2.0..3.0).contains(&t) { 10.0 } else { 50.0 }));
-    assert!((early.unwrap() - 6.05).abs() < 1e-6, "{early:?}");
+    assert!((early.unwrap() - 6.0).abs() < 1e-6, "{early:?}");
     // Stopped after the prompt: the 30 s total.
     let stopped = activated_at(&|t| Some(if t < 2.0 { 50.0 } else { 0.0 }));
     assert!((stopped.unwrap() - 30.0).abs() < 1e-6, "{stopped:?}");
+}
+
+/// updatePrompt checks the state's cap before its rule
+/// (0x14466cb69-0x14466cb9c): a racer slowing below 20 mph in the frame
+/// at the 25 s state-0 cap activates there instead of getting the prompt;
+/// in state 1 only the 30 s total caps. State 0 -> 1 waits for
+/// SurrenderPromptDelayTime (`+0x30`, 0x14466cd64-0x14466cd74).
+#[test]
+fn the_prompt_checks_its_cap_first_and_waits_for_its_delay() {
+    let rules = rules();
+    let create = || {
+        Pursuit::create(rules.clone(), 0.0, free(&rules, 0), &[(Speeding, 50)], None)
+            .unwrap()
+            .0
+    };
+    let prompt = prompt_rules();
+    let mut p = create();
+    assert!(p.prompt(24.95, Some(50.0), &prompt).unwrap().is_empty());
+    assert!(
+        p.prompt(25.0, Some(10.0), &prompt)
+            .unwrap()
+            .contains(&Output::Activated)
+    );
+    // Shown at 24.0: the 25 s cap no longer applies; the deadline 28.0
+    // with the racer above 30 mph activates.
+    let mut p = create();
+    assert!(p.prompt(24.0, Some(10.0), &prompt).unwrap().is_empty());
+    assert!(p.prompt(25.0, Some(50.0), &prompt).unwrap().is_empty());
+    assert!(
+        p.prompt(28.0, Some(50.0), &prompt)
+            .unwrap()
+            .contains(&Output::Activated)
+    );
+    // A 5 s delay: slow at 2.0 shows nothing; slow at 5.0 shows the prompt
+    // (deadline 9.0).
+    let delayed = nfs_content::pursuit::Prompt {
+        delay_time: 5.0,
+        ..prompt
+    };
+    let mut p = create();
+    assert!(p.prompt(2.0, Some(10.0), &delayed).unwrap().is_empty());
+    assert!(p.prompt(5.0, Some(10.0), &delayed).unwrap().is_empty());
+    assert!(p.prompt(8.9, Some(50.0), &delayed).unwrap().is_empty());
+    assert!(
+        p.prompt(9.0, Some(50.0), &delayed)
+            .unwrap()
+            .contains(&Output::Activated)
+    );
+}
+
+/// An offence the racer's tracker passed is charged without the pursuit's
+/// own limiter (the client has one limiter per racer, in the tracker): a
+/// VehicleCollision remembered at the creation and detected 3 s later is
+/// charged, where the pursuit's limiter would still refuse it.
+#[test]
+fn a_detected_offence_skips_the_pursuits_own_limiter() {
+    let rules = rules();
+    let create = || {
+        Pursuit::create(
+            rules.clone(),
+            0.0,
+            free(&rules, 0),
+            &[(VehicleCollision, 0), (Speeding, 0)],
+            None,
+        )
+        .unwrap()
+        .0
+    };
+    let collision = Output::Fine {
+        action: VehicleCollision,
+        amount: rules.fine(VehicleCollision).amount,
+    };
+    assert!(create().fine(3.0, VehicleCollision, 0).unwrap().is_empty());
+    assert_eq!(
+        create().detected(3.0, VehicleCollision, 0).unwrap()[0],
+        collision
+    );
+}
+
+/// The official 7108 creation order (ref-mro, IgnoredSurrender row 154839): created
+/// inactive with only (10, 95) at `values [5, 5, 7]`, then the activation,
+/// IgnoredSurrender +405 and Racing +0 as RPC fines. UNTRACED what keeps
+/// it inactive at its creation while 6892 (also heat 5) was created active
+/// (research note §11.13); the rules here activate it at once, so this
+/// stays ignored until that is traced.
+#[test]
+#[ignore = "DIVERGENCE: 7108's inactive creation above the surrender threshold is untraced"]
+fn tt020_7108_official_creation_order() {
+    let rules = rules();
+    let tt020 = HeatRange::new(5, 7).unwrap();
+    let (mut p, created) = Pursuit::create(
+        rules.clone(),
+        2977.884,
+        tt020,
+        &[(ExcessiveSpeeding, 95)],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        created,
+        [Output::Created(Snapshot {
+            values: [5, 5, 7],
+            entries: vec![(ExcessiveSpeeding, 95)],
+        })]
+    );
+    assert_eq!(
+        p.activate(2978.081, Activation::Instance).unwrap(),
+        [
+            Output::Activated,
+            Output::Fine {
+                action: IgnoredSurrender,
+                amount: 405
+            },
+            Output::Fine {
+                action: Racing,
+                amount: 0
+            },
+        ]
+    );
 }

@@ -744,9 +744,11 @@ impl PlayerListener {
                         &mut out,
                     )?;
                     lane.referenced.extend(cops.iter().copied());
-                    // The plb's road query runs from the next frame with
-                    // that frame's elapsed time (an entity update per
-                    // frame), not from zero.
+                    // The plb's road query counts its frames from here.
+                    // With the racer's speed known in this tick the drive
+                    // loop above already ran the creation frame (elapsed
+                    // 0) and set this; it matters only when the speed was
+                    // unknown in this tick (no world-loop test covers it).
                     racer.driven = Some(now);
                     tracing::info!(pursued, "illegalactivityplb created on a sighting");
                 }
@@ -812,7 +814,7 @@ impl PlayerListener {
                     if *p != pursued || session.finished() {
                         continue;
                     }
-                    match session.decide(now, |q, now| q.fine(now, action, passed)) {
+                    match session.decide(now, |q, now| q.detected(now, action, passed)) {
                         Ok(frame) => {
                             if let Some(result) = frame.result {
                                 finished = Some((pursued, result));

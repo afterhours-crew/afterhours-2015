@@ -616,6 +616,19 @@ fn escape_rep_follows_the_traced_formula() {
     }
 }
 
+/// The traced Rep converts the integer difference `total - L[e - 1]`
+/// (0x144569640-0x144569652), not each side: above 2^24 the two differ.
+/// Constructed levels: 20,000,001 is not a float32, the difference 1 is.
+#[test]
+fn escape_rep_converts_the_integer_difference() {
+    let mut r = rules();
+    r.heat_levels = vec![20_000_001, 20_000_003];
+    r.rep_per_heat = vec![0, 1000];
+    assert_eq!(r.escape_rep(1, 20_000_002), 500);
+    assert_eq!(r.escape_rep(1, 20_000_001), 0);
+    assert_eq!(r.escape_rep(1, 20_000_003), 1000);
+}
+
 /// Installed prompt thresholds and the plb's road query (gated on
 /// `AFTERHOURS_GAME_DIR`): EscapeGameModeState #20 and illegalactivityplb
 /// #34 with Float #20 = 70.0 on its speed override.

@@ -349,8 +349,12 @@ impl Rules {
     /// `base = R[e - 1]` (0 at `e = 0`); past the levels table it is `base`;
     /// otherwise `base + trunc((R[e] - base) * frac)` with `frac =
     /// clamp((total - L[e - 1]) / (L[e] - L[e - 1]), 0, 1)` in float (`L[-1]`
-    /// read as 0). Official checks: E1026 ep3 heat 2, 810 -> 379; drag ep4
-    /// heat 4, 23,040 -> 5,000.
+    /// read as 0). The total is the tracker's 32-bit integer (`+0x1d4`) and
+    /// every difference is taken in 32-bit integers before its conversion
+    /// (`sub eax, r10d; cvtdq2ps`, 0x144569640-0x144569655): `(total -
+    /// L[e - 1]) / (L[e] - L[e - 1])`. A NaN fraction reads as 0 (`jb` on
+    /// an unordered compare, 0x14456965f). Official checks: E1026 ep3 heat
+    /// 2, 810 -> 379; drag ep4 heat 4, 23,040 -> 5,000.
     pub fn escape_rep(&self, heat: usize, total: i64) -> i32 {
         let (r, l) = (&self.rep_per_heat, &self.heat_levels);
         let e = heat.min(r.len() - 1);
@@ -359,9 +363,15 @@ impl Rules {
             return base;
         }
         let lo = if e == 0 { 0 } else { l[e - 1] };
-        let span = (l[e] - lo) as f32;
-        let frac = ((total as f32 - lo as f32) / span).clamp(0.0, 1.0);
-        base + ((r[e] - base) as f32 * frac) as i32
+        let span = l[e].wrapping_sub(lo) as f32;
+        let above = (total as i32).wrapping_sub(lo) as f32;
+        let frac = above / span;
+        let frac = if frac.is_nan() || frac < 0.0 {
+            0.0
+        } else {
+            frac.min(1.0)
+        };
+        base.wrapping_add((r[e].wrapping_sub(base) as f32 * frac) as i32)
     }
 }
 
