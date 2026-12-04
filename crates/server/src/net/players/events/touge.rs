@@ -32,34 +32,43 @@
 //! 119..123 map onto [13], [12], [10], [9], [11]), its chain ends at
 //! 1,803.238 s with no category update and field 11 (mirrored at 83) at
 //! 254.281, and the results at 1,803.444 s, which delete 459, present
-//! [12] 19,108 = 18,854.359 + 254.281: the open chain, banked. In 7 of the
-//! decode's 8 results (5 drift contests, 3 touges) the results' [12] less
-//! the last replicated field 120 matches field 11 at the chain's end
-//! within 1 (contest 4613 5,060.1 for 5,060.198; 4020 490.0 for 490.122;
-//! 2983 5,066.1 for 5,066.198; 6241 256.1 for 256.163; 7679 894.3 for
-//! 895.123; touge 2423 2,203.0 for 2,203.098), while field 3 does not
-//! (697.223 at 4613, 150.396 at 4020). The eighth does not match: drift
-//! contest results 1428 (235.943 s, style logic 781 deleted in that frame)
-//! present [12] 19,120, 1,978.461 over field 120's 17,141.539 (last
-//! replicated at 228.533 s), against field 11 1,344.283 (final at
-//! 235.336 s), 634.2 more, while a new drift was building at the finish
-//! (field 3 back up to 145.24 at 235.834 s, field 14 false, field 11
-//! unchanged by it). So field 11 is not the banked value in general, only
-//! where no new drift builds at the finish; 1428's extra is not modelled
+//! [12] 19,108 = 18,854.359 + 254.281: the open chain, banked. The decode
+//! has 8 results: 3 touges (1298 above, 2423, 4020) and 5 drift contests
+//! (1428, 2983, 4613, 6241, 7679). In 7 of them the results' [12] less the
+//! last replicated field 120 matches field 11 at the chain's end within 1
+//! ([12] truncates): touges 1298 (above), 2423 2,203.0 for 2,203.098 and
+//! 4020 490.0 for 490.122; contests 4613 5,060.1 for 5,060.198, 2983
+//! 5,066.1 for 5,066.198, 6241 256.1 for 256.163 and 7679 894.3 for
+//! 895.123. Field 3 does not match (697.223 at 4613, 150.396 at 4020). The
+//! eighth does not match: drift contest results 1428 (235.943 s, style
+//! logic 781 deleted in that frame) present [12] 19,120, 1,978.461 over
+//! field 120's 17,141.539 (last replicated at 228.533 s), against field 11
+//! 1,344.283 (final at 235.336 s), 634.2 more. A new drift was building at
+//! its finish (field 3 back up to 145.24 at 235.834 s, field 14 false,
+//! field 11 unchanged by it), but that does not explain the extra: contest
+//! 7679 has the same shape and matches (its chain ends at 1,532.737 s with
+//! field 11 at 895.123, field 3 starts again at 1,533.037 s, 0.0 -> 0.595,
+//! with field 14 false and field 11 unchanged, and the results at
+//! 1,533.135 s present [12] 28,462 = floor(27,567.695 + 895.123), nothing
+//! of the new drift). So 1428 is an unexplained exception, not modelled
 //! (below). Field 11's meaning is observed from these values, not traced in
 //! the client.
 //!
 //! Not modelled (recorded):
-//! - A drift still building at the finish. Official drift contest results
-//!   1428 (drift-prestige) bank 634.2 more into [12] than the chain's
-//!   field 11 while a new drift builds (field 3 running, field 14 false,
-//!   field 11 not updated). Whether this host's retire of the native graph
-//!   banks such a drift, and how much, is neither traced nor checked: no
-//!   unit test or story case drives that shape (the constructed slide in
-//!   the tests is one chain, and `assert_chain_banks_field_11` checks only
-//!   it). An unchecked lead: field 11 grew by 4 x field 3's increments at
-//!   234.735-234.935 s, and 634.178 = 4 x 158.5, so the extra may be the
-//!   running drift times the combo multiplier.
+//! - Official drift contest results 1428 (drift-prestige) bank 634.2 more
+//!   into [12] than the chain's field 11, and why is not known. A new drift
+//!   was building at its finish (field 3 running, field 14 false, field 11
+//!   not updated), but contest 7679 had that shape too (field 3 at 0.595,
+//!   field 14 false) and banked exactly field 11, so the building drift is
+//!   not shown to be the cause. One visible difference: in 1428 field 3
+//!   only fell to 0.022 (235.136 s) and field 14 stayed true until
+//!   235.336 s, while in 7679 field 3 reached 0.0 in the frame field 14
+//!   went false; a minimum-drift threshold is another possibility. Neither
+//!   is traced or checked, and no unit test or story case drives a finish
+//!   like 1428's (the constructed slide in the tests is one chain, and
+//!   `assert_chain_banks_field_11` checks only it). An unchecked lead:
+//!   field 11 grew by 4 x field 3's increments at 234.735-234.935 s, and
+//!   634.178 = 4 x 158.5.
 //! - The holding trigger. This host enters the holding state in the frame of
 //!   the racer's final route checkpoint; officially the entry follows the
 //!   final Waypoints progress by 0.3-0.8 s (human: MRO run 1 241.343 ->
@@ -143,8 +152,8 @@
 //!   results (pres-run1 1,803.238 -> 1,803.444 s), so the native moment is
 //!   not traced; this host retires a copy at the timer with idle inputs. The
 //!   amount banked is observed for a single chain (field 11 at the chain's
-//!   end in 7 of 8 results, above; not with a new drift building at the
-//!   finish, results 1428); the native code that adds it is not traced.
+//!   end in 7 of 8 results, above; results 1428 bank more, unexplained);
+//!   the native code that adds it is not traced.
 //! - The DNF calls follow the deletion frame by one frame (officially the
 //!   same frame, MRO runs 4 and 5).
 //! - With crash recovery owning the human at the timer, the outro calls go
