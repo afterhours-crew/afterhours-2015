@@ -66,9 +66,10 @@ impl PlayerListener {
         let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {
             return Ok(());
         };
-        if progression.objective_delays.is_empty() {
+        if progression.objective_delays.is_empty() && progression.gated_delays.is_empty() {
             return Ok(());
         }
+        let definitions = progression.timer_definitions();
         let owners: Vec<_> = self
             .players
             .player_participants()
@@ -105,17 +106,19 @@ impl PlayerListener {
                 .saturating_sub(self.story_pending.len())
                 .saturating_sub(jobs.len());
             let due = timers.entry(participant).or_default().advance_from(
-                &progression.objective_delays,
+                &definitions,
                 loaded.generation(),
                 committed_ms,
                 world_ms,
                 |id| {
-                    restored
-                        .as_ref()?
-                        .branch(Branch::Main)
-                        .objectives()
-                        .get(&id)
-                        .copied()
+                    progression.timer_objective(id, |id| {
+                        restored
+                            .as_ref()?
+                            .branch(Branch::Main)
+                            .objectives()
+                            .get(&id)
+                            .copied()
+                    })
                 },
                 capacity,
             )?;

@@ -469,3 +469,72 @@ pub(crate) fn store_objective(snapshot: &mut Snapshot, id: u64, active: bool, co
         ]),
     );
 }
+
+/// A gated delay (installed outlaw01 `FMVGate`) times its objective only
+/// while the gate is open: the objective active and the opener completed.
+/// Until the opener completes the timer never arms; once it does, the
+/// delay runs its full duration from that generation.
+#[test]
+fn a_gated_delay_runs_only_once_its_opener_is_completed() {
+    use nfs_content::progression::delays::{Delay, GatedDelay};
+    // The fixture's one main objective (30) is the gated one; validation
+    // refuses a plain-delayed objective, an unknown or non-main opener and
+    // the objective as its own opener.
+    let (objective, opener) = (30, 20);
+    let gated = GatedDelay {
+        objective,
+        opener,
+        duration: std::time::Duration::from_secs(180),
+    };
+    let content = Content::from_json(&combined()).unwrap();
+    let delayed = content
+        .clone()
+        .with_objective_delays(vec![Delay {
+            objective,
+            duration: std::time::Duration::from_secs(5),
+        }])
+        .unwrap();
+    assert!(delayed.with_gated_delays(vec![gated]).is_err());
+    for opener in [u64::MAX, 20, 30] {
+        let bad = GatedDelay { opener, ..gated };
+        assert!(content.clone().with_gated_delays(vec![bad]).is_err());
+    }
+    let mut content = content;
+    content.gated_delays = vec![gated];
+    assert_eq!(
+        content
+            .timer_definitions()
+            .iter()
+            .map(|d| (d.objective, d.duration.as_secs()))
+            .collect::<Vec<_>>(),
+        [(objective, 180)]
+    );
+    let state = |opener_completed: bool| {
+        move |id: u64| {
+            Some(Objective {
+                active: id == objective,
+                completed: id == opener && opener_completed,
+            })
+        }
+    };
+    let definitions = content.timer_definitions();
+    let mut timers = timers::State::default();
+    let mut due = |generation, now, done| {
+        timers
+            .advance(
+                &definitions,
+                generation,
+                now,
+                |id| content.timer_objective(id, state(done)),
+                4,
+            )
+            .unwrap()
+    };
+    // The gate stays shut: 1,000 s after activation the timer has not run.
+    assert!(due(1, 0, false).is_empty());
+    assert!(due(1, 1_000_000, false).is_empty());
+    // The opener completes (a new generation): due 180 s from then.
+    assert!(due(2, 1_100_000, true).is_empty());
+    assert!(due(2, 1_279_999, true).is_empty());
+    assert_eq!(due(2, 1_280_000, true), [objective]);
+}

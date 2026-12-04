@@ -253,6 +253,9 @@ pub struct Content {
     /// Explicitly selected authored main-objective delays. Completion still
     /// goes through the account worker before any new objective is published.
     pub objective_delays: Vec<nfs_content::progression::delays::Delay>,
+    /// Selected objective delays behind a gate another objective's
+    /// completion opens (`messages::GATED_DELAYS`; outlaw01 `FMVGate`).
+    pub gated_delays: Vec<nfs_content::progression::delays::GatedDelay>,
     pub objective_results: Vec<nfs_content::progression::results::Completion>,
     /// Installed pursuit objective contracts (`progression::pursuits`).
     pub pursuit_completions: Vec<nfs_content::progression::pursuits::PursuitCompletion>,
@@ -328,6 +331,66 @@ impl Content {
         timers::validate(&delays, &self.catalog.objective_ids(Branch::Main))?;
         self.objective_delays = delays;
         Ok(self)
+    }
+    /// Attach gated delays: each names a distinct main objective that no
+    /// plain delay times, and a main opener. Call after
+    /// [`Self::with_objective_delays`].
+    pub fn with_gated_delays(
+        mut self,
+        gated: Vec<nfs_content::progression::delays::GatedDelay>,
+    ) -> Result<Self, Failure> {
+        let known = self.catalog.objective_ids(Branch::Main);
+        let mut ids: BTreeSet<u64> = self.objective_delays.iter().map(|d| d.objective).collect();
+        if gated.len() > 16
+            || gated.iter().any(|g| {
+                !known.contains(&g.objective)
+                    || !known.contains(&g.opener)
+                    || g.opener == g.objective
+                    || !ids.insert(g.objective)
+                    || g.duration > std::time::Duration::from_secs(4800)
+            })
+        {
+            return Err(Failure::ProfileConfig);
+        }
+        self.gated_delays = gated;
+        Ok(self)
+    }
+    /// Every timed objective, plain and gated, as delays. A gated delay's
+    /// objective counts as active only once its opener is completed
+    /// ([`Self::timer_objective`]).
+    pub(crate) fn timer_definitions(&self) -> Vec<nfs_content::progression::delays::Delay> {
+        self.objective_delays
+            .iter()
+            .copied()
+            .chain(
+                self.gated_delays
+                    .iter()
+                    .map(|g| nfs_content::progression::delays::Delay {
+                        objective: g.objective,
+                        duration: g.duration,
+                    }),
+            )
+            .collect()
+    }
+    /// The timer's view of `id`: a gated delay's objective is active only
+    /// while its gate is open, which the opener's completion opens and the
+    /// objective's own completion closes (installed outlaw01 PropertyGate
+    /// #19). INFERRED: the gate is read from the stored opener completion,
+    /// so a session restored with the opener already completed runs the
+    /// delay from its first tick; officially the gate opens on the opener's
+    /// in-session completion edge (Manu Easy: FMVGate active at login,
+    /// StyleFMV01 completed at 122.981 s, the delay's invitation at
+    /// 303.001 s); a restored open gate is untraced.
+    pub(crate) fn timer_objective(
+        &self,
+        id: u64,
+        objective: impl Fn(u64) -> Option<Objective>,
+    ) -> Option<Objective> {
+        let mut state = objective(id)?;
+        if let Some(g) = self.gated_delays.iter().find(|g| g.objective == id) {
+            state.active &= objective(g.opener)?.completed;
+        }
+        Some(state)
     }
     pub fn with_chapter_notifications(
         mut self,
@@ -522,6 +585,7 @@ impl Content {
             collectibles: None,
             activities: None,
             objective_delays: Vec::new(),
+            gated_delays: Vec::new(),
             objective_results: Vec::new(),
             pursuit_completions: Vec::new(),
             garage_composite: None,

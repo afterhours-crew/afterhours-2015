@@ -1039,6 +1039,9 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         Ok::<_, nfs_content::Error>(all)
                     },
                 );
+                let gated_delays = index.objective_gated_delays(
+                    &nfs_server::messages::GATED_DELAYS.into_iter().collect(),
+                );
                 let (narrative_events, result_objectives) =
                     nfs_server::event_logic::request::OPENING_STORY_EVENTS
                         .into_iter()
@@ -1139,7 +1142,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     collectibles,
                     activities,
                     keepers,
-                    objective_delays,
+                    (objective_delays, gated_delays),
                     (objective_results, pursuit_completions),
                     (presence, pursuit),
                 ))
@@ -1160,12 +1163,16 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     collectibles,
                     activities,
                     keepers,
-                    objective_delays,
+                    (objective_delays, gated_delays),
                     (objective_results, pursuit_completions),
                     (presence, pursuit),
                 )) => {
                     let objective_delays = objective_delays.map_err(|error| {
                         tracing::error!(%error,"authored story timers unavailable");
+                        Failure::ProfileConfig
+                    })?;
+                    let gated_delays = gated_delays.map_err(|error| {
+                        tracing::error!(%error,"authored gated story timers unavailable");
                         Failure::ProfileConfig
                     })?;
                     let objective_results = objective_results.map_err(|error| {
@@ -1181,6 +1188,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                             (*current)
                                 .clone()
                                 .with_objective_delays(objective_delays)?
+                                .with_gated_delays(gated_delays)?
                                 .with_objective_results(objective_results)?,
                         ));
                     }

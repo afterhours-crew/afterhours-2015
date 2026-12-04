@@ -20,8 +20,9 @@
 //! report's tick.
 //!
 //! NOT MODELLED: the client's logic events on the mode (the surrender
-//! request) are not claimed yet; the finished pursuit is not reported to the
-//! progression and the busted withdrawal is not taken from the bank.
+//! request) are not claimed yet. A finished pursuit completes the story
+//! objectives its result satisfies; its REP, feedback messages and the
+//! busted withdrawal from the bank are not applied.
 use super::*;
 use crate::pursuit::{
     self,
@@ -146,6 +147,46 @@ impl PlayerListener {
         }
     }
 
+    /// Report a finished pursuit to the story: every pursuit objective its
+    /// result completes (`Content::pursuit_objectives`, contracts compiled
+    /// at start) is completed through the account worker, like an elapsed
+    /// delay. Only a participant this connection owns is reported.
+    ///
+    /// NOT MODELLED: the busted withdrawal from the bank
+    /// (`pursuitscoring_busted`, never observed on the wire), the result's
+    /// REP and the authored feedback messages (escaped, busted, too short).
+    fn report_pursuit(&mut self, finished: Option<(u16, pursuit::PursuitResult)>) {
+        let Some((pursued, result)) = finished else {
+            return;
+        };
+        let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {
+            return;
+        };
+        let Some(player_index) =
+            self.players
+                .runtime_index(HOST_SELECTOR as u8, self.persona, pursued)
+        else {
+            return;
+        };
+        let objectives = match progression.pursuit_objectives(&result, loaded) {
+            Ok(objectives) => objectives,
+            Err(error) => {
+                tracing::warn!(?error, "pursuit result not reported");
+                return;
+            }
+        };
+        for objective in objectives {
+            tracing::info!(objective, pursued, "pursuit result completes an objective");
+            self.story_pending
+                .push_back(crate::net::items::story::Request {
+                    participant: pursued,
+                    player_index: u32::from(player_index),
+                    progression: progression.clone(),
+                    action: crate::net::items::story::Action::Complete { objective },
+                });
+        }
+    }
+
     pub(in crate::net) fn disable_pursuit(&mut self) {
         self.pursuit.failed = true;
         self.pursuit.inputs.clear();
@@ -167,6 +208,7 @@ impl PlayerListener {
         let mut players = self.players.clone();
         let cops = self.pursuit_cops();
         let mut out = wire::Out::default();
+        let mut finished = None;
         let carriers;
         match &mut lane.session {
             None => {
@@ -195,7 +237,7 @@ impl PlayerListener {
                 carriers = created;
                 lane.session = Some((session, wire::Live::default(), pursued));
             }
-            Some((session, _, _)) => {
+            Some((session, _, pursued)) => {
                 let client: Vec<(f64, ClientInput)> = inputs
                     .iter()
                     .filter_map(|&(at, claim)| match claim {
@@ -213,6 +255,7 @@ impl PlayerListener {
                 }
                 if let Some(result) = &frame.result {
                     tracing::info!(?result, "pursuit finished");
+                    finished = Some((*pursued, *result));
                 }
                 carriers = frame.carriers;
             }
@@ -243,6 +286,7 @@ impl PlayerListener {
         }
         if out.records.is_empty() && out.calls.is_empty() && out.deleted.is_empty() {
             self.pursuit = lane;
+            self.report_pursuit(finished);
             return Ok(());
         }
         let entries = traffic::ai_entries(out.records, &[], out.calls, out.deleted)?;
@@ -252,6 +296,7 @@ impl PlayerListener {
         self.players = players;
         self.pursuit = lane;
         self.queue_entries(entries);
+        self.report_pursuit(finished);
         Ok(())
     }
 }

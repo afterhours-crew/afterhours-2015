@@ -136,12 +136,22 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
         (2_568_861_491_098_690_481, 120),
         (2_324_603_844_621_695_953, 120),
         (2_385_863_765_285_810_382, 900),
+        // outlaw01 Obj01/Obj02/Obj03 Delay; outlaw02 Obj01/Obj05/FMV Delay
+        // (#409, research note "Pursuit specification" section 5).
+        (2_820_477_066_109_024_165, 5),
+        (2_748_999_098_179_995_301, 60),
+        (2_795_448_027_163_298_105, 60),
+        (2_838_802_512_618_236_442, 120),
+        (2_698_846_870_108_984_457, 60),
+        (2_637_919_909_798_882_945, 30),
     ] {
         assert_eq!(duration(objective), Duration::from_secs(seconds));
     }
-    // The three direct invitations and the objectives whose activation
-    // sends them: build01 Obj01 Delay's successor, Obj05 Sprint and
-    // style01 StyleFMV01.
+    // The direct invitations and the objectives whose activation sends
+    // them: build01 Obj01 Delay's successor, Obj05 Sprint and style01
+    // StyleFMV01; outlaw01's two chases and OutlawFMV01, outlaw02's
+    // roadblock escape, drift trial and OutlawFMV02 (installed senders read
+    // 2026-12-04).
     let invitations = index
         .active_objective_messages(
             &ACTIVE_INVITATIONS
@@ -158,7 +168,19 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
     let normal = index.message_managers().unwrap().normal;
     assert!(sent.contains(&(25_623_918, 2_727_428_630_761_356_406, normal)));
     assert!(sent.contains(&(1_467_366_508, 2_805_556_753_615_123_311, normal)));
-    assert_eq!(sent.len(), 3);
+    let objectives: std::collections::BTreeSet<u64> =
+        invitations.iter().map(|i| i.objective).collect();
+    for objective in [
+        2_320_941_771_764_199_010,
+        2_816_389_300_434_692_546,
+        2_338_785_489_129_819_202,
+        2_566_646_229_725_851_176,
+        2_866_680_567_972_885_865,
+        2_808_749_161_719_485_658,
+    ] {
+        assert!(objectives.contains(&objective), "{objective}");
+    }
+    assert_eq!(sent.len(), 9);
     // The gated reminders: unconnected overrides, RandomFloat(1200, 1800),
     // gate = objective active and one of its invitations read.
     let reminders = index

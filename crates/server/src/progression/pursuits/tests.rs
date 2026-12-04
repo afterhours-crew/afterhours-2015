@@ -166,4 +166,32 @@ fn installed_pursuit_contracts_attach_to_the_installed_progression() {
         .map(|r| r.objective)
         .collect();
     assert_eq!(objectives, PURSUIT_OBJECTIVES.into_iter().collect());
+    // The outlaw timers the session runs, and FMVGate behind StyleFMV01's
+    // completion, attach to the same installed progression.
+    let mut delays = Vec::new();
+    for (chapter, ids) in crate::messages::runtime_story_delays() {
+        delays.extend(
+            installed
+                .index
+                .objective_delays(chapter, &ids.iter().copied().collect())
+                .unwrap(),
+        );
+    }
+    let gated = installed
+        .index
+        .objective_gated_delays(&crate::messages::GATED_DELAYS.into_iter().collect())
+        .unwrap();
+    let content = content
+        .with_objective_delays(delays)
+        .unwrap()
+        .with_gated_delays(gated)
+        .unwrap();
+    assert_eq!(
+        content
+            .gated_delays
+            .iter()
+            .map(|g| (g.objective, g.opener, g.duration.as_secs()))
+            .collect::<Vec<_>>(),
+        [(2_703_073_839_509_526_730, 2_805_556_753_615_123_311, 180)]
+    );
 }
