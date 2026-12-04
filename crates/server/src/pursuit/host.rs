@@ -35,11 +35,14 @@
 //!   amount is sometimes uplifted by 10 % or 25 % rounded to 5 (CopSmash
 //!   165 and 190 for 150): the near/far cop influence, which needs the
 //!   cops' distance from the host's own cop simulation; NOT MODELLED, the
-//!   base amount is used. Together the two choices put the offence fines
-//!   of drag ep2 100 above the official total (one spotted fine), drag ep4
-//!   185 below (uplifts) and MRO ep3 15 above (225 spotted, 210 uplift):
-//!   those three fixtures cannot match an exact `total_fine` with this
-//!   host.
+//!   base amount is used. A fine charged while spotted only shrinks the
+//!   activation top-up to 500 ([`Pursuit::activate`]) until the total
+//!   passes 500, so the spotted fines count only above that. Together the
+//!   two choices put the total of drag ep2 20 above the official one (520
+//!   before the `[36]`, no top-up, against the official 500), drag ep4 185
+//!   below (uplifts) and MRO ep3 210 below (its 275 spotted total is
+//!   topped up to 500 as officially; the uplifts remain): those three
+//!   fixtures cannot match an exact `total_fine` with this host.
 //! - Visibility: the client reports each cop that starts (TargetVisibility
 //!   selector 46 method 2) or stops (method 3) seeing the racer. The
 //!   cooldown starts `TimeHiddenUntilCooldown` (4.0 s) after no cop sees the
@@ -60,8 +63,16 @@
 //!   ep4 four calls, E1026 mode 985 two) names a participant that is not
 //!   the chased racer and then the null reference; its meaning is not
 //!   traced and no [`Report`] carries it (NOT MODELLED).
-//! - Re-spot: during cooldown, seeing time accumulates and the chase
-//!   resumes once it reaches `MinSpottedTime` (0.5 s); the official re-spots
+//! - Re-spot (INFERRED from one data point, and contradicted at the
+//!   maximum): during cooldown, seeing time accumulates and the chase
+//!   resumes once it reaches `MinSpottedTime` (0.5 s). Accumulation is
+//!   chosen from drag ep2's 52.202 re-spot alone (its continuous stretch
+//!   from 51.985 is 0.217 s, below the minimum). Drag ep4's 939.303
+//!   re-spot comes after 3.363 s of accumulated seeing time, past
+//!   `MaxSpottedTime` 3.0 (3.029 s counted per stretch from the m2 at
+//!   936.274), and its 957.801 re-spot after 3.026 s accumulated against
+//!   2.593 s continuous, so neither model fits both fixtures. The official
+//!   re-spots
 //!   come 0.2-1.0 s after the first report, a few up to 2.7 s, and drag
 //!   ep4's five (its silent cops removed as above) after 0.86-3.36 s of
 //!   seeing time, so the host re-spots there up to 2.9 s of seeing time
@@ -203,13 +214,22 @@ impl Host {
         self.spotted + self.seeing_since.map_or(0.0, |s| (now - s).max(0.0))
     }
     /// Follow a change into or out of cooldown, whoever decided it: the
-    /// seeing time restarts, from `now` if a cop already sees the racer.
+    /// seeing time restarts, from `now` if a cop already sees the racer. On
+    /// leaving a cooldown with no cop seeing (only a caller's re-spot through
+    /// [`Self::pursuit_mut`] can do that; the host re-spots on seeing time)
+    /// the hidden time restarts too, at the clock step that follows it, so
+    /// the next cooldown falls due
+    /// `TimeHiddenUntilCooldown` later instead of at the next clock step.
+    /// UNTRACED choice: no official re-spot came with nobody seeing.
     fn sync(&mut self, now: f64) {
         let cooling = self.pursuit.state() == State::Cooldown;
         if cooling != self.cooling {
             self.cooling = cooling;
             self.spotted = 0.0;
             self.seeing_since = (cooling && !self.seeing.is_empty()).then_some(now);
+            if !cooling && self.seeing.is_empty() {
+                self.hidden_since = now;
+            }
         }
     }
 
@@ -281,23 +301,50 @@ impl Host {
     }
 
     /// One host frame: every report received since the last frame at its
-    /// arrival time, in order, then the clock to `now`. Each output comes
-    /// with the time it was decided. All-or-nothing: a report out of order,
-    /// after `now` or refused leaves the host unchanged.
-    pub fn frame(
-        &mut self,
-        now: f64,
-        reports: &[(f64, Report)],
-    ) -> Result<Vec<(f64, Output)>, Refused> {
-        let mut next = self.clone();
-        let mut out = Vec::new();
-        for &(at, report) in reports {
-            let (produced, _) = next.report_now(at, report)?;
-            out.extend(produced.into_iter().map(|o| (at, o)));
+    /// arrival time, in order, then the clock to `now`. Each report is
+    /// applied on its own and all-or-nothing ([`Self::report`]): a refused
+    /// one (out of order, after `now`, a surrender once active, a cop past
+    /// [`MAX_COPS`]) changes nothing and the rest still apply. The result
+    /// has every output with the time it was decided and, per report in
+    /// input order, its [`Effect`] or why it was refused. Only a frame time
+    /// before the host's clock refuses the whole frame (nothing applied).
+    pub fn frame(&mut self, now: f64, reports: &[(f64, Report)]) -> Result<Frame, Refused> {
+        if !now.is_finite() || now < self.pursuit.now {
+            return Err(Refused::Time);
         }
-        out.extend(next.advance_now(now)?.into_iter().map(|o| (now, o)));
-        *self = next;
-        Ok(out)
+        let mut frame = Frame::default();
+        for &(at, report) in reports {
+            let result = if at > now {
+                Err(Refused::Time)
+            } else {
+                self.report(at, report)
+            };
+            frame.reports.push(result.map(|(produced, effect)| {
+                frame.outputs.extend(produced.into_iter().map(|o| (at, o)));
+                effect
+            }));
+        }
+        let produced = self.advance(now)?;
+        frame.outputs.extend(produced.into_iter().map(|o| (now, o)));
+        Ok(frame)
+    }
+}
+
+/// What one [`Host::frame`] did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Frame {
+    /// Every output with the time it was decided, in order.
+    pub outputs: Vec<(f64, Output)>,
+    /// Per report, in input order: its effect, or why it was refused.
+    pub reports: Vec<Result<Effect, Refused>>,
+}
+impl Frame {
+    /// The input indexes of the refused reports.
+    pub fn refused(&self) -> impl Iterator<Item = (usize, Refused)> + '_ {
+        self.reports
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| r.err().map(|e| (i, e)))
     }
 }
 

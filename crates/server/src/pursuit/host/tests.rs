@@ -57,17 +57,24 @@ fn run(host: &mut Host, end: f64, inputs: &[(f64, In)]) -> Vec<(f64, Output)> {
                 In::Vis(true, cop) => reports.push((t, Report::CopSees(cop))),
                 In::Vis(false, cop) => reports.push((t, Report::CopLost(cop))),
                 In::Activate(cause) => {
-                    out.extend(host.frame(t, &std::mem::take(&mut reports)).unwrap());
+                    out.extend(applied(host.frame(t, &std::mem::take(&mut reports))));
                     let produced = host.pursuit_mut().activate(t, cause).unwrap();
                     out.extend(produced.into_iter().map(|o| (t, o)));
                 }
             }
             next += 1;
         }
-        out.extend(host.frame(now, &reports).unwrap());
+        out.extend(applied(host.frame(now, &reports)));
         ms += 100;
     }
     out
+}
+
+/// A frame's outputs, every report applied.
+fn applied(frame: Result<Frame, Refused>) -> Vec<(f64, Output)> {
+    let frame = frame.unwrap();
+    assert_eq!(frame.refused().count(), 0, "{frame:?}");
+    frame.outputs
 }
 
 fn at(out: &[(f64, Output)], wanted: impl Fn(&Output) -> bool) -> Vec<f64> {
@@ -474,30 +481,105 @@ fn a_late_unseen_activation_cools_down_four_seconds_later() {
     );
 }
 
-/// A frame applies its reports at their arrival time; out of order or after
-/// the frame, nothing changes.
+/// A frame applies its reports at their arrival time, each on its own: a
+/// refused report (out of order, after the frame, a surrender once active)
+/// is named by its index and the rest still apply, with their effects.
 #[test]
-fn frames_apply_reports_at_arrival_and_refuse_bad_order() {
+fn frames_apply_reports_at_arrival_and_refuse_bad_ones_singly() {
     let mut h = host(free_roam(), &[]);
     h.pursuit_mut()
         .activate(0.2, Activation::NoSurrender)
         .unwrap();
-    let out = h
-        .frame(9.0, &[(0.3, Report::CopSees(1)), (5.1, Report::CopLost(1))])
+    let frame = h
+        .frame(
+            9.0,
+            &[
+                (0.3, Report::CopSees(1)),
+                (0.4, Report::SurrenderRequest),
+                (0.5, Report::Offence(Offence::ObjectSmash)),
+                (5.1, Report::CopLost(1)),
+            ],
+        )
         .unwrap();
+    assert_eq!(
+        frame.reports,
+        vec![
+            Ok(Effect::Applied),
+            Err(Refused::Phase),
+            Ok(Effect::Applied),
+            Ok(Effect::Applied)
+        ]
+    );
+    assert_eq!(
+        frame.refused().collect::<Vec<_>>(),
+        vec![(1, Refused::Phase)]
+    );
+    assert!(frame.outputs.contains(&(
+        0.5,
+        Output::Fine {
+            action: Action::ObjectSmash,
+            amount: 100
+        }
+    )));
     let cooling = |out: &[(f64, Output)]| at(out, |o| matches!(o, Output::CooldownStarted { .. }));
-    assert!(cooling(&out).is_empty(), "{out:?}");
-    assert!(cooling(&h.frame(9.0, &[]).unwrap()).is_empty());
-    assert_eq!(cooling(&h.frame(9.1, &[]).unwrap()), vec![9.1]);
+    assert!(cooling(&frame.outputs).is_empty(), "{frame:?}");
+    assert!(cooling(&applied(h.frame(9.0, &[]))).is_empty());
+    assert_eq!(cooling(&applied(h.frame(9.1, &[]))), vec![9.1]);
+    // Out of order and after the frame: refused singly, the others apply.
+    let frame = h
+        .frame(
+            10.0,
+            &[
+                (9.5, Report::CopSees(2)),
+                (9.2, Report::CopSees(3)),
+                (10.5, Report::CopSees(4)),
+                (9.6, Report::Offence(Offence::CopSmash)),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        frame.reports,
+        vec![
+            Ok(Effect::Applied),
+            Err(Refused::Time),
+            Err(Refused::Time),
+            Ok(Effect::Inactive)
+        ]
+    );
+    assert_eq!(h.seeing().iter().copied().collect::<Vec<_>>(), vec![2]);
+    // A frame before the host's clock applies nothing.
     let before = h.clone();
-    for bad in [
-        vec![(9.5, Report::CopSees(2)), (9.2, Report::CopSees(3))],
-        vec![(9.9, Report::CopSees(2)), (10.5, Report::CopSees(3))],
-    ] {
-        assert_eq!(h.frame(10.0, &bad).unwrap_err(), Refused::Time);
-        assert_eq!(h.seeing(), before.seeing());
-        assert_eq!(h.pursuit().state(), State::Cooldown);
-    }
+    assert_eq!(
+        h.frame(9.9, &[(9.9, Report::CopLost(2))]).unwrap_err(),
+        Refused::Time
+    );
+    assert_eq!(h.seeing(), before.seeing());
+}
+
+/// A caller's re-spot with nobody seeing restarts the hidden time: the next
+/// cooldown falls due 4 s after the first clock step that sees the re-spot,
+/// not at that step (an untraced
+/// choice, `Host::sync`).
+#[test]
+fn a_caller_respot_with_nobody_seeing_restarts_the_hidden_time() {
+    let mut h = host(free_roam(), &[]);
+    h.pursuit_mut()
+        .activate(0.2, Activation::NoSurrender)
+        .unwrap();
+    h.report(0.3, Report::CopSees(1)).unwrap();
+    h.report(1.0, Report::CopLost(1)).unwrap();
+    let cooling = |out: &[Output]| {
+        out.iter()
+            .any(|o| matches!(o, Output::CooldownStarted { .. }))
+    };
+    assert!(cooling(&h.advance(9.0).unwrap()));
+    assert_eq!(
+        h.pursuit_mut().respotted(10.0).unwrap(),
+        vec![Output::CooldownAborted]
+    );
+    assert!(!cooling(&h.advance(10.1).unwrap()));
+    assert!(!cooling(&h.advance(14.0).unwrap()));
+    assert!(cooling(&h.advance(14.1).unwrap()));
 }
 
 /// A refused report leaves the host unchanged (the machine's own
