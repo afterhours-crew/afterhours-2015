@@ -575,3 +575,89 @@ fn a_refusing_cop_starts_no_pursuit_but_cop_smash() {
         [Event::Start { .. }]
     ));
 }
+
+/// E1026 ep3 (mode 2386 created at 447.294 with the Racing snapshot
+/// `(16, 1, 500)`), from its official inputs (police-r6 trace
+/// `racing-hooning/out`: `reports-e1026.txt`, `facing-e1026.txt`,
+/// `fines-ref-e1026.txt`). Race 2115 runs, so Racing is polled; cop 1115
+/// has soft-chased since 432.579 (dispatch S2) and faces away from racer
+/// 362 at every poll of plb 2314 until 440.193 (S3: refusing). Plb 2314
+/// (first report 436.579) polls Racing at its first re-poll: the limiter
+/// passes it, the refusal starts nothing, and the 10 s slot is set. 1115's
+/// reports stop at 440.910, the plb goes, and plb 2352 (1214's report at
+/// 442.170) polls every 0.5 s with every cop facing while the limiter
+/// refuses Racing: the tenth poll, 5.0 s after the enable, starts the
+/// pursuit, naming 1115 (official: plb row 442.294, mode row 447.294, 5.000
+/// s apart). A Racing at the enable's own evaluation (the plain reading of
+/// the plb graph) would start it at the ninth poll, 0.5 s early, so this is
+/// a second fit for the INFERRED first-poll rule (module docs), independent
+/// of the six plb-to-first-Racing gaps. The racer stays below the 70 mph
+/// override here, as the official racer's host-frame speed until after the
+/// creation (official Speeding fine at +0.201).
+#[test]
+fn e1026_ep3_starts_on_racing_once_the_refused_first_plbs_limiter_slot_runs_out() {
+    let reports: [(f64, u16); 19] = [
+        (436.579, 1115),
+        (437.446, 1115),
+        (438.319, 1115),
+        (439.186, 1115),
+        (440.043, 1115),
+        (440.910, 1115),
+        (442.170, 1214),
+        (442.514, 1115),
+        (443.388, 1115),
+        (443.515, 1214),
+        (444.248, 1115),
+        (444.389, 1214),
+        (445.119, 1115),
+        (445.255, 1214),
+        (445.979, 1115),
+        (446.187, 1214),
+        (446.851, 1115),
+        (447.052, 1214),
+        (447.918, 1214),
+    ];
+    let world = World {
+        racing: true,
+        ..World::on_road(20.0)
+    };
+    let mut t = tracker();
+    let mut events = Vec::new();
+    let mut next = 0;
+    let mut ms = 436_550_i64;
+    while ms <= 447_400 {
+        let now = ms as f64 / 1000.0;
+        while next < reports.len() && reports[next].0 <= now + 1e-9 {
+            let (at, cop) = reports[next];
+            events.extend(t.sighting(at, cop).into_iter().map(|e| (now, e)));
+            next += 1;
+        }
+        // 1115 faces the racer from plb 2314's poll at 440.193 on.
+        t.set_refusing(if now < 440.193 {
+            BTreeSet::from([1115])
+        } else {
+            BTreeSet::new()
+        });
+        events.extend(t.drive(now, 0.05, &world).into_iter().map(|e| (now, e)));
+        events.extend(t.update(now).into_iter().map(|e| (now, e)));
+        ms += 50;
+    }
+    let at = |wanted: fn(&Event) -> bool| -> Vec<f64> {
+        events
+            .iter()
+            .filter(|(_, e)| wanted(e))
+            .map(|(t, _)| (t * 1000.0).round() / 1000.0)
+            .collect()
+    };
+    assert_eq!(at(|e| *e == Event::PlbCreated), [436.6, 442.2]);
+    assert_eq!(at(|e| *e == Event::PlbDeleted), [441.95]);
+    let starts: Vec<_> = events
+        .iter()
+        .filter_map(|(now, e)| match e {
+            Event::Start { cop, reason, .. } => Some(((now * 1000.0).round(), *cop, *reason)),
+            _ => None,
+        })
+        .collect();
+    // The tenth poll of plb 2352 (442.170 + 5.0) falls in the 447.2 tick.
+    assert_eq!(starts, [(447_200.0, 1115, Action::Racing)]);
+}

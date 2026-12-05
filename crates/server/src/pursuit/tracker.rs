@@ -74,11 +74,18 @@
 //!   #6 (AlwaysSend), whose In is the plb's OnEnabled and Delay #11 (0.5 s,
 //!   World time, its Out re-arming it on either result): Racing on every
 //!   0.5 s poll from the plb's enable while the racer counts as racing
-//!   ([`World::racing`]). INFERRED from the fit (6 of 6 plbs at +0.5 s,
-//!   none at +0): the enable's own evaluation does not fire, the first
-//!   Racing comes on the first re-poll. This contradicts the plain reading
-//!   of the graph (OnEnabled drives CompareBool #6's In directly, so the
-//!   enable's evaluation would fire) and rests on the fit alone. The
+//!   ([`World::racing`]). INFERRED from two fits: the enable's own
+//!   evaluation does not fire, the first Racing comes on the first re-poll.
+//!   Fit 1: 6 of 6 plb-to-first-Racing gaps at +0.5 s, none at +0. Fit 2
+//!   (police-r11 fix0): E1026 ep3's creation at 447.294 is the tenth poll of
+//!   plb 2352 (row 442.294), where plb 2314's refused first-re-poll Racing
+//!   (436.693 + 0.5, cop 1115 in a soft chase facing away) holds the 10 s
+//!   limiter; with a Racing at the enable the creation would come at the
+//!   ninth poll, 0.5 s early (test
+//!   `e1026_ep3_starts_on_racing_once_the_refused_first_plbs_limiter_slot_runs_out`).
+//!   The rule still contradicts the plain reading of the graph (OnEnabled
+//!   drives CompareBool #6's In directly, so the enable's evaluation would
+//!   fire); why the client's graph does not fire there is not traced. The
 //!   limiter's tie at exactly 10.000 s is decided by the f32 rounding of
 //!   the tracker clock, whose official origin and frame times are not
 //!   reproduced ([`Tracker::offence`]'s limiter; 10.0 and 10.5 s top-ups
