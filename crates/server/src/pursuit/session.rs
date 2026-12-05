@@ -259,6 +259,9 @@ pub struct Session {
     chasing: BTreeSet<u16>,
     /// The ChaseInterface drop-off over [`Self::chasing`].
     chase: Chase,
+    /// The cops the ChaseInterface dropped in this pursuit: their later
+    /// visibility reports are ignored and their sightings join nothing.
+    left: BTreeSet<u16>,
     /// The busting meter over the chasing cops.
     meter: Meter,
 }
@@ -284,6 +287,7 @@ impl Session {
             sequence: false,
             chasing: BTreeSet::from([start.cop]),
             chase: Chase::default(),
+            left: BTreeSet::new(),
             meter: Meter::default(),
         };
         let mut carriers = Vec::new();
@@ -429,6 +433,14 @@ impl Session {
 
     fn take(&mut self, at: f64, input: ClientInput, frame: &mut Frame) -> Result<Taken, Refused> {
         let report = match input {
+            // A cop the ChaseInterface dropped no longer counts as seeing
+            // (INFERRED from drag ep4: 4046 dropped at +36.993 reports
+            // method 2 at +37.044 and nothing after, and the pursuit still
+            // cools down at +390.796, so the host ignored that report).
+            ClientInput::Visibility {
+                method: 2,
+                participant,
+            } if self.left.contains(&participant) => return Ok(Taken::Ignored),
             ClientInput::Visibility {
                 method: 2,
                 participant,
@@ -556,7 +568,10 @@ impl Session {
     /// no fine (no CopJoin fine in the episode). Only while spotted or
     /// active outside cooldown (a cooldown's CopMap stays empty until the
     /// re-spot names the seeing cops); a cop already chasing changes
-    /// nothing.
+    /// nothing, and a cop the ChaseInterface dropped never rejoins
+    /// (INFERRED from drag ep4: 5391, dropped at +70.494, is reported
+    /// seeing the racer 38 more times from +88.576 and 5386, dropped at
+    /// +74.495, 29 times from +80.608; neither is on a later CopMap).
     pub fn join_cop(&mut self, now: f64, cop: u16) -> Result<Frame, Refused> {
         if self.mode_deleted {
             return Err(Refused::Ended);
@@ -565,6 +580,7 @@ impl Session {
         if !matches!(self.state(), State::Spotted | State::Active)
             || cop == self.pursued
             || self.chasing.contains(&cop)
+            || self.left.contains(&cop)
         {
             return Ok(frame);
         }
@@ -610,6 +626,7 @@ impl Session {
         for &cop in &dropped {
             let (outputs, _) = next.host.report(now, Report::CopRemoved(cop))?;
             next.chasing.remove(&cop);
+            next.left.insert(cop);
             frame.left.push(cop);
             next.mapped(now, outputs, &mut frame);
         }

@@ -637,6 +637,18 @@ fn the_chase_interface_drops_the_excess_cop_and_the_hidden_time_starts() {
         if ms == 18_900 {
             s.join_cop(now, 4355).unwrap();
         }
+        if ms == 21_000 {
+            // Dropped: its method 2 report counts for nothing (drag ep4
+            // 4046 at +37.044) and its sighting does not rejoin it.
+            let seen = ClientInput::Visibility {
+                method: 2,
+                participant: 4046,
+            };
+            let frame = s.frame(now, &[(now, seen)]).unwrap();
+            assert_eq!(frame.inputs, vec![Ok(Taken::Ignored)]);
+            carriers.extend(frame.carriers);
+            assert!(s.join_cop(now, 4046).unwrap().carriers.is_empty());
+        }
         // 4046 near the racer until the join, then past the excess
         // threshold; 4355 within Inner keeps the keep radius at 800 m.
         let far = if ms < 19_000 { 60.0 } else { 309.5 };
