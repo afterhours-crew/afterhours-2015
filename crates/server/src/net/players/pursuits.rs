@@ -162,11 +162,25 @@ pub(super) struct Lane {
     /// entry's abandon, a disable), newest last (bounded): a client call
     /// still in flight may name one ([`PlayerListener::pursuit_claims_rpc`]).
     deleted: std::collections::VecDeque<u16>,
+    /// Escape REP grants waiting for their time ([`ESCAPE_REP_DELAY`] after
+    /// the code 3): `(due, pursued, rep)`, oldest first (bounded).
+    escape_reps: std::collections::VecDeque<(f64, u16, i32)>,
     failed: bool,
 }
 
 /// Bound on [`Lane::deleted`].
 const MAX_DELETED: usize = 256;
+/// Bound on [`Lane::escape_reps`] (one per escape; escapes are seconds apart).
+const MAX_ESCAPE_REPS: usize = 8;
+/// The escape REP's delay after the code 3 (TRACED timing, 18 of 18 official
+/// escapes: the lone `s58` grant arrives 3.498-3.799 s after the code 3;
+/// E1026 rows 9769 -> 9987 +3.798 and 24604 -> 24793 +3.498, MRO 27991 ->
+/// 28201 +3.702, Manu 12601 -> 12788 +3.702; `police-r6-trace/bust-outlaw02/
+/// out/rep-rows.txt`). The earliest observed delay, on our 50 ms tick grid:
+/// the grant is queued on the first tick at or after the code 3 plus 3.5 s.
+/// Which object sends it is not traced; the spread of 0.3 s (one to three
+/// host frames) is not modelled.
+pub(super) const ESCAPE_REP_DELAY: f64 = 3.5;
 
 /// One racer's tracker and its pre-mode illegalactivityplb.
 #[derive(Clone, Debug)]
@@ -624,16 +638,36 @@ impl PlayerListener {
     /// code 3 at 194.691, then `s58` amount 100 alone at 198.489, row
     /// 9987), through the durable award queue like an activity's REP.
     /// Busted and surrendered pursuits pay none (no REP row follows their
-    /// outcomes in E1026, MRO). DIVERGENCE, timing NOT MODELLED: the
-    /// official grant comes 3.5-3.8 s after the code 3 (E1026 rows 9769 ->
-    /// 9987 +3.798 and 24604 -> 24793 +3.498, MRO 27991 -> 28201 +3.702,
-    /// Manu 12601 -> 12788 +3.702; `police-r6-trace/bust-outlaw02/out/
-    /// rep-rows.txt`), about when the evaded end row goes (3.6 s); here it
-    /// is queued in the outcome's frame. What sends it is not traced.
+    /// outcomes in E1026, MRO). Scheduled [`ESCAPE_REP_DELAY`] after the
+    /// code 3 (TRACED timing, 18 of 18) and queued by
+    /// [`Self::release_escape_reps`]; what sends it is not traced.
     fn credit_pursuit_rep(&mut self, pursued: u16, result: &pursuit::PursuitResult) {
         if result.outcome != pursuit::Outcome::Evaded || result.rep <= 0 {
             return;
         }
+        if self.pursuit.escape_reps.len() >= MAX_ESCAPE_REPS {
+            tracing::warn!(pursued, "escape REP not scheduled; schedule full");
+            return;
+        }
+        let due = result.ended + ESCAPE_REP_DELAY;
+        tracing::info!(pursued, rep = result.rep, due, "escape REP scheduled");
+        self.pursuit
+            .escape_reps
+            .push_back((due, pursued, result.rep));
+    }
+
+    /// Queue every scheduled escape REP whose time has come (in order).
+    fn release_escape_reps(&mut self, now: f64) {
+        while let Some(&(due, pursued, rep)) = self.pursuit.escape_reps.front() {
+            if due > now + 1e-9 {
+                break;
+            }
+            self.pursuit.escape_reps.pop_front();
+            self.queue_escape_rep(pursued, rep);
+        }
+    }
+
+    fn queue_escape_rep(&mut self, pursued: u16, rep: i32) {
         let Some(thresholds) = self
             .logic
             .as_deref()
@@ -655,18 +689,13 @@ impl PlayerListener {
             return;
         };
         let batch_id = self.scoring_state.batch_base | (1 << 19) | ordinal;
-        tracing::info!(
-            pursued,
-            rep = result.rep,
-            batch_id,
-            "escape REP credited to Total"
-        );
+        tracing::info!(pursued, rep, batch_id, "escape REP credited to Total");
         self.scoring_state
             .pending_awards
             .push_back(super::AwardRequest {
                 participant: pursued,
                 credit: nfs_services::reputation::Scores {
-                    total: result.rep,
+                    total: rep,
                     build: 0,
                     crew: 0,
                     outlaw: 0,
@@ -681,7 +710,7 @@ impl PlayerListener {
                     .map(u32::from),
                 event: None,
                 story: None,
-                grants: vec![super::scoring::Grant::rep(result.rep)],
+                grants: vec![super::scoring::Grant::rep(rep)],
             });
     }
 
@@ -873,11 +902,13 @@ impl PlayerListener {
         let Some(hosting) = self.pursuit_hosting() else {
             return Ok(());
         };
+        let seconds = |ms: u64| ms as f64 / 1000.;
+        let now = seconds(now_ms);
+        // A scheduled escape REP is owed whatever the lane does next.
+        self.release_escape_reps(now);
         if self.pursuit.failed || self.outbound.sections.len() >= MAX_PENDING {
             return Ok(());
         }
-        let seconds = |ms: u64| ms as f64 / 1000.;
-        let now = seconds(now_ms);
         let mut lane = self.pursuit.clone();
         let inputs = std::mem::take(&mut lane.inputs);
         let mut players = self.players.clone();

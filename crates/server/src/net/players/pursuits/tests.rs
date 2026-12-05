@@ -863,6 +863,56 @@ fn a_dropped_cop_that_only_a_cop_map_named_is_released() {
     assert!(held.contains(&cops[0]));
 }
 
+/// An escape's REP grant waits 3.5 s after the code 3 (TRACED timing, 18
+/// of 18 official escapes at +3.498 to +3.799 s; E1026 ep3 rows 24604 ->
+/// 24793 +3.498): nothing is queued in the outcome's frame or on any tick
+/// before code 3 + 3.5 s, one grant on the first tick at or after it, even
+/// though the end row (+3.6 s) has not deleted the mode yet. Before
+/// police-r9 the grant was queued in the outcome's frame.
+#[test]
+fn an_escape_rep_is_granted_three_and_a_half_seconds_after_the_code_3() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    listener.logic = Some(std::sync::Arc::new(
+        crate::garage_logic::GarageLogic::from_json_with_reputation(
+            &crate::garage_logic::tests::presentation_json(),
+            Some(nfs_services::reputation::Thresholds::new(vec![0, 5000]).unwrap()),
+        )
+        .unwrap(),
+    ));
+    trigger(&mut listener, 1_000, cops[0], pursued);
+    let mut outcome = None;
+    for t in (1_050..=120_000).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+        let ended = listener
+            .pursuit
+            .session
+            .as_ref()
+            .and_then(|(s, ..)| s.pursuit().result());
+        if outcome.is_none()
+            && let Some(result) = ended
+        {
+            assert_eq!(result.outcome, crate::pursuit::Outcome::Evaded);
+            assert_eq!(result.ended, t as f64 / 1000.);
+            outcome = Some(t);
+        }
+        let Some(code3) = outcome else {
+            assert!(listener.scoring_state.pending_awards.is_empty(), "at {t}");
+            continue;
+        };
+        let queued = listener.scoring_state.pending_awards.len();
+        if t < code3 + 3_500 {
+            assert_eq!(queued, 0, "at {t} ms, code 3 at {code3} ms");
+        } else {
+            assert_eq!(queued, 1, "at {t} ms, code 3 at {code3} ms");
+            assert_eq!(listener.scoring_state.pending_awards[0].credit.total, 100);
+            if t >= code3 + 4_000 {
+                break;
+            }
+        }
+    }
+    assert!(outcome.is_some());
+}
+
 /// An escape pays the CopFineTracker's Rep (TRACED `escape_rep`) as one
 /// REP grant on the Total keeper (E1026 ep1: `s58` 100 alone after code
 /// 3): CopSmash 150 topped up to 500 at the activation, heat 2, Rep 100.
