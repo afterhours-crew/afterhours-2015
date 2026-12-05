@@ -21,6 +21,11 @@ pub enum PoliceGoals {
     /// E1026 row 23014; E1026 ep4 one frame after, row 30049) and every
     /// chasing cop at a re-spot (outlaw-drag 875.982 row 44151).
     Chase(u16),
+    /// ChaseTargetGoal on a racer and LookForLawbreakersGoal `{0, true}`:
+    /// the dispatch manager's soft chase of a roaming or event AI racer
+    /// (E1026 row 22256: cop 1115 `Chase(t2100)` + `LFL(t0, t)` 0.114 s
+    /// after its Cops selector 11 request, police-r7 dispatch trace).
+    SoftChase(u16),
     /// SearchFindTargetGoal, SearchGotoGoal and LookForLawbreakersGoal
     /// `{target, flag false}`: every chasing cop at the cooldown
     /// (outlaw-drag rows 44062 and 49550, E1026 row 24064).
@@ -820,6 +825,16 @@ impl Players {
                     Update::ChaseTargetGoal,
                 ),
                 look(target, false),
+            ],
+            PoliceGoals::SoftChase(target) => vec![
+                (
+                    Initial::ChaseTargetGoal(Chase {
+                        allocation_serial: 0,
+                        target,
+                    }),
+                    Update::ChaseTargetGoal,
+                ),
+                look(0, true),
             ],
             PoliceGoals::Search(target) => vec![
                 (
@@ -1851,6 +1866,27 @@ mod tests {
             .set_ai_police_goals(1, 100, 1, PoliceGoals::Resume)
             .unwrap();
         assert_eq!(after.deleted, halted.goals);
+        // The dispatch soft chase: E1026 row 22256, `Chase(t2100)` and
+        // `LFL(t0, t)`.
+        let soft = world
+            .set_ai_police_goals(1, 100, 1, PoliceGoals::SoftChase(racer))
+            .unwrap();
+        assert_eq!(soft.deleted, after.goals);
+        assert_eq!(
+            initial(&soft),
+            [
+                Initial::ChaseTargetGoal(Chase {
+                    allocation_serial: 15,
+                    target: racer
+                }),
+                Initial::LookForLawbreakersGoal(LookForLawbreakers {
+                    allocation_serial: 16,
+                    target: 0,
+                    flag: true
+                }),
+            ]
+        );
+        assert!(named(&soft));
     }
 
     #[test]

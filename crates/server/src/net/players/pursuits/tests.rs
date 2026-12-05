@@ -80,14 +80,22 @@ fn sightings_and_calls_on_the_pursuit_ghosts_are_claimed_by_role() {
         Some(Claim::Sighting { cop, pursued })
     );
     assert_eq!(claim(&players, &[], None, span(&report)), None);
+    // Selector 11 method 0 `[Cops, cop, vehicle]` is the dispatch
+    // manager's soft-chase request.
+    let soft = client(&[cops, cop, 999], 11, 0, 7);
+    assert_eq!(
+        claim(&players, &[cop], None, span(&soft)),
+        Some(Claim::SoftChase { cop, vehicle: 999 })
+    );
+    assert_eq!(claim(&players, &[], None, span(&soft)), None);
     // A session cop's other Cops reports are accepted without effect: a
     // sighting of a non-player, another method, and selector 0 method 8
-    // (`[Cops, cop]`, 39 argument bits) and selector 11.
+    // (`[Cops, cop]`, 39 argument bits) and selector 11's other methods.
     for other in [
         client(&[cops, cop, 999], 4, 0, 7),
         client(&[cops, cop, pursued], 4, 1, 7),
         client(&[cops, cop], 0, 8, 39),
-        client(&[cops, cop, 999], 11, 0, 7),
+        client(&[cops, cop, 999], 11, 1, 7),
     ] {
         assert_eq!(
             claim(&players, &[cop], None, span(&other)),
@@ -1010,4 +1018,83 @@ fn the_heat_cap_follows_the_completed_outlaw_threads() {
         let (session, ..) = listener.pursuit.session.as_ref().expect("a pursuit");
         assert_eq!(session.pursuit().heat(), heat, "{completed:?}");
     }
+}
+
+/// The dispatch manager's soft chase (`pursuit::dispatch` S2/S4; E1026
+/// cop 1115: Cops selector 11 `[Cops, 1115, 2134]` at 432.579 s, then
+/// `Chase(t2100)` + `LFL(t0, t)` at 432.693 s): a cop's request naming an
+/// AI racer's vehicle gives the cop the chase on that racer and the
+/// targetless LookForLawbreakers; once the racer is more than 800 m away the cop is
+/// released to the wander pair. The old lane dropped the request.
+#[test]
+fn a_soft_chase_request_chases_the_racer_until_the_racer_is_beyond_800_m() {
+    use crate::traffic_content::population::tests::racer_car;
+    use nfs_world::replication::{
+        Initial,
+        target_goal::{Chase, LookForLawbreakers},
+    };
+    let (mut listener, content, _, cops) = hosted(1);
+    let connection = HOST_SELECTOR as u8;
+    let (key, racer) = racer_car(
+        listener.traffic_population.as_ref().unwrap(),
+        &mut listener.players,
+        &content,
+        connection,
+        100,
+    );
+    let players = listener.players.clone();
+    let scene = players.objects().scene(COPS_SCENE).unwrap();
+    let request = client(&[scene, cops[0], racer.vehicle], 11, 0, 7);
+    assert!(listener.pursuit_claims_rpc(&players, span(&request)));
+    listener.advance_pursuit(1_000).unwrap();
+    assert!(
+        matches!(
+            cop_goals(&listener, cops[0])[..],
+            [
+                Initial::ChaseTargetGoal(Chase { target, .. }),
+                Initial::LookForLawbreakersGoal(LookForLawbreakers {
+                    target: 0,
+                    flag: true,
+                    ..
+                }),
+            ] if target == racer.participant
+        ),
+        "{:?}",
+        cop_goals(&listener, cops[0])
+    );
+    // The racer 900 m away (the cop is within 50 m of the origin).
+    let motion = nfs_world::replication::vehicle::chassis::Motion {
+        identity: 100f64.to_bits(),
+        revision: 2,
+        position: [0., 0., 950.],
+        quaternion: [0., 0., 0., 1.],
+        velocity: [0.; 3],
+        angular_velocity: [0.; 3],
+    };
+    let physics = motion
+        .encode(
+            [0.; 3],
+            &nfs_world::replication::vehicle::chassis::Controls::new(4).unwrap(),
+        )
+        .unwrap();
+    listener
+        .players
+        .set_ai_vehicle_physics(connection, 100, key, physics)
+        .unwrap();
+    listener.advance_pursuit(1_050).unwrap();
+    assert!(
+        matches!(
+            cop_goals(&listener, cops[0])[..],
+            [
+                Initial::WanderGoal(_),
+                Initial::LookForLawbreakersGoal(LookForLawbreakers {
+                    target: 0,
+                    flag: true,
+                    ..
+                }),
+            ]
+        ),
+        "{:?}",
+        cop_goals(&listener, cops[0])
+    );
 }

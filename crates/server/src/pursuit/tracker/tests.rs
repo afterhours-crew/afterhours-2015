@@ -543,3 +543,35 @@ fn hooning_fires_on_the_donut_crossing_and_every_two_seconds() {
     });
     assert_eq!(fines(&events, Action::Hooning), [19.0, 21.0, 23.0]);
 }
+
+/// startPursuit's facing check (`dispatch` S3): with the seeing cop in the
+/// refusing set, a trigger passes the limiter (its slot is set: a Racing
+/// repeat inside its Timer is refused even once the cop no longer
+/// refuses) and starts nothing; CopSmash is exempt (E1026 cop 1115:
+/// refused from 436.579 s, the pursuit at 447.294 s).
+#[test]
+fn a_refusing_cop_starts_no_pursuit_but_cop_smash() {
+    let mut t = tracker();
+    t.sighting(1.0, 9);
+    t.set_refusing(BTreeSet::from([9]));
+    assert!(t.offence(1.1, Action::Speeding, 0).is_empty());
+    assert!(!t.in_pursuit());
+    assert!(matches!(
+        t.offence(1.2, Action::CopSmash, 0).as_slice(),
+        [Event::Start {
+            reason: Action::CopSmash,
+            ..
+        }]
+    ));
+    let mut t = tracker();
+    t.sighting(1.0, 9);
+    t.set_refusing(BTreeSet::from([9]));
+    assert!(t.offence(1.1, Action::Racing, 0).is_empty());
+    t.set_refusing(BTreeSet::new());
+    // Racing's 10 s Timer slot was set by the refused trigger.
+    assert!(t.offence(1.2, Action::Racing, 0).is_empty());
+    assert!(matches!(
+        t.offence(1.3, Action::Speeding, 0).as_slice(),
+        [Event::Start { .. }]
+    ));
+}

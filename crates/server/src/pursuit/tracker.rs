@@ -97,18 +97,19 @@
 //!   (INFERRED: the donut's four and the burnout's two splitter paths
 //!   never gave duplicate same-time fines in 65 official Hooning fines).
 //!
+//! startPursuit's facing check (`dot(racer - cop, cop forward) > 1e-6`
+//! for actions other than 4 and 6) runs only for a cop in the
+//! CopDispatchManager's NonPursuitParticipants set at `pm+0x318` (link
+//! 0x546d019b): the cops in a soft chase ([`super::dispatch`] S2/S3, which
+//! the world loop passes as [`Tracker::set_refusing`]). INFERRED, not
+//! checked per creation: the six official Speeding creations with the cop
+//! behind (manu ep1/3/4/5/8, mro ep1) had cops outside that set.
+//!
 //! NOT MODELLED (untraced or without inputs): the host-run cop vision that
 //! also feeds the sighting callback for cops the client does not drive
 //! (E1026 r8760, plb 1686); tryStart's exclusion vector `[this+0x1c8]`
 //! (member hash 0x9e1c6488, a ParticipantSet published on
-//! escapegamemodechannel: who adds to it is not traced) and startPursuit's
-//! facing check (`dot(racer - cop, cop forward) > 1e-6` for actions other
-//! than 4 and 6), which runs only for a cop in the CopDispatchManager set
-//! at `pm+0x318` (link 0x546d019b): who adds to that set is not traced, and
-//! a blanket check contradicts six official Speeding creations with the cop
-//! behind (manu ep1/3/4/5/8, mro ep1), so the set is taken as empty and no
-//! facing check runs (E1026 ep3 then starts on the 437.193 poll, officially
-//! refused by the facing check until 447.294); the join path's effect
+//! escapegamemodechannel: who adds to it is not traced); the join path's effect
 //! (CopJoin); the siren blip after a refused trigger. INFERRED: the once-per-chase
 //! slots reset when a pursuit ends (the reset is not traced; the slot
 //! passes while it is `<= 0`, 0x14462ca87); the handle turns null when the
@@ -255,6 +256,9 @@ pub struct Tracker {
     /// The limiter's slots: the f32 clock of each action's last pass.
     last: BTreeMap<Action, f32>,
     once: BTreeSet<Action>,
+    /// The cops whose startPursuit refuses this racer now: the dispatch
+    /// manager's soft-chasing cops that do not face it ([`Self::set_refusing`]).
+    refusing: BTreeSet<u16>,
     now: f64,
 }
 
@@ -271,6 +275,7 @@ impl Tracker {
             remembered: Vec::new(),
             last: BTreeMap::new(),
             once: BTreeSet::new(),
+            refusing: BTreeSet::new(),
             now: f64::NEG_INFINITY,
         }
     }
@@ -279,6 +284,12 @@ impl Tracker {
     /// update removes it.
     pub fn seen(&self) -> impl Iterator<Item = Option<u16>> + '_ {
         self.seen.iter().map(|(cop, _)| *cop)
+    }
+    /// The cops whose startPursuit refuses this racer until the next call:
+    /// the dispatch manager's soft-chasing cops that do not face it
+    /// ([`super::dispatch`] S3).
+    pub fn set_refusing(&mut self, cops: BTreeSet<u16>) {
+        self.refusing = cops;
     }
     /// The plb lives (before or during a pursuit).
     pub fn plb(&self) -> bool {
@@ -461,6 +472,15 @@ impl Tracker {
         }
         self.remembered.push((action, passed, now));
         if !self.rules.fine(action).pursuit_trigger {
+            return Vec::new();
+        }
+        // startPursuit's facing check (TRACED, police-r7 dispatch): a
+        // soft-chasing cop that does not face the racer refuses every
+        // trigger but CopSmash and CopTakedown; the limiter slot stays set,
+        // the remembered fines stay, and nothing starts (E1026 cop 1115:
+        // refused from 436.579 s until 447.294 s).
+        if self.refusing.contains(&cop) && !matches!(action, Action::CopSmash | Action::CopTakedown)
+        {
             return Vec::new();
         }
         self.pursuit = true;

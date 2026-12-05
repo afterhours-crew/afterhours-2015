@@ -220,6 +220,18 @@ impl Population {
             .filter_map(|car| Some((car.cop?, car.anchor, car.velocity)))
             .collect()
     }
+    /// The live cops' participants with their position and forward axis at
+    /// the last advance (the dispatch manager's facing check).
+    pub fn cop_poses(&self) -> Vec<(u16, [f32; 3], [f32; 3])> {
+        self.cars
+            .values()
+            .filter_map(|car| Some((car.cop?, car.anchor, car.forward)))
+            .collect()
+    }
+    /// A car of this population (traffic or cop), by spawn key.
+    pub fn owns(&self, key: u64) -> bool {
+        self.cars.contains_key(&key)
+    }
     /// The spawn key of a live cop, for its goals.
     pub fn cop_key(&self, cop: u16) -> Option<u64> {
         self.cars

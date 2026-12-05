@@ -57,6 +57,38 @@ pub(crate) fn fill(
     placed
 }
 
+/// The key of [`racer_car`]: one the fixture's population never reaches.
+const RACER_KEY: u64 = 1 << 20;
+/// One plain AI car the population `p` does not own (a stand-in for a
+/// roaming rival), spawned into `world` beside `p`'s cars at
+/// `[0, 0, 50]`. Returns its key and ids.
+pub(crate) fn racer_car(
+    p: &Population,
+    world: &mut Players,
+    c: &Content,
+    connection: u8,
+    persona: u64,
+) -> (u64, ai::Ids) {
+    let mut other = p.clone();
+    other.police = 0;
+    other.next = RACER_KEY;
+    let mut changes = Changes::default();
+    let placement = Placement {
+        spline: 0,
+        persona: 0,
+        born: 0,
+        pose: vehicle::initialize::Pose {
+            position: [0., 0., 50.],
+            basis: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            origin: [0.; 3],
+        },
+    };
+    other
+        .spawn(world, connection, persona, c, placement, &mut changes)
+        .unwrap();
+    (RACER_KEY, changes.spawned.unwrap())
+}
+
 /// The fixture with its car's bundle as the police bundle and the Cops
 /// sub-level and Gameplay scene the pursuit ghosts need (Cops selector 12
 /// for the bind; four serializers on each for the ghosts' channels):

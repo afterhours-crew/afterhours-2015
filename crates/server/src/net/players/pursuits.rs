@@ -102,6 +102,23 @@
 //! fines, its activation top-up, the passed offences of the client's plb
 //! calls, the road query, the Racing poll and the joins, and the periodic
 //! fines.
+//!
+//! The dispatch manager ([`pursuit::dispatch`], police-r7 trace): every
+//! live cop has an entry (S1); a cop's Cops selector 11 request naming a
+//! roaming rival's vehicle is granted the soft chase `Chase(racer)` +
+//! LookForLawbreakers `{0, true}` (S2); a soft-chasing cop that does not
+//! face a human racer refuses that racer's triggers but CopSmash and
+//! CopTakedown (S3, the tracker's refusing set, set each tick and at the
+//! racer's first sighting); a soft chase whose racer's car is gone or more
+//! than 800 m from the cop is released to the wander pair (S4); the mode's
+//! creation and CopMaps hold their cops and its end releases them (S5).
+//! NOT MODELLED yet: S6 (the 400 m despawn of a free released cop: the
+//! traffic's own retirement and the pursuit's hold still decide, with the
+//! CONSTRUCTED pinned hold, [`Lane::held`]), S7 (spawn placement and the
+//! per-group cap: the CONSTRUCTED `Population::set_dispatch` stays) and the
+//! actor's flag_a write at a grant (officially true at E1026 row 22256;
+//! ours are created true). Grants run at the end of the tick, so a trigger
+//! in the grant's own tick is not yet refused (one 50 ms tick).
 use super::*;
 use crate::pursuit::{
     self,
@@ -119,6 +136,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The Cops sub-level's selector of the client's sighting report.
 const SIGHTING_SELECTOR: u16 = 4;
+/// The Cops sub-level's selector of the client's soft-chase request
+/// (E1026: 13 calls `[Cops, cop, vehicle]`, 7 argument bits).
+const SOFT_CHASE_SELECTOR: u16 = 11;
 /// Bound on the queued awards an escape adds to (the activity credits' bound).
 const MAX_QUEUED_AWARDS: usize = 64;
 
@@ -135,6 +155,12 @@ pub(super) enum Claim {
     Plb {
         pursued: u16,
         selector: u8,
+    },
+    /// Cops sub-level selector 11 method 0 `[Cops, cop, vehicle]`: the
+    /// dispatch manager's soft-chase request.
+    SoftChase {
+        cop: u16,
+        vehicle: u16,
     },
     /// A call on a pursuit ghost the session does not model.
     Dropped,
@@ -156,6 +182,11 @@ pub(super) struct Lane {
     pinned: BTreeSet<u16>,
     /// The cops on the pursuit's goal lists, with their current list.
     chasers: BTreeMap<u16, PoliceGoals>,
+    /// The dispatch manager's cop entries ([`pursuit::dispatch`]).
+    dispatch: pursuit::dispatch::Dispatch,
+    /// The cops the live mode holds in the dispatch manager (S5: added
+    /// once, released when the session ends).
+    moded: BTreeSet<u16>,
     inputs: Vec<(u64, Claim)>,
     /// Each player's illegal-activity record and its plb before a mode
     /// names it (the plb's ids move to the session at the trigger).
@@ -402,12 +433,21 @@ pub(super) fn claim(
         {
             return Some(Claim::Sighting { cop, pursued });
         }
+        // Selector 11 method 0 `[Cops, cop, vehicle]`: the dispatch
+        // manager's soft-chase request (`pursuit::dispatch` S2).
+        if selector == SOFT_CHASE_SELECTOR
+            && method == 0
+            && let &[_, _, vehicle] = refs.as_slice()
+        {
+            return Some(Claim::SoftChase { cop, vehicle });
+        }
         // The client's other Cops sub-level reports naming one of the
         // session's cops (nine fixtures: selector 0 methods 6, 7 and 8
-        // `[Cops, cop]`, selector 11 method 0 `[Cops, cop, vehicle]`, and
-        // sightings of non-players). NOT MODELLED: no official host answer
-        // to them is identified; they are accepted without effect.
-        return matches!(selector, 0 | SIGHTING_SELECTOR | 11).then_some(Claim::Dropped);
+        // `[Cops, cop]`, and sightings of non-players). NOT MODELLED: no
+        // official host answer to them is identified; they are accepted
+        // without effect.
+        return matches!(selector, 0 | SIGHTING_SELECTOR | SOFT_CHASE_SELECTOR)
+            .then_some(Claim::Dropped);
     }
     let live = live?;
     let role = live
@@ -451,6 +491,39 @@ pub(super) fn logic(
 }
 
 impl PlayerListener {
+    /// The racers a cop may soft-chase (`pursuit::dispatch` S2), by their
+    /// vehicle: every AI of this connection with a car that is neither a
+    /// traffic or cop car nor an event's AI opponent (keys from
+    /// `event_ai::KEY_START`): the roaming rivals, with their participant
+    /// and their car's reported position.
+    ///
+    /// NOT MODELLED: soft chases of an event's AI opponents. Officially
+    /// they are racers too, but the event's end removes their participants
+    /// in one step, which the world refuses while a cop's ChaseTargetGoal
+    /// names one. A roaming rival hands its car back at 800 m (the rivals'
+    /// HANDOVER_OUT) before its participant retires, so the release (S4)
+    /// comes first.
+    fn ai_racers(&self, players: &Players) -> BTreeMap<u16, (u16, [f32; 3])> {
+        let connection = HOST_SELECTOR as u8;
+        let traffic = self.traffic_population.as_ref();
+        let Ok(all) = players.ai_participants(connection, self.persona) else {
+            return BTreeMap::new();
+        };
+        all.into_iter()
+            .filter_map(|p| {
+                let (key, vehicle) = p.car?;
+                if traffic.is_some_and(|t| t.owns(key)) || key >= crate::event_ai::KEY_START {
+                    return None;
+                }
+                let at = players
+                    .ai_vehicle_physics(connection, self.persona, key)
+                    .and_then(|physics| physics.decode([0.; 3]))
+                    .ok()?
+                    .position;
+                Some((vehicle, (p.participant, at)))
+            })
+            .collect()
+    }
     /// The outlaw threads this connection's player has completed in its
     /// committed story ([`pursuit::OUTLAW_THREAD_COMPLETIONS`]); none
     /// without a save.
@@ -871,6 +944,7 @@ impl PlayerListener {
         self.pursuit.session = None;
         self.pursuit.referenced.clear();
         self.pursuit.pinned.clear();
+        self.pursuit.moded.clear();
         self.pursuit.chasers.clear();
         self.pursuit.inputs.clear();
         Ok(())
@@ -958,6 +1032,7 @@ impl PlayerListener {
             if !kept {
                 self.pursuit.referenced.clear();
                 self.pursuit.pinned.clear();
+                self.pursuit.moded.clear();
             }
             return;
         };
@@ -973,6 +1048,7 @@ impl PlayerListener {
                 if !kept {
                     self.pursuit.referenced.clear();
                     self.pursuit.pinned.clear();
+                    self.pursuit.moded.clear();
                 }
                 self.pursuit.chasers.clear();
             }
@@ -1041,6 +1117,48 @@ impl PlayerListener {
         for racer in lane.racers.values_mut() {
             racer.tracker.forget(&cops);
         }
+        // The dispatch manager (`pursuit::dispatch`): S1 entries for the
+        // live cops, S4 releases, and S3's refusing cops per racer.
+        let cop_poses: BTreeMap<u16, ([f32; 3], [f32; 3])> = self
+            .traffic_population
+            .as_ref()
+            .map(|p| p.cop_poses())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(cop, at, forward)| (cop, (at, forward)))
+            .collect();
+        let ai_racers = self.ai_racers(&players);
+        let racer_positions: BTreeMap<u16, [f32; 3]> = ai_racers.values().copied().collect();
+        lane.dispatch.retain(&cops);
+        for &cop in &cops {
+            lane.dispatch.add(cop);
+        }
+        let mut dispatch_goals: Vec<(u16, PoliceGoals)> = lane
+            .dispatch
+            .release(
+                |cop| cop_poses.get(&cop).map(|p| p.0),
+                |racer| racer_positions.get(&racer).copied(),
+            )
+            .into_iter()
+            .map(|cop| (cop, PoliceGoals::Resume))
+            .collect();
+        let refusing = |dispatch: &pursuit::dispatch::Dispatch, pursued: u16| -> BTreeSet<u16> {
+            let Some(&racer) = positions.get(&pursued) else {
+                return BTreeSet::new();
+            };
+            cop_poses
+                .iter()
+                .filter(|&(&cop, &(at, forward))| {
+                    dispatch.soft(cop) && !pursuit::dispatch::facing(racer, at, forward)
+                })
+                .map(|(&cop, _)| cop)
+                .collect()
+        };
+        for (&pursued, racer) in lane.racers.iter_mut() {
+            racer
+                .tracker
+                .set_refusing(refusing(&lane.dispatch, pursued));
+        }
         let mut tracked: Vec<(u16, Tracked)> = Vec::new();
         let mut client: Vec<(f64, ClientInput)> = Vec::new();
         for &(at, claim) in &inputs {
@@ -1049,14 +1167,27 @@ impl PlayerListener {
                 Claim::Sighting { cop, pursued }
                     if cops.contains(&cop) && participants.contains(&pursued) =>
                 {
-                    let racer = lane.racers.entry(pursued).or_insert_with(|| Racer {
-                        tracker: Tracker::new(hosting.rules.clone(), hosting.road),
-                        plb: wire::Live::default(),
-                        driven: None,
+                    let racer = lane.racers.entry(pursued).or_insert_with(|| {
+                        let mut tracker = Tracker::new(hosting.rules.clone(), hosting.road);
+                        tracker.set_refusing(refusing(&lane.dispatch, pursued));
+                        Racer {
+                            tracker,
+                            plb: wire::Live::default(),
+                            driven: None,
+                        }
                     });
                     let at = at.max(racer.tracker.now());
                     let events = racer.tracker.sighting(at, cop);
                     tracked.extend(events.into_iter().map(|e| (pursued, e)));
+                }
+                Claim::SoftChase { cop, vehicle } if cops.contains(&cop) => {
+                    let racer = ai_racers.get(&vehicle).map(|&(racer, _)| racer);
+                    if let Some(pursuit::dispatch::Goals::SoftChase(racer)) =
+                        lane.dispatch.request(cop, racer)
+                    {
+                        tracing::info!(cop, vehicle, racer, "soft chase granted");
+                        dispatch_goals.push((cop, PoliceGoals::SoftChase(racer)));
+                    }
                 }
                 Claim::Plb { pursued, selector } => {
                     let (Some(action), Some(racer)) =
@@ -1418,10 +1549,19 @@ impl PlayerListener {
                     Carrier::CreateMode(mode) => {
                         lane.referenced.insert(mode.cop);
                         lane.pinned.insert(mode.cop);
+                        // S5: the escape mode's add ends a soft chase.
+                        if lane.moded.insert(mode.cop) {
+                            lane.dispatch.mode_add(mode.cop);
+                        }
                     }
-                    Carrier::CopMap(map) => lane
-                        .referenced
-                        .extend(map.iter().copied().filter(|p| cops.contains(p))),
+                    Carrier::CopMap(map) => {
+                        for &cop in map.iter().filter(|p| cops.contains(p)) {
+                            lane.referenced.insert(cop);
+                            if lane.moded.insert(cop) {
+                                lane.dispatch.mode_add(cop);
+                            }
+                        }
+                    }
                     _ => {}
                 }
                 for &(_, who, goals) in steps.iter().filter(|(at, ..)| *at == n) {
@@ -1460,7 +1600,27 @@ impl PlayerListener {
                 tracing::info!("pursuit ghosts deleted");
                 lane.session = None;
                 lane.chasers.clear();
+                // S5: the mode's deletion releases its holds (the chasers
+                // already took the wander pair above).
+                for cop in std::mem::take(&mut lane.moded) {
+                    lane.dispatch.mode_remove(cop);
+                }
             }
+        }
+        // The dispatch manager's goal changes (S2 grants, S4 releases),
+        // after the pursuit's own; a cop the pursuit holds keeps its list.
+        let population = self.traffic_population.as_ref();
+        for (cop, goals) in dispatch_goals {
+            if lane.chasers.contains_key(&cop) {
+                continue;
+            }
+            let Some(key) = population.and_then(|p| p.cop_key(cop)) else {
+                continue;
+            };
+            let changes =
+                players.set_ai_police_goals(HOST_SELECTOR as u8, self.persona, key, goals)?;
+            out.records.extend(changes.records);
+            out.deleted.extend(changes.deleted);
         }
         if lane.session.is_none() && lane.racers.values().all(|r| r.plb.ids.is_empty()) {
             lane.referenced.clear();
