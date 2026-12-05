@@ -197,7 +197,14 @@ pub(super) struct Lane {
     /// Escape REP grants waiting for their time ([`ESCAPE_REP_DELAY`] after
     /// the code 3): `(due, pursued, rep)`, oldest first (bounded).
     escape_reps: std::collections::VecDeque<(f64, u16, i32)>,
+    /// The busted racer's handbrake goal while the busted state holds it
+    /// ([`busted_halt`]): `(pursued, goals)`.
+    halted: Option<(u16, Vec<u16>)>,
     failed: bool,
+    /// Tests: the racers' poses in place of the world cars' (the hosted
+    /// fixture has no world car).
+    #[cfg(test)]
+    focus: Option<Vec<crate::traffic_content::population::Focus>>,
 }
 
 /// Bound on [`Lane::deleted`].
@@ -414,6 +421,32 @@ fn goal_steps(pursued: u16, carriers: &[(f64, Carrier)]) -> Vec<(usize, Chasers,
         steps.extend(step.map(|(who, goals)| (n, who, goals)));
     }
     steps
+}
+
+/// The busted racer's goal (EBX `gameplay/cops/gamemodes/
+/// bustedgamemodestateprefab`: #2 ControlAiInGameModeState with #3
+/// EnableAiOnParticipant `PlayerInclusion_OnlyHuman` and #10
+/// ScriptedInputCommand HandBrake 1.0, every other input 0): a
+/// ScriptedInputGoal with the handbrake alone, which the Actor's first goal
+/// list names with its `flag_a` set (MRO row 30927: goal 3090 `{selector 0,
+/// serial 1, handbrake 0x3F800000}`, actor 402 `flag_a true, refs_a
+/// [3090]`; drag ep3 row 65648: goal 5259, actor 440). Released with the
+/// lock at the end row (`flag_a false, refs_a []`: drag ep3 row 66269 in
+/// free roam; MRO row 31569 restored its time trial's goals instead, NOT
+/// MODELLED: a bust inside an event).
+fn busted_halt() -> nfs_world::replication::Initial {
+    nfs_world::replication::Initial::ScriptedInputGoal(
+        nfs_world::replication::scripted_input::Initial {
+            selector: 0,
+            serial: 1,
+            allocation_serial: 0,
+            throttle: 0,
+            steering: 0,
+            brake: 0,
+            handbrake: 1f32.to_bits(),
+            use_nos: false,
+        },
+    )
 }
 
 fn route(body: BitSpan<'_>) -> Option<(Vec<u16>, u16, u32)> {
@@ -1007,6 +1040,7 @@ impl PlayerListener {
         for ghost in [
             Ghost::IllegalActivity,
             Ghost::RoadblockCollision,
+            Ghost::Lock,
             Ghost::BustedSequence,
             Ghost::Mode,
         ] {
@@ -1022,6 +1056,17 @@ impl PlayerListener {
                 &pursuit::session::Carrier::Delete(ghost),
                 &mut out,
             )?;
+        }
+        // A busted racer still halted gets its controls back with the ghosts.
+        if let Some((racer, goals)) = self.pursuit.halted.clone() {
+            let cleared = players.release_controlled_goals(
+                HOST_SELECTOR as u8,
+                self.persona,
+                racer,
+                &goals,
+            )?;
+            out.records.push(cleared);
+            out.deleted.extend(goals);
         }
         let population = self.traffic_population.as_ref();
         for &cop in resumed {
@@ -1040,6 +1085,7 @@ impl PlayerListener {
         let deleted = out.deleted.clone();
         let entries = traffic::ai_entries(out.records, &[], out.calls, out.deleted)?;
         self.players = players;
+        self.pursuit.halted = None;
         self.pursuit.record_deleted(&deleted);
         self.queue_entries(entries);
         Ok(())
@@ -1128,6 +1174,12 @@ impl PlayerListener {
         // The racers' speeds (m/s) and positions from the traffic focus;
         // none known without one (the prompt then runs on its caps alone,
         // and nothing is chased or busted).
+        #[cfg(test)]
+        let focus = match &self.pursuit.focus {
+            Some(focus) => focus.clone(),
+            None => self.ai_focus().unwrap_or_default(),
+        };
+        #[cfg(not(test))]
         let focus = self.ai_focus().unwrap_or_default();
         let speeds: BTreeMap<u16, f32> = focus.iter().map(|f| (f.id, length(f.velocity))).collect();
         let positions: BTreeMap<u16, [f32; 3]> = focus.iter().map(|f| (f.id, f.position)).collect();
@@ -1147,6 +1199,8 @@ impl PlayerListener {
         let mut out = wire::Out::default();
         let mut finished = None;
         let mut carriers: Vec<(f64, Carrier)> = Vec::new();
+        // Where the bust row's second batch starts (records, calls, deleted).
+        let mut bust_split: Option<(usize, usize, usize)> = None;
 
         // The trackers: sightings, the plb's calls, the road query and the
         // update, in that order (the traffic advanced first in this tick: a
@@ -1597,6 +1651,14 @@ impl PlayerListener {
             steps.sort_by_key(|(n, ..)| *n);
             let population = self.traffic_population.as_ref();
             for (n, (at, carrier)) in carriers.iter().enumerate() {
+                // The bust row's order (MRO row 30927): the outcome Fire
+                // (entity 5 `[1]`) goes before the busted state's creations
+                // (the goals, the lock and the result sequence), so they
+                // start a second batch of entries ([`traffic::ai_entries`]
+                // puts a batch's creations before its calls).
+                if matches!(carrier, Carrier::Create(Ghost::Lock)) && bust_split.is_none() {
+                    bust_split = Some((out.records.len(), out.calls.len(), out.deleted.len()));
+                }
                 hosting.wire.apply(
                     &mut players,
                     live,
@@ -1636,6 +1698,41 @@ impl PlayerListener {
                             if lane.moded.insert(cop) {
                                 lane.dispatch.mode_add(cop);
                             }
+                        }
+                    }
+                    // The busted racer's halt ([`busted_halt`]); a racer
+                    // whose Actor already has goals (a bust inside an
+                    // event) keeps them, NOT MODELLED.
+                    Carrier::Create(Ghost::Lock) => {
+                        match players.start_controlled_goals(
+                            HOST_SELECTOR as u8,
+                            self.persona,
+                            *pursued,
+                            vec![busted_halt()],
+                        ) {
+                            Ok(records) => {
+                                let goals: Vec<u16> = records[..records.len().saturating_sub(1)]
+                                    .iter()
+                                    .map(|r| r.id)
+                                    .collect();
+                                lane.halted = Some((*pursued, goals));
+                                out.records.extend(records);
+                            }
+                            Err(error) => {
+                                tracing::info!(?error, pursued, "busted racer not halted");
+                            }
+                        }
+                    }
+                    Carrier::Delete(Ghost::Lock) => {
+                        if let Some((racer, goals)) = lane.halted.take() {
+                            let cleared = players.release_controlled_goals(
+                                HOST_SELECTOR as u8,
+                                self.persona,
+                                racer,
+                                &goals,
+                            )?;
+                            out.records.push(cleared);
+                            out.deleted.extend(goals);
                         }
                     }
                     _ => {}
@@ -1708,7 +1805,23 @@ impl PlayerListener {
             self.report_pursuit(finished);
             return Ok(());
         }
-        let entries = traffic::ai_entries(out.records, &[], out.calls, out.deleted)?;
+        let entries = match bust_split {
+            Some((records, calls, deleted)) => {
+                let mut out = out;
+                let late_records = out.records.split_off(records);
+                let late_calls = out.calls.split_off(calls);
+                let late_deleted = out.deleted.split_off(deleted);
+                let mut entries = traffic::ai_entries(out.records, &[], out.calls, out.deleted)?;
+                entries.extend(traffic::ai_entries(
+                    late_records,
+                    &[],
+                    late_calls,
+                    late_deleted,
+                )?);
+                entries
+            }
+            None => traffic::ai_entries(out.records, &[], out.calls, out.deleted)?,
+        };
         if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
             return Ok(());
         }

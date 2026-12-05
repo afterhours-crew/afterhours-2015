@@ -1307,3 +1307,182 @@ fn the_official_near_miss_calls_are_claimed_from_their_chunks() {
         );
     }
 }
+
+/// A pursuit busted in the world loop: the hosted fixture with the racer
+/// standing 5 m from its one cop (both still), created active (four
+/// ObjectSmash reports and a CopSmash), so the busting meter fills in 4 s.
+/// Returns the listener, the pursued, the cop and the bust's time (ms).
+fn busted_in_the_world_loop() -> (PlayerListener, u16, u16, u64) {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    listener
+        .players
+        .create_actor(HOST_SELECTOR as u8, 100, pursued)
+        .unwrap();
+    let (_, at, _) = listener
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_motions()
+        .into_iter()
+        .find(|(cop, ..)| *cop == cops[0])
+        .unwrap();
+    listener.pursuit.focus = Some(vec![crate::traffic_content::population::Focus {
+        id: pursued,
+        position: [at[0] + 5., at[1], at[2]],
+        velocity: [0.; 3],
+        forward: [1., 0., 0.],
+    }]);
+    trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 4);
+    listener.advance_pursuit(1_000).unwrap();
+    assert_eq!(
+        session(&listener).state(),
+        crate::pursuit::State::Active,
+        "created active"
+    );
+    let mut busted = None;
+    for t in (1_050..=8_000).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+        if session(&listener).pursuit().result().is_some() {
+            busted = Some(t);
+            break;
+        }
+    }
+    let busted = busted.expect("no bust");
+    assert_eq!(
+        session(&listener).pursuit().result().unwrap().outcome,
+        crate::pursuit::Outcome::Busted
+    );
+    (listener, pursued, cops[0], busted)
+}
+
+/// The outbound entries' positions of the outcome Fire (mode entity 5
+/// `[1]`) and of the busted sequence's creation.
+fn bust_row_order(listener: &PlayerListener, mode: u16, sequence: u16) -> (usize, usize) {
+    use nfs_world::participants::HostRpc;
+    let entries = &listener.outbound.entries;
+    let outcome = entries
+        .iter()
+        .position(|(_, calls)| {
+            calls.iter().any(|c| {
+                matches!(c, HostRpc::Event(f) if f.target.ghost == mode
+                    && f.target.entity == 5 && f.events.as_slice() == [1])
+            })
+        })
+        .expect("the outcome fire");
+    let created = entries
+        .iter()
+        .position(|(section, _)| section.records.iter().any(|r| r.id == sequence))
+        .expect("the sequence creation");
+    (outcome, created)
+}
+
+/// police-r11 (police-r8 trace [2], MRO row 30927): the bust row sends
+/// the outcome Fire (entity 5 `[1]`) before the busted state's creations
+/// (the input lock and the result sequence). Before, one batch of entries
+/// put every creation before every call, so the sequence's creation went
+/// first and the decode's milestones read `result, outcome` (police-r10
+/// run-fix1, won-outlaw-02-busted).
+#[test]
+fn the_bust_row_sends_the_outcome_before_the_result_sequence() {
+    let (listener, ..) = busted_in_the_world_loop();
+    let live = &listener.pursuit.session.as_ref().unwrap().1;
+    let mode = live.ids[&Ghost::Mode];
+    let sequence = live.ids[&Ghost::BustedSequence];
+    let (outcome, created) = bust_row_order(&listener, mode, sequence);
+    assert!(
+        outcome < created,
+        "outcome entry {outcome}, sequence entry {created}"
+    );
+}
+
+/// police-r11 (police-r8 trace [2]; EBX bustedgamemodestateprefab #7, #2,
+/// #3, #10): the bust creates the busted state's input lock on the mode
+/// (sub-ID 3, asset (1, 3404, 65), MRO ghost 3091) and halts the racer with
+/// a handbrake ScriptedInputGoal its Actor names with `flag_a` set (MRO
+/// goal 3090, actor 402); the end row after the client's completion of the
+/// stopped sequence deletes the lock and the goal and clears the Actor
+/// (`flag_a false, refs_a []`, drag ep3 row 66269).
+#[test]
+fn a_bust_locks_and_halts_the_racer_until_the_end_row() {
+    use nfs_world::replication::{Initial, Update};
+    let (mut listener, pursued, _, busted) = busted_in_the_world_loop();
+    let actor = |l: &PlayerListener| {
+        let id = l
+            .players
+            .owned_actor(HOST_SELECTOR as u8, 100, pursued)
+            .unwrap();
+        let Update::Actor(a) = &l.players.objects().get(id).unwrap().current else {
+            panic!("not an actor");
+        };
+        a.clone()
+    };
+    let mode = listener.pursuit.session.as_ref().unwrap().1.ids[&Ghost::Mode];
+    // The mode's children of sub-ID 3: the lock alone.
+    let children: Vec<(u16, (u16, u16, u16))> = listener
+        .players
+        .objects()
+        .iter()
+        .filter_map(|(id, object)| match &object.initial {
+            Initial::Entity { prefix, .. } if prefix.blueprint == mode && prefix.sub_id == 3 => {
+                Some((
+                    id,
+                    (
+                        prefix.asset.bundle,
+                        prefix.asset.type_id,
+                        prefix.asset.local_index,
+                    ),
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(children.len(), 1, "the input lock: {children:?}");
+    let (lock, asset) = children[0];
+    assert_eq!(asset, (1, 3404, 65));
+    let halted = actor(&listener);
+    assert_eq!(halted.flag_a, Some(true));
+    let goals = halted.references_a.clone().unwrap();
+    assert_eq!(goals.len(), 1);
+    let Initial::ScriptedInputGoal(goal) =
+        &listener.players.objects().get(goals[0]).unwrap().initial
+    else {
+        panic!("not a ScriptedInputGoal");
+    };
+    assert_eq!(
+        (goal.throttle, goal.steering, goal.brake, goal.handbrake),
+        (0, 0, 0, 1f32.to_bits())
+    );
+    // The Stop at tag 4 (+12 s), then the client's completion.
+    let mut t = busted;
+    while listener.pursuit.session.as_ref().is_some_and(|(s, ..)| {
+        !s.finished() && s.pursuit().result().is_some() && t < busted + 12_500
+    }) {
+        t += 50;
+        listener.advance_pursuit(t).unwrap();
+    }
+    assert!(
+        listener.players.objects().get(lock).is_some(),
+        "lock kept until the end row"
+    );
+    listener
+        .pursuit
+        .inputs
+        .push((t + 42, Claim::Input(ClientInput::SequenceCompleted)));
+    listener.advance_pursuit(t + 50).unwrap();
+    assert!(
+        listener.players.objects().get(lock).is_none(),
+        "lock deleted"
+    );
+    assert!(
+        listener.players.objects().get(goals[0]).is_none(),
+        "goal deleted"
+    );
+    let released = actor(&listener);
+    assert_eq!(released.flag_a, Some(false));
+    assert_eq!(released.references_a, Some(vec![]));
+}
+
+/// The live pursuit's session.
+fn session(listener: &PlayerListener) -> &Session {
+    &listener.pursuit.session.as_ref().unwrap().0
+}

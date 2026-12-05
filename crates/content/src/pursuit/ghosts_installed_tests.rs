@@ -108,4 +108,21 @@ fn installed_pursuit_ghosts_bind_as_the_official_creations() {
     assert_eq!(g.busted.kinds.len(), 5);
     assert_eq!(selectors(&g.busted), [16, 17]);
     assert_eq!(g.busted.bus_count, 1);
+    // The busted state's input lock (MRO row 30927 ghost 3091: asset (1,
+    // 3404, 65), profile [Root], catalog (3392, 29), (3399, 1), (3404,
+    // 76), (3424, 2), count 108).
+    assert_eq!(
+        g.lock.asset,
+        Asset {
+            bundle: 1,
+            type_id: 3404,
+            local_index: 65,
+        }
+    );
+    assert_eq!(g.lock.kinds, [Kind::Root]);
+    assert!(g.lock.channels.is_empty());
+    assert_eq!(
+        g.lock_catalog,
+        [(3392, 29), (3399, 1), (3404, 76), (3424, 2)]
+    );
 }

@@ -140,6 +140,8 @@ pub enum Ghost {
     Vfx,
     /// `gameplay/tests/bustedtestsequence`.
     BustedSequence,
+    /// `gameplay/lockvehicleinputparticipantlogic` (the busted state's).
+    Lock,
 }
 
 /// The values the official mode creation sets.
@@ -451,6 +453,12 @@ impl Session {
                 if outcome == Outcome::Busted {
                     out.push(logic(Ghost::Mode, 2, &[22]));
                     out.push(Carrier::CopMap(Vec::new()));
+                    // The busted state's input lock (EBX
+                    // bustedgamemodestateprefab #7 ParticipantLogicSpawner;
+                    // MRO row 30927 ghost 3091, drag ep3 row 65648 ghost
+                    // 5257, both in the code-1 row), deleted with the
+                    // sequence at the end row (MRO 31569, drag 66269).
+                    out.push(Carrier::Create(Ghost::Lock));
                 }
                 self.chasing.clear();
                 out.push(Carrier::Delete(Ghost::RoadblockCollision));
@@ -504,9 +512,20 @@ impl Session {
             },
             Carrier::Delete(Ghost::IllegalActivity),
         ]);
+        // Official deletion order: the plb, the racer's halt goal (the
+        // caller's), the lock, the sequence (MRO row 31569 `[2921, 3090,
+        // 3091, 3092]`; drag ep3 row 66269 `[4594, 4603, 5257, 5258,
+        // 5259]`).
+        if self.busted() {
+            out.push(Carrier::Delete(Ghost::Lock));
+        }
         if self.sequence {
             out.push(Carrier::Delete(Ghost::BustedSequence));
         }
+    }
+    /// The pursuit ended busted (its lock lives until the end row).
+    fn busted(&self) -> bool {
+        self.host.pursuit().result().map(|r| r.outcome) == Some(Outcome::Busted)
     }
     fn mapped(&mut self, at: f64, outputs: Vec<Output>, frame: &mut Frame) {
         let mut carriers = Vec::new();

@@ -95,10 +95,30 @@ impl Content {
         if layouts.iter().any(|l| l.asset.bundle != bundle) {
             return Err(Error::Shape);
         }
+        // The input lock is registered in the Gameplay sub-level, a bundle
+        // of its own (official 1, the pursuit ghosts' 48).
+        let lock_bundle = ghosts.lock.asset.bundle;
+        if lock_bundle == bundle {
+            return Err(Error::Shape);
+        }
+        let lock_catalog: Vec<(u16, u16)> = ghosts
+            .lock_catalog
+            .iter()
+            .map(|&(t, n)| {
+                Ok((
+                    u16::try_from(t).map_err(|_| Error::Bound)?,
+                    u16::try_from(n).map_err(|_| Error::Bound)?,
+                ))
+            })
+            .collect::<Result<_, Error>>()?;
         let codec = Codec::new(
-            vec![Catalog::new(bundle, &catalog)?],
+            vec![
+                Catalog::new(bundle, &catalog)?,
+                Catalog::new(lock_bundle, &lock_catalog)?,
+            ],
             layouts
                 .iter()
+                .chain([&&ghosts.lock])
                 .map(|l| Ok((l.asset, Profile::new(&l.kinds)?)))
                 .collect::<Result<_, Error>>()?,
         )?;
@@ -112,6 +132,7 @@ impl Content {
             Ghost::Stats => &self.ghosts.stats,
             Ghost::Vfx => &self.ghosts.vfx,
             Ghost::BustedSequence => &self.ghosts.busted,
+            Ghost::Lock => &self.ghosts.lock,
         }
     }
 }
@@ -464,6 +485,23 @@ impl Content {
                 )
             }
             Carrier::Create(Ghost::BustedSequence) => Err(Error::Shape),
+            // The busted state's input lock (MRO row 30927 ghost 3091, drag
+            // ep3 row 65648 ghost 5257): blueprint the mode, sub-ID 3, one
+            // `Root` naming the busted racer (official `Root {value 1,
+            // selector 0, reference 377}`).
+            Carrier::Create(Ghost::Lock) => {
+                let mode = *live.ids.get(&Ghost::Mode).ok_or(Error::UnknownObject)?;
+                self.create(
+                    players,
+                    live,
+                    Ghost::Lock,
+                    mode,
+                    3,
+                    logic_root,
+                    Values::default(),
+                    out,
+                )
+            }
             // The tag 2 and 4 rows carry the tag alone (MRO rows 31246,
             // 31558: `words: None`).
             Carrier::ResultTag { tag, .. } => {

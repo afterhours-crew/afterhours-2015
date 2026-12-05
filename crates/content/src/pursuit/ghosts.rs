@@ -40,6 +40,9 @@ pub const ILLEGAL_ACTIVITY: &str = "gameplay/cops/illegalactivityplb";
 pub const ROADBLOCK_COLLISION: &str = "gameplay/cops/roadblockcollisionplb";
 pub const STATS: &str = "gameplay/cops/pursuitstatsplb";
 pub const VFX: &str = "gameplay/cops/pursuitvfxplb";
+/// The busted state's input lock (EBX bustedgamemodestateprefab #7
+/// ParticipantLogicSpawner).
+pub const LOCK: &str = "gameplay/lockvehicleinputparticipantlogic";
 const MANAGER_SCENE: &str = "levels/genesis01/gameplay";
 const MANAGER_CLASSES: [&str; 3] = [
     "GameTimeEntityData",
@@ -93,6 +96,16 @@ pub struct Ghosts {
     /// its SequenceRoots) and `(205, 2)` in outlaw-drag, the Gameplay
     /// SubLevel (content key 1286940107) selector 2.
     pub sequence_manager: (u32, usize),
+    /// `gameplay/lockvehicleinputparticipantlogic`, which the busted state
+    /// spawns on the mode (EBX `gameplay/cops/gamemodes/
+    /// bustedgamemodestateprefab` #7 ParticipantLogicSpawner; official MRO
+    /// row 30927 ghost 3091 and drag ep3 row 65648 ghost 5257: blueprint the
+    /// mode, sub-ID 3, asset `(1, 3404, 65)`, one `Root` naming the busted
+    /// racer). Registered in the Gameplay sub-level (bundle 1).
+    pub lock: Ghost,
+    /// The catalog of the lock's bundle (official binding entries
+    /// `(3392, 29), (3399, 1), (3404, 76), (3424, 2)`).
+    pub lock_catalog: Vec<(u32, u32)>,
 }
 
 /// Kinds and bus count of a non-mode blueprint (participant logic or
@@ -367,6 +380,12 @@ impl AssetIndex {
                 channels,
             })
         };
+        // The input lock: a Gameplay sub-level logic with no channels.
+        let lock_nodes = graph.read(Site::root(LOCK))?;
+        let (lock_buses, lock_fields) = composition(&lock_nodes, &rules)?;
+        if lock_fields.iter().any(|(_, k)| *k == Kind::RpcReference) {
+            return Err(bad("lock vehicle input layout"));
+        }
         let stats = child(&mut graph, STATS, stats_asset?)?;
         let vfx = child(&mut graph, VFX, vfx_asset?)?;
         let busted = child(&mut graph, BUSTED_SEQUENCE, busted_asset?)?;
@@ -376,7 +395,29 @@ impl AssetIndex {
             kinds: mode_fields.iter().map(|(_, _, k)| *k).collect(),
             channels: mode_channels,
         };
+        let lock_bundle = startup
+            .iter()
+            .position(|e| {
+                e.kind == StartupKind::SubLevel && e.name.eq_ignore_ascii_case(MANAGER_SCENE)
+            })
+            .and_then(|i| u16::try_from(i + 1).ok())
+            .ok_or_else(|| bad("gameplay sub-level is not loaded"))?;
+        let lock_reference = self.reference(MANAGER_SCENE, LOCK)?;
+        let lock = Ghost {
+            asset: Asset {
+                bundle: lock_bundle,
+                type_id: u16::try_from(lock_reference.class_id)
+                    .map_err(|_| bad("lock class ID"))?,
+                local_index: u16::try_from(lock_reference.local_index)
+                    .map_err(|_| bad("lock ordinal"))?,
+            },
+            bus_count: lock_buses,
+            kinds: lock_fields.into_iter().map(|(_, k)| k).collect(),
+            channels: BTreeMap::new(),
+        };
+        let lock_catalog = self.catalog(MANAGER_SCENE)?;
         for ghost in [
+            &lock,
             &mode,
             &illegal_activity,
             &roadblock_collision,
@@ -397,6 +438,8 @@ impl AssetIndex {
             vfx,
             busted,
             sequence_manager,
+            lock,
+            lock_catalog,
         })
     }
 }

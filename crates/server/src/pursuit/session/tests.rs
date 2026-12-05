@@ -438,6 +438,8 @@ fn bust_sends_the_result_sequence_and_the_withdrawal() {
             logic(Ghost::Mode, 5, &[1]),
             logic(Ghost::Mode, 2, &[22]),
             Carrier::CopMap(vec![]),
+            // The busted state's input lock (police-r11; MRO ghost 3091).
+            Carrier::Create(Ghost::Lock),
             Carrier::Delete(Ghost::RoadblockCollision),
             Carrier::CreateSequence { words, tag: 1 },
         ]
@@ -483,6 +485,8 @@ fn bust_sends_the_result_sequence_and_the_withdrawal() {
                 references: None
             },
             Carrier::Delete(Ghost::IllegalActivity),
+            // MRO row 31569: `[2921 plb, 3090 goal, 3091 lock, 3092 seq]`.
+            Carrier::Delete(Ghost::Lock),
             Carrier::Delete(Ghost::BustedSequence),
         ]
     );

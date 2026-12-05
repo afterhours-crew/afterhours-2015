@@ -125,6 +125,18 @@ pub(crate) fn ghosts() -> Ghosts {
         },
         // The Gameplay scene's sequence manager (official selector 2).
         sequence_manager: (GAMEPLAY_SCENE, 3),
+        // The busted state's input lock (official (1, 3404, 65), [Root]).
+        lock: Layout {
+            asset: Asset {
+                bundle: 1,
+                type_id: 3404,
+                local_index: 65,
+            },
+            bus_count: 1,
+            kinds: vec![Kind::Root],
+            channels: BTreeMap::new(),
+        },
+        lock_catalog: vec![(3392, 29), (3399, 1), (3404, 76), (3424, 2)],
     }
 }
 
