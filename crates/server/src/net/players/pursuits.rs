@@ -12,8 +12,9 @@
 //! [`Tracker`]. The client's Cops sub-level selector 4 method 0 report
 //! `[Cops, cop, pursued]` is the sighting callback: the first cop of a
 //! series creates the racer's illegalactivityplb alone, the plb's road
-//! query raises the speeding offences from the racer's velocity (the
-//! traffic focus), and the plb's own RpcBool calls (selectors 1, 4 and 8)
+//! query raises the speeding and wrong-way offences, and its Racing poll
+//! the Racing offence, from the world ([`PlayerListener::pursuit_world`];
+//! Hooning NOT MODELLED), and the plb's own RpcBool calls (selectors 1, 4 and 8)
 //! are the collision offences, before and during the pursuit: every one
 //! goes through the racer's tracker, whose limiter is the client's one
 //! limiter per racer and action (TRACED 0x14462ca20, called by
@@ -87,12 +88,12 @@
 //! objectives its result satisfies; its REP, feedback messages and the
 //! busted withdrawal from the bank are not applied. Of the fines the
 //! session leaves to its caller (`pursuit::host`) the world loop supplies
-//! the plb road query's Speeding, ExcessiveSpeeding and ObeyingSpeedLimit
-//! (through the tracker); WrongWayDriving, Hooning, Racing, Spotted,
-//! CopJoin, the roadblock fines and ResistedArrest are NOT MODELLED, so a
-//! pursuit's total is its remembered fines, its activation top-up, the
-//! passed offences of the client's plb calls and the road query, and the
-//! periodic fines.
+//! the plb road query's Speeding, ExcessiveSpeeding, ObeyingSpeedLimit and
+//! WrongWayDriving and the plb's Racing poll (through the tracker);
+//! Hooning, Spotted, CopJoin, the roadblock fines and ResistedArrest are
+//! NOT MODELLED, so a pursuit's total is its remembered fines, its
+//! activation top-up, the passed offences of the client's plb calls, the
+//! road query and the Racing poll, and the periodic fines.
 use super::*;
 use crate::pursuit::{
     self,
@@ -373,6 +374,84 @@ impl PlayerListener {
             .as_ref()
             .map(|h| h.0.clone())
     }
+    /// What the racer's plb reads from the world this tick
+    /// ([`tracker::World`]):
+    ///
+    /// - the road network's sample at the racer's car (position, velocity
+    ///   and the side/forward rows of its orientation, as the driving-style
+    ///   road query reads them: `scoring::road_sample`); off the network
+    ///   the plb's road query raises nothing. Without an installed network
+    ///   (no scoring content) the racer counts as on a road going its way
+    ///   (CONSTRUCTED fallback, the police-r7 simplification);
+    /// - Racing: held by a mode with one of the plb's context-reporter
+    ///   categories (`authoredevent`, `spontaneousevent`, content) and in
+    ///   its event's racing phase, past the countdown and before its own
+    ///   finish. The phase bound is INFERRED: no official pursuit started
+    ///   from a plb during a race intro (manu plb 1142) or after the finish
+    ///   (manu plb 4319, e1026 plb 2943) with the cop facing; whether the
+    ///   reporter is false there or tryStart's exclusion set (escapegamemode
+    ///   channel) refuses is not traced;
+    /// - Hooning: NOT MODELLED in the world loop (no donut, burnout or drift
+    ///   query runs for the plb), so none fires.
+    fn pursuit_world(
+        &self,
+        hosting: &pursuit::Hosting,
+        pursued: u16,
+        speed: f32,
+    ) -> pursuit::tracker::World {
+        use pursuit::tracker::World;
+        let racing = self.event_state.racing_in_event(pursued)
+            && self.event_state.matches_held_mode(
+                pursued,
+                self.events.as_deref(),
+                &hosting.racing,
+                false,
+            ) == Some(true);
+        let network = self.scoring.as_deref().and_then(|c| c.road());
+        let Some(network) = network else {
+            return World {
+                racing,
+                ..World::on_road(speed)
+            };
+        };
+        let road = self.racer_road_sample(network, pursued).unwrap_or(None);
+        World {
+            speed_mps: speed,
+            road,
+            racing,
+            ..World::default()
+        }
+    }
+
+    /// The road network's sample at the racer's car (None: no ready car,
+    /// no decodable motion, or off the network).
+    fn racer_road_sample(
+        &self,
+        network: &nfs_world::scoring::road_network::Network,
+        pursued: u16,
+    ) -> Result<Option<nfs_world::scoring::road::Sample>, replication::Error> {
+        let Some((&car, _)) = self
+            .world_cars
+            .iter()
+            .find(|(_, (owner, ready))| *owner == pursued && *ready)
+        else {
+            return Ok(None);
+        };
+        let motion = self
+            .players
+            .vehicle_physics(HOST_SELECTOR as u8, self.persona, car)?
+            .decode([0.; 3])?;
+        let [side, _, forward] =
+            replication::vehicle::orientation::basis_from_quaternion(motion.quaternion)?;
+        network
+            .sample(
+                motion.position,
+                motion.velocity,
+                nfs_world::scoring::road_network::Heading { side, forward },
+            )
+            .map_err(|_| replication::Error::Shape)
+    }
+
     fn pursuit_cops(&self) -> Vec<u16> {
         self.traffic_population
             .as_ref()
@@ -748,12 +827,17 @@ impl PlayerListener {
                 _ => {}
             }
         }
+        let worlds: BTreeMap<u16, pursuit::tracker::World> = lane
+            .racers
+            .keys()
+            .filter_map(|p| Some((*p, self.pursuit_world(&hosting, *p, *speeds.get(p)?))))
+            .collect();
         for (&pursued, racer) in lane.racers.iter_mut() {
-            match speeds.get(&pursued) {
-                Some(&speed) if racer.tracker.plb() => {
+            match worlds.get(&pursued) {
+                Some(world) if racer.tracker.plb() => {
                     let elapsed = racer.driven.map_or(0., |t| (now - t).max(0.)) as f32;
                     racer.driven = Some(now);
-                    let events = racer.tracker.drive(now, elapsed, speed);
+                    let events = racer.tracker.drive(now, elapsed, world);
                     tracked.extend(events.into_iter().map(|e| (pursued, e)));
                 }
                 Some(_) => racer.driven = None,

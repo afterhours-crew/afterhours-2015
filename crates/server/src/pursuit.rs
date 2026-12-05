@@ -844,6 +844,9 @@ pub struct Hosting {
     pub prompt: nfs_content::pursuit::Prompt,
     /// The illegalactivityplb's road query.
     pub road: tracker::Road,
+    /// The categories of the plb's Racing context reporters
+    /// (`AssetIndex::pursuit_plb_racing`).
+    pub racing: std::collections::BTreeSet<u32>,
     pub wire: wire::Content,
 }
 impl Hosting {
@@ -854,6 +857,7 @@ impl Hosting {
         let timings = index.pursuit_escape_timings()?;
         let prompt = index.pursuit_prompt()?;
         let plb = index.pursuit_plb_road()?;
+        let racing = index.pursuit_plb_racing()?;
         let wire = wire::Content::new(index.pursuit_ghosts()?)
             .map_err(|e| nfs_content::Error::Content(format!("pursuit ghosts: {e:?}")))?;
         Ok(Self {
@@ -864,6 +868,7 @@ impl Hosting {
                 configuration: plb.configuration,
                 speed_limit_override: plb.speed_limit_override,
             },
+            racing,
             wire,
         })
     }

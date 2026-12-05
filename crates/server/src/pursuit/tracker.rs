@@ -57,21 +57,50 @@
 //! - The plb's road query (`RaceVehicleRoadDrivingQuery` #34, host update
 //!   0x1446a0b10, with Float #20 = 70 mph as its speed-limit override)
 //!   raises Speeding, ExcessiveSpeeding (`k = trunc((mph - (limit + 30)) *
-//!   0.1)`) and ObeyingSpeedLimit from the racer's velocity
-//!   ([`Tracker::drive`]); the query lives with the plb.
+//!   0.1)`) and ObeyingSpeedLimit from the racer's velocity, and
+//!   WrongWayDriving from the road network's direction ([`Tracker::drive`]
+//!   on a [`World`] sample); the query lives with the plb. The override is
+//!   authored (Float #20 = 70 mph into SPEED_LIMIT_OVERRIDE 0x6fb04a23), so
+//!   the segment's own limit never sets the threshold; the on-road test
+//!   (`|distance_to_segment| < MaxDistToSegment` 10 m) and the wrong
+//!   direction come from the segment (police-r8 trace). WRONG_WAY_BEGIN
+//!   fires WrongWayDriving and starts StopWatch #35 (TriggerOnTime 2.0,
+//!   PreSim), whose trigger fires it again and resets the watch until
+//!   WRONG_WAY_END stops it (EBX, `illegalactivityplb`); the descriptor's
+//!   FL_Timer 3 s then passes every other tick (4 s cadence, INFERRED fit:
+//!   E1026 ep3 458.694, 462.092, 466.094).
+//! - Racing (EBX, police-r8 trace): Or #23 over ParticipantContextReporters
+//!   #25 (`authoredevent`) and #24 (`spontaneousevent`) drives CompareBool
+//!   #6 (AlwaysSend), whose In is the plb's OnEnabled and Delay #11 (0.5 s,
+//!   World time, its Out re-arming it on either result): Racing on every
+//!   0.5 s poll from the plb's enable while the racer counts as racing
+//!   ([`World::racing`]). INFERRED from the fit (6 of 6 plbs at +0.5 s,
+//!   none at +0): the enable's own evaluation does not fire, the first
+//!   Racing comes on the first re-poll. The f32 clock's tie at exactly
+//!   10.000 s of the limiter is not traced (10.0 and 10.5 s top-ups both
+//!   occur officially).
+//! - Hooning (EBX): the donut query's TimeInDonut over CompareFloat #7
+//!   (6.0) and the burnout query's time over #8 (2.5) fire Hooning on the
+//!   crossing and every 2 s while above (Delays #9 and #10, self
+//!   re-arming, reset by the LESS_EQUAL side); IsDrifting over CompareBool
+//!   #5 fires it 2 s after a drift starts (Delay #12) and every 2 s after
+//!   (Delay #13), both reset when the drift ends. One fine per impulse
+//!   (INFERRED: the donut's four and the burnout's two splitter paths
+//!   never gave duplicate same-time fines in 65 official Hooning fines).
 //!
 //! NOT MODELLED (untraced or without inputs): the host-run cop vision that
 //! also feeds the sighting callback for cops the client does not drive
 //! (E1026 r8760, plb 1686); tryStart's exclusion vector `[this+0x1c8]`
-//! (member hash 0x9e1c6488) and startPursuit's facing check (`dot(racer -
-//! cop, cop forward) > 1e-6` for actions other than 4 and 6: the cops'
-//! poses are not used); the join path's effect (CopJoin); the siren blip
-//! after a refused trigger; the Racing input (a CompareBool over two
-//! ParticipantContextReporters, re-polled every 0.5 s), Hooning and
-//! WrongWayDriving (road direction); the road segment's own limit and the
-//! on-road test (the racer counts as on a road with the 70 mph override:
-//! the police-r5 speed fit, 213 of 245 official speed fines within -0.2 to
-//! +0.6 s, used the same simplification). INFERRED: the once-per-chase
+//! (member hash 0x9e1c6488, a ParticipantSet published on
+//! escapegamemodechannel: who adds to it is not traced) and startPursuit's
+//! facing check (`dot(racer - cop, cop forward) > 1e-6` for actions other
+//! than 4 and 6), which runs only for a cop in the CopDispatchManager set
+//! at `pm+0x318` (link 0x546d019b): who adds to that set is not traced, and
+//! a blanket check contradicts six official Speeding creations with the cop
+//! behind (manu ep1/3/4/5/8, mro ep1), so the set is taken as empty and no
+//! facing check runs (E1026 ep3 then starts on the 437.193 poll, officially
+//! refused by the facing check until 447.294); the join path's effect
+//! (CopJoin); the siren blip after a refused trigger. INFERRED: the once-per-chase
 //! slots reset when a pursuit ends (the reset is not traced; the slot
 //! passes while it is `<= 0`, 0x14462ca87); the handle turns null when the
 //! host's traffic retires the cop, which the world loop applies at the
@@ -87,6 +116,89 @@ use std::sync::Arc;
 pub const MAX_SEEN: usize = 64;
 /// Bound on the remembered fines (3 s of offences).
 pub const MAX_REMEMBERED: usize = 64;
+/// Delay #11: the Racing re-poll (EBX, TimeDeltaType_World).
+pub const RACING_POLL: f64 = 0.5;
+/// CompareFloat #7's B: TimeInDonut above it is hooning (EBX).
+pub const DONUT_TIME: f32 = 6.0;
+/// CompareFloat #8's B: burnout time above it is hooning (EBX).
+pub const BURNOUT_TIME: f32 = 2.5;
+/// Delays #9, #10, #12 and #13 (EBX, 2.0 s each).
+pub const HOONING_REPEAT: f64 = 2.0;
+/// StopWatch #35's TriggerOnTime (EBX).
+pub const WRONG_WAY_REPEAT: f64 = 2.0;
+
+/// What the plb's queries read from the world in one frame
+/// ([`Tracker::drive`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct World {
+    /// The racer's speed (m/s), for the road query when there is no road
+    /// sample.
+    pub speed_mps: f32,
+    /// The road network's sample at the racer's car
+    /// (`road_network::Network::sample`): lateral distance, the segment's
+    /// limit and the wrong direction. None: off the network, the road query
+    /// keeps its state and raises nothing.
+    pub road: Option<road::Sample>,
+    /// The racer counts as racing for the plb's Or #23: held by a mode
+    /// with one of the plb's context-reporter categories (the world loop's
+    /// choice of phase is documented there).
+    pub racing: bool,
+    pub hooning: Hooning,
+}
+impl World {
+    /// A racer on a road segment going its way at `speed_mps` (for tests
+    /// and callers without a network).
+    pub fn on_road(speed_mps: f32) -> Self {
+        Self {
+            speed_mps,
+            road: Some(road::Sample {
+                speed_limit: 0.0,
+                speed_limit_override: None,
+                distance_to_segment: 0.0,
+                speed_metres_per_second: speed_mps.abs(),
+                wrong_direction: false,
+            }),
+            ..Self::default()
+        }
+    }
+}
+
+/// The plb's hooning query outputs (None: not supplied, nothing fires).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hooning {
+    /// RaceVehicleDonutQuery #30 TimeInDonut (s).
+    pub time_in_donut: Option<f32>,
+    /// RaceVehicleBurnoutQuery #29 TIME (s).
+    pub burnout_time: Option<f32>,
+    /// simpledriftscoringlogic IsDrifting.
+    pub drifting: Option<bool>,
+}
+
+/// The plb's own timers (they live and die with the plb).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Timers {
+    /// The plb's OnEnabled and the Racing polls done since.
+    enabled: f64,
+    polls: u64,
+    /// When each hooning repeat falls due (None: its condition is off).
+    donut: Option<f64>,
+    burnout: Option<f64>,
+    drift: Option<f64>,
+    /// StopWatch #35's next trigger (None: stopped).
+    wrong_way: Option<f64>,
+}
+impl Timers {
+    fn new(enabled: f64) -> Self {
+        Self {
+            enabled,
+            polls: 0,
+            donut: None,
+            burnout: None,
+            drift: None,
+            wrong_way: None,
+        }
+    }
+}
 
 /// What the tracker asks the host to do, in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +235,8 @@ pub struct Tracker {
     rules: Arc<Rules>,
     road: Road,
     query: Option<road::Node>,
+    /// The plb's Racing poll, hooning delays and wrong-way stopwatch.
+    timers: Option<Timers>,
     /// `{cop, time}`; `None` is a null handle (a deleted cop, removed at
     /// the next update).
     seen: Vec<(Option<u16>, f64)>,
@@ -140,6 +254,7 @@ impl Tracker {
             rules,
             road,
             query: None,
+            timers: None,
             seen: Vec::new(),
             plb: false,
             pursuit: false,
@@ -209,8 +324,15 @@ impl Tracker {
                 false,
             )
             .ok();
+            // Its OnEnabled anchors the Racing poll (Delay #11).
+            self.timers = Some(Timers::new(self.now));
             out.push(Event::PlbCreated);
         }
+    }
+    fn delete_plb(&mut self) {
+        self.plb = false;
+        self.query = None;
+        self.timers = None;
     }
 
     /// A client sighting report (Cops sub-level selector 4 method 0 `[cop,
@@ -248,8 +370,7 @@ impl Tracker {
         // The plb's deletion keeps the remembered fines (TRACED: the
         // deletion at 0x1446370dc touches only the plb).
         if self.seen.is_empty() && !self.pursuit && self.plb {
-            self.plb = false;
-            self.query = None;
+            self.delete_plb();
             out.push(Event::PlbDeleted);
         }
         let remember = f64::from(self.rules.tracker.fine_remember_time);
@@ -260,7 +381,11 @@ impl Tracker {
     /// The limiter 0x14462ca20, per racer and action and shared by the plb
     /// stage and the pursuit (TRACED): a Timer action passes `LimitTime`
     /// after its last pass (`>=`, 0x14462cab9), a once-per-chase action
-    /// once; a refused offence does not move the slot.
+    /// once; a refused offence does not move the slot. The elapsed time is
+    /// compared in float32 (`comiss`, 0x14462cab3), so a difference of tick
+    /// times that is `LimitTime` up to f64 noise passes (the Racing poll's
+    /// tie at exactly 10.000 s passes; officially both outcomes occur, the
+    /// client's f32 clock rounding is not traced, module docs).
     fn limited(&mut self, now: f64, action: Action) -> bool {
         let fine = *self.rules.fine(action);
         let refused = match fine.limit {
@@ -269,7 +394,7 @@ impl Tracker {
             Limit::Timer => self
                 .last
                 .get(&action)
-                .is_some_and(|&t| now - t < f64::from(fine.limit_time)),
+                .is_some_and(|&t| ((now - t) as f32) < fine.limit_time),
         };
         if !refused {
             self.last.insert(action, now);
@@ -316,37 +441,108 @@ impl Tracker {
         }]
     }
 
-    /// The racer's speed for the plb's road query at `now` (`elapsed`
-    /// since the last call): its Speeding, ExcessiveSpeeding and
-    /// ObeyingSpeedLimit become offences. Nothing without a plb.
-    pub fn drive(&mut self, now: f64, elapsed: f32, speed_mps: f32) -> Vec<Event> {
-        if !self.plb || !speed_mps.is_finite() || !elapsed.is_finite() || elapsed < 0.0 {
+    /// One frame of the plb's queries at `now` (`elapsed` since the last
+    /// call) on the world's `world` sample: the road query (Speeding,
+    /// ExcessiveSpeeding, ObeyingSpeedLimit, WrongWayDriving and its
+    /// stopwatch), the Racing poll and the hooning delays, each an offence
+    /// in that order (module docs). Nothing without a plb.
+    pub fn drive(&mut self, now: f64, elapsed: f32, world: &World) -> Vec<Event> {
+        if !self.plb
+            || !world.speed_mps.is_finite()
+            || !elapsed.is_finite()
+            || elapsed < 0.0
+            || !now.is_finite()
+            || now < self.now
+        {
             return Vec::new();
         }
-        let Some(query) = self.query.as_mut() else {
-            return Vec::new();
-        };
-        let sample = road::Sample {
-            speed_limit: 0.0,
-            speed_limit_override: Some(self.road.speed_limit_override),
-            distance_to_segment: 0.0,
-            speed_metres_per_second: speed_mps.abs(),
-            wrong_direction: false,
-        };
-        let Ok(events) = query.tick(road::Frame { now, elapsed }, Some(sample)) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for (id, integer) in events {
-            let (action, passed) = match id {
-                road::SPEEDING => (Action::Speeding, 0),
-                road::EXCESSIVE_SPEEDING => (
-                    Action::ExcessiveSpeeding,
-                    excessive_speeding_amount(&self.rules, integer.unwrap_or(0)),
+        let mut offences: Vec<(Action, i32)> = Vec::new();
+        if let Some(query) = self.query.as_mut() {
+            // The plb's authored override replaces the segment's limit
+            // (road.rs applies any strictly positive override).
+            let sample = world.road.map(|s| road::Sample {
+                speed_limit_override: Some(self.road.speed_limit_override),
+                ..s
+            });
+            let events = query
+                .tick(road::Frame { now, elapsed }, sample)
+                .unwrap_or_default();
+            for (id, integer) in events {
+                match id {
+                    road::SPEEDING => offences.push((Action::Speeding, 0)),
+                    road::EXCESSIVE_SPEEDING => offences.push((
+                        Action::ExcessiveSpeeding,
+                        excessive_speeding_amount(&self.rules, integer.unwrap_or(0)),
+                    )),
+                    road::NOT_SPEEDING => offences.push((Action::ObeyingSpeedLimit, 0)),
+                    road::WRONG_WAY_BEGIN => {
+                        offences.push((Action::WrongWayDriving, 0));
+                        if let Some(t) = self.timers.as_mut() {
+                            t.wrong_way = Some(now + WRONG_WAY_REPEAT);
+                        }
+                    }
+                    road::WRONG_WAY_END => {
+                        if let Some(t) = self.timers.as_mut() {
+                            t.wrong_way = None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(t) = self.timers.as_mut() {
+            // StopWatch #35: its trigger fires and resets it (it keeps
+            // running until WRONG_WAY_END).
+            if t.wrong_way.is_some_and(|due| now >= due) {
+                offences.push((Action::WrongWayDriving, 0));
+                t.wrong_way = Some(now + WRONG_WAY_REPEAT);
+            }
+            // Delay #11: every due poll evaluates CompareBool #6 (the
+            // enable's own evaluation does not fire, module docs).
+            while t.enabled + RACING_POLL * (t.polls + 1) as f64 <= now + 1e-9 {
+                t.polls += 1;
+                if world.racing {
+                    offences.push((Action::Racing, 0));
+                }
+            }
+            let h = world.hooning;
+            // Donut and burnout: the crossing fires, then every 2 s.
+            for (above, due) in [
+                (
+                    h.time_in_donut.is_some_and(|v| v > DONUT_TIME),
+                    &mut t.donut,
                 ),
-                road::NOT_SPEEDING => (Action::ObeyingSpeedLimit, 0),
-                _ => continue,
-            };
+                (
+                    h.burnout_time.is_some_and(|v| v > BURNOUT_TIME),
+                    &mut t.burnout,
+                ),
+            ] {
+                match (above, *due) {
+                    (false, _) => *due = None,
+                    (true, None) => {
+                        offences.push((Action::Hooning, 0));
+                        *due = Some(now + HOONING_REPEAT);
+                    }
+                    (true, Some(at)) if now >= at => {
+                        offences.push((Action::Hooning, 0));
+                        *due = Some(now + HOONING_REPEAT);
+                    }
+                    (true, Some(_)) => {}
+                }
+            }
+            // Drift: 2 s after it starts, then every 2 s.
+            match (h.drifting == Some(true), t.drift) {
+                (false, _) => t.drift = None,
+                (true, None) => t.drift = Some(now + HOONING_REPEAT),
+                (true, Some(at)) if now >= at => {
+                    offences.push((Action::Hooning, 0));
+                    t.drift = Some(now + HOONING_REPEAT);
+                }
+                (true, Some(_)) => {}
+            }
+        }
+        let mut out = Vec::new();
+        for (action, passed) in offences {
             out.extend(self.offence(now, action, passed));
         }
         out
@@ -359,8 +555,7 @@ impl Tracker {
     pub fn pursuit_ended(&mut self, now: f64) {
         self.clock(now);
         self.pursuit = false;
-        self.plb = false;
-        self.query = None;
+        self.delete_plb();
         self.remembered.clear();
         self.once.clear();
     }

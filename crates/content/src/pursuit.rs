@@ -804,6 +804,23 @@ impl AssetIndex {
         })
     }
 
+    /// The categories the illegalactivityplb's Racing input tests: the
+    /// `CategoryHash` of every category of its ParticipantContextReporters
+    /// (EBX: Or #23 over #25 `authoredevent` and #24 `spontaneousevent`
+    /// into CompareBool #6, whose OnTrue is the interface's Racing). The
+    /// plb must hold exactly two reporters.
+    pub fn pursuit_plb_racing(&mut self) -> Result<std::collections::BTreeSet<u32>, Error> {
+        let reporters =
+            crate::scoring::context_reporter::read(&mut self.assets, ghosts::ILLEGAL_ACTIVITY)?;
+        if reporters.len() != 2 || reporters.iter().any(|r| r.categories.is_empty()) {
+            return Err(bad("pursuit plb racing reporters"));
+        }
+        Ok(reporters
+            .iter()
+            .flat_map(|r| r.categories.iter().copied())
+            .collect())
+    }
+
     /// The forced heat range of an event instance's schematic: every
     /// `PursuitHeatInstance` in it, which must agree. None when it has none.
     pub fn pursuit_heat_instance(&mut self, schematic: &str) -> Result<Option<HeatRange>, Error> {

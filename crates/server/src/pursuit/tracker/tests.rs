@@ -163,7 +163,7 @@ fn the_road_query_raises_speeding_triggers_from_the_racers_speed() {
         let mut now = 100.0;
         loop {
             now += 0.05;
-            let events = t.drive(now, 0.05, mph(speed));
+            let events = t.drive(now, 0.05, &World::on_road(mph(speed)));
             if let Some(Event::Start {
                 reason, remembered, ..
             }) = events.into_iter().next()
@@ -182,10 +182,14 @@ fn the_road_query_raises_speeding_triggers_from_the_racers_speed() {
     assert_eq!(remembered, [(Action::ExcessiveSpeeding, 195)]);
     // Below the limit nothing triggers; without a plb nothing is queried.
     let mut t = tracker();
-    assert!(t.drive(1.0, 0.05, mph(120.0)).is_empty());
+    assert!(t.drive(1.0, 0.05, &World::on_road(mph(120.0))).is_empty());
     t.sighting(100.0, 9);
     for i in 1..40 {
-        let events = t.drive(100.0 + 0.05 * f64::from(i), 0.05, mph(60.0));
+        let events = t.drive(
+            100.0 + 0.05 * f64::from(i),
+            0.05,
+            &World::on_road(mph(60.0)),
+        );
         assert!(
             events.iter().all(|e| !matches!(e, Event::Start { .. })),
             "{events:?}"
@@ -341,4 +345,174 @@ fn a_null_first_entry_skips_the_offence_and_the_limiter() {
             remembered: vec![(Action::VehicleCollision, 0), (Action::Speeding, 0)],
         }]
     );
+}
+
+/// Drive the tracker every 100 ms from `from` to `to` with `world(now)`
+/// (no sightings; the update keeps the plb while its cop is refreshed by
+/// `keep`): every event with its time.
+fn drive_span(
+    t: &mut Tracker,
+    from: f64,
+    to: f64,
+    keep: Option<u16>,
+    world: impl Fn(f64) -> World,
+) -> Vec<(f64, Event)> {
+    let mut out = Vec::new();
+    let mut ms = (from * 1000.0).round() as i64;
+    while ms as f64 / 1000.0 <= to + 1e-9 {
+        let now = ms as f64 / 1000.0;
+        if let Some(cop) = keep {
+            out.extend(t.sighting(now, cop).into_iter().map(|e| (now, e)));
+        }
+        out.extend(t.drive(now, 0.1, &world(now)).into_iter().map(|e| (now, e)));
+        out.extend(t.update(now).into_iter().map(|e| (now, e)));
+        ms += 100;
+    }
+    out
+}
+fn fines(events: &[(f64, Event)], action: Action) -> Vec<f64> {
+    events
+        .iter()
+        .filter(|(_, e)| matches!(e, Event::Fine { action: a, .. } if *a == action))
+        .map(|(t, _)| (t * 10.0).round() / 10.0)
+        .collect()
+}
+
+/// Racing (plb EBX: Or #23 over the two context reporters into CompareBool
+/// #6, re-polled by Delay #11 every 0.5 s from OnEnabled): the first Racing
+/// comes on the first re-poll, never at the enable (E1026 ep1: plb and mode
+/// 175.690, Racing 176.190; mro ep1 536.147 after the plb at 535.647), and
+/// it starts the pursuit; while racing the top-ups follow the 10 s FL_Timer
+/// on the 0.5 s grid (the tie at exactly 10.0 passes, module docs). Not
+/// racing, nothing is polled into an offence.
+#[test]
+fn racing_is_polled_every_half_second_from_the_plb_enable() {
+    let racing = |_speed: f32| World {
+        racing: true,
+        ..World::default()
+    };
+    let mut t = tracker();
+    assert_eq!(t.sighting(175.69, 222), [Event::PlbCreated]);
+    // Below the 70 mph override: only Racing can trigger.
+    assert!(t.drive(175.69, 0.0, &racing(20.0)).is_empty());
+    assert!(t.drive(176.1, 0.41, &racing(20.0)).is_empty());
+    assert_eq!(
+        t.drive(176.19, 0.09, &racing(20.0)),
+        [Event::Start {
+            cop: 222,
+            reason: Action::Racing,
+            remembered: vec![(Action::Racing, 0)],
+        }]
+    );
+    let events = drive_span(&mut t, 176.29, 200.0, Some(222), |_| racing(20.0));
+    assert_eq!(fines(&events, Action::Racing), [186.2, 196.2]);
+    // Not racing: no Racing at any poll.
+    let mut t = tracker();
+    t.sighting(10.0, 9);
+    let events = drive_span(&mut t, 10.0, 30.0, Some(9), |_| World::on_road(20.0));
+    assert!(
+        events
+            .iter()
+            .all(|(_, e)| !matches!(e, Event::Start { .. })),
+        "{events:?}"
+    );
+    // A new plb re-anchors the poll at its own enable.
+    let mut t = tracker();
+    t.sighting(10.0, 9);
+    assert!(t.update(11.05).contains(&Event::PlbDeleted));
+    assert_eq!(t.sighting(11.23, 9), [Event::PlbCreated]);
+    assert!(t.drive(11.7, 0.1, &racing(20.0)).is_empty());
+    assert!(matches!(
+        t.drive(11.73, 0.03, &racing(20.0)).as_slice(),
+        [Event::Start {
+            reason: Action::Racing,
+            ..
+        }]
+    ));
+}
+
+/// WrongWayDriving: the road query's WRONG_WAY_BEGIN (75 m against the
+/// segment above 20 mph) fires it and starts StopWatch #35, which fires it
+/// every 2 s until WRONG_WAY_END; the descriptor's 3 s FL_Timer passes every
+/// other tick, so continuous wrong-way driving is fined every 4 s (E1026
+/// ep3: 462.092, 466.094 after a re-BEGIN). Off the network the query raises
+/// nothing, however fast.
+#[test]
+fn wrong_way_driving_follows_the_road_direction_and_its_stopwatch() {
+    let wrong = |on: bool| World {
+        road: Some(road::Sample {
+            speed_limit: 0.0,
+            speed_limit_override: None,
+            distance_to_segment: 2.0,
+            speed_metres_per_second: 25.0,
+            wrong_direction: on,
+        }),
+        speed_mps: 25.0,
+        ..World::default()
+    };
+    let mut t = tracker();
+    t.sighting(10.0, 9);
+    assert!(matches!(
+        t.offence(10.0, Action::CopSmash, 0).as_slice(),
+        [Event::Start { .. }]
+    ));
+    let events = drive_span(&mut t, 10.1, 25.0, Some(9), |now| wrong(now < 20.0));
+    // 2.5 m a frame: past 75 m (WRONG_WAY_BEGIN) at 13.1; the watch fires
+    // at 15.1 (refused, 2 s), 17.1, 19.1 (refused), 21.1; back on the right
+    // side the 30 m end distance passes at 21.2 (WRONG_WAY_END).
+    assert_eq!(fines(&events, Action::WrongWayDriving), [13.1, 17.1, 21.1]);
+    // 56 mph is below the override: no speeding.
+    assert!(fines(&events, Action::Speeding).is_empty());
+    // Off the network: nothing at 150 mph.
+    let mut t = tracker();
+    t.sighting(10.0, 9);
+    let off = World {
+        speed_mps: 67.0,
+        ..World::default()
+    };
+    let events = drive_span(&mut t, 10.0, 15.0, Some(9), |_| off);
+    assert!(
+        events
+            .iter()
+            .all(|(_, e)| !matches!(e, Event::Start { .. })),
+        "{events:?}"
+    );
+}
+
+/// Hooning: the donut's TimeInDonut above 6.0 fires on the crossing and
+/// every 2 s while above (Delay #9 re-arming itself); a drift fires 2 s
+/// after it starts and every 2 s after (Delays #12, #13); either ends with
+/// its condition. Hooning is an IsPursuitTrigger (FA_Hooning).
+#[test]
+fn hooning_fires_on_the_donut_crossing_and_every_two_seconds() {
+    let hoon = |donut: Option<f32>, drifting: Option<bool>| World {
+        hooning: Hooning {
+            time_in_donut: donut,
+            burnout_time: None,
+            drifting,
+        },
+        ..World::default()
+    };
+    let mut t = tracker();
+    t.sighting(10.0, 9);
+    let events = drive_span(&mut t, 10.0, 11.0, Some(9), |now| {
+        hoon(Some(5.0 + (now - 10.0) as f32 * 2.0), None)
+    });
+    assert!(
+        matches!(
+            events.as_slice(),
+            [(at, Event::Start { reason: Action::Hooning, .. }), ..]
+                if (at - 10.6).abs() < 1e-6
+        ),
+        "{events:?}"
+    );
+    let events = drive_span(&mut t, 11.1, 16.0, Some(9), |now| {
+        hoon(Some(if now < 15.0 { 8.0 } else { 0.0 }), None)
+    });
+    assert_eq!(fines(&events, Action::Hooning), [12.6, 14.6]);
+    // A drift: 2 s after its start, then every 2 s, until it ends.
+    let events = drive_span(&mut t, 16.1, 25.0, Some(9), |now| {
+        hoon(None, Some((17.0..23.5).contains(&now)))
+    });
+    assert_eq!(fines(&events, Action::Hooning), [19.0, 21.0, 23.0]);
 }

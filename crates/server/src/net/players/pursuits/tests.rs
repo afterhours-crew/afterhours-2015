@@ -152,6 +152,9 @@ fn logic_events_reached_on_the_live_mode_are_claimed() {
     assert_eq!(logic(None, &reached(2381)), None);
 }
 
+/// A constructed Racing category (the world-loop tests hold no event).
+const RACING_CATEGORY: u32 = 0x5241_4345;
+
 /// A listener hosting pursuits over a traffic population of `cops` cops
 /// (`cop_fixture`), the pursued being its player's participant.
 fn hosted(cops: usize) -> (PlayerListener, nfs_content::traffic::Content, u16, Vec<u16>) {
@@ -177,6 +180,7 @@ fn hosted(cops: usize) -> (PlayerListener, nfs_content::traffic::Content, u16, V
         wire: wire::Content::new(crate::pursuit::wire::tests::ghosts()).unwrap(),
         prompt: crate::pursuit::tests::prompt_rules(),
         road: crate::pursuit::tracker::tests::road(),
+        racing: std::collections::BTreeSet::from([RACING_CATEGORY]),
     };
     let mut listener = PlayerListener::new(100);
     listener.progression = Some(std::sync::Arc::new(

@@ -419,6 +419,16 @@ impl State {
             !categories.is_disjoint(held)
         })
     }
+    /// Racing in its event: past the countdown and before its own finish
+    /// (the pursuit plb's Racing input, `net::players::pursuits`).
+    pub(super) fn racing_in_event(&self, participant: u16) -> bool {
+        self.entries
+            .get(&participant)
+            .and_then(|e| e.race.as_ref())
+            .is_some_and(|race| {
+                race.phase == Phase::Racing && race.finish.is_none() && race.exit.is_none()
+            })
+    }
     /// The native crash transition excludes participants with an active
     /// sequence. Keep event presentation and relocation protected through their
     /// handoffs too, until this participant is driving again.
