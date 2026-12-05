@@ -1303,8 +1303,36 @@ impl PlayerListener {
                     tracing::info!(?refused, input = ?client[n].1, "pursuit input refused");
                 }
             }
+            let respotted = frame.carriers.iter().any(|(_, c)| {
+                matches!(c, Carrier::Logic { ghost: Ghost::Mode, entity: 1, events }
+                    if events.as_slice() == [54, 56, 57])
+            });
             carriers.extend(frame.carriers);
             let mut result = frame.result;
+            // The re-spot's Spotted fine (police-r10): the re-spot from
+            // cooldown enables the tracker (0x14466d40a) and then reports
+            // Spotted (2, 0x14466d4b6) through the racer's one limiter
+            // (0x1446305c0). Every official re-spot carries one (6 of 6:
+            // drag ep2 52.202 -> 52.403; drag ep4 392.796, 591.701,
+            // 824.102, 939.303, 957.801, each 100, -0.1 to 0 s).
+            if respotted && !session.finished() {
+                let passed = lane.racers.get_mut(pursued).is_some_and(|racer| {
+                    racer
+                        .tracker
+                        .offence(now, Action::Spotted, 0)
+                        .iter()
+                        .any(|e| matches!(e, Tracked::Fine { .. }))
+                });
+                if passed {
+                    match session.decide(now, |q, now| q.fine(now, Action::Spotted, 0)) {
+                        Ok(fine) => {
+                            result = result.or(fine.result);
+                            carriers.extend(fine.carriers);
+                        }
+                        Err(refused) => tracing::debug!(?refused, "Spotted fine refused"),
+                    }
+                }
+            }
             // A seeing cop the session no longer has (retired by a path
             // the hold does not cover, or reported after it went) is
             // removed from the host's seeing set (module docs).

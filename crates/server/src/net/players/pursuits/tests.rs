@@ -579,6 +579,49 @@ fn a_seeing_cop_the_traffic_retires_anyway_lets_the_pursuit_cool_down() {
     assert!(cooled);
 }
 
+/// police-r10: a re-spot from cooldown charges the Spotted fine (100)
+/// through the racer's limiter, as every official re-spot does (drag ep2
+/// re-spot 52.202, Spotted 52.403; police-r10 run1 had none, 100 short).
+#[test]
+fn a_respot_charges_the_spotted_fine() {
+    let (mut listener, _, _, later) = pursuit_with_a_later_seeing_cop(1);
+    listener.pursuit.inputs.push((
+        1_200,
+        Claim::Input(ClientInput::Visibility {
+            method: 3,
+            participant: later,
+        }),
+    ));
+    let session = |l: &PlayerListener| l.pursuit.session.as_ref().unwrap().0.clone();
+    let mut cooled = None;
+    for t in (1_200..=40_000).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+        if session(&listener).state() == crate::pursuit::State::Cooldown {
+            cooled = Some(t);
+            break;
+        }
+    }
+    let at = cooled.expect("a cooldown") + 500;
+    let before = session(&listener).pursuit().total_fine();
+    listener.pursuit.inputs.push((
+        at,
+        Claim::Input(ClientInput::Visibility {
+            method: 2,
+            participant: later,
+        }),
+    ));
+    let mut respot = None;
+    for t in (at..=at + 5_000).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+        if session(&listener).state() == crate::pursuit::State::Active {
+            respot = Some(t);
+            break;
+        }
+    }
+    assert!(respot.is_some(), "no re-spot");
+    assert_eq!(session(&listener).pursuit().total_fine() - before, 100);
+}
+
 /// The goals of a session cop: the initial values its actor names.
 fn cop_goals(listener: &PlayerListener, cop: u16) -> Vec<nfs_world::replication::Initial> {
     use nfs_world::replication::Update;

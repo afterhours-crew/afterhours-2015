@@ -595,8 +595,10 @@ impl Pursuit {
     /// ResistedArrest (1, 0x14466bd8a), Spotted (2, 0x14466d4b6), CopJoin
     /// (3, 0x144635fa6), RoadblockDeploy (13, 0x144753668) and
     /// RoadblockSmash (14, 0x14474635c), as does CopTakedown (6, a direct
-    /// call at 0x14463405e). NOT MODELLED in the world loop, so no caller
-    /// gives them today; one that does must run the tracker first.
+    /// call at 0x14463405e). The world loop gives CopJoin and, at a re-spot,
+    /// Spotted (police-r10), each after the tracker; the others are NOT
+    /// MODELLED there, so no caller gives them today; one that does must
+    /// run the tracker first.
     /// The charged amount follows `fineAdd` (see `amount`). A fine that
     /// lifts the heat of a mode still spotted above
     /// `SurrenderHeatLevelThreshold` activates it (BustingEnabled, TRACED
