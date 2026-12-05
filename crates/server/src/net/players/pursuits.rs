@@ -236,9 +236,12 @@ fn plb_action(selector: u8) -> Option<Action> {
         // argument (police-r10 fix0, `plbroute-*.tsv`): drag ep2 row 50370
         // (plb 2373, +169.98, after its outcome, no fine), drag ep4 rows
         // 82784, 97089, 103948, 128120 and 131764 (plb 6315), manu rows
-        // 14254, 39548, 49923 and 59162; ten of ten. The same argument goes
-        // in the same row to drivingdataacquisition (selector 7) and
-        // drivingstylescoring (selector 5). The plb's
+        // 14254, 39548, 49923 and 59162; ten of ten. In drag rows 50370,
+        // 103948, 128120 and 131764 the same argument goes in the same row
+        // to two more ghosts, selector 7 and selector 5 (drag ep2:
+        // drivingstylescoringparticipantlogic 2059 and
+        // drivingdataacquisition 2060); rows 82784 and 97089 carry the plb
+        // call alone. The plb's
         // RaceVehicleNearMissQueryEntityData (#33) fires #5c8dcef8 to its
         // IllegalActivityInterface.VehicleNearMiss, server-targeted (EBX).
         // Every official near-miss fine follows a selector 2 call by
