@@ -34,7 +34,11 @@
 //! 2), the next live sequence number of that manager and the pursued as its
 //! participant; field 1 names the pursued and field 2 carries the result
 //! `[balance, total]` with tag 1. Tags 2 and 4 change field 2 alone and tag
-//! 4 also stops the sequence (`HostRpc::SequenceStop`).
+//! 4 also stops the sequence (`HostRpc::SequenceStop`). When the world has
+//! no Gameplay scene or no sequence-manager endpoint, the sequence and its
+//! tags and Stop are dropped (counted in [`Out::dropped`]): the pursuit
+//! goes on without its result screen rather than failing the session's
+//! pursuits (police-r10 fix0).
 use super::session::{Carrier, Ghost, ModeCreation};
 use nfs_content::pursuit::ghosts::{Ghost as Layout, Ghosts, Target};
 use nfs_world::{
@@ -413,20 +417,30 @@ impl Content {
             // its RpcOptionalReference, the PursuitResult snapshot and the
             // same words and tag as its creation change, and the two
             // channels into the mode (installed). The number is the
-            // manager's live sequence count on this host (TRACED: the
-            // official host numbers a sequence by the element count of its
-            // manager's vector before the push, 0x14473b044/0x14473b16c/
-            // 0x1447661b4, and removes one only when it reaps it at its end
-            // state, 0x1445db890). The official 7 (MRO) and 10 (drag ep3)
-            // counted other players' unreaped sequences on a shared host
-            // (17 and 11 PlayerManager players), so they are not copied.
+            // manager's live sequence count on this host. NOT TRACED as a
+            // whole. TRACED in the disassembly: the creating host computes
+            // the element count of its manager's vector before the push
+            // (`(end - begin) >> 3` into r9 at 0x14473b044/0x14473b16c/
+            // 0x1447661b4) and passes it to the creation, and the manager
+            // removes a sequence only when it reaps it at its end state
+            // (0x1445db890). INFERRED, not checked against any capture:
+            // that this count is the SequenceRoot number on the wire, and
+            // that the official 7 (MRO) and 10 (drag ep3) counted other
+            // players' unreaped sequences on a shared host (17 and 11
+            // PlayerManager players). No official bust on a host of one
+            // player exists, so the official numbers are not copied.
             Carrier::CreateSequence { words, tag } => {
                 let world = players.objects();
-                let gameplay = world.scene(GAMEPLAY_SCENE).ok_or(Error::UnknownObject)?;
                 let (key, serializer) = self.ghosts.sequence_manager;
-                let manager = world
-                    .scene_endpoint(key, serializer)
-                    .ok_or(Error::UnknownObject)?;
+                let (Some(gameplay), Some(manager)) = (
+                    world.scene(GAMEPLAY_SCENE),
+                    world.scene_endpoint(key, serializer),
+                ) else {
+                    // Module docs: dropped, not a session failure.
+                    tracing::warn!("busted result sequence dropped: no Gameplay sequence manager");
+                    out.dropped += 1;
+                    return Ok(());
+                };
                 let sequence = nfs_world::sequences::authored::live_sequences(world, manager);
                 let mut values = Values::default();
                 values.references.insert(1, vec![context.pursued]);
@@ -453,6 +467,11 @@ impl Content {
             // The tag 2 and 4 rows carry the tag alone (MRO rows 31246,
             // 31558: `words: None`).
             Carrier::ResultTag { tag, .. } => {
+                if !live.ids.contains_key(&Ghost::BustedSequence) {
+                    // Its sequence was dropped (module docs).
+                    out.dropped += 1;
+                    return Ok(());
+                }
                 let profile = Profile::new(&self.ghosts.busted.kinds)?;
                 let field = build::field_of(&profile, Kind::RpcPursuitResult)?;
                 self.change(
@@ -472,10 +491,11 @@ impl Content {
             // The host's Stop on the sequence (MRO row 31558: `s0 m0` with 5
             // zero argument bits).
             Carrier::StopSequence => {
-                let sequence = *live
-                    .ids
-                    .get(&Ghost::BustedSequence)
-                    .ok_or(Error::UnknownObject)?;
+                let Some(&sequence) = live.ids.get(&Ghost::BustedSequence) else {
+                    // Its sequence was dropped (module docs).
+                    out.dropped += 1;
+                    return Ok(());
+                };
                 out.calls
                     .push(HostRpc::SequenceStop(nfs_world::sequences::Stop {
                         sequence,

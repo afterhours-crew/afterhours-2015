@@ -229,18 +229,23 @@ fn plb_action(selector: u8) -> Option<Action> {
     match selector {
         1 => Some(Action::ObjectSmash),
         // police-r10 decision 7: selector 2 (`Rpc2` in the plb profile
-        // [Root, Rpc1, Rpc2, Rpc3, RpcBool4, ...]) is VehicleNearMiss. All
-        // five decoded calls the decoder left without a selector are on
-        // component index 2 (drag row 50370; manu rows 14254, 39548, 49923,
-        // 59162), each with the same 34-bit content type 47 payload also
-        // sent to drivingdataacquisition and drivingstylescoring; the plb's
+        // [Root, Rpc1, Rpc2, Rpc3, RpcBool4, ...]) is VehicleNearMiss. The
+        // client sends it chunked (a 34-byte message 47 reassembled from
+        // Chunk messages), and the decoder's `route` of each official one
+        // reads selector 2 (component index 2), method 0 and a 135-bit
+        // argument (police-r10 fix0, `plbroute-*.tsv`): drag ep2 row 50370
+        // (plb 2373, +169.98, after its outcome, no fine), drag ep4 rows
+        // 82784, 97089, 103948, 128120 and 131764 (plb 6315), manu rows
+        // 14254, 39548, 49923 and 59162; ten of ten. The same argument goes
+        // in the same row to drivingdataacquisition (selector 7) and
+        // drivingstylescoring (selector 5). The plb's
         // RaceVehicleNearMissQueryEntityData (#33) fires #5c8dcef8 to its
-        // IllegalActivityInterface.VehicleNearMiss, server-targeted (EBX);
-        // every official near-miss fine (manu 2, drag ep4 5) follows a
-        // selector 2 call by 0.1-0.3 s. INFERRED: the host handles it as
-        // the other plb events (0x14462d090 -> onActionDetected, action 8).
-        // Its payload (the other vehicle, probably) is not decoded and not
-        // needed: only the plb's racer is.
+        // IllegalActivityInterface.VehicleNearMiss, server-targeted (EBX).
+        // Every official near-miss fine follows a selector 2 call by
+        // 0.1-0.3 s: manu 2 of 2, drag ep4 5 of 5 (+0.158, +0.130, +0.300,
+        // +0.099, +0.129). INFERRED: the host handles it as the other plb
+        // events (0x14462d090 -> onActionDetected, action 8). Its argument
+        // is not decoded and not needed: only the plb's racer is.
         2 => Some(Action::VehicleNearMiss),
         4 => Some(Action::CopSmash),
         8 => Some(Action::VehicleCollision),
@@ -1313,8 +1318,9 @@ impl PlayerListener {
             // cooldown enables the tracker (0x14466d40a) and then reports
             // Spotted (2, 0x14466d4b6) through the racer's one limiter
             // (0x1446305c0). Every official re-spot carries one (6 of 6:
-            // drag ep2 52.202 -> 52.403; drag ep4 392.796, 591.701,
-            // 824.102, 939.303, 957.801, each 100, -0.1 to 0 s).
+            // drag ep2 re-spot 52.202, fine 52.403, +0.201 s; drag ep4
+            // 392.796, 591.701, 824.102, 939.303, 957.801, each fine -0.1
+            // to 0 s from its re-spot; each 100: -0.1 to +0.2 s in all).
             if respotted && !session.finished() {
                 let passed = lane.racers.get_mut(pursued).is_some_and(|racer| {
                     racer

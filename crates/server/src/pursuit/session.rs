@@ -520,7 +520,14 @@ impl Session {
         if input == ClientInput::SequenceCompleted {
             // The client's completion of the stopped busted sequence: the
             // end row (decision 6). Before the Stop, or a second time,
-            // nothing follows.
+            // nothing follows. The clock runs to the completion's time
+            // first, as for a report (`Host::report`), so a Stop that fell
+            // due since the last frame is sent before it is judged
+            // (police-r10 fix0 review).
+            if !self.mode_deleted {
+                let outputs = self.host.advance(at)?;
+                self.mapped(at, outputs, frame);
+            }
             if self.stopped.is_none() || self.ending_sent {
                 return Ok(Taken::Ignored);
             }

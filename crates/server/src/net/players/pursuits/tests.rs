@@ -12,10 +12,14 @@ use nfs_world::{bits::BitWriter, replication::sublevel};
 /// 0 `[252, 13, 401]` with 7 argument bits).
 fn client(refs: &[u16], selector: u16, method: u32, argument_bits: usize) -> BitWriter {
     let mut payload = BitWriter::new();
-    payload
-        .put(selector.into(), 9)
-        .put(method.into(), 32)
-        .put(0, argument_bits);
+    payload.put(selector.into(), 9).put(method.into(), 32);
+    // Zero argument bits, at most 64 per write (the near-miss has 135).
+    let mut left = argument_bits;
+    while left > 0 {
+        let n = left.min(64);
+        payload.put(0, n);
+        left -= n;
+    }
     let mut body = BitWriter::new();
     body.put(0, 32).put(0, 32).put(refs.len() as u64, 8);
     for r in refs {
@@ -1235,8 +1239,10 @@ fn the_plb_selector_2_call_is_a_near_miss() {
     let live = wire::Live {
         ids: [(Ghost::Mode, 2381), (Ghost::IllegalActivity, 2373)].into(),
     };
-    // 34 argument bits padded to the byte (the helper writes whole bytes).
-    let near = client(&[2373], 2, 0, 39);
+    // A constructed call with 135 zero argument bits (the official length;
+    // the claim reads none of them). The official bytes are claimed in
+    // `the_official_near_miss_calls_are_claimed_from_their_chunks`.
+    let near = client(&[2373], 2, 0, 135);
     assert_eq!(
         claim(&players, &[], Some(&live), span(&near)),
         Some(Claim::Input(ClientInput::IllegalActivity { selector: 2 }))
@@ -1253,5 +1259,51 @@ fn the_plb_selector_2_call_is_a_near_miss() {
         ));
         listener.advance_pursuit(at).unwrap();
         assert_eq!(total(&listener) - created, expected, "at {at}");
+    }
+}
+
+/// police-r10 fix0 (review): the official client's near-miss calls, byte
+/// for byte as the decoder reassembled them from their Chunk messages
+/// (content target 47, 34 bytes; police-r10 `fix0/plbroute-*.tsv`), reach
+/// the claim the way `PlayerListener` receives them (`frame::receive`
+/// decodes a reassembled message with `assembled_message`, message 47 is
+/// kept opaque) and are claimed as plb selector 2 method 0: drag ep2 row
+/// 50370 (plb 2373), drag ep4 row 103948 (plb 6315) and manu row 14254
+/// (plb 1453). Each carries a 135-bit argument the claim does not read.
+#[test]
+fn the_official_near_miss_calls_are_claimed_from_their_chunks() {
+    let (players, _, _) = world();
+    for (plb, hex) in [
+        (
+            2373,
+            "0000000000000000014a2858040000000084e8f0568553d34c7e1f349c7d6aa7c001",
+        ),
+        (
+            6315,
+            "000000000000000001c558580400000000852812ce84b76ea47e56ab847e862641fd",
+        ),
+        (
+            1453,
+            "0000000000000000012d68580400000000856a04e0853f1cae7dbefae27eb9554802",
+        ),
+    ] {
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let nfs_world::frame::Message::Opaque { index: 47, body } =
+            nfs_world::frame::assembled_message(47, &bytes).unwrap()
+        else {
+            panic!("{plb}: not an opaque message 47");
+        };
+        assert_eq!(route(body), Some((vec![plb], 2, 0)), "{plb}");
+        let live = wire::Live {
+            ids: [(Ghost::Mode, 1), (Ghost::IllegalActivity, plb)].into(),
+        };
+        assert_eq!(
+            claim(&players, &[], Some(&live), body),
+            Some(Claim::Input(ClientInput::IllegalActivity { selector: 2 })),
+            "{plb}"
+        );
     }
 }

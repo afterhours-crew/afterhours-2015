@@ -294,22 +294,23 @@ fn carriers_create_change_call_fire_and_delete_the_pursuit_ghosts() {
     assert_eq!(fine.encode().unwrap().len(), 214);
     assert!(matches!(&out.calls[1],
         HostRpc::Event(f) if f.target == EntityRef { ghost: mode, entity: 2 } && f.events.as_slice() == [36]));
-    // A result tag update needs the busted sequence (police-r10).
-    assert!(
-        content
-            .apply(
-                &mut players,
-                &mut live,
-                &context,
-                &Carrier::ResultTag {
-                    words: [1, 2],
-                    tag: 2,
-                },
-                &mut out,
-            )
-            .is_err()
-    );
-    assert_eq!(out.dropped, 0);
+    // A result tag update with no busted sequence is dropped (police-r10
+    // fix0: never a session failure).
+    let records = out.records.len();
+    content
+        .apply(
+            &mut players,
+            &mut live,
+            &context,
+            &Carrier::ResultTag {
+                words: [1, 2],
+                tag: 2,
+            },
+            &mut out,
+        )
+        .unwrap();
+    assert_eq!((out.dropped, out.records.len()), (1, records));
+    out.dropped = 0;
     for ghost in [
         Ghost::RoadblockCollision,
         Ghost::IllegalActivity,
@@ -559,6 +560,42 @@ fn a_bust_creates_tags_and_stops_its_result_sequence() {
     assert!(live.ids.contains_key(&Ghost::BustedSequence));
 }
 
+/// police-r10 fix0 (review): a world with no Gameplay sequence manager
+/// drops the busted result sequence, its tags and its Stop (counted in
+/// `Out::dropped`). An error here made `advance_pursuit` disable pursuits
+/// for the whole session; before police-r10 the tags were dropped too.
+#[test]
+fn a_bust_without_the_sequence_manager_drops_its_result_sequence() {
+    let content = Content::new(ghosts()).unwrap();
+    let mut players = Players::default();
+    let mut live = Live::default();
+    let mut out = Out::default();
+    let context = Context {
+        pursued: 2,
+        cops: &[3],
+        others: &[],
+        seconds: 11.0,
+    };
+    for carrier in [
+        Carrier::CreateSequence {
+            words: [104_732, 500],
+            tag: 1,
+        },
+        Carrier::ResultTag {
+            words: [104_732, 500],
+            tag: 2,
+        },
+        Carrier::StopSequence,
+    ] {
+        content
+            .apply(&mut players, &mut live, &context, &carrier, &mut out)
+            .unwrap_or_else(|e| panic!("{carrier:?}: {e:?}"));
+    }
+    assert_eq!(out.dropped, 3);
+    assert!(out.records.is_empty() && out.calls.is_empty());
+    assert!(live.ids.is_empty());
+}
+
 /// The client's completion of the stopped busted sequence brings the end
 /// row: Chase 0, the plb and the sequence deleted (MRO row 31569,
 /// +12.198, after the completion at +12.041); a completion before the Stop
@@ -624,6 +661,31 @@ fn the_busted_end_row_follows_the_clients_completion() {
             .iter()
             .any(|(_, c)| *c == Carrier::Delete(Ghost::BustedSequence))
     );
+    // A completion in the frame where the Stop falls due, with no frame
+    // between the Stop's time and the completion (a server tick off the
+    // 50 ms grid): the clock runs to the completion first, so the Stop
+    // goes and the completion ends it (police-r10 fix0 review; before,
+    // it was ignored and the end row waited for `COMPLETION_WAIT`).
+    let mut session = start();
+    session.decide(11.0, |p, now| p.busted(now, 1000)).unwrap();
+    assert!(
+        !session
+            .frame(22.98, &[])
+            .unwrap()
+            .carriers
+            .iter()
+            .any(|(_, c)| *c == Carrier::StopSequence)
+    );
+    let late = session
+        .frame(23.07, &[(23.02, ClientInput::SequenceCompleted)])
+        .unwrap();
+    assert_eq!(late.inputs, [Ok(Taken::Completed)]);
+    let stop = late
+        .carriers
+        .iter()
+        .position(|(_, c)| *c == Carrier::StopSequence)
+        .expect("the Stop");
+    assert!(end_row(&late.carriers[stop..]));
     // No completion: the bound.
     let mut session = start();
     session.decide(11.0, |p, now| p.busted(now, 1000)).unwrap();
