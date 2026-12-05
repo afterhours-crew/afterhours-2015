@@ -157,6 +157,7 @@ impl PlayerListener {
             return Ok(());
         };
         let mut population = population.clone();
+        population.set_dispatch(self.pursuit_dispatching());
         population.hold_cops(held);
         let mut players = self.players.clone();
         let changes = population.advance(

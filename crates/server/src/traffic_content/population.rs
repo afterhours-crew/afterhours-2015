@@ -106,6 +106,8 @@ pub struct Population {
     /// Cops a live pursuit names: kept out of the distance retirement
     /// ([`Self::hold_cops`]).
     held: BTreeSet<u16>,
+    /// A pursuit lives: keep one free cop near the player ([`Self::set_dispatch`]).
+    dispatch: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -168,6 +170,7 @@ impl Population {
             traffic_percent: 100,
             police: POLICE_BUNDLE,
             held: BTreeSet::new(),
+            dispatch: false,
         })
     }
 
@@ -194,6 +197,15 @@ impl Population {
     /// untraced. An advance without a focus still retires them.
     pub fn hold_cops(&mut self, cops: BTreeSet<u16>) {
         self.held = cops;
+    }
+    /// While `on`, every advance with no free cop (one the pursuit does not
+    /// hold) spawns a police car on a road near the first focus point.
+    /// CONSTRUCTED: the client's CopDispatchManager is untraced; the
+    /// official fixtures show further cops joining a live pursuit (drag
+    /// ep4: 5391, 5386, 5426 after 4046), and the host must own a car for
+    /// each.
+    pub fn set_dispatch(&mut self, on: bool) {
+        self.dispatch = on;
     }
     /// The live cops' participants.
     pub fn cops(&self) -> Vec<u16> {
@@ -366,6 +378,46 @@ impl Population {
                     &mut changes,
                 )?;
                 next.persona_cursor = cursor;
+            }
+        }
+        // Dispatch (CONSTRUCTED, `set_dispatch`): no free cop while a
+        // pursuit lives spawns one police car near the first player.
+        let free_cop = next
+            .cars
+            .values()
+            .any(|car| car.cop.is_some_and(|c| !self.held.contains(&c)));
+        if next.dispatch
+            && !free_cop
+            && changes.spawned.is_none()
+            && next.cars.len() < MAX_CARS
+            && world.ai_count() < ai::MAX_AI
+            && world.objects().scene(COPS_SCENE).is_some()
+            && let Some(point) = focus.first()
+            && let Some(police) = police_persona(content, next.police)
+        {
+            let query = next.policy.query(point, 100);
+            if let Some(candidate) =
+                next.policy
+                    .select(&query, point, focus, &next.cars, &next.road_counts, random)
+            {
+                let placement = Placement {
+                    spline: candidate.road,
+                    persona: police,
+                    born: now,
+                    pose: vehicle::initialize::Pose {
+                        position: candidate.position,
+                        basis: candidate.basis,
+                        origin: [0.; 3],
+                    },
+                };
+                next.spawn(
+                    &mut world,
+                    connection,
+                    persona,
+                    content,
+                    placement,
+                    &mut changes,
+                )?;
             }
         }
         next.clock = now;
@@ -629,6 +681,17 @@ impl Population {
         *self.road_counts.entry(placement.spline).or_default() += 1;
         Ok(())
     }
+}
+
+/// The first traffic persona whose vehicle sits in the police bundle.
+fn police_persona(content: &Content, police: u32) -> Option<usize> {
+    content.personas.iter().position(|persona| {
+        content
+            .vehicles
+            .get(&persona.vehicle)
+            .and_then(|definition| name_key(definition.bundle.as_bytes()).ok())
+            == Some(police)
+    })
 }
 
 fn asset_bundle(stream: u16) -> Result<u16, Error> {

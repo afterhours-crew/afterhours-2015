@@ -803,3 +803,54 @@ fn a_police_bundle_car_is_a_cop_bound_to_the_cops_sub_level() {
     assert!(bind(&retired.leave, 1));
     assert!(p.cops().is_empty());
 }
+
+/// Dispatch (CONSTRUCTED; drag ep4's later cops 5391, 5386 and 5426 join a
+/// live pursuit): while on, an advance with no free cop spawns a cop near
+/// the first focus point even with the traffic turned off; a cop the
+/// pursuit holds is not free, so the next advance sends another; off, or
+/// with a free cop present, nothing more is spawned.
+#[test]
+fn dispatch_keeps_one_free_cop_near_the_racer() {
+    let (mut p, mut world, c) = cop_fixture(1);
+    p.set_traffic_percent(0);
+    let mut idle = p.clone();
+    let mut idle_world = world.clone();
+    assert!(
+        idle.advance(&mut idle_world, 1, 100, &c, input(0, &[focus()]))
+            .unwrap()
+            .spawned
+            .is_none()
+    );
+    p.set_dispatch(true);
+    let first = p
+        .advance(&mut world, 1, 100, &c, input(0, &[focus()]))
+        .unwrap()
+        .spawned
+        .unwrap();
+    assert_eq!(p.cops(), [first.participant]);
+    let (_, anchor, _) = p.cop_motions()[0];
+    assert!(distance_squared(anchor, focus().position).sqrt() <= 1000.);
+    // The free cop is enough.
+    assert!(
+        p.advance(&mut world, 1, 100, &c, input(100, &[focus()]))
+            .unwrap()
+            .spawned
+            .is_none()
+    );
+    // Once the pursuit holds it, another is dispatched.
+    p.hold_cops([first.participant].into());
+    let second = p
+        .advance(&mut world, 1, 100, &c, input(200, &[focus()]))
+        .unwrap()
+        .spawned
+        .unwrap();
+    assert_eq!(p.cops().len(), 2);
+    p.hold_cops([first.participant, second.participant].into());
+    p.set_dispatch(false);
+    assert!(
+        p.advance(&mut world, 1, 100, &c, input(300, &[focus()]))
+            .unwrap()
+            .spawned
+            .is_none()
+    );
+}

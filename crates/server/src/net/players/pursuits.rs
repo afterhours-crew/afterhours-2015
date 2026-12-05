@@ -657,6 +657,20 @@ impl PlayerListener {
         self.pursuit.held()
     }
 
+    /// A pursuit is spotted or active: the traffic keeps a free cop near
+    /// the racer for later joins (`Population::set_dispatch`, CONSTRUCTED).
+    /// Not in cooldown: a new cop there would abort the escape the
+    /// official cooldown measures.
+    pub(super) fn pursuit_dispatching(&self) -> bool {
+        self.pursuit.session.as_ref().is_some_and(|(session, ..)| {
+            !session.finished()
+                && matches!(
+                    session.state(),
+                    pursuit::State::Spotted | pursuit::State::Active
+                )
+        })
+    }
+
     /// Delete a live pursuit's ghosts at once, with no outcome, when the
     /// player leaves the world (the traffic retires every car, its cops
     /// too). NOT MODELLED: how the official host ends a pursuit on a garage
