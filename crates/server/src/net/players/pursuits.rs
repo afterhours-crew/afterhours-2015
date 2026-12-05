@@ -424,7 +424,22 @@ pub(super) fn claim(
     if Some(target) == cops_scene {
         let cop = *refs.get(1)?;
         if !cops.contains(&cop) {
-            return None;
+            // A report still in flight when the host retired its cop names
+            // a ghost the host no longer has (police-r9 run: a sighting of
+            // traffic cop 2328 arrived 12 ms after its Leave was queued).
+            // TRACED for the sighting: the callback 0x14462c2e0 returns at
+            // once on a null cop (`test rdx, rdx; je 0x14462c4ff`) or a null
+            // racer (`test r8, r8; je 0x14462c4f3`), so the report has no
+            // effect. INFERRED: the host resolves the deleted ghost's id to
+            // a null reference; selector 0 (accepted without effect for a
+            // live cop) and 11 (granted only for a cop the dispatch manager
+            // holds) take the same no-effect path.
+            return (players.objects().retired(cop)
+                && matches!(selector, 0 | SIGHTING_SELECTOR | SOFT_CHASE_SELECTOR))
+            .then(|| {
+                tracing::info!(cop, selector, method, "late Cops report on a retired cop");
+                Claim::Dropped
+            });
         }
         if selector == SIGHTING_SELECTOR
             && method == 0

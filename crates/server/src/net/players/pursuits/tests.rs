@@ -282,6 +282,44 @@ fn a_sighting_of_a_cop_the_traffic_retired_starts_no_pursuit() {
     assert!(listener.pursuit_held_cops().is_empty());
 }
 
+/// A Cops sub-level report still in flight when the traffic retired its
+/// cop (police-r9 run: `[Cops, 2328, 181]` selector 4 method 0, 12 ms after
+/// the cop's Leave) is the lane's and dropped: the sighting callback
+/// returns on a null cop (TRACED 0x14462c2e0). The old lane left it
+/// unclaimed, an unsupported operation that failed the run's health. A
+/// report naming an id the host never had stays unclaimed.
+#[test]
+fn a_cops_report_on_a_retired_cop_is_dropped() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    let scene = listener.players.objects().scene(COPS_SCENE).unwrap();
+    let mut traffic = listener.traffic_population.take().unwrap();
+    traffic
+        .retire_all(&mut listener.players, HOST_SELECTOR as u8, 100)
+        .unwrap();
+    listener.traffic_population = Some(traffic);
+    assert!(listener.players.objects().retired(cops[0]));
+    let players = listener.players.clone();
+    for (selector, method, refs) in [
+        (4, 0, vec![scene, cops[0], pursued]),
+        (0, 6, vec![scene, cops[0]]),
+        (11, 0, vec![scene, cops[0], 999]),
+    ] {
+        let report = client(&refs, selector, method, 7);
+        assert!(listener.pursuit_claims_rpc(&players, span(&report)));
+        assert_eq!(
+            listener.pursuit.inputs.last().map(|(_, c)| c),
+            Some(&Claim::Dropped)
+        );
+    }
+    let never = client(&[scene, 8000, pursued], 4, 0, 7);
+    assert!(!listener.pursuit_claims_rpc(&players, span(&never)));
+    let unknown = client(&[scene, cops[0]], 9, 0, 7);
+    assert!(!listener.pursuit_claims_rpc(&players, span(&unknown)));
+    listener.advance_pursuit(1_000).unwrap();
+    assert!(listener.pursuit.session.is_none());
+    assert_eq!(plb(&listener, pursued), None);
+}
+
 /// The plb-first stage (TRACED sighting callback and tryStart, police-r7):
 /// a sighting creates the racer's illegalactivityplb alone and holds the
 /// cops it names; with no trigger the plb is deleted once its cop's
