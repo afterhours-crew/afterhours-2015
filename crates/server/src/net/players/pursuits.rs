@@ -36,9 +36,10 @@
 //! surrender threshold creates it
 //! active, BustingEnabled); the mode joins the plb's ghosts. An emptied
 //! seen list deletes a plb no mode named. The heat range is the free-roam
-//! one of the completed outlaw chapters (none completed:
-//! [`crate::pursuit::free_roam_range`] with 0; the chapter count is NOT
-//! MODELLED). The surrender prompt is TRACED `updatePrompt` on the
+//! one of the outlaw threads the player's committed story has completed
+//! ([`crate::pursuit::free_roam_range`] indexed by
+//! [`crate::pursuit::completed_outlaw_threads`]: 4, then 8 once
+//! `OutlawFMV01` completes; Manu Easy 316.4 s / 772.4 s). The surrender prompt is TRACED `updatePrompt` on the
 //! racer's speed ([`Session::prompt`]). A sighting during the pursuit is
 //! the join path ([`Session::join_cop`], TRACED 0x1446357d0): the cop
 //! joins the CopMap above heat 1 and a join below the CopLimit owes the
@@ -450,6 +451,24 @@ pub(super) fn logic(
 }
 
 impl PlayerListener {
+    /// The outlaw threads this connection's player has completed in its
+    /// committed story ([`pursuit::OUTLAW_THREAD_COMPLETIONS`]); none
+    /// without a save.
+    fn completed_outlaw_threads(&self, hosting: &pursuit::Hosting) -> usize {
+        let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {
+            return 0;
+        };
+        let Ok(restored) = progression.catalog.restore(loaded, progression.settings) else {
+            tracing::warn!("pursuit heat cap: the story does not restore; no thread counted");
+            return 0;
+        };
+        let main = restored
+            .branch(crate::progression::Branch::Main)
+            .objectives();
+        pursuit::completed_outlaw_threads(&hosting.outlaw_threads, |id| {
+            main.get(&id).is_some_and(|o| o.completed)
+        })
+    }
     fn pursuit_hosting(&self) -> Option<std::sync::Arc<pursuit::Hosting>> {
         self.progression
             .as_ref()?
@@ -1265,8 +1284,11 @@ impl PlayerListener {
                         tracing::info!(pursued, "trigger dropped: a pursuit lives");
                         continue;
                     }
-                    let range = pursuit::free_roam_range(&hosting.rules, 0)
-                        .ok_or(replication::Error::Shape)?;
+                    let range = pursuit::free_roam_range(
+                        &hosting.rules,
+                        self.completed_outlaw_threads(&hosting),
+                    )
+                    .ok_or(replication::Error::Shape)?;
                     let (session, created) = Session::start(Start {
                         rules: hosting.rules.clone(),
                         timings: hosting.timings.clone(),

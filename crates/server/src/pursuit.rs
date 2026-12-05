@@ -234,6 +234,24 @@ pub fn free_roam_range(rules: &Rules, completed_outlaw_chapters: usize) -> Optio
     HeatRange::new(0, rules.thread_cap(completed_outlaw_chapters))
 }
 
+/// The objectives that complete outlaw01 and outlaw02, in thread order:
+/// `OutlawFMV01` and `OutlawFMV02`, each feeding its chapter interface's
+/// completed port 1514830046 (outlaw01 #55 -> #51, outlaw02 #69 -> #55),
+/// which `progression` wires to `activepursuitinterface` ports 467728107
+/// and -324272536, the BoolParticipantPropertyAccessors of
+/// `activepursuitstats` links 818011714 and 818011713, the first two of
+/// copslogic `PursuitHeatManager` #26's thread links (installed, read
+/// 2026-12-05, police-r7 chain). The later threads' completions are NOT
+/// MODELLED: a session counts at most two (cap 8).
+pub const OUTLAW_THREAD_COMPLETIONS: [u64; 2] =
+    [2_338_785_489_129_819_202, 2_808_749_161_719_485_658];
+
+/// The outlaw threads completed: how many of `threads` (in thread order)
+/// `completed` reports complete.
+pub fn completed_outlaw_threads(threads: &[u64], completed: impl Fn(u64) -> bool) -> usize {
+    threads.iter().filter(|&&id| completed(id)).count()
+}
+
 fn heat_value(heat: usize) -> Result<i8, Refused> {
     i8::try_from(heat).map_err(|_| Refused::Range)
 }
@@ -849,6 +867,10 @@ pub struct Hosting {
     /// The categories of the plb's Racing context reporters
     /// (`AssetIndex::pursuit_plb_racing`).
     pub racing: std::collections::BTreeSet<u32>,
+    /// The objectives whose completion completes each outlaw thread, in
+    /// thread order ([`OUTLAW_THREAD_COMPLETIONS`]); the number completed
+    /// indexes the free-roam heat cap ([`free_roam_range`]).
+    pub outlaw_threads: Vec<u64>,
     pub wire: wire::Content,
 }
 impl Hosting {
@@ -871,6 +893,7 @@ impl Hosting {
                 speed_limit_override: plb.speed_limit_override,
             },
             racing,
+            outlaw_threads: OUTLAW_THREAD_COMPLETIONS.to_vec(),
             wire,
         })
     }

@@ -181,6 +181,8 @@ fn hosted(cops: usize) -> (PlayerListener, nfs_content::traffic::Content, u16, V
         prompt: crate::pursuit::tests::prompt_rules(),
         road: crate::pursuit::tracker::tests::road(),
         racing: std::collections::BTreeSet::from([RACING_CATEGORY]),
+        // The constructed save's main objective stands for `OutlawFMV01`.
+        outlaw_threads: vec![30],
     };
     let mut listener = PlayerListener::new(100);
     listener.progression = Some(std::sync::Arc::new(
@@ -988,4 +990,24 @@ fn an_escape_credits_its_rep_to_the_total_keeper() {
         vec![super::super::scoring::Grant::rep(100)]
     );
     awards[0].check_grants().unwrap();
+}
+
+/// The free-roam heat cap is indexed by the outlaw threads the committed
+/// story has completed (copslogic PursuitHeatManager
+/// MaxHeatPerOutlawThreadUnlocked [4, 8, 8, 15, 15, 15]; Manu Easy: maximum
+/// 4 until 316.4 s, 8 from 772.4 s, after `OutlawFMV01` completed outlaw01).
+/// A 5,150 total (heat 5 uncapped) creates the mode at heat 4 before the
+/// thread completes and at heat 5 after. The old lane always capped at 4.
+#[test]
+fn the_heat_cap_follows_the_completed_outlaw_threads() {
+    for (completed, heat) in [(&[10u64, 20][..], 4), (&[10, 20, 30][..], 5)] {
+        let (mut listener, _, pursued, cops) = hosted(1);
+        listener.persistent = Some(std::sync::Arc::new(
+            crate::progression::tests::completed_view(completed),
+        ));
+        trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 50);
+        listener.advance_pursuit(1_050).unwrap();
+        let (session, ..) = listener.pursuit.session.as_ref().expect("a pursuit");
+        assert_eq!(session.pursuit().heat(), heat, "{completed:?}");
+    }
 }

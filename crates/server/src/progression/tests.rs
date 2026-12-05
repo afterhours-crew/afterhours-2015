@@ -71,6 +71,21 @@ pub(crate) fn local_sqlite(
     let snapshot = empty(&repo, who);
     (repo, who, snapshot)
 }
+/// A committed view of the constructed save with `completed` objectives
+/// (of [`content`]: 10 and 20 intro, 30 main) completed.
+pub(crate) fn completed_view(completed: &[u64]) -> persistent::Loaded {
+    let (_, _, mut snapshot) = local();
+    snapshot.tables.get_mut(&OBJECTIVES).unwrap().rows = completed
+        .iter()
+        .map(|&id| {
+            (
+                id,
+                Row::from([(ACTIVE, Value::Int(0)), (COMPLETED, Value::Int(1))]),
+            )
+        })
+        .collect();
+    tables().view(&snapshot).unwrap()
+}
 /// A committed view whose intro objective 10 holds a float where the restore
 /// reads an int (a float-typed objectives table): every `Catalog::restore`
 /// of it fails.
