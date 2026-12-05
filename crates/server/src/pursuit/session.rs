@@ -523,7 +523,12 @@ impl Session {
             // nothing follows. The clock runs to the completion's time
             // first, as for a report (`Host::report`), so a Stop that fell
             // due since the last frame is sent before it is judged
-            // (police-r10 fix0 review).
+            // (police-r10 fix0 review). DEFENSIVE, not observed: under the
+            // INFERRED trigger (the client's completion answers the
+            // server's Stop; MRO 42 ms, drag ep3 13 ms) a completion
+            // cannot reach the server before the frame that sends the Stop
+            // it answers, so no capture shows this case. It covers an
+            // input timed past a Stop that no frame has yet sent.
             if !self.mode_deleted {
                 let outputs = self.host.advance(at)?;
                 self.mapped(at, outputs, frame);

@@ -564,36 +564,80 @@ fn a_bust_creates_tags_and_stops_its_result_sequence() {
 /// drops the busted result sequence, its tags and its Stop (counted in
 /// `Out::dropped`). An error here made `advance_pursuit` disable pursuits
 /// for the whole session; before police-r10 the tags were dropped too.
+/// Both halves of the missing manager (police-r10 fix1 review): no
+/// Gameplay scene at all, and a Gameplay scene whose sequence-manager
+/// field is not an RPC endpoint (field 0, the scene's Noop) or does not
+/// exist (field 99).
 #[test]
 fn a_bust_without_the_sequence_manager_drops_its_result_sequence() {
-    let content = Content::new(ghosts()).unwrap();
-    let mut players = Players::default();
-    let mut live = Live::default();
-    let mut out = Out::default();
-    let context = Context {
-        pursued: 2,
-        cops: &[3],
-        others: &[],
-        seconds: 11.0,
-    };
-    for carrier in [
-        Carrier::CreateSequence {
-            words: [104_732, 500],
-            tag: 1,
-        },
-        Carrier::ResultTag {
-            words: [104_732, 500],
-            tag: 2,
-        },
-        Carrier::StopSequence,
+    let no_scene = (Players::default(), 2, 3, (GAMEPLAY_SCENE, 3));
+    let (with_scene, pursued, cop) = world();
+    let mut results = Vec::new();
+    for (label, (mut players, pursued, cop, sequence_manager)) in [
+        ("no Gameplay scene", no_scene),
+        (
+            "Gameplay scene, Noop field",
+            (with_scene.clone(), pursued, cop, (GAMEPLAY_SCENE, 0)),
+        ),
+        (
+            "Gameplay scene, no such field",
+            (with_scene, pursued, cop, (GAMEPLAY_SCENE, 99)),
+        ),
     ] {
-        content
-            .apply(&mut players, &mut live, &context, &carrier, &mut out)
-            .unwrap_or_else(|e| panic!("{carrier:?}: {e:?}"));
+        let mut layout = ghosts();
+        layout.sequence_manager = sequence_manager;
+        let content = Content::new(layout).unwrap();
+        assert_eq!(
+            players.objects().scene(GAMEPLAY_SCENE).is_some(),
+            label != "no Gameplay scene",
+            "{label}"
+        );
+        let records = players.objects().len();
+        let mut live = Live::default();
+        let mut out = Out::default();
+        let cops = [cop];
+        let context = Context {
+            pursued,
+            cops: &cops,
+            others: &[],
+            seconds: 11.0,
+        };
+        // Every case is judged, so a failure names each case that fails.
+        let errors: Vec<String> = [
+            Carrier::CreateSequence {
+                words: [104_732, 500],
+                tag: 1,
+            },
+            Carrier::ResultTag {
+                words: [104_732, 500],
+                tag: 2,
+            },
+            Carrier::StopSequence,
+        ]
+        .iter()
+        .filter_map(|carrier| {
+            content
+                .apply(&mut players, &mut live, &context, carrier, &mut out)
+                .err()
+                .map(|e| format!("{carrier:?}: {e:?}"))
+        })
+        .collect();
+        results.push((
+            label,
+            errors,
+            out.dropped,
+            out.records.len() + out.calls.len() + live.ids.len(),
+            players.objects().len().abs_diff(records),
+        ));
     }
-    assert_eq!(out.dropped, 3);
-    assert!(out.records.is_empty() && out.calls.is_empty());
-    assert!(live.ids.is_empty());
+    assert_eq!(
+        results,
+        [
+            ("no Gameplay scene", vec![], 3, 0, 0),
+            ("Gameplay scene, Noop field", vec![], 3, 0, 0),
+            ("Gameplay scene, no such field", vec![], 3, 0, 0),
+        ]
+    );
 }
 
 /// The client's completion of the stopped busted sequence brings the end
@@ -666,6 +710,10 @@ fn the_busted_end_row_follows_the_clients_completion() {
     // 50 ms grid): the clock runs to the completion first, so the Stop
     // goes and the completion ends it (police-r10 fix0 review; before,
     // it was ignored and the end row waited for `COMPLETION_WAIT`).
+    // DEFENSIVE, not an observed case: under the INFERRED trigger the
+    // client completes only after it has received the Stop, so its
+    // completion cannot reach the server before the frame that sends the
+    // Stop, and no capture shows one that does.
     let mut session = start();
     session.decide(11.0, |p, now| p.busted(now, 1000)).unwrap();
     assert!(
