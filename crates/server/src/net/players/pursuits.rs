@@ -39,10 +39,14 @@
 //! one of the completed outlaw chapters (none completed:
 //! [`crate::pursuit::free_roam_range`] with 0; the chapter count is NOT
 //! MODELLED). The surrender prompt is TRACED `updatePrompt` on the
-//! racer's speed ([`Session::prompt`]). NOT MODELLED here: a second
-//! racer's pursuit while one lives (its trigger resets its tracker and
-//! deletes its plb), the cops' distances for the fine uplift (the cops'
-//! poses are not read), and the join path's effect.
+//! racer's speed ([`Session::prompt`]). A sighting during the pursuit is
+//! the join path ([`Session::join_cop`], TRACED 0x1446357d0): the cop
+//! joins the CopMap above heat 1 and a join below the CopLimit owes the
+//! CopJoin fine, passed through the racer's limiter. The cops' distances
+//! for the ChaseInterface, the fine uplift and the busting meter are the
+//! stand-in cops' own poses (the official host's cop simulation is not
+//! modelled). NOT MODELLED here: a second racer's pursuit while one lives
+//! (its trigger resets its tracker and deletes its plb).
 //!
 //! Superseded by the trace (kept as the official record, §11.9): the official host often
 //! works in two stages. It creates an illegalactivityplb 0.11-0.18 s after
@@ -71,12 +75,13 @@
 //! [`nfs_world::replication::players::ai::PoliceGoals`]): the creation's
 //! cop chases, every chasing cop searches at the cooldown, chases again at
 //! a re-spot, stops with the handbrake at a bust and wanders with a
-//! targetless LookForLawbreakersGoal after the pursuit. NOT MODELLED: cops
-//! joining a chase (CopJoin; E1026 462.793 a second cop takes the chase
-//! pair) and cops chasing other participants.
+//! targetless LookForLawbreakersGoal after the pursuit; a joining cop
+//! chases and a cop the ChaseInterface drops wanders ([`Chasers`]). NOT
+//! MODELLED: cops chasing other participants.
 //!
 //! The held cops ([`Lane::held`]): the traffic keeps the cops the live
-//! ghosts reference and the cops the host counts as seeing the racer. A
+//! ghosts reference and the cops the host counts as seeing the racer,
+//! less the cops the ChaseInterface dropped that no ghost names for good. A
 //! seeing cop that is gone anyway (any retirement the hold does not cover)
 //! is reported to the host as removed ([`Session::remove_cop`]), so the
 //! hidden time can start: without that a retired cop stays seeing for
@@ -89,11 +94,12 @@
 //! busted withdrawal from the bank are not applied. Of the fines the
 //! session leaves to its caller (`pursuit::host`) the world loop supplies
 //! the plb road query's Speeding, ExcessiveSpeeding, ObeyingSpeedLimit and
-//! WrongWayDriving and the plb's Racing poll (through the tracker);
-//! Hooning, Spotted, CopJoin, the roadblock fines and ResistedArrest are
-//! NOT MODELLED, so a pursuit's total is its remembered fines, its
-//! activation top-up, the passed offences of the client's plb calls, the
-//! road query and the Racing poll, and the periodic fines.
+//! WrongWayDriving, the plb's Racing poll and the join's CopJoin (through
+//! the tracker); Hooning (no inputs), Spotted, the roadblock fines and
+//! ResistedArrest are NOT MODELLED, so a pursuit's total is its remembered
+//! fines, its activation top-up, the passed offences of the client's plb
+//! calls, the road query, the Racing poll and the joins, and the periodic
+//! fines.
 use super::*;
 use crate::pursuit::{
     self,
@@ -140,6 +146,10 @@ pub(super) struct Lane {
     /// and the cops of a later CopMap. Held from the traffic's distance
     /// retirement, with the seeing cops ([`Self::held`]).
     referenced: BTreeSet<u16>,
+    /// The referenced cops a ghost names for its life (the plb's fields 5
+    /// and 6, the mode's creation cop), as opposed to a CopMap's cops,
+    /// which a later CopMap drops.
+    pinned: BTreeSet<u16>,
     /// The cops on the pursuit's goal lists, with their current list.
     chasers: BTreeMap<u16, PoliceGoals>,
     inputs: Vec<(u64, Claim)>,
@@ -182,9 +192,25 @@ impl Lane {
     /// counts as seeing the racer (a cop spawned after the creation that
     /// reports seeing is named by no ghost, but its method 3 or its removal
     /// is what lets the pursuit cool down). Not every session cop.
+    ///
+    /// A cop the ChaseInterface dropped ([`Session::left`]) is released
+    /// unless a ghost names it for good ([`Self::pinned`]): it is off the
+    /// CopMap for the rest of the pursuit and no longer seeing, so the
+    /// traffic may retire it (officially dropped cops are deleted later:
+    /// drag ep4 4046 dropped at +36.993 and deleted at +61.597, 4355
+    /// +71.495 and +75.796, 5391 +70.494 and +138.298, 5386 +74.495 and
+    /// +140.695). Without the release every dispatched cop that joined and
+    /// was dropped stayed held until the pursuit ended, and dispatch kept
+    /// adding free cops beside them (review police-r8-0).
     fn held(&self) -> BTreeSet<u16> {
-        let seeing = self.session.iter().flat_map(|(s, ..)| s.host().seeing());
-        self.referenced.iter().chain(seeing).copied().collect()
+        let session = self.session.as_ref().map(|(s, ..)| s);
+        let left = session.map(Session::left);
+        let referenced = self
+            .referenced
+            .iter()
+            .filter(|cop| self.pinned.contains(cop) || !left.is_some_and(|l| l.contains(cop)));
+        let seeing = session.into_iter().flat_map(|s| s.host().seeing());
+        referenced.chain(seeing).copied().collect()
     }
 
     /// Stop taking pursuits: the queued inputs go, and the live pursuit is
@@ -213,9 +239,17 @@ enum Chasers {
     /// The creation's cop, or a cop joining the CopMap, joins the chasers.
     Join(u16),
     /// A cop the ChaseInterface dropped leaves the chasers with the wander
-    /// pair. INFERRED: E1026 ep3's joined cop 1219 took the wander pair
-    /// during the chase (469.792 row 24220); the dropped cops' own goal
-    /// rows are not grounded one by one.
+    /// pair. INFERRED from drag ep4's 11 drops (`cops-drag.txt`): six take
+    /// the wander pair in the drop's own row (4046 row 76498 +36.993, 5391
+    /// row 78247 +70.494, 5386 row 78450 +74.495, 5698 row 92515 +349.095,
+    /// 6586 row 95119 +399.598, 5354 row 110238 +696.800), one one frame
+    /// later after an emptied list in the drop row (4355 rows 78297/78303,
+    /// +71.495/+71.595), and four get an emptied goal list (5426 and 4047
+    /// row 87847 +258.498, 4047's vehicle deleted 0.2 s later; 33 row 96409
+    /// +424.600, its wander pair 52 s later; 8146 row 114347 +775.400):
+    /// what decides the emptied list is NOT TRACED, the wander pair is the
+    /// majority's. (E1026 ep3's 1219 at row 24220 took it during the
+    /// cooldown, not at a drop.)
     Leave(u16),
     /// Every chaser.
     All,
@@ -256,8 +290,8 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// outcome step. E1026 ep3's evade rests on the creation cop 1119 alone
 /// (row 24599); its joining cop 1219 took the wander pair during the
 /// cooldown at 469.792 (row 24220), 7.1 s before the code 3. The bust
-/// rests on MRO's one cop 1695. A joining cop's own release is NOT
-/// MODELLED with CopJoin.
+/// rests on MRO's one cop 1695. The joins and the ChaseInterface's drops
+/// add their own steps ([`Chasers::Join`], [`Chasers::Leave`]).
 fn goal_steps(pursued: u16, carriers: &[(f64, Carrier)]) -> Vec<(usize, Chasers, PoliceGoals)> {
     use pursuit::Outcome;
     let mut steps = Vec::new();
@@ -568,9 +602,14 @@ impl PlayerListener {
     /// ([`pursuit::PursuitResult::rep`], TRACED `Rules::escape_rep`) as one
     /// ScoreAward on the Total keeper with no category rows (E1026 ep1:
     /// code 3 at 194.691, then `s58` amount 100 alone at 198.489, row
-    /// 9987, after the evaded sequence), through the durable award queue
-    /// like an activity's REP. Busted and surrendered pursuits pay none
-    /// (no REP row follows their outcomes in E1026, MRO).
+    /// 9987), through the durable award queue like an activity's REP.
+    /// Busted and surrendered pursuits pay none (no REP row follows their
+    /// outcomes in E1026, MRO). DIVERGENCE, timing NOT MODELLED: the
+    /// official grant comes 3.5-3.8 s after the code 3 (E1026 rows 9769 ->
+    /// 9987 +3.798 and 24604 -> 24793 +3.498, MRO 27991 -> 28201 +3.702,
+    /// Manu 12601 -> 12788 +3.702; `police-r6-trace/bust-outlaw02/out/
+    /// rep-rows.txt`), about when the evaded end row goes (3.6 s); here it
+    /// is queued in the outcome's frame. What sends it is not traced.
     fn credit_pursuit_rep(&mut self, pursued: u16, result: &pursuit::PursuitResult) {
         if result.outcome != pursuit::Outcome::Evaded || result.rep <= 0 {
             return;
@@ -691,6 +730,7 @@ impl PlayerListener {
         }
         self.pursuit.session = None;
         self.pursuit.referenced.clear();
+        self.pursuit.pinned.clear();
         self.pursuit.chasers.clear();
         self.pursuit.inputs.clear();
         Ok(())
@@ -777,6 +817,7 @@ impl PlayerListener {
             self.pursuit.chasers.clear();
             if !kept {
                 self.pursuit.referenced.clear();
+                self.pursuit.pinned.clear();
             }
             return;
         };
@@ -791,6 +832,7 @@ impl PlayerListener {
             Ok(()) => {
                 if !kept {
                     self.pursuit.referenced.clear();
+                    self.pursuit.pinned.clear();
                 }
                 self.pursuit.chasers.clear();
             }
@@ -1063,6 +1105,7 @@ impl PlayerListener {
                         &mut out,
                     )?;
                     lane.referenced.extend(cops.iter().copied());
+                    lane.pinned.extend(cops.iter().copied());
                     // The plb's road query counts its frames from here.
                     // With the racer's speed known in this tick the drive
                     // loop above already ran the creation frame (elapsed
@@ -1146,8 +1189,10 @@ impl PlayerListener {
                     }
                 }
                 // A sighting during the pursuit: the join path (TRACED
-                // 0x144636a80); its CopMap add is INFERRED from drag ep4
-                // (`Session::join_cop`). The joined cop chases.
+                // 0x144636a80 -> 0x1446357d0, `Session::join_cop`). The
+                // joined cop chases; a CopJoin due below the CopLimit goes
+                // through the racer's one limiter (0x1446305c0 at
+                // 0x144635fa6; CopJoin has no FineLimit) and is charged.
                 Tracked::Join(cop) => {
                     let Some((session, _, p)) = &mut lane.session else {
                         continue;
@@ -1163,7 +1208,7 @@ impl PlayerListener {
                         .iter()
                         .any(|(_, c)| matches!(c, Carrier::CopMap(_)))
                     {
-                        tracing::info!(cop, pursued, "cop joined the chase");
+                        tracing::info!(cop, pursued, frame.cop_join, "cop joined the chase");
                         carriers.extend(frame.carriers);
                         if let Some(n) = carriers.len().checked_sub(1) {
                             chase_steps.push((n, Chasers::Join(cop), PoliceGoals::Chase(pursued)));
@@ -1173,6 +1218,25 @@ impl PlayerListener {
                     }
                     if let Some(result) = frame.result {
                         finished = Some((pursued, result));
+                    }
+                    let passed = frame.cop_join
+                        && racer
+                            .tracker
+                            .offence(now, Action::CopJoin, 0)
+                            .iter()
+                            .any(|e| matches!(e, Tracked::Fine { .. }));
+                    if passed && !session.finished() {
+                        match session.decide(now, |q, now| q.fine(now, Action::CopJoin, 0)) {
+                            Ok(fine) => {
+                                if let Some(result) = fine.result {
+                                    finished = Some((pursued, result));
+                                }
+                                carriers.extend(fine.carriers);
+                            }
+                            Err(refused) => {
+                                tracing::debug!(?refused, "CopJoin fine refused");
+                            }
+                        }
                     }
                 }
             }
@@ -1198,6 +1262,7 @@ impl PlayerListener {
                 match carrier {
                     Carrier::Create(Ghost::IllegalActivity) => {
                         lane.referenced.extend(cops.iter().copied());
+                        lane.pinned.extend(cops.iter().copied());
                     }
                     // The end row: the racer's tracker leaves the pursuit
                     // (a later sighting starts a new series and plb).
@@ -1209,6 +1274,7 @@ impl PlayerListener {
                     }
                     Carrier::CreateMode(mode) => {
                         lane.referenced.insert(mode.cop);
+                        lane.pinned.insert(mode.cop);
                     }
                     Carrier::CopMap(map) => lane
                         .referenced
@@ -1255,6 +1321,7 @@ impl PlayerListener {
         }
         if lane.session.is_none() && lane.racers.values().all(|r| r.plb.ids.is_empty()) {
             lane.referenced.clear();
+            lane.pinned.clear();
         }
         lane.record_deleted(&out.deleted);
         if out.records.is_empty() && out.calls.is_empty() && out.deleted.is_empty() {

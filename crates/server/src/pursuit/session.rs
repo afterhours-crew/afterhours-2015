@@ -80,17 +80,27 @@
 //!   before the deletion (9 of 9 fixtures). INFERRED: the deletion answers
 //!   the client's call.
 //!
+//! Modelled since police-r8: a cop joining (field 50 with the cop added,
+//! entity 1 `[3]` and the CopJoin fine below the CopLimit,
+//! [`Session::join_cop`]), the ChaseInterface dropping a cop (field 50
+//! without it, [`Session::chase_frame`]) and the busting meter `[16]/[17]`
+//! ([`Session::bust_frame`]).
+//!
 //! NOT MODELLED (no rule; the carriers are not sent): the escapegamemode
 //! per-frame floats (fields 2, 23, 25, 54), field 49 and the 0/1 toggles of
 //! field 56, fields 9/10 turning true before activation (the surrender
-//! prompt), entity 1 `[3]` pairs, the busting meter `[16]/[17]`, the Chase
-//! value 2 and the busted Chase changes before the end, the
-//! illegalactivityplb fields 17/18 and its selector 9/10 host calls, the
-//! PursuitInfo ghosts and the Cops sublevel PursuitMaps, the CopMap changes
-//! while active outside a re-spot (a cop joining or leaving: Manu 239.389
-//! `[40, 355]`, 779.186 `[355, 15, 19, 671]`). The police vehicles and
-//! their goals are the caller's (`net::players::pursuits`). The selector
-//! 46 method 4 calls are taken and dropped ([`Taken::NotModelled`]).
+//! prompt), the entity 1 `[3]`s of the creation (two, 0.1-1.4 s after
+//! it) and of the re-spot (one per CopMap member, in its row or the
+//! next), a `[3]` with no CopMap change (drag ep4 +1283.508 and +1329.108
+//! while four cops chase), a cop reported during a cooldown (a `[3]` and
+//! an empty field 50 before the re-spot), the busting meter's per-frame
+//! field, the Chase value 2 and the busted Chase changes before the end,
+//! the illegalactivityplb fields 17/18 and its selector 9/10 host calls,
+//! the PursuitInfo ghosts and the Cops sublevel PursuitMaps, and the CopMap
+//! drops that are not the ChaseInterface's (four of the 21 official drops
+//! fit no rule, [`super::chase`]). The police vehicles and their goals
+//! are the caller's (`net::players::pursuits`). The selector 46 method 4
+//! calls are taken and dropped ([`Taken::NotModelled`]).
 use super::bust::{self, Meter};
 use super::chase::{self, Chase};
 use super::host::{Effect, Host, Offence, Report};
@@ -223,6 +233,9 @@ pub struct Frame {
     pub result: Option<PursuitResult>,
     /// The cops the ChaseInterface dropped in this frame ([`Session::chase_frame`]).
     pub left: Vec<u16>,
+    /// A join's CopJoin fine is due ([`Session::join_cop`]): the caller
+    /// passes it through the racer's limiter and charges it.
+    pub cop_join: bool,
 }
 
 /// The creation inputs, all host decisions.
@@ -560,14 +573,40 @@ impl Session {
 
     /// A cop joins the chase: the client's sighting report `[Cops, cop,
     /// pursued]` while the racer is in a pursuit goes to the host's join
-    /// path (TRACED 0x14462c2e0 -> 0x144636a80, `tracker`); what the join
-    /// path does is not traced. INFERRED from drag ep4 (mode 6328): each of
-    /// the four first reports of a cop not on the CopMap (4355 at +18.776,
-    /// 5391 +53.600, 5386 +55.674, 5426 +61.904) is followed 0.09-0.12 s
-    /// later, in the next host frame, by field 50 with that cop added and
-    /// no fine (no CopJoin fine in the episode). Only while spotted or
-    /// active outside cooldown (a cooldown's CopMap stays empty until the
-    /// re-spot names the seeing cops); a cop already chasing changes
+    /// path (TRACED 0x14462c2e0 -> 0x144636a80 -> 0x144635710, the join
+    /// 0x1446357d0 with the racer's pursuit found). TRACED in 0x1446357d0:
+    /// the pursuit's record (`[CopManager+0x2a8]` entry whose `+0xb0` is the
+    /// racer) refuses the join at heat 1 or less (`cmp [r8+0x1d8], 1; jbe`
+    /// at 0x144635e6a; `+0x1d8` is the mode's `Heat` property, copied by
+    /// 0x144617686 -> 0x144636220, the getter 0x14557af80 reads member
+    /// hash 0x7c8601dd = fb-hash "Heat") and when bit 1 of `[r8+0x1b8]` is
+    /// set (0x144635e78; the flag's writer is NOT TRACED); the CopJoin fine
+    /// (action 3, 0x144635f95 -> 0x1446305c0 at 0x144635fa6, the shared
+    /// limiter, no FineLimit) is due when the record's cop count before
+    /// the add is below `[r8+0x1dc]` (0x144635e5b `cmovae`), the mode's
+    /// `CopLimit` property (0x1446176e3 -> 0x144636200, getter 0x14557ac30,
+    /// hash 0x48786a2c = fb-hash "CopLimit"). The record's list
+    /// (`[r8+0xb8..0xc0]`, 16-byte entries) is INFERRED to hold the
+    /// CopMap's cops (its membership writer is not traced; 0x1446377e0
+    /// only flags the entries on the ChaseInterface list): on that reading
+    /// all 15 joins of drag ep4 fit, the three fined ones (5698 at +171.193
+    /// row 83387, 5354 at +435.797 row 96975 and 6275 at +1131.212 row
+    /// 133161, each at heat 4, CopLimit 2, with one cop chasing) and the
+    /// twelve unfined (heat 2 with one or more cops, or two or more at
+    /// heat 4), as do MRO ep3 (+155.601, heat 4, one cop: fined) and
+    /// medium-long 1005 (+3.9, heat 5, one cop: fined at +4.101). The
+    /// frame's `cop_join` tells the caller to pass CopJoin through the
+    /// racer's limiter and charge it ([`Pursuit::fine`]). With the surrender
+    /// threshold at 1, heat above 1 means active: no spotted pursuit takes a
+    /// join (every official join came while active).
+    ///
+    /// The join's carriers (drag ep4, every join row): field 50 with the cop
+    /// added and mode entity 1 `[3]` in the same row (row 139165 +1241.610
+    /// sends the `[3]` 0.096 s later), 0.09-0.16 s after the client's first
+    /// report (the next host frame). A cooldown takes no join here
+    /// (INFERRED; officially a cop reported during a cooldown sends a `[3]`
+    /// and an empty field 50 before the re-spot, medium-long 2678 +39.302
+    /// and 461 +35.605: NOT MODELLED). A cop already chasing changes
     /// nothing, and a cop the ChaseInterface dropped never rejoins
     /// (INFERRED from drag ep4: 5391, dropped at +70.494, is reported
     /// seeing the racer 38 more times from +88.576 and 5386, dropped at
@@ -578,6 +617,7 @@ impl Session {
         }
         let mut frame = self.frame(now, &[])?;
         if !matches!(self.state(), State::Spotted | State::Active)
+            || self.pursuit().heat() <= 1
             || cop == self.pursued
             || self.chasing.contains(&cop)
             || self.left.contains(&cop)
@@ -587,9 +627,24 @@ impl Session {
         if self.chasing.len() >= chase::MAX_CHASERS {
             return Err(Refused::Bound);
         }
+        let pursuit = self.host.pursuit();
+        frame.cop_join = self.chasing.len() < chase::cop_limit(&pursuit.rules, pursuit.heat());
         self.chasing.insert(cop);
         frame.carriers.push((now, Carrier::CopMap(self.cop_map())));
+        frame.carriers.push((
+            now,
+            Carrier::Logic {
+                ghost: Ghost::Mode,
+                entity: 1,
+                events: vec![3],
+            },
+        ));
         Ok(frame)
+    }
+
+    /// The cops the ChaseInterface dropped in this pursuit.
+    pub fn left(&self) -> &BTreeSet<u16> {
+        &self.left
     }
 
     /// The host's ChaseInterface frame ([`super::chase`]) on the chasing

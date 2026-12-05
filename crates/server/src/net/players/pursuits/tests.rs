@@ -214,6 +214,35 @@ fn trigger(listener: &mut PlayerListener, at: u64, cop: u16, pursued: u16) {
     ));
 }
 
+/// A trigger after `smashes` ObjectSmash reports on the racer's plb (100
+/// each, remembered): a total above the surrender threshold creates the
+/// mode active (BustingEnabled), at heat 2 from 500 and heat 3 from 1500.
+fn trigger_after_smashes(
+    listener: &mut PlayerListener,
+    at: u64,
+    cop: u16,
+    pursued: u16,
+    smashes: usize,
+) {
+    sighting(listener, at, cop, pursued);
+    for _ in 0..smashes {
+        listener.pursuit.inputs.push((
+            at,
+            Claim::Plb {
+                pursued,
+                selector: 1,
+            },
+        ));
+    }
+    listener.pursuit.inputs.push((
+        at,
+        Claim::Plb {
+            pursued,
+            selector: 4,
+        },
+    ));
+}
+
 /// The ids of the racer's pre-mode plb.
 fn plb(listener: &PlayerListener, pursued: u16) -> Option<u16> {
     let racer = listener.pursuit.racers.get(&pursued)?;
@@ -729,12 +758,26 @@ fn a_late_call_after_an_abandon_or_a_disable_is_dropped() {
 /// A second cop's sighting report during the pursuit goes to the join
 /// path: the cop is added to the CopMap (drag ep4: 4355 reported at
 /// +18.776, on the map at +18.892), takes the chase pair and is held; a
-/// repeated report changes nothing.
+/// repeated report changes nothing. At heat 1 the join path refuses it
+/// (TRACED 0x144635e6a): the CopSmash pursuit, still spotted, takes no
+/// join.
 #[test]
 fn a_sighting_in_the_pursuit_joins_the_cop_to_the_chase() {
     let (mut listener, _, pursued, cops) = hosted(2);
     trigger(&mut listener, 1_000, cops[0], pursued);
     listener.advance_pursuit(1_050).unwrap();
+    sighting(&mut listener, 1_500, cops[1], pursued);
+    listener.advance_pursuit(1_550).unwrap();
+    let (session, ..) = listener.pursuit.session.as_ref().unwrap();
+    assert_eq!(session.pursuit().heat(), 1);
+    assert_eq!(session.chasing(), &BTreeSet::from([cops[0]]));
+
+    let (mut listener, _, pursued, cops) = hosted(2);
+    trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 4);
+    listener.advance_pursuit(1_050).unwrap();
+    let (session, ..) = listener.pursuit.session.as_ref().unwrap();
+    assert_eq!(session.pursuit().heat(), 2);
+    assert_eq!(session.state(), crate::pursuit::State::Active);
     sighting(&mut listener, 2_000, cops[1], pursued);
     listener.advance_pursuit(2_050).unwrap();
     let (session, ..) = listener.pursuit.session.as_ref().unwrap();
@@ -751,6 +794,67 @@ fn a_sighting_in_the_pursuit_joins_the_cop_to_the_chase() {
     listener.advance_pursuit(2_150).unwrap();
     let (session, ..) = listener.pursuit.session.as_ref().unwrap();
     assert_eq!(session.chasing().len(), 2);
+}
+
+/// A join below the heat's CopLimit owes CopJoin (TRACED 0x144635e5b,
+/// drag ep4 rows 83387, 96975, 133161: `CopJoin+50` in the join's row):
+/// at heat 3 (CopLimit 2) the second cop's join is fined 50 through the
+/// racer's limiter, the third cop's (two chasing) is not.
+#[test]
+fn a_join_below_the_cop_limit_is_fined_cop_join() {
+    let (mut listener, _, pursued, cops) = hosted(3);
+    trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 14);
+    listener.advance_pursuit(1_050).unwrap();
+    let total = |l: &PlayerListener| l.pursuit.session.as_ref().unwrap().0.pursuit().total_fine();
+    let (session, ..) = listener.pursuit.session.as_ref().unwrap();
+    assert_eq!(session.pursuit().heat(), 3);
+    let before = total(&listener);
+    sighting(&mut listener, 2_000, cops[1], pursued);
+    listener.advance_pursuit(2_000).unwrap();
+    assert_eq!(total(&listener), before + 50);
+    sighting(&mut listener, 2_100, cops[2], pursued);
+    listener.advance_pursuit(2_100).unwrap();
+    assert_eq!(total(&listener), before + 50);
+    let (session, ..) = listener.pursuit.session.as_ref().unwrap();
+    assert_eq!(session.chasing().len(), 3);
+}
+
+/// A cop that joined after the plb (named only by a CopMap) and that the
+/// ChaseInterface dropped is released from the hold, so the traffic may
+/// retire it (officially dropped cops are deleted later: drag ep4 4046
+/// +36.993 -> +61.597); the creation's cop, which the plb and the mode name
+/// for good, stays held. Before police-r8 fix0 the dropped cop stayed
+/// held for the rest of the pursuit (review police-r8-0).
+#[test]
+fn a_dropped_cop_that_only_a_cop_map_named_is_released() {
+    use crate::traffic_content::population::tests::fill;
+    let (mut listener, content, pursued, cops) = hosted(1);
+    trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 4);
+    listener.advance_pursuit(1_050).unwrap();
+    let mut traffic = listener.traffic_population.take().unwrap();
+    let later = fill(
+        &mut traffic,
+        &mut listener.players,
+        &content,
+        HOST_SELECTOR as u8,
+        100,
+        1,
+    )[0]
+    .participant;
+    listener.traffic_population = Some(traffic);
+    sighting(&mut listener, 2_000, later, pursued);
+    listener.advance_pursuit(2_000).unwrap();
+    assert!(listener.pursuit_held_cops().contains(&later));
+    // Heat 2 (CopLimit 1): the excess list 2.0 s after the add names the
+    // farther cop, beyond Excess(2) = 300 m.
+    let session = &mut listener.pursuit.session.as_mut().unwrap().0;
+    let distances = BTreeMap::from([(cops[0], 10.0), (later, 400.0)]);
+    session.chase_frame(2.05, &distances).unwrap();
+    let frame = session.chase_frame(4.1, &distances).unwrap();
+    assert_eq!(frame.left, vec![later]);
+    let held = listener.pursuit_held_cops();
+    assert!(!held.contains(&later), "{held:?}");
+    assert!(held.contains(&cops[0]));
 }
 
 /// An escape pays the CopFineTracker's Rep (TRACED `escape_rep`) as one

@@ -602,20 +602,62 @@ fn the_traced_prompt_activates_a_racer_that_never_stops() {
 }
 
 /// Drag ep4 (mode 6328): 4355's first sighting report at +18.776 is
-/// followed at +18.892 by field 50 with it added; a second report changes
-/// nothing, and a cooldown's empty map takes no join until the re-spot.
+/// followed at +18.892 by field 50 with it added and mode entity 1 `[3]`
+/// in the same row (row 75580), with no CopJoin fine at heat 2 (CopLimit
+/// 1, one cop chasing); a second report changes nothing. At heat 1 (the
+/// spotted pursuit) the join path refuses (TRACED 0x144635e6a).
 #[test]
 fn a_sighting_in_the_pursuit_joins_its_cop_to_the_cop_map() {
     let (mut s, _) = start(401, 4046, range(0, 4), &[(Action::CopSmash, 150)], None);
-    run(&mut s, 0.1, 18.8, &vis(&[(0.043, true, 4046)]));
+    run(&mut s, 0.1, 8.2, &vis(&[(0.043, true, 4046)]));
+    assert_eq!(s.pursuit().heat(), 1);
+    let refused = s.join_cop(8.25, 4355).unwrap();
+    assert!(refused.carriers.is_empty() && !refused.cop_join);
+    assert_eq!(s.chasing(), &BTreeSet::from([4046]));
+    s.decide(8.3, |p, now| p.activate(now, Activation::IgnoredSurrender))
+        .unwrap();
+    assert_eq!(s.pursuit().heat(), 2);
+    run(&mut s, 8.4, 18.8, &[]);
     let frame = s.join_cop(18.9, 4355).unwrap();
     assert_eq!(
         frame.carriers,
-        vec![(18.9, Carrier::CopMap(vec![4046, 4355, 401]))]
+        vec![
+            (18.9, Carrier::CopMap(vec![4046, 4355, 401])),
+            (18.9, logic(Ghost::Mode, 1, &[3])),
+        ]
     );
+    assert!(!frame.cop_join);
     assert_eq!(s.chasing(), &BTreeSet::from([4046, 4355]));
     assert!(s.join_cop(19.0, 4355).unwrap().carriers.is_empty());
     assert!(s.join_cop(19.0, 401).unwrap().carriers.is_empty());
+}
+
+/// Drag ep4: the CopJoin fine is due when the pursuit's cops before the
+/// add are fewer than the heat's CopLimit (TRACED 0x144635e5b): at heat 4
+/// (CopLimit 2) a join with one cop chasing owes it (5698 at +171.193 row
+/// 83387, `CopJoin+50` in the join's row), a join with two does not (6586
+/// at +210.697 row 85406).
+#[test]
+fn a_join_below_the_cop_limit_owes_the_cop_join_fine() {
+    let (mut s, _) = start(401, 4046, range(0, 4), &[(Action::CopSmash, 150)], None);
+    run(&mut s, 0.1, 8.2, &vis(&[(0.043, true, 4046)]));
+    s.decide(8.3, |p, now| p.activate(now, Activation::IgnoredSurrender))
+        .unwrap();
+    s.decide(8.4, |p, now| p.fine(now, Action::CopTakedown, 0))
+        .unwrap();
+    assert_eq!(s.pursuit().heat(), 4);
+    let frame = s.join_cop(8.5, 5698).unwrap();
+    assert!(frame.cop_join);
+    assert_eq!(
+        frame.carriers,
+        vec![
+            (8.5, Carrier::CopMap(vec![4046, 5698, 401])),
+            (8.5, logic(Ghost::Mode, 1, &[3])),
+        ]
+    );
+    let frame = s.join_cop(8.6, 6586).unwrap();
+    assert!(!frame.cop_join);
+    assert_eq!(s.chasing().len(), 3);
 }
 
 /// Drag ep4: at heat 2 (CopLimit 1) the excess list computed 2.0 s after
@@ -671,9 +713,15 @@ fn the_chase_interface_drops_the_excess_cop_and_the_hidden_time_starts() {
 /// charged 190 (m = 1.25); out of reach again, 150.
 #[test]
 fn the_chasing_cops_distances_uplift_the_fines() {
-    let (mut s, _) = start(401, 4046, range(0, 4), &[], None);
+    let (mut s, _) = start(
+        401,
+        4046,
+        range(0, 4),
+        &[(Action::Speeding, 50), (Action::Racing, 450)],
+        Some(Activation::NoSurrender),
+    );
     run(&mut s, 0.1, 1.0, &vis(&[(0.043, true, 4046)]));
-    s.join_cop(1.1, 4355).unwrap();
+    assert_eq!(s.join_cop(1.1, 4355).unwrap().carriers.len(), 2);
     s.chase_frame(1.2, &BTreeMap::from([(4046, 3.0), (4355, 12.0)]))
         .unwrap();
     let smash = |s: &mut Session, t: f64| {
