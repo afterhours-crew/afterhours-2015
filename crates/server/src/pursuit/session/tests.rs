@@ -600,3 +600,136 @@ fn the_traced_prompt_activates_a_racer_that_never_stops() {
     }
     assert_ne!(surrendered.state(), State::Active);
 }
+
+/// Drag ep4 (mode 6328): 4355's first sighting report at +18.776 is
+/// followed at +18.892 by field 50 with it added; a second report changes
+/// nothing, and a cooldown's empty map takes no join until the re-spot.
+#[test]
+fn a_sighting_in_the_pursuit_joins_its_cop_to_the_cop_map() {
+    let (mut s, _) = start(401, 4046, range(0, 4), &[(Action::CopSmash, 150)], None);
+    run(&mut s, 0.1, 18.8, &vis(&[(0.043, true, 4046)]));
+    let frame = s.join_cop(18.9, 4355).unwrap();
+    assert_eq!(
+        frame.carriers,
+        vec![(18.9, Carrier::CopMap(vec![4046, 4355, 401]))]
+    );
+    assert_eq!(s.chasing(), &BTreeSet::from([4046, 4355]));
+    assert!(s.join_cop(19.0, 4355).unwrap().carriers.is_empty());
+    assert!(s.join_cop(19.0, 401).unwrap().carriers.is_empty());
+}
+
+/// Drag ep4: at heat 2 (CopLimit 1) the excess list computed 2.0 s after
+/// 4355 joined names 4046 (309.5 m against 83.9 m): it leaves the chase,
+/// field 50 goes out without it, and as the host counted it seeing, its
+/// removal starts the hidden time (no other cop reported seeing): the
+/// cooldown follows `TimeHiddenUntilCooldown` later.
+#[test]
+fn the_chase_interface_drops_the_excess_cop_and_the_hidden_time_starts() {
+    let (mut s, _) = start(401, 4046, range(0, 4), &[(Action::CopSmash, 150)], None);
+    run(&mut s, 0.1, 8.2, &vis(&[(0.043, true, 4046)]));
+    s.decide(8.3, |p, now| p.activate(now, Activation::IgnoredSurrender))
+        .unwrap();
+    assert_eq!(s.pursuit().heat(), 2);
+    let mut carriers = Vec::new();
+    let mut ms = 8_400;
+    while ms <= 30_000 {
+        let now = f64::from(ms) / 1000.0;
+        if ms == 18_900 {
+            s.join_cop(now, 4355).unwrap();
+        }
+        // 4046 near the racer until the join, then past the excess
+        // threshold; 4355 within Inner keeps the keep radius at 800 m.
+        let far = if ms < 19_000 { 60.0 } else { 309.5 };
+        let distances = BTreeMap::from([(4046, far), (4355, 83.9)]);
+        carriers.extend(s.chase_frame(now, &distances).unwrap().carriers);
+        ms += 100;
+    }
+    let map = Carrier::CopMap(vec![4355, 401]);
+    let t = first(&carriers, &map);
+    assert!((t - 20.9).abs() < 1e-6, "{t}");
+    assert!(!s.host().seeing().contains(&4046));
+    let cooling = logic(Ghost::Mode, 1, &[47, 48, 50]);
+    let t = first(&carriers, &cooling);
+    assert!((t - 24.9).abs() < 1e-6, "{t}");
+    assert!(s.chasing().is_empty());
+}
+
+/// The chasing cops' distances set the uplift of the next fines (TRACED
+/// 0x144605cf0): with 4046 at 3 m and 4355 at 12 m, a CopSmash of 150 is
+/// charged 190 (m = 1.25); out of reach again, 150.
+#[test]
+fn the_chasing_cops_distances_uplift_the_fines() {
+    let (mut s, _) = start(401, 4046, range(0, 4), &[], None);
+    run(&mut s, 0.1, 1.0, &vis(&[(0.043, true, 4046)]));
+    s.join_cop(1.1, 4355).unwrap();
+    s.chase_frame(1.2, &BTreeMap::from([(4046, 3.0), (4355, 12.0)]))
+        .unwrap();
+    let smash = |s: &mut Session, t: f64| {
+        let frame = s
+            .frame(t, &[(t, ClientInput::IllegalActivity { selector: 4 })])
+            .unwrap();
+        frame
+            .carriers
+            .iter()
+            .find_map(|(_, c)| match c {
+                Carrier::Fine { action: 4, amount } => Some(*amount),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(smash(&mut s, 1.3), 190);
+    s.chase_frame(1.4, &BTreeMap::from([(4046, 3.0), (4355, 120.0)]))
+        .unwrap();
+    assert_eq!(smash(&mut s, 1.5), 150);
+}
+
+/// MRO ep2 (mode 2926, created active): the racer stops next to chasing
+/// cop 2811; the meter's `[16]` goes out, then about 4 s later the bust
+/// (code 1, `[22]`, the result sequence) with the withdrawal of the total
+/// from the balance. A cop that is not chasing never busts, and a spotted
+/// pursuit has no meter.
+#[test]
+fn the_busting_meter_starts_with_16_and_busts_a_stopped_racer() {
+    let (mut s, _) = start(
+        377,
+        2811,
+        range(0, 8),
+        &[(Action::Speeding, 50), (Action::Racing, 450)],
+        Some(Activation::NoSurrender),
+    );
+    run(&mut s, 0.1, 25.3, &vis(&[(0.1, true, 2811)]));
+    let stranger = [bust::Cop {
+        id: 9,
+        distance: 2.0,
+        speed: 0.0,
+    }];
+    for k in 0..60 {
+        let frame = s.bust_frame(25.4 + 0.1 * f64::from(k), 0.0, &stranger, 104_732);
+        assert!(
+            frame
+                .unwrap()
+                .carriers
+                .iter()
+                .all(|(_, c)| !matches!(c, Carrier::Logic { entity: 1 | 5, .. }))
+        );
+    }
+    let cop = [bust::Cop {
+        id: 2811,
+        distance: 2.5,
+        speed: 0.0,
+    }];
+    let (mut carriers, mut withdrawal) = (Vec::new(), None);
+    for k in 0..60 {
+        let frame = s
+            .bust_frame(31.5 + 0.1 * f64::from(k), 0.0, &cop, 104_732)
+            .unwrap();
+        carriers.extend(frame.carriers);
+        withdrawal = withdrawal.or(frame.withdrawal);
+    }
+    let started = first(&carriers, &logic(Ghost::Mode, 1, &[16]));
+    let busted = first(&carriers, &logic(Ghost::Mode, 5, &[1]));
+    assert!((started - 31.5).abs() < 1e-6, "{started}");
+    assert!((busted - started - 3.95).abs() <= 0.06, "{busted}");
+    assert_eq!(withdrawal, Some(s.pursuit().total_fine()));
+    assert_eq!(s.state(), State::Ended);
+}

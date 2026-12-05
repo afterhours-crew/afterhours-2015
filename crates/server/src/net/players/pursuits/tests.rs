@@ -718,3 +718,61 @@ fn a_late_call_after_an_abandon_or_a_disable_is_dropped() {
         assert!(!listener.pursuit_claims_rpc(&players, span(&other)));
     }
 }
+
+/// A second cop's sighting report during the pursuit goes to the join
+/// path: the cop is added to the CopMap (drag ep4: 4355 reported at
+/// +18.776, on the map at +18.892), takes the chase pair and is held; a
+/// repeated report changes nothing.
+#[test]
+fn a_sighting_in_the_pursuit_joins_the_cop_to_the_chase() {
+    let (mut listener, _, pursued, cops) = hosted(2);
+    trigger(&mut listener, 1_000, cops[0], pursued);
+    listener.advance_pursuit(1_050).unwrap();
+    sighting(&mut listener, 2_000, cops[1], pursued);
+    listener.advance_pursuit(2_050).unwrap();
+    let (session, ..) = listener.pursuit.session.as_ref().unwrap();
+    assert_eq!(session.chasing(), &BTreeSet::from([cops[0], cops[1]]));
+    assert_eq!(
+        listener.pursuit.chasers,
+        BTreeMap::from([
+            (cops[0], PoliceGoals::Chase(pursued)),
+            (cops[1], PoliceGoals::Chase(pursued)),
+        ])
+    );
+    assert!(listener.pursuit_held_cops().contains(&cops[1]));
+    sighting(&mut listener, 2_100, cops[1], pursued);
+    listener.advance_pursuit(2_150).unwrap();
+    let (session, ..) = listener.pursuit.session.as_ref().unwrap();
+    assert_eq!(session.chasing().len(), 2);
+}
+
+/// An escape pays the CopFineTracker's Rep (TRACED `escape_rep`) as one
+/// REP grant on the Total keeper (E1026 ep1: `s58` 100 alone after code
+/// 3): CopSmash 150 topped up to 500 at the activation, heat 2, Rep 100.
+#[test]
+fn an_escape_credits_its_rep_to_the_total_keeper() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    listener.logic = Some(std::sync::Arc::new(
+        crate::garage_logic::GarageLogic::from_json_with_reputation(
+            &crate::garage_logic::tests::presentation_json(),
+            Some(nfs_services::reputation::Thresholds::new(vec![0, 5000]).unwrap()),
+        )
+        .unwrap(),
+    ));
+    trigger(&mut listener, 1_000, cops[0], pursued);
+    for t in (1_050..=120_000).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+        if listener.pursuit.session.is_none() {
+            break;
+        }
+    }
+    let awards: Vec<_> = listener.scoring_state.pending_awards.iter().collect();
+    assert_eq!(awards.len(), 1, "{awards:?}");
+    assert_eq!(awards[0].participant, pursued);
+    assert_eq!(awards[0].credit.total, 100);
+    assert_eq!(
+        awards[0].grants,
+        vec![super::super::scoring::Grant::rep(100)]
+    );
+    awards[0].check_grants().unwrap();
+}

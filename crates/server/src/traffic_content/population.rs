@@ -199,6 +199,15 @@ impl Population {
     pub fn cops(&self) -> Vec<u16> {
         self.cars.values().filter_map(|car| car.cop).collect()
     }
+    /// The live cops' participants with their position and velocity (m/s)
+    /// as the host kept them at its last advance (the client's latest
+    /// report then), for the pursuit's chase list and busting meter.
+    pub fn cop_motions(&self) -> Vec<(u16, [f32; 3], [f32; 3])> {
+        self.cars
+            .values()
+            .filter_map(|car| Some((car.cop?, car.anchor, car.velocity)))
+            .collect()
+    }
     /// The spawn key of a live cop, for its goals.
     pub fn cop_key(&self, cop: u16) -> Option<u64> {
         self.cars

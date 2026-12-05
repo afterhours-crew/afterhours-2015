@@ -111,6 +111,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The Cops sub-level's selector of the client's sighting report.
 const SIGHTING_SELECTOR: u16 = 4;
+/// Bound on the queued awards an escape adds to (the activity credits' bound).
+const MAX_QUEUED_AWARDS: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Claim {
@@ -208,12 +210,24 @@ impl Lane {
 /// Whose goals one carrier changes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Chasers {
-    /// The creation's cop joins the chasers.
+    /// The creation's cop, or a cop joining the CopMap, joins the chasers.
     Join(u16),
+    /// A cop the ChaseInterface dropped leaves the chasers with the wander
+    /// pair. INFERRED: E1026 ep3's joined cop 1219 took the wander pair
+    /// during the chase (469.792 row 24220); the dropped cops' own goal
+    /// rows are not grounded one by one.
+    Leave(u16),
     /// Every chaser.
     All,
     /// Every chaser halted at a bust.
     Halted,
+}
+
+fn length([x, y, z]: [f32; 3]) -> f32 {
+    (x * x + y * y + z * z).sqrt()
+}
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    length([a[0] - b[0], a[1] - b[1], a[2] - b[2]])
 }
 
 /// The police goal lists a frame's carriers give the cops, in carrier
@@ -521,6 +535,7 @@ impl PlayerListener {
         let Some((pursued, result)) = finished else {
             return;
         };
+        self.credit_pursuit_rep(pursued, &result);
         let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {
             return;
         };
@@ -547,6 +562,68 @@ impl PlayerListener {
                     action: crate::net::items::story::Action::Complete { objective },
                 });
         }
+    }
+
+    /// An escape's REP: the CopFineTracker's Rep output at the end
+    /// ([`pursuit::PursuitResult::rep`], TRACED `Rules::escape_rep`) as one
+    /// ScoreAward on the Total keeper with no category rows (E1026 ep1:
+    /// code 3 at 194.691, then `s58` amount 100 alone at 198.489, row
+    /// 9987, after the evaded sequence), through the durable award queue
+    /// like an activity's REP. Busted and surrendered pursuits pay none
+    /// (no REP row follows their outcomes in E1026, MRO).
+    fn credit_pursuit_rep(&mut self, pursued: u16, result: &pursuit::PursuitResult) {
+        if result.outcome != pursuit::Outcome::Evaded || result.rep <= 0 {
+            return;
+        }
+        let Some(thresholds) = self
+            .logic
+            .as_deref()
+            .and_then(|l| l.reputation_thresholds())
+            .cloned()
+        else {
+            tracing::warn!(
+                pursued,
+                "escape REP without reputation thresholds; not credited"
+            );
+            return;
+        };
+        if self.scoring_state.pending_awards.len() >= MAX_QUEUED_AWARDS {
+            tracing::warn!(pursued, "escape REP not queued; awards full");
+            return;
+        }
+        let Ok(ordinal) = self.event_state.next_completion() else {
+            tracing::warn!(pursued, "escape REP not queued; completion count exhausted");
+            return;
+        };
+        let batch_id = self.scoring_state.batch_base | (1 << 19) | ordinal;
+        tracing::info!(
+            pursued,
+            rep = result.rep,
+            batch_id,
+            "escape REP credited to Total"
+        );
+        self.scoring_state
+            .pending_awards
+            .push_back(super::AwardRequest {
+                participant: pursued,
+                credit: nfs_services::reputation::Scores {
+                    total: result.rep,
+                    build: 0,
+                    crew: 0,
+                    outlaw: 0,
+                    speed: 0,
+                    style: 0,
+                },
+                batch_id,
+                thresholds,
+                player_index: self
+                    .players
+                    .runtime_index(HOST_SELECTOR as u8, self.persona, pursued)
+                    .map(u32::from),
+                event: None,
+                story: None,
+                grants: vec![super::scoring::Grant::rep(result.rep)],
+            });
     }
 
     /// A client LOGIC event reached on the live pursuit's mode (the
@@ -735,17 +812,25 @@ impl PlayerListener {
             .copied()
             .filter(|p| !cops.contains(p))
             .collect();
-        // The racers' speeds (m/s) from the traffic focus; none known
-        // without one (the prompt then runs on its caps alone).
-        let speeds: BTreeMap<u16, f32> = self
-            .ai_focus()
-            .unwrap_or_default()
-            .iter()
-            .map(|f| {
-                let [x, y, z] = f.velocity;
-                (f.id, (x * x + y * y + z * z).sqrt())
-            })
-            .collect();
+        // The racers' speeds (m/s) and positions from the traffic focus;
+        // none known without one (the prompt then runs on its caps alone,
+        // and nothing is chased or busted).
+        let focus = self.ai_focus().unwrap_or_default();
+        let speeds: BTreeMap<u16, f32> = focus.iter().map(|f| (f.id, length(f.velocity))).collect();
+        let positions: BTreeMap<u16, [f32; 3]> = focus.iter().map(|f| (f.id, f.position)).collect();
+        // The cops' poses at the traffic's last advance (this tick's).
+        let cop_motions = self
+            .traffic_population
+            .as_ref()
+            .map(|p| p.cop_motions())
+            .unwrap_or_default();
+        let balance = self
+            .persistent
+            .as_ref()
+            .map_or(0, |l| i64::from(l.balance().0));
+        // Goal changes of cops joining and leaving the chase, after the
+        // carrier at the index (`goal_steps`).
+        let mut chase_steps: Vec<(usize, Chasers, PoliceGoals)> = Vec::new();
         let mut out = wire::Out::default();
         let mut finished = None;
         let mut carriers: Vec<(f64, Carrier)> = Vec::new();
@@ -894,6 +979,48 @@ impl PlayerListener {
                 carriers.extend(frame.carriers);
                 result = result.or(frame.result);
             }
+            // The ChaseInterface drop-off and the uplift on the chasing
+            // cops' distances, then the busting meter (`pursuit::chase`,
+            // `pursuit::bust`, TRACED), on the racer's focus pose and the
+            // cops' poses (the stand-in cops' own, not the official host's
+            // cop simulation: module docs).
+            if let (false, Some(&racer)) = (session.finished(), positions.get(pursued)) {
+                let distances: BTreeMap<u16, f32> = cop_motions
+                    .iter()
+                    .map(|&(cop, at, _)| (cop, distance(at, racer)))
+                    .collect();
+                let frame = session
+                    .chase_frame(now, &distances)
+                    .map_err(|_| replication::Error::Shape)?;
+                carriers.extend(frame.carriers);
+                result = result.or(frame.result);
+                for cop in frame.left {
+                    tracing::info!(cop, "cop left the chase (ChaseInterface drop-off)");
+                    if let Some(n) = carriers.len().checked_sub(1) {
+                        chase_steps.push((n, Chasers::Leave(cop), PoliceGoals::Resume));
+                    }
+                }
+                let busting: Vec<pursuit::bust::Cop> = cop_motions
+                    .iter()
+                    .map(|&(id, at, velocity)| pursuit::bust::Cop {
+                        id,
+                        distance: distance(at, racer),
+                        speed: length(velocity),
+                    })
+                    .collect();
+                let speed = speeds.get(pursued).copied().unwrap_or(0.0);
+                let frame = session
+                    .bust_frame(now, speed, &busting, balance)
+                    .map_err(|_| replication::Error::Shape)?;
+                if let Some(amount) = frame.withdrawal {
+                    // NOT MODELLED: the bank withdrawal's durable write
+                    // (official updateBalance 0.1 s after code 1, MRO
+                    // 609.049 104732 -> 103532).
+                    tracing::info!(amount, balance, "busted: withdrawal not applied");
+                }
+                carriers.extend(frame.carriers);
+                result = result.or(frame.result);
+            }
             if let Some(result) = &result {
                 tracing::info!(?result, "pursuit finished");
                 finished = Some((*pursued, *result));
@@ -1004,12 +1131,42 @@ impl PlayerListener {
                         }
                     }
                 }
-                // The join path's effect (CopJoin) is untraced.
-                Tracked::Join(_) => {}
+                // A sighting during the pursuit: the join path (TRACED
+                // 0x144636a80); its CopMap add is INFERRED from drag ep4
+                // (`Session::join_cop`). The joined cop chases.
+                Tracked::Join(cop) => {
+                    let Some((session, _, p)) = &mut lane.session else {
+                        continue;
+                    };
+                    if *p != pursued || session.finished() || !cops.contains(&cop) {
+                        continue;
+                    }
+                    let frame = session
+                        .join_cop(now, cop)
+                        .map_err(|_| replication::Error::Shape)?;
+                    if frame
+                        .carriers
+                        .iter()
+                        .any(|(_, c)| matches!(c, Carrier::CopMap(_)))
+                    {
+                        tracing::info!(cop, pursued, "cop joined the chase");
+                        carriers.extend(frame.carriers);
+                        if let Some(n) = carriers.len().checked_sub(1) {
+                            chase_steps.push((n, Chasers::Join(cop), PoliceGoals::Chase(pursued)));
+                        }
+                    } else {
+                        carriers.extend(frame.carriers);
+                    }
+                    if let Some(result) = frame.result {
+                        finished = Some((pursued, result));
+                    }
+                }
             }
         }
         if let Some((session, live, pursued)) = &mut lane.session {
-            let steps = goal_steps(*pursued, &carriers);
+            let mut steps = goal_steps(*pursued, &carriers);
+            steps.extend(chase_steps);
+            steps.sort_by_key(|(n, ..)| *n);
             let population = self.traffic_population.as_ref();
             for (n, (at, carrier)) in carriers.iter().enumerate() {
                 hosting.wire.apply(
@@ -1046,7 +1203,7 @@ impl PlayerListener {
                 }
                 for &(_, who, goals) in steps.iter().filter(|(at, ..)| *at == n) {
                     let targets: Vec<u16> = match who {
-                        Chasers::Join(cop) => vec![cop],
+                        Chasers::Join(cop) | Chasers::Leave(cop) => vec![cop],
                         Chasers::All => lane.chasers.keys().copied().collect(),
                         Chasers::Halted => lane
                             .chasers
@@ -1068,7 +1225,11 @@ impl PlayerListener {
                         )?;
                         out.records.extend(changes.records);
                         out.deleted.extend(changes.deleted);
-                        lane.chasers.insert(cop, goals);
+                        if matches!(who, Chasers::Leave(_)) {
+                            lane.chasers.remove(&cop);
+                        } else {
+                            lane.chasers.insert(cop, goals);
+                        }
                     }
                 }
             }

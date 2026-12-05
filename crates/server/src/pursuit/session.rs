@@ -91,9 +91,12 @@
 //! `[40, 355]`, 779.186 `[355, 15, 19, 671]`). The police vehicles and
 //! their goals are the caller's (`net::players::pursuits`). The selector
 //! 46 method 4 calls are taken and dropped ([`Taken::NotModelled`]).
+use super::bust::{self, Meter};
+use super::chase::{self, Chase};
 use super::host::{Effect, Host, Offence, Report};
 use super::{Outcome, Output, Pursuit, PursuitResult, Refused, State};
 use nfs_content::pursuit::{Action, Activation, EscapeTimings, HeatRange, Rules};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The client LOGIC event on the mode's entity 2 that requests surrender
@@ -218,6 +221,8 @@ pub struct Frame {
     pub withdrawal: Option<i64>,
     /// The finished pursuit, once, in the frame of its outcome.
     pub result: Option<PursuitResult>,
+    /// The cops the ChaseInterface dropped in this frame ([`Session::chase_frame`]).
+    pub left: Vec<u16>,
 }
 
 /// The creation inputs, all host decisions.
@@ -250,6 +255,12 @@ pub struct Session {
     result_sent: bool,
     /// The busted sequence exists.
     sequence: bool,
+    /// The cops on the mode's CopMap (field 50), the pursued left out.
+    chasing: BTreeSet<u16>,
+    /// The ChaseInterface drop-off over [`Self::chasing`].
+    chase: Chase,
+    /// The busting meter over the chasing cops.
+    meter: Meter,
 }
 
 impl Session {
@@ -271,6 +282,9 @@ impl Session {
             mode_deleted: false,
             result_sent: false,
             sequence: false,
+            chasing: BTreeSet::from([start.cop]),
+            chase: Chase::default(),
+            meter: Meter::default(),
         };
         let mut carriers = Vec::new();
         for output in outputs {
@@ -340,14 +354,17 @@ impl Session {
                 action: action as u8,
                 amount: u32::try_from(amount).unwrap_or(0),
             }),
-            Output::CooldownStarted { .. } => out.extend([
-                logic(Ghost::Stats, 1, &[8]),
-                logic(Ghost::Mode, 1, &[47, 48, 50]),
-                Carrier::CopMap(Vec::new()),
-            ]),
+            Output::CooldownStarted { .. } => {
+                self.chasing.clear();
+                out.extend([
+                    logic(Ghost::Stats, 1, &[8]),
+                    logic(Ghost::Mode, 1, &[47, 48, 50]),
+                    Carrier::CopMap(Vec::new()),
+                ]);
+            }
             Output::CooldownAborted => {
-                let mut map: Vec<u16> = self.host.seeing().iter().copied().collect();
-                map.push(self.pursued);
+                self.chasing = self.host.seeing().clone();
+                let map = self.cop_map();
                 out.extend([
                     logic(Ghost::Stats, 1, &[10]),
                     logic(Ghost::Mode, 1, &[54, 56, 57]),
@@ -367,6 +384,7 @@ impl Session {
                     out.push(logic(Ghost::Mode, 2, &[22]));
                     out.push(Carrier::CopMap(Vec::new()));
                 }
+                self.chasing.clear();
                 out.push(Carrier::Delete(Ghost::RoadblockCollision));
                 if !self.result_sent {
                     self.result_sent = true;
@@ -514,6 +532,145 @@ impl Session {
         let (outputs, _) = next.host.report(now, Report::CopRemoved(cop))?;
         let mut frame = Frame::default();
         next.mapped(now, outputs, &mut frame);
+        *self = next;
+        Ok(frame)
+    }
+
+    /// The cops on the mode's CopMap, the pursued left out.
+    pub fn chasing(&self) -> &BTreeSet<u16> {
+        &self.chasing
+    }
+    /// Field 50: the chasing cops, then the pursued (the order rule is NOT
+    /// MODELLED, module docs).
+    fn cop_map(&self) -> Vec<u16> {
+        self.chasing.iter().copied().chain([self.pursued]).collect()
+    }
+
+    /// A cop joins the chase: the client's sighting report `[Cops, cop,
+    /// pursued]` while the racer is in a pursuit goes to the host's join
+    /// path (TRACED 0x14462c2e0 -> 0x144636a80, `tracker`); what the join
+    /// path does is not traced. INFERRED from drag ep4 (mode 6328): each of
+    /// the four first reports of a cop not on the CopMap (4355 at +18.776,
+    /// 5391 +53.600, 5386 +55.674, 5426 +61.904) is followed 0.09-0.12 s
+    /// later, in the next host frame, by field 50 with that cop added and
+    /// no fine (no CopJoin fine in the episode). Only while spotted or
+    /// active outside cooldown (a cooldown's CopMap stays empty until the
+    /// re-spot names the seeing cops); a cop already chasing changes
+    /// nothing.
+    pub fn join_cop(&mut self, now: f64, cop: u16) -> Result<Frame, Refused> {
+        if self.mode_deleted {
+            return Err(Refused::Ended);
+        }
+        let mut frame = self.frame(now, &[])?;
+        if !matches!(self.state(), State::Spotted | State::Active)
+            || cop == self.pursued
+            || self.chasing.contains(&cop)
+        {
+            return Ok(frame);
+        }
+        if self.chasing.len() >= chase::MAX_CHASERS {
+            return Err(Refused::Bound);
+        }
+        self.chasing.insert(cop);
+        frame.carriers.push((now, Carrier::CopMap(self.cop_map())));
+        Ok(frame)
+    }
+
+    /// The host's ChaseInterface frame ([`super::chase`]) on the chasing
+    /// cops' `distances` from the racer (a chasing cop missing from the map
+    /// has no vehicle): every cop it drops is reported removed
+    /// ([`Report::CopRemoved`], so the hidden time can start) and field 50
+    /// goes out without it. The remaining cops' distances set the next
+    /// fines' near/far uplift ([`Pursuit::set_cop_distances`], TRACED
+    /// 0x144605cf0 on the pursuit's own cop list, INFERRED to be the
+    /// CopMap's cops). Outside spotted and active nothing is chased.
+    pub fn chase_frame(
+        &mut self,
+        now: f64,
+        distances: &BTreeMap<u16, f32>,
+    ) -> Result<Frame, Refused> {
+        if self.mode_deleted {
+            return Err(Refused::Ended);
+        }
+        let mut frame = self.frame(now, &[])?;
+        if !matches!(self.state(), State::Spotted | State::Active) || self.chasing.is_empty() {
+            self.chase = Chase::default();
+            return Ok(frame);
+        }
+        let pursuit = self.host.pursuit();
+        let heat = pursuit.heat();
+        let limit = chase::cop_limit(&pursuit.rules, heat);
+        let cops: BTreeMap<u16, Option<f32>> = self
+            .chasing
+            .iter()
+            .map(|&c| (c, distances.get(&c).copied().filter(|d| d.is_finite())))
+            .collect();
+        let mut next = self.clone();
+        let dropped = next.chase.frame(now, heat, limit, &cops);
+        for &cop in &dropped {
+            let (outputs, _) = next.host.report(now, Report::CopRemoved(cop))?;
+            next.chasing.remove(&cop);
+            frame.left.push(cop);
+            next.mapped(now, outputs, &mut frame);
+        }
+        if !dropped.is_empty() && matches!(next.state(), State::Spotted | State::Active) {
+            frame.carriers.push((now, Carrier::CopMap(next.cop_map())));
+        }
+        let kept: Vec<f32> = next
+            .chasing
+            .iter()
+            .filter_map(|c| cops.get(c).copied().flatten())
+            .collect();
+        next.host.pursuit_mut().set_cop_distances(&kept);
+        *self = next;
+        Ok(frame)
+    }
+
+    /// The busting meter's frame ([`super::bust`], TRACED) on the racer's
+    /// speed (m/s) and the chasing cops (cops off the CopMap are left out):
+    /// mode entity 1 `[16]` when busting starts, `[17]` when the meter is
+    /// empty again, and at a full meter the bust ([`Pursuit::busted`] with
+    /// the racer's bank `balance`, code 1, the result sequence and the
+    /// withdrawal). The meter runs only while active (a cooldown or the
+    /// spotted phase resets it: INFERRED, every official `[16]` came while
+    /// active). ResistedArrest is not fined (module docs of
+    /// [`super::bust`]).
+    pub fn bust_frame(
+        &mut self,
+        now: f64,
+        racer_speed: f32,
+        cops: &[bust::Cop],
+        balance: i64,
+    ) -> Result<Frame, Refused> {
+        if self.mode_deleted {
+            return Err(Refused::Ended);
+        }
+        let mut frame = self.frame(now, &[])?;
+        if self.state() != State::Active {
+            self.meter = Meter::default();
+            return Ok(frame);
+        }
+        let logic = |events: &[u32]| Carrier::Logic {
+            ghost: Ghost::Mode,
+            entity: 1,
+            events: events.to_vec(),
+        };
+        let chasing: Vec<bust::Cop> = cops
+            .iter()
+            .filter(|c| self.chasing.contains(&c.id))
+            .copied()
+            .collect();
+        let mut next = self.clone();
+        for event in next.meter.frame(now, racer_speed, &chasing) {
+            match event {
+                bust::Event::Started => frame.carriers.push((now, logic(&[16]))),
+                bust::Event::Ended { .. } => frame.carriers.push((now, logic(&[17]))),
+                bust::Event::Busted => {
+                    let outputs = next.host.pursuit_mut().busted(now, balance.max(0))?;
+                    next.mapped(now, outputs, &mut frame);
+                }
+            }
+        }
         *self = next;
         Ok(frame)
     }
