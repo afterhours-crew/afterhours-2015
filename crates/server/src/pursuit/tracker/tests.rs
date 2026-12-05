@@ -61,7 +61,7 @@ fn a_decayed_cop_is_re_appended_behind_the_one_still_seeing() {
     reports.sort_by(|a, b| a.0.total_cmp(&b.0));
     let events = run(&mut t, 442.15, 447.25, &reports);
     assert_eq!(events, [(442.2, Event::PlbCreated)]);
-    assert_eq!(t.seen().collect::<Vec<_>>(), [1115, 1214]);
+    assert_eq!(t.seen().collect::<Vec<_>>(), [Some(1115), Some(1214)]);
     // A Racing report (the input itself is not modelled) triggers.
     assert_eq!(
         t.offence(447.294, Action::Racing, 0),
@@ -270,7 +270,10 @@ fn removals_swap_the_last_entry_into_place() {
     t.sighting(10.1, 8);
     t.sighting(10.2, 9);
     t.forget(&[8, 9]);
-    assert_eq!(t.seen().collect::<Vec<_>>(), [9, 8]);
+    // The deleted cop keeps its place with a null handle until the update.
+    assert_eq!(t.seen().collect::<Vec<_>>(), [None, Some(8), Some(9)]);
+    assert!(t.update(10.25).is_empty());
+    assert_eq!(t.seen().collect::<Vec<_>>(), [Some(9), Some(8)]);
     let mut t = tracker();
     t.sighting(10.0, 9);
     t.offence(10.0, Action::VehicleCollision, 0);
@@ -290,6 +293,52 @@ fn removals_swap_the_last_entry_into_place() {
                 (Action::ObjectSmash, 0),
                 (Action::Speeding, 0)
             ],
+        }]
+    );
+}
+
+/// The update removes null handles and decayed entries in one
+/// swap-with-last pass (0x14463701f-0x14463709e): `[A decayed, B deleted,
+/// C, D]` becomes `[D, C]`, so the trigger names D. Two passes (the deleted
+/// cop first, then the decay) would give `[C, D]` and name C.
+#[test]
+fn deleted_and_decayed_entries_leave_in_one_pass() {
+    let mut t = tracker();
+    t.sighting(10.0, 1);
+    t.sighting(10.5, 2);
+    t.sighting(10.6, 3);
+    t.sighting(10.7, 4);
+    t.forget(&[1, 3, 4]);
+    assert!(t.update(11.05).is_empty());
+    assert_eq!(t.seen().collect::<Vec<_>>(), [Some(4), Some(3)]);
+    assert!(matches!(
+        t.offence(11.1, Action::Speeding, 0).as_slice(),
+        [Event::Start { cop: 4, .. }]
+    ));
+}
+
+/// An offence while `seen[0]` is a deleted cop the update has not removed
+/// yet does nothing, and skips the limiter (0x14463027a-0x14463028b): the
+/// same offence passes once the update removed the null entry.
+#[test]
+fn a_null_first_entry_skips_the_offence_and_the_limiter() {
+    let mut t = tracker();
+    t.sighting(10.0, 9);
+    t.forget(&[]);
+    assert_eq!(t.sighting(10.1, 8), []);
+    assert!(t.offence(10.2, Action::VehicleCollision, 0).is_empty());
+    assert!(t.offence(10.3, Action::Speeding, 0).is_empty());
+    assert!(!t.in_pursuit());
+    assert!(t.update(10.4).is_empty());
+    assert_eq!(t.seen().collect::<Vec<_>>(), [Some(8)]);
+    // The VehicleCollision slot did not move at 10.2: it passes now.
+    assert!(t.offence(10.5, Action::VehicleCollision, 0).is_empty());
+    assert_eq!(
+        t.offence(10.6, Action::Speeding, 0),
+        [Event::Start {
+            cop: 8,
+            reason: Action::Speeding,
+            remembered: vec![(Action::VehicleCollision, 0), (Action::Speeding, 0)],
         }]
     );
 }

@@ -16,9 +16,11 @@
 //!   (0x144055cf0 with `r8b = 1`, [`Event::PlbCreated`]).
 //! - Update 0x144636fa0: entries whose cop handle is null (a deleted cop,
 //!   0x144637022-0x14463702b) or older than `ServerVisDecayTime` (1.0 s,
-//!   strict `>`, 0x14463703e) are dropped by swap-with-last, which reorders
-//!   the list (E1026 ep3 names cop 1115 because 1214 decayed and was
-//!   re-appended behind it); an empty list with no pursuit deletes the plb
+//!   strict `>`, 0x14463703e) are dropped by swap-with-last in one pass
+//!   (0x14463701f-0x14463709e), which reorders the list (E1026 ep3 names
+//!   cop 1115 because 1214 decayed and was re-appended behind it). A
+//!   deleted cop's entry stays in the list with its null handle until that
+//!   pass ([`Tracker::forget`] nulls it, [`Tracker::update`] removes it); an empty list with no pursuit deletes the plb
 //!   (0x1446370a4-0x1446370dc, [`Event::PlbDeleted`]) and keeps the
 //!   remembered fines; those leave only by `FineRememberTime` (3.0 s, strict
 //!   `>`, swap-with-last too: the loop from 0x144637175).
@@ -29,8 +31,10 @@
 //!   0x14463020c-0x144630216, before it 0x1446302a6-0x1446302b0). In a
 //!   pursuit a passed offence goes to the pursuit's fineAdd
 //!   ([`Event::Fine`], passed amount 0 except ExcessiveSpeeding). Not in a
-//!   pursuit the cop is `seen[0]` (0x14462e020); with nobody seeing,
-//!   nothing is remembered and nothing triggers. Otherwise a passed offence
+//!   pursuit the cop is `seen[0]` (0x14462e020); with the list empty or
+//!   `seen[0]`'s handle null (a deleted cop not yet removed by the update,
+//!   0x14463027a-0x14463028b), the offence skips the limiter, nothing is
+//!   remembered and nothing triggers. Otherwise a passed offence
 //!   is remembered as `{action, value, now}` (`rec+0x48`) and tryStart
 //!   0x144636b30 starts a pursuit if the action's descriptor is an
 //!   IsPursuitTrigger (CopSmash, Speeding, ExcessiveSpeeding, Racing,
@@ -56,9 +60,11 @@
 //! the police-r5 speed fit, 213 of 245 official speed fines within -0.2 to
 //! +0.6 s, used the same simplification). INFERRED: the once-per-chase
 //! slots reset when a pursuit ends (the reset is not traced; the slot
-//! passes while it is `<= 0`, 0x14462ca87); a deleted cop's entry leaves
-//! at the start of the tick ([`Tracker::forget`]) rather than inside the
-//! update, an order the trace does not fix within one frame.
+//! passes while it is `<= 0`, 0x14462ca87); the handle turns null when the
+//! host's traffic retires the cop, which the world loop applies at the
+//! start of its tick, before the client's reports of that tick (the
+//! client's own frame order between a cop's deletion and the reports is
+//! not traced).
 use super::{Action, Limit, Rules, excessive_speeding_amount};
 use nfs_world::scoring::road;
 use std::collections::{BTreeMap, BTreeSet};
@@ -104,7 +110,9 @@ pub struct Tracker {
     rules: Arc<Rules>,
     road: Road,
     query: Option<road::Node>,
-    seen: Vec<(u16, f64)>,
+    /// `{cop, time}`; `None` is a null handle (a deleted cop, removed at
+    /// the next update).
+    seen: Vec<(Option<u16>, f64)>,
     plb: bool,
     pursuit: bool,
     remembered: Vec<(Action, i32, f64)>,
@@ -129,7 +137,9 @@ impl Tracker {
         }
     }
 
-    pub fn seen(&self) -> impl Iterator<Item = u16> + '_ {
+    /// The seen list in order; a deleted cop's entry is `None` until the
+    /// update removes it.
+    pub fn seen(&self) -> impl Iterator<Item = Option<u16>> + '_ {
         self.seen.iter().map(|(cop, _)| *cop)
     }
     /// The plb lives (before or during a pursuit).
@@ -145,12 +155,16 @@ impl Tracker {
         self.now
     }
 
-    /// Drop the seen entries of cops the host no longer has. TRACED: the
-    /// update removes an entry whose cop handle is null
-    /// (0x144637022-0x14463702b) by swap-with-last, as a decayed one
-    /// ([`swap_remove_where`]); here at the start of the tick.
+    /// The cops the host no longer has: their seen entries keep their
+    /// place with a null handle (the entry holds a weak handle to the cop),
+    /// and the next [`Self::update`] removes them in its one swap-with-last
+    /// pass with the decayed ones (TRACED 0x144637022-0x14463702b).
     pub fn forget(&mut self, present: &[u16]) {
-        swap_remove_where(&mut self.seen, |(cop, _)| !present.contains(cop));
+        for (cop, _) in &mut self.seen {
+            if cop.is_some_and(|c| !present.contains(&c)) {
+                *cop = None;
+            }
+        }
     }
 
     fn clock(&mut self, now: f64) -> bool {
@@ -196,11 +210,11 @@ impl Tracker {
             return vec![Event::Join(cop)];
         }
         let mut out = Vec::new();
-        if let Some(entry) = self.seen.iter_mut().find(|(c, _)| *c == cop) {
+        if let Some(entry) = self.seen.iter_mut().find(|(c, _)| *c == Some(cop)) {
             entry.1 = now;
         } else if self.seen.len() < MAX_SEEN {
             let first = self.seen.is_empty();
-            self.seen.push((cop, now));
+            self.seen.push((Some(cop), now));
             if first {
                 self.create_plb(&mut out);
             }
@@ -208,13 +222,15 @@ impl Tracker {
         out
     }
 
-    /// The tracker's update at `now`: decay, plb deletion, remembered fines.
+    /// The tracker's update at `now`: one removal pass over the seen list
+    /// (null handles and decayed entries, swap-with-last,
+    /// 0x14463701f-0x14463709e), plb deletion, remembered fines.
     pub fn update(&mut self, now: f64) -> Vec<Event> {
         if !self.clock(now) {
             return Vec::new();
         }
         let decay = f64::from(self.rules.tracker.server_vis_decay_time);
-        swap_remove_where(&mut self.seen, |(_, t)| now - t > decay);
+        swap_remove_where(&mut self.seen, |(cop, t)| cop.is_none() || now - t > decay);
         let mut out = Vec::new();
         // The plb's deletion keeps the remembered fines (TRACED: the
         // deletion at 0x1446370dc touches only the plb).
@@ -263,7 +279,9 @@ impl Tracker {
             }
             return vec![Event::Fine { action, passed }];
         }
-        let Some(&(cop, _)) = self.seen.first() else {
+        // seen[0] (0x14462e020): an empty list or a null handle skips the
+        // limiter and the rest (0x14463027a-0x14463028b).
+        let Some(&(Some(cop), _)) = self.seen.first() else {
             return Vec::new();
         };
         if self.limited(now, action) || self.remembered.len() >= MAX_REMEMBERED {

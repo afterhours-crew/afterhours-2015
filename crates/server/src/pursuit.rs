@@ -215,8 +215,6 @@ pub struct Pursuit {
     activated: Option<f64>,
     now: f64,
     next_periodic: Option<f64>,
-    last_fine: BTreeMap<Action, f64>,
-    charged_once: BTreeSet<Action>,
     /// Actions fined at least once (the per-action count of `fineAdd`
     /// 0x144600e80: the first fine of an IsNoSurrender action tops the
     /// total up).
@@ -270,8 +268,6 @@ impl Pursuit {
             activated: None,
             now,
             next_periodic: None,
-            last_fine: BTreeMap::new(),
-            charged_once: BTreeSet::new(),
             fined: BTreeSet::new(),
             uplift: 1.0,
             prompt: PromptState::Waiting,
@@ -282,7 +278,6 @@ impl Pursuit {
         let mut entries: BTreeMap<Action, i32> = BTreeMap::new();
         let mut charge = |p: &mut Self, action: Action, passed: i32| -> Result<(), Refused> {
             let amount = p.add(action, passed)?;
-            p.last_fine.insert(action, now);
             let entry = entries.entry(action).or_default();
             *entry = entry.checked_add(amount).ok_or(Refused::Bound)?;
             Ok(())
@@ -294,7 +289,10 @@ impl Pursuit {
         // action 10), then clears the list. MRO ep2 fits it: ObeyingSpeedLimit
         // was reported before the Racing trigger (50, then Racing 450, then
         // the activation's IgnoredSurrender 0). The list order is the
-        // tracker's (swap-with-last on expiry, [`tracker`]).
+        // tracker's (swap-with-last on expiry, [`tracker`]). The replay
+        // calls fineAdd directly, not the limiter 0x14462ca20: the entries
+        // passed it when they were remembered, and the racer's limiter
+        // slots keep those times (the pursuit has no limiter of its own).
         for &(action, passed) in remembered {
             charge(&mut pursuit, action, passed)?;
         }
@@ -315,7 +313,6 @@ impl Pursuit {
             for (i, &action) in cause.actions().iter().enumerate() {
                 if cause == Activation::Instance && i > 0 {
                     let amount = pursuit.add(action, 0)?;
-                    pursuit.last_fine.insert(action, now);
                     after.push(Output::Fine { action, amount });
                 } else {
                     charge(&mut pursuit, action, 0)?;
@@ -400,9 +397,6 @@ impl Pursuit {
         if action == Action::RoadblockSmash {
             self.roadblocks = self.roadblocks.saturating_add(1);
         }
-        if self.rules.fine(action).limit == Limit::OncePerChase {
-            self.charged_once.insert(action);
-        }
         Ok(amount)
     }
 
@@ -468,36 +462,38 @@ impl Pursuit {
             Ok(())
         }
     }
-    /// Charge a fine and publish it, then any heat change it causes. With
-    /// `limit`, a fine inside its action's limiter is dropped without output
-    /// (content `FineLimit`: a Timer action within `LimitTime` of its last
-    /// charge, a once-per-chase action charged before). This is the
-    /// pursuit's own limiter, for callers without a tracker (the client
-    /// reports of [`host`] and the activation's top-ups); an offence the
-    /// racer's [`tracker::Tracker`] passed went through the client's one
-    /// per-racer limiter already ([`Self::detected`]).
+    /// Charge a fine and publish it, then any heat change it causes. The
+    /// pursuit has no limiter of its own: the client's one limiter
+    /// 0x14462ca20 is per racer and lives in its illegal-activity tracker
+    /// ([`tracker::Tracker`], TRACED, one slot per racer and action at
+    /// `rec+0x70+4*action`), and onActionDetected 0x144630170 runs it before
+    /// fineAdd (0x14463020c-0x144630248). Every fine the pursuit charges was
+    /// either passed by that limiter already or does not go through it:
+    ///
+    /// - a client offence on the plb (selectors 1, 4, 8) and the plb's road
+    ///   query: the caller passes it through the racer's tracker first
+    ///   (`net::players::pursuits`);
+    /// - the activation's IgnoredSurrender: activate 0x14466a8d0
+    ///   (0x14466a9e0-0x14466a9ed) and updatePrompt's inline activation
+    ///   (0x14466cd44-0x14466cd51) report it with action 0 through
+    ///   0x1446305c0 -> onActionDetected (0x144630613), so it passes the
+    ///   same shared limiter (TRACED). It is once per chase and reported
+    ///   once per pursuit, so that limiter refuses it only if its slot
+    ///   survived an earlier pursuit; the slot's reset at a pursuit's end is
+    ///   INFERRED ([`tracker`]), and with it the limiter always passes, so
+    ///   it is charged here directly and the tracker's slot for it is not
+    ///   moved (NOT MODELLED, no observable effect under that inference);
+    /// - the remembered fines replayed at the creation (onPursuitCreated
+    ///   calls fineAdd directly, TRACED, [`Self::create`]);
+    /// - the periodic fine: its caller is NOT TRACED; its descriptor has no
+    ///   limit (installed `FL_None`), so a limiter would pass it anyway.
     fn charge_and_publish(
         &mut self,
         action: Action,
         amount: i32,
-        limit: bool,
         out: &mut Vec<Output>,
     ) -> Result<(), Refused> {
-        let fine = *self.rules.fine(action);
-        let limited = limit
-            && match fine.limit {
-                Limit::None => false,
-                Limit::OncePerChase => self.charged_once.contains(&action),
-                Limit::Timer => self
-                    .last_fine
-                    .get(&action)
-                    .is_some_and(|&t| self.now - t < f64::from(fine.limit_time)),
-            };
-        if limited {
-            return Ok(());
-        }
         let amount = self.add(action, amount)?;
-        self.last_fine.insert(action, self.now);
         out.push(Output::Fine { action, amount });
         let heat = self.clamped(self.total)?.max(self.heat);
         if heat != self.heat {
@@ -509,39 +505,23 @@ impl Pursuit {
 
     /// A fine the host detected, for a `passed` amount (0: the descriptor's;
     /// ExcessiveSpeeding passes `ExcessiveSpeedingExtraFine * k + Amount`,
-    /// [`excessive_speeding_amount`]). The charged amount follows
-    /// `fineAdd` (see `amount`). A fine that lifts the heat of a mode still
-    /// spotted above `SurrenderHeatLevelThreshold` activates it
-    /// (BustingEnabled, TRACED 0x14466b42c).
+    /// [`excessive_speeding_amount`]), already passed by the racer's
+    /// limiter ([`tracker::Event::Fine`]; [`Self::charge_and_publish`]).
+    /// The charged amount follows `fineAdd` (see `amount`). A fine that
+    /// lifts the heat of a mode still spotted above
+    /// `SurrenderHeatLevelThreshold` activates it (BustingEnabled, TRACED
+    /// 0x14466b42c).
     pub fn fine(&mut self, now: f64, action: Action, amount: i32) -> Result<Vec<Output>, Refused> {
-        self.atomically(|p| p.fine_now(now, action, amount, true))
+        self.atomically(|p| p.fine_now(now, action, amount))
     }
-    /// An offence the racer's tracker passed through its limiter
-    /// ([`tracker::Event::Fine`]): charged as [`Self::fine`] without the
-    /// pursuit's own limiter (TRACED: onActionDetected runs the one
-    /// per-racer limiter 0x14462ca20 before fineAdd, 0x14463020c-0x144630248).
-    pub fn detected(
-        &mut self,
-        now: f64,
-        action: Action,
-        amount: i32,
-    ) -> Result<Vec<Output>, Refused> {
-        self.atomically(|p| p.fine_now(now, action, amount, false))
-    }
-    fn fine_now(
-        &mut self,
-        now: f64,
-        action: Action,
-        amount: i32,
-        limit: bool,
-    ) -> Result<Vec<Output>, Refused> {
+    fn fine_now(&mut self, now: f64, action: Action, amount: i32) -> Result<Vec<Output>, Refused> {
         self.live()?;
         self.step(now)?;
         let mut out = self.advance_to(now)?;
         if self.phase == Phase::Ended {
             return Ok(out);
         }
-        self.charge_and_publish(action, amount, limit, &mut out)?;
+        self.charge_and_publish(action, amount, &mut out)?;
         if self.phase == Phase::Spotted && self.heat > self.threshold() {
             out.extend(self.activate_now(now, Activation::IgnoredSurrender)?);
         }
@@ -633,7 +613,7 @@ impl Pursuit {
         // activate() reports the cause's actions with no amount; the first
         // fine of each (IsNoSurrender) tops the total up ([`Self::amount`]).
         for &action in cause.actions() {
-            self.charge_and_publish(action, 0, true, &mut out)?;
+            self.charge_and_publish(action, 0, &mut out)?;
         }
         Ok(out)
     }
@@ -739,7 +719,7 @@ impl Pursuit {
                         break;
                     };
                     self.next_periodic = Some(due + f64::from(self.rules.periodic_fine_time));
-                    self.charge_and_publish(Action::Periodic, 0, true, &mut out)?;
+                    self.charge_and_publish(Action::Periodic, 0, &mut out)?;
                 }
                 Phase::Cooldown { ends } if ends <= now => {
                     self.end(ends, Outcome::Evaded);

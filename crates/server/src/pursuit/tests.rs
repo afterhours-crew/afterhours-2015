@@ -648,11 +648,13 @@ fn refused_inputs_keep_the_outputs_that_fell_due() {
     assert_eq!(p.fine(8.0, Spotted, 100).unwrap()[0], periodic_fine);
 }
 
-/// Limiters: a Timer action inside its limit time and a once-per-chase
-/// action charged before are dropped without output; RoadblockSmash fines
-/// count the pursuit's roadblocks; heat never falls.
+/// The pursuit has no limiter of its own (the client's one limiter per
+/// racer is the tracker's, TRACED 0x14462ca20; [`tracker`]): a fine inside
+/// its action's limit time is charged when the caller passes it, the
+/// caller having applied the racer's limiter; RoadblockSmash fines count
+/// the pursuit's roadblocks; heat never falls.
 #[test]
-fn limiters_drop_repeated_fines_and_roadblocks_are_counted() {
+fn the_pursuit_has_no_limiter_and_roadblocks_are_counted() {
     let rules = rules();
     let (mut p, _) =
         Pursuit::create(rules.clone(), 0.0, free(&rules, 1), &[(Speeding, 50)], None).unwrap();
@@ -665,11 +667,19 @@ fn limiters_drop_repeated_fines_and_roadblocks_are_counted() {
         p.fine(1.0, CopSmash, 150).unwrap(),
         [smash.clone(), Output::Heat(1)]
     );
-    assert!(p.fine(5.9, CopSmash, 150).unwrap().is_empty());
-    assert_eq!(p.fine(6.0, CopSmash, 150).unwrap(), [smash]);
+    // 0.9 s later, inside CopSmash's 5 s LimitTime: charged.
+    assert_eq!(p.fine(1.9, CopSmash, 150).unwrap(), [smash]);
     p.activate(7.0, Activation::IgnoredSurrender).unwrap();
     assert_eq!(p.total_fine(), 500);
-    assert!(p.fine(7.5, IgnoredSurrender, 10).unwrap().is_empty());
+    // A second IgnoredSurrender (once per chase) is charged too: its
+    // passed amount, the top-up being only the first one's.
+    assert_eq!(
+        p.fine(7.5, IgnoredSurrender, 10).unwrap(),
+        [Output::Fine {
+            action: IgnoredSurrender,
+            amount: 10
+        }]
+    );
     // MRO ep3 escaped with two RoadblockSmash fines.
     p.fine(8.0, RoadblockSmash, 300).unwrap();
     p.fine(8.5, RoadblockDeploy, 50).unwrap();
@@ -970,12 +980,12 @@ fn the_prompt_checks_its_cap_first_and_waits_for_its_delay() {
     );
 }
 
-/// An offence the racer's tracker passed is charged without the pursuit's
-/// own limiter (the client has one limiter per racer, in the tracker): a
-/// VehicleCollision remembered at the creation and detected 3 s later is
-/// charged, where the pursuit's limiter would still refuse it.
+/// The creation's replay calls fineAdd directly (TRACED 0x144634e10) and
+/// leaves no limiter slot in the pursuit: a VehicleCollision remembered at
+/// the creation and fined 3 s later is charged (whether the racer's
+/// limiter passes it is the tracker's decision, [`tracker`]).
 #[test]
-fn a_detected_offence_skips_the_pursuits_own_limiter() {
+fn the_creation_replay_leaves_no_limiter_slot() {
     let rules = rules();
     let create = || {
         Pursuit::create(
@@ -992,9 +1002,8 @@ fn a_detected_offence_skips_the_pursuits_own_limiter() {
         action: VehicleCollision,
         amount: rules.fine(VehicleCollision).amount,
     };
-    assert!(create().fine(3.0, VehicleCollision, 0).unwrap().is_empty());
     assert_eq!(
-        create().detected(3.0, VehicleCollision, 0).unwrap()[0],
+        create().fine(3.0, VehicleCollision, 0).unwrap()[0],
         collision
     );
 }

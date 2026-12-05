@@ -614,3 +614,103 @@ fn the_goal_steps_follow_the_official_carriers() {
         ]
     );
 }
+
+/// The client's plb calls during a pursuit (selectors 1, 4, 8) pass the
+/// racer's one limiter (TRACED 0x14462ca20, onActionDetected's pursuit
+/// path), the same one as before the pursuit: a VehicleCollision reported
+/// on the plb at 1.1 s and remembered passes again at 6.5 s (5.4 s after
+/// its last pass, though only 3.4 s after the creation's replay), and a
+/// CopSmash charged in the pursuit at 8.2 s leaves its slot in the
+/// tracker, which refuses another at 9.0 s (no new pursuit after the end).
+/// Inputs are queued just before the tick that takes them.
+#[test]
+fn a_plb_call_in_a_pursuit_passes_the_racers_one_limiter() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    let mut inputs: Vec<(u64, Claim)> = (1_000..=3_000)
+        .step_by(500)
+        .map(|t| {
+            (
+                t,
+                Claim::Sighting {
+                    cop: cops[0],
+                    pursued,
+                },
+            )
+        })
+        .collect();
+    inputs.push((
+        1_100,
+        Claim::Plb {
+            pursued,
+            selector: 8,
+        },
+    ));
+    inputs.push((
+        3_100,
+        Claim::Plb {
+            pursued,
+            selector: 4,
+        },
+    ));
+    // 0.9 s after the trigger's CopSmash: the limiter refuses it.
+    inputs.push((
+        4_000,
+        Claim::Input(ClientInput::IllegalActivity { selector: 4 }),
+    ));
+    inputs.push((
+        6_500,
+        Claim::Input(ClientInput::IllegalActivity { selector: 8 }),
+    ));
+    inputs.push((
+        8_200,
+        Claim::Input(ClientInput::IllegalActivity { selector: 4 }),
+    ));
+    let mut totals = Vec::new();
+    for t in (1_000..=8_200).step_by(50) {
+        for (at, c) in inputs.iter().filter(|(at, _)| *at == t) {
+            listener.pursuit.inputs.push((*at, *c));
+        }
+        listener.advance_pursuit(t).unwrap();
+        if let Some((s, ..)) = listener.pursuit.session.as_ref() {
+            let total = s.pursuit().total_fine();
+            if totals.last().map(|(_, x)| *x) != Some(total) {
+                totals.push((t, total));
+            }
+        }
+    }
+    // The creation (75 + 150), the VehicleCollision and the CopSmash.
+    assert_eq!(totals, [(3_100, 225), (6_500, 300), (8_200, 450)]);
+    let racer = listener.pursuit.racers.get_mut(&pursued).unwrap();
+    assert!(racer.tracker.offence(9.0, Action::CopSmash, 0).is_empty());
+}
+
+/// A client call in flight on a ghost deleted by the garage entry's
+/// abandon or by a disable is the lane's and is dropped, as one on a ghost
+/// the world loop deleted (otherwise it is an unsupported operation).
+#[test]
+fn a_late_call_after_an_abandon_or_a_disable_is_dropped() {
+    for disable in [false, true] {
+        let (mut listener, _, pursued, cops) = hosted(1);
+        trigger(&mut listener, 1_000, cops[0], pursued);
+        listener.advance_pursuit(1_050).unwrap();
+        let (_, live, _) = listener.pursuit.session.clone().unwrap();
+        if disable {
+            listener.disable_pursuit();
+        } else {
+            listener.abandon_pursuit().unwrap();
+        }
+        assert!(listener.pursuit.session.is_none());
+        let players = listener.players.clone();
+        for ghost in [Ghost::IllegalActivity, Ghost::Mode] {
+            let id = live.ids[&ghost];
+            assert!(players.objects().retired(id), "{ghost:?}");
+            let call = client(&[id], 1, 0, 39);
+            assert!(
+                listener.pursuit_claims_rpc(&players, span(&call)),
+                "disable {disable}, {ghost:?}"
+            );
+        }
+        let other = client(&[live.ids[&Ghost::Mode] + 500], 1, 0, 39);
+        assert!(!listener.pursuit_claims_rpc(&players, span(&other)));
+    }
+}

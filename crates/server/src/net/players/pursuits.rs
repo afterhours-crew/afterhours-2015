@@ -14,7 +14,12 @@
 //! series creates the racer's illegalactivityplb alone, the plb's road
 //! query raises the speeding offences from the racer's velocity (the
 //! traffic focus), and the plb's own RpcBool calls (selectors 1, 4 and 8)
-//! are the collision offences. A remembered offence that is a pursuit
+//! are the collision offences, before and during the pursuit: every one
+//! goes through the racer's tracker, whose limiter is the client's one
+//! limiter per racer and action (TRACED 0x14462ca20, called by
+//! onActionDetected on both paths), and only a passed one reaches the
+//! pursuit (a plb call in a pursuit as the session's client input, a road
+//! query offence as [`Tracked::Fine`]). A remembered offence that is a pursuit
 //! trigger creates the mode, naming `seen[0]`, with the remembered fines
 //! as its snapshot (a total above the surrender threshold creates it
 //! active, BustingEnabled); the mode joins the plb's ghosts. An emptied
@@ -69,12 +74,13 @@
 //! The client's LOGIC events reached on the live mode (the surrender
 //! request) are the session's logic inputs. A finished pursuit completes the story
 //! objectives its result satisfies; its REP, feedback messages and the
-//! busted withdrawal from the bank are not applied. The world loop supplies
-//! none of the fines the session leaves to its caller (the behaviour fines
-//! Speeding, ExcessiveSpeeding, ObeyingSpeedLimit, WrongWayDriving, Hooning
-//! and Racing, Spotted, CopJoin, the roadblock fines and ResistedArrest;
-//! `pursuit::host`): they are NOT MODELLED, so a pursuit's total is its
-//! activation top-up plus the offences of the client's reports and the
+//! busted withdrawal from the bank are not applied. Of the fines the
+//! session leaves to its caller (`pursuit::host`) the world loop supplies
+//! the plb road query's Speeding, ExcessiveSpeeding and ObeyingSpeedLimit
+//! (through the tracker); WrongWayDriving, Hooning, Racing, Spotted,
+//! CopJoin, the roadblock fines and ResistedArrest are NOT MODELLED, so a
+//! pursuit's total is its remembered fines, its activation top-up, the
+//! passed offences of the client's plb calls and the road query, and the
 //! periodic fines.
 use super::*;
 use crate::pursuit::{
@@ -126,7 +132,8 @@ pub(super) struct Lane {
     /// Each player's illegal-activity record and its plb before a mode
     /// names it (the plb's ids move to the session at the trigger).
     racers: BTreeMap<u16, Racer>,
-    /// The ghosts this lane deleted, newest last (bounded): a client call
+    /// The ghosts this lane deleted on any path (the world loop, a garage
+    /// entry's abandon, a disable), newest last (bounded): a client call
     /// still in flight may name one ([`PlayerListener::pursuit_claims_rpc`]).
     deleted: std::collections::VecDeque<u16>,
     failed: bool,
@@ -173,6 +180,16 @@ impl Lane {
         self.failed = true;
         self.inputs.clear();
         self.session.take()
+    }
+
+    /// Remember deleted ghost ids ([`Self::deleted`]).
+    fn record_deleted(&mut self, ids: &[u16]) {
+        for &id in ids {
+            if self.deleted.len() >= MAX_DELETED {
+                self.deleted.pop_front();
+            }
+            self.deleted.push_back(id);
+        }
     }
 }
 
@@ -355,8 +372,13 @@ impl PlayerListener {
     /// Claim a client call for the pursuit lane; it is applied at the next
     /// world tick at its arrival time.
     pub(super) fn pursuit_claims_rpc(&mut self, players: &Players, body: BitSpan<'_>) -> bool {
-        if self.pursuit.failed || self.pursuit_hosting().is_none() {
+        if self.pursuit_hosting().is_none() {
             return false;
+        }
+        if self.pursuit.failed {
+            // Disabled: only a late call on a ghost the disable deleted is
+            // still the lane's (dropped without effect).
+            return self.late_pursuit_call(players, body).is_some();
         }
         let cops = self.pursuit_cops();
         let live = self.pursuit.session.as_ref().map(|(_, live, _)| live);
@@ -372,21 +394,7 @@ impl PlayerListener {
                     })
                 })
             })
-            .or_else(|| {
-                // A late call on a pursuit ghost this lane deleted: the
-                // client calls its plb until the deletion reaches it (drag
-                // ep2: an ObjectSmash call 0.1 s before the end row), so a
-                // call already in flight names a ghost the host no longer
-                // has. INFERRED: it is dropped without effect (the host
-                // has no object to apply it to; IDs are never reused).
-                let target = *route(body)?.0.first()?;
-                (self.pursuit.deleted.contains(&target) && players.objects().retired(target)).then(
-                    || {
-                        tracing::info!(target, "late client call on a deleted pursuit ghost");
-                        Claim::Dropped
-                    },
-                )
-            });
+            .or_else(|| self.late_pursuit_call(players, body));
         match claimed {
             Some(claim) => {
                 if self.pursuit.inputs.len() < 256 {
@@ -396,6 +404,19 @@ impl PlayerListener {
             }
             None => false,
         }
+    }
+
+    /// A late call on a pursuit ghost this lane deleted: the client calls
+    /// its plb until the deletion reaches it (drag ep2: an ObjectSmash call
+    /// 0.1 s before the end row), so a call already in flight names a ghost
+    /// the host no longer has. INFERRED: it is dropped without effect (the
+    /// host has no object to apply it to; IDs are never reused).
+    fn late_pursuit_call(&self, players: &Players, body: BitSpan<'_>) -> Option<Claim> {
+        let target = *route(body)?.0.first()?;
+        (self.pursuit.deleted.contains(&target) && players.objects().retired(target)).then(|| {
+            tracing::info!(target, "late client call on a deleted pursuit ghost");
+            Claim::Dropped
+        })
     }
 
     /// Report a finished pursuit to the story: every pursuit objective its
@@ -542,8 +563,10 @@ impl PlayerListener {
             out.records.extend(changes.records);
             out.deleted.extend(changes.deleted);
         }
+        let deleted = out.deleted.clone();
         let entries = traffic::ai_entries(out.records, &[], out.calls, out.deleted)?;
         self.players = players;
+        self.pursuit.record_deleted(&deleted);
         self.queue_entries(entries);
         Ok(())
     }
@@ -672,7 +695,41 @@ impl PlayerListener {
                     let events = racer.tracker.offence(at, action, 0);
                     tracked.extend(events.into_iter().map(|e| (pursued, e)));
                 }
-                Claim::Input(input) => client.push((at, input)),
+                Claim::Input(input) => {
+                    // A plb offence during the pursuit passes the racer's
+                    // one limiter first (onActionDetected's pursuit path,
+                    // TRACED 0x14463020c-0x144630248): only a passed one
+                    // reaches the session; a refused one changes nothing
+                    // but the limiter's refusal (its slot stays).
+                    let action = match input {
+                        ClientInput::IllegalActivity { selector } => plb_action(selector),
+                        ClientInput::NearMiss => Some(Action::VehicleNearMiss),
+                        _ => None,
+                    };
+                    let Some(action) = action else {
+                        client.push((at, input));
+                        continue;
+                    };
+                    let pursued = lane.session.as_ref().map(|(_, _, p)| *p);
+                    let Some(racer) = pursued
+                        .and_then(|p| lane.racers.get_mut(&p))
+                        .filter(|r| r.tracker.in_pursuit())
+                    else {
+                        tracing::info!(?input, "pursuit offence without its racer's tracker");
+                        continue;
+                    };
+                    let at = at.max(racer.tracker.now());
+                    let passed = racer
+                        .tracker
+                        .offence(at, action, 0)
+                        .iter()
+                        .any(|e| matches!(e, Tracked::Fine { .. }));
+                    if passed {
+                        client.push((at, input));
+                    } else {
+                        tracing::debug!(?action, "pursuit offence refused by the racer's limiter");
+                    }
+                }
                 _ => {}
             }
         }
@@ -836,7 +893,7 @@ impl PlayerListener {
                     if *p != pursued || session.finished() {
                         continue;
                     }
-                    match session.decide(now, |q, now| q.detected(now, action, passed)) {
+                    match session.decide(now, |q, now| q.fine(now, action, passed)) {
                         Ok(frame) => {
                             if let Some(result) = frame.result {
                                 finished = Some((pursued, result));
@@ -925,12 +982,7 @@ impl PlayerListener {
         if lane.session.is_none() && lane.racers.values().all(|r| r.plb.ids.is_empty()) {
             lane.referenced.clear();
         }
-        for &id in &out.deleted {
-            if lane.deleted.len() >= MAX_DELETED {
-                lane.deleted.pop_front();
-            }
-            lane.deleted.push_back(id);
-        }
+        lane.record_deleted(&out.deleted);
         if out.records.is_empty() && out.calls.is_empty() && out.deleted.is_empty() {
             self.pursuit = lane;
             self.report_pursuit(finished);

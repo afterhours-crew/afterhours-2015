@@ -356,10 +356,13 @@ fn an_unseen_pursuit_cools_down_nine_seconds_after_creation() {
     );
 }
 
-/// Offence reports: fined at the descriptor amount, limited by FineLimit,
-/// none during cooldown or after the end (the fixtures' 141/7/7 split).
+/// Offence reports: fined at the descriptor amount, none during cooldown or
+/// after the end (the fixtures' 141/7/7 split). The FineLimit is the
+/// racer's tracker's (one limiter per racer, TRACED 0x14462ca20), applied
+/// by the caller before the report: a CopSmash 1.5 s after the last one
+/// reaches the host only if that limiter passed it, and is then charged.
 #[test]
-fn offence_reports_are_fined_unless_limited_or_inactive() {
+fn offence_reports_are_fined_unless_inactive() {
     let mut h = host(free_roam(), &[(Action::Speeding, 50)]);
     let mut fines = Vec::new();
     let mut push = |out: Vec<Output>| {
@@ -387,11 +390,12 @@ fn offence_reports_are_fined_unless_limited_or_inactive() {
             (Action::VehicleCollision, 75),
             (Action::ObjectSmash, 100),
             (Action::ObjectSmash, 100),
-            (Action::VehicleNearMiss, 25),
-            // 500 is heat 2, above SurrenderHeatLevelThreshold: BustingEnabled
+            (Action::CopSmash, 150),
+            // 625 is heat 2, above SurrenderHeatLevelThreshold: BustingEnabled
             // activates the mode (0x14466b42c), whose IgnoredSurrender report
             // tops nothing up.
             (Action::IgnoredSurrender, 0),
+            (Action::VehicleNearMiss, 25),
         ]
     );
     // Active (BustingEnabled at 500), then unseen into cooldown: an

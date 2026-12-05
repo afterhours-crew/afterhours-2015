@@ -524,7 +524,10 @@ fn inputs_map_to_reports_or_are_refused_singly() {
             _ => None,
         })
         .collect();
-    assert_eq!(fines, vec![(4, 150), (7, 75), (8, 25), (15, 100)]);
+    // The session applies no FineLimit (the racer's tracker does, before
+    // the input reaches it): the NearMiss at 0.8 s, 0.35 s after the first,
+    // is charged.
+    assert_eq!(fines, vec![(4, 150), (7, 75), (8, 25), (15, 100), (8, 25)]);
     assert_eq!(s.frame(0.9, &[]).unwrap_err(), Refused::Time);
 }
 

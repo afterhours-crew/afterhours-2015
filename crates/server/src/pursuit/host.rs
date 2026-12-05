@@ -30,7 +30,20 @@
 //!   near-miss call) 0.08-0.54 s later (141 reports fined, no fine without
 //!   a report). A report is fined at the descriptor amount unless the
 //!   action's FineLimit applies (7 reports) or the pursuit is in cooldown
-//!   or has ended (7 reports, none fined). Three reports while spotted are
+//!   or has ended (7 reports, none fined). The FineLimit is not applied
+//!   here: it is the racer's one limiter 0x14462ca20 (TRACED, shared by
+//!   the plb stage, the pursuit and after it), which lives in the racer's
+//!   [`super::tracker::Tracker`]; the caller passes every
+//!   [`Report::Offence`] through it first and reports only a passed one
+//!   (`net::players::pursuits`). The cooldown and ended rule stays
+//!   INFERRED from the 7 reports: onActionDetected's pursuit path calls the
+//!   limiter and then fineAdd with no state test of its own
+//!   (0x1446301ec-0x144630248); fineAdd 0x144600e80 returns at once when
+//!   the pursuit object's (`rec+0x68`) byte `+0x1f0` is 0 or its handle
+//!   `+0x1f8` is null
+//!   (0x144600e94-0x144600ebd), which may be that rule, but what sets the
+//!   byte is NOT TRACED. A refused report has still moved the limiter's
+//!   slot (the limiter runs before fineAdd). Three reports while spotted are
 //!   not fined officially and are fined here (unexplained). The official
 //!   amount is sometimes uplifted by 10 % or 25 % rounded to 5 (CopSmash
 //!   165 and 190 for 150): the near/far cop influence, which needs the
@@ -130,6 +143,8 @@ pub enum Report {
     CopLost(u16),
     /// The host despawned or lost this cop (its own decision).
     CopRemoved(u16),
+    /// An offence the racer's limiter already passed (module docs: the
+    /// host applies no FineLimit of its own).
     Offence(Offence),
     /// The client's surrender request (LOGIC entity 2 event 3762967).
     SurrenderRequest,
