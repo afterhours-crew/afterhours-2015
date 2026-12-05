@@ -396,8 +396,6 @@ fn a_trigger_promotes_the_plb_to_a_pursuit() {
     sighting(&mut listener, 1_000, cops[0], pursued);
     listener.advance_pursuit(1_050).unwrap();
     let first = plb(&listener, pursued).unwrap();
-    // A plb alone dispatches no cop; the spotted pursuit does.
-    assert!(!listener.pursuit_dispatching());
     listener.pursuit.inputs.push((
         1_100,
         Claim::Plb {
@@ -413,7 +411,6 @@ fn a_trigger_promotes_the_plb_to_a_pursuit() {
     // CopSmash 150 (no uplift without the cops' distances), still spotted.
     assert_eq!(session.pursuit().total_fine(), 150);
     assert_eq!(session.state(), crate::pursuit::State::Spotted);
-    assert!(listener.pursuit_dispatching());
     sighting(&mut listener, 1_200, cops[0], pursued);
     listener.advance_pursuit(1_200).unwrap();
     assert_eq!(plb(&listener, pursued), None);
@@ -466,7 +463,8 @@ fn a_pursuit_chases_with_its_cop_and_holds_only_the_cops_its_ghosts_name() {
 }
 
 /// One traffic step as `advance_traffic` runs it, holding `held`, with the
-/// player's focus far from every car (the distance retirement).
+/// player's focus far from every car and every cop despawnable (S6, as a
+/// released cop with no holds would be there).
 fn far_traffic_step(
     listener: &mut PlayerListener,
     content: &nfs_content::traffic::Content,
@@ -475,6 +473,7 @@ fn far_traffic_step(
 ) -> Vec<u16> {
     use crate::traffic_content::population::{Focus, Input};
     let mut traffic = listener.traffic_population.take().unwrap();
+    traffic.set_despawnable(traffic.cops().into_iter().collect());
     traffic.hold_cops(held);
     let far = Focus {
         id: 1,
@@ -575,8 +574,6 @@ fn a_seeing_cop_the_traffic_retires_anyway_lets_the_pursuit_cool_down() {
         };
         assert!(!session.host().seeing().contains(&later), "at {t} ms");
         if session.state() == crate::pursuit::State::Cooldown {
-            // No cop is dispatched into the escape.
-            assert!(!listener.pursuit_dispatching());
             cooled = true;
         }
     }

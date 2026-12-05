@@ -37,6 +37,14 @@ pub(crate) fn fill(
     cars: usize,
 ) -> Vec<ai::Ids> {
     let mut placed = Vec::new();
+    // Cops where the persona's car is the police bundle and the world has
+    // the Cops sub-level (`cop_fixture`), as the pool would place them.
+    let cop = c
+        .vehicles
+        .get(&c.personas[0].vehicle)
+        .and_then(|d| name_key(d.bundle.as_bytes()).ok())
+        == Some(p.police)
+        && world.objects().scene(COPS_SCENE).is_some();
     while placed.len() < cars && p.cars.len() < MAX_CARS && world.ai_count() < ai::MAX_AI {
         let mut changes = Changes::default();
         let placement = Placement {
@@ -48,6 +56,7 @@ pub(crate) fn fill(
                 basis: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
                 origin: [0.; 3],
             },
+            cop,
         };
         p.spawn(world, connection, persona, c, placement, &mut changes)
             .unwrap();
@@ -82,6 +91,7 @@ pub(crate) fn racer_car(
             basis: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
             origin: [0.; 3],
         },
+        cop: false,
     };
     other
         .spawn(world, connection, persona, c, placement, &mut changes)
@@ -735,14 +745,16 @@ fn retire_all_retires_young_retained_cars_at_once() {
     assert!(p.retire_all(&mut world, 1, 100).unwrap().deleted.is_empty());
 }
 
-/// A car of the police bundle is a cop (official outlaw-drag row 40637,
+/// The pool's cop has the official cop signature (outlaw-drag row 40637,
 /// cop 2257): the cop persona's name, words `[0, 1]` and mode 1, one
 /// targetless LookForLawbreakersGoal instead of the road goal, and the
 /// Cops sub-level's selector 12 method 0 `[Cops, cop]` among its binds;
-/// method 1 at its removal, before the deletion. Without the Cops
-/// sub-level the car stays traffic.
+/// method 1 at its removal, before the deletion. The traffic loop's own
+/// police-bundle car is plain traffic, with its road goal and no Cops
+/// bind, as the official traffic Crown Victorias (police-r8 trace 0;
+/// police-r4 `cop-authority`). Without the Cops sub-level there is no cop.
 #[test]
-fn a_police_bundle_car_is_a_cop_bound_to_the_cops_sub_level() {
+fn the_pool_places_the_cop_and_a_traffic_crown_victoria_stays_traffic() {
     use nfs_world::replication::{Initial, Update, target_goal::LookForLawbreakers};
     let (population, content) = population();
     let d = super::super::tests::definition();
@@ -752,14 +764,16 @@ fn a_police_bundle_car_is_a_cop_bound_to_the_cops_sub_level() {
         .collect();
     let (mut p, mut world, c) = world_with(1, population, content, &keys);
     p.police = keys[1];
-    // Without the Cops sub-level: traffic.
-    let plain = spawn(&mut p.clone(), &mut world.clone(), &c, 1);
+    // Without the Cops sub-level: traffic, and no cop.
+    let mut plain_p = p.clone();
+    let plain = spawn(&mut plain_p, &mut world.clone(), &c, 1);
     assert!(
         plain
             .records
             .iter()
             .any(|r| matches!(r.initial, Some(Initial::TrafficGoal(_))))
     );
+    assert!(plain_p.cops().is_empty());
     // With it.
     keys.push(COPS_SCENE);
     let profile = sublevel::Profile::new(
@@ -781,14 +795,24 @@ fn a_police_bundle_car_is_a_cop_bound_to_the_cops_sub_level() {
     .unwrap();
     world.create_scenes(&[3], vec![creation], &scenes).unwrap();
     let cops = world.objects().scene(COPS_SCENE).unwrap();
-    let changes = spawn(&mut p, &mut world, &c, 1);
-    let ids = changes.spawned.unwrap();
+    let bind = |calls: &[HostRpc], method, participant| {
+        calls.iter().any(|call| {
+            matches!(call,
+            HostRpc::GameMode(c) if c.target == cops && c.selector == COPS_BIND_SELECTOR
+                && c.method == method && c.reference == Some(participant))
+        })
+    };
+    // The first advance fills a pool slot (the traffic waits for its timer).
+    let first = p
+        .advance(&mut world, 1, 100, &c, input(0, &[focus()]))
+        .unwrap();
+    let ids = first.spawned.unwrap();
     assert_eq!(p.cops(), [ids.participant]);
-    assert!(changes.records.iter().any(|r| matches!(
+    assert!(first.records.iter().any(|r| matches!(
         &r.update,
         Update::Actor(a) if a.word_pair == Some([COP_PERSONA_INDEX, 1]) && a.word_c == Some(1)
     )));
-    assert!(changes.records.iter().any(|r| matches!(
+    assert!(first.records.iter().any(|r| matches!(
         r.initial,
         Some(Initial::LookForLawbreakersGoal(LookForLawbreakers {
             target: 0,
@@ -797,92 +821,113 @@ fn a_police_bundle_car_is_a_cop_bound_to_the_cops_sub_level() {
         }))
     )));
     assert!(
-        !changes
+        !first
             .records
             .iter()
             .any(|r| matches!(r.initial, Some(Initial::TrafficGoal(_))))
     );
-    let bind = |calls: &[HostRpc], method| {
-        calls.iter().any(|call| {
-            matches!(call,
-            HostRpc::GameMode(c) if c.target == cops && c.selector == COPS_BIND_SELECTOR
-                && c.method == method && c.reference == Some(ids.participant))
-        })
-    };
-    assert!(bind(&changes.calls, 0));
-    // A cop a live pursuit holds stays out of the distance retirement; once
-    // released it retires like traffic, its leave call first.
-    let anchor = p.cars[&1].anchor;
-    let far = Focus {
-        position: [anchor[0] - 500., 0., 0.],
-        ..focus()
-    };
-    p.hold_cops([ids.participant].into());
-    let held = p
-        .advance(&mut world, 1, 100, &c, input(180_001, &[far]))
+    assert!(bind(&first.calls, 0, ids.participant));
+    // The traffic's own Crown Victoria: traffic.
+    let traffic = p
+        .advance(&mut world, 1, 100, &c, input(1001, &[focus()]))
         .unwrap();
-    assert!(!held.deleted.contains(&ids.vehicle));
+    let car = traffic.spawned.unwrap();
     assert_eq!(p.cops(), [ids.participant]);
-    let mut released = p.clone();
-    let mut released_world = world.clone();
-    released.hold_cops(Default::default());
-    let gone = released
-        .advance(&mut released_world, 1, 100, &c, input(180_002, &[far]))
+    assert!(
+        traffic
+            .records
+            .iter()
+            .any(|r| matches!(r.initial, Some(Initial::TrafficGoal(_))))
+    );
+    assert!(!bind(&traffic.calls, 0, car.participant));
+    // A despawned cop's leave call goes first, before its deletion.
+    p.set_despawnable([ids.participant].into());
+    let gone = p
+        .advance(&mut world, 1, 100, &c, input(1002, &[focus()]))
         .unwrap();
     assert!(gone.deleted.contains(&ids.vehicle));
-    assert!(bind(&gone.leave, 1));
+    assert!(bind(&gone.leave, 1, ids.participant));
     let retired = p.retire_all(&mut world, 1, 100).unwrap();
-    assert!(bind(&retired.leave, 1));
     assert!(p.cops().is_empty());
+    assert!(retired.deleted.contains(&car.vehicle));
 }
 
-/// Dispatch (CONSTRUCTED; drag ep4's later cops 5391, 5386 and 5426 join a
-/// live pursuit): while on, an advance with no free cop spawns a cop near
-/// the first focus point even with the traffic turned off; a cop the
-/// pursuit holds is not free, so the next advance sends another; off, or
-/// with a free cop present, nothing more is spawned.
+/// The cop pool (police-r8 trace 0): with no pursuit and the traffic
+/// turned off, one slot is filled per advance up to [`COP_POOL`] and never
+/// beyond, each cop outside the human's 400 m view; the traffic's distance
+/// retirement takes no cop.
 #[test]
-fn dispatch_keeps_one_free_cop_near_the_racer() {
+fn the_cop_pool_fills_its_slots_outside_every_view_and_never_exceeds_them() {
     let (mut p, mut world, c) = cop_fixture(1);
     p.set_traffic_percent(0);
-    let mut idle = p.clone();
-    let mut idle_world = world.clone();
-    assert!(
-        idle.advance(&mut idle_world, 1, 100, &c, input(0, &[focus()]))
-            .unwrap()
-            .spawned
-            .is_none()
-    );
-    p.set_dispatch(true);
-    let first = p
-        .advance(&mut world, 1, 100, &c, input(0, &[focus()]))
-        .unwrap()
-        .spawned
+    let mut counts = Vec::new();
+    for now in (0..=1000).step_by(50) {
+        p.advance(&mut world, 1, 100, &c, input(now, &[focus()]))
+            .unwrap();
+        counts.push(p.cops().len());
+    }
+    assert_eq!(&counts[..4], [1, 2, 3, 3]);
+    assert!(counts.iter().all(|&n| n <= COP_POOL), "{counts:?}");
+    assert_eq!(p.cops().len(), COP_POOL);
+    for (_, at, _) in p.cop_motions() {
+        assert!(distance_squared(at, focus().position).sqrt() >= COP_VIEW_RADIUS);
+    }
+    // Far from every cop, long after their birth: no cop is retired.
+    let far = Focus {
+        position: [2000., 0., 0.],
+        ..focus()
+    };
+    let kept = p
+        .advance(&mut world, 1, 100, &c, input(200_000, &[far]))
         .unwrap();
-    assert_eq!(p.cops(), [first.participant]);
-    let (_, anchor, _) = p.cop_motions()[0];
-    assert!(distance_squared(anchor, focus().position).sqrt() <= 1000.);
-    // The free cop is enough.
-    assert!(
-        p.advance(&mut world, 1, 100, &c, input(100, &[focus()]))
-            .unwrap()
-            .spawned
-            .is_none()
-    );
-    // Once the pursuit holds it, another is dispatched.
-    p.hold_cops([first.participant].into());
-    let second = p
+    assert!(kept.deleted.is_empty());
+    assert_eq!(p.cops().len(), COP_POOL);
+}
+
+/// A cop leaves the pool only by the dispatch manager's despawn (S6) and
+/// never while a pursuit holds it; its slot is filled again. A slot whose
+/// every candidate lies inside a human's view stays empty.
+#[test]
+fn a_despawned_cop_is_replaced_and_a_slot_with_no_candidate_stays_empty() {
+    let (mut p, mut world, c) = cop_fixture(1);
+    p.set_traffic_percent(0);
+    for now in [0, 50, 100] {
+        p.advance(&mut world, 1, 100, &c, input(now, &[focus()]))
+            .unwrap();
+    }
+    let before = p.cops();
+    assert_eq!(before.len(), COP_POOL);
+    // Held: listed, but kept.
+    p.set_despawnable([before[0]].into());
+    p.hold_cops([before[0]].into());
+    let held = p
+        .advance(&mut world, 1, 100, &c, input(150, &[focus()]))
+        .unwrap();
+    assert!(held.deleted.is_empty());
+    assert_eq!(p.cops(), before);
+    // Released: despawned and its slot filled in the same advance.
+    p.hold_cops(BTreeSet::new());
+    let replaced = p
         .advance(&mut world, 1, 100, &c, input(200, &[focus()]))
-        .unwrap()
-        .spawned
         .unwrap();
-    assert_eq!(p.cops().len(), 2);
-    p.hold_cops([first.participant, second.participant].into());
-    p.set_dispatch(false);
-    assert!(
-        p.advance(&mut world, 1, 100, &c, input(300, &[focus()]))
-            .unwrap()
-            .spawned
-            .is_none()
-    );
+    assert!(!replaced.deleted.is_empty());
+    assert!(replaced.spawned.is_some());
+    let after = p.cops();
+    assert_eq!(after.len(), COP_POOL);
+    assert!(!after.contains(&before[0]));
+    // Two humans whose views cover every candidate near the first: the
+    // freed slot stays empty.
+    p.set_despawnable([after[0]].into());
+    let near = Focus {
+        id: 2,
+        position: [200., 0., 0.],
+        ..focus()
+    };
+    let views = [near, focus()];
+    let empty = p
+        .advance(&mut world, 1, 100, &c, input(250, &views))
+        .unwrap();
+    assert!(!empty.deleted.is_empty());
+    assert!(empty.spawned.is_none());
+    assert_eq!(p.cops().len(), COP_POOL - 1);
 }

@@ -157,7 +157,13 @@ impl PlayerListener {
             return Ok(());
         };
         let mut population = population.clone();
-        population.set_dispatch(self.pursuit_dispatching());
+        let humans: Vec<[f32; 3]> = focus.iter().map(|point| point.position).collect();
+        let cops: Vec<(u16, [f32; 3])> = population
+            .cop_motions()
+            .into_iter()
+            .map(|(cop, at, _)| (cop, at))
+            .collect();
+        population.set_despawnable(self.pursuit_despawnable_cops(&cops, &humans));
         population.hold_cops(held);
         let mut players = self.players.clone();
         let changes = population.advance(

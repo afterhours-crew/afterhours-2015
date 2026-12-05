@@ -111,12 +111,15 @@
 //! racer's first sighting); a soft chase whose racer's car is gone or more
 //! than 800 m from the cop is released to the wander pair (S4); the mode's
 //! creation and CopMaps hold their cops and its end releases them (S5).
-//! NOT MODELLED yet: S6 (the 400 m despawn of a free released cop: the
-//! traffic's own retirement and the pursuit's hold still decide, with the
-//! CONSTRUCTED pinned hold, [`Lane::held`]), S7 (spawn placement and the
-//! per-group cap: the CONSTRUCTED `Population::set_dispatch` stays) and the
-//! actor's flag_a write at a grant (officially true at E1026 row 22256;
-//! ours are created true). Grants run at the end of the tick, so a trigger
+//! A released cop with no holds 400 m or more from every human is despawned
+//! (S6, [`PlayerListener::pursuit_despawnable_cops`]); a cop the live ghosts
+//! name never is (the CONSTRUCTED pinned hold, [`Lane::held`]). The cops come
+//! from the traffic population's cop pool (`population::COP_POOL`: the
+//! traced slot list with its 400 m view rule on CONSTRUCTED candidates and a
+//! CONSTRUCTED slot count; no extra cop is spawned for a pursuit). NOT
+//! MODELLED: the patrol points and their RequiredHeat gate, and the actor's
+//! flag_a write at a grant (officially true at E1026 row 22256; ours are
+//! created true). Grants run at the end of the tick, so a trigger
 //! in the grant's own tick is not yet refused (one 50 ms tick).
 use super::*;
 use crate::pursuit::{
@@ -170,8 +173,8 @@ pub(super) struct Lane {
     session: Option<(Session, wire::Live, u16)>,
     /// The cops the live ghosts reference: every cop at the creation (the
     /// illegalactivityplb's fields 5 and 6; the mode's `[cop, pursued]`)
-    /// and the cops of a later CopMap. Held from the traffic's distance
-    /// retirement, with the seeing cops ([`Self::held`]).
+    /// and the cops of a later CopMap. Held from any despawn, with the
+    /// seeing cops ([`Self::held`]).
     referenced: BTreeSet<u16>,
     /// The referenced cops a ghost names for its life (the plb's reference
     /// lists 5 and 6, the mode's root participants and field 1 `[cop,
@@ -264,8 +267,8 @@ fn plb_action(selector: u8) -> Option<Action> {
 }
 
 impl Lane {
-    /// The cops a live pursuit keeps from the traffic's distance
-    /// retirement: the ones its ghosts reference and the ones the host
+    /// The cops a live pursuit keeps from any despawn (the S6 rule,
+    /// `Population::hold_cops`): the ones its ghosts reference and the ones the host
     /// counts as seeing the racer (a cop spawned after the creation that
     /// reports seeing is named by no ghost, but its method 3 or its removal
     /// is what lets the pursuit cool down). Not every session cop.
@@ -278,9 +281,8 @@ impl Lane {
     /// (drag ep4, `cops-drag.txt`: 4355 dropped at +71.495, actor and
     /// vehicle deleted at +75.796; 5391 +70.494 and +138.298; 5386 +74.495
     /// and +140.695; the participants go with the mode, row 146013
-    /// +1368.809). Without the release every dispatched cop that joined and
-    /// was dropped stayed held until the pursuit ended, and dispatch kept
-    /// adding free cops beside them (review police-r8-0).
+    /// +1368.809). Without the release every cop that joined and was
+    /// dropped stayed held until the pursuit ended (review police-r8-0).
     ///
     /// The pinned exemption is CONSTRUCTED, a DIVERGENCE: drag ep4's
     /// creation cop 4046 (the creation's CopMap `[401, 4046]`, the mode's
@@ -975,24 +977,27 @@ impl PlayerListener {
         }
     }
 
-    /// The cops a live pursuit keeps from the traffic's distance
-    /// retirement: the ones its ghosts reference ([`Lane::held`]).
+    /// The cops a live pursuit keeps from any despawn: the ones its ghosts
+    /// reference ([`Lane::held`]).
     pub(super) fn pursuit_held_cops(&self) -> BTreeSet<u16> {
         self.pursuit.held()
     }
 
-    /// A pursuit is spotted or active: the traffic keeps a free cop near
-    /// the racer for later joins (`Population::set_dispatch`, CONSTRUCTED).
-    /// Not in cooldown: a new cop there would abort the escape the
-    /// official cooldown measures.
-    pub(super) fn pursuit_dispatching(&self) -> bool {
-        self.pursuit.session.as_ref().is_some_and(|(session, ..)| {
-            !session.finished()
-                && matches!(
-                    session.state(),
-                    pursuit::State::Spotted | pursuit::State::Active
-                )
-        })
+    /// The live cops the dispatch manager despawns now (S6,
+    /// [`pursuit::dispatch::Dispatch::despawnable`]): released, with no
+    /// holds, and 400 m or more horizontally from every human. `cops` are
+    /// the cops with their positions, `humans` the humans' positions. The
+    /// traffic removes them at its next advance
+    /// (`Population::set_despawnable`) and the pool fills their slots.
+    pub(super) fn pursuit_despawnable_cops(
+        &self,
+        cops: &[(u16, [f32; 3])],
+        humans: &[[f32; 3]],
+    ) -> BTreeSet<u16> {
+        cops.iter()
+            .filter(|&&(cop, at)| self.pursuit.dispatch.despawnable(cop, at, humans))
+            .map(|&(cop, _)| cop)
+            .collect()
     }
 
     /// Delete a live pursuit's ghosts at once, with no outcome, when the

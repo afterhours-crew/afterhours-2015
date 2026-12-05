@@ -271,6 +271,28 @@ impl Policy {
         (!eligible.is_empty()).then(|| *eligible[random[1] as usize % eligible.len()])
     }
 
+    /// The cop pool's spawn point: walking the query's candidates from a
+    /// random start and rotating, the first one outside every human's view
+    /// ([`super::COP_VIEW_RADIUS`], 3D), as the CopDispatchManager's spawn
+    /// loop walks its points (TRACED, police-r8 trace 0: random start index,
+    /// rotate, skip a point inside any view). The candidates themselves are
+    /// the traffic roads near the focus (CONSTRUCTED; the official ones are
+    /// the `D?_Cops` patrol points).
+    pub fn outside_views(&self, query: &Query<'_>, all: &[Focus], start: u32) -> Option<Candidate> {
+        let n = query.candidates.len();
+        if n == 0 {
+            return None;
+        }
+        let radius2 = super::COP_VIEW_RADIUS * super::COP_VIEW_RADIUS;
+        (0..n)
+            .map(|i| query.candidates[(start as usize % n + i) % n])
+            .find(|candidate| {
+                all.iter()
+                    .all(|human| distance_squared(human.position, candidate.position) >= radius2)
+            })
+            .copied()
+    }
+
     fn approaching(&self, focus: &Focus, candidate: &Candidate) -> bool {
         if dot(focus.velocity, focus.velocity) >= self.speeds[candidate.road] {
             return true;

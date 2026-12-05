@@ -44,23 +44,52 @@ pub(crate) const RIVAL_KEY_START: u64 = 1 << 40;
 /// `SlowCopCrownVic` (15 bytes, as 2257's name) is INFERRED from their
 /// order.
 ///
-/// DIVERGENCE (a stand-in, not the official cop): the server gives this
-/// signature to the cars of the traffic Crown Victoria bundle below, which
-/// it already registers and delegates. Officially that bundle's cars are
-/// never cops: in MRO, Manu and E1026 they are plain traffic (Actor word_b
-/// 65535, 7-9 byte names; police-r4 trace
-/// `cop-authority/summary-vehicle-bundles.txt`), and every official cop
+/// The cop pool (police-r8 trace 0, `population`; research note "Pursuit
+/// specification" §11.30). TRACED in the client's host code: the
+/// CopDispatchManager's spawn loop 0x144618160 walks a free-slot list
+/// (`dm+0x218`) and fills a slot only when a spawn point passes its checks;
+/// a placed cop leaves its slot off the list until its despawn 0x144618920
+/// pushes it back, so the live cops never exceed the slot count, every
+/// removal is refilled by a later update (411 of 412 official adds refill an
+/// earlier removal, 244 within 0.5 s) and a slot whose every candidate fails
+/// stays empty and is retried (refills up to 324 s late; long pursuits
+/// drain the pool to 0). A candidate inside any human's 400 m view is
+/// skipped (0x144618273-0x1446182b9). Pursuits spawn no extra cops: the
+/// cops of a pursuit come from the pool (police-r8 trace 0, inferred 4).
+///
+/// CONSTRUCTED: the slot count [`COP_POOL`] (who fills `dm+0x218` is not
+/// traced; the captures show 4 (outlaw-drag, Manu), 3 (E1026) and 2
+/// (outlaw-medium-long, MRO)); the candidates, which are the traffic roads
+/// near the first focus point (the official ones are the `D?_Cops` patrol
+/// splines and points with their AutoSpawn, RequiredHeat and random start
+/// index, which the server content does not load: NOT MODELLED); the view
+/// position, which is the human's car (the client's camera is not known to
+/// the host). A cop leaves only by the dispatch manager's despawn rule
+/// ([`crate::pursuit::dispatch`] S6, [`Population::set_despawnable`]), or
+/// with every car when the player leaves the world.
+///
+/// DIVERGENCE (a stand-in, not the official cop): the pool's cops are cars
+/// of the traffic Crown Victoria bundle below, which the server already
+/// registers and delegates, with the cop signature. Officially every cop
 /// rides the player Crown Victoria bundle 340685177 or the player Charger
-/// SRT8 bundle on a sub-level the host creates for it (MRO row 152678, TT020 ep4:
-/// SubLevel content key 340685177, then the cop's vehicle on it). So here
-/// traffic the official host leaves alone becomes cops whose sightings can
-/// start pursuits. NOT MODELLED: the player-bundle cops, the official pool
-/// burst at session start, the spawn and dispatch rules, and the
+/// SRT8 bundle on a sub-level the host creates for it (MRO row 152678,
+/// TT020 ep4: SubLevel content key 340685177, then the cop's vehicle on
+/// it). The traffic loop's own Crown Victorias are plain traffic, as
+/// officially (Actor word_b 65535, 7-9 byte names in MRO, Manu and E1026;
+/// police-r4 trace `cop-authority/summary-vehicle-bundles.txt`). NOT
+/// MODELLED: the player-bundle cops, the patrol route goals and the
 /// drivingdataacquisition (4) and drivingstylescoring (10) binds.
 pub const POLICE_BUNDLE: u32 = 1_665_430_855;
 pub const COPS_SCENE: u32 = 1_909_634_446;
 pub const COP_PERSONA: &str = "SlowCopCrownVic";
 pub const COP_PERSONA_INDEX: u16 = 0;
+/// The cop slots of a session (CONSTRUCTED inside the evidenced 2-4; see
+/// the docs above).
+pub const COP_POOL: usize = 3;
+/// A spawn candidate inside this many metres of any human is skipped
+/// (TRACED, police-r7 dispatch trace: the 400 m view of 0x144618273).
+/// Measured in 3D, as the traced squared distance.
+pub const COP_VIEW_RADIUS: f32 = 400.;
 pub const COPS_BIND_SELECTOR: u16 = 12;
 
 pub struct Input<'a> {
@@ -103,11 +132,11 @@ pub struct Population {
     traffic_percent: u16,
     /// The vehicle bundle whose cars are cops ([`POLICE_BUNDLE`]).
     police: u32,
-    /// Cops a live pursuit names: kept out of the distance retirement
-    /// ([`Self::hold_cops`]).
+    /// Cops a live pursuit names: never despawned ([`Self::hold_cops`]).
     held: BTreeSet<u16>,
-    /// A pursuit lives: keep one free cop near the player ([`Self::set_dispatch`]).
-    dispatch: bool,
+    /// Cops the dispatch manager's S6 rule despawns at the next advance
+    /// ([`Self::set_despawnable`]).
+    despawn: BTreeSet<u16>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -125,6 +154,8 @@ struct Placement {
     persona: usize,
     born: u64,
     pose: vehicle::initialize::Pose,
+    /// A pool cop (the cop signature and the Cops bind) rather than traffic.
+    cop: bool,
 }
 
 impl Population {
@@ -170,7 +201,7 @@ impl Population {
             traffic_percent: 100,
             police: POLICE_BUNDLE,
             held: BTreeSet::new(),
-            dispatch: false,
+            despawn: BTreeSet::new(),
         })
     }
 
@@ -191,21 +222,20 @@ impl Population {
         self.traffic_percent
     }
 
-    /// Keep these cops out of the distance retirement while a pursuit names
-    /// them (its ghosts reference their participants). INFERRED: officially
-    /// a cop chasing the player stays; the host's cop despawn rules are
-    /// untraced. An advance without a focus still retires them.
+    /// Never despawn these cops while a pursuit names them (its ghosts
+    /// reference their participants), whatever [`Self::set_despawnable`]
+    /// says. An advance without a focus still retires them.
     pub fn hold_cops(&mut self, cops: BTreeSet<u16>) {
         self.held = cops;
     }
-    /// While `on`, every advance with no free cop (one the pursuit does not
-    /// hold) spawns a police car on a road near the first focus point.
-    /// CONSTRUCTED: the client's CopDispatchManager is untraced; the
-    /// official fixtures show further cops joining a live pursuit (drag
-    /// ep4: 5391, 5386, 5426 after 4046), and the host must own a car for
-    /// each.
-    pub fn set_dispatch(&mut self, on: bool) {
-        self.dispatch = on;
+    /// The cops the dispatch manager despawns at the next advance (S6,
+    /// [`crate::pursuit::dispatch::Dispatch::despawnable`]: released, no
+    /// holds, 400 m or more from every human). A cop leaves the pool only
+    /// this way, or with every car when the advance has no focus; the
+    /// traffic's distance retirement never takes a cop. Its slot is filled
+    /// again by a later advance ([`COP_POOL`]).
+    pub fn set_despawnable(&mut self, cops: BTreeSet<u16>) {
+        self.despawn = cops;
     }
     /// The live cops' participants.
     pub fn cops(&self) -> Vec<u16> {
@@ -328,9 +358,14 @@ impl Population {
             .iter()
             .filter(|(_, car)| {
                 focus.is_empty()
-                    || (now - car.born > 2000
-                        && !focus.iter().any(|p| p.retains(car.anchor))
-                        && !car.cop.is_some_and(|c| self.held.contains(&c)))
+                    || match car.cop {
+                        // A cop leaves by the dispatch manager's despawn
+                        // rule only (S6), never while a pursuit names it.
+                        Some(cop) => self.despawn.contains(&cop) && !self.held.contains(&cop),
+                        None => {
+                            now - car.born > 2000 && !focus.iter().any(|p| p.retains(car.anchor))
+                        }
+                    }
             })
             .map(|(&key, _)| key)
             .collect();
@@ -380,6 +415,8 @@ impl Population {
                         basis: candidate.basis,
                         origin: [0.; 3],
                     },
+                    // The traffic's Crown Victorias are traffic (module docs).
+                    cop: false,
                 };
                 next.spawn(
                     &mut world,
@@ -392,14 +429,12 @@ impl Population {
                 next.persona_cursor = cursor;
             }
         }
-        // Dispatch (CONSTRUCTED, `set_dispatch`): no free cop while a
-        // pursuit lives spawns one police car near the first player.
-        let free_cop = next
-            .cars
-            .values()
-            .any(|car| car.cop.is_some_and(|c| !self.held.contains(&c)));
-        if next.dispatch
-            && !free_cop
+        // The cop pool (module docs): a free slot is filled by one cop per
+        // advance, at the first candidate from a random start that lies
+        // outside every human's 400 m view; with none, the slot stays empty
+        // until a later advance.
+        let live_cops = next.cars.values().filter(|car| car.cop.is_some()).count();
+        if live_cops < COP_POOL
             && changes.spawned.is_none()
             && next.cars.len() < MAX_CARS
             && world.ai_count() < ai::MAX_AI
@@ -408,10 +443,7 @@ impl Population {
             && let Some(police) = police_persona(content, next.police)
         {
             let query = next.policy.query(point, 100);
-            if let Some(candidate) =
-                next.policy
-                    .select(&query, point, focus, &next.cars, &next.road_counts, random)
-            {
+            if let Some(candidate) = next.policy.outside_views(&query, focus, random[0]) {
                 let placement = Placement {
                     spline: candidate.road,
                     persona: police,
@@ -421,6 +453,7 @@ impl Population {
                         basis: candidate.basis,
                         origin: [0.; 3],
                     },
+                    cop: true,
                 };
                 next.spawn(
                     &mut world,
@@ -533,9 +566,19 @@ impl Population {
             .get(&selected.vehicle)
             .ok_or(Error::Shape)?;
         let content_key = name_key(definition.bundle.as_bytes()).map_err(|_| Error::Shape)?;
-        let cops = (content_key == self.police)
-            .then(|| world.objects().scene(COPS_SCENE))
-            .flatten();
+        let cops = if placement.cop {
+            if content_key != self.police {
+                return Err(Error::Shape);
+            }
+            Some(
+                world
+                    .objects()
+                    .scene(COPS_SCENE)
+                    .ok_or(Error::UnknownObject)?,
+            )
+        } else {
+            None
+        };
         let registration = self
             .bindings
             .root_child(content_key)
