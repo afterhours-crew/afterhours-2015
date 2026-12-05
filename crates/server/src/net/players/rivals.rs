@@ -69,15 +69,13 @@ impl PlayerListener {
         local_slot: u8,
     ) -> Option<crate::glass::Owner> {
         let connection = HOST_SELECTOR as u8;
-        let mut delegated = self
-            .rival_population
-            .as_ref()
-            .map(|r| r.delegated(players, connection, self.persona))
-            .unwrap_or_default();
-        delegated.extend(self.event_state.delegated(players, self.persona));
-        for (active, _, _) in self.intro_modes.values() {
-            delegated.extend(active.delegated(players));
-        }
+        // Every car the host delegates to this client: rivals, event and
+        // intro racers, and the traffic population's cars (traffic and its
+        // stand-in cops). The official host answers the glass signals on
+        // ambient traffic too: in the ref-MRO decode every client glass
+        // triple inside the host logic head (25 cars, e.g. traffic car 656,
+        // bundle 177, no owner) has its Fire 11/9/7 replies (police-r11).
+        let delegated = self.delegated_ai(players);
         let ids = players.ai_ids(connection, self.persona, *delegated.get(&vehicle)?)?;
         Some(crate::glass::Owner {
             vehicle,
@@ -903,6 +901,46 @@ mod tests {
             assert!(repeated.accepted.is_empty() && repeated.echoes.is_empty());
         }
     }
+    /// Glass signals on a traffic car (and so on the traffic stand-in cops)
+    /// have an owner: the official host answers them like a rival's (the
+    /// ref-MRO decode answers traffic car 656's triple with Fire 11/9/7;
+    /// drag ep2's 15 police-vehicle signals are on traffic Crown
+    /// Victorias). Only the sender's own slot resolves, as for rivals.
+    #[test]
+    fn traffic_cars_own_their_glass_signals() {
+        let connection = HOST_SELECTOR as u8;
+        let (mut traffic, mut world, content) =
+            crate::traffic_content::population::tests::fixture_with(connection);
+        let car = crate::traffic_content::population::tests::spawn(
+            &mut traffic,
+            &mut world,
+            &content,
+            connection,
+        )
+        .spawned
+        .unwrap();
+        let mut listener = PlayerListener::new(100);
+        listener.players = world;
+        listener.traffic_population = Some(traffic);
+        let owner = listener
+            .rival_glass_owner(&listener.players, car.vehicle, 0)
+            .expect("a traffic car's glass has an owner");
+        assert_eq!(
+            (owner.vehicle, owner.participant),
+            (car.vehicle, car.participant)
+        );
+        assert!(
+            listener
+                .rival_glass_owner(&listener.players, car.actor, 0)
+                .is_none()
+        );
+        assert!(
+            listener
+                .rival_glass_owner(&listener.players, car.vehicle, 1)
+                .is_none()
+        );
+    }
+
     #[test]
     fn backpressure_preserves_rivals_and_disable_retires_in_wire_order() {
         let (mut rivals, mut world, mut registrations, messages) =
