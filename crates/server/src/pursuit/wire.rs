@@ -28,10 +28,13 @@
 //! NOT MODELLED (sent absent): the illegalactivityplb floats 11-18 and the
 //! mode's field 54 (per-frame values in the official rows); the mode root's
 //! start time is the creation time on the replication clock and its age 0.
-//! The busted result sequence is not created: its Gameplay sequence-manager
-//! endpoint and sequence number (MRO 608.949: `(186, 2)`, sequence 7) are
-//! not traced, so [`Carrier::ResultTag`] is dropped (counted in
-//! [`Out::dropped`]).
+//! The busted result sequence (`gameplay/tests/bustedtestsequence`, MRO
+//! 608.949) is created on the Gameplay scene, sub-ID 2, with a
+//! `SequenceRoot` on the Gameplay `StateSequenceManager` (official selector
+//! 2), the next live sequence number of that manager and the pursued as its
+//! participant; field 1 names the pursued and field 2 carries the result
+//! `[balance, total]` with tag 1. Tags 2 and 4 change field 2 alone and tag
+//! 4 also stops the sequence (`HostRpc::SequenceStop`).
 use super::session::{Carrier, Ghost, ModeCreation};
 use nfs_content::pursuit::ghosts::{Ghost as Layout, Ghosts, Target};
 use nfs_world::{
@@ -44,7 +47,8 @@ use nfs_world::{
     replication::{
         Error, Record, Update as RecordUpdate,
         entity::{
-            ChaseUpdate, FineSnapshot, Kind, Profile, TargetVisibilityUpdate, Update,
+            ChaseUpdate, FineSnapshot, Kind, Profile, PursuitResultSnapshot, PursuitResultUpdate,
+            TargetVisibilityUpdate, Update,
             creation::{Catalog, Content as Codec},
         },
         players::Players,
@@ -403,8 +407,80 @@ impl Content {
                     out,
                 )
             }
-            Carrier::Create(Ghost::BustedSequence) | Carrier::ResultTag { .. } => {
-                out.dropped += 1;
+            // The busted sequence (police-r10 decision 6; MRO row 30927,
+            // drag ep3 row 65648): blueprint the Gameplay scene, sub-ID 2,
+            // `SequenceRoot {manager, number, [pursued]}`, the pursued in
+            // its RpcOptionalReference, the PursuitResult snapshot and the
+            // same words and tag as its creation change, and the two
+            // channels into the mode (installed). The number is the
+            // manager's live sequence count on this host (TRACED: the
+            // official host numbers a sequence by the element count of its
+            // manager's vector before the push, 0x14473b044/0x14473b16c/
+            // 0x1447661b4, and removes one only when it reaps it at its end
+            // state, 0x1445db890). The official 7 (MRO) and 10 (drag ep3)
+            // counted other players' unreaped sequences on a shared host
+            // (17 and 11 PlayerManager players), so they are not copied.
+            Carrier::CreateSequence { words, tag } => {
+                let world = players.objects();
+                let gameplay = world.scene(GAMEPLAY_SCENE).ok_or(Error::UnknownObject)?;
+                let (key, serializer) = self.ghosts.sequence_manager;
+                let manager = world
+                    .scene_endpoint(key, serializer)
+                    .ok_or(Error::UnknownObject)?;
+                let sequence = nfs_world::sequences::authored::live_sequences(world, manager);
+                let mut values = Values::default();
+                values.references.insert(1, vec![context.pursued]);
+                values.result = Some(PursuitResultSnapshot {
+                    words: *words,
+                    tag: *tag,
+                });
+                self.create(
+                    players,
+                    live,
+                    Ghost::BustedSequence,
+                    gameplay,
+                    2,
+                    Root::Sequence {
+                        manager,
+                        sequence,
+                        participants: vec![context.pursued],
+                    },
+                    values,
+                    out,
+                )
+            }
+            Carrier::Create(Ghost::BustedSequence) => Err(Error::Shape),
+            // The tag 2 and 4 rows carry the tag alone (MRO rows 31246,
+            // 31558: `words: None`).
+            Carrier::ResultTag { tag, .. } => {
+                let profile = Profile::new(&self.ghosts.busted.kinds)?;
+                let field = build::field_of(&profile, Kind::RpcPursuitResult)?;
+                self.change(
+                    players,
+                    live,
+                    Ghost::BustedSequence,
+                    BTreeMap::from([(
+                        field,
+                        Update::PursuitResult(PursuitResultUpdate {
+                            words: None,
+                            tag: Some(*tag),
+                        }),
+                    )]),
+                    out,
+                )
+            }
+            // The host's Stop on the sequence (MRO row 31558: `s0 m0` with 5
+            // zero argument bits).
+            Carrier::StopSequence => {
+                let sequence = *live
+                    .ids
+                    .get(&Ghost::BustedSequence)
+                    .ok_or(Error::UnknownObject)?;
+                out.calls
+                    .push(HostRpc::SequenceStop(nfs_world::sequences::Stop {
+                        sequence,
+                        serial: nfs_protocol::world::rpc::Serial::new(1).ok_or(Error::Shape)?,
+                    }));
                 Ok(())
             }
             Carrier::Create(Ghost::Mode) => Err(Error::Shape),

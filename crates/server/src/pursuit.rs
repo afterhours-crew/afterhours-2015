@@ -83,10 +83,15 @@ pub struct Snapshot {
 /// false and 12 true; `Heat` = field 16; `Fine` = selector 12; cooldown =
 /// entity 1 `[47,48,50]` and `CopMap []`; re-spot = `[54,56,57]`; `Ended` =
 /// entity 5 with the code; `ResultTag` = `gameplay/tests/bustedtestsequence`
-/// PursuitResult; `Deleted` = the mode's deletion.
+/// PursuitResult (tag 1 creates it, tag 4 also stops it); `Deleted` = the
+/// mode's deletion (busted: the sequence stop, the end row follows the
+/// client's completion).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Output {
     Created(Snapshot),
+    /// `updatePrompt` state 0 -> 1 (TRACED 0x14466cb40): `+0x37c = 1` and
+    /// `+0x318 = 1`, the mode's field 9 true (drag ep2 825.383, row 41518).
+    PromptShown,
     Activated,
     Heat(usize),
     Fine {
@@ -222,6 +227,19 @@ pub struct Pursuit {
     /// The near/far cop uplift `m` (0x144605cf0), 1.0 without cops.
     uplift: f32,
     prompt: PromptState,
+    /// The CopFineTracker's enable byte `+0x1f0` (TRACED, police-r10):
+    /// set at construction (0x1445f98d2); its event handler 0x144604c90
+    /// clears it on Disable #4b57e81e (and zeroes the periodic accumulator
+    /// `+0x1d0`) and sets it on Enable #fe07de8b. fineAdd 0x144600e80
+    /// returns at once while it is clear (0x144600e94/0x144600ea3), and the
+    /// periodic fine is gated the same way (0x14460ea2d). The escape mode
+    /// fires Disable when the surrender prompt shows (0x14466ce47), at the
+    /// cooldown start (0x14465d4a3), at a surrender (0x14466b08b), a bust
+    /// (0x14466bdd0) and an escape from cooldown (0x14466aefd); Enable at
+    /// the activation (0x14466a986, 0x14466ccea, 0x1446667b6) and at a
+    /// re-spot from cooldown (0x14466d40a, before the Spotted fine). EBX
+    /// `escapegamemode` object 16 and its connections from objects 2 and 5.
+    fines_enabled: bool,
     roadblocks: u32,
     ended: Option<(Outcome, f64)>,
     /// Pending timed outputs after the end, in time order.
@@ -289,6 +307,7 @@ impl Pursuit {
             fined: BTreeSet::new(),
             uplift: 1.0,
             prompt: PromptState::Waiting,
+            fines_enabled: true,
             roadblocks: 0,
             ended: None,
             scheduled: Vec::new(),
@@ -447,10 +466,26 @@ impl Pursuit {
             }
         });
     }
+    /// Activation and re-spot: both fire the CopFineTracker's Enable, and
+    /// the periodic accumulator restarts from 0 (it was zeroed at the
+    /// Disable before, or is 0 since the construction), so the next
+    /// periodic fine is a full `PeriodicFineTime` later (official: the
+    /// first periodic after each enable 4.7-5.3 s later).
     fn start_active(&mut self, now: f64) {
         self.phase = Phase::Active;
+        self.fines_enabled = true;
         self.activated.get_or_insert(now);
         self.next_periodic = Some(now + f64::from(self.rules.periodic_fine_time));
+    }
+    /// The CopFineTracker's Disable: no fine until the next Enable, and the
+    /// periodic accumulator zeroed.
+    fn disable_fines(&mut self) {
+        self.fines_enabled = false;
+        self.next_periodic = None;
+    }
+    /// Whether fineAdd charges now (the enable byte, [`Self::fines_enabled`]).
+    pub fn fines_enabled(&self) -> bool {
+        self.fines_enabled
     }
     /// Every public input is all-or-nothing: it runs on a copy and commits
     /// only on success. A refused input leaves the pursuit exactly as it
@@ -576,6 +611,13 @@ impl Pursuit {
         if self.phase == Phase::Ended {
             return Ok(out);
         }
+        // fineAdd returns at once while the enable byte is clear (TRACED
+        // 0x144600e94/0x144600ea3): no fine, no heat change. The caller's
+        // limiter already ran (onActionDetected's limiter comes before
+        // fineAdd, 0x144630170), so a refused report still holds its slot.
+        if !self.fines_enabled {
+            return Ok(out);
+        }
         self.charge_and_publish(action, amount, &mut out)?;
         if self.phase == Phase::Spotted && self.heat > self.threshold() {
             out.extend(self.activate_now(now, Activation::IgnoredSurrender)?);
@@ -634,6 +676,11 @@ impl Pursuit {
                         self.prompt = PromptState::Shown {
                             deadline: elapsed + f64::from(prompt.min_prompt_time),
                         };
+                        // The prompt's #4f3af01d is the tracker's Disable
+                        // (0x14466ce47): drag ep2's ObjectSmash at +3.081
+                        // (prompt +1.702, activation +8.902) is not fined.
+                        self.disable_fines();
+                        out.push(Output::PromptShown);
                     }
                     false
                 }
@@ -714,7 +761,9 @@ impl Pursuit {
         self.phase = Phase::Cooldown {
             ends: now + f64::from(seconds),
         };
-        self.next_periodic = None;
+        // The cooldown start fires #fe73a620, the tracker's Disable
+        // (0x14465d440 at 0x14466b00f, pair at 0x14465d4a3).
+        self.disable_fines();
         out.push(Output::CooldownStarted { seconds });
         Ok(out)
     }
@@ -762,9 +811,11 @@ impl Pursuit {
         Ok(out)
     }
 
+    /// Every outcome disables the tracker (surrender #3837d22b, bust
+    /// #690d2ff5, escape from cooldown #524e2ec3).
     fn end(&mut self, now: f64, outcome: Outcome) {
         self.phase = Phase::Ended;
-        self.next_periodic = None;
+        self.disable_fines();
         self.ended = Some((outcome, now));
     }
 

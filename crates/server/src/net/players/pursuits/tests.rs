@@ -1136,3 +1136,79 @@ fn a_soft_chase_request_chases_the_racer_until_the_racer_is_beyond_800_m() {
         cop_goals(&listener, cops[0])
     );
 }
+
+/// The game-mode fine calls queued so far.
+fn fine_calls(listener: &PlayerListener) -> usize {
+    listener
+        .outbound
+        .entries
+        .iter()
+        .flat_map(|(_, calls)| calls)
+        .filter(|call| {
+            matches!(call, nfs_world::participants::HostRpc::GameMode(c)
+                if matches!(c.arguments, nfs_world::game_mode::Arguments::Fine { .. }))
+        })
+        .count()
+}
+
+/// police-r10 decision 3: drag ep4's CopSmash and VehicleCollision arrive
+/// in one client packet (row 74594), the CopSmash creates the mode, and the
+/// official creation snapshot holds both (`[(4, 1, 150), (7, 1, 75), (11,
+/// 1, 50)]`, row 74601) with no fine call: every fine charged before the
+/// new mode's first send travels in its snapshot (no official creation row
+/// carries a fine call; the earliest is 0.197 s later).
+#[test]
+fn a_fine_in_the_trigger_packet_travels_in_the_creation_snapshot() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    sighting(&mut listener, 1_000, cops[0], pursued);
+    listener.advance_pursuit(1_000).unwrap();
+    for selector in [4, 8] {
+        listener
+            .pursuit
+            .inputs
+            .push((1_100, Claim::Plb { pursued, selector }));
+    }
+    listener.advance_pursuit(1_100).unwrap();
+    let (session, ..) = listener.pursuit.session.as_ref().expect("the pursuit");
+    assert_eq!(session.pursuit().total_fine(), 225);
+    assert_eq!(fine_calls(&listener), 0);
+    // A fine after the creation's send is a fine call.
+    listener.pursuit.inputs.push((
+        1_200,
+        Claim::Input(ClientInput::IllegalActivity { selector: 1 }),
+    ));
+    listener.advance_pursuit(1_200).unwrap();
+    assert_eq!(fine_calls(&listener), 1);
+}
+
+/// police-r10 decision 7: the plb's selector 2 call is the near-miss
+/// (VehicleNearMiss, action 8, 25 with no uplift), claimed on the plb and
+/// fined in the pursuit through the racer's limiter (FL_Timer 5 s): manu
+/// 1453 row 14254 and the near-miss fines 0.1-0.3 s after each selector 2
+/// call.
+#[test]
+fn the_plb_selector_2_call_is_a_near_miss() {
+    let (players, _, _) = world();
+    let live = wire::Live {
+        ids: [(Ghost::Mode, 2381), (Ghost::IllegalActivity, 2373)].into(),
+    };
+    // 34 argument bits padded to the byte (the helper writes whole bytes).
+    let near = client(&[2373], 2, 0, 39);
+    assert_eq!(
+        claim(&players, &[], Some(&live), span(&near)),
+        Some(Claim::Input(ClientInput::IllegalActivity { selector: 2 }))
+    );
+    let (mut listener, _, pursued, cops) = hosted(1);
+    trigger(&mut listener, 1_000, cops[0], pursued);
+    listener.advance_pursuit(1_000).unwrap();
+    let total = |l: &PlayerListener| l.pursuit.session.as_ref().unwrap().0.pursuit().total_fine();
+    let created = total(&listener);
+    for (at, expected) in [(1_500, 25), (3_000, 25), (6_600, 50)] {
+        listener.pursuit.inputs.push((
+            at,
+            Claim::Input(ClientInput::IllegalActivity { selector: 2 }),
+        ));
+        listener.advance_pursuit(at).unwrap();
+        assert_eq!(total(&listener) - created, expected, "at {at}");
+    }
+}

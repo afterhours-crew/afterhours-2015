@@ -50,8 +50,8 @@
 //! - activation: entity 2 `[36]`, fields 10 false and 12 true, entity 1
 //!   `[60, 61, 63, 64]`, then field 16 (drag 832.583 row 41887; MRO ep1
 //!   536.149 row 26965; Manu 230.284 row 11317). Field 9 goes false there
-//!   only after it went true (the surrender prompt, drag 825.383; not
-//!   modelled, so never sent). A mode created active sends no field change,
+//!   only after it went true (the surrender prompt, drag 825.383: field 9
+//!   true, police-r10). A mode created active sends no field change,
 //!   only the two LOGIC events (MRO ep2 579.550 row 29299, TT020 2941.179
 //!   row 152852, E1026 ep3), here in its creation frame, officially one
 //!   frame (0.1 s) later (NOT MODELLED);
@@ -69,9 +69,12 @@
 //!   301.793 row 15443, 582.695 row 30173); busted adds entity 2 `[22]`, `CopMap
 //!   []` and the `gameplay/tests/bustedtestsequence` created with
 //!   `PursuitResult {words, 1}` (MRO 608.949 row 30927), its tag updated to
-//!   2 and 4 ([`Pursuit::busted`] timings);
+//!   2 and 4 ([`Pursuit::busted`] timings); the host stops the sequence at
+//!   tag 4 ([`Carrier::StopSequence`], police-r10);
 //! - end: when the machine's ending sequence is over (evaded 3.6 s,
-//!   surrendered 1.0 s, busted the tag-4 time), field 14 `Chase {0, 0,
+//!   surrendered 1.0 s; busted: the client's sequence selector 0 method 1
+//!   completion after the stop, [`ClientInput::SequenceCompleted`], or
+//!   [`COMPLETION_WAIT`] after the stop when none comes), field 14 `Chase {0, 0,
 //!   false}`, field 53 `TargetVisibility {0, absent}` and the
 //!   illegalactivityplb (and the busted sequence) deleted (drag 996.687,
 //!   MRO 621.147); the mode and its two remaining plbs are deleted after
@@ -88,8 +91,8 @@
 //!
 //! NOT MODELLED (no rule; the carriers are not sent): the escapegamemode
 //! per-frame floats (fields 2, 23, 25, 54), field 49 and the 0/1 toggles of
-//! field 56, fields 9/10 turning true before activation (the surrender
-//! prompt), the entity 1 `[3]`s of the creation (two, 0.1-1.4 s after
+//! field 56, field 10 turning true before activation (field 9 is the
+//! prompt, sent since police-r10), the entity 1 `[3]`s of the creation (two, 0.1-1.4 s after
 //! it) and of the re-spot (one per CopMap member, in its row or the
 //! next), a `[3]` with no CopMap change (drag ep4 +1283.508 and +1329.108
 //! while four cops chase), a cop reported during a cooldown (a `[3]` and
@@ -118,6 +121,9 @@ pub const SURRENDER_EVENT: u32 = 3_762_967;
 pub const VISIBILITY_SELECTOR: u8 = 46;
 /// The escapegamemode selector of the fine RPC (field 16).
 pub const FINE_SELECTOR: u8 = 12;
+/// How long the busted end row waits for the client's completion of the
+/// stopped sequence (CONSTRUCTED, [`Session::frame`]).
+pub const COMPLETION_WAIT: f64 = 10.0;
 
 /// The pursuit's ghosts, in official creation order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -184,11 +190,20 @@ pub enum Carrier {
         entity: u8,
         events: Vec<u32>,
     },
-    /// The busted sequence's `PursuitResult` (created with tag 1).
+    /// The busted sequence's creation with its `PursuitResult` (tag 1).
+    CreateSequence {
+        words: [u32; 2],
+        tag: u8,
+    },
+    /// The busted sequence's `PursuitResult` tag update (words absent, as
+    /// the official tag 2 and 4 rows).
     ResultTag {
         words: [u32; 2],
         tag: u8,
     },
+    /// The host's Stop (SequenceRoot selector 0 method 0) on the busted
+    /// sequence.
+    StopSequence,
     Delete(Ghost),
 }
 
@@ -206,6 +221,9 @@ pub enum ClientInput {
     Logic { entity: u32, event: u32 },
     /// GameModeRoot (selector 0) on the mode, with its method.
     ModeRoot { method: u8 },
+    /// The client's completion (SequenceRoot selector 0 method 1) of the
+    /// busted sequence.
+    SequenceCompleted,
 }
 
 /// What one client input did.
@@ -219,6 +237,8 @@ pub enum Taken {
     Deleted,
     /// A mode call before the end: nothing follows from it.
     Ignored,
+    /// The client completed the stopped busted sequence: the end row went out.
+    Completed,
 }
 
 /// What one [`Session::frame`] did.
@@ -268,6 +288,11 @@ pub struct Session {
     result_sent: bool,
     /// The busted sequence exists.
     sequence: bool,
+    /// Field 9 went true (the surrender prompt shown).
+    prompted: bool,
+    /// When the busted sequence's Stop went out (the end row then waits
+    /// for the client's completion).
+    stopped: Option<f64>,
     /// The cops on the mode's CopMap (field 50), the pursued left out.
     chasing: BTreeSet<u16>,
     /// The ChaseInterface drop-off over [`Self::chasing`].
@@ -298,6 +323,8 @@ impl Session {
             mode_deleted: false,
             result_sent: false,
             sequence: false,
+            prompted: false,
+            stopped: None,
             chasing: BTreeSet::from([start.cop]),
             chase: Chase::default(),
             left: BTreeSet::new(),
@@ -320,7 +347,7 @@ impl Session {
                         [Ghost::RoadblockCollision, Ghost::Stats, Ghost::Vfx].map(Carrier::Create),
                     );
                 }
-                other => session.map(other, &mut carriers, &mut Frame::default(), true),
+                other => session.map(start.now, other, &mut carriers, &mut Frame::default(), true),
             }
         }
         Ok((
@@ -341,7 +368,14 @@ impl Session {
     }
 
     /// Map one machine output; `creating` for the outputs of the creation.
-    fn map(&mut self, output: Output, out: &mut Vec<Carrier>, frame: &mut Frame, creating: bool) {
+    fn map(
+        &mut self,
+        at: f64,
+        output: Output,
+        out: &mut Vec<Carrier>,
+        frame: &mut Frame,
+        creating: bool,
+    ) {
         let logic = |ghost, entity, events: &[u32]| Carrier::Logic {
             ghost,
             entity,
@@ -350,9 +384,26 @@ impl Session {
         match output {
             // Only Session::start creates.
             Output::Created(_) => {}
+            // updatePrompt's `+0x318 = 1` (TRACED 0x14466cb40): field 9
+            // true (drag ep2 825.383 row 41518).
+            Output::PromptShown => {
+                self.prompted = true;
+                out.push(Carrier::Bool {
+                    field: 9,
+                    value: true,
+                });
+            }
             Output::Activated => {
                 out.push(logic(Ghost::Mode, 2, &[36]));
                 if !creating {
+                    // Field 9 goes false at the activation only after it
+                    // went true (drag ep2 832.583 row 41887).
+                    if std::mem::take(&mut self.prompted) {
+                        out.push(Carrier::Bool {
+                            field: 9,
+                            value: false,
+                        });
+                    }
                     out.extend([
                         Carrier::Bool {
                             field: 10,
@@ -409,42 +460,75 @@ impl Session {
                 }
             }
             Output::ResultTag { words, tag } => {
-                if !self.sequence {
+                if self.sequence {
+                    out.push(Carrier::ResultTag { words, tag });
+                } else {
                     self.sequence = true;
-                    out.push(Carrier::Create(Ghost::BustedSequence));
+                    out.push(Carrier::CreateSequence { words, tag });
                 }
-                out.push(Carrier::ResultTag { words, tag });
             }
             Output::Withdrawal(amount) => frame.withdrawal = Some(amount),
-            Output::Deleted => {
-                self.ending_sent = true;
-                out.extend([
-                    Carrier::Chase {
-                        value: 0,
-                        participant: 0,
-                        flag: false,
-                    },
-                    Carrier::TargetVisibility {
-                        participant: 0,
-                        references: None,
-                    },
-                    Carrier::Delete(Ghost::IllegalActivity),
-                ]);
-                if self.sequence {
-                    out.push(Carrier::Delete(Ghost::BustedSequence));
+            // The busted end (police-r10 decision 6): the result controller
+            // stops the sequence at the end of the fine phase (EBX
+            // bustedtestsequence #20 PursuitResultController TimeInSummary
+            // 6.0, TimeInFine 6.0; its event 2088749093 -> #1
+            // ParticipantStateSequence.Stop, server-targeted): the Stop goes
+            // with tag 4 (MRO +11.999 row 31558; drag ep3 +0.202 s later,
+            // host frame timing untraced). The end row waits for the
+            // client's completion (MRO +12.041, drag +12.214; deletion of
+            // the sequence and the plb +12.198 / +12.302): the manager reaps
+            // a sequence at its end state (0x1445db890, TRACED); that the
+            // client's completion moves it there is INFERRED (2/2).
+            Output::Deleted if self.sequence => {
+                if self.stopped.is_none() {
+                    self.stopped = Some(at);
+                    out.push(Carrier::StopSequence);
                 }
             }
+            Output::Deleted => self.end_row(out),
+        }
+    }
+    /// The end row: Chase 0, TargetVisibility absent, the plb deleted (and
+    /// the busted sequence); the mode then waits for the client's call.
+    fn end_row(&mut self, out: &mut Vec<Carrier>) {
+        self.ending_sent = true;
+        out.extend([
+            Carrier::Chase {
+                value: 0,
+                participant: 0,
+                flag: false,
+            },
+            Carrier::TargetVisibility {
+                participant: 0,
+                references: None,
+            },
+            Carrier::Delete(Ghost::IllegalActivity),
+        ]);
+        if self.sequence {
+            out.push(Carrier::Delete(Ghost::BustedSequence));
         }
     }
     fn mapped(&mut self, at: f64, outputs: Vec<Output>, frame: &mut Frame) {
         let mut carriers = Vec::new();
         for output in outputs {
-            self.map(output, &mut carriers, frame, false);
+            self.map(at, output, &mut carriers, frame, false);
         }
         frame.carriers.extend(carriers.into_iter().map(|c| (at, c)));
     }
 
     fn take(&mut self, at: f64, input: ClientInput, frame: &mut Frame) -> Result<Taken, Refused> {
+        if input == ClientInput::SequenceCompleted {
+            // The client's completion of the stopped busted sequence: the
+            // end row (decision 6). Before the Stop, or a second time,
+            // nothing follows.
+            if self.stopped.is_none() || self.ending_sent {
+                return Ok(Taken::Ignored);
+            }
+            let mut carriers = Vec::new();
+            self.end_row(&mut carriers);
+            frame.carriers.extend(carriers.into_iter().map(|c| (at, c)));
+            return Ok(Taken::Completed);
+        }
         let report = match input {
             // A cop the ChaseInterface dropped no longer counts as seeing
             // (INFERRED from drag ep4: 4046 dropped at +36.993 reports
@@ -468,7 +552,10 @@ impl Session {
             ClientInput::IllegalActivity { selector: 8 } => {
                 Report::Offence(Offence::VehicleCollision)
             }
-            ClientInput::NearMiss => Report::Offence(Offence::NearMiss),
+            // Selector 2 (`Rpc2`) is the near-miss (police-r10 decision 7).
+            ClientInput::NearMiss | ClientInput::IllegalActivity { selector: 2 } => {
+                Report::Offence(Offence::NearMiss)
+            }
             ClientInput::Logic {
                 entity: SURRENDER_ENTITY,
                 event: SURRENDER_EVENT,
@@ -523,6 +610,20 @@ impl Session {
         if !self.mode_deleted {
             let outputs = self.host.advance(now)?;
             self.mapped(now, outputs, &mut frame);
+        }
+        // CONSTRUCTED bound: with no client completion `COMPLETION_WAIT`
+        // after the Stop the end row goes anyway (officially the completion
+        // came 42 ms and 13 ms after the Stop; a client that never answers
+        // would otherwise hold the mode for good).
+        if let Some(stopped) = self.stopped
+            && !self.ending_sent
+            && now - stopped >= COMPLETION_WAIT
+        {
+            let mut carriers = Vec::new();
+            self.end_row(&mut carriers);
+            frame
+                .carriers
+                .extend(carriers.into_iter().map(|c| (now, c)));
         }
         Ok(frame)
     }
@@ -776,6 +877,77 @@ impl Session {
     pub fn state(&self) -> State {
         self.host.pursuit().state()
     }
+}
+
+/// The creation snapshot is the CopFineTracker's fine map when the new
+/// mode's ghost is first serialised (police-r10 decision 3), so every fine
+/// charged between the creation and the tick's outgoing pass travels in
+/// the snapshot, not as a fine call. TRACED pieces: the plb handler
+/// 0x14462d090 calls onActionDetected per event in message order; while the
+/// tracker record has no CopFineTracker (`rec+0x68` null) the report is
+/// remembered and startPursuit 0x1446357d0 spawns the mode; `rec+0x68` is
+/// written only by onPursuitCreated 0x144634d70, which replays the
+/// remembered list through fineAdd (0x144634e10-0x144634e62). Observed: in
+/// all 27 official creations no fine call is in the creation row (the
+/// earliest is 0.197 s later), and drag ep4's CopSmash and VehicleCollision
+/// in one client packet (row 74594) give the snapshot `[(4, 1, 150), (7, 1,
+/// 75), (11, 1, 50)]` (row 74601). INFERRED: the rule as a whole (whether
+/// the second report takes the pursuit or the remembered path is untraced;
+/// both put it in the snapshot). A fine of an action already in the
+/// snapshot adds to its amount (never observed; the entry's middle value,
+/// 1 in every official snapshot, is kept). The field 16 heat changes before
+/// the send set the snapshot's heat. Carriers before the creation, and the
+/// carriers of a tick with no creation, are left as they are. Returns, per
+/// carrier before the fold, its index after it (None for a folded one), so
+/// the caller can remap what it keyed by carrier index.
+pub fn fold_into_creation(carriers: &mut Vec<(f64, Carrier)>) -> Vec<Option<usize>> {
+    let Some(at) = carriers
+        .iter()
+        .position(|(_, c)| matches!(c, Carrier::CreateMode(_)))
+    else {
+        return (0..carriers.len()).map(Some).collect();
+    };
+    let mut folded: Vec<(Action, i32)> = Vec::new();
+    let mut heat = None;
+    let mut kept = Vec::with_capacity(carriers.len());
+    let mut index = Vec::with_capacity(carriers.len());
+    for (n, (t, carrier)) in std::mem::take(carriers).into_iter().enumerate() {
+        let fine = match (n > at, &carrier) {
+            (true, &Carrier::Fine { action, amount }) => Action::ALL
+                .get(usize::from(action))
+                .copied()
+                .zip(i32::try_from(amount).ok()),
+            _ => None,
+        };
+        match (fine, carrier) {
+            (Some(fine), _) => {
+                folded.push(fine);
+                index.push(None);
+            }
+            (None, Carrier::Heat(h)) if n > at => {
+                heat = Some(h);
+                index.push(None);
+            }
+            (None, other) => {
+                index.push(Some(kept.len()));
+                kept.push((t, other));
+            }
+        }
+    }
+    *carriers = kept;
+    if let Some((_, Carrier::CreateMode(mode))) = carriers.get_mut(at) {
+        for (action, amount) in folded {
+            match mode.snapshot.entries.iter_mut().find(|(a, _)| *a == action) {
+                Some(entry) => entry.1 = entry.1.saturating_add(amount),
+                None => mode.snapshot.entries.push((action, amount)),
+            }
+        }
+        mode.snapshot.entries.sort_by_key(|(a, _)| *a);
+        if let Some(h) = heat.and_then(|h| i8::try_from(h).ok()) {
+            mode.snapshot.values[0] = h;
+        }
+    }
+    index
 }
 
 #[cfg(test)]

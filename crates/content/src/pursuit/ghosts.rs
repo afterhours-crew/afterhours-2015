@@ -86,6 +86,13 @@ pub struct Ghosts {
     pub stats: Ghost,
     pub vfx: Ghost,
     pub busted: Ghost,
+    /// The sequence manager the busted sequence's `SequenceRoot` names
+    /// (scene content key, serializer): the Gameplay sub-level's one
+    /// `StateSequenceManagerEntityData`, as the event intro sequences'
+    /// (`events::intro::spawned`). Official: `(186, 2)` in MRO (every one of
+    /// its SequenceRoots) and `(205, 2)` in outlaw-drag, the Gameplay
+    /// SubLevel (content key 1286940107) selector 2.
+    pub sequence_manager: (u32, usize),
 }
 
 /// Kinds and bus count of a non-mode blueprint (participant logic or
@@ -269,6 +276,16 @@ impl AssetIndex {
             };
             manager[slot] = scenes.endpoint(&mut graph, &node.site)?;
         }
+        let sequence_manager = {
+            let found: Vec<_> = manager_nodes
+                .iter()
+                .filter(|n| n.object.class == "StateSequenceManagerEntityData")
+                .collect();
+            let [node] = found.as_slice() else {
+                return Err(bad("manager scene StateSequenceManagerEntityData"));
+            };
+            scenes.endpoint(&mut graph, &node.site)?
+        };
         // The mode's children: their linked channel references bind, in
         // declared order, to the channels their spawner in the mode links (a
         // participant-logic spawner naming the blueprint; the busted
@@ -379,6 +396,7 @@ impl AssetIndex {
             stats,
             vfx,
             busted,
+            sequence_manager,
         })
     }
 }

@@ -956,7 +956,7 @@ fn the_prompt_checks_its_cap_first_and_waits_for_its_delay() {
     // Shown at 24.0: the 25 s cap no longer applies; the deadline 28.0
     // with the racer above 30 mph activates.
     let mut p = create();
-    assert!(p.prompt(24.0, Some(10.0), &prompt).unwrap().is_empty());
+    assert!(p.prompt(24.0, Some(10.0), &prompt).unwrap() == [Output::PromptShown]);
     assert!(p.prompt(25.0, Some(50.0), &prompt).unwrap().is_empty());
     assert!(
         p.prompt(28.0, Some(50.0), &prompt)
@@ -971,7 +971,7 @@ fn the_prompt_checks_its_cap_first_and_waits_for_its_delay() {
     };
     let mut p = create();
     assert!(p.prompt(2.0, Some(10.0), &delayed).unwrap().is_empty());
-    assert!(p.prompt(5.0, Some(10.0), &delayed).unwrap().is_empty());
+    assert!(p.prompt(5.0, Some(10.0), &delayed).unwrap() == [Output::PromptShown]);
     assert!(p.prompt(8.9, Some(50.0), &delayed).unwrap().is_empty());
     assert!(
         p.prompt(9.0, Some(50.0), &delayed)
@@ -1048,4 +1048,132 @@ fn tt020_7108_official_creation_order() {
             },
         ]
     );
+}
+
+/// The CopFineTracker's enable gate (police-r10, TRACED 0x144604c90,
+/// fineAdd 0x144600e94): drag ep2 (mode 2381) shows the surrender prompt at
+/// +1.702 (row 41518, field 9 true), which disables the tracker; the
+/// client's ObjectSmash at +3.081 (row 41589) is not fined and the mode
+/// activates at +8.902 on the prompt's speed rule, IgnoredSurrender
+/// topping 420 up to 500. Without the gate the ObjectSmash's 100 lifts the
+/// total to 520 (heat 2) and activates the mode at +3.081.
+#[test]
+fn the_prompt_disables_fines_until_the_activation() {
+    let rules = rules();
+    let prompt = prompt_rules();
+    let (mut p, _) = Pursuit::create(
+        rules.clone(),
+        823.681,
+        free(&rules, 0),
+        &[(ExcessiveSpeeding, 195)],
+        None,
+    )
+    .unwrap();
+    for action in [CopSmash, VehicleCollision] {
+        p.fine(824.782, action, 0).unwrap();
+    }
+    assert_eq!(p.total_fine(), 420);
+    let shown = p.prompt(825.383, Some(10.0), &prompt).unwrap();
+    assert!(!shown.contains(&Output::Activated), "{shown:?}");
+    let smash = p.fine(826.762, ObjectSmash, 0).unwrap();
+    assert!(
+        !smash.iter().any(|o| matches!(o, Output::Fine { .. })),
+        "{smash:?}"
+    );
+    assert_eq!(p.total_fine(), 420);
+    assert_eq!(p.state(), State::Spotted);
+    let active = p.prompt(832.583, Some(40.0), &prompt).unwrap();
+    assert!(active.contains(&Output::Activated), "{active:?}");
+    assert!(active.contains(&Output::Fine {
+        action: IgnoredSurrender,
+        amount: 80
+    }));
+    assert_eq!(p.activated(), Some(832.583));
+    // Enabled again from the activation on.
+    assert_eq!(
+        p.fine(834.083, ObeyingSpeedLimit, 0).unwrap(),
+        [Output::Fine {
+            action: ObeyingSpeedLimit,
+            amount: 50
+        }]
+    );
+}
+
+/// The cooldown start disables the tracker and a re-spot enables it
+/// before its Spotted fine (police-r10, TRACED 0x14465d4a3 Disable,
+/// 0x14466d40a Enable then action 2 at 0x14466d4b6). Official: E1026 2386
+/// ObjectSmash at +21.626, manu 1222 +24.53, 1457 +31.701, 1897 +17.352,
+/// MRO 5418 +288.089 and 6892 +10.209, all in a cooldown and none fined
+/// (fit.txt 76/76); drag ep2's Spotted 100 at 876.084 after the re-spot at
+/// 875.883 is fined.
+#[test]
+fn a_cooldown_refuses_fines_until_the_respot() {
+    let rules = rules();
+    let (mut p, _) = Pursuit::create(
+        rules.clone(),
+        0.0,
+        free(&rules, 0),
+        &[(Speeding, 0)],
+        Some(Activation::IgnoredSurrender),
+    )
+    .unwrap();
+    p.lost_sight(10.0).unwrap();
+    let total = p.total_fine();
+    let refused = p.fine(12.0, ObjectSmash, 0).unwrap();
+    assert!(
+        !refused.iter().any(|o| matches!(o, Output::Fine { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(p.total_fine(), total);
+    p.respotted(13.0).unwrap();
+    assert_eq!(
+        p.fine(13.2, Spotted, 0).unwrap(),
+        [Output::Fine {
+            action: Spotted,
+            amount: 100
+        }]
+    );
+    assert_eq!(p.total_fine(), total + 100);
+}
+
+/// A report the gate refuses still passed the racer's one limiter
+/// (onActionDetected runs the limiter 0x14462ca20 before fineAdd, and
+/// fineAdd returns on the clear byte): MRO ep3 (mode 5418) shows the prompt
+/// at +3.100 (row 127376); its CopSmash at +5.783 and VehicleCollision at
+/// +6.050 are not fined, and a second VehicleCollision 2 s after the
+/// activation (inside the 5 s FL_Timer) is refused by the limiter, so it
+/// is not fined either. Without the gate the first VehicleCollision is
+/// charged.
+#[test]
+fn a_refused_report_still_holds_its_limiter_slot() {
+    let rules = rules();
+    let prompt = prompt_rules();
+    let mut tracker = super::tracker::Tracker::new(rules.clone(), super::tracker::tests::road());
+    tracker.sighting(0.0, 7);
+    let start = tracker.offence(0.0, Speeding, 0);
+    let Some(super::tracker::Event::Start { remembered, .. }) = start.first() else {
+        panic!("{start:?}");
+    };
+    let (mut p, _) =
+        Pursuit::create(rules.clone(), 0.0, free(&rules, 0), remembered, None).unwrap();
+    let total = p.total_fine();
+    p.prompt(3.1, Some(10.0), &prompt).unwrap();
+    let mut charged = |p: &mut Pursuit, t: f64, action: Action| {
+        let passed = tracker
+            .offence(t, action, 0)
+            .iter()
+            .any(|e| matches!(e, super::tracker::Event::Fine { .. }));
+        if passed {
+            p.fine(t, action, 0).unwrap();
+        }
+        passed
+    };
+    assert!(charged(&mut p, 5.783, CopSmash));
+    assert!(charged(&mut p, 6.05, VehicleCollision));
+    assert_eq!(p.total_fine(), total);
+    p.prompt(7.2, Some(40.0), &prompt).unwrap();
+    assert_eq!(p.activated(), Some(7.2));
+    let activated = p.total_fine();
+    assert!(!charged(&mut p, 8.05, VehicleCollision));
+    assert_eq!(p.total_fine(), activated);
 }

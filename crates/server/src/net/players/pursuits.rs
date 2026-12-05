@@ -27,10 +27,9 @@
 //! client call fires which of the plb's events is NOT TRACED: selectors 4,
 //! 8 and 1 as CopSmash, VehicleCollision and ObjectSmash are the fixtures'
 //! correlation (research spec §11.12, §11.15). The plb's near-miss call
-//! is not claimed here (the decoder does not read its selector), so the
-//! VehicleNearMiss offence is NOT MODELLED in the world loop; the input
-//! arm still routes a [`ClientInput::NearMiss`] through the racer's
-//! limiter as VehicleNearMiss (map entry 328387521 -> 8, TRACED). A
+//! is selector 2 (police-r10 decision 7, [`plb_action`]), claimed like the
+//! others and passed through the racer's limiter as VehicleNearMiss (map
+//! entry 328387521 -> 8, TRACED; the selector's mapping INFERRED). A
 //! remembered offence that is a pursuit trigger creates the mode, naming
 //! `seen[0]`, with the remembered fines as its snapshot (a total above the
 //! surrender threshold creates it
@@ -229,6 +228,20 @@ struct Racer {
 fn plb_action(selector: u8) -> Option<Action> {
     match selector {
         1 => Some(Action::ObjectSmash),
+        // police-r10 decision 7: selector 2 (`Rpc2` in the plb profile
+        // [Root, Rpc1, Rpc2, Rpc3, RpcBool4, ...]) is VehicleNearMiss. All
+        // five decoded calls the decoder left without a selector are on
+        // component index 2 (drag row 50370; manu rows 14254, 39548, 49923,
+        // 59162), each with the same 34-bit content type 47 payload also
+        // sent to drivingdataacquisition and drivingstylescoring; the plb's
+        // RaceVehicleNearMissQueryEntityData (#33) fires #5c8dcef8 to its
+        // IllegalActivityInterface.VehicleNearMiss, server-targeted (EBX);
+        // every official near-miss fine (manu 2, drag ep4 5) follows a
+        // selector 2 call by 0.1-0.3 s. INFERRED: the host handles it as
+        // the other plb events (0x14462d090 -> onActionDetected, action 8).
+        // Its payload (the other vehicle, probably) is not decoded and not
+        // needed: only the plb's racer is.
+        2 => Some(Action::VehicleNearMiss),
         4 => Some(Action::CopSmash),
         8 => Some(Action::VehicleCollision),
         _ => None,
@@ -479,7 +492,10 @@ pub(super) fn claim(
             None => Claim::Dropped,
         },
         (Ghost::Mode, 0, Some(method)) => Claim::Input(ClientInput::ModeRoot { method }),
-        (Ghost::IllegalActivity, 1 | 4 | 8, Some(0)) => {
+        // The client's completion of the busted sequence (MRO row 31560
+        // `s0 m1 [3092, 377]`, drag row 66266).
+        (Ghost::BustedSequence, 0, Some(1)) => Claim::Input(ClientInput::SequenceCompleted),
+        (Ghost::IllegalActivity, 1 | 2 | 4 | 8, Some(0)) => {
             Claim::Input(ClientInput::IllegalActivity {
                 selector: selector as u8,
             })
@@ -1221,9 +1237,9 @@ impl PlayerListener {
                     // plb's events through 0x14462d1d6): only a passed one
                     // reaches the session; a refused one changes nothing
                     // but the limiter's refusal (its slot stays). The
-                    // near-miss call is never claimed (module docs); its
-                    // action is the event map's (328387521 -> 8, TRACED
-                    // 0x144631b14), not a decoded selector.
+                    // near-miss is selector 2 ([`plb_action`]); its action
+                    // is the event map's (328387521 -> 8, TRACED
+                    // 0x144631b14).
                     let action = match input {
                         ClientInput::IllegalActivity { selector } => plb_action(selector),
                         ClientInput::NearMiss => Some(Action::VehicleNearMiss),
@@ -1530,6 +1546,14 @@ impl PlayerListener {
                 }
             }
         }
+        // The creation snapshot holds every fine charged before the mode's
+        // first send (police-r10 decision 3, `session::fold_into_creation`):
+        // drag ep4's VehicleCollision in the CopSmash's packet.
+        let index = pursuit::session::fold_into_creation(&mut carriers);
+        let chase_steps: Vec<_> = chase_steps
+            .into_iter()
+            .filter_map(|(n, who, goals)| Some((index.get(n).copied().flatten()?, who, goals)))
+            .collect();
         if let Some((session, live, pursued)) = &mut lane.session {
             let mut steps = goal_steps(*pursued, &carriers);
             steps.extend(chase_steps);

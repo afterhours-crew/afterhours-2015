@@ -410,9 +410,10 @@ fn surrender_request_sends_code_2_and_deletes_on_the_client_call() {
 
 /// MRO ep2 (mode 2926) bust at +29.498: code 1, `[22]`, `CopMap []`, the
 /// roadblockcollisionplb deleted, the busted sequence created with tag 1,
-/// tag 2 at +6 s and tag 4 at +12 s with the end row (official 41.497 and
-/// the plb at 41.696), the withdrawal `min(total, balance)`, the mode
-/// deleted on the client call (+41.744).
+/// tag 2 at +6 s and tag 4 with the host's Stop at +12 s (official 41.497),
+/// the end row on the client's completion of the sequence (official 41.539;
+/// the plb deleted at 41.696, police-r10 decision 6), the withdrawal
+/// `min(total, balance)`, the mode deleted on the client call (+41.744).
 #[test]
 fn bust_sends_the_result_sequence_and_the_withdrawal() {
     let (mut s, _) = start(
@@ -438,8 +439,7 @@ fn bust_sends_the_result_sequence_and_the_withdrawal() {
             logic(Ghost::Mode, 2, &[22]),
             Carrier::CopMap(vec![]),
             Carrier::Delete(Ghost::RoadblockCollision),
-            Carrier::Create(Ghost::BustedSequence),
-            Carrier::ResultTag { words, tag: 1 },
+            Carrier::CreateSequence { words, tag: 1 },
         ]
     );
     assert_eq!(frame.withdrawal, Some(total));
@@ -448,15 +448,31 @@ fn bust_sends_the_result_sequence_and_the_withdrawal() {
         &mut s,
         29.5,
         41.8,
-        &[(41.744, ClientInput::ModeRoot { method: 0 })],
+        &[
+            (41.539, ClientInput::SequenceCompleted),
+            (41.744, ClientInput::ModeRoot { method: 0 }),
+        ],
     );
     assert!(results.is_empty(), "the result goes out once");
+    let exactly = |t: f64| -> Vec<Carrier> {
+        carriers
+            .iter()
+            .filter(|(when, _)| *when == t)
+            .map(|(_, c)| c.clone())
+            .collect()
+    };
     let t2 = first(&carriers, &Carrier::ResultTag { words, tag: 2 });
     let t4 = first(&carriers, &Carrier::ResultTag { words, tag: 4 });
     assert!((t2 - 35.502).abs() <= 0.11 && (t4 - 41.497).abs() <= 0.11);
     assert_eq!(
-        &at(&carriers, t4)[1..],
-        &[
+        exactly(t4),
+        [Carrier::ResultTag { words, tag: 4 }, Carrier::StopSequence]
+    );
+    let end = first(&carriers, &Carrier::Delete(Ghost::IllegalActivity));
+    assert_eq!(end, 41.539);
+    assert_eq!(
+        exactly(end),
+        [
             Carrier::Chase {
                 value: 0,
                 participant: 0,

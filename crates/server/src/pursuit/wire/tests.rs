@@ -115,12 +115,16 @@ pub(crate) fn ghosts() -> Ghosts {
         busted: Layout {
             asset: asset(3424, 0),
             bus_count: 1,
-            kinds: kinds("SequenceRoot, RpcOptionalReference, Rpc, RpcReference, RpcReference"),
+            kinds: kinds(
+                "SequenceRoot, RpcOptionalReference, RpcPursuitResult, RpcReference, RpcReference",
+            ),
             channels: BTreeMap::from([
                 (3, Target::Mode { field: 20 }),
                 (4, Target::Mode { field: 21 }),
             ]),
         },
+        // The Gameplay scene's sequence manager (official selector 2).
+        sequence_manager: (GAMEPLAY_SCENE, 3),
     }
 }
 
@@ -290,17 +294,22 @@ fn carriers_create_change_call_fire_and_delete_the_pursuit_ghosts() {
     assert_eq!(fine.encode().unwrap().len(), 214);
     assert!(matches!(&out.calls[1],
         HostRpc::Event(f) if f.target == EntityRef { ghost: mode, entity: 2 } && f.events.as_slice() == [36]));
-    // Result tags are dropped: the busted sequence is not modelled.
-    send(
-        &mut players,
-        &mut live,
-        &mut out,
-        Carrier::ResultTag {
-            words: [1, 2],
-            tag: 1,
-        },
+    // A result tag update needs the busted sequence (police-r10).
+    assert!(
+        content
+            .apply(
+                &mut players,
+                &mut live,
+                &context,
+                &Carrier::ResultTag {
+                    words: [1, 2],
+                    tag: 2,
+                },
+                &mut out,
+            )
+            .is_err()
     );
-    assert_eq!(out.dropped, 1);
+    assert_eq!(out.dropped, 0);
     for ghost in [
         Ghost::RoadblockCollision,
         Ghost::IllegalActivity,
@@ -444,4 +453,188 @@ fn a_surrendered_session_applies_from_creation_to_deletion() {
     let mut again = Live::default();
     apply(&mut players, &mut again, &created);
     assert_eq!(again.ids.len(), 5);
+}
+
+/// police-r10 decision 6, the busted result sequence on the wire (MRO ep2
+/// row 30927, 608.949): created on the Gameplay scene with its manager
+/// endpoint, the manager's live sequence count (0 here: none live), the
+/// pursued as its participant and optional reference, and PursuitResult
+/// `{[balance, total], 1}`; tag 2 at +6.004 and tag 4 with the host's Stop
+/// at +11.999 (TimeInSummary 6.0, TimeInFine 6.0). The plb and the
+/// sequence stay until the client completes the sequence (+12.041; deleted
+/// +12.198), so at +13 neither is deleted.
+#[test]
+fn a_bust_creates_tags_and_stops_its_result_sequence() {
+    use super::super::session::{Session, Start};
+    use nfs_content::pursuit::Activation;
+    let content = Content::new(ghosts()).unwrap();
+    let (mut players, pursued, cop) = world();
+    let (mut session, created) = Session::start(Start {
+        rules: super::super::tests::rules(),
+        timings: nfs_content::pursuit::EscapeTimings {
+            time_hidden_until_cooldown: 4.0,
+            time_before_cooldown_allowed: 5.0,
+            min_spotted_time: 0.5,
+            max_spotted_time: 3.0,
+            surrender_request_min_time: 5.0,
+            surrender_request_max_time: 7.0,
+            min_surrender_prompt_time: 4.0,
+            bust_time: 4.0,
+            bust_escape_time: 2.0,
+            busting_enabled: false,
+        },
+        now: 10.0,
+        pursued,
+        cop,
+        chase_flag: true,
+        range: nfs_content::pursuit::HeatRange::new(0, 8).unwrap(),
+        remembered: &[(Action::Racing, 0)],
+        active: Some(Activation::IgnoredSurrender),
+        plb: false,
+    })
+    .unwrap();
+    let mut live = Live::default();
+    let mut out = Out::default();
+    let apply =
+        |players: &mut Players, live: &mut Live, out: &mut Out, carriers: &[(f64, Carrier)]| {
+            for (at, carrier) in carriers {
+                let context = Context {
+                    pursued,
+                    cops: &[cop],
+                    others: &[],
+                    seconds: *at,
+                };
+                content
+                    .apply(players, live, &context, carrier, out)
+                    .unwrap_or_else(|e| panic!("{carrier:?}: {e:?}"));
+            }
+        };
+    apply(&mut players, &mut live, &mut out, &created);
+    let busted = session
+        .decide(11.0, |p, now| p.busted(now, 104_732))
+        .unwrap();
+    apply(&mut players, &mut live, &mut out, &busted.carriers);
+    let sequence = *live
+        .ids
+        .get(&Ghost::BustedSequence)
+        .expect("the busted sequence");
+    let record = players.objects().get(sequence).unwrap();
+    let RecordInitial::Entity { fields, .. } = &record.initial else {
+        panic!()
+    };
+    let gameplay = players.objects().scene(GAMEPLAY_SCENE).unwrap();
+    assert!(matches!(&fields[0],
+        Initial::SequenceRoot { manager, manager_selector: 2, sequence: 0, participants, stopping: false, .. }
+            if *manager == gameplay && participants == &[pursued]));
+    assert!(matches!(&fields[1],
+        Initial::RpcOptionalReference { reference: Some(r), .. } if *r == pursued));
+    assert!(matches!(&fields[2],
+        Initial::RpcPursuitResult { snapshot, .. } if snapshot.words == [104_732, 500] && snapshot.tag == 1));
+    let mut tags = Vec::new();
+    let mut stops = Vec::new();
+    for tick in 111..=230 {
+        let now = f64::from(tick) / 10.0;
+        let calls = out.calls.len();
+        let records = out.records.len();
+        let frame = session.frame(now, &[]).unwrap();
+        apply(&mut players, &mut live, &mut out, &frame.carriers);
+        for record in &out.records[records..] {
+            if record.id == sequence
+                && let RecordUpdate::Entity { fields, .. } = &record.update
+                && let Some(Some(Update::PursuitResult(update))) = fields.get(2)
+            {
+                tags.push((now, update.tag, update.words));
+            }
+        }
+        for call in &out.calls[calls..] {
+            if let HostRpc::SequenceStop(stop) = call {
+                stops.push((now, stop.sequence));
+            }
+        }
+    }
+    assert_eq!(tags, [(17.0, Some(2), None), (23.0, Some(4), None)]);
+    assert_eq!(stops, [(23.0, sequence)]);
+    // No end row without the client's completion (within the bound).
+    assert!(live.ids.contains_key(&Ghost::IllegalActivity));
+    assert!(live.ids.contains_key(&Ghost::BustedSequence));
+}
+
+/// The client's completion of the stopped busted sequence brings the end
+/// row: Chase 0, the plb and the sequence deleted (MRO row 31569,
+/// +12.198, after the completion at +12.041); a completion before the Stop
+/// changes nothing, and with no completion the end row goes after
+/// `COMPLETION_WAIT` (CONSTRUCTED bound).
+#[test]
+fn the_busted_end_row_follows_the_clients_completion() {
+    use super::super::session::{COMPLETION_WAIT, ClientInput, Session, Start, Taken};
+    use nfs_content::pursuit::Activation;
+    let start = || {
+        Session::start(Start {
+            rules: super::super::tests::rules(),
+            timings: nfs_content::pursuit::EscapeTimings {
+                time_hidden_until_cooldown: 4.0,
+                time_before_cooldown_allowed: 5.0,
+                min_spotted_time: 0.5,
+                max_spotted_time: 3.0,
+                surrender_request_min_time: 5.0,
+                surrender_request_max_time: 7.0,
+                min_surrender_prompt_time: 4.0,
+                bust_time: 4.0,
+                bust_escape_time: 2.0,
+                busting_enabled: false,
+            },
+            now: 10.0,
+            pursued: 2,
+            cop: 3,
+            chase_flag: true,
+            range: nfs_content::pursuit::HeatRange::new(0, 8).unwrap(),
+            remembered: &[(Action::Racing, 0)],
+            active: Some(Activation::IgnoredSurrender),
+            plb: false,
+        })
+        .unwrap()
+        .0
+    };
+    let end_row = |carriers: &[(f64, Carrier)]| {
+        carriers
+            .iter()
+            .any(|(_, c)| *c == Carrier::Delete(Ghost::IllegalActivity))
+    };
+    let mut session = start();
+    session.decide(11.0, |p, now| p.busted(now, 1000)).unwrap();
+    let early = session
+        .frame(12.0, &[(12.0, ClientInput::SequenceCompleted)])
+        .unwrap();
+    assert_eq!(early.inputs, [Ok(Taken::Ignored)]);
+    assert!(!end_row(&early.carriers));
+    let stop = session.frame(23.0, &[]).unwrap();
+    assert!(
+        stop.carriers
+            .iter()
+            .any(|(_, c)| *c == Carrier::StopSequence)
+    );
+    assert!(!end_row(&stop.carriers));
+    let done = session
+        .frame(23.1, &[(23.042, ClientInput::SequenceCompleted)])
+        .unwrap();
+    assert_eq!(done.inputs, [Ok(Taken::Completed)]);
+    assert!(end_row(&done.carriers));
+    assert!(
+        done.carriers
+            .iter()
+            .any(|(_, c)| *c == Carrier::Delete(Ghost::BustedSequence))
+    );
+    // No completion: the bound.
+    let mut session = start();
+    session.decide(11.0, |p, now| p.busted(now, 1000)).unwrap();
+    session.frame(23.0, &[]).unwrap();
+    assert!(!end_row(
+        &session
+            .frame(23.0 + COMPLETION_WAIT - 0.1, &[])
+            .unwrap()
+            .carriers
+    ));
+    assert!(end_row(
+        &session.frame(23.0 + COMPLETION_WAIT, &[]).unwrap().carriers
+    ));
 }

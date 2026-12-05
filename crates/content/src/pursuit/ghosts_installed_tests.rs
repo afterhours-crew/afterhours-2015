@@ -45,6 +45,10 @@ fn installed_pursuit_ghosts_bind_as_the_official_creations() {
     let g = index.pursuit_ghosts().unwrap();
     assert_eq!(g.scene_key, COPS);
     assert_eq!(g.catalog, [(3392, 5), (3399, 1), (3404, 4), (3424, 1)]);
+    // The busted sequence's manager: the Gameplay sub-level's sequence
+    // manager (official `(186, 2)` / `(205, 2)`): serializer 3, which the
+    // world resolves to selector 2 (like the manager endpoints below).
+    assert_eq!(g.sequence_manager, (GAMEPLAY, 3));
     let asset = |type_id, local_index| Asset {
         bundle: 48,
         type_id,
