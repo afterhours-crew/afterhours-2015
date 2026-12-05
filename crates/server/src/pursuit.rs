@@ -467,12 +467,37 @@ impl Pursuit {
     /// 0x14462ca20 is per racer and lives in its illegal-activity tracker
     /// ([`tracker::Tracker`], TRACED, one slot per racer and action at
     /// `rec+0x70+4*action`), and onActionDetected 0x144630170 runs it before
-    /// fineAdd (0x14463020c-0x144630248). Every fine the pursuit charges was
-    /// either passed by that limiter already or does not go through it:
+    /// fineAdd (0x14463020c-0x144630248). The fines the pursuit charges, and
+    /// what the limiter does with each:
     ///
-    /// - a client offence on the plb (selectors 1, 4, 8) and the plb's road
-    ///   query: the caller passes it through the racer's tracker first
-    ///   (`net::players::pursuits`);
+    /// - a client offence on the plb (selectors 1, 4, 8, and the near-miss
+    ///   call) and the plb's road query: the caller passes it through the
+    ///   racer's tracker first (`net::players::pursuits`). TRACED from the
+    ///   plb's events on: the illegalactivityplb blueprint connects its
+    ///   queries' output events to its IllegalActivityInterface's input
+    ///   events (EBX); the server entity with vtable 0x1422be590 builds an
+    ///   event-id -> action map at `this+0x40` (slot 21, 0x1446313e0:
+    ///   1200299389 CopSmash, 1712874787 VehicleCollision, 328387521
+    ///   VehicleNearMiss, 1119205172 ObjectSmash, -489209502 Speeding, ...)
+    ///   and its event handler (slot 10, 0x14462d090) looks the event up and
+    ///   calls onActionDetected at 0x14462d1d6. NOT TRACED: the step from the
+    ///   client's call on the plb to that query's server event (which call
+    ///   carries which query is the fixtures' correlation, research spec
+    ///   §11.12 and §11.15);
+    /// - a Racing fine: the plb's Racing event (-996389099, from its
+    ///   CompareBool over two ParticipantContextReporters) takes the same
+    ///   path (map entry 16), so a Racing offence passes the limiter (10 s
+    ///   Timer); the Racing input is NOT MODELLED (`tracker`);
+    /// - the activation's Racing with no amount (NoSurrender, Instance:
+    ///   [`Activation::actions`], here and at the creation): charged
+    ///   directly, the tracker's Racing slot is not moved. NOT MODELLED. Its
+    ///   client path is NOT TRACED: no caller of 0x1446305c0 passes action
+    ///   16 (the callsites pass 0, 1, 2, 3, 13 and 14) and no direct caller
+    ///   of onActionDetected passes a constant 16 (0x14463405e passes 6);
+    ///   INFERRED from TT020 (Racing +0 at 2978.282, the next Racing +50 at
+    ///   2988.682, 10.4 s) that it moves the Racing slot, which fits it
+    ///   being the plb's Racing event. No effect today: the world loop
+    ///   supplies no Racing and activates only for IgnoredSurrender;
     /// - the activation's IgnoredSurrender: activate 0x14466a8d0
     ///   (0x14466a9e0-0x14466a9ed) and updatePrompt's inline activation
     ///   (0x14466cd44-0x14466cd51) report it with action 0 through
@@ -486,7 +511,9 @@ impl Pursuit {
     /// - the remembered fines replayed at the creation (onPursuitCreated
     ///   calls fineAdd directly, TRACED, [`Self::create`]);
     /// - the periodic fine: its caller is NOT TRACED; its descriptor has no
-    ///   limit (installed `FL_None`), so a limiter would pass it anyway.
+    ///   limit (installed `FL_None`), so a limiter would pass it anyway;
+    /// - a fine given to [`Self::fine`]: the limiter is its caller's to run
+    ///   ([`Self::fine`]).
     fn charge_and_publish(
         &mut self,
         action: Action,
@@ -507,6 +534,16 @@ impl Pursuit {
     /// ExcessiveSpeeding passes `ExcessiveSpeedingExtraFine * k + Amount`,
     /// [`excessive_speeding_amount`]), already passed by the racer's
     /// limiter ([`tracker::Event::Fine`]; [`Self::charge_and_publish`]).
+    /// The pursuit applies no limiter: a caller must pass the fine through
+    /// the racer's [`tracker::Tracker::offence`] first, and nothing here
+    /// enforces it. The world loop gives only the tracker's passed fines.
+    /// Officially every fine the client reports through 0x1446305c0 passes
+    /// the shared limiter on onActionDetected's pursuit path (0x144630613):
+    /// ResistedArrest (1, 0x14466bd8a), Spotted (2, 0x14466d4b6), CopJoin
+    /// (3, 0x144635fa6), RoadblockDeploy (13, 0x144753668) and
+    /// RoadblockSmash (14, 0x14474635c), as does CopTakedown (6, a direct
+    /// call at 0x14463405e). NOT MODELLED in the world loop, so no caller
+    /// gives them today; one that does must run the tracker first.
     /// The charged amount follows `fineAdd` (see `amount`). A fine that
     /// lifts the heat of a mode still spotted above
     /// `SurrenderHeatLevelThreshold` activates it (BustingEnabled, TRACED
@@ -612,6 +649,9 @@ impl Pursuit {
         }
         // activate() reports the cause's actions with no amount; the first
         // fine of each (IsNoSurrender) tops the total up ([`Self::amount`]).
+        // Charged without the racer's limiter: the IgnoredSurrender's slot
+        // and the Racing's slot are not moved (NOT MODELLED,
+        // [`Self::charge_and_publish`]).
         for &action in cause.actions() {
             self.charge_and_publish(action, 0, &mut out)?;
         }

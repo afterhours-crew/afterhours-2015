@@ -19,9 +19,20 @@
 //! limiter per racer and action (TRACED 0x14462ca20, called by
 //! onActionDetected on both paths), and only a passed one reaches the
 //! pursuit (a plb call in a pursuit as the session's client input, a road
-//! query offence as [`Tracked::Fine`]). A remembered offence that is a pursuit
-//! trigger creates the mode, naming `seen[0]`, with the remembered fines
-//! as its snapshot (a total above the surrender threshold creates it
+//! query offence as [`Tracked::Fine`]). The plb's offences reach
+//! onActionDetected as events of its IllegalActivityInterface, mapped to
+//! actions by event id (TRACED: handler 0x14462d090 -> 0x14462d1d6, map
+//! built at 0x1446313e0; `pursuit::Pursuit::charge_and_publish`). Which
+//! client call fires which of the plb's events is NOT TRACED: selectors 4,
+//! 8 and 1 as CopSmash, VehicleCollision and ObjectSmash are the fixtures'
+//! correlation (research spec §11.12, §11.15). The plb's near-miss call
+//! is not claimed here (the decoder does not read its selector), so the
+//! VehicleNearMiss offence is NOT MODELLED in the world loop; the input
+//! arm still routes a [`ClientInput::NearMiss`] through the racer's
+//! limiter as VehicleNearMiss (map entry 328387521 -> 8, TRACED). A
+//! remembered offence that is a pursuit trigger creates the mode, naming
+//! `seen[0]`, with the remembered fines as its snapshot (a total above the
+//! surrender threshold creates it
 //! active, BustingEnabled); the mode joins the plb's ghosts. An emptied
 //! seen list deletes a plb no mode named. The heat range is the free-roam
 //! one of the completed outlaw chapters (none completed:
@@ -698,9 +709,13 @@ impl PlayerListener {
                 Claim::Input(input) => {
                     // A plb offence during the pursuit passes the racer's
                     // one limiter first (onActionDetected's pursuit path,
-                    // TRACED 0x14463020c-0x144630248): only a passed one
+                    // TRACED 0x14463020c-0x144630248, reached from the
+                    // plb's events through 0x14462d1d6): only a passed one
                     // reaches the session; a refused one changes nothing
-                    // but the limiter's refusal (its slot stays).
+                    // but the limiter's refusal (its slot stays). The
+                    // near-miss call is never claimed (module docs); its
+                    // action is the event map's (328387521 -> 8, TRACED
+                    // 0x144631b14), not a decoded selector.
                     let action = match input {
                         ClientInput::IllegalActivity { selector } => plb_action(selector),
                         ClientInput::NearMiss => Some(Action::VehicleNearMiss),

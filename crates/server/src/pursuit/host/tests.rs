@@ -356,11 +356,14 @@ fn an_unseen_pursuit_cools_down_nine_seconds_after_creation() {
     );
 }
 
-/// Offence reports: fined at the descriptor amount, none during cooldown or
-/// after the end (the fixtures' 141/7/7 split). The FineLimit is the
-/// racer's tracker's (one limiter per racer, TRACED 0x14462ca20), applied
-/// by the caller before the report: a CopSmash 1.5 s after the last one
-/// reaches the host only if that limiter passed it, and is then charged.
+/// Offence reports that reach the host: fined at the descriptor amount,
+/// none during cooldown or after the end (the fixtures' 7 inactive
+/// reports). The host applies no FineLimit: that is the racer's tracker's
+/// (one limiter per racer, TRACED 0x14462ca20), run by the caller before
+/// the report, so the CopSmash 1.5 s after the last one here stands for a
+/// report that limiter passed, and is charged. The fixtures' 7
+/// FineLimit-refused reports are checked through the tracker first in
+/// `the_fixtures_limited_reports_never_reach_the_host`.
 #[test]
 fn offence_reports_are_fined_unless_inactive() {
     let mut h = host(free_roam(), &[(Action::Speeding, 50)]);
@@ -409,6 +412,239 @@ fn offence_reports_are_fined_unless_inactive() {
     let (out, effect) = h.report(9.5, Report::Offence(Offence::CopSmash)).unwrap();
     assert_eq!(effect, Effect::Inactive);
     assert!(!out.iter().any(|o| matches!(o, Output::Fine { .. })));
+}
+
+/// How `tools/conformance/pursuit_rules.py` classes an official offence
+/// report: fined (F), refused by the FineLimit (L), in cooldown or after
+/// the end (I), unexplained while spotted (U).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Class {
+    F,
+    L,
+    I,
+    U,
+}
+use Class::{F, I, L, U};
+
+/// `pursuit-order-drag-ep4-escape.json`: 93 fined, 3 limited, 1 inactive.
+const DRAG_EP4: &[(f64, u8, Class)] = &[
+    (3.876, 1, F),
+    (25.311, 8, F),
+    (64.106, 4, F),
+    (64.106, 8, F),
+    (88.176, 4, F),
+    (88.176, 8, F),
+    (106.074, 4, F),
+    (106.074, 8, F),
+    (109.935, 1, F),
+    (122.17, 4, F),
+    (122.17, 8, F),
+    (126.203, 4, L),
+    (126.203, 8, L),
+    (137.111, 1, F),
+    (139.4, 1, F),
+    (155.967, 1, F),
+    (159.234, 0, F),
+    (162.67, 1, F),
+    (173.339, 4, F),
+    (173.339, 8, F),
+    (177.974, 1, F),
+    (192.643, 1, F),
+    (196.303, 4, F),
+    (196.303, 8, F),
+    (221.372, 1, F),
+    (257.739, 1, F),
+    (258.674, 4, F),
+    (258.674, 8, F),
+    (276.034, 1, F),
+    (324.773, 1, F),
+    (330.473, 1, F),
+    (349.542, 4, F),
+    (349.542, 8, F),
+    (351.869, 1, F),
+    (370.209, 4, F),
+    (370.209, 8, F),
+    (398.071, 4, F),
+    (398.071, 8, F),
+    (438.067, 0, F),
+    (439.434, 4, F),
+    (439.434, 8, F),
+    (485.21, 1, F),
+    (512.24, 1, F),
+    (524.242, 1, F),
+    (525.108, 4, F),
+    (525.108, 8, F),
+    (535.241, 1, F),
+    (573.101, 0, F),
+    (581.51, 8, F),
+    (677.776, 4, F),
+    (680.608, 4, L),
+    (704.237, 1, F),
+    (706.707, 1, F),
+    (708.974, 1, F),
+    (732.405, 1, F),
+    (732.539, 4, F),
+    (732.539, 8, F),
+    (742.675, 4, F),
+    (742.675, 8, F),
+    (763.406, 1, F),
+    (780.834, 4, F),
+    (780.834, 8, F),
+    (781.402, 1, F),
+    (807.64, 1, F),
+    (816.769, 1, F),
+    (834.975, 1, F),
+    (862.009, 1, F),
+    (877.438, 1, F),
+    (925.904, 1, F),
+    (978.934, 1, F),
+    (985.34, 4, F),
+    (985.34, 8, F),
+    (994.907, 1, F),
+    (1036.707, 0, F),
+    (1058.309, 4, F),
+    (1058.309, 8, F),
+    (1105.274, 0, F),
+    (1115.972, 1, F),
+    (1117.639, 1, F),
+    (1133.47, 4, F),
+    (1133.47, 8, F),
+    (1149.044, 4, F),
+    (1149.044, 8, F),
+    (1167.34, 1, F),
+    (1216.57, 1, F),
+    (1237.173, 1, F),
+    (1247.645, 4, F),
+    (1247.645, 8, F),
+    (1276.277, 1, F),
+    (1282.109, 1, F),
+    (1285.642, 4, F),
+    (1285.642, 8, F),
+    (1293.272, 1, F),
+    (1304.502, 4, F),
+    (1304.502, 8, F),
+    (1322.938, 1, F),
+    (1362.534, 1, I),
+];
+/// `pursuit-order-mro-ep2-busted.json`: 4 fined, 1 limited.
+const MRO_EP2: &[(f64, u8, Class)] = &[
+    (17.543, 4, F),
+    (18.443, 8, F),
+    (21.943, 8, L),
+    (24.376, 4, F),
+    (24.376, 8, F),
+];
+/// `pursuit-order-mro-ep3-roadblocks.json`: 35 fined, 3 limited, 2 inactive, 2 unexplained.
+const MRO_EP3: &[(f64, u8, Class)] = &[
+    (5.783, 4, U),
+    (6.05, 8, U),
+    (17.42, 1, F),
+    (39.387, 8, F),
+    (39.387, 4, F),
+    (46.222, 4, F),
+    (62.992, 4, F),
+    (80.286, 8, F),
+    (80.286, 4, F),
+    (91.124, 4, F),
+    (103.418, 8, F),
+    (103.418, 4, F),
+    (131.022, 8, F),
+    (131.022, 4, F),
+    (146.39, 8, F),
+    (146.39, 4, F),
+    (148.689, 8, L),
+    (148.689, 4, L),
+    (149.691, 1, F),
+    (158.854, 1, F),
+    (160.721, 1, F),
+    (167.889, 1, F),
+    (170.055, 1, F),
+    (182.518, 8, F),
+    (182.518, 4, F),
+    (193.058, 8, F),
+    (193.058, 4, F),
+    (206.39, 4, F),
+    (215.889, 1, F),
+    (244.285, 4, F),
+    (246.852, 4, L),
+    (250.42, 1, F),
+    (251.488, 8, F),
+    (254.887, 4, F),
+    (256.157, 1, F),
+    (259.286, 1, F),
+    (261.121, 1, F),
+    (263.256, 1, F),
+    (268.062, 1, F),
+    (278.255, 1, F),
+    (288.089, 1, I),
+    (299.592, 1, I),
+];
+
+/// The world loop's composition (`net::players::pursuits`): every
+/// official `illegalactivityplb` report of the three fixtures with
+/// FineLimit-refused reports (research `tools/conformance/fixtures/
+/// pursuit-order-{drag-ep4-escape,mro-ep2-busted,mro-ep3-roadblocks}.json`,
+/// times from creation, selector 0 = the near-miss call) goes through the
+/// racer's tracker in a pursuit, and only a passed one reaches the host.
+/// The tracker refuses exactly the 7 reports the fixtures class as limited
+/// (3 + 1 + 3; the slot is the last passed report's time, so the inactive
+/// and unexplained reports move it too, as the limiter runs before fineAdd,
+/// 0x144630216 then 0x144630248), and the host fines each of the 132 fined
+/// ones at the descriptor amount. The inactive and unexplained reports are
+/// not given to this host (no cooldown is driven here; their host rule is
+/// `offence_reports_are_fined_unless_inactive`).
+#[test]
+fn the_fixtures_limited_reports_never_reach_the_host() {
+    use crate::pursuit::tracker::{Event, Tracker, tests::road};
+    for (name, reports, limited, fined) in [
+        ("drag ep4", DRAG_EP4, 3, 93),
+        ("mro ep2", MRO_EP2, 1, 4),
+        ("mro ep3", MRO_EP3, 3, 35),
+    ] {
+        let mut tracker = Tracker::new(rules(), road());
+        tracker.sighting(-1.0, 1);
+        let start = tracker.offence(-1.0, Action::Speeding, 0);
+        assert!(
+            matches!(start[..], [Event::Start { .. }]),
+            "{name}: {start:?}"
+        );
+        assert!(tracker.in_pursuit());
+        let mut h = host(free_roam(), &[]);
+        h.report(0.0, Report::CopSees(1)).unwrap();
+        let (mut refused, mut charged) = (Vec::new(), 0);
+        for &(t, selector, class) in reports {
+            let offence = match selector {
+                0 => Offence::NearMiss,
+                1 => Offence::ObjectSmash,
+                4 => Offence::CopSmash,
+                8 => Offence::VehicleCollision,
+                _ => unreachable!(),
+            };
+            let action = offence.action();
+            let passed = tracker
+                .offence(t, action, 0)
+                .contains(&Event::Fine { action, passed: 0 });
+            if !passed {
+                refused.push((t, selector));
+                assert_eq!(class, L, "{name}: report at {t} refused");
+                continue;
+            }
+            assert_ne!(class, L, "{name}: limited report at {t} passed");
+            if class != F {
+                continue;
+            }
+            let (out, effect) = h.report(t, Report::Offence(offence)).unwrap();
+            assert_eq!(effect, Effect::Applied, "{name}: {t}");
+            let amount = rules().fine(action).amount;
+            assert!(
+                out.contains(&Output::Fine { action, amount }),
+                "{name}: {t} {out:?}"
+            );
+            charged += 1;
+        }
+        assert_eq!(refused.len(), limited, "{name}: {refused:?}");
+        assert_eq!(charged, fined, "{name}");
+    }
 }
 
 /// The host's own removal of a cop empties the set as a method 3 does

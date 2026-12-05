@@ -41,6 +41,19 @@
 //!   Hooning), naming `seen[0]` ([`Event::Start`], method 9's reason = the
 //!   trigger action); onPursuitCreated 0x144634d70 replays the list in
 //!   list order and clears it.
+//! - The plb's offences reach onActionDetected as its
+//!   IllegalActivityInterface's events: the illegalactivityplb blueprint
+//!   connects its queries' output events to the interface's input events
+//!   (EBX), and the server entity with vtable 0x1422be590 maps an event id
+//!   to an action (`this+0x40`, built at 0x1446313e0: 1200299389 CopSmash,
+//!   1223397999 CopGrind, 1712874787 VehicleCollision, 328387521
+//!   VehicleNearMiss, -489209502 Speeding, -155080573 ExcessiveSpeeding,
+//!   217938054 ObeyingSpeedLimit, -848996320 WrongWayDriving, 1119205172
+//!   ObjectSmash, 1932898115 Hooning, -996389099 Racing) and calls
+//!   onActionDetected from its event handler 0x14462d090 (at 0x14462d1d6,
+//!   value from an IntParameterEvent, the other entity from an
+//!   EntityParameterEvent). TRACED from the event on; the client call that
+//!   fires each event is NOT TRACED (fixture correlation).
 //! - The plb's road query (`RaceVehicleRoadDrivingQuery` #34, host update
 //!   0x1446a0b10, with Float #20 = 70 mph as its speed-limit override)
 //!   raises Speeding, ExcessiveSpeeding (`k = trunc((mph - (limit + 30)) *

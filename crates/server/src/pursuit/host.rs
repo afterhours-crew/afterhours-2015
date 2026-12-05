@@ -35,7 +35,15 @@
 //!   the plb stage, the pursuit and after it), which lives in the racer's
 //!   [`super::tracker::Tracker`]; the caller passes every
 //!   [`Report::Offence`] through it first and reports only a passed one
-//!   (`net::players::pursuits`). The cooldown and ended rule stays
+//!   (`net::players::pursuits`). The plb's events reach onActionDetected
+//!   through the IllegalActivityInterface's event map (TRACED, 0x14462d090
+//!   -> 0x14462d1d6; the docs of `Pursuit::charge_and_publish`); which
+//!   client call carries which event is the fixtures' correlation. Over
+//!   the nine fixtures the tracker's limiter on report times refuses
+//!   exactly the 7 limited reports and passes the 141 fined ones (research
+//!   spec §11.15; test `the_fixtures_limited_reports_never_reach_the_host`
+//!   on the three fixtures with limited reports). The
+//!   cooldown and ended rule stays
 //!   INFERRED from the 7 reports: onActionDetected's pursuit path calls the
 //!   limiter and then fineAdd with no state test of its own
 //!   (0x1446301ec-0x144630248); fineAdd 0x144600e80 returns at once when
@@ -204,6 +212,10 @@ impl Host {
     }
     /// The host's own decisions (activation, behaviour fines, busts). A
     /// cooldown or re-spot decided here is picked up at the next clock step.
+    /// A fine given through [`Pursuit::fine`] must have passed the racer's
+    /// limiter ([`super::tracker::Tracker::offence`]) already; nothing here
+    /// enforces it (the fines that pass it officially and are NOT MODELLED:
+    /// [`Pursuit::fine`]).
     pub fn pursuit_mut(&mut self) -> &mut Pursuit {
         &mut self.pursuit
     }
