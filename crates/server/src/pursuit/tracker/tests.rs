@@ -244,6 +244,33 @@ fn one_limiter_spans_the_plb_stage_the_pursuit_and_after() {
     ));
 }
 
+/// The limiter subtracts two f32 clock times (TRACED 0x14462ca99 stores
+/// the f32 clock in the slot, 0x14462caa8-0x14462cab9 `subss` then
+/// `comiss`): the rounding of each absolute time decides, not the f64
+/// difference. Racing (10 s): a slot at 65530.003 s and a poll at
+/// 65540.0035 s (10.0005 s later) round to 65530.0039 and 65540.0, 9.996
+/// s apart, so the poll is refused; a slot at 99990.3005 s and a poll at
+/// 100000.3 s (9.9995 s later) round to 99990.2969 and 100000.2969, 10.0
+/// s apart, so it passes. A comparison of the f64 difference, or of that
+/// difference cast to f32 (police-r8 cae2ee76), decides both the other way.
+#[test]
+fn the_limiter_subtracts_two_f32_clock_times() {
+    let mut t = tracker();
+    t.sighting(65_529.0, 9);
+    assert!(matches!(
+        t.offence(65_529.0, Action::Speeding, 0).as_slice(),
+        [Event::Start { .. }]
+    ));
+    let racing = [Event::Fine {
+        action: Action::Racing,
+        passed: 0,
+    }];
+    assert_eq!(t.offence(65_530.003, Action::Racing, 0), racing);
+    assert!(t.offence(65_540.003_5, Action::Racing, 0).is_empty());
+    assert_eq!(t.offence(99_990.300_5, Action::Racing, 0), racing);
+    assert_eq!(t.offence(100_000.3, Action::Racing, 0), racing);
+}
+
 /// The plb's deletion keeps the remembered fines (update 0x144636fa0
 /// deletes only the plb); they leave by FineRememberTime alone. A new
 /// sighting and a trigger inside the 3 s carry the earlier offence.

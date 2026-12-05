@@ -76,13 +76,22 @@
 //!   0.5 s poll from the plb's enable while the racer counts as racing
 //!   ([`World::racing`]). INFERRED from the fit (6 of 6 plbs at +0.5 s,
 //!   none at +0): the enable's own evaluation does not fire, the first
-//!   Racing comes on the first re-poll. The f32 clock's tie at exactly
-//!   10.000 s of the limiter is not traced (10.0 and 10.5 s top-ups both
-//!   occur officially).
+//!   Racing comes on the first re-poll. This contradicts the plain reading
+//!   of the graph (OnEnabled drives CompareBool #6's In directly, so the
+//!   enable's evaluation would fire) and rests on the fit alone. The
+//!   limiter's tie at exactly 10.000 s is decided by the f32 rounding of
+//!   the tracker clock, whose official origin and frame times are not
+//!   reproduced ([`Tracker::offence`]'s limiter; 10.0 and 10.5 s top-ups
+//!   both occur officially).
 //! - Hooning (EBX): the donut query's TimeInDonut over CompareFloat #7
 //!   (6.0) and the burnout query's time over #8 (2.5) fire Hooning on the
 //!   crossing and every 2 s while above (Delays #9 and #10, self
-//!   re-arming, reset by the LESS_EQUAL side); IsDrifting over CompareBool
+//!   re-arming, reset by the LESS_EQUAL side). INFERRED, not shown by the
+//!   EBX: #7 and #8 have `TriggerOnPropertyChange: true`, so they evaluate
+//!   on every change of TimeInDonut or the burnout time, not only on the
+//!   crossing; whether their OnGreater fires Hooning on each such change is
+//!   not traced (no live effect: the world loop supplies no hooning
+//!   values). IsDrifting over CompareBool
 //!   #5 fires it 2 s after a drift starts (Delay #12) and every 2 s after
 //!   (Delay #13), both reset when the drift ends. One fine per impulse
 //!   (INFERRED: the donut's four and the burnout's two splitter paths
@@ -243,7 +252,8 @@ pub struct Tracker {
     plb: bool,
     pursuit: bool,
     remembered: Vec<(Action, i32, f64)>,
-    last: BTreeMap<Action, f64>,
+    /// The limiter's slots: the f32 clock of each action's last pass.
+    last: BTreeMap<Action, f32>,
     once: BTreeSet<Action>,
     now: f64,
 }
@@ -380,24 +390,32 @@ impl Tracker {
 
     /// The limiter 0x14462ca20, per racer and action and shared by the plb
     /// stage and the pursuit (TRACED): a Timer action passes `LimitTime`
-    /// after its last pass (`>=`, 0x14462cab9), a once-per-chase action
-    /// once; a refused offence does not move the slot. The elapsed time is
-    /// compared in float32 (`comiss`, 0x14462cab3), so a difference of tick
-    /// times that is `LimitTime` up to f64 noise passes (the Racing poll's
-    /// tie at exactly 10.000 s passes; officially both outcomes occur, the
-    /// client's f32 clock rounding is not traced, module docs).
+    /// after its last pass, a once-per-chase action once; a refused offence
+    /// does not move the slot. The arithmetic is the client's float32 one:
+    /// the slot holds the tracker clock as an f32 (`mov [rdx+rbp*4+0x70]`
+    /// from `[rsi+0x1e8]`, 0x14462ca99), the elapsed time is the f32
+    /// difference of the clock and the slot (`movss` 0x14462caa8, `subss`
+    /// 0x14462cab3) and it passes at `>= LimitTime` (`comiss` 0x14462cab9,
+    /// `jae`). Our clock is the world clock in seconds converted to f32 at
+    /// each call; the client's `[rsi+0x1e8]` is an f32 sum of frame times
+    /// from the tracker manager's construction (zeroed at 0x144627da8,
+    /// `addss` in the update 0x144636fc7). That origin and the official
+    /// frame times are NOT MODELLED, so a tie at exactly `LimitTime` (the
+    /// Racing poll's 10.000 s) is decided by our clock's f32 rounding, not
+    /// the client's (officially both outcomes occur, module docs).
     fn limited(&mut self, now: f64, action: Action) -> bool {
         let fine = *self.rules.fine(action);
+        let clock = now as f32;
         let refused = match fine.limit {
             Limit::None => false,
             Limit::OncePerChase => self.once.contains(&action),
             Limit::Timer => self
                 .last
                 .get(&action)
-                .is_some_and(|&t| ((now - t) as f32) < fine.limit_time),
+                .is_some_and(|&slot| clock - slot < fine.limit_time),
         };
         if !refused {
-            self.last.insert(action, now);
+            self.last.insert(action, clock);
             if fine.limit == Limit::OncePerChase {
                 self.once.insert(action);
             }
