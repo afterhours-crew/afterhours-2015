@@ -136,12 +136,13 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
         (2_568_861_491_098_690_481, 120),
         (2_324_603_844_621_695_953, 120),
         (2_385_863_765_285_810_382, 900),
-        // outlaw01 Obj01/Obj02/Obj03 Delay; outlaw02 Obj01/Obj05/FMV Delay
+        // outlaw01 Obj01/Obj02/Obj03 Delay; outlaw02 Obj01/Obj02/Obj05/FMV Delay
         // (#409, research note "Pursuit specification" section 5).
         (2_820_477_066_109_024_165, 5),
         (2_748_999_098_179_995_301, 60),
         (2_795_448_027_163_298_105, 60),
         (2_838_802_512_618_236_442, 120),
+        (2_478_344_332_022_739_250, 60),
         (2_698_846_870_108_984_457, 60),
         (2_637_919_909_798_882_945, 30),
     ] {
@@ -180,7 +181,7 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
     ] {
         assert!(objectives.contains(&objective), "{objective}");
     }
-    assert_eq!(sent.len(), 9);
+    assert_eq!(sent.len(), 10);
     // The gated reminders: unconnected overrides, RandomFloat(1200, 1800),
     // gate = objective active and one of its invitations read.
     let reminders = index
@@ -428,4 +429,55 @@ fn installed_crew01_stage_wiring_resolves() {
             duration: Duration::from_secs(180),
         }]
     );
+}
+
+/// outlaw02's `Obj02 Delay` (#409) runs, and the session sends the
+/// invitation of the objective it activates, `EVENT: Obj02 Time trial`
+/// (TT020_nar): `outlaw_02_obj02_msg_invite_01`, flat 611, the
+/// NotRecommended member of its `messagefork_recommended` restrictor pair,
+/// on the normal manager. Official MRO: the delay completes and the
+/// invitation arrives in the activation row (2,822.779 s, row 146519).
+#[test]
+fn installed_outlaw02_obj02_delay_runs_with_its_time_trial_invitation() {
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index = AssetIndex::open(Path::new(&dir), &Options::default()).unwrap();
+    const OBJ02_DELAY: u64 = 2_478_344_332_022_739_250;
+    let run: Vec<(&str, u64)> = runtime_story_delays()
+        .flat_map(|(chapter, ids)| ids.iter().map(move |id| (chapter, *id)))
+        .collect();
+    assert!(
+        run.contains(&("gameplay/progression/missionchapters/outlaw02", OBJ02_DELAY)),
+        "outlaw02 Obj02 Delay is not run"
+    );
+    let delays = index
+        .objective_delays(
+            "gameplay/progression/missionchapters/outlaw02",
+            &[OBJ02_DELAY].into_iter().collect(),
+        )
+        .unwrap();
+    assert_eq!(delays.len(), 1);
+    assert_eq!(delays[0].duration, Duration::from_secs(60));
+    let invitations = index
+        .active_objective_messages(
+            &ACTIVE_INVITATIONS
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+        )
+        .unwrap();
+    let content = Content::prepare(&mut index).unwrap();
+    let flat611: Vec<_> = invitations
+        .iter()
+        .filter(|i| content.catalog.by_hash(i.hash).map(|m| m.flat) == Some(611))
+        .collect();
+    let normal = index.message_managers().unwrap().normal;
+    let [time_trial] = flat611.as_slice() else {
+        panic!("one flat 611 invitation: {flat611:?}")
+    };
+    assert_eq!(time_trial.manager, normal);
+    // `EVENT: Obj02 Time trial` (outlaw02 #71, StableUniqueId #27).
+    assert_eq!(time_trial.objective, 2_357_013_514_779_745_870);
+    assert_eq!(time_trial.hash, 510_938_056);
 }

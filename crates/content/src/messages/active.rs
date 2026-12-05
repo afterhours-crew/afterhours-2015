@@ -2,9 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Unique invitations directly driven by an objective's Active property.
-//! Restricted, delayed or event-controlled senders require their own models.
+//! Unique invitations directly driven by an objective's Active property,
+//! and restricted pairs behind `missionprefabs/messagefork_recommended` on
+//! that property, modelled as a constant NotRecommended (see
+//! [`not_recommended`]). Delayed or event-controlled senders require their
+//! own models.
 use super::*;
+use crate::events::recommendations::NarrativeEventMap;
 use std::collections::BTreeSet;
 
 const SEND: u32 = 1_037_321_618;
@@ -37,6 +41,7 @@ impl AssetIndex {
             .filter(|b| b.class == MANAGER)
             .map(|b| ((b.asset.to_lowercase(), b.object), b.serializer))
             .collect();
+        let map = self.narrative_event_map()?;
         let mut graph = Graph::new(&mut self.assets);
         let nodes = graph.read(Site::root(&rules.main))?;
         let world = graph.read(Site::root(GAMEPLAY))?;
@@ -47,6 +52,7 @@ impl AssetIndex {
             &bindings,
             rules.ports["stable_id"],
             selected,
+            &map,
         )
     }
 }
@@ -58,6 +64,7 @@ fn read<S: Source>(
     bindings: &BTreeMap<Key, usize>,
     stable: u32,
     selected: &BTreeSet<String>,
+    map: &NarrativeEventMap,
 ) -> Result<Vec<Invitation>, Error> {
     let mut found = BTreeMap::new();
     for node in nodes
@@ -68,11 +75,23 @@ fn read<S: Source>(
         if !selected.contains(&asset.0) {
             continue;
         }
-        if node.object.fields.get("HasMessageRestrictor") != Some(&Value::Bool(false))
-            || node.object.fields.get("SendMessage") != Some(&Value::Bool(false))
+        if node.object.fields.get("SendMessage") != Some(&Value::Bool(false))
             || graph.input_ports(&node.site)? != [SEND]
         {
             return Err(bad("active invitation has additional state"));
+        }
+        match node.object.fields.get("HasMessageRestrictor") {
+            Some(Value::Bool(false)) => {}
+            Some(Value::Bool(true)) => {
+                let invitation = not_recommended(
+                    graph, nodes, world, bindings, stable, &node.site, &asset.0, map,
+                )?;
+                if found.insert(asset.0, invitation).is_some() {
+                    return Err(bad("active invitation has multiple senders"));
+                }
+                continue;
+            }
+            _ => return Err(bad("active invitation has additional state")),
         }
         let input = graph.input(&node.site, SEND)?;
         if input.port != ACTIVE || graph.object(&input.site)?.class != "RaceObjectiveEntityData" {
@@ -123,6 +142,71 @@ fn read<S: Source>(
         return Err(bad("selected active invitation missing"));
     }
     Ok(found.into_values().collect())
+}
+
+/// A restricted sender behind `missionprefabs/messagefork_recommended`: the
+/// selected sender is the fork's NotRecommended member and its restrictor's
+/// only other member is the Recommended one. The fork's whole graph
+/// (checker, both latches, the 1 s default, the activation edge of the
+/// shared objective) is validated with the result invitations'
+/// recommendation reader.
+///
+/// The server models the fork as a constant NotRecommended: the selected
+/// member is sent on its objective's activation edge, as a direct
+/// invitation, and the Recommended member never. Evidence (#409):
+/// outlaw02's `outlaw_02_obj02_msg_invite_01` (flat 611) arrives officially
+/// in the same row as `EVENT: Obj02 Time trial`'s activation (MRO
+/// 2,822.779 s, row 146519, with the objective rows s184 m0 and s186 m2);
+/// its `autolog_recommended` sibling is never sent in any reference.
+#[allow(clippy::too_many_arguments)]
+fn not_recommended<S: Source>(
+    graph: &mut Graph<S>,
+    nodes: &[Node],
+    world: &[Node],
+    bindings: &BTreeMap<Key, usize>,
+    stable: u32,
+    sender: &Site,
+    name: &str,
+    map: &NarrativeEventMap,
+) -> Result<Invitation, Error> {
+    use super::conditional::{GROUP, Group, VALUE, group, property};
+    let me = Endpoint {
+        site: sender.clone(),
+        port: 0,
+    };
+    let mut others = Vec::new();
+    for n in nodes
+        .iter()
+        .filter(|n| n.object.class == "MessageRestrictorEntityData")
+    {
+        let links = graph.links(&n.site, GROUP)?;
+        if links.contains(&me) {
+            others.push(links);
+        }
+    }
+    let [members] = others.as_slice() else {
+        return Err(bad("restricted invitation restrictor missing or ambiguous"));
+    };
+    let others: Vec<_> = members.iter().filter(|m| **m != me).collect();
+    let [other] = others.as_slice() else {
+        return Err(bad("restricted invitation is not a recommendation pair"));
+    };
+    let other = graph.target_field(&other.site, "MessageAsset")?;
+    let Group {
+        senders,
+        objective,
+        contexts,
+        manager,
+        hashes,
+    } = group(graph, nodes, world, bindings, [name, other.0.as_str()])?;
+    let negative = property(graph, &senders[0], SEND, VALUE)?;
+    let positive = property(graph, &senders[1], SEND, VALUE)?;
+    super::result::reader::recommendation(graph, &positive, &negative, &objective, &contexts, map)?;
+    Ok(Invitation {
+        objective: crate::chapter_notifications::stable(graph, stable, &objective)?,
+        hash: hashes[0],
+        manager,
+    })
 }
 
 #[cfg(test)]

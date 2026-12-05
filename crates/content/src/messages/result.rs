@@ -106,4 +106,4 @@ impl AssetIndex {
         Ok(plan)
     }
 }
-mod reader;
+pub(super) mod reader;

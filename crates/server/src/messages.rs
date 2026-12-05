@@ -70,10 +70,13 @@ pub const CHAPTER_SELECTION: nfs_content::messages::chapters::Selection<'static>
 /// `Obj02 Delay` and `Obj03 Delay` (60 s each; official 537.192 s and
 /// 1,053.083 s, each with its chase objective's direct invitation,
 /// [`ACTIVE_INVITATIONS`]); outlaw02 `Obj01 Delay` (120 s after
-/// `OutlawFMV01`; Manu 578.785 s), `Obj05 Delay` (60 s after the time
-/// trial; MRO 3,101.280 s) and `FMV Delay` (30 s; long 503.393 s). Each
-/// activated objective's invitation is one the session sends. outlaw02's
-/// `Obj02 Delay` stays held ([`HELD_STORY_DELAYS`]).
+/// `OutlawFMV01`; Manu 578.785 s), `Obj02 Delay` (60 s after the roadblock
+/// escape; activates the TT020_nar time trial, whose invitation
+/// `outlaw_02_obj02_msg_invite_01` the session sends through the
+/// constant-NotRecommended fork, MRO 2,822.779 s), `Obj05 Delay` (60 s
+/// after the time trial; MRO 3,101.280 s) and `FMV Delay` (30 s; long
+/// 503.393 s). Each activated objective's invitation is one the session
+/// sends.
 pub const STORY_DELAYS: [(&str, &[u64]); 9] = [
     (
         "gameplay/progression/missionchapters/build01",
@@ -121,6 +124,7 @@ pub const STORY_DELAYS: [(&str, &[u64]); 9] = [
         "gameplay/progression/missionchapters/outlaw02",
         &[
             2_838_802_512_618_236_442,
+            2_478_344_332_022_739_250,
             2_698_846_870_108_984_457,
             2_637_919_909_798_882_945,
         ],
@@ -142,27 +146,14 @@ pub fn runtime_story_delays() -> impl Iterator<Item = (&'static str, &'static [u
 /// recommended fork and #83), running
 /// these timers would advance crew01 without its invitations and write saves
 /// the planned load rule cannot repair, so they stay out of the runtime.
-///
-/// outlaw02's 60 s `Obj02 Delay` (#409) activates the TT020_nar time trial,
-/// whose invitations (`outlaw_02_obj02_msg_invite_01` and
-/// `..._invite_autolog_recommended_01`) are restricted senders triggered
-/// through a `BoolEntityData` (port 225375086), a gate the chapter message
-/// reader refuses ("chapter message gate cannot evaluate BoolEntityData",
-/// installed 2026-12-04); it stays held until that sender is modelled.
-pub const HELD_STORY_DELAYS: [(&str, &[u64]); 2] = [
-    (
-        "gameplay/progression/missionchapters/crew01",
-        &[
-            2_312_280_903_485_256_741,
-            2_709_211_797_915_522_864,
-            2_854_810_215_125_104_838,
-        ],
-    ),
-    (
-        "gameplay/progression/missionchapters/outlaw02",
-        &[2_478_344_332_022_739_250],
-    ),
-];
+pub const HELD_STORY_DELAYS: [(&str, &[u64]); 1] = [(
+    "gameplay/progression/missionchapters/crew01",
+    &[
+        2_312_280_903_485_256_741,
+        2_709_211_797_915_522_864,
+        2_854_810_215_125_104_838,
+    ],
+)];
 /// Objective timers behind a gate another objective's completion opens
 /// (`nfs_content::progression::delays::GatedDelay`): outlaw01 `FMVGate`
 /// completes 180 s after it is active with its PropertyGate #19 opened by
@@ -187,7 +178,11 @@ pub const REMINDERS: [&str; 3] = [
 /// chapters' (#409): outlaw01's two chase objectives (official
 /// outlaw_01_obj02_msg_invite_01 at 537.192 s, with `Obj02 Delay`'s
 /// completion) and `OutlawFMV01`, outlaw02's roadblock objective, drift trial
-/// and `OutlawFMV02`.
+/// and `OutlawFMV02`, and outlaw02's time trial (`EVENT: Obj02 Time trial`,
+/// activated by `Obj02 Delay`): a restricted sender behind
+/// `messagefork_recommended`, which the server answers as a constant
+/// NotRecommended (`nfs_content::messages::active`; official MRO 2,822.779 s,
+/// in the activation row; the `autolog_recommended` sibling never sent).
 /// Out-driving invitations (`missionprefabs/isoutdrivingmessagesender`):
 /// build01's FMV invitation, sent after 30 s of world time while `BuildFMV02`
 /// is active and the participant is in the "Alive State" (E1288 story-save
@@ -198,7 +193,7 @@ pub const OUT_DRIVING: [&str; 1] = ["gameplay/progression/messages/build_01_pho_
 /// The capability whose composite video mission the [`OUT_DRIVING`]
 /// invitation enables (progression `#17`; E1288 research round 4).
 pub const OUT_DRIVING_COMPOSITE: &str = "gameplay/progression/missionchapters/build01";
-pub const ACTIVE_INVITATIONS: [&str; 9] = [
+pub const ACTIVE_INVITATIONS: [&str; 10] = [
     "gameplay/progression/messages/build_01_obj01_pho_invite_01",
     "gameplay/progression/messages/build_05_obj04_pho_invite_01",
     "gameplay/progression/messages/style_01_pho_invitefmv01_01",
@@ -206,6 +201,7 @@ pub const ACTIVE_INVITATIONS: [&str; 9] = [
     "gameplay/progression/messages/outlaw_01_obj03_msg_invite_01",
     "gameplay/progression/messages/outlaw_01_pho_invitefmv_01",
     "gameplay/progression/messages/outlaw_02_obj01_msg_invite_01",
+    "gameplay/progression/messages/outlaw_02_obj02_msg_invite_01",
     "gameplay/progression/messages/outlaw_02_obj05_msg_invite_01",
     "gameplay/progression/messages/outlaw_02_pho_invitefmv_01",
 ];

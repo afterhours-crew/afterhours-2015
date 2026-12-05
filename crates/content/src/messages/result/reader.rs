@@ -143,7 +143,7 @@ fn result_latch<S: Source>(g: &mut Graph<S>, s: &Site, equal: bool) -> Result<(S
     Ok((nonrecommended, filter))
 }
 
-fn recommendation<S: Source>(
+pub(in crate::messages) fn recommendation<S: Source>(
     g: &mut Graph<S>,
     positive: &Site,
     negative: &Site,

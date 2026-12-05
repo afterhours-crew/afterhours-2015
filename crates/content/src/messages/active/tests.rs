@@ -82,6 +82,7 @@ fn compile(m: &mut Memory, selected: &str) -> Result<Vec<Invitation>, Error> {
         &BTreeMap::from([(("a".into(), 6), 4)]),
         STABLE,
         &BTreeSet::from([selected.into()]),
+        &NarrativeEventMap::from_pairs([]).unwrap(),
     )
 }
 #[test]
@@ -136,7 +137,8 @@ fn restricted_delayed_nonpersistent_and_duplicate_triggers_are_not_direct_activa
             &nodes,
             &BTreeMap::from([(("a".into(), 6), 4)]),
             STABLE,
-            &BTreeSet::from(["m".into()])
+            &BTreeSet::from(["m".into()]),
+            &NarrativeEventMap::from_pairs([]).unwrap()
         )
         .is_err()
     );
