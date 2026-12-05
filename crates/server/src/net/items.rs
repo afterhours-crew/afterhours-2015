@@ -787,11 +787,26 @@ impl Profile {
         let thresholds = request.thresholds.clone();
         let player_index = request.player_index;
         let event = request.event.clone();
+        let withdrawal = request.withdrawal;
+        let zero = nfs_services::reputation::Scores {
+            total: 0,
+            build: 0,
+            crew: 0,
+            outlaw: 0,
+            speed: 0,
+            style: 0,
+        };
         if (request.story.is_some() && event.is_none())
             || event
                 .as_ref()
                 .is_some_and(|e| e.batch_id != batch_id || e.rep != credit)
             || request.check_grants().is_err()
+            // A pursuit fine commits alone (`AwardRequest::withdrawal`).
+            || (withdrawal.is_some()
+                && (credit != zero
+                    || event.is_some()
+                    || request.story.is_some()
+                    || !request.grants.is_empty()))
         {
             return Err(Error::Inventory(nfs_storage::Error::Invalid.into()));
         }
@@ -825,9 +840,18 @@ impl Profile {
                 };
                 let before = inventory::collection(&snapshot, service.catalog.bindings())
                     .map_err(Error::Inventory)?;
-                let applied = match &event {
+                let applied = match (&event, withdrawal) {
+                    // A busted or surrendered pursuit's fine.
+                    (None, Some(fine)) => nfs_services::pursuit_fines::withdraw(
+                        service.repository.as_ref(),
+                        account,
+                        fine,
+                        batch_id,
+                        now,
+                    )
+                    .map_err(|e| Error::Inventory(e.into()))?,
                     // An event completion's rewards commit as one transaction.
-                    Some(event) => {
+                    (Some(event), _) => {
                         let snapshot = nfs_services::awards::ensure_empty(
                             service.repository.as_ref(),
                             account,
@@ -860,7 +884,7 @@ impl Profile {
                         )
                         .map_err(Error::Inventory)?
                     }
-                    None => {
+                    (None, None) => {
                         let batch = policy
                             .prepare(&snapshot, credit, batch_id)
                             .map_err(Error::Inventory)?;

@@ -4067,6 +4067,7 @@ impl PlayerListener {
         }
         Ok(Some(AwardRequest {
             grants,
+            withdrawal: None,
             participant,
             credit: nfs_services::reputation::Scores {
                 total: rep,

@@ -90,8 +90,9 @@
 //!
 //! The client's LOGIC events reached on the live mode (the surrender
 //! request) are the session's logic inputs. A finished pursuit completes the story
-//! objectives its result satisfies; its REP, feedback messages and the
-//! busted withdrawal from the bank are not applied. Of the fines the
+//! objectives its result satisfies, an escape credits its REP 3.5 s after
+//! the code 3 and a bust or surrender takes its fine from the bank; the
+//! feedback messages are not sent. Of the fines the
 //! session leaves to its caller (`pursuit::host`) the world loop supplies
 //! the plb road query's Speeding, ExcessiveSpeeding, ObeyingSpeedLimit and
 //! WrongWayDriving, the plb's Racing poll and the join's CopJoin (through
@@ -594,16 +595,18 @@ impl PlayerListener {
     /// Report a finished pursuit to the story: every pursuit objective its
     /// result completes (`Content::pursuit_objectives`, contracts compiled
     /// at start) is completed through the account worker, like an elapsed
-    /// delay. Only a participant this connection owns is reported.
+    /// delay. Only a participant this connection owns is reported. An
+    /// escape's REP is scheduled ([`Self::credit_pursuit_rep`]) and a bust's
+    /// or surrender's fine leaves the bank ([`Self::queue_pursuit_fine`]).
     ///
-    /// NOT MODELLED: the busted withdrawal from the bank
-    /// (`pursuitscoring_busted`, never observed on the wire), the result's
-    /// REP and the authored feedback messages (escaped, busted, too short).
+    /// NOT MODELLED: the authored feedback messages (escaped, busted, too
+    /// short).
     fn report_pursuit(&mut self, finished: Option<(u16, pursuit::PursuitResult)>) {
         let Some((pursued, result)) = finished else {
             return;
         };
         self.credit_pursuit_rep(pursued, &result);
+        self.queue_pursuit_fine(pursued, &result);
         let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {
             return;
         };
@@ -654,6 +657,74 @@ impl PlayerListener {
         self.pursuit
             .escape_reps
             .push_back((due, pursued, result.rep));
+    }
+
+    /// A busted or surrendered pursuit's fine leaves the bank (TRACED content
+    /// and wire, `nfs_services::pursuit_fines`): busted `min(Fine, Balance)`
+    /// (`pursuitscoring_busted`), surrendered the full Fine
+    /// (`pursuitscoring_surrender`; the local bank stops at zero, NOT
+    /// MODELLED debt), queued as a durable withdrawal in the award queue's
+    /// order with its two updateBalance calls (`present_award`). Escapes
+    /// change no bank (18 of 18 official escapes). The words of the busted
+    /// sequence (`[balance before, fine]`) are the session's.
+    fn queue_pursuit_fine(&mut self, pursued: u16, result: &pursuit::PursuitResult) {
+        if !matches!(
+            result.outcome,
+            pursuit::Outcome::Busted | pursuit::Outcome::Surrendered
+        ) || result.total_fine <= 0
+        {
+            return;
+        }
+        let fine = u32::try_from(result.total_fine).unwrap_or(u32::MAX);
+        let Some(thresholds) = self
+            .logic
+            .as_deref()
+            .and_then(|l| l.reputation_thresholds())
+            .cloned()
+        else {
+            tracing::warn!(
+                pursued,
+                fine,
+                "pursuit fine without reputation thresholds; not taken"
+            );
+            return;
+        };
+        if self.scoring_state.pending_awards.len() >= MAX_QUEUED_AWARDS {
+            tracing::warn!(pursued, fine, "pursuit fine not queued; awards full");
+            return;
+        }
+        let Ok(ordinal) = self.event_state.next_completion() else {
+            tracing::warn!(
+                pursued,
+                "pursuit fine not queued; completion count exhausted"
+            );
+            return;
+        };
+        let batch_id = self.scoring_state.batch_base | (1 << 19) | ordinal;
+        tracing::info!(pursued, fine, batch_id, outcome = ?result.outcome, "pursuit fine queued");
+        self.scoring_state
+            .pending_awards
+            .push_back(super::AwardRequest {
+                participant: pursued,
+                credit: nfs_services::reputation::Scores {
+                    total: 0,
+                    build: 0,
+                    crew: 0,
+                    outlaw: 0,
+                    speed: 0,
+                    style: 0,
+                },
+                batch_id,
+                thresholds,
+                player_index: self
+                    .players
+                    .runtime_index(HOST_SELECTOR as u8, self.persona, pursued)
+                    .map(u32::from),
+                event: None,
+                story: None,
+                grants: Vec::new(),
+                withdrawal: Some(fine),
+            });
     }
 
     /// Queue every scheduled escape REP whose time has come (in order).
@@ -711,6 +782,7 @@ impl PlayerListener {
                 event: None,
                 story: None,
                 grants: vec![super::scoring::Grant::rep(rep)],
+                withdrawal: None,
             });
     }
 
@@ -1120,10 +1192,8 @@ impl PlayerListener {
                     .bust_frame(now, speed, &busting, balance)
                     .map_err(|_| replication::Error::Shape)?;
                 if let Some(amount) = frame.withdrawal {
-                    // NOT MODELLED: the bank withdrawal's durable write
-                    // (official updateBalance 0.1 s after code 1, MRO
-                    // 609.049 104732 -> 103532).
-                    tracing::info!(amount, balance, "busted: withdrawal not applied");
+                    // Written durably from the result (`queue_pursuit_fine`).
+                    tracing::info!(amount, balance, "busted: withdrawal due");
                 }
                 carriers.extend(frame.carriers);
                 result = result.or(frame.result);

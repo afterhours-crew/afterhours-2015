@@ -718,6 +718,7 @@ impl PlayerListener {
                 // One ScoreAward on the Total keeper and no category rows
                 // (E1285: 7 of 7 passes send `s58` amount 500 alone).
                 grants: vec![super::scoring::Grant::rep(activity.event_rep)],
+                withdrawal: None,
             });
         Ok(())
     }

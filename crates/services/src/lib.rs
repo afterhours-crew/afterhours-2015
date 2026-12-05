@@ -32,6 +32,7 @@ pub mod map_points;
 pub mod persistent;
 pub mod progression;
 pub mod purchase;
+pub mod pursuit_fines;
 pub mod recommendations;
 pub mod reputation;
 pub mod shared_wraps;

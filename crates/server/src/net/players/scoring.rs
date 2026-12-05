@@ -120,6 +120,11 @@ pub(in crate::net) struct AwardRequest {
     /// their sum); an activity completion pays its REP as one call (E1285,
     /// 7 of 7 passes, no category rows).
     pub grants: Vec<Grant>,
+    /// A pursuit's fine taken from the bank (busted or surrendered,
+    /// `nfs_services::pursuit_fines`): a request with no REP, no grants, no
+    /// event and no story, committed alone; its presentation is the two
+    /// updateBalance calls and no keeper call.
+    pub withdrawal: Option<u32>,
 }
 
 /// What a grant pays: the event's or activity's own REP, or the awards
@@ -2469,6 +2474,7 @@ impl PlayerListener {
                 event: None,
                 story: None,
                 grants: Vec::new(),
+                withdrawal: None,
             });
         }
         if collected.replies.len()
@@ -3244,6 +3250,16 @@ impl PlayerListener {
         {
             committed_calls.push(bank);
         }
+        // A pursuit's fine: BankEntity updateBalance twice with the new
+        // balance (TRACED, 5 of 5 official code-1/2 outcomes: MRO 30927 /
+        // 30933, drag 65648 / 65652, E1026 ep4 30173 and +0.100). DIVERGENCE:
+        // officially in the outcome row and 0.1-0.2 s after it; here both go
+        // with the commit's flush, after the worker's write.
+        if request.withdrawal.is_some()
+            && let Some(bank) = self.bank_notification(credited.loaded.balance().0)?
+        {
+            committed_calls.extend([bank, bank]);
+        }
         if let Some(story) = &request.story {
             committed_calls.extend(self.committed_progression_calls(
                 &story.progression,
@@ -3251,7 +3267,10 @@ impl PlayerListener {
                 request.participant,
             )?);
         }
-        if request.grants.is_empty() {
+        if request.withdrawal.is_some() {
+            // No REP changes: no keeper call (no ScoreAward follows an
+            // official bust or surrender).
+        } else if request.grants.is_empty() {
             committed_calls.extend(self.keeper_calls(
                 &players,
                 request.participant,

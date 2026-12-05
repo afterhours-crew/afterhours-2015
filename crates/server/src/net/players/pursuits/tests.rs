@@ -863,6 +863,52 @@ fn a_dropped_cop_that_only_a_cop_map_named_is_released() {
     assert!(held.contains(&cops[0]));
 }
 
+/// A surrendered pursuit's fine leaves the bank (TRACED: E1026 ep4's
+/// surrender of a Speeding 50 pursuit took 50, 33104 -> 33054): the code 2
+/// queues one durable withdrawal of the full fine, with no REP and no
+/// grant; an escape queues none (no official escape changes the bank).
+/// Before police-r9 the withdrawal was only logged.
+#[test]
+fn a_surrender_takes_its_fine_from_the_bank() {
+    use crate::pursuit::session::{SURRENDER_ENTITY, SURRENDER_EVENT};
+    let (mut listener, _, pursued, cops) = hosted(1);
+    listener.logic = Some(std::sync::Arc::new(
+        crate::garage_logic::GarageLogic::from_json_with_reputation(
+            &crate::garage_logic::tests::presentation_json(),
+            Some(nfs_services::reputation::Thresholds::new(vec![0, 5000]).unwrap()),
+        )
+        .unwrap(),
+    ));
+    trigger(&mut listener, 1_000, cops[0], pursued);
+    listener.advance_pursuit(1_000).unwrap();
+    let total = listener
+        .pursuit
+        .session
+        .as_ref()
+        .unwrap()
+        .0
+        .pursuit()
+        .total_fine();
+    assert_eq!(total, 150);
+    listener.pursuit.inputs.push((
+        3_000,
+        Claim::Input(ClientInput::Logic {
+            entity: SURRENDER_ENTITY,
+            event: SURRENDER_EVENT,
+        }),
+    ));
+    for t in (1_050..=6_000).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+    }
+    let awards: Vec<_> = listener.scoring_state.pending_awards.iter().collect();
+    assert_eq!(awards.len(), 1, "{awards:?}");
+    assert_eq!(awards[0].participant, pursued);
+    assert_eq!(awards[0].withdrawal, Some(150));
+    assert_eq!(awards[0].credit.total, 0);
+    assert!(awards[0].grants.is_empty());
+    assert!(awards[0].event.is_none() && awards[0].story.is_none());
+}
+
 /// An escape's REP grant waits 3.5 s after the code 3 (TRACED timing, 18
 /// of 18 official escapes at +3.498 to +3.799 s; E1026 ep3 rows 24604 ->
 /// 24793 +3.498): nothing is queued in the outcome's frame or on any tick

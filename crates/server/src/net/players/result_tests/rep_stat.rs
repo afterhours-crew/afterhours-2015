@@ -130,6 +130,7 @@ impl Case {
             event: None,
             story: None,
             grants: Vec::new(),
+            withdrawal: None,
         }
     }
     async fn commit(&self, request: &AwardRequest) -> Credited {

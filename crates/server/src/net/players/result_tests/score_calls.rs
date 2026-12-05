@@ -143,6 +143,7 @@ impl Case {
             event: None,
             story: None,
             grants: Vec::new(),
+            withdrawal: None,
         }
     }
     async fn commit(&self, request: &AwardRequest) -> Credited {
@@ -921,4 +922,60 @@ async fn calls_after_a_held_credit_wait_behind_its_held_calls() {
     c.listener.awarded(&taken, committed).unwrap();
     assert_eq!(outbound(&c).len(), 6);
     assert!(held(&c).is_empty());
+}
+
+/// A busted pursuit's fine (police-r9, TRACED MRO ep2: 104732 -> 103532 for a
+/// 1200 fine, updateBalance twice, no ScoreAward) commits alone through the
+/// award queue: the bank drops by the fine, the adopted view follows, the
+/// presentation is two updateBalance calls with the new balance and no
+/// keeper call, and a retried batch takes the fine once.
+#[tokio::test]
+async fn a_pursuit_fine_leaves_the_bank_with_two_balance_updates() {
+    let mut c = case();
+    let generation = c.generation();
+    nfs_services::bank::set_for_operator(
+        c.repository.as_ref(),
+        c.account,
+        generation,
+        nfs_services::bank::Balance(104_732),
+        Timestamp(5),
+    )
+    .unwrap();
+    let mut roles = crate::net::players::deployment_tests::content()
+        .roles
+        .unwrap();
+    roles.bank = Some(crate::scene_roles::Bank {
+        scene: nfs_content::assets::scene_key("levels/genesis01/gameplay"),
+        serializer: 1,
+    });
+    c.listener.roles = Some(roles);
+    let request = AwardRequest {
+        withdrawal: Some(1_200),
+        ..c.driving(7, 0, 0, 0)
+    };
+    let committed = c.commit(&request).await;
+    assert!(!committed.replayed);
+    c.listener.awarded(&request, committed).unwrap();
+    let rpcs = c.drain();
+    let banks: Vec<u32> = rpcs
+        .iter()
+        .filter_map(|rpc| match rpc {
+            HostRpc::Bank(balance) => Some(balance.amount),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(banks, [103_532, 103_532]);
+    assert!(scores(&rpcs).is_empty(), "{rpcs:?}");
+    assert_eq!(rpcs.len(), 2, "{rpcs:?}");
+    let persistent = c.listener.persistent.as_ref().unwrap();
+    assert_eq!(persistent.balance().0, 103_532);
+    let again = c.commit(&request).await;
+    assert!(again.replayed);
+    let saved = c.repository.snapshot(c.account).unwrap();
+    assert_eq!(
+        nfs_services::bank::Balance::from_snapshot(&saved)
+            .unwrap()
+            .0,
+        103_532
+    );
 }
