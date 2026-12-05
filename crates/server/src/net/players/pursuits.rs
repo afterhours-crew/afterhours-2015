@@ -146,9 +146,11 @@ pub(super) struct Lane {
     /// and the cops of a later CopMap. Held from the traffic's distance
     /// retirement, with the seeing cops ([`Self::held`]).
     referenced: BTreeSet<u16>,
-    /// The referenced cops a ghost names for its life (the plb's fields 5
-    /// and 6, the mode's creation cop), as opposed to a CopMap's cops,
-    /// which a later CopMap drops.
+    /// The referenced cops a ghost names for its life (the plb's reference
+    /// lists 5 and 6, the mode's root participants and field 1 `[cop,
+    /// pursued]`), as opposed to a CopMap's cops, which a later CopMap
+    /// drops. Held even after a drop: CONSTRUCTED, a DIVERGENCE from the
+    /// official host ([`Lane::held`]).
     pinned: BTreeSet<u16>,
     /// The cops on the pursuit's goal lists, with their current list.
     chasers: BTreeMap<u16, PoliceGoals>,
@@ -196,12 +198,30 @@ impl Lane {
     /// A cop the ChaseInterface dropped ([`Session::left`]) is released
     /// unless a ghost names it for good ([`Self::pinned`]): it is off the
     /// CopMap for the rest of the pursuit and no longer seeing, so the
-    /// traffic may retire it (officially dropped cops are deleted later:
-    /// drag ep4 4046 dropped at +36.993 and deleted at +61.597, 4355
-    /// +71.495 and +75.796, 5391 +70.494 and +138.298, 5386 +74.495 and
-    /// +140.695). Without the release every dispatched cop that joined and
+    /// traffic may retire it. Officially every dropped cop loses its actor
+    /// and vehicle later and keeps its participant until the mode ends
+    /// (drag ep4, `cops-drag.txt`: 4355 dropped at +71.495, actor and
+    /// vehicle deleted at +75.796; 5391 +70.494 and +138.298; 5386 +74.495
+    /// and +140.695; the participants go with the mode, row 146013
+    /// +1368.809). Without the release every dispatched cop that joined and
     /// was dropped stayed held until the pursuit ended, and dispatch kept
     /// adding free cops beside them (review police-r8-0).
+    ///
+    /// The pinned exemption is CONSTRUCTED, a DIVERGENCE: drag ep4's
+    /// creation cop 4046 (the creation's CopMap `[401, 4046]`, the mode's
+    /// `[cop, pursued]`) was dropped at +36.993 (row 76498) and its actor
+    /// 4054 and vehicle 6059 were deleted at +61.597/+61.697 (rows
+    /// 77792/77796) like the CopMap-only cops, while its participant
+    /// (created at -375.704, before the vehicle) stayed until the mode's
+    /// end, still named by the mode. Our traffic retirement deletes the
+    /// participant with the car (`Population::remove`), so releasing a
+    /// pinned cop would leave a live ghost naming a deleted participant, a
+    /// state no official row shows; holding the whole car instead keeps a
+    /// cop car the official host deletes. Deleting the actor and vehicle
+    /// while keeping the participant is NOT MODELLED (official participants
+    /// outlive their vehicles; the host's despawn rule is untraced). The
+    /// same participant difference applies to the released CopMap-only
+    /// cops: officially kept, ours deleted with the car.
     fn held(&self) -> BTreeSet<u16> {
         let session = self.session.as_ref().map(|(s, ..)| s);
         let left = session.map(Session::left);

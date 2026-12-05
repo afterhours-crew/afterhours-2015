@@ -821,10 +821,14 @@ fn a_join_below_the_cop_limit_is_fined_cop_join() {
 
 /// A cop that joined after the plb (named only by a CopMap) and that the
 /// ChaseInterface dropped is released from the hold, so the traffic may
-/// retire it (officially dropped cops are deleted later: drag ep4 4046
-/// +36.993 -> +61.597); the creation's cop, which the plb and the mode name
-/// for good, stays held. Before police-r8 fix0 the dropped cop stayed
-/// held for the rest of the pursuit (review police-r8-0).
+/// retire it (officially a dropped cop's actor and vehicle are deleted
+/// later: drag ep4 4355 +71.495 -> +75.796). The creation's cop, which
+/// the plb and the mode name for good, stays held: CONSTRUCTED, a
+/// DIVERGENCE (officially drag ep4's creation cop 4046 lost its vehicle
+/// 24.6 s after its drop and kept only its participant, which our
+/// retirement cannot do; [`Lane::held`]). Before police-r8 fix0 the
+/// dropped cop stayed held for the rest of the pursuit (review
+/// police-r8-0).
 #[test]
 fn a_dropped_cop_that_only_a_cop_map_named_is_released() {
     use crate::traffic_content::population::tests::fill;
@@ -854,6 +858,8 @@ fn a_dropped_cop_that_only_a_cop_map_named_is_released() {
     assert_eq!(frame.left, vec![later]);
     let held = listener.pursuit_held_cops();
     assert!(!held.contains(&later), "{held:?}");
+    // CONSTRUCTED (DIVERGENCE, see the doc above): the creation cop is
+    // pinned, not dropped here, and would stay held after a drop too.
     assert!(held.contains(&cops[0]));
 }
 

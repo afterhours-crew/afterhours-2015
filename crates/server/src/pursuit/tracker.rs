@@ -392,17 +392,33 @@ impl Tracker {
     /// stage and the pursuit (TRACED): a Timer action passes `LimitTime`
     /// after its last pass, a once-per-chase action once; a refused offence
     /// does not move the slot. The arithmetic is the client's float32 one:
-    /// the slot holds the tracker clock as an f32 (`mov [rdx+rbp*4+0x70]`
-    /// from `[rsi+0x1e8]`, 0x14462ca99), the elapsed time is the f32
-    /// difference of the clock and the slot (`movss` 0x14462caa8, `subss`
-    /// 0x14462cab3) and it passes at `>= LimitTime` (`comiss` 0x14462cab9,
-    /// `jae`). Our clock is the world clock in seconds converted to f32 at
-    /// each call; the client's `[rsi+0x1e8]` is an f32 sum of frame times
-    /// from the tracker manager's construction (zeroed at 0x144627da8,
-    /// `addss` in the update 0x144636fc7). That origin and the official
-    /// frame times are NOT MODELLED, so a tie at exactly `LimitTime` (the
-    /// Racing poll's 10.000 s) is decided by our clock's f32 rounding, not
-    /// the client's (officially both outcomes occur, module docs).
+    /// the elapsed time is the f32 difference of the clock and the slot
+    /// (`movss xmm1,[rsi+0x1e8]` 0x14462caa8, `subss` 0x14462cab3), it
+    /// passes at `>= LimitTime` (`comiss` 0x14462cab9, `jae`) and a pass
+    /// stores the f32 clock in the slot (`movss [rdx+rbp*4+0x70],xmm1`,
+    /// 0x14462cac5). A once-per-chase action (limit type 2) passes while
+    /// its slot is at or below 0 (`comiss 0,[slot]; jae` 0x14462ca8a/
+    /// 0x14462ca8f) and stores the clock the same way (`mov eax,[rsi+0x1e8];
+    /// mov [rdx+rbp*4+0x70],eax`, 0x14462ca99). Our clock is the world clock
+    /// in seconds converted to f32 at each call; the client's `[rsi+0x1e8]`
+    /// is an f32 sum of frame times from the tracker manager's construction
+    /// (zeroed at 0x144627da8, `addss` in the update 0x144636fc7). That
+    /// origin and the official frame times are NOT MODELLED, so a tie at
+    /// exactly `LimitTime` (the Racing poll's 10.000 s) is decided by our
+    /// clock's f32 rounding, not the client's (officially both outcomes
+    /// occur, module docs).
+    ///
+    /// Also NOT MODELLED, with the clock origin: the client zeroes a
+    /// racer's slots when it creates the racer's entry (0x14462df70 ->
+    /// 0x144634bc0 -> 0x144636030 writes 0 to `+0x68..+0xbf`), so a Timer
+    /// action's first offence passes only once the clock reaches
+    /// `LimitTime`, and a once-per-chase one passes while the slot is still
+    /// 0 (its first pass stores the clock, which is positive unless the
+    /// pass comes at clock 0). Here a missing slot always passes
+    /// (`is_some_and` on `None`, `once` empty). A zero slot against our world clock would refuse a first
+    /// offence in our clock's first `LimitTime` seconds, a reason the
+    /// client's clock (counting from the manager's construction) almost
+    /// never has.
     fn limited(&mut self, now: f64, action: Action) -> bool {
         let fine = *self.rules.fine(action);
         let clock = now as f32;

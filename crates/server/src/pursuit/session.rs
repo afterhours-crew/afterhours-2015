@@ -585,7 +585,10 @@ impl Session {
     /// limiter, no FineLimit) is due when the record's cop count before
     /// the add is below `[r8+0x1dc]` (0x144635e5b `cmovae`), the mode's
     /// `CopLimit` property (0x1446176e3 -> 0x144636200, getter 0x14557ac30,
-    /// hash 0x48786a2c = fb-hash "CopLimit"). The record's list
+    /// hash 0x48786a2c = fb-hash "CopLimit"). Which getter reads which
+    /// hash is INFERRED: the hashes, the getters feeding `+0x350/+0x354`
+    /// and the copies are traced, but no read disassembly ties the hash
+    /// registrations 0x1445f9a0a/0x144627c84 to these getters. The record's list
     /// (`[r8+0xb8..0xc0]`, 16-byte entries) is INFERRED to hold the
     /// CopMap's cops (its membership writer is not traced; 0x1446377e0
     /// only flags the entries on the ChaseInterface list): on that reading
@@ -596,9 +599,13 @@ impl Session {
     /// heat 4), as do MRO ep3 (+155.601, heat 4, one cop: fined) and
     /// medium-long 1005 (+3.9, heat 5, one cop: fined at +4.101). The
     /// frame's `cop_join` tells the caller to pass CopJoin through the
-    /// racer's limiter and charge it ([`Pursuit::fine`]). With the surrender
-    /// threshold at 1, heat above 1 means active: no spotted pursuit takes a
-    /// join (every official join came while active).
+    /// racer's limiter and charge it ([`Pursuit::fine`]). The client's gate
+    /// checks only the heat (0x144635e6a) and the bit-1 flag (0x144635e78),
+    /// not the state, so a spotted pursuit above heat 1 takes a join (E1026
+    /// ep3 was created at heat 2 and spotted until +0.201). Here a join is
+    /// refused at heat 1 or below and outside the spotted and active
+    /// states: a spotted pursuit above heat 1 takes one, a cooldown does
+    /// not (below).
     ///
     /// The join's carriers (drag ep4, every join row): field 50 with the cop
     /// added and mode entity 1 `[3]` in the same row (row 139165 +1241.610

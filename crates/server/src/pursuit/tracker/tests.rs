@@ -244,9 +244,9 @@ fn one_limiter_spans_the_plb_stage_the_pursuit_and_after() {
     ));
 }
 
-/// The limiter subtracts two f32 clock times (TRACED 0x14462ca99 stores
-/// the f32 clock in the slot, 0x14462caa8-0x14462cab9 `subss` then
-/// `comiss`): the rounding of each absolute time decides, not the f64
+/// The limiter subtracts two f32 clock times (TRACED: a Timer action's
+/// pass stores the f32 clock in the slot at 0x14462cac5, the check is
+/// 0x14462caa8-0x14462cab9 `subss` then `comiss`): the rounding of each absolute time decides, not the f64
 /// difference. Racing (10 s): a slot at 65530.003 s and a poll at
 /// 65540.0035 s (10.0005 s later) round to 65530.0039 and 65540.0, 9.996
 /// s apart, so the poll is refused; a slot at 99990.3005 s and a poll at
