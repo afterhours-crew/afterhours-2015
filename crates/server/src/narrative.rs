@@ -40,10 +40,19 @@
 //!    deactivation burst). Matched, not traced: the host's own trigger is
 //!    unknown; an intro completed without the report releases it first,
 //!    with a warning. The actor's first flag follows two host frames after
-//!    the accept ([`ARRIVING_AFTER`], matched). The client completes the
-//!    goal (`s0 m0`, Manu 120.047 s) shortly before the host stops the intro
-//!    on its authored clock (`Sequence` OnFinished -> Stop, 120.182 s); the
-//!    completion is accepted and starts nothing.
+//!    the accept ([`ARRIVING_AFTER`], matched). The host stops the intro on
+//!    its own clock, the authored length plus one host update
+//!    (`movies::HOST_FINISH_UPDATE_MS`; `Sequence` OnFinished -> Stop,
+//!    120.182 s), never on the client's goal completion: Manu OutlawFMV01's
+//!    stop frame acks client sequence 257 while the completion is 258, MRO
+//!    StyleFMV02 sends no completion and still stops, MRO Crew02FMV and
+//!    Spike SpeedFMV complete 2.3-2.6 s before their stops (police-r8 trace
+//!    `intro-stop`). The completion (`s0 m0`, Manu 120.047 s) is accepted
+//!    before or after the stop and starts nothing. The goal ghost gets no
+//!    update between its creation and its deletion (12 of 12 official
+//!    cycles); the deletion follows the client's intro completion `s0 m1`,
+//!    the sequence's Stopping -> Stopped ack (the outros, which send no
+//!    `s4 m0`, end on `s0 m1` alone).
 //! 4. Video: after the host's intro stop and the client's completion,
 //!    IntroState leave, FMV state enter and the movie (`s54 m1`, `s55 m0`,
 //!    `s55 m2`); `s55 m2`'s argument is the mission's registry video (all
@@ -151,9 +160,10 @@ impl Content {
                 },
                 // The intros' camera and vehicle tracks are the client's; the
                 // host keeps their authored clock: the intro's `Sequence`
-                // (Realm_ClientAndServer) OnFinished -> Stop (official stops
-                // +6.08/+6.20 s for the 6.0 s Diner intro, Manu; +8.2 s to the
-                // video for the 8.0 s crew and speed intros, MRO and Spike).
+                // (Realm_ClientAndServer) OnFinished -> Stop one host update
+                // after the length (`movies::HOST_FINISH_UPDATE_MS`; official
+                // creation->stop 61/62 frames for the 6.0 s intros, Manu and
+                // MRO; 80 for the 8.0 s crew and speed intros, MRO and Spike).
                 // The outro has client UI alpha tracks only and keeps the
                 // stricter policy.
                 (

@@ -314,6 +314,25 @@ impl Active {
     }
 }
 
+/// The official host stops a timed sequence one host update after its
+/// authored length, not at it (issue #409, police-r8 trace `intro-stop`).
+///
+/// Traced in the client exe: the sequence's `SequenceEntity` update job
+/// (0x143791150) advances its float32 time by `dt * PlaybackSpeed`; the
+/// finish test (0x1437913a3) fires `OnFinished` in the update whose time
+/// first reaches the length, and the EBX routes `OnFinished` to the root's
+/// `Stop` on the server (`EventConnectionTargetType_Server`, PreSim). The
+/// `ServerStateSequenceEntity` Stop handler (0x1445d96a0) then sends the
+/// Stop RPC in the next frame build. Fitted, not traced: the host's stop
+/// tick is the creation tick + L + delta with delta in (1, 65] ms over 10
+/// of the 11 fixed-clock official cycles (Manu OutlawFMV01, MRO StyleFMV02
+/// and Crew02FMV, Spike SpeedFMV and the seven 2 s outros; delta = 0 fails
+/// StyleFMV02 (1, 122] and MRO outro 2 (0, 131]). 33 ms is one 30 Hz host
+/// update, the float32 accumulation's extra update at dt = 1/30 (the 30 Hz
+/// host rate itself is not read from the exe). Manu StyleFMV01's (100, 299]
+/// is the recorded outlier (research spec, intro-r1 section).
+pub(crate) const HOST_FINISH_UPDATE_MS: u64 = 33;
+
 fn start_sequence(
     instances: &mut Instances,
     content: &Authored,
@@ -334,7 +353,8 @@ fn start_sequence(
         instances.start(content, players, owner)?
     }
     .ok_or(Error::Shape)?;
-    Ok((record, (duration > 0.).then_some(seconds + duration)))
+    let finish = duration + HOST_FINISH_UPDATE_MS as f64 / 1000.;
+    Ok((record, (duration > 0.).then_some(seconds + finish)))
 }
 
 #[cfg(test)]

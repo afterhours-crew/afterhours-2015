@@ -973,10 +973,12 @@ fn finished_diner() -> (PlayerListener, u16) {
     let snapshot = listener.players.objects().snapshot();
     assert!(!send(&mut listener, 36, 47, done.span()));
     assert_eq!(listener.players.objects().snapshot(), snapshot);
-    listener.world_ms = started + 3999;
+    // The timed sequence stops one host update after its length
+    // (`prologue::movies::HOST_FINISH_UPDATE_MS`).
+    listener.world_ms = started + 4032;
     tick_with_normal_presentation(&mut listener).unwrap();
     assert!(listener.outbound.rpcs.is_empty());
-    listener.world_ms = started + 4000;
+    listener.world_ms = started + 4034;
     listener.outbound.resize_rpcs(
         nfs_world::session::MAX_RPC_QUEUE,
         HostRpc::Participant(nfs_world::participants::Notification {

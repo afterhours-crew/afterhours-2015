@@ -509,15 +509,19 @@ fn a_video_mission_follows_the_official_host_order_from_enable_to_alive() {
         wires(out.calls),
         [Wire::Rpc(vec![psm, p], 1, 1), Wire::Rpc(vec![psm, p], 2, 0)]
     );
-    // The outro's host stop after its authored 2 s (460.882 s).
-    assert!(
-        session
-            .advance(&content, &mut players, 21.0)
-            .unwrap()
-            .1
-            .is_empty()
-    );
-    let (_, stops) = session.advance(&content, &mut players, 22.0).unwrap();
+    // The outro's host stop after its authored 2 s and one host update
+    // (`movies::HOST_FINISH_UPDATE_MS`; 460.882 s, 21 frames after the
+    // creation).
+    for tick in [21.0, 22.0] {
+        assert!(
+            session
+                .advance(&content, &mut players, tick)
+                .unwrap()
+                .1
+                .is_empty()
+        );
+    }
+    let (_, stops) = session.advance(&content, &mut players, 22.05).unwrap();
     assert!(matches!(stops.as_slice(), [HostRpc::SequenceStop(s)] if s.sequence == outro));
     // 7. Outro completion (461.183 s): OutroState leave; Alive follows from
     //    the lifecycle.
