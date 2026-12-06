@@ -91,7 +91,7 @@
 //!   reproduced ([`Tracker::offence`]'s limiter; 10.0 and 10.5 s top-ups
 //!   both occur officially).
 //! - Hooning by donut and burnout ([`Tracker::hooning_walk`], lane-tt020,
-//!   research note "Pursuit specification" §11.42): the plb's own donut
+//!   research note "Pursuit specification" §11.44): the plb's own donut
 //!   query #30 and burnout query #29 (fresh with the plb, the authored
 //!   thresholds of `nfs_content::pursuit::PlbHooning`) step once per host
 //!   update walk (the query manager's interval-one update, `walk / 30` s,

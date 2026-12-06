@@ -204,7 +204,6 @@ fn e1026_ep3_creation_and_road_fines_follow_the_official_client_inputs() {
             speed_mps: speed,
             road: road_sample(&network, &r),
             racing: true,
-            ..World::default()
         };
         if !t.plb() {
             last = None;
@@ -241,7 +240,7 @@ fn e1026_ep3_creation_and_road_fines_follow_the_official_client_inputs() {
     // ours comes at the first 0.5 s poll after the 10 s limiter (+10.0),
     // the official at +10.799; the eleven official in-pursuit Racing
     // repeats are 10.2-10.8 s apart, off any 0.5 s poll grid, so that
-    // repeat's timing is NOT MODELLED (spec section 11.42).
+    // repeat's timing is NOT MODELLED (spec section 11.43).
     let mut unmatched: Vec<(f64, u64)> = ours.clone();
     for &(t, a) in &official {
         let window = if a == 16 { 1.0 } else { 0.35 };
@@ -383,7 +382,7 @@ fn racer_revisions(dir: &std::path::Path, name: &str) -> (Revisions, Revisions) 
 /// against the frames' 14-17 ms less L), so the outcome turns on single
 /// samples: with L at 82-85 ms (and 118 ms) none, at 70-80 or 88-100 ms a
 /// begin. Our 50 ms world ticks raise the extra begin (868.25), which is
-/// the story run's +44.6 (spec section 11.42).
+/// the story run's +44.6 (spec section 11.43).
 #[test]
 fn drag_ep2_wrong_way_follows_the_official_host_frames() {
     let (Some(game), Some(poses)) = (nfs_content::installed_fixture::game_dir(), poses_dir())
