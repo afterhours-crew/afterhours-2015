@@ -640,7 +640,7 @@ fn late_error_rolls_back_meshes_objects_cursors_and_authority() {
     assert_eq!(registry, meshes);
     assert_eq!(
         (p.next, p.slots, p.cohort, p.clock, p.owner),
-        (RIVAL_KEY_START, 1, 0, None, None)
+        (RIVAL_KEY_START, RIVAL_KEY_START, 0, None, None)
     );
     assert_eq!(p.racers, vec![Racer::default()]);
     assert_eq!(p.authority, vehicle::authority::Registry::default());
@@ -836,6 +836,31 @@ fn place(world: &mut Players, key: u64, position: [f32; 3], velocity: [f32; 3]) 
     world.set_ai_vehicle_physics(1, 100, key, physics).unwrap();
 }
 
+/// A rival slot never takes a traffic car key `[1, RIVAL_KEY_START)`: a
+/// departing traffic cop keeps its participant as a slot under its car key
+/// (`Players::depart_ai_vehicle`), and a rival slot at key 1 made cop 253's
+/// departure fail `DuplicateObject` (police-r12 fix0,
+/// won-outlaw-01-surrender).
+#[test]
+fn rival_slots_never_take_a_traffic_car_key() {
+    let (mut p, mut world, mut registry) = far_fixture();
+    let slot = p
+        .advance(&mut world, &mut registry, 1, 100, input(0, &[focus()]))
+        .unwrap()
+        .activated
+        .unwrap();
+    assert_eq!(world.ai_slot_count(), 1);
+    for key in 1..=64 {
+        assert_eq!(world.ai_slot(1, 100, key), None, "traffic car key {key}");
+    }
+    assert_eq!(
+        world
+            .ai_slot(1, 100, RIVAL_KEY_START)
+            .map(|s| s.participant),
+        Some(slot.participant)
+    );
+}
+
 #[test]
 fn host_drives_rivals_and_hands_cars_over_within_790_m_and_back_beyond_800_m() {
     let (mut p, mut world, mut registry) = far_fixture();
@@ -969,7 +994,7 @@ fn host_drives_rivals_and_hands_cars_over_within_790_m_and_back_beyond_800_m() {
         (p.count(), world.ai_count(), world.ai_slot_count()),
         (1, 0, 1)
     );
-    assert_eq!(world.ai_slot(1, 100, 1).unwrap().car, None);
+    assert_eq!(world.ai_slot(1, 100, RIVAL_KEY_START).unwrap().car, None);
     assert_eq!(p.authority, vehicle::authority::Registry::default());
     // The host continues west from the car's last reported pose.
     assert_eq!(

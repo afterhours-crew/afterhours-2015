@@ -129,7 +129,14 @@ pub struct Population {
     authority: vehicle::authority::Registry,
     /// Next car spawn key.
     next: u64,
-    /// Next slot key; slots and cars are separate world namespaces.
+    /// Next slot key, from [`RIVAL_KEY_START`]. Slots and cars are separate
+    /// world namespaces, but a departing traffic cop keeps its participant as
+    /// a slot under its car key (`Players::depart_ai_vehicle`), so the slot
+    /// keys stay clear of the traffic car keys `[1, RIVAL_KEY_START)`. A
+    /// rival slot at key 1 made cop 253's departure fail `DuplicateObject`
+    /// and turned traffic off for the session (police-r12 fix0,
+    /// won-outlaw-01-surrender). A new rival slot on a departed cop's key
+    /// fails the same check in `Players::create_ai_slot`.
     slots: u64,
     /// The membership-query cohort evaluated by the last advance.
     cohort: usize,
@@ -173,7 +180,7 @@ impl Population {
             graph,
             authority: vehicle::authority::Registry::default(),
             next: RIVAL_KEY_START,
-            slots: 1,
+            slots: RIVAL_KEY_START,
             cohort: 0,
             clock: None,
             owner: None,
