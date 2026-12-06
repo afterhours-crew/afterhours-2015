@@ -96,16 +96,16 @@
 //! feedback messages are not sent. Of the fines the
 //! session leaves to its caller (`pursuit::host`) the world loop supplies
 //! the plb road query's Speeding, ExcessiveSpeeding, ObeyingSpeedLimit and
-//! WrongWayDriving, the plb's Racing poll, its drift Hooning (on the host's
-//! 1/30 s update walks), the join's CopJoin, the re-spot's Spotted and the
+//! WrongWayDriving, the plb's Racing poll, its drift, donut and burnout
+//! Hooning (on the host's 1/30 s update walks; lane-tt020 for the donut and
+//! burnout chains), the join's CopJoin, the re-spot's Spotted and the
 //! RoadblockManager's RoadblockDeploy and RoadblockSmash
 //! ([`pursuit::roadblocks`], through the tracker) and the busting meter's
-//! ResistedArrest (police-r13 fix, [`pursuit::session::Session::resisted_arrest`]);
-//! the donut and burnout Hooning are NOT MODELLED, so a pursuit's total is
-//! its remembered fines, its activation top-up, the passed offences of the
-//! client's plb calls, the road query, the drift Hooning, the Racing poll,
-//! the joins, the re-spots, the roadblocks, ResistedArrest and the periodic
-//! fines.
+//! ResistedArrest (police-r13 fix, [`pursuit::session::Session::resisted_arrest`]),
+//! so a pursuit's total is its remembered fines, its activation top-up, the
+//! passed offences of the client's plb calls, the road query, the Hooning,
+//! the Racing poll, the joins, the re-spots, the roadblocks, ResistedArrest
+//! and the periodic fines.
 //!
 //! The dispatch manager ([`pursuit::dispatch`], police-r7 trace): every
 //! live cop has an entry (S1); a cop's Cops selector 11 request naming a
@@ -262,6 +262,10 @@ struct Racer {
     plb: wire::Live,
     /// The last road-query tick.
     driven: Option<f64>,
+    /// The racer's car's last burnout control state: a report without
+    /// wheel data keeps the previous slips
+    /// (`nfs_world::scoring::burnout::Controls::from_wire`).
+    burnout: Option<nfs_world::scoring::burnout::Controls>,
 }
 
 /// The plb RpcBool selector's offence (as the session maps it in a
@@ -694,11 +698,9 @@ impl PlayerListener {
     ///   (manu plb 4319, e1026 plb 2943) with the cop facing; whether the
     ///   reporter is false there or tryStart's exclusion set (escapegamemode
     ///   channel) refuses is not traced;
-    /// - Hooning: the drift path runs on the update walks, not here
-    ///   ([`Tracker::drift_walk`] in [`Self::advance_pursuit`]); the donut
-    ///   and burnout times are not supplied (their compare-on-change rule
-    ///   and splitter impulse count are not traced; the #409 refplay's
-    ///   zero controls keep both queries off), so neither fires.
+    /// - Hooning: the drift, donut and burnout chains run on the update
+    ///   walks, not here ([`Tracker::drift_walk`] and
+    ///   [`Tracker::hooning_walk`] in [`Self::advance_pursuit`]).
     fn pursuit_world(
         &self,
         hosting: &pursuit::Hosting,
@@ -725,7 +727,6 @@ impl PlayerListener {
             speed_mps: speed,
             road,
             racing,
-            ..World::default()
         }
     }
 
@@ -1399,11 +1400,15 @@ impl PlayerListener {
                 {
                     let racer = lane.racers.entry(pursued).or_insert_with(|| {
                         let mut tracker = Tracker::new(hosting.rules.clone(), hosting.road);
+                        if let Some(hooning) = hosting.hooning {
+                            tracker = tracker.with_hooning(hooning);
+                        }
                         tracker.set_refusing(refusing(&lane.dispatch, pursued));
                         Racer {
                             tracker,
                             plb: wire::Live::default(),
                             driven: None,
+                            burnout: None,
                         }
                     });
                     let at = at.max(racer.tracker.now());
@@ -1492,6 +1497,14 @@ impl PlayerListener {
                 });
                 let at = super::scoring::walk_ms(walk) / 1000.0;
                 let events = racer.tracker.drift_walk(at, drifting);
+                tracked.extend(events.into_iter().map(|e| (pursued, e)));
+                // The plb's donut and burnout queries on the same walk.
+                let sample = car
+                    .map(|car| {
+                        super::scoring::walk_hooning(&players, car, walk, &mut racer.burnout)
+                    })
+                    .unwrap_or_default();
+                let events = racer.tracker.hooning_walk(at, sample);
                 tracked.extend(events.into_iter().map(|e| (pursued, e)));
             }
         }

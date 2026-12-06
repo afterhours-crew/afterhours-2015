@@ -818,6 +818,44 @@ pub struct PlbRoad {
     pub speed_limit_override: f32,
 }
 
+/// One of the illegalactivityplb's two query Hooning chains (EBX
+/// `gameplay/cops/illegalactivityplb`, police-r13 hooning trace §1): the
+/// query's output is CompareFloat A (`TriggerOnPropertyChange`, B =
+/// `threshold`); its `A>B` starts a self-restarting Delay of `delay`
+/// seconds and impulses `impulses` EventSplitters, as does the Delay's Out;
+/// each splitter's OnImpulse is the interface's Hooning; its `A<=B` resets
+/// the Delay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoonChain<C> {
+    pub configuration: C,
+    pub threshold: f32,
+    pub delay: f32,
+    pub impulses: u32,
+}
+
+/// The plb's donut (#30 into CompareFloat #7, four splitters) and burnout
+/// (#29 into #8, two splitters) Hooning chains.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlbHooning {
+    pub donut: HoonChain<nfs_world::scoring::donut::Configuration>,
+    pub burnout: HoonChain<nfs_world::scoring::burnout::Configuration>,
+}
+
+/// Event and port name hashes of the Hooning chains.
+mod hoon {
+    pub const HOONING: u32 = 0x7335_af43;
+    pub const ON_IMPULSE: u32 = 0xf7ce_107f;
+    pub const IMPULSE: u32 = 0x66b8_ed9e;
+    pub const GREATER: u32 = 0x0b87_bdd8;
+    pub const LESS_EQUAL: u32 = 0x7c7f_6a47;
+    pub const OUT: u32 = 0x0b87_df4b;
+    pub const IN: u32 = 0x0059_7302;
+    pub const RESET: u32 = 0x0db4_b330;
+    pub const RESTART: u32 = 0x4db6_54d2;
+    /// CompareFloat's `A` property.
+    pub const A: u32 = 0x0002_b5e4;
+}
+
 /// A heat-instance range, validated.
 pub fn heat_range(o: &Object) -> Result<HeatRange, Error> {
     if o.class != "PursuitHeatInstanceEntityData" {
@@ -928,6 +966,117 @@ impl AssetIndex {
             .iter()
             .flat_map(|r| r.categories.iter().copied())
             .collect())
+    }
+
+    /// The plb's donut and burnout Hooning chains ([`PlbHooning`]), read
+    /// from its event graph: every EventSplitter whose OnImpulse is the
+    /// interface's Hooning (the drift delays, the other Hooning sources,
+    /// are not splitters) belongs to the CompareFloat whose `A>B` impulses
+    /// it and to that compare's Delay, whose Out impulses it too; the
+    /// compare's `A` source is the query. Each chain must be complete: the
+    /// compare on property change, its `A>B` into the Delay's In and `A<=B`
+    /// into its Reset, the Delay's Out into its own Restart, splitters that
+    /// are not RunOnce.
+    pub fn pursuit_plb_hooning(&mut self) -> Result<PlbHooning, Error> {
+        use crate::graph::{Graph, Site};
+        let mut graph = Graph::new(&mut self.assets);
+        let rows = graph.read(Site::root(ghosts::ILLEGAL_ACTIVITY))?;
+        let mut interfaces = rows
+            .iter()
+            .filter(|r| r.object.class == "IllegalActivityInterfaceEntityData");
+        let (Some(interface), None) = (interfaces.next(), interfaces.next()) else {
+            return Err(bad("pursuit plb needs exactly one activity interface"));
+        };
+        // (compare, delay, splitters)
+        let mut chains: Vec<(Site, Site, u32)> = Vec::new();
+        for (splitter, event) in graph.event_sources(&interface.site, hoon::HOONING)? {
+            let object = graph.object(&splitter)?;
+            if object.class != "EventSplitterEntityData" {
+                continue;
+            }
+            if event != hoon::ON_IMPULSE
+                || !matches!(object.fields.get("RunOnce"), Some(Value::Bool(false)))
+            {
+                return Err(bad("pursuit plb hooning splitter"));
+            }
+            let (mut compare, mut delay) = (None, None);
+            for (site, event) in graph.event_sources(&splitter, hoon::IMPULSE)? {
+                match (graph.object(&site)?.class.as_str(), event) {
+                    ("CompareFloatEntityData", hoon::GREATER) if compare.is_none() => {
+                        compare = Some(site)
+                    }
+                    ("DelayEntityData", hoon::OUT) if delay.is_none() => delay = Some(site),
+                    _ => return Err(bad("pursuit plb hooning splitter source")),
+                }
+            }
+            let (Some(compare), Some(delay)) = (compare, delay) else {
+                return Err(bad("pursuit plb hooning splitter sources"));
+            };
+            match chains.iter().position(|(c, _, _)| *c == compare) {
+                Some(i) if chains[i].1 == delay => chains[i].2 += 1,
+                Some(_) => return Err(bad("pursuit plb hooning delays")),
+                None if chains.len() < 4 => chains.push((compare, delay, 1)),
+                None => return Err(bad("pursuit plb hooning chain count")),
+            }
+        }
+        let mut donut = None;
+        let mut burnout = None;
+        for (compare, delay, impulses) in chains {
+            let c = graph.object(&compare)?;
+            if !matches!(
+                c.fields.get("TriggerOnPropertyChange"),
+                Some(Value::Bool(true))
+            ) {
+                return Err(bad("pursuit plb hooning compare trigger"));
+            }
+            let threshold = float(&c, "B")?;
+            let d = graph.object(&delay)?;
+            let seconds = float(&d, "Delay")?;
+            let wired = |graph: &mut Graph<'_, _>, port: u32, from: &Site, event: u32| {
+                graph
+                    .event_sources(&delay, port)
+                    .map(|s| s.iter().any(|(site, e)| site == from && *e == event))
+            };
+            if !(wired(&mut graph, hoon::IN, &compare, hoon::GREATER)?
+                && wired(&mut graph, hoon::RESET, &compare, hoon::LESS_EQUAL)?
+                && wired(&mut graph, hoon::RESTART, &delay, hoon::OUT)?)
+                || seconds <= 0.0
+            {
+                return Err(bad("pursuit plb hooning delay wiring"));
+            }
+            let sources = graph.property_sources(&compare, hoon::A)?;
+            let [source] = sources.as_slice() else {
+                return Err(bad("pursuit plb hooning compare source"));
+            };
+            let query = graph.object(&source.site)?;
+            match (query.class.as_str(), source.port) {
+                (crate::scoring::donut::CLASS, nfs_world::scoring::donut::TIME_IN_DONUT)
+                    if donut.is_none() =>
+                {
+                    donut = Some(HoonChain {
+                        configuration: crate::scoring::donut::compile(&query)?,
+                        threshold,
+                        delay: seconds,
+                        impulses,
+                    })
+                }
+                ("RaceVehicleBurnoutQueryEntityData", nfs_world::scoring::burnout::TIME)
+                    if burnout.is_none() =>
+                {
+                    burnout = Some(HoonChain {
+                        configuration: crate::scoring::burnout::compile(&query)?,
+                        threshold,
+                        delay: seconds,
+                        impulses,
+                    })
+                }
+                _ => return Err(bad("pursuit plb hooning query")),
+            }
+        }
+        match (donut, burnout) {
+            (Some(donut), Some(burnout)) => Ok(PlbHooning { donut, burnout }),
+            _ => Err(bad("pursuit plb needs a donut and a burnout chain")),
+        }
     }
 
     /// The forced heat range of an event instance's schematic: every

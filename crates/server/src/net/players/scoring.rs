@@ -478,6 +478,54 @@ pub(in crate::net::players) fn walk_drifting(
     }
     crate::pursuit::tracker::is_drifting(vehicle.transform, vehicle.velocity)
 }
+/// The racer's measurement for the plb's donut and burnout queries on walk
+/// `tick`: the velocity, angular velocity and controls of the newest report
+/// by the walk and the pose a walk earlier, the rule every server vehicle
+/// query reads (`Vehicle::set_pose`; donut 047381f0, burnout 04736170).
+/// `burnout` holds the car's last burnout controls (a report without wheel
+/// data keeps them). An empty sample without a report by then.
+pub(in crate::net::players) fn walk_hooning(
+    players: &Players,
+    car: u16,
+    tick: u64,
+    burnout: &mut Option<nfs_world::scoring::burnout::Controls>,
+) -> crate::pursuit::tracker::HoonSample {
+    use crate::pursuit::tracker::{BurnoutSample, HoonSample};
+    let at = walk_ms(tick);
+    let Some(latest) = players.physics_at(car, at) else {
+        return HoonSample::default();
+    };
+    let Ok(mut vehicle) = Vehicle::from_physics(u32::from(car), latest) else {
+        return HoonSample::default();
+    };
+    if let Some((pose, from)) = players.keyframed_pose_at(car, at)
+        && vehicle.set_keyframed_pose(pose, from).is_err()
+    {
+        return HoonSample::default();
+    }
+    if let Ok(controls) =
+        nfs_world::scoring::burnout::Controls::from_wire(&latest.controls, *burnout)
+    {
+        *burnout = controls;
+    }
+    let [_, up, forward, _] = vehicle.transform;
+    HoonSample {
+        donut: vehicle
+            .driver
+            .map(|controls| nfs_world::scoring::donut::Sample {
+                up,
+                forward,
+                velocity: vehicle.velocity,
+                angular_velocity: vehicle.angular_velocity,
+                controls,
+            }),
+        burnout: burnout.map(|controls| BurnoutSample {
+            velocity: vehicle.velocity,
+            angular_velocity: vehicle.angular_velocity,
+            controls,
+        }),
+    }
+}
 /// The walk index due at world time `now_ms` (the last one `Clock::due`
 /// returns for it) and its time in ms.
 fn grid_at(now_ms: u64) -> (u64, f64) {

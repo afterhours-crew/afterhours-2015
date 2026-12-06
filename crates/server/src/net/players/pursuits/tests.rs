@@ -215,6 +215,7 @@ fn hosted_with(
         wire: wire::Content::new(crate::pursuit::wire::tests::ghosts()).unwrap(),
         prompt: crate::pursuit::tests::prompt_rules(),
         road: crate::pursuit::tracker::tests::road(),
+        hooning: Some(crate::pursuit::tracker::tests::plb_hooning()),
         racing: std::collections::BTreeSet::from([RACING_CATEGORY]),
         // The constructed save's main objective stands for `OutlawFMV01`.
         outlaw_threads: vec![30],
