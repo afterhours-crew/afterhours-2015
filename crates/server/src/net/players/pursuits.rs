@@ -1364,6 +1364,14 @@ impl PlayerListener {
             .into_iter()
             .map(|cop| (cop, PoliceGoals::Resume))
             .collect();
+        for (cop, _) in &dispatch_goals {
+            let at = cop_poses.get(cop).map(|p| p.0);
+            tracing::info!(
+                cop,
+                ?at,
+                "soft chase released: its racer gone or beyond 800 m"
+            );
+        }
         let refusing = |dispatch: &pursuit::dispatch::Dispatch, pursued: u16| -> BTreeSet<u16> {
             let Some(&racer) = positions.get(&pursued) else {
                 return BTreeSet::new();
