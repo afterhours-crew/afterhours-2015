@@ -175,9 +175,13 @@ pub struct PursuitResult {
     pub created: f64,
     pub activated: Option<f64>,
     pub ended: f64,
-    /// RoadblockSmash fines of this pursuit (inferred to be the chapter's
-    /// smashed-roadblock count, field 585783473: MRO ep3 escaped with two
-    /// and completed `Run 2 roadblocks`).
+    /// RoadblockSmash fines of this pursuit, the chapter's smashed-roadblock
+    /// count: field 585783473 (0x22ea58b1) is the action-14 entry of the
+    /// client's per-action field table (keys 0-19 = the fine actions,
+    /// built at 0x1445fab77-0x1445fb11d, `[rbp+0x58] = 0xe` with `r9d =
+    /// 0x22ea58b1`). MRO ep3 escaped with two and completed `Run 2
+    /// roadblocks`. Whether a refused fine counts is not traced (the
+    /// table's reader).
     pub roadblocks: u32,
     /// The heat at the end (field 16).
     pub heat: usize,
@@ -904,6 +908,7 @@ pub mod bust;
 pub mod chase;
 pub mod dispatch;
 pub mod host;
+pub mod roadblocks;
 pub mod session;
 pub mod tracker;
 pub mod wire;
@@ -929,6 +934,10 @@ pub struct Hosting {
     /// The cop pool's spawn slots (`AssetIndex::cop_slots`; police-r12
     /// trace item 2): the traffic population places its cops there.
     pub cop_slots: Arc<nfs_content::pursuit::slots::CopSlots>,
+    /// The RoadblockManager's settings and roadblocks
+    /// (`AssetIndex::roadblocks`; police-r13 roadblocks trace): None hosts
+    /// no roadblocks.
+    pub roadblocks: Option<Arc<nfs_content::pursuit::roadblocks::Roadblocks>>,
 }
 impl Hosting {
     pub fn prepare(
@@ -942,6 +951,7 @@ impl Hosting {
         let wire = wire::Content::new(index.pursuit_ghosts()?)
             .map_err(|e| nfs_content::Error::Content(format!("pursuit ghosts: {e:?}")))?;
         let cop_slots = Arc::new(index.cop_slots()?);
+        let roadblocks = Some(Arc::new(index.roadblocks()?));
         Ok(Self {
             rules,
             timings,
@@ -954,6 +964,7 @@ impl Hosting {
             outlaw_threads: OUTLAW_THREAD_COMPLETIONS.to_vec(),
             wire,
             cop_slots,
+            roadblocks,
         })
     }
 }

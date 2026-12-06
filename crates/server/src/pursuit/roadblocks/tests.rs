@@ -1,0 +1,667 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use super::*;
+use nfs_content::pursuit::roadblocks::{District, HEATS, Settings};
+
+mod mro_ep3;
+
+const STATIC: [f32; HEATS] = [0., 0., 0., 0., 0., 0.2, 0.4, 0.6, 0.8, 1., 1.];
+const SMASHABLE: [f32; HEATS] = [0., 0., 0., 0., 0.4, 0.5, 0.6, 0.8, 1., 1., 1.];
+const SPIKESTRIP: [f32; HEATS] = [0., 0., 0., 0., 0., 0., 0., 0.3, 0.6, 1., 1.];
+const STAGGERED: [f32; HEATS] = [0., 0., 0., 0., 0., 0., 0., 0., 0.9, 1., 1.];
+const SUPER_STATIC: [f32; HEATS] = [0., 0., 0., 0., 0., 0., 0., 0., 1., 1., 1.];
+
+/// The installed manager's settings (copsinstanceprefab #4).
+fn settings() -> Settings {
+    Settings {
+        update_period: 5.,
+        min_distance: 100.,
+        max_distance: 600.,
+        despawn_timeout: 15.,
+        probability: [SMASHABLE, STATIC, SUPER_STATIC, STAGGERED, SPIKESTRIP],
+    }
+}
+
+fn block(serializer: usize, kind: Kind, centre: [f32; 3], forward: [f32; 3]) -> Roadblock {
+    Roadblock {
+        serializer,
+        kind,
+        use_facing: false,
+        centre,
+        forward,
+        radius_squared: 100.,
+    }
+}
+
+fn content(roadblocks: Vec<Roadblock>) -> Arc<Roadblocks> {
+    Arc::new(Roadblocks {
+        settings: settings(),
+        districts: vec![District {
+            name: "D1_Cops".into(),
+            scene: 1,
+            roadblocks,
+        }],
+    })
+}
+
+fn racer(id: u16, position: [f32; 3], forward: [f32; 3]) -> Racer {
+    Racer {
+        id,
+        position,
+        forward,
+    }
+}
+
+const AHEAD: [f32; 3] = [0., 0., 1.];
+
+fn fines(events: &[Event], action: Action) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, Event::Fine { action: a, .. } if *a == action))
+        .count()
+}
+fn states(events: &[Event]) -> Vec<(usize, u32)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::State {
+                serializer, state, ..
+            } => Some((*serializer, *state)),
+            Event::Fine { .. } => None,
+        })
+        .collect()
+}
+
+/// The generator is the minimal standard `s * 630360016 mod (2^31 - 1)`
+/// (24112 * 26143), its draw the state's top 24 bits plus one over 2^24.
+#[test]
+fn the_generator_is_the_traced_lehmer_step_and_draw() {
+    const M: u64 = 0x7fff_ffff;
+    for seed in [SEED, 1, 0x7fff_fffe, 0x4000_0000, 0x0001_0000] {
+        let mut r = Random::seeded(seed);
+        let mut s = u64::from(seed);
+        for _ in 0..20_000 {
+            s = s * 630_360_016 % M;
+            let u = r.draw();
+            assert_eq!(u64::from(r.state()), s, "seed {seed:#x}");
+            assert_eq!(u, ((((s as u32) | 0x80) >> 7) + 1) as f32 / 16_777_216.);
+            assert!(u > 0. && u <= 1.);
+        }
+    }
+    assert_eq!(Random::seeded(0).state(), 1);
+    assert_eq!(Random::seeded(0x8000_0005).state(), 5);
+    assert_eq!(Random::default().state(), SEED);
+}
+
+/// The smash test crosses the plane either way within the radius; a
+/// segment on one side, along the plane or outside the radius does not.
+#[test]
+fn a_crossing_is_a_side_change_within_the_radius() {
+    let rb = block(1, Kind::Smashable, [0., 0., 0.], AHEAD);
+    assert!(crosses(&rb, [0., 0., 1.], [0., 0., -1.]));
+    assert!(crosses(&rb, [3., 0., -1.], [3., 0., 1.]));
+    assert!(!crosses(&rb, [11., 0., 1.], [11., 0., -1.]));
+    assert!(!crosses(&rb, [0., 0., 2.], [0., 0., 1.]));
+    assert!(!crosses(&rb, [0., 0., 0.], [1., 0., 0.]));
+    // The meeting point, not the end: a long diagonal crossing at x = 5.
+    assert!(crosses(&rb, [-45., 0., 5.], [55., 0., -5.]));
+}
+
+/// The deploy check: facing (when used), MaxDistanceToPlayer and the cone
+/// `cosf(4.18879)` (-0.5, the racer heading within 120 degrees of the
+/// roadblock).
+#[test]
+fn a_roadblock_deploys_ahead_within_max_distance() {
+    assert!((cosf(f32::from_bits(CONE_ANGLE)) + 0.5).abs() < 1e-5);
+    let mut rb = block(1, Kind::Static, [0., 0., 100.], AHEAD);
+    rb.use_facing = true;
+    // Behind its forward: refused when facing is used.
+    assert!(!deployable(&rb, &racer(1, [0.; 3], AHEAD), 600.));
+    rb.use_facing = false;
+    assert!(deployable(&rb, &racer(1, [0.; 3], AHEAD), 600.));
+    rb.use_facing = true;
+    let front = [0., 0., 200.];
+    assert!(deployable(&rb, &racer(1, front, [0., 0., -1.]), 600.));
+    assert!(deployable(&rb, &racer(1, front, [1., 0., 0.]), 600.));
+    assert!(!deployable(&rb, &racer(1, front, AHEAD), 600.));
+    assert!(!deployable(
+        &rb,
+        &racer(1, [0., 0., 701.], [0., 0., -1.]),
+        600.
+    ));
+    assert!(deployable(
+        &rb,
+        &racer(1, [0., 0., 700.], [0., 0., -1.]),
+        600.
+    ));
+}
+
+/// `1 - (1 - p)^0.1` for Smashable, Static and Spikestrip, `p` for the
+/// others.
+#[test]
+fn the_roll_probability_follows_the_kind() {
+    let smash = deploy_probability(Kind::Smashable, 0.4);
+    assert!(
+        (smash - (1. - 0.6f64.powf(0.1)) as f32).abs() < 1e-6,
+        "{smash}"
+    );
+    assert_eq!(deploy_probability(Kind::Static, 0.), 0.);
+    assert_eq!(deploy_probability(Kind::Spikestrip, 1.), 1.);
+    assert_eq!(deploy_probability(Kind::SuperStatic, 0.9), 0.9);
+    assert_eq!(deploy_probability(Kind::Staggered, 0.9), 0.9);
+}
+
+/// Frames every 0.25 s from `from` while `step` gives the racer's pose.
+fn run(
+    manager: &mut Manager,
+    times: impl Iterator<Item = f64>,
+    mut pose: impl FnMut(f64) -> Vec<Racer>,
+    mut roll: impl FnMut(&Candidate) -> bool,
+) -> Vec<(f64, Event)> {
+    let mut out = Vec::new();
+    for t in times {
+        let players = pose(t);
+        for e in manager.frame_with(t, &players, |_, c| roll(c)) {
+            out.push((t, e));
+        }
+    }
+    out
+}
+fn quarters(from: f64, to: f64) -> impl Iterator<Item = f64> {
+    (0..)
+        .map(move |n| from + f64::from(n) * 0.25)
+        .take_while(move |&t| t <= to)
+}
+
+/// A scan runs every `UpdatePeriod * 0.1` s of frame time; an entry with a
+/// player within MinDistanceToPlayer is not offered; each candidate carries
+/// the probability of its kind at the record's heat.
+#[test]
+fn the_scan_runs_every_half_second_and_skips_near_players() {
+    let mut m = Manager::new(content(vec![block(
+        7,
+        Kind::Smashable,
+        [0., 0., 300.],
+        AHEAD,
+    )]));
+    m.record(1, 4, [0.; 3]);
+    let mut seen = Vec::new();
+    run(
+        &mut m,
+        quarters(0., 2.),
+        |_| vec![racer(1, [0.; 3], AHEAD)],
+        |c| {
+            seen.push((c.now, c.serializer, c.heat, c.p));
+            false
+        },
+    );
+    let p = deploy_probability(Kind::Smashable, 0.4);
+    assert_eq!(seen, [0.5, 1., 1.5, 2.].map(|t| (t, 7, 4, p)).to_vec());
+    // Within 100 m: no candidate.
+    let mut m = Manager::new(content(vec![block(
+        7,
+        Kind::Smashable,
+        [0., 0., 99.],
+        AHEAD,
+    )]));
+    m.record(1, 4, [0.; 3]);
+    let events = run(
+        &mut m,
+        quarters(0., 2.),
+        |_| vec![racer(1, [0.; 3], AHEAD)],
+        |_| panic!("offered"),
+    );
+    assert!(events.is_empty());
+}
+
+/// The traced roll: no deploy where the heat's probability is zero, a
+/// deploy at the first scan where it is one.
+#[test]
+fn the_traced_roll_reads_the_heat_index() {
+    let rb = block(7, Kind::Smashable, [0., 0., 300.], AHEAD);
+    let players = [racer(1, [0.; 3], AHEAD)];
+    let mut cold = Manager::new(content(vec![rb.clone()]));
+    cold.record(1, 3, [0.; 3]);
+    for t in quarters(0., 60.) {
+        assert!(cold.frame(t, &players).is_empty());
+    }
+    let mut hot = Manager::new(content(vec![rb]));
+    hot.record(1, 10, [0.; 3]);
+    let mut events = Vec::new();
+    for t in quarters(0., 0.5) {
+        events.extend(hot.frame(t, &players));
+    }
+    assert_eq!(states(&events), [(7, DEPLOYED)]);
+    assert_eq!(fines(&events, Action::RoadblockDeploy), 1);
+}
+
+/// The first successful roll ends the record loop for the entry; a failed
+/// roll goes on to the next record.
+#[test]
+fn the_first_successful_roll_ends_the_record_loop() {
+    let players = || vec![racer(1, [0.; 3], AHEAD), racer(2, [5., 0., 0.], AHEAD)];
+    for (result, rolls) in [(true, 1), (false, 2)] {
+        let mut m = Manager::new(content(vec![block(
+            7,
+            Kind::Smashable,
+            [0., 0., 300.],
+            AHEAD,
+        )]));
+        m.record(1, 4, [0.; 3]);
+        m.record(2, 4, [5., 0., 0.]);
+        let mut n = 0;
+        run(
+            &mut m,
+            quarters(0., 0.5),
+            |_| players(),
+            |_| {
+                n += 1;
+                result
+            },
+        );
+        assert_eq!(n, rolls);
+    }
+}
+
+/// A deploy sends state 2 and charges RoadblockDeploy once per record and
+/// entry (rec+0x40): a later re-deploy of the same entry is not charged.
+/// A racer beyond MaxDistanceToPlayer loses the entry (removal queued at
+/// the scan, state 1 at the next frame with no player within Min).
+#[test]
+fn a_deploy_is_fined_once_per_record_and_entry() {
+    let mut m = Manager::new(content(vec![block(
+        7,
+        Kind::Smashable,
+        [0., 0., 300.],
+        AHEAD,
+    )]));
+    m.record(1, 4, [0.; 3]);
+    // At z = 0 until 1 s, then 50 m back per frame to z = -400 (700 m
+    // away), then back to z = 0.
+    let z = |t: f64| {
+        if t <= 1. {
+            0.
+        } else if t <= 3. {
+            -50. * ((t - 1.) / 0.25) as f32
+        } else {
+            (-400. + 50. * ((t - 3.) / 0.25) as f32).min(0.)
+        }
+    };
+    let events = run(
+        &mut m,
+        quarters(0., 6.),
+        |t| vec![racer(1, [0., 0., z(t)], AHEAD)],
+        |_| true,
+    );
+    let at = |state: u32| -> Vec<f64> {
+        events
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::State { state: s, .. } if *s == state))
+            .map(|(t, _)| *t)
+            .collect()
+    };
+    // Deployed at 0.5; z = -300 (600 m, not within) at the 2.5 scan queues
+    // the removal, state 1 at the next frame; deployed again at the first
+    // scan within 600 m (z = -300 at 3.5, `<=` for the deploy).
+    assert_eq!(at(DEPLOYED), [0.5, 3.5]);
+    assert_eq!(at(REMOVED), [2.75]);
+    let deploys: Vec<f64> = events
+        .iter()
+        .filter(|(_, e)| {
+            matches!(
+                e,
+                Event::Fine {
+                    action: Action::RoadblockDeploy,
+                    ..
+                }
+            )
+        })
+        .map(|(t, _)| *t)
+        .collect();
+    assert_eq!(deploys, [0.5]);
+    assert_eq!(m.deploys(1), Some(1));
+    assert_eq!(m.state(0, 7), Some(DEPLOYED));
+}
+
+/// RoadblockSmash: a deployed Smashable whose plane the record's segment
+/// crosses within its radius, once per record and entry (rec+0x78, filled
+/// whatever the tracker then decides); a roadblock not deployed, or not
+/// Smashable, charges nothing.
+#[test]
+fn a_smash_is_fined_once_per_record_and_deployed_smashable() {
+    let roadblocks = vec![
+        block(7, Kind::Smashable, [0., 0., 300.], AHEAD),
+        block(9, Kind::Static, [0., 0., 310.], AHEAD),
+        block(11, Kind::Smashable, [0., 0., 320.], AHEAD),
+    ];
+    let mut m = Manager::new(content(roadblocks));
+    m.record(1, 4, [0.; 3]);
+    // Deploy 7 and 9 at 0.5 (11 refused), then drive through all three at
+    // 50 m per frame and back.
+    let z = |t: f64| {
+        let n = ((t - 0.5) / 0.25).max(0.) as f32;
+        if n <= 8. {
+            25. + 50. * n
+        } else {
+            425. - 50. * (n - 8.)
+        }
+    };
+    let events = run(
+        &mut m,
+        quarters(0., 4.),
+        |t| vec![racer(1, [0., 0., z(t)], AHEAD)],
+        |c| c.now == 0.5 && c.serializer != 11,
+    );
+    let smashes: Vec<(f64, usize)> = events
+        .iter()
+        .filter_map(|(t, e)| match e {
+            Event::Fine {
+                action: Action::RoadblockSmash,
+                entry,
+                ..
+            } => Some((*t, *entry)),
+            _ => None,
+        })
+        .collect();
+    // z 275 -> 325 at 2.0 crosses 7 (and 9, 11): one fine, for 7.
+    assert_eq!(smashes, [(2.0, 0)]);
+    assert_eq!(m.entry(0), Some((0, 7)));
+}
+
+/// A move of more than 100 m in one frame starts the 3 s teleport timer:
+/// the record keeps no entry until it runs out, so the scan queues the
+/// removal of a deployed entry no player is within Min of.
+#[test]
+fn a_teleport_drops_the_deployed_entries_for_three_seconds() {
+    let mut m = Manager::new(content(vec![block(
+        7,
+        Kind::Smashable,
+        [0., 0., 300.],
+        AHEAD,
+    )]));
+    m.record(1, 4, [0.; 3]);
+    let z = |t: f64| if t < 0.75 { 0. } else { 150. };
+    let events = run(
+        &mut m,
+        quarters(0., 1.5),
+        |t| vec![racer(1, [0., 0., z(t)], AHEAD)],
+        |c| c.now == 0.5,
+    );
+    assert_eq!(
+        events
+            .iter()
+            .map(|(t, e)| (*t, states(&[*e])))
+            .collect::<Vec<_>>(),
+        [
+            (0.5, vec![(7, DEPLOYED)]),
+            (0.5, vec![]),
+            (1.25, vec![(7, REMOVED)])
+        ]
+    );
+    // Without the jump (50 m per frame) the entry stays.
+    let mut m = Manager::new(content(vec![block(
+        7,
+        Kind::Smashable,
+        [0., 0., 300.],
+        AHEAD,
+    )]));
+    m.record(1, 4, [0.; 3]);
+    let events = run(
+        &mut m,
+        quarters(0., 1.5),
+        |t| vec![racer(1, [0., 0., if t < 0.75 { 0. } else { 50. }], AHEAD)],
+        |c| c.now == 0.5,
+    );
+    assert_eq!(
+        states(&events.iter().map(|e| e.1).collect::<Vec<_>>()),
+        [(7, DEPLOYED)]
+    );
+}
+
+/// A queued removal waits while any player is within Min of the roadblock;
+/// the collision handler's removal goes at its DespawnTimeout deadline
+/// regardless.
+#[test]
+fn a_removal_waits_for_players_within_min_distance() {
+    let rb = block(7, Kind::Smashable, [0., 0., 300.], AHEAD);
+    let mut m = Manager::new(content(vec![rb]));
+    m.record(1, 4, [0.; 3]);
+    // Racer 1 (the record) leaves beyond 600 m by teleport; player 2 (no
+    // record) stands 50 m from the roadblock from 0.75 s (after the deploy)
+    // until 3 s.
+    let events = run(
+        &mut m,
+        quarters(0., 4.),
+        |t| {
+            let mut v = vec![racer(1, [0., 0., if t < 1. { 0. } else { -1000. }], AHEAD)];
+            if (0.75..3.).contains(&t) {
+                v.push(racer(2, [0., 0., 250.], AHEAD));
+            }
+            v
+        },
+        |c| c.now == 0.5 && c.racer == 1,
+    );
+    let removed: Vec<f64> = events
+        .iter()
+        .filter(|(_, e)| matches!(e, Event::State { state: REMOVED, .. }))
+        .map(|(t, _)| *t)
+        .collect();
+    assert_eq!(removed, [3.]);
+    // The collision handler: state 3, removed after 15 s with a player
+    // standing by.
+    let mut m = Manager::new(content(vec![block(
+        7,
+        Kind::Smashable,
+        [0., 0., 300.],
+        AHEAD,
+    )]));
+    m.record(1, 4, [0., 0., 250.]);
+    let near = |_: f64| vec![racer(1, [0., 0., 250.], AHEAD)];
+    assert!(run(&mut m, quarters(0., 1.), near, |_| false).is_empty());
+    assert_eq!(states(&m.collision(0, 1.)), [(7, SMASHED)]);
+    let events = run(&mut m, quarters(1.25, 17.), near, |_| false);
+    assert_eq!(
+        events
+            .iter()
+            .map(|(t, e)| (*t, states(&[*e])))
+            .collect::<Vec<_>>(),
+        [(16.25, vec![(7, REMOVED)])]
+    );
+}
+
+/// With no player the update does nothing (INFERRED) and its records go
+/// with their pursuit.
+#[test]
+fn no_player_no_update() {
+    let mut m = Manager::new(content(vec![block(
+        7,
+        Kind::Smashable,
+        [0., 0., 300.],
+        AHEAD,
+    )]));
+    m.record(1, 10, [0.; 3]);
+    for t in quarters(0., 2.) {
+        assert!(m.frame(t, &[]).is_empty());
+    }
+    assert_eq!(m.records().collect::<Vec<_>>(), [1]);
+    m.remove_record(1);
+    assert_eq!(m.records().count(), 0);
+    assert_eq!(m.deploys(1), None);
+}
+
+/// The racer's client poses of an episode (`pursuit-poses-v1`): seconds,
+/// position and forward (rotation row 2).
+fn racer_poses(path: &std::path::Path, participant: &str) -> Vec<(f64, [f32; 3], [f32; 3])> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines = text.lines().filter(|l| !l.starts_with('#'));
+    let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
+    let col = |name: &str| header.iter().position(|h| *h == name).unwrap();
+    let (t, src, sim, role, part) = (
+        col("t_ms"),
+        col("src"),
+        col("sim"),
+        col("role"),
+        col("participant"),
+    );
+    let p = col("px");
+    let q = col("qx");
+    lines
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .filter(|f| {
+            f[src] == "client" && f[sim] == "client" && f[role] == "racer" && f[part] == participant
+        })
+        .map(|f| {
+            let v = |n: usize| f[n].parse::<f32>().unwrap();
+            let (x, y, z, w) = (v(q), v(q + 1), v(q + 2), v(q + 3));
+            let forward = [
+                2. * (x * z + w * y),
+                2. * (y * z - w * x),
+                1. - 2. * (x * x + y * y),
+            ];
+            let seconds = f[t].parse::<f64>().unwrap() / 1000.;
+            (seconds, [v(p), v(p + 1), v(p + 2)], forward)
+        })
+        .collect()
+}
+
+/// MRO ep3 from the replayed client poses of racer 377 (grounding
+/// `police/poses/mro-ep3.tsv`, `NFS_POLICE_POSES` its folder) and the
+/// installed roadblocks (`AFTERHOURS_GAME_DIR`), one frame per client pose,
+/// the record at the heat of the running total (the official host's fines
+/// other than 13 and 14, plus ours). The roll is the official schedule
+/// keyed by serializer (the generator's state is the session's history,
+/// not this episode's): each official deploy must be offered as a
+/// candidate within its tick, at a non-zero probability. Expected, from the
+/// official host: the 11 RoadblockDeploy fines, the RoadblockSmash fines of
+/// D2 87 (crossing 2714.19, fine row 2714.269) and D2 85 (2728.66, row
+/// 2728.770) and none for D2 87's crossing at 2608.96 before its deploy,
+/// heat 4 -> 5 -> 6 at 2593.268, 2655.267 and 2728.770, and the official
+/// removals.
+#[test]
+fn mro_ep3_roadblocks_from_the_replayed_poses() {
+    use mro_ep3::*;
+    let (Some(dir), Some(poses)) = (
+        nfs_content::installed_fixture::game_dir(),
+        std::env::var_os("NFS_POLICE_POSES"),
+    ) else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR and NFS_POLICE_POSES");
+        return;
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let content = Arc::new(index.roadblocks().unwrap());
+    let rules = crate::pursuit::tests::rules();
+    let samples = racer_poses(&std::path::Path::new(&poses).join("mro-ep3.tsv"), "377");
+    assert!(samples.len() > 5000, "{}", samples.len());
+    // The poses run past the mode's deletion.
+    assert!(samples.last().unwrap().0 > DELETED);
+    let official: Vec<(f64, usize)> = ROADBLOCK_RPCS
+        .iter()
+        .filter(|r| r.3 == DEPLOYED)
+        .map(|r| (r.0, r.2))
+        .collect();
+    assert_eq!(official.len(), 11);
+    let mut used = vec![false; official.len()];
+    let mut deploy_amounts = FINES.iter().filter(|f| f.1 == 13).map(|f| i64::from(f.2));
+    let smash_amount = i64::from(rules.fine(Action::RoadblockSmash).amount);
+    let mut others = FINES.iter().filter(|f| f.1 != 13 && f.1 != 14).peekable();
+    let mut total = SNAPSHOT_TOTAL;
+    let mut heats = vec![(CREATED, 0usize)];
+    let mut manager = Manager::new(content);
+    let (mut deploys, mut smashes, mut states) = (Vec::new(), Vec::new(), Vec::new());
+    for &(t, position, forward) in &samples {
+        while let Some(f) = others.next_if(|f| f.0 <= t) {
+            total += i64::from(f.2);
+        }
+        let heat = rules.heat(total);
+        if (CREATED..OUTCOME).contains(&t) {
+            manager.record(377, heat, position);
+        } else {
+            manager.remove_record(377);
+        }
+        let events = manager.frame_with(t, &[racer(377, position, forward)], |_, c| {
+            if c.p <= 0. || c.district != 1 {
+                return false;
+            }
+            let hit = official.iter().enumerate().position(|(n, &(at, ser))| {
+                !used[n] && ser == c.serializer && (at - c.now).abs() <= 0.6
+            });
+            hit.inspect(|&n| used[n] = true).is_some()
+        });
+        for e in events {
+            match e {
+                Event::State {
+                    district,
+                    serializer,
+                    state,
+                } => states.push((t, district, serializer, state)),
+                Event::Fine { action, entry, .. } => {
+                    let (_, serializer) = manager.entry(entry).unwrap();
+                    if action == Action::RoadblockDeploy {
+                        total += deploy_amounts.next().unwrap();
+                        deploys.push((t, serializer));
+                    } else {
+                        total += smash_amount;
+                        smashes.push((t, serializer));
+                    }
+                }
+            }
+        }
+        let heat = rules.heat(total);
+        if heat != heats.last().unwrap().1 && t >= CREATED {
+            heats.push((t, heat));
+        }
+    }
+    eprintln!("deploys {deploys:?}");
+    eprintln!("smashes {smashes:?}");
+    eprintln!("heats {heats:?}");
+    eprintln!("states {states:?}");
+    // Every official deploy offered within its tick, in order.
+    assert_eq!(used, vec![true; 11], "{deploys:?}");
+    assert_eq!(deploys.len(), 11);
+    for (&(t, ser), &(at, official_ser)) in deploys.iter().zip(&official) {
+        assert_eq!(ser, official_ser);
+        assert!((t - at).abs() <= 0.6, "deploy {ser} at {t} (official {at})");
+    }
+    // The two smashes, each just before its official fine row.
+    assert_eq!(smashes.len(), 2, "{smashes:?}");
+    for (&(t, ser), (at, official_ser)) in smashes.iter().zip([(2714.269, 87), (2728.770, 85)]) {
+        assert_eq!(ser, official_ser);
+        assert!(
+            t <= at && at - t <= 0.2,
+            "smash {ser} at {t} (official row {at})"
+        );
+    }
+    // Heat 4 -> 5 -> 6 with the official steps.
+    let steps: Vec<usize> = heats.iter().map(|h| h.1).collect();
+    assert_eq!(steps, HEAT.map(|h| h.1), "{heats:?}");
+    for &(at, heat) in &HEAT[3..] {
+        let t = heats.iter().find(|h| h.1 == heat).unwrap().0;
+        assert!((t - at).abs() <= 0.25, "heat {heat} at {t} (official {at})");
+    }
+    // The removals of the 11 deployed entries, each within a scan of the
+    // official one.
+    let removals: Vec<(f64, usize)> = states
+        .iter()
+        .filter(|s| s.3 == REMOVED)
+        .map(|s| (s.0, s.2))
+        .collect();
+    let expected: Vec<(f64, usize)> = ROADBLOCK_RPCS
+        .iter()
+        .filter(|r| r.3 == REMOVED && r.0 > 2590.)
+        .map(|r| (r.0, r.2))
+        .collect();
+    assert_eq!(removals.len(), expected.len(), "{removals:?}");
+    for (at, ser) in expected {
+        let t = removals.iter().find(|r| r.1 == ser).map(|r| r.0);
+        assert!(
+            t.is_some_and(|t| (t - at).abs() <= 0.6),
+            "removal {ser}: {t:?} (official {at})"
+        );
+    }
+}

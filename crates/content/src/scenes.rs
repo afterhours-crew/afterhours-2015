@@ -266,6 +266,10 @@ struct Walk<'a> {
     launchers: Vec<usize>,
     level_references: Vec<String>,
     instances: Option<Vec<Instance>>,
+    /// Each recorded instance's parent ([`Parent`]), when recording.
+    parents: Vec<Parent>,
+    /// The recorded instances whose composition field is being walked.
+    stack: Vec<(usize, bool)>,
 }
 
 impl Walk<'_> {
@@ -294,12 +298,14 @@ impl Walk<'_> {
                 object.class
             ))
         })?;
+        let me = self.instances.as_ref().map(Vec::len);
         if let Some(instances) = &mut self.instances {
             instances.push(Instance {
                 asset: asset.to_owned(),
                 index,
                 serializer: kind.map(|_| self.kinds.len()),
             });
+            self.parents.push(self.stack.last().copied());
         }
         if let Some(kind) = kind {
             if self.kinds.len() >= MAX_SERIALIZERS {
@@ -330,6 +336,9 @@ impl Walk<'_> {
         // construction edges and must not contribute additional instances.
         for field in ["Objects", "Object", "Components", "Blueprint"] {
             if let Some(value) = object.fields.get(field) {
+                if let Some(me) = me {
+                    self.stack.push((me, field == "Blueprint"));
+                }
                 match value {
                     Value::Pointer(pointer) => self.edge(asset, *pointer, depth)?,
                     Value::Array(values) => {
@@ -347,6 +356,9 @@ impl Walk<'_> {
                         }
                     }
                     _ => return Err(Error::Content(format!("non-pointer scene field {field}"))),
+                }
+                if me.is_some() {
+                    self.stack.pop();
                 }
             }
         }
@@ -372,6 +384,23 @@ pub(crate) fn construct(
     name: &str,
     record_instances: bool,
 ) -> Result<(Scene, Vec<Instance>), Error> {
+    let (scene, instances, _) = construct_tree(assets, rules, name, record_instances)?;
+    Ok((scene, instances))
+}
+
+/// A recorded instance's parent in the walk: the instance whose composition
+/// field reached it, and whether that field was its `Blueprint` (the parent
+/// then is a reference whose `BlueprintTransform` places the child). `None`
+/// for the root.
+pub(crate) type Parent = Option<(usize, bool)>;
+
+/// [`construct`] with each recorded instance's [`Parent`], in the same order.
+pub(crate) fn construct_tree(
+    assets: &mut Assets,
+    rules: &Rules,
+    name: &str,
+    record_instances: bool,
+) -> Result<(Scene, Vec<Instance>, Vec<Parent>), Error> {
     let name = name.to_lowercase();
     let root = match assets.objects(&name)?.first().map(|o| o.class.as_str()) {
         Some("LevelData") => true,
@@ -387,6 +416,8 @@ pub(crate) fn construct(
         launchers: Vec::new(),
         level_references: Vec::new(),
         instances: record_instances.then(Vec::new),
+        parents: Vec::new(),
+        stack: Vec::new(),
     };
     walk.visit(&name, 0, 0)?;
     Ok((
@@ -397,6 +428,7 @@ pub(crate) fn construct(
             level_references: walk.level_references,
         },
         walk.instances.unwrap_or_default(),
+        walk.parents,
     ))
 }
 
