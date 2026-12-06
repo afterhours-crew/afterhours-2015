@@ -68,6 +68,16 @@ pub(crate) const RIVAL_KEY_START: u64 = 1 << 40;
 /// ([`crate::pursuit::dispatch`] S6, [`Population::set_despawnable`]), or
 /// with every car when the player leaves the world.
 ///
+/// DIVERGENCE (CONSTRUCTED): a cop S6 despawns while a live pursuit's ghost
+/// names it ([`Population::hold_cops`]) keeps its car, because our removal
+/// deletes the participant the ghost names, but its slot counts as free and
+/// is refilled. Officially such a cop loses its actor and vehicle and keeps
+/// only its participant (drag ep4's creation cop 4046: vehicle deleted at
+/// +61.697 s, participant at the mode's end), and the pool refills the
+/// slot. Before (police-r11 fix0 run 1) the plb, which names every live cop,
+/// held all three server cops for the whole of drag ep4, the pool never
+/// placed a fourth, and 1,353 of the fixture's inputs had no server cop.
+///
 /// DIVERGENCE (a stand-in, not the official cop): the pool's cops are cars
 /// of the traffic Crown Victoria bundle below, which the server already
 /// registers and delegates, with the cop signature. Officially every cop
@@ -370,6 +380,9 @@ impl Population {
             .map(|(&key, _)| key)
             .collect();
         for key in retire {
+            if let Some(cop) = next.cars.get(&key).and_then(|car| car.cop) {
+                tracing::info!(cop, despawn = self.despawn.contains(&cop), "cop retired");
+            }
             next.remove(&mut world, connection, persona, key, &mut changes)?;
         }
         next.timers.retain(|id, _| ids.contains(id));
@@ -432,8 +445,13 @@ impl Population {
         // The cop pool (module docs): a free slot is filled by one cop per
         // advance, at the first candidate from a random start that lies
         // outside every human's 400 m view; with none, the slot stays empty
-        // until a later advance.
-        let live_cops = next.cars.values().filter(|car| car.cop.is_some()).count();
+        // until a later advance. A cop S6 despawns but a pursuit holds
+        // keeps its car and leaves its slot (module docs).
+        let live_cops = next
+            .cars
+            .values()
+            .filter(|car| car.cop.is_some_and(|cop| !self.despawn.contains(&cop)))
+            .count();
         if live_cops < COP_POOL
             && changes.spawned.is_none()
             && next.cars.len() < MAX_CARS
@@ -455,6 +473,7 @@ impl Population {
                     },
                     cop: true,
                 };
+                tracing::info!(live_cops, at = ?candidate.position, "cop pool slot filled");
                 next.spawn(
                     &mut world,
                     connection,

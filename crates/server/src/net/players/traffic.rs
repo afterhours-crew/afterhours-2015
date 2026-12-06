@@ -164,6 +164,22 @@ impl PlayerListener {
             .map(|(cop, at, _)| (cop, at))
             .collect();
         population.set_despawnable(self.pursuit_despawnable_cops(&cops, &humans));
+        if now_ms % 1000 < 50 && !cops.is_empty() {
+            // Once a world second: each live cop's distance to the nearest
+            // human, its pursuit hold and its dispatch entry.
+            let rows: Vec<_> = cops
+                .iter()
+                .map(|&(cop, at)| {
+                    let near = humans
+                        .iter()
+                        .map(|&h| crate::pursuit::dispatch::horizontal(h, at))
+                        .fold(f32::INFINITY, f32::min);
+                    let entry = self.pursuit_cop_entry(cop).map(|e| (e.state, e.holds));
+                    (cop, near.round() as i32, held.contains(&cop), entry)
+                })
+                .collect();
+            tracing::debug!(now_ms, ?rows, "cop pool state");
+        }
         population.hold_cops(held);
         let mut players = self.players.clone();
         let changes = population.advance(

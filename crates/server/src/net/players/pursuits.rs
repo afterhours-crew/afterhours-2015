@@ -110,10 +110,16 @@
 //! CopTakedown (S3, the tracker's refusing set, set each tick and at the
 //! racer's first sighting); a soft chase whose racer's car is gone or more
 //! than 800 m from the cop is released to the wander pair (S4); the mode's
-//! creation and CopMaps hold their cops and its end releases them (S5).
+//! creation and CopMaps hold their cops, and a ChaseInterface drop or its
+//! end releases them (S5; the drop's release is the host's selector 46
+//! method 1 naming the dropped cop in the drop's row or up to 0.2 s later,
+//! taken here in the drop's tick: drag ep4's 10 drops,
+//! rows 76509, 78254, 78308, 78455, 87847 (two), 92515, 95119, 96415,
+//! 110238, 114347, `police-r4-trace/cop-rows/pursuit-tl/pursuit-tl-outlaw-drag.tsv`).
 //! A released cop with no holds 400 m or more from every human is despawned
 //! (S6, [`PlayerListener::pursuit_despawnable_cops`]); a cop the live ghosts
-//! name never is (the CONSTRUCTED pinned hold, [`Lane::held`]). The cops come
+//! name never is (the CONSTRUCTED pinned hold, [`Lane::held`]), but its pool
+//! slot is free again (`Population::advance`). The cops come
 //! from the traffic population's cop pool (`population::COP_POOL`: the
 //! traced slot list with its 400 m view rule on CONSTRUCTED candidates and a
 //! CONSTRUCTED slot count; no extra cop is spawned for a pursuit). NOT
@@ -187,7 +193,7 @@ pub(super) struct Lane {
     /// The dispatch manager's cop entries ([`pursuit::dispatch`]).
     dispatch: pursuit::dispatch::Dispatch,
     /// The cops the live mode holds in the dispatch manager (S5: added
-    /// once, released when the session ends).
+    /// once, released at a ChaseInterface drop or when the session ends).
     moded: BTreeSet<u16>,
     inputs: Vec<(u64, Claim)>,
     /// Each player's illegal-activity record and its plb before a mode
@@ -989,6 +995,11 @@ impl PlayerListener {
     /// the cops with their positions, `humans` the humans' positions. The
     /// traffic removes them at its next advance
     /// (`Population::set_despawnable`) and the pool fills their slots.
+    /// A cop's dispatch entry (state and holds), for the traffic's log.
+    pub(super) fn pursuit_cop_entry(&self, cop: u16) -> Option<pursuit::dispatch::Entry> {
+        self.pursuit.dispatch.entry(cop)
+    }
+
     pub(super) fn pursuit_despawnable_cops(
         &self,
         cops: &[(u16, [f32; 3])],
@@ -1452,6 +1463,12 @@ impl PlayerListener {
                 result = result.or(frame.result);
                 for cop in frame.left {
                     tracing::info!(cop, "cop left the chase (ChaseInterface drop-off)");
+                    // S5: the mode removes a dropped cop from its set (the
+                    // host's selector 46 method 1 naming it, module docs),
+                    // releasing its hold, so S6 may despawn it.
+                    if lane.moded.remove(&cop) {
+                        lane.dispatch.mode_remove(cop);
+                    }
                     if let Some(n) = carriers.len().checked_sub(1) {
                         chase_steps.push((n, Chasers::Leave(cop), PoliceGoals::Resume));
                     }

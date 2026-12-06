@@ -955,6 +955,63 @@ fn a_dropped_cop_that_only_a_cop_map_named_is_released() {
     assert!(held.contains(&cops[0]));
 }
 
+/// A cop the world loop's ChaseInterface drops leaves the escape mode's
+/// set, so its S5 hold goes and S6 may despawn it 400 m away (TRACED rows:
+/// each of drag ep4's 10 drops is followed by the host's selector 46
+/// method 1 naming the cop within 0.2 s, module docs). Before (police-r11
+/// fix0 run 1) the hold stayed until the mode's end, so no dropped cop was
+/// ever despawnable and drag ep4's pool stayed on its first three cops.
+#[test]
+fn a_cop_the_chase_drops_loses_the_escape_modes_hold() {
+    use crate::traffic_content::population::tests::place_cop;
+    let (mut listener, _, pursued, cops) = hosted(2);
+    let (near, far) = (cops[0], cops[1]);
+    listener
+        .players
+        .create_actor(HOST_SELECTOR as u8, 100, pursued)
+        .unwrap();
+    let (_, at, _) = listener
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_motions()
+        .into_iter()
+        .find(|(cop, ..)| *cop == near)
+        .unwrap();
+    let racer = [at[0] + 5., at[1], at[2]];
+    listener.pursuit.focus = Some(vec![crate::traffic_content::population::Focus {
+        id: pursued,
+        position: racer,
+        velocity: [0.; 3],
+        forward: [1., 0., 0.],
+    }]);
+    trigger_after_smashes(&mut listener, 1_000, near, pursued, 4);
+    listener.advance_pursuit(1_050).unwrap();
+    sighting(&mut listener, 2_000, far, pursued);
+    listener.advance_pursuit(2_000).unwrap();
+    assert!(session(&listener).chasing().contains(&far), "joined");
+    let joined = listener.pursuit_cop_entry(far).unwrap();
+    assert_eq!(joined.holds, 1, "{joined:?}");
+    // Heat 2 (CopLimit 1): beyond Excess(2) = 300 m the later cop drops at
+    // the excess list's recomputation 2.0 s after the add.
+    let away = [racer[0] + 1000., racer[1], racer[2]];
+    let mut traffic = listener.traffic_population.take().unwrap();
+    place_cop(&mut traffic, far, away);
+    listener.traffic_population = Some(traffic);
+    for t in (2_050..=5_000).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+    }
+    assert!(!session(&listener).chasing().contains(&far), "dropped");
+    let dropped = listener.pursuit_cop_entry(far).unwrap();
+    assert_eq!(dropped.holds, 0, "{dropped:?}");
+    assert_eq!(
+        listener.pursuit_despawnable_cops(&[(far, away)], &[racer]),
+        BTreeSet::from([far])
+    );
+    // The chasing creation cop keeps its hold.
+    assert_eq!(listener.pursuit_cop_entry(near).unwrap().holds, 1);
+}
+
 /// A surrendered pursuit's fine leaves the bank (TRACED: E1026 ep4's
 /// surrender of a Speeding 50 pursuit took 50, 33104 -> 33054): the code 2
 /// queues one durable withdrawal of the full fine, with no REP and no

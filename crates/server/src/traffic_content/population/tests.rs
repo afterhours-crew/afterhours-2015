@@ -66,6 +66,17 @@ pub(crate) fn fill(
     placed
 }
 
+/// Put cop `cop`'s car at `at`, as the next advance would read it from
+/// the car's physics (the pursuit world loop's distances).
+pub(crate) fn place_cop(p: &mut Population, cop: u16, at: [f32; 3]) {
+    let car = p
+        .cars
+        .values_mut()
+        .find(|car| car.cop == Some(cop))
+        .unwrap();
+    car.anchor = at;
+}
+
 /// The key of [`racer_car`]: one the fixture's population never reaches.
 const RACER_KEY: u64 = 1 << 20;
 /// One plain AI car the population `p` does not own (a stand-in for a
@@ -885,8 +896,11 @@ fn the_cop_pool_fills_its_slots_outside_every_view_and_never_exceeds_them() {
 }
 
 /// A cop leaves the pool only by the dispatch manager's despawn (S6) and
-/// never while a pursuit holds it; its slot is filled again. A slot whose
-/// every candidate lies inside a human's view stays empty.
+/// never while a pursuit holds it; its slot is filled again, and a held
+/// cop's slot is filled although its car stays (the CONSTRUCTED divergence
+/// in the module docs; on faee3fc8 the held cop kept its slot and the pool
+/// placed nothing). A slot whose every candidate lies inside a human's view
+/// stays empty.
 #[test]
 fn a_despawned_cop_is_replaced_and_a_slot_with_no_candidate_stays_empty() {
     let (mut p, mut world, c) = cop_fixture(1);
@@ -897,21 +911,24 @@ fn a_despawned_cop_is_replaced_and_a_slot_with_no_candidate_stays_empty() {
     }
     let before = p.cops();
     assert_eq!(before.len(), COP_POOL);
-    // Held: listed, but kept.
+    // Held: listed, its car kept, its slot filled.
     p.set_despawnable([before[0]].into());
     p.hold_cops([before[0]].into());
     let held = p
         .advance(&mut world, 1, 100, &c, input(150, &[focus()]))
         .unwrap();
     assert!(held.deleted.is_empty());
-    assert_eq!(p.cops(), before);
-    // Released: despawned and its slot filled in the same advance.
+    assert!(held.spawned.is_some());
+    let filled = p.cops();
+    assert_eq!(filled.len(), COP_POOL + 1);
+    assert!(before.iter().all(|cop| filled.contains(cop)));
+    // Released: despawned; the pool is full, so nothing is placed.
     p.hold_cops(BTreeSet::new());
     let replaced = p
         .advance(&mut world, 1, 100, &c, input(200, &[focus()]))
         .unwrap();
     assert!(!replaced.deleted.is_empty());
-    assert!(replaced.spawned.is_some());
+    assert!(replaced.spawned.is_none());
     let after = p.cops();
     assert_eq!(after.len(), COP_POOL);
     assert!(!after.contains(&before[0]));
