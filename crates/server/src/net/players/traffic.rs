@@ -182,6 +182,12 @@ impl PlayerListener {
             tracing::debug!(now_ms, ?rows, ?departed, "cop pool state");
         }
         population.hold_cops(held);
+        if !population.has_cop_slots()
+            && let Some(slots) = self.pursuit_cop_slots()
+        {
+            population.set_cop_slots(slots);
+        }
+        population.set_heats(self.pursuit_heats(&focus));
         let mut players = self.players.clone();
         let changes = population.advance(
             &mut players,

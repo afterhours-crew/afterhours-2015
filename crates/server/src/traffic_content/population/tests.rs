@@ -57,6 +57,7 @@ pub(crate) fn fill(
                 origin: [0.; 3],
             },
             cop,
+            slot: None,
         };
         p.spawn(world, connection, persona, c, placement, &mut changes)
             .unwrap();
@@ -103,6 +104,7 @@ pub(crate) fn racer_car(
             origin: [0.; 3],
         },
         cop: false,
+        slot: None,
     };
     other
         .spawn(world, connection, persona, c, placement, &mut changes)
@@ -1018,4 +1020,192 @@ fn held_despawnable_cops_never_take_the_bound_cops_past_the_pool() {
     );
     // The pool still refills: one cop placed per advance after a departure.
     assert_eq!(counts.last().unwrap().1, 1);
+}
+
+/// Constructed spawn slots on the fixture's `constructed/gameplay` level
+/// (the district stands for a `D?_Cops` sub-level): points 0 (inside the
+/// focus's view), 1 (no AutoSpawn), 2 (RequiredHeat 3) and 3 (open), and
+/// one patrol, local index 4 of 6, whose eight samples run from the focus
+/// outward 100 m apart.
+fn constructed_slots() -> Arc<CopSlots> {
+    use nfs_content::pursuit::slots::{District, Patrol, Point, Sample};
+    let basis = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let point = |x: f32, required_heat, auto_spawn| Point {
+        position: [x, 0., 0.],
+        basis,
+        required_heat,
+        auto_spawn,
+    };
+    Arc::new(CopSlots {
+        districts: vec![District {
+            name: "constructed/gameplay".into(),
+            scene: name_key(b"constructed/gameplay").unwrap(),
+            patrol_count: 6,
+            points: vec![
+                point(300., 0, true),
+                point(1500., 0, false),
+                point(1500., 3, true),
+                point(1200., 0, true),
+            ],
+            patrols: vec![Patrol {
+                local_index: 4,
+                required_heat: 0,
+                auto_spawn: true,
+                samples: (0..8)
+                    .map(|i| Sample {
+                        position: [600. + 100. * i as f32, 0., 0.],
+                        forward: [1., 0., 0.],
+                    })
+                    .collect(),
+            }],
+        }],
+    })
+}
+
+fn free_slots(p: &Population) -> Vec<Slot> {
+    p.pool.as_ref().unwrap().free.iter().copied().collect()
+}
+
+/// Police-r12 trace item 2: with spawn slots the pool walks the free list
+/// in order and places each cop at the first slot that passes, a point
+/// (AutoSpawn, outside every view) with the LookForLawbreakersGoal alone,
+/// a patrol at its first sample 400 m or more from every human with its
+/// TrafficGoal `(level, 5373, local index)` in a catalog of the district's
+/// patrols and a LookForLawbreakersGoal `{0, true}`. A RequiredHeat slot
+/// waits for a pursuit of that heat within 500 m. Before, the cops stood on
+/// the traffic road (no slots, no patrol goal).
+#[test]
+fn the_pool_places_its_cops_at_the_spawn_slots_with_the_patrol_route_goal() {
+    use nfs_world::replication::{Initial, target_goal::LookForLawbreakers};
+    let (mut p, mut world, c) = cop_fixture(1);
+    p.set_traffic_percent(0);
+    p.set_cop_slots(constructed_slots());
+    let level = p.pool.as_ref().unwrap().levels[0].unwrap();
+    let point = |index| Slot::Point { district: 0, index };
+    let patrol = Slot::Patrol {
+        district: 0,
+        index: 0,
+    };
+    assert_eq!(
+        free_slots(&p),
+        [point(0), point(1), point(2), point(3), patrol]
+    );
+    let goals = |changes: &Changes| -> Vec<Initial> {
+        changes
+            .records
+            .iter()
+            .filter_map(|r| r.initial.clone())
+            // The allocation serials are the world's own counter.
+            .filter_map(|i| match i {
+                Initial::TrafficGoal(mut g) => {
+                    g.allocation_serial = 0;
+                    Some(Initial::TrafficGoal(g))
+                }
+                Initial::LookForLawbreakersGoal(mut g) => {
+                    g.allocation_serial = 0;
+                    Some(Initial::LookForLawbreakersGoal(g))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let look = Initial::LookForLawbreakersGoal(LookForLawbreakers {
+        allocation_serial: 0,
+        target: 0,
+        flag: true,
+    });
+    // Point 3: points 0-2 fail (view, AutoSpawn, heat).
+    let first = p
+        .advance(&mut world, 1, 100, &c, input(0, &[focus()]))
+        .unwrap();
+    assert!(first.spawned.is_some());
+    assert_eq!(goals(&first), std::slice::from_ref(&look));
+    let at: Vec<[f32; 3]> = p.cop_motions().iter().map(|m| m.1).collect();
+    assert_eq!(at, [[1200., 0., 0.]]);
+    // The patrol, at sample 4 (400 m from the focus).
+    let second = p
+        .advance(&mut world, 1, 100, &c, input(50, &[focus()]))
+        .unwrap();
+    let route = traffic::Initial {
+        asset: Asset {
+            bundle: level.id,
+            type_id: PATROL_CLASS,
+            local_index: 4,
+        },
+        catalog: Catalog::new(level.id, &[(PATROL_CLASS, 6)]).unwrap(),
+        allocation_serial: 0,
+        asset_mode: 2,
+    };
+    assert_eq!(goals(&second), [Initial::TrafficGoal(route), look.clone()]);
+    let at: Vec<[f32; 3]> = p.cop_motions().iter().map(|m| m.1).collect();
+    assert!(at.contains(&[1000., 0., 0.]), "{at:?}");
+    assert_eq!(free_slots(&p), [point(0), point(1), point(2)]);
+    // No slot passes: the third stays empty.
+    let none = p
+        .advance(&mut world, 1, 100, &c, input(100, &[focus()]))
+        .unwrap();
+    assert!(none.spawned.is_none());
+    assert_eq!(p.cops().len(), 2);
+    // A heat-2 pursuit near point 2 does not open it; heat 3 does, and
+    // only within 500 m.
+    p.set_heats(vec![([1500., 0., 0.], 2)]);
+    let low = p
+        .advance(&mut world, 1, 100, &c, input(150, &[focus()]))
+        .unwrap();
+    assert!(low.spawned.is_none());
+    p.set_heats(vec![([2001., 0., 0.], 3)]);
+    let far = p
+        .advance(&mut world, 1, 100, &c, input(200, &[focus()]))
+        .unwrap();
+    assert!(far.spawned.is_none());
+    p.set_heats(vec![([1999., 0., 0.], 3)]);
+    let open = p
+        .advance(&mut world, 1, 100, &c, input(250, &[focus()]))
+        .unwrap();
+    assert!(open.spawned.is_some());
+    assert_eq!(free_slots(&p), [point(0), point(1)]);
+}
+
+/// Police-r12 trace item 2: a cop's slot goes to the end of the free list
+/// when the cop goes (the despawn 0x144618920 pushes it back), not back to
+/// its first place; with two humans covering every open slot nothing
+/// refills it.
+#[test]
+fn a_gone_cops_slot_goes_to_the_end_of_the_free_list() {
+    let (mut p, mut world, c) = cop_fixture(1);
+    p.set_traffic_percent(0);
+    p.set_cop_slots(constructed_slots());
+    p.set_heats(vec![([1500., 0., 0.], 3)]);
+    for now in [0, 50, 100] {
+        p.advance(&mut world, 1, 100, &c, input(now, &[focus()]))
+            .unwrap();
+    }
+    let point = |index| Slot::Point { district: 0, index };
+    assert_eq!(free_slots(&p), [point(0), point(1)]);
+    let cop_at = |p: &Population, x: f32| {
+        p.cop_motions()
+            .iter()
+            .find(|m| m.1 == [x, 0., 0.])
+            .map(|m| m.0)
+            .unwrap()
+    };
+    p.set_heats(vec![]);
+    let watcher = Focus {
+        id: 2,
+        position: [1300., 0., 0.],
+        ..focus()
+    };
+    let views = [focus(), watcher];
+    // Point 3's cop, then point 2's.
+    p.set_despawnable([cop_at(&p, 1200.)].into());
+    let gone = p
+        .advance(&mut world, 1, 100, &c, input(150, &views))
+        .unwrap();
+    assert!(!gone.deleted.is_empty() && gone.spawned.is_none());
+    p.set_despawnable([cop_at(&p, 1500.)].into());
+    let gone = p
+        .advance(&mut world, 1, 100, &c, input(200, &views))
+        .unwrap();
+    assert!(!gone.deleted.is_empty() && gone.spawned.is_none());
+    assert_eq!(free_slots(&p), [point(0), point(1), point(3), point(2)]);
 }

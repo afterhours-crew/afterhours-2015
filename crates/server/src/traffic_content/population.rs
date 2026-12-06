@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Session-owned ambient traffic with installed roads and native population rules.
+use nfs_content::pursuit::slots::{CopSlots, PATROL_CLASS};
 use nfs_content::traffic::Content;
 use nfs_world::{
     content::bindings::{Bindings, Level, name_key},
@@ -15,7 +16,7 @@ use nfs_world::{
     },
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
 };
 
@@ -57,16 +58,29 @@ pub(crate) const RIVAL_KEY_START: u64 = 1 << 40;
 /// skipped (0x144618273-0x1446182b9). Pursuits spawn no extra cops: the
 /// cops of a pursuit come from the pool (police-r8 trace 0, inferred 4).
 ///
+/// The candidates (police-r12 trace item 2; [`Population::set_cop_slots`],
+/// `nfs_content::pursuit::slots`): the CopSpawnPoints and CopSpawnPatrols
+/// the four `D?_Cops` sub-levels link, a free list walked in order. A point
+/// needs AutoSpawn and to lie outside every human's view; a patrol takes,
+/// from a random start among its 8 arc-length samples, the first sample
+/// [`COP_VIEW_RADIUS`] or more from every human horizontally, and its cop
+/// gets the patrol's TrafficGoal `(D?_Cops, 5373, local index)` with a
+/// LookForLawbreakersGoal `{0, true}` (official E1210/E1211: bundle 135,
+/// catalog count 8, local indexes 1 and 6), a point's cop the
+/// LookForLawbreakersGoal alone (official cop 2257). A slot with a
+/// RequiredHeat above 0 waits for a live pursuit of at least that heat
+/// within [`HEAT_RADIUS`]. A cop's slot goes to the end of the free list
+/// when the cop goes. Without the slots (no pursuit hosting) the traffic
+/// roads near the first focus point stand in (CONSTRUCTED, as before).
+///
 /// CONSTRUCTED: the slot count [`COP_POOL`] (who fills `dm+0x218` is not
 /// traced; the captures show 4 (outlaw-drag, Manu), 3 (E1026) and 2
-/// (outlaw-medium-long, MRO)); the candidates, which are the traffic roads
-/// near the first focus point (the official ones are the `D?_Cops` patrol
-/// splines and points with their AutoSpawn, RequiredHeat and random start
-/// index, which the server content does not load: NOT MODELLED); the view
-/// position, which is the human's car (the client's camera is not known to
-/// the host). A cop leaves only by the dispatch manager's despawn rule
-/// ([`crate::pursuit::dispatch`] S6, [`Population::set_despawnable`]), or
-/// with every car when the player leaves the world.
+/// (outlaw-medium-long, MRO)); the free list's first order (points before
+/// patrols, districts 1-4: the order the client builds it in is untraced);
+/// the view position, which is the human's car (the client's camera is not
+/// known to the host). A cop leaves only by the dispatch manager's despawn
+/// rule ([`crate::pursuit::dispatch`] S6, [`Population::set_despawnable`]),
+/// or with every car when the player leaves the world.
 ///
 /// A cop S6 despawns while a live pursuit's ghost names it
 /// ([`Population::hold_cops`]) departs as officially: its goals, actor and
@@ -98,8 +112,8 @@ pub(crate) const RIVAL_KEY_START: u64 = 1 << 40;
 /// it). The traffic loop's own Crown Victorias are plain traffic, as
 /// officially (Actor word_b 65535, 7-9 byte names in MRO, Manu and E1026;
 /// police-r4 trace `cop-authority/summary-vehicle-bundles.txt`). NOT
-/// MODELLED: the player-bundle cops, the patrol route goals and the
-/// drivingdataacquisition (4) and drivingstylescoring (10) binds.
+/// MODELLED: the player-bundle cops and the drivingdataacquisition (4) and
+/// drivingstylescoring (10) binds.
 pub const POLICE_BUNDLE: u32 = 1_665_430_855;
 pub const COPS_SCENE: u32 = 1_909_634_446;
 pub const COP_PERSONA: &str = "SlowCopCrownVic";
@@ -111,6 +125,9 @@ pub const COP_POOL: usize = 3;
 /// (TRACED, police-r7 dispatch trace: the 400 m view of 0x144618273).
 /// Measured in 3D, as the traced squared distance.
 pub const COP_VIEW_RADIUS: f32 = 400.;
+/// The RequiredHeat gate's radius: a slot is open to the highest heat of a
+/// pursuit within this many metres (3D; police-r12 trace item 2).
+pub const HEAT_RADIUS: f32 = 500.;
 pub const COPS_BIND_SELECTOR: u16 = 12;
 
 pub struct Input<'a> {
@@ -132,8 +149,30 @@ struct Car {
     anchor: [f32; 3],
     velocity: [f32; 3],
     forward: [f32; 3],
-    road: usize,
+    /// The traffic road it was placed on (none for a cop from a spawn slot).
+    road: Option<usize>,
+    /// A cop's spawn slot, back on the free list when the cop goes.
+    slot: Option<Slot>,
     born: u64,
+}
+
+/// One entry of the dispatch manager's free list (police-r12): a linked
+/// CopSpawnPoint or CopSpawnPatrol, by district and its index there
+/// (`CopSlots`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Slot {
+    Point { district: usize, index: usize },
+    Patrol { district: usize, index: usize },
+}
+
+/// The cop pool's spawn slots (module docs): the installed slots, each
+/// district's sub-level in the client's world (a patrol's route goal names
+/// it), and the free list.
+#[derive(Clone, Debug)]
+struct CopPool {
+    slots: Arc<CopSlots>,
+    levels: Vec<Option<Level>>,
+    free: VecDeque<Slot>,
 }
 
 #[derive(Clone, Debug)]
@@ -162,6 +201,12 @@ pub struct Population {
     /// Departed cops (spawn key to participant): car and actor gone, the
     /// participant kept while a pursuit names it (module docs).
     departed: BTreeMap<u64, u16>,
+    /// The cop pool's spawn slots ([`Self::set_cop_slots`]); without them
+    /// the CONSTRUCTED road candidates stand in.
+    pool: Option<CopPool>,
+    /// The live pursuits' racers' positions with their heat, for the
+    /// slots' RequiredHeat gate ([`Self::set_heats`]).
+    heats: Vec<([f32; 3], usize)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -181,6 +226,9 @@ struct Placement {
     pose: vehicle::initialize::Pose,
     /// A pool cop (the cop signature and the Cops bind) rather than traffic.
     cop: bool,
+    /// A cop's spawn slot (police-r12): its place and goals come from the
+    /// slot, not from the traffic road `spline`.
+    slot: Option<Slot>,
 }
 
 impl Population {
@@ -228,7 +276,55 @@ impl Population {
             held: BTreeSet::new(),
             despawn: BTreeSet::new(),
             departed: BTreeMap::new(),
+            pool: None,
+            heats: Vec::new(),
         })
+    }
+
+    /// Take the dispatch manager's spawn slots (police-r12 trace item 2,
+    /// [`nfs_content::pursuit::slots`]): the free list holds every linked
+    /// point, then every linked patrol, districts in content order
+    /// (module docs). Each district's sub-level is looked up in the
+    /// bindings; a district whose sub-level is missing keeps its points but
+    /// cannot place a patrol (its route goal names the sub-level). Slots
+    /// already set are kept.
+    pub fn set_cop_slots(&mut self, slots: Arc<CopSlots>) {
+        if self.pool.is_some() {
+            return;
+        }
+        let levels = self.bindings.hierarchy();
+        let levels = slots
+            .districts
+            .iter()
+            .map(|d| {
+                let mut found = levels.iter().filter(|l| l.content_key == d.scene);
+                match (found.next(), found.next()) {
+                    (Some(level), None) if level.id < 2048 => Some(*level),
+                    _ => None,
+                }
+            })
+            .collect();
+        let mut free = VecDeque::new();
+        for (district, d) in slots.districts.iter().enumerate() {
+            free.extend((0..d.points.len()).map(|index| Slot::Point { district, index }));
+        }
+        for (district, d) in slots.districts.iter().enumerate() {
+            free.extend((0..d.patrols.len()).map(|index| Slot::Patrol { district, index }));
+        }
+        self.pool = Some(CopPool {
+            slots,
+            levels,
+            free,
+        });
+    }
+    /// Whether the spawn slots are set ([`Self::set_cop_slots`]).
+    pub fn has_cop_slots(&self) -> bool {
+        self.pool.is_some()
+    }
+    /// The live pursuits' racers' positions and heats, for the RequiredHeat
+    /// gate of the next advance.
+    pub fn set_heats(&mut self, heats: Vec<([f32; 3], usize)>) {
+        self.heats = heats;
     }
 
     /// Scale the original traffic by `percent` (0 turns traffic off).
@@ -472,6 +568,7 @@ impl Population {
                     },
                     // The traffic's Crown Victorias are traffic (module docs).
                     cop: false,
+                    slot: None,
                 };
                 next.spawn(
                     &mut world,
@@ -497,28 +594,54 @@ impl Population {
             && let Some(point) = focus.first()
             && let Some(police) = police_persona(content, next.police)
         {
-            let query = next.policy.query(point, 100);
-            if let Some(candidate) = next.policy.outside_views(&query, focus, random[0]) {
-                let placement = Placement {
-                    spline: candidate.road,
-                    persona: police,
-                    born: now,
-                    pose: vehicle::initialize::Pose {
-                        position: candidate.position,
-                        basis: candidate.basis,
-                        origin: [0.; 3],
-                    },
-                    cop: true,
-                };
-                tracing::info!(live_cops, at = ?candidate.position, "cop pool slot filled");
-                next.spawn(
-                    &mut world,
-                    connection,
-                    persona,
-                    content,
-                    placement,
-                    &mut changes,
-                )?;
+            if next.pool.is_some() {
+                if let Some((n, slot, pose)) = next.slot_candidate(&world, focus, random[0]) {
+                    if let Some(pool) = next.pool.as_mut() {
+                        pool.free.remove(n);
+                    }
+                    let placement = Placement {
+                        spline: 0,
+                        persona: police,
+                        born: now,
+                        pose,
+                        cop: true,
+                        slot: Some(slot),
+                    };
+                    tracing::info!(live_cops, ?slot, at = ?pose.position, "cop pool slot filled");
+                    next.spawn(
+                        &mut world,
+                        connection,
+                        persona,
+                        content,
+                        placement,
+                        &mut changes,
+                    )?;
+                }
+            } else {
+                let query = next.policy.query(point, 100);
+                if let Some(candidate) = next.policy.outside_views(&query, focus, random[0]) {
+                    let placement = Placement {
+                        spline: candidate.road,
+                        persona: police,
+                        born: now,
+                        pose: vehicle::initialize::Pose {
+                            position: candidate.position,
+                            basis: candidate.basis,
+                            origin: [0.; 3],
+                        },
+                        cop: true,
+                        slot: None,
+                    };
+                    tracing::info!(live_cops, at = ?candidate.position, "cop pool slot filled");
+                    next.spawn(
+                        &mut world,
+                        connection,
+                        persona,
+                        content,
+                        placement,
+                        &mut changes,
+                    )?;
+                }
             }
         }
         next.clock = now;
@@ -597,14 +720,28 @@ impl Population {
             .leave
             .extend(removed.untracked.into_iter().map(HostRpc::WorldActivation));
         changes.deleted.extend(removed.deleted);
-        let car = self.cars.remove(&key).ok_or(Error::UnknownObject)?;
-        let count = self
-            .road_counts
-            .get_mut(&car.road)
-            .ok_or(Error::UnknownObject)?;
-        *count = count.checked_sub(1).ok_or(Error::Shape)?;
-        self.authority.remove_group(key);
+        self.forget_car(key)?;
         Ok(())
+    }
+
+    /// Drop a removed or departed car's bookkeeping: its road count, its
+    /// authority group, and a cop's spawn slot, which goes to the end of the
+    /// free list (the despawn 0x144618920 pushes it back, police-r8 trace 0;
+    /// police-r12 trace item 2).
+    fn forget_car(&mut self, key: u64) -> Result<Car, Error> {
+        let car = self.cars.remove(&key).ok_or(Error::UnknownObject)?;
+        if let Some(road) = car.road {
+            let count = self
+                .road_counts
+                .get_mut(&road)
+                .ok_or(Error::UnknownObject)?;
+            *count = count.checked_sub(1).ok_or(Error::Shape)?;
+        }
+        if let (Some(slot), Some(pool)) = (car.slot, self.pool.as_mut()) {
+            pool.free.push_back(slot);
+        }
+        self.authority.remove_group(key);
+        Ok(car)
     }
 
     /// A held cop departs (module docs): its Cops release goes first, then
@@ -647,13 +784,7 @@ impl Population {
             .leave
             .extend(removed.untracked.into_iter().map(HostRpc::WorldActivation));
         changes.deleted.extend(removed.deleted);
-        let car = self.cars.remove(&key).ok_or(Error::UnknownObject)?;
-        let count = self
-            .road_counts
-            .get_mut(&car.road)
-            .ok_or(Error::UnknownObject)?;
-        *count = count.checked_sub(1).ok_or(Error::Shape)?;
-        self.authority.remove_group(key);
+        self.forget_car(key)?;
         self.departed.insert(key, cop);
         Ok(())
     }
@@ -816,24 +947,36 @@ impl Population {
         changes
             .calls
             .extend(bound.tracked.map(HostRpc::WorldActivation));
-        let spline = content.splines.get(placement.spline).ok_or(Error::Shape)?;
-        let level = self
-            .catalogs
-            .get(&spline.scene)
-            .ok_or(Error::UnknownObject)?;
-        world
-            .objects()
-            .scene(spline.scene)
-            .ok_or(Error::UnknownObject)?;
-        // A cop takes the targetless LookForLawbreakersGoal alone, without
-        // the traffic route goal (cop 2257's shape). INFERRED choice: other
-        // official cops also carry a TrafficGoal on a `D*_Cops` level (MRO
-        // 6866, outlaw-drag row 39386); which shape applies, and whether a
-        // cop without a route goal drives, is untraced.
-        let (goal, assigned) = if cops.is_some() {
-            world.start_ai_police_goal(connection, persona, key)?
+        // A cop from a spawn slot (police-r12 trace item 2): a patrol cop
+        // takes its route's TrafficGoal `(D?_Cops, 5373, local index)` and a
+        // LookForLawbreakersGoal `{0, true}`, a parked cop the
+        // LookForLawbreakersGoal alone (official cop 2257, outlaw-drag row
+        // 40637). A cop placed on a CONSTRUCTED road candidate (no slots)
+        // takes the LookForLawbreakersGoal alone, as before.
+        let route = match (cops, placement.slot) {
+            (Some(_), Some(Slot::Patrol { district, index })) => {
+                Some(self.patrol_route(world, district, index)?)
+            }
+            _ => None,
+        };
+        let records = if let Some(route) = route {
+            world
+                .start_ai_patrol_goals(connection, persona, key, route)?
+                .records
+        } else if cops.is_some() {
+            let (goal, assigned) = world.start_ai_police_goal(connection, persona, key)?;
+            vec![goal, assigned]
         } else {
-            world.start_ai_traffic_goal(
+            let spline = content.splines.get(placement.spline).ok_or(Error::Shape)?;
+            let level = self
+                .catalogs
+                .get(&spline.scene)
+                .ok_or(Error::UnknownObject)?;
+            world
+                .objects()
+                .scene(spline.scene)
+                .ok_or(Error::UnknownObject)?;
+            let (goal, assigned) = world.start_ai_traffic_goal(
                 connection,
                 persona,
                 key,
@@ -850,11 +993,13 @@ impl Population {
                     allocation_serial: 0,
                     asset_mode: 2,
                 },
-            )?
+            )?;
+            vec![goal, assigned]
         };
-        changes.records.extend([goal, assigned]);
+        changes.records.extend(records);
         changes.spawned = Some(spawned.ids);
         self.next = key.checked_add(1).ok_or(Error::Bound)?;
+        let road = placement.slot.is_none().then_some(placement.spline);
         self.cars.insert(
             key,
             Car {
@@ -862,12 +1007,130 @@ impl Population {
                 anchor: placement.pose.position,
                 velocity: [0.; 3],
                 forward: placement.pose.basis[2],
-                road: placement.spline,
+                road,
+                slot: placement.slot,
                 born: placement.born,
             },
         );
-        *self.road_counts.entry(placement.spline).or_default() += 1;
+        if let Some(road) = road {
+            *self.road_counts.entry(road).or_default() += 1;
+        }
         Ok(())
+    }
+
+    /// A patrol's route goal: `TrafficGoal(D?_Cops, 5373, local index)` in
+    /// the district sub-level's catalog of its registered patrols (official
+    /// E1210/E1211: bundle 135, catalog count 8, local indexes 1 and 6).
+    fn patrol_route(
+        &self,
+        world: &Players,
+        district: usize,
+        index: usize,
+    ) -> Result<traffic::Initial, Error> {
+        let pool = self.pool.as_ref().ok_or(Error::UnknownObject)?;
+        let d = pool
+            .slots
+            .districts
+            .get(district)
+            .ok_or(Error::UnknownObject)?;
+        let patrol = d.patrols.get(index).ok_or(Error::UnknownObject)?;
+        let level = pool
+            .levels
+            .get(district)
+            .copied()
+            .flatten()
+            .ok_or(Error::UnknownObject)?;
+        world.objects().scene(d.scene).ok_or(Error::UnknownObject)?;
+        Ok(traffic::Initial {
+            asset: Asset {
+                bundle: level.id,
+                type_id: PATROL_CLASS,
+                local_index: patrol.local_index,
+            },
+            catalog: Catalog::new(level.id, &[(PATROL_CLASS, d.patrol_count)])?,
+            allocation_serial: 0,
+            asset_mode: 2,
+        })
+    }
+
+    /// The highest heat of a live pursuit whose racer is within 500 m (3D)
+    /// of `at` (0 with none): the slots' RequiredHeat gate (police-r12 trace
+    /// item 2).
+    fn heat_near(&self, at: [f32; 3]) -> usize {
+        self.heats
+            .iter()
+            .filter(|(racer, _)| distance_squared(*racer, at) <= HEAT_RADIUS * HEAT_RADIUS)
+            .map(|&(_, heat)| heat)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The first free slot that can take a cop now, walking the free list
+    /// in order (police-r12 trace item 2, TRACED spawn loop 0x144618160):
+    ///
+    /// - a point needs AutoSpawn and to be outside every human's view
+    ///   ([`COP_VIEW_RADIUS`], 3D; 0x144607d20);
+    /// - a patrol takes the first of its samples, from the random start
+    ///   `start` (EnableRandomPatrolPositions) and rotating, that is
+    ///   [`COP_VIEW_RADIUS`] or more from every human horizontally, and its
+    ///   district's sub-level must be in the client's world (its route goal
+    ///   names it);
+    /// - a slot with a RequiredHeat above 0 is skipped unless a live
+    ///   pursuit within 500 m of the place has at least that heat.
+    ///
+    /// Returns the slot's position on the free list, the slot and the pose.
+    fn slot_candidate(
+        &self,
+        world: &Players,
+        humans: &[Focus],
+        start: u32,
+    ) -> Option<(usize, Slot, vehicle::initialize::Pose)> {
+        let pool = self.pool.as_ref()?;
+        let radius2 = COP_VIEW_RADIUS * COP_VIEW_RADIUS;
+        let gate = |required: i32, at: [f32; 3]| {
+            required <= 0 || usize::try_from(required).is_ok_and(|r| r <= self.heat_near(at))
+        };
+        pool.free.iter().enumerate().find_map(|(n, &slot)| {
+            let pose = match slot {
+                Slot::Point { district, index } => {
+                    let p = pool.slots.districts.get(district)?.points.get(index)?;
+                    let seen = humans
+                        .iter()
+                        .any(|h| distance_squared(h.position, p.position) < radius2);
+                    if !p.auto_spawn || seen || !gate(p.required_heat, p.position) {
+                        return None;
+                    }
+                    vehicle::initialize::Pose {
+                        position: p.position,
+                        basis: p.basis,
+                        origin: [0.; 3],
+                    }
+                }
+                Slot::Patrol { district, index } => {
+                    let d = pool.slots.districts.get(district)?;
+                    let patrol = d.patrols.get(index)?;
+                    pool.levels.get(district).copied().flatten()?;
+                    world.objects().scene(d.scene)?;
+                    let n = patrol.samples.len();
+                    let sample = (0..n)
+                        .map(|i| patrol.samples[(start as usize % n.max(1) + i) % n])
+                        .find(|s| {
+                            humans.iter().all(|h| {
+                                horizontal_distance_squared(h.position, s.position) >= radius2
+                            })
+                        })?;
+                    if !gate(patrol.required_heat, sample.position) {
+                        return None;
+                    }
+                    vehicle::initialize::Pose {
+                        position: sample.position,
+                        basis: road_basis([0.; 3], sample.forward)?,
+                        origin: [0.; 3],
+                    }
+                }
+            };
+            Some((n, slot, pose))
+        })
     }
 }
 

@@ -926,6 +926,9 @@ pub struct Hosting {
     /// indexes the free-roam heat cap ([`free_roam_range`]).
     pub outlaw_threads: Vec<u64>,
     pub wire: wire::Content,
+    /// The cop pool's spawn slots (`AssetIndex::cop_slots`; police-r12
+    /// trace item 2): the traffic population places its cops there.
+    pub cop_slots: Arc<nfs_content::pursuit::slots::CopSlots>,
 }
 impl Hosting {
     pub fn prepare(
@@ -938,6 +941,7 @@ impl Hosting {
         let racing = index.pursuit_plb_racing()?;
         let wire = wire::Content::new(index.pursuit_ghosts()?)
             .map_err(|e| nfs_content::Error::Content(format!("pursuit ghosts: {e:?}")))?;
+        let cop_slots = Arc::new(index.cop_slots()?);
         Ok(Self {
             rules,
             timings,
@@ -949,6 +953,7 @@ impl Hosting {
             racing,
             outlaw_threads: OUTLAW_THREAD_COMPLETIONS.to_vec(),
             wire,
+            cop_slots,
         })
     }
 }

@@ -991,6 +991,29 @@ impl PlayerListener {
         self.pursuit.held()
     }
 
+    /// The cop pool's spawn slots, when the pursuits are hosted.
+    pub(super) fn pursuit_cop_slots(
+        &self,
+    ) -> Option<std::sync::Arc<nfs_content::pursuit::slots::CopSlots>> {
+        self.pursuit_hosting().map(|h| h.cop_slots.clone())
+    }
+
+    /// The live pursuit's racer position and heat (none without a session
+    /// or a focus on the racer), for the spawn slots' RequiredHeat gate.
+    pub(super) fn pursuit_heats(
+        &self,
+        focus: &[crate::traffic_content::population::Focus],
+    ) -> Vec<([f32; 3], usize)> {
+        let Some((session, _, pursued)) = &self.pursuit.session else {
+            return vec![];
+        };
+        focus
+            .iter()
+            .filter(|f| f.id == *pursued)
+            .map(|f| (f.position, session.pursuit().heat()))
+            .collect()
+    }
+
     /// A cop's dispatch entry (state and holds), for the traffic's log.
     pub(super) fn pursuit_cop_entry(&self, cop: u16) -> Option<pursuit::dispatch::Entry> {
         self.pursuit.dispatch.entry(cop)

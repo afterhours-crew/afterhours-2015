@@ -195,6 +195,7 @@ fn hosted(cops: usize) -> (PlayerListener, nfs_content::traffic::Content, u16, V
         racing: std::collections::BTreeSet::from([RACING_CATEGORY]),
         // The constructed save's main objective stands for `OutlawFMV01`.
         outlaw_threads: vec![30],
+        cop_slots: Default::default(),
     };
     let mut listener = PlayerListener::new(100);
     listener.progression = Some(std::sync::Arc::new(
