@@ -1599,11 +1599,13 @@ impl PlayerListener {
             }
             // A seeing cop the session no longer has (retired by a path
             // the hold does not cover, or reported after it went) is
-            // removed from the host's seeing set (module docs).
+            // removed from the host's seeing set (module docs), and a cop
+            // a cooldown hid that is gone leaves the CopMap the re-spot
+            // restores.
             let gone: Vec<u16> = session
                 .host()
                 .seeing()
-                .iter()
+                .union(session.hidden_map())
                 .copied()
                 .filter(|cop| !cops.contains(cop))
                 .collect();

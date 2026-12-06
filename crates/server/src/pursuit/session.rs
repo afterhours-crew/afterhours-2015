@@ -301,8 +301,10 @@ pub struct Session {
     stopped: Option<f64>,
     /// The cops on the mode's CopMap (field 50), the pursued left out.
     chasing: BTreeSet<u16>,
-    /// The CopMap a cooldown hid, which its re-spot restores (OBSERVED,
-    /// [`Output::CooldownAborted`] in [`Self::mapped`]).
+    /// The CopMap a cooldown hid, which its re-spot restores (TRACED,
+    /// [`Output::CooldownAborted`] in [`Self::mapped`]): the cooldown
+    /// state's participants. A cop the session retires meanwhile leaves it
+    /// ([`Self::remove_cop`]).
     hidden_map: BTreeSet<u16>,
     /// The ChaseInterface drop-off over [`Self::chasing`].
     chase: Chase,
@@ -449,6 +451,14 @@ impl Session {
             Output::CooldownStarted { .. } => {
                 // The cooldown hides the CopMap (field 50 empty) and the
                 // re-spot shows it again ([`Output::CooldownAborted`]).
+                // TRACED: the escape state's update starts the cooldown
+                // with 0x14466b00f -> 0x14465d440, which walks the escape
+                // state's participant list `+0x1d0` (the CopMap) and
+                // sends each participant out on event 0xe9a0568e (the
+                // escape prefab's output event -375368050), the racer
+                // with the extra event 0xfe73a620; list changes during
+                // the walk are queued (`+0x280`) and applied after it
+                // (0x14402c090).
                 self.hidden_map = std::mem::take(&mut self.chasing);
                 out.extend([
                     logic(Ghost::Stats, 1, &[8]),
@@ -457,19 +467,21 @@ impl Session {
                 ]);
             }
             Output::CooldownAborted => {
-                // OBSERVED (police-r14, `respotmap.py` over the sight
-                // fixtures): every official re-spot's CopMap is the one
-                // its cooldown hid, 10 of 10 (drag ep2 1, drag ep3 4, drag
-                // ep4 5). Drag ep4 +824.102 rules out the seeing set: 1632
-                // was last reported lost (method 3 at +818.469, seen again
-                // at +825.205) and is on the re-spot's map [401, 1947,
-                // 1632], which stays to +1038.905. A cop seeing at the
-                // re-spot that the hidden map lacks is added (INFERRED, the
-                // earlier rule; no official case). The host code that
-                // keeps the list is not traced.
-                let seeing = self.host.seeing().clone();
+                // TRACED (police-r14 fix0): the cooldown update's re-spot
+                // (`[state+0x343]` set, 0x14466d3fd) fires the Spotted
+                // fine (0x1446305c0, action 2) and calls 0x14465d370 at
+                // 0x14466d4c1, which walks the cooldown state's own
+                // participant list `+0x1d0` and sends every participant
+                // on event 0xeafec20f (the cooldown prefab's output event
+                // -352402929): the re-spot's CopMap is the participants the
+                // cooldown took in, less any that left meanwhile, never the
+                // cops then seeing the racer. OBSERVED with it: every
+                // official re-spot's CopMap is the one its cooldown hid, 10
+                // of 10 (drag ep2 1, drag ep3 4, drag ep4 5); drag ep4
+                // +824.102 has 1632 on it ([401, 1947, 1632]) though last
+                // reported lost (method 3 at +818.469). The schematic route
+                // of the two events between the states is not followed.
                 self.chasing = std::mem::take(&mut self.hidden_map);
-                self.chasing.extend(seeing);
                 let map = self.cop_map();
                 out.extend([
                     logic(Ghost::Stats, 1, &[10]),
@@ -717,15 +729,20 @@ impl Session {
         Ok(frame)
     }
 
-    /// The host lost a cop that the host counts as seeing the racer (the
-    /// traffic retired it): [`Report::CopRemoved`] at `now`, so that the
-    /// hidden time can start. Call it after the frame at `now` (the clock
-    /// never runs backwards). A cop not seeing changes nothing.
+    /// The host lost a cop that the host counts as seeing the racer, or
+    /// one a cooldown hid (the traffic retired it): [`Report::CopRemoved`]
+    /// at `now`, so that the hidden time can start, and the cop leaves the
+    /// hidden CopMap, so the re-spot does not show it again (a participant
+    /// that is gone is in no state's list; INFERRED, the list's removal
+    /// path is not read). Call it after the frame at `now` (the clock
+    /// never runs backwards). A cop neither seeing nor hidden changes
+    /// nothing.
     pub fn remove_cop(&mut self, now: f64, cop: u16) -> Result<Frame, Refused> {
         if self.mode_deleted {
             return Err(Refused::Ended);
         }
         let mut next = self.clone();
+        next.hidden_map.remove(&cop);
         let (outputs, _) = next.host.report(now, Report::CopRemoved(cop))?;
         let mut frame = Frame::default();
         next.mapped(now, outputs, &mut frame);
@@ -736,6 +753,10 @@ impl Session {
     /// The cops on the mode's CopMap, the pursued left out.
     pub fn chasing(&self) -> &BTreeSet<u16> {
         &self.chasing
+    }
+    /// The CopMap the running cooldown hid (empty outside a cooldown).
+    pub fn hidden_map(&self) -> &BTreeSet<u16> {
+        &self.hidden_map
     }
     /// Field 50: the chasing cops, then the pursued (the order rule is NOT
     /// MODELLED, module docs).

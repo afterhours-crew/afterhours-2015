@@ -335,13 +335,73 @@ fn the_respot_shows_the_cop_map_the_cooldown_hid() {
     assert_eq!(s.chasing(), &BTreeSet::from([2257, 3000]));
 }
 
+/// The re-spot shows the cooldown state's participants (TRACED 0x14465d370):
+/// a hidden cop the traffic retires during the cooldown
+/// ([`Session::remove_cop`]) has left that list, so the re-spot's CopMap
+/// leaves it out, and no ChaseInterface drop of it follows (police-r14
+/// review: the hidden map used to keep it, the next chase frame then
+/// dropped it with an extra field 50 row).
+#[test]
+fn a_cop_retired_in_the_cooldown_is_not_on_the_respots_cop_map() {
+    let (mut s, _) = start(
+        401,
+        2257,
+        range(0, 4),
+        &[(Action::ExcessiveSpeeding, 195)],
+        None,
+    );
+    let mut inputs = vis(&[
+        (0.055, true, 2257),
+        (20.0, true, 3000),
+        (30.0, false, 3000),
+        (46.315, false, 2257),
+        (46.348, true, 2257),
+        (46.482, false, 2257),
+        (51.485, true, 2257),
+        (51.818, false, 2257),
+        (51.985, true, 2257),
+    ]);
+    inputs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    run(&mut s, 0.1, 8.9, &inputs[..1]);
+    s.decide(8.902, |p, now| {
+        p.activate(now, Activation::IgnoredSurrender)
+    })
+    .unwrap();
+    run(&mut s, 9.0, 9.9, &[]);
+    s.join_cop(10.0, 3000).unwrap();
+    let (carriers, ..) = run(&mut s, 10.1, 51.0, &inputs[1..6]);
+    let cooling = logic(Ghost::Mode, 1, &[47, 48, 50]);
+    let t = first(&carriers, &cooling);
+    assert!((t - 50.7).abs() <= 0.3, "{t}");
+    assert_eq!(s.hidden_map(), &BTreeSet::from([2257, 3000]));
+    let removed = s.remove_cop(51.05, 3000).unwrap();
+    assert!(removed.carriers.is_empty(), "{:?}", removed.carriers);
+    assert_eq!(s.hidden_map(), &BTreeSet::from([2257]));
+    let (carriers, ..) = run(&mut s, 51.1, 53.0, &inputs[6..]);
+    let respot = logic(Ghost::Mode, 1, &[54, 56, 57]);
+    let t = first(&carriers, &respot);
+    assert!(
+        at(&carriers, t).contains(&Carrier::CopMap(vec![2257, 401])),
+        "{:?}",
+        at(&carriers, t)
+    );
+    let maps: Vec<_> = carriers
+        .iter()
+        .filter(|(_, c)| matches!(c, Carrier::CopMap(_)))
+        .collect();
+    assert_eq!(maps.len(), 1, "{maps:?}");
+    assert_eq!(s.chasing(), &BTreeSet::from([2257]));
+}
+
 /// The official evidence of the rule above: in every pursuit-sight
 /// fixture (`AFTERHOURS_POLICE_FIXTURES`), each re-spot's CopMap equals
-/// the one before its cooldown's empty map (10 re-spots).
+/// the one before its cooldown's empty map (10 re-spots). A data check, not
+/// a regression test: it passes on any server code.
 #[test]
 fn every_official_respot_shows_the_cop_map_its_cooldown_hid() {
     let Some(dir) = std::env::var_os("AFTERHOURS_POLICE_FIXTURES").map(std::path::PathBuf::from)
     else {
+        eprintln!("skipped: AFTERHOURS_POLICE_FIXTURES");
         return;
     };
     let mut respots = 0;
