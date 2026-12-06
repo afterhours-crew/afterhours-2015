@@ -371,6 +371,11 @@ pub(super) struct State {
     /// delay trace).
     pub delays: nfs_world::scoring::delay::Sequence,
     pub clock: Clock,
+    /// Each participant's IsDrifting on its recent walks, from its
+    /// acquisition session after the walk's query pass (walk index, value;
+    /// oldest first, at most [`DRIFT_WALKS`]): the pursuit lane's plb
+    /// drift chain reads it ([`walk_drifting`]).
+    pub drifting: BTreeMap<u16, VecDeque<(u64, bool)>>,
     /// Drift contest opponents' score logics, by AI participant.
     pub drift_ai: BTreeMap<u16, drift::DriftAi>,
     /// The category totals of each participant's last retired event
@@ -421,8 +426,57 @@ impl Clock {
     }
 }
 /// The walk index of a world tick time (ms) `Clock::due` returned.
-fn grid_tick(tick_ms: f64) -> u64 {
+pub(super) fn grid_tick(tick_ms: f64) -> u64 {
     (tick_ms * TICKS_PER_SECOND as f64 / 1000.0).round() as u64
+}
+/// The world time (ms) of walk `tick`.
+pub(super) fn walk_ms(tick: u64) -> f64 {
+    tick as f64 * 1000.0 / TICKS_PER_SECOND as f64
+}
+/// The walks due by `now_ms` after walk `last` (None: only the current
+/// one), at most `MAX_CATCHUP_TICKS`, as `Clock::due` runs them.
+pub(super) fn walks_after(last: Option<u64>, now_ms: u64) -> std::ops::RangeInclusive<u64> {
+    let target = now_ms.saturating_mul(TICKS_PER_SECOND) / 1000;
+    let first = last
+        .map_or(target, |last| last + 1)
+        .max(target.saturating_sub(MAX_CATCHUP_TICKS - 1));
+    first..=target
+}
+/// Bound on [`State::drifting`] per participant (two world loops of walks
+/// with catch-up to spare).
+const DRIFT_WALKS: usize = 32;
+
+/// The racer's IsDrifting on walk `tick` (police-r13 hooning trace): the
+/// value its acquisition session's SimpleDriftScoringLogic held after that
+/// walk's query pass (NosBuildup #10 DRIFTING; the plb's own instance is
+/// the same computation on the same car, EBX). Without one (no live
+/// acquisition session or no walk recorded), the same closed form on the
+/// walk's inputs: `|v| >= 10 && |atan(lat/|fwd|)| > 0.15`, velocity from
+/// the newest report by the walk and the pose a walk earlier ([`posed`]'s
+/// rule; Curves #6 and #9 are zero exactly up to 0.15 rad and 2 m/s, the
+/// closed form is the verifier's, f32 boundaries aside). None: no report
+/// of the car by then (the query keeps its value).
+pub(in crate::net::players) fn walk_drifting(
+    state: &State,
+    players: &Players,
+    participant: u16,
+    car: u16,
+    tick: u64,
+) -> Option<bool> {
+    if let Some(&(_, drifting)) = state
+        .drifting
+        .get(&participant)
+        .and_then(|walks| walks.iter().find(|(walk, _)| *walk == tick))
+    {
+        return Some(drifting);
+    }
+    let at = walk_ms(tick);
+    let latest = players.physics_at(car, at)?;
+    let mut vehicle = Vehicle::from_physics(u32::from(car), latest).ok()?;
+    if let Some((pose, from)) = players.keyframed_pose_at(car, at) {
+        vehicle.set_keyframed_pose(pose, from).ok()?;
+    }
+    crate::pursuit::tracker::is_drifting(vehicle.transform, vehicle.velocity)
 }
 /// The walk index due at world time `now_ms` (the last one `Clock::due`
 /// returns for it) and its time in ms.
@@ -2683,6 +2737,18 @@ impl PlayerListener {
                     output,
                     collected,
                 )?;
+            }
+            let drifting = state
+                .live
+                .get(&participant)
+                .and_then(|live| live.entities.iter().find(|e| e.which == Which::Acquisition))
+                .and_then(|e| e.session.buildup_drifting());
+            if let Some(drifting) = drifting {
+                let walks = state.drifting.entry(participant).or_default();
+                walks.push_back((grid_tick(tick_ms), drifting));
+                while walks.len() > DRIFT_WALKS {
+                    walks.pop_front();
+                }
             }
         }
         for (participant, inputs) in ai_inputs.iter_mut() {

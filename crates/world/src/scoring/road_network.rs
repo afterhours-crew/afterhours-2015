@@ -6,32 +6,42 @@
 //! installed road network (E916: `RoadNetworkEntityData` with 8,652 lane
 //! segments, each a sampled spline with an integer speed limit in mph, a
 //! lane width and a lane direction). The caller converts installed content
-//! into [`Segment`]s; [`Network::sample`] projects an owned car onto the
-//! nearest segment and answers the measurements the query contract (E904)
-//! needs: the signed lateral distance to the segment, the segment's speed
-//! limit and an owned wrong-direction classification.
+//! into [`Segment`]s and attaches the native lane query
+//! ([`crate::road_distance::Network`], built from the same `LaneSegment`
+//! objects in the same order); [`Network::sample`] answers the
+//! measurements the query contract (E904) needs: the distance to the lane,
+//! the lane's speed limit and an owned wrong-direction classification.
+//!
+//! The lane, traced in the server road query (NFS16 0x1446a0b10, police-r13
+//! wrongway trace and verifier): the per-vehicle lane lookup (road service
+//! slot 1 0x144112140, layer mask 0xFFFF, no direction) runs the grid
+//! search 0x14410d2b0 over the 3x3 EBX-Grid cells around the car with no
+//! radius, picks the lane point with the smallest `sqrt(dx² + (5·dy)² +
+//! dz²)` (closure 0x14410f750) and evaluates the Bézier at the projected
+//! distance along: [`crate::road_distance::Network::locate`] ports it. The
+//! on-road distance is the plain unsigned 3D distance to that Bézier point
+//! (0x144111810), which the road query compares with MaxDistToSegment.
+//! With no candidate lane the query returns before changing any state
+//! (0x1446a0c8b, 0x1446a0ccb): [`Network::sample`] answers None.
 //!
 //! Classification, traced in the server road query (NFS16 0x1446a10da to
-//! 0x1446a1227, lane direction at lane `+0xd0`, SDK `LaneDirection`
-//! Forward 1, Backward 2, Any 3), on the normalized velocity:
-//! - Forward: the lane tangent at the closest point against the velocity
-//!   below cosine -0.8; Backward: the reversed tangent;
-//! - Any (two-way): the closest lane point, seen from the car, against the
+//! 0x1446a1227, lane direction at lane segment `+0xd0`, SDK
+//! `LaneDirection` Forward 1, Backward 2, Any 3), on the normalized
+//! velocity:
+//! - Forward: the Bézier tangent at the lane point (0x1440203b0) against
+//!   the velocity below cosine -0.8; Backward: the reversed tangent;
+//! - Any (two-way): the Bézier lane point, seen from the car, against the
 //!   car's first transform row below cosine -0.4, while the velocity's
 //!   forward component (third row) is not negative.
 //!
 //! The native query reads the lane from its road manager; here they are
 //! server measurements, never a client assertion.
 use super::{Error, finite, road::Sample};
+use crate::road_distance;
+use std::sync::Arc;
 
 pub const MAX_SEGMENTS: usize = 65_536;
 pub const MAX_POINTS: usize = 64;
-/// Segments farther than this (3D distance to the projected point) are not
-/// considered the car's road; the query's own `MaxDistToSegment` then
-/// decides on-road state from the lateral distance.
-pub const SEARCH_RADIUS: f32 = 40.0;
-/// Uniform spatial grid cell edge in metres (segments are at most ~60 m).
-const CELL: f32 = 64.0;
 /// Native wrong-direction cosine against a directional lane's tangent
 /// (constant at 0x142033880).
 pub const WRONG_WAY_COSINE: f32 = -0.8;
@@ -66,6 +76,13 @@ impl Segment {
                 finite(*c)?;
             }
         }
+        // Every piece must have a finite extent: the lane query measures
+        // distances along and to it.
+        for pair in self.points.windows(2) {
+            for (b, a) in pair[1].iter().zip(&pair[0]) {
+                finite(b - a)?;
+            }
+        }
         if !(self.width.is_finite() && self.width > 0.0) {
             return Err(Error::NonFinite);
         }
@@ -81,45 +98,16 @@ pub struct Heading {
     pub forward: [f32; 3],
 }
 
-/// The nearest segment's measurements for one position.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Projection {
-    pub segment: usize,
-    /// Closest point on the segment polyline.
-    pub point: [f32; 3],
-    /// Unit tangent of the polyline piece holding the closest point (XZ).
-    pub tangent: [f32; 2],
-    /// Unit 3D tangent of that piece.
-    pub direction: [f32; 3],
-    /// Signed lateral distance in the XZ plane: positive to the right of the
-    /// tangent (Y up, right-handed), negative to the left.
-    pub lateral: f32,
-    /// 3D distance from the position to the closest point.
-    pub distance: f32,
-}
-
 #[derive(Clone, Debug)]
 pub struct Network {
     segments: Vec<Segment>,
-    origin: [f32; 2],
-    columns: usize,
-    rows: usize,
-    cells: Vec<Vec<u32>>,
+    /// The native lane query over the same segments (index for index).
+    /// Without it nothing is on a road.
+    locator: Option<Arc<road_distance::Network>>,
 }
 
-fn cell_of(
-    origin: [f32; 2],
-    columns: usize,
-    rows: usize,
-    x: f32,
-    z: f32,
-) -> Option<(usize, usize)> {
-    let cx = ((x - origin[0]) / CELL).floor();
-    let cz = ((z - origin[1]) / CELL).floor();
-    if cx < 0.0 || cz < 0.0 || cx >= columns as f32 || cz >= rows as f32 {
-        return None;
-    }
-    Some((cx as usize, cz as usize))
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 impl Network {
@@ -127,136 +115,37 @@ impl Network {
         if segments.is_empty() || segments.len() > MAX_SEGMENTS {
             return Err(Error::Bound);
         }
-        let mut min = [f32::INFINITY; 2];
-        let mut max = [f32::NEG_INFINITY; 2];
         for segment in &segments {
             segment.validate()?;
-            for p in &segment.points {
-                min[0] = min[0].min(p[0]);
-                min[1] = min[1].min(p[2]);
-                max[0] = max[0].max(p[0]);
-                max[1] = max[1].max(p[2]);
-            }
-        }
-        let origin = [min[0] - CELL, min[1] - CELL];
-        let columns = (((max[0] - origin[0]) / CELL).floor() as usize)
-            .checked_add(2)
-            .ok_or(Error::Bound)?;
-        let rows = (((max[1] - origin[1]) / CELL).floor() as usize)
-            .checked_add(2)
-            .ok_or(Error::Bound)?;
-        if columns.saturating_mul(rows) > 1 << 22 {
-            return Err(Error::Bound);
-        }
-        let mut cells = vec![Vec::new(); columns * rows];
-        for (index, segment) in segments.iter().enumerate() {
-            let mut seen = std::collections::BTreeSet::new();
-            for pair in segment.points.windows(2) {
-                // Every cell touched by the piece's bounding box (pieces are short).
-                let (ax, az) = (pair[0][0].min(pair[1][0]), pair[0][2].min(pair[1][2]));
-                let (bx, bz) = (pair[0][0].max(pair[1][0]), pair[0][2].max(pair[1][2]));
-                let Some((x0, z0)) = cell_of(origin, columns, rows, ax, az) else {
-                    return Err(Error::Bound);
-                };
-                let Some((x1, z1)) = cell_of(origin, columns, rows, bx, bz) else {
-                    return Err(Error::Bound);
-                };
-                for x in x0..=x1 {
-                    for z in z0..=z1 {
-                        if seen.insert((x, z)) {
-                            cells[x + z * columns].push(index as u32);
-                        }
-                    }
-                }
-            }
         }
         Ok(Self {
             segments,
-            origin,
-            columns,
-            rows,
-            cells,
+            locator: None,
         })
+    }
+
+    /// Attach the native lane query built from the same `LaneSegment`
+    /// objects in the same order (segment `i` here is its segment `i`).
+    pub fn with_locator(mut self, locator: Arc<road_distance::Network>) -> Result<Self, Error> {
+        if locator.segment_count() != self.segments.len() {
+            return Err(Error::Bound);
+        }
+        self.locator = Some(locator);
+        Ok(self)
+    }
+
+    /// Whether the native lane query is attached ([`Self::sample`] answers
+    /// None without it).
+    pub fn located(&self) -> bool {
+        self.locator.is_some()
     }
 
     pub fn segments(&self) -> &[Segment] {
         &self.segments
     }
 
-    /// Closest point on a segment to `position`, with the piece tangent.
-    fn project(segment: &Segment, position: [f32; 3]) -> Option<Projection> {
-        let mut best: Option<Projection> = None;
-        for pair in segment.points.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let len2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-            if len2 <= f32::EPSILON {
-                continue;
-            }
-            let w = [position[0] - a[0], position[1] - a[1], position[2] - a[2]];
-            let t = ((w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / len2).clamp(0.0, 1.0);
-            let point = [a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t];
-            let e = [
-                position[0] - point[0],
-                position[1] - point[1],
-                position[2] - point[2],
-            ];
-            let distance = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
-            if best.is_some_and(|b| b.distance <= distance) {
-                continue;
-            }
-            let flat = (d[0] * d[0] + d[2] * d[2]).sqrt();
-            if flat <= f32::EPSILON {
-                continue;
-            }
-            let tangent = [d[0] / flat, d[2] / flat];
-            let length = len2.sqrt();
-            let direction = [d[0] / length, d[1] / length, d[2] / length];
-            // Right of the tangent in the XZ plane with Y up: cross(up, tangent).
-            let lateral = e[0] * tangent[1] - e[2] * tangent[0];
-            best = Some(Projection {
-                segment: 0,
-                point,
-                tangent,
-                direction,
-                lateral,
-                distance,
-            });
-        }
-        best
-    }
-
-    /// The nearest segment within [`SEARCH_RADIUS`] of the position.
-    pub fn nearest(&self, position: [f32; 3]) -> Option<Projection> {
-        let (cx, cz) = cell_of(
-            self.origin,
-            self.columns,
-            self.rows,
-            position[0],
-            position[2],
-        )?;
-        let reach = (SEARCH_RADIUS / CELL).ceil() as usize;
-        let mut best: Option<Projection> = None;
-        for x in cx.saturating_sub(reach)..=(cx + reach).min(self.columns - 1) {
-            for z in cz.saturating_sub(reach)..=(cz + reach).min(self.rows - 1) {
-                for &index in &self.cells[x + z * self.columns] {
-                    let segment = &self.segments[index as usize];
-                    let Some(mut projection) = Self::project(segment, position) else {
-                        continue;
-                    };
-                    projection.segment = index as usize;
-                    if projection.distance <= SEARCH_RADIUS
-                        && best.is_none_or(|b| projection.distance < b.distance)
-                    {
-                        best = Some(projection);
-                    }
-                }
-            }
-        }
-        best
-    }
-
-    /// Road-driving query sample for an owned car, or None off the network.
+    /// Road-driving query sample for an owned car, or None when the lane
+    /// query finds no candidate lane (or none is attached).
     pub fn sample(
         &self,
         position: [f32; 3],
@@ -266,29 +155,37 @@ impl Network {
         for c in position.iter().chain(&velocity) {
             finite(*c)?;
         }
-        let Some(projection) = self.nearest(position) else {
+        let Some(locator) = self.locator.as_deref() else {
             return Ok(None);
         };
-        let segment = &self.segments[projection.segment];
-        let speed = finite(
-            (velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2])
-                .sqrt(),
-        )?;
+        let Some(location) = locator.locate(position).map_err(|_| Error::Bound)? else {
+            return Ok(None);
+        };
+        let segment = self.segments.get(location.segment()).ok_or(Error::Bound)?;
+        let point = location.point();
+        let to_lane = [0, 1, 2].map(|k| point[k] - position[k]);
+        let distance = finite(dot(to_lane, to_lane).sqrt())?;
+        let speed = finite(dot(velocity, velocity).sqrt())?;
         let wrong_direction = if speed <= f32::EPSILON {
             false
         } else {
             let unit = velocity.map(|v| v / speed);
-            let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
             match segment.direction {
-                Direction::Forward => dot(projection.direction, unit) < WRONG_WAY_COSINE,
-                Direction::Backward => {
-                    dot(projection.direction.map(|v| -v), unit) < WRONG_WAY_COSINE
+                Direction::Forward | Direction::Backward => {
+                    // A degenerate tangent has no direction to be against.
+                    let tangent = locator.tangent(location).map_err(|_| Error::Bound)?;
+                    tangent.is_some_and(|tangent| {
+                        let sign = if segment.direction == Direction::Backward {
+                            -1.0
+                        } else {
+                            1.0
+                        };
+                        dot(tangent.map(|v| sign * v), unit) < WRONG_WAY_COSINE
+                    })
                 }
                 Direction::Any => {
-                    let to_lane = [0, 1, 2].map(|k| projection.point[k] - position[k]);
-                    let length = dot(to_lane, to_lane).sqrt();
-                    length > f32::EPSILON
-                        && dot(heading.side, to_lane.map(|v| v / length)) < TWO_WAY_SIDE_COSINE
+                    distance > f32::EPSILON
+                        && dot(heading.side, to_lane.map(|v| v / distance)) < TWO_WAY_SIDE_COSINE
                         && dot(heading.forward, unit) >= 0.0
                 }
             }
@@ -296,7 +193,7 @@ impl Network {
         Ok(Some(Sample {
             speed_limit: f32::from(segment.speed_limit_mph),
             speed_limit_override: None,
-            distance_to_segment: finite(projection.lateral)?,
+            distance_to_segment: distance,
             speed_metres_per_second: speed,
             wrong_direction,
         }))

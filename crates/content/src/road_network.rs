@@ -85,9 +85,14 @@ fn segment(object: &Object) -> Result<Segment, Error> {
     })
 }
 
-/// Every `LaneSegment` of a road network partition, in object order.
+/// Every `LaneSegment` of a road network partition, in object order, with
+/// the native lane query over the same segments ([`parse_distance`]: the
+/// road-driving query's lane lookup, police-r13 wrongway trace).
 pub fn parse(objects: &[Object]) -> Result<Network, Error> {
-    Network::new(parse_segments(objects)?).map_err(|e| bad(&format!("road network: {e}")))
+    let locator = std::sync::Arc::new(parse_distance(objects)?);
+    Network::new(parse_segments(objects)?)
+        .and_then(|network| network.with_locator(locator))
+        .map_err(|e| bad(&format!("road network: {e}")))
 }
 
 /// Static constructor inputs, in authored order. Consumers must use `Network::new`.
@@ -262,6 +267,26 @@ mod tests {
         }
     }
 
+    /// The segment table alone (these objects carry no lane query data;
+    /// `parse` also requires the lanes, nodes and grid of `parse_distance`).
+    fn parse(objects: &[Object]) -> Result<Network, Error> {
+        Network::new(parse_segments(objects)?).map_err(|e| bad(&format!("road network: {e}")))
+    }
+
+    #[test]
+    fn the_road_network_needs_the_lane_query_data() {
+        let objects = vec![
+            network_entity(),
+            lane_segment(
+                55,
+                "LaneDirection_Forward",
+                vec![value_point(0.0, 1.0, 0.0), value_point(0.0, 1.0, 30.0)],
+            ),
+        ];
+        assert!(super::parse(&objects).is_err());
+        assert!(!parse(&objects).unwrap().located());
+    }
+
     #[test]
     fn lane_segments_become_network_segments_and_bad_fields_fail() {
         let objects = vec![
@@ -286,18 +311,6 @@ mod tests {
         assert_eq!(network.segments().len(), 2);
         assert_eq!(network.segments()[0].speed_limit_mph, 55);
         assert_eq!(network.segments()[1].direction, Direction::Any);
-        let sample = network
-            .sample(
-                [1.0, 1.0, 15.0],
-                [0.0, 0.0, 10.0],
-                nfs_world::scoring::road_network::Heading {
-                    side: [1.0, 0.0, 0.0],
-                    forward: [0.0, 0.0, 1.0],
-                },
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(sample.speed_limit, 55.0);
 
         assert!(parse(&objects[1..]).is_err());
         let mut bad_limit = objects.clone();

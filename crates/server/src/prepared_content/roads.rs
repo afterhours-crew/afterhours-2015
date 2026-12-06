@@ -33,13 +33,19 @@ pub fn graph(index: &mut AssetIndex, cache: Option<&Cache>) -> Result<Graph, Err
     })
 }
 
+/// The scoring road network: the cached segment table with the native lane
+/// query (`road_distance`, read from the installation on every load, as the
+/// event catalog's navigation is) attached.
 pub fn network(index: &mut AssetIndex, cache: Option<&Cache>) -> Result<Network, Error> {
     let Some(cache) = cache else {
         return index.road_network();
     };
-    cache.prepare("scoring-road-network", b"", decode_network, || {
+    let table = cache.prepare("scoring-road-network", b"", decode_network, || {
         codec::encode_network(&index.road_segments()?)
-    })
+    })?;
+    table
+        .with_locator(std::sync::Arc::new(index.road_distance()?))
+        .map_err(|_| Error::Cache("prepared road network lane query"))
 }
 
 #[cfg(test)]

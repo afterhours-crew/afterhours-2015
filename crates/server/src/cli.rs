@@ -1496,6 +1496,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         Ok(network) => {
                             tracing::info!(
                                 segments = network.segments().len(),
+                                lane_query = network.located(),
                                 "road network read from the installation"
                             );
                             content = content.with_road(Arc::new(network));

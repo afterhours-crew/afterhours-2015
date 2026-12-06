@@ -423,6 +423,16 @@ impl Network {
         Ok(location)
     }
 
+    /// The unit lane tangent at a located point: the derivative
+    /// `c1 + 2·c2·t + 3·c3·t²` at the point's own parameter, normalized (the road-driving
+    /// query's lane direction, NFS16 0x1440203b0 with constants 2.0 and 3.0,
+    /// mapping the distance along through 0x144021cd0 as 0x14401feb0 does).
+    /// None: a degenerate derivative, which has no direction.
+    pub fn tangent(&self, location: Location) -> Result<Option<[f32; 3]>, Error> {
+        let segment = self.segments.get(location.segment).ok_or(Error::Shape)?;
+        Ok(segment.spline.tangent(finite(location.offset)?, true))
+    }
+
     fn endpoints(&self, location: Location) -> Result<[(usize, f32); 2], Error> {
         let segment = self.segments.get(location.segment).ok_or(Error::Shape)?;
         if !(0.0..=segment.spline.length()).contains(&finite(location.offset)?) {

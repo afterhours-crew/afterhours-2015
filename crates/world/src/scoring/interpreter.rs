@@ -525,6 +525,25 @@ impl Session {
         self.state.store.read(port)
     }
 
+    /// The IsDrifting value the first created NosBuildup observer's
+    /// DRIFTING input holds now (`drivingdataacquisition`: prefab #1's
+    /// SimpleDriftScoringLogic IsDrifting into NosBuildup #10 .Drifting,
+    /// EBX). None: no such observer, or its input is unbound or unset.
+    pub fn buildup_drifting(&self) -> Option<bool> {
+        let node = self
+            .program
+            .nodes
+            .iter()
+            .position(|n| n.created && matches!(n.behavior, Behavior::NosBuildup))?;
+        match self.state.store.read(Port {
+            node: u16::try_from(node).ok()?,
+            field: super::buildup::DRIFTING,
+        }) {
+            Ok(Some(Value::Boolean(drifting))) => Some(drifting),
+            _ => None,
+        }
+    }
+
     pub fn started(&self) -> bool {
         self.started
     }
