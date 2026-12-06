@@ -689,6 +689,72 @@ impl Players {
         Ok(result)
     }
 
+    /// A host spawn whose car and actor leave while its participant stays:
+    /// the car (with its goals) and the actor are deleted, the participant
+    /// leaves the live state, the reset volumes and the managers as a
+    /// departed racer does ([`Self::retire_ai_vehicle`]), and it is kept as
+    /// a departed slot under the same key until [`Self::remove_ai_slot`].
+    /// The official host removes a cop this way while its escape mode still
+    /// names it (outlaw-drag cop 4046: its LookForLawbreakersGoal, actor
+    /// and vehicle deleted at rows 77792-77796, its participant with the
+    /// mode at row 146013). A slot's car, a car with no managers and a key
+    /// a slot already holds are refused.
+    pub fn depart_ai_vehicle(
+        &mut self,
+        connection: u8,
+        persona: u64,
+        key: u64,
+    ) -> Result<Removed, Error> {
+        let instance = self
+            .ai
+            .get(&(connection, persona, key))
+            .cloned()
+            .ok_or(Error::UnknownObject)?;
+        let Some(managers) = instance.managers else {
+            return Err(Error::Shape);
+        };
+        if instance.slot.is_some() {
+            return Err(Error::Shape);
+        }
+        if self.ai_slots.contains_key(&(connection, persona, key)) {
+            return Err(Error::DuplicateObject);
+        }
+        if self.ai_slots.len() >= MAX_AI {
+            return Err(Error::Bound);
+        }
+        let mut next = self.objects.clone();
+        let result = self.retire(
+            &mut next,
+            connection,
+            persona,
+            Retired {
+                participant: instance.ids.participant,
+                actor: instance.ids.actor,
+                vehicle: Some(instance.ids.vehicle),
+                goals: instance.goals,
+                alive: Some(managers),
+                tracked: Some(managers),
+                keep_participant: true,
+            },
+        )?;
+        self.objects = next;
+        self.ai.remove(&(connection, persona, key));
+        self.ai_slots.insert(
+            (connection, persona, key),
+            Slot {
+                request: instance.request,
+                participant: instance.ids.participant,
+                actor: instance.ids.actor,
+                managers,
+                car: None,
+                departed: true,
+            },
+        );
+        self.ai_entities
+            .retain(|id, _| !result.deleted.contains(id));
+        Ok(result)
+    }
+
     /// Bind the AI participant and actor to their installed scene managers.
     /// Manager/Alive snapshots and their RPCs commit together; retry is inert.
     /// The first binding also enters the car's participant into the reset-volume
@@ -2893,6 +2959,71 @@ mod tests {
         assert_eq!(removed.deleted, vec![created.ids.participant]);
         assert!(world.objects.get(created.ids.participant).is_none());
         assert_eq!(world.ai_slot(1, 100, 50), None);
+        for record in world.objects.snapshot() {
+            record.encode().unwrap();
+        }
+    }
+
+    /// A cop the escape mode still names (outlaw-drag 4046, rows
+    /// 77792-77796): its goal, actor and car go with the live state, reset
+    /// volume and manager leaves, the AI budget is freed, and the
+    /// participant stays as a departed slot until removed, which deletes it
+    /// alone. A car without managers, a slot's car and a repeat are refused.
+    #[test]
+    fn a_departing_car_keeps_its_participant_as_a_departed_slot() {
+        let mut world = world();
+        let (managers, _) = managers(&mut world);
+        let (car, content) = car();
+        let spawned = world
+            .spawn_ai_vehicle(1, 100, request(1), car.clone(), &content)
+            .unwrap()
+            .unwrap();
+        // No managers yet: refused, nothing changed.
+        let before = world.objects.snapshot();
+        assert_eq!(world.depart_ai_vehicle(1, 100, 1), Err(Error::Shape));
+        assert_eq!(world.objects.snapshot(), before);
+        world.bind_ai_managers(1, 100, 1, managers).unwrap();
+        let (goal, _) = world.start_ai_police_goal(1, 100, 1).unwrap();
+        assert_eq!(world.ai_count(), 1);
+        let departed = world.depart_ai_vehicle(1, 100, 1).unwrap();
+        assert_eq!(departed.leave.len(), 1, "STARTUP Alive leave");
+        assert_eq!(departed.leave[0].participant, spawned.ids.participant);
+        assert_eq!(departed.untracked.len(), 1, "reset-volume leave");
+        for id in [goal.id, spawned.ids.actor, spawned.ids.vehicle] {
+            assert!(departed.deleted.contains(&id), "{id}");
+            assert!(world.objects.get(id).is_none());
+        }
+        assert!(!departed.deleted.contains(&spawned.ids.participant));
+        assert!(world.objects.get(spawned.ids.participant).is_some());
+        assert_eq!(world.ai_count(), 0);
+        assert_eq!(world.ai_ids(1, 100, 1), None);
+        assert!(world.ai_participants(1, 100).unwrap().is_empty());
+        assert!(world.owns_ai_participant(1, 100, spawned.ids.participant));
+        assert_eq!(
+            world.ai_slot(1, 100, 1),
+            Some(SlotIds {
+                participant: spawned.ids.participant,
+                actor: spawned.ids.actor,
+                car: None,
+            })
+        );
+        assert_eq!(
+            world.depart_ai_vehicle(1, 100, 1),
+            Err(Error::UnknownObject)
+        );
+        let removed = world.remove_ai_slot(1, 100, 1).unwrap();
+        assert!(removed.leave.is_empty() && removed.untracked.is_empty());
+        assert_eq!(removed.deleted, vec![spawned.ids.participant]);
+        assert!(world.objects.get(spawned.ids.participant).is_none());
+        // A slot's car keeps the slot's own departure.
+        world
+            .create_ai_slot(1, 100, rival_request(50), managers)
+            .unwrap()
+            .unwrap();
+        world
+            .attach_ai_slot_vehicle(1, 100, 50, 900, car, &content)
+            .unwrap();
+        assert_eq!(world.depart_ai_vehicle(1, 100, 900), Err(Error::Shape));
         for record in world.objects.snapshot() {
             record.encode().unwrap();
         }

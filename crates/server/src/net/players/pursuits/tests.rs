@@ -462,18 +462,21 @@ fn a_pursuit_chases_with_its_cop_and_holds_only_the_cops_its_ghosts_name() {
     assert!(!listener.pursuit_held_cops().contains(&later[0].participant));
 }
 
-/// One traffic step as `advance_traffic` runs it, holding `held`, with the
-/// player's focus far from every car and every cop despawnable (S6, as a
-/// released cop with no holds would be there).
+/// One traffic step as `advance_traffic` runs it, holding `held` and
+/// marking `despawn` despawnable, with the player's focus far from every
+/// car. A test shortcut: the callers' cops are on patrol, which the S6 rule
+/// itself never despawns, so `despawn` stands for a despawn by any path,
+/// whatever the dispatch state.
 fn far_traffic_step(
     listener: &mut PlayerListener,
     content: &nfs_content::traffic::Content,
     held: BTreeSet<u16>,
+    despawn: BTreeSet<u16>,
     now: u64,
 ) -> Vec<u16> {
     use crate::traffic_content::population::{Focus, Input};
     let mut traffic = listener.traffic_population.take().unwrap();
-    traffic.set_despawnable(traffic.cops().into_iter().collect());
+    traffic.set_despawnable(despawn);
     traffic.hold_cops(held);
     let far = Focus {
         id: 1,
@@ -534,16 +537,16 @@ fn pursuit_with_a_later_seeing_cop(
     (listener, content, pursued, later)
 }
 
-/// A cop the host counts as seeing the racer is held from the distance
-/// retirement until it stops seeing (review police-r4-1: held were only
-/// the ghosts' cops, so the traffic retired a later seeing cop, it stayed
-/// in the host's seeing set, and the pursuit never cooled down).
+/// A cop the host counts as seeing the racer is held until it stops
+/// seeing (review police-r4-1: held were only the ghosts' cops, so the
+/// traffic retired a later seeing cop whole). A far step with no despawn
+/// keeps its car.
 #[test]
 fn a_cop_seeing_the_racer_is_held_until_it_stops_seeing() {
     let (mut listener, content, _, later) = pursuit_with_a_later_seeing_cop(1);
     let held = listener.pursuit_held_cops();
     assert!(held.contains(&later));
-    let deleted = far_traffic_step(&mut listener, &content, held, 200_000);
+    let deleted = far_traffic_step(&mut listener, &content, held, BTreeSet::new(), 200_000);
     assert!(listener.pursuit_cops().contains(&later), "{deleted:?}");
     listener.pursuit.inputs.push((
         1_200,
@@ -564,7 +567,7 @@ fn a_seeing_cop_the_traffic_retires_anyway_lets_the_pursuit_cool_down() {
     let (mut listener, content, _, later) = pursuit_with_a_later_seeing_cop(1);
     let referenced = listener.pursuit.referenced.clone();
     assert!(!referenced.contains(&later));
-    far_traffic_step(&mut listener, &content, referenced, 200_000);
+    far_traffic_step(&mut listener, &content, referenced, [later].into(), 200_000);
     assert!(!listener.pursuit_cops().contains(&later));
     let mut cooled = false;
     for t in (1_150..=60_000).step_by(50) {
@@ -578,6 +581,41 @@ fn a_seeing_cop_the_traffic_retires_anyway_lets_the_pursuit_cool_down() {
         }
     }
     assert!(cooled);
+}
+
+/// A held seeing cop that is despawned departs (review police-r11-1; drag
+/// ep4's 4046, rows 77792-77796): its car and actor go and its
+/// participant stays; the session no longer has the cop, so it leaves the
+/// seeing set and is no longer held, and the next traffic step deletes its
+/// participant.
+#[test]
+fn a_despawned_held_cop_departs_and_its_participant_goes_once_released() {
+    let (mut listener, content, _, later) = pursuit_with_a_later_seeing_cop(1);
+    let held = listener.pursuit_held_cops();
+    assert!(held.contains(&later));
+    let key = listener
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_key(later)
+        .unwrap();
+    let ids = listener
+        .players
+        .ai_ids(HOST_SELECTOR as u8, 100, key)
+        .unwrap();
+    let deleted = far_traffic_step(&mut listener, &content, held, [later].into(), 200_000);
+    assert!(deleted.contains(&ids.vehicle) && deleted.contains(&ids.actor));
+    assert!(!deleted.contains(&later));
+    assert!(!listener.pursuit_cops().contains(&later));
+    assert!(listener.players.objects().get(later).is_some());
+    listener.advance_pursuit(1_200).unwrap();
+    let session = &listener.pursuit.session.as_ref().unwrap().0;
+    assert!(!session.host().seeing().contains(&later));
+    let held = listener.pursuit_held_cops();
+    assert!(!held.contains(&later));
+    let deleted = far_traffic_step(&mut listener, &content, held, BTreeSet::new(), 200_050);
+    assert_eq!(deleted, [later]);
+    assert!(listener.players.objects().get(later).is_none());
 }
 
 /// police-r10: a re-spot from cooldown charges the Spotted fine (100)
@@ -956,9 +994,10 @@ fn a_dropped_cop_that_only_a_cop_map_named_is_released() {
 }
 
 /// A cop the world loop's ChaseInterface drops leaves the escape mode's
-/// set, so its S5 hold goes and S6 may despawn it 400 m away (TRACED rows:
-/// each of drag ep4's 10 drops is followed by the host's selector 46
-/// method 1 naming the cop within 0.2 s, module docs). Before (police-r11
+/// set, so its S5 hold goes and S6 may despawn it 400 m away (OBSERVED
+/// rows, not a client trace: each of drag ep4's 10 drops is followed by
+/// the host's selector 46 method 1 naming the cop within 0.2 s, module
+/// docs). Before (police-r11
 /// fix0 run 1) the hold stayed until the mode's end, so no dropped cop was
 /// ever despawnable and drag ep4's pool stayed on its first three cops.
 #[test]

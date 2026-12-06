@@ -896,11 +896,12 @@ fn the_cop_pool_fills_its_slots_outside_every_view_and_never_exceeds_them() {
 }
 
 /// A cop leaves the pool only by the dispatch manager's despawn (S6) and
-/// never while a pursuit holds it; its slot is filled again, and a held
-/// cop's slot is filled although its car stays (the CONSTRUCTED divergence
-/// in the module docs; on faee3fc8 the held cop kept its slot and the pool
-/// placed nothing). A slot whose every candidate lies inside a human's view
-/// stays empty.
+/// its slot is filled again. A cop a pursuit holds departs (drag ep4's
+/// 4046, rows 77792-77796): its Cops release, goals, actor and car go, its
+/// participant stays until it is no longer held, and the pool fills its
+/// slot (before, police-r11 fix0, it kept its car and the pool placed a
+/// fourth). A slot whose every candidate lies inside a human's view stays
+/// empty.
 #[test]
 fn a_despawned_cop_is_replaced_and_a_slot_with_no_candidate_stays_empty() {
     let (mut p, mut world, c) = cop_fixture(1);
@@ -911,23 +912,48 @@ fn a_despawned_cop_is_replaced_and_a_slot_with_no_candidate_stays_empty() {
     }
     let before = p.cops();
     assert_eq!(before.len(), COP_POOL);
-    // Held: listed, its car kept, its slot filled.
+    let cops = world.objects().scene(COPS_SCENE).unwrap();
+    let released = |calls: &[HostRpc], participant| {
+        calls.iter().any(|call| {
+            matches!(call,
+            HostRpc::GameMode(c) if c.target == cops && c.selector == COPS_BIND_SELECTOR
+                && c.method == 1 && c.reference == Some(participant))
+        })
+    };
+    let key = p.cop_key(before[0]).unwrap();
+    let ids = world.ai_ids(1, 100, key).unwrap();
+    // Held: departs, its slot filled.
     p.set_despawnable([before[0]].into());
     p.hold_cops([before[0]].into());
     let held = p
         .advance(&mut world, 1, 100, &c, input(150, &[focus()]))
         .unwrap();
-    assert!(held.deleted.is_empty());
+    assert!(released(&held.leave, before[0]));
+    assert!(held.deleted.contains(&ids.vehicle));
+    assert!(held.deleted.contains(&ids.actor));
+    assert!(!held.deleted.contains(&ids.participant));
+    assert!(world.objects().get(ids.participant).is_some());
     assert!(held.spawned.is_some());
     let filled = p.cops();
-    assert_eq!(filled.len(), COP_POOL + 1);
-    assert!(before.iter().all(|cop| filled.contains(cop)));
-    // Released: despawned; the pool is full, so nothing is placed.
+    assert_eq!(filled.len(), COP_POOL);
+    assert!(!filled.contains(&before[0]));
+    assert_eq!(p.departed_cops(), [before[0]]);
+    // Still held: the participant stays.
+    let kept = p
+        .advance(&mut world, 1, 100, &c, input(175, &[focus()]))
+        .unwrap();
+    assert!(!kept.deleted.contains(&ids.participant));
+    // Released: the participant goes, with no second Cops release; the
+    // pool is full, so nothing is placed.
     p.hold_cops(BTreeSet::new());
+    p.set_despawnable(BTreeSet::new());
     let replaced = p
         .advance(&mut world, 1, 100, &c, input(200, &[focus()]))
         .unwrap();
-    assert!(!replaced.deleted.is_empty());
+    assert_eq!(replaced.deleted, [ids.participant]);
+    assert!(!released(&replaced.leave, before[0]));
+    assert!(world.objects().get(ids.participant).is_none());
+    assert!(p.departed_cops().is_empty());
     assert!(replaced.spawned.is_none());
     let after = p.cops();
     assert_eq!(after.len(), COP_POOL);
@@ -947,4 +973,49 @@ fn a_despawned_cop_is_replaced_and_a_slot_with_no_candidate_stays_empty() {
     assert!(!empty.deleted.is_empty());
     assert!(empty.spawned.is_none());
     assert_eq!(p.cops().len(), COP_POOL - 1);
+}
+
+/// Review police-r11-1: a pursuit that holds every cop while S6 marks
+/// every cop despawnable never takes the cops bound to the Cops sub-level
+/// (`s12 m0` less `m1`) or the live cop cars past [`COP_POOL`] (police-r8
+/// trace 0: in every capture the net binds never exceed the slot count).
+/// Before (police-r11 fix0) each held despawnable cop kept its car and its
+/// slot was refilled, so the bound cops grew by one per advance (1, 2, 3
+/// ... 40 over 40 advances; run-fix0 drag ep4 had six with three slots).
+#[test]
+fn held_despawnable_cops_never_take_the_bound_cops_past_the_pool() {
+    let (mut p, mut world, c) = cop_fixture(1);
+    p.set_traffic_percent(0);
+    let cops = world.objects().scene(COPS_SCENE).unwrap();
+    let binds = |calls: &[HostRpc], method| {
+        calls
+            .iter()
+            .filter(|call| {
+                matches!(call,
+                HostRpc::GameMode(c) if c.target == cops && c.selector == COPS_BIND_SELECTOR
+                    && c.method == method)
+            })
+            .count() as i64
+    };
+    let mut held = BTreeSet::new();
+    let mut bound = 0i64;
+    let mut counts = Vec::new();
+    for step in 0..40u64 {
+        held.extend(p.cops());
+        p.hold_cops(held.clone());
+        p.set_despawnable(p.cops().into_iter().collect());
+        let changes = p
+            .advance(&mut world, 1, 100, &c, input(step * 50, &[focus()]))
+            .unwrap();
+        bound += binds(&changes.calls, 0) - binds(&changes.leave, 1);
+        counts.push((bound, p.cops().len()));
+    }
+    assert!(
+        counts
+            .iter()
+            .all(|&(bound, live)| bound <= COP_POOL as i64 && live <= COP_POOL),
+        "{counts:?}"
+    );
+    // The pool still refills: one cop placed per advance after a departure.
+    assert_eq!(counts.last().unwrap().1, 1);
 }

@@ -111,15 +111,25 @@
 //! racer's first sighting); a soft chase whose racer's car is gone or more
 //! than 800 m from the cop is released to the wander pair (S4); the mode's
 //! creation and CopMaps hold their cops, and a ChaseInterface drop or its
-//! end releases them (S5; the drop's release is the host's selector 46
-//! method 1 naming the dropped cop in the drop's row or up to 0.2 s later,
-//! taken here in the drop's tick: drag ep4's 10 drops,
-//! rows 76509, 78254, 78308, 78455, 87847 (two), 92515, 95119, 96415,
-//! 110238, 114347, `police-r4-trace/cop-rows/pursuit-tl/pursuit-tl-outlaw-drag.tsv`).
+//! end releases them (S5). The drop's release is OBSERVED, not traced in
+//! the client: the host's selector 46 method 1 names the dropped cop in
+//! the drop's row or up to 0.2 s later for each of drag ep4's 10 drops
+//! (11 cops: rows 76509, 78254, 78308, 78455, 87847 (two), 92515, 95119,
+//! 96415, 110238, 114347,
+//! `police-r4-trace/cop-rows/pursuit-tl/pursuit-tl-outlaw-drag.tsv`), and
+//! police-r7 saw it for Manu cops 30 and 37; INFERRED: it is the S5
+//! removal, taken here in the drop's tick. NOT MODELLED: the same calls
+//! with no drop, in the row where a chasing cop's vehicle goes or its Cops
+//! bind is released (`s12 m1`), six of mode 6328's 18 method 1 rows (128233
+//! cop 1632, 140708 6275 and 2860, 142330 2859, 144429 5981, 145043 6709;
+//! police-r7: a wreck, or the mode dropping a far cop); what removes those
+//! cars is untraced, and ours lose no car while the mode holds them, so
+//! here a chasing cop leaves the mode only at a drop or the mode's end.
 //! A released cop with no holds 400 m or more from every human is despawned
-//! (S6, [`PlayerListener::pursuit_despawnable_cops`]); a cop the live ghosts
-//! name never is (the CONSTRUCTED pinned hold, [`Lane::held`]), but its pool
-//! slot is free again (`Population::advance`). The cops come
+//! (S6, [`PlayerListener::pursuit_despawnable_cops`]); one the live ghosts
+//! name ([`Lane::held`]) departs instead: its car and actor go, its slot is
+//! free and its participant stays until no ghost names it
+//! (`Population::hold_cops`). The cops come
 //! from the traffic population's cop pool (`population::COP_POOL`: the
 //! traced slot list with its 400 m view rule on CONSTRUCTED candidates and a
 //! CONSTRUCTED slot count; no extra cop is spawned for a pursuit). NOT
@@ -179,14 +189,14 @@ pub(super) struct Lane {
     session: Option<(Session, wire::Live, u16)>,
     /// The cops the live ghosts reference: every cop at the creation (the
     /// illegalactivityplb's fields 5 and 6; the mode's `[cop, pursued]`)
-    /// and the cops of a later CopMap. Held from any despawn, with the
-    /// seeing cops ([`Self::held`]).
+    /// and the cops of a later CopMap. Held (their participants kept), with
+    /// the seeing cops ([`Self::held`]).
     referenced: BTreeSet<u16>,
     /// The referenced cops a ghost names for its life (the plb's reference
     /// lists 5 and 6, the mode's root participants and field 1 `[cop,
     /// pursued]`), as opposed to a CopMap's cops, which a later CopMap
-    /// drops. Held even after a drop: CONSTRUCTED, a DIVERGENCE from the
-    /// official host ([`Lane::held`]).
+    /// drops. Held even after a drop, so S6 takes only their cars, as the
+    /// official host does to 4046 ([`Lane::held`]).
     pinned: BTreeSet<u16>,
     /// The cops on the pursuit's goal lists, with their current list.
     chasers: BTreeMap<u16, PoliceGoals>,
@@ -273,11 +283,13 @@ fn plb_action(selector: u8) -> Option<Action> {
 }
 
 impl Lane {
-    /// The cops a live pursuit keeps from any despawn (the S6 rule,
-    /// `Population::hold_cops`): the ones its ghosts reference and the ones the host
-    /// counts as seeing the racer (a cop spawned after the creation that
-    /// reports seeing is named by no ghost, but its method 3 or its removal
-    /// is what lets the pursuit cool down). Not every session cop.
+    /// The cops whose participants a live pursuit keeps
+    /// (`Population::hold_cops`): an S6 despawn takes such a cop's car and
+    /// actor but leaves its participant until it is no longer held. They
+    /// are the ones its ghosts reference and the ones the host counts as
+    /// seeing the racer (a cop spawned after the creation that reports
+    /// seeing is named by no ghost, but its method 3 or its removal is what
+    /// lets the pursuit cool down). Not every session cop.
     ///
     /// A cop the ChaseInterface dropped ([`Session::left`]) is released
     /// unless a ghost names it for good ([`Self::pinned`]): it is off the
@@ -290,21 +302,18 @@ impl Lane {
     /// +1368.809). Without the release every cop that joined and was
     /// dropped stayed held until the pursuit ended (review police-r8-0).
     ///
-    /// The pinned exemption is CONSTRUCTED, a DIVERGENCE: drag ep4's
-    /// creation cop 4046 (the creation's CopMap `[401, 4046]`, the mode's
-    /// `[cop, pursued]`) was dropped at +36.993 (row 76498) and its actor
-    /// 4054 and vehicle 6059 were deleted at +61.597/+61.697 (rows
-    /// 77792/77796) like the CopMap-only cops, while its participant
+    /// A pinned cop departs as officially: drag ep4's creation cop 4046
+    /// (the creation's CopMap `[401, 4046]`, the mode's `[cop, pursued]`)
+    /// was dropped at +36.993 (row 76498), its LookForLawbreakersGoal, Cops
+    /// bind, actor 4054 and vehicle 6059 went at +61.597/+61.697 (rows
+    /// 77792/77796) like the CopMap-only cops', and its participant
     /// (created at -375.704, before the vehicle) stayed until the mode's
-    /// end, still named by the mode. Our traffic retirement deletes the
-    /// participant with the car (`Population::remove`), so releasing a
-    /// pinned cop would leave a live ghost naming a deleted participant, a
-    /// state no official row shows; holding the whole car instead keeps a
-    /// cop car the official host deletes. Deleting the actor and vehicle
-    /// while keeping the participant is NOT MODELLED (official participants
-    /// outlive their vehicles; the host's despawn rule is untraced). The
-    /// same participant difference applies to the released CopMap-only
-    /// cops: officially kept, ours deleted with the car.
+    /// end, still named by the mode. Ours: S6 despawns it at 400 m, the
+    /// traffic deletes its goals, actor and car with the Cops `s12 m1`,
+    /// keeps the participant while it is held and frees its pool slot
+    /// (`Population::depart`). DIVERGENCE (remaining): a released
+    /// CopMap-only cop is no longer held, so S6 deletes its participant with
+    /// its car; officially it is kept until the mode ends.
     fn held(&self) -> BTreeSet<u16> {
         let session = self.session.as_ref().map(|(s, ..)| s);
         let left = session.map(Session::left);
@@ -983,10 +992,15 @@ impl PlayerListener {
         }
     }
 
-    /// The cops a live pursuit keeps from any despawn: the ones its ghosts
-    /// reference ([`Lane::held`]).
+    /// The cops whose participants a live pursuit keeps: the ones its
+    /// ghosts reference and the seeing ones ([`Lane::held`]).
     pub(super) fn pursuit_held_cops(&self) -> BTreeSet<u16> {
         self.pursuit.held()
+    }
+
+    /// A cop's dispatch entry (state and holds), for the traffic's log.
+    pub(super) fn pursuit_cop_entry(&self, cop: u16) -> Option<pursuit::dispatch::Entry> {
+        self.pursuit.dispatch.entry(cop)
     }
 
     /// The live cops the dispatch manager despawns now (S6,
@@ -994,12 +1008,8 @@ impl PlayerListener {
     /// holds, and 400 m or more horizontally from every human. `cops` are
     /// the cops with their positions, `humans` the humans' positions. The
     /// traffic removes them at its next advance
-    /// (`Population::set_despawnable`) and the pool fills their slots.
-    /// A cop's dispatch entry (state and holds), for the traffic's log.
-    pub(super) fn pursuit_cop_entry(&self, cop: u16) -> Option<pursuit::dispatch::Entry> {
-        self.pursuit.dispatch.entry(cop)
-    }
-
+    /// (`Population::set_despawnable`; a held one departs) and the pool
+    /// fills their slots.
     pub(super) fn pursuit_despawnable_cops(
         &self,
         cops: &[(u16, [f32; 3])],

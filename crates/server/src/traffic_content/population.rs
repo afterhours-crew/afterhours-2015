@@ -68,15 +68,26 @@ pub(crate) const RIVAL_KEY_START: u64 = 1 << 40;
 /// ([`crate::pursuit::dispatch`] S6, [`Population::set_despawnable`]), or
 /// with every car when the player leaves the world.
 ///
-/// DIVERGENCE (CONSTRUCTED): a cop S6 despawns while a live pursuit's ghost
-/// names it ([`Population::hold_cops`]) keeps its car, because our removal
-/// deletes the participant the ghost names, but its slot counts as free and
-/// is refilled. Officially such a cop loses its actor and vehicle and keeps
-/// only its participant (drag ep4's creation cop 4046: vehicle deleted at
-/// +61.697 s, participant at the mode's end), and the pool refills the
-/// slot. Before (police-r11 fix0 run 1) the plb, which names every live cop,
-/// held all three server cops for the whole of drag ep4, the pool never
-/// placed a fourth, and 1,353 of the fixture's inputs had no server cop.
+/// A cop S6 despawns while a live pursuit's ghost names it
+/// ([`Population::hold_cops`]) departs as officially: its goals, actor and
+/// car are deleted with its Cops selector 12 method 1, its slot is free,
+/// and its participant stays until no pursuit names it
+/// (`Players::depart_ai_vehicle`). Official rows: drag ep4's creation cop
+/// 4046, dropped at +36.993 s (row 76509), loses its LookForLawbreakersGoal
+/// 6536, its Cops bind (`s12 m1 [Cops, 4046]`) and its actor and vehicle at
+/// +61.597-61.697 s (rows 77792-77796) and its participant with the mode
+/// (row 146013); 4355, 5391, 5386, 5426, 4047, 5698, 6586, 33, 5354 and
+/// 8146 take the same `s12 m1` in their vehicle's row
+/// (`police-r4-trace/cop-rows/pursuit-tl/pursuit-tl-outlaw-drag.tsv`). So
+/// the cops bound to the Cops sub-level (`s12 m0` less `m1`) never exceed
+/// the slots, as in every capture (police-r8 trace 0). INFERRED: the
+/// participant's live-state, reset-volume and manager leaves at the
+/// departure (the rows above are filtered to cop objects; the departed
+/// racer's path, E994, is taken); the participant's deletion at the first
+/// traffic advance after the last ghost naming it is gone (officially in
+/// the mode's deletion row). Before (police-r11 fix0) such a cop kept its
+/// car and its slot was refilled, so the bound cops grew past the slots
+/// (run-fix0 drag ep4: six live with three slots; review police-r11-1).
 ///
 /// DIVERGENCE (a stand-in, not the official cop): the pool's cops are cars
 /// of the traffic Crown Victoria bundle below, which the server already
@@ -147,6 +158,9 @@ pub struct Population {
     /// Cops the dispatch manager's S6 rule despawns at the next advance
     /// ([`Self::set_despawnable`]).
     despawn: BTreeSet<u16>,
+    /// Departed cops (spawn key to participant): car and actor gone, the
+    /// participant kept while a pursuit names it (module docs).
+    departed: BTreeMap<u64, u16>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -212,6 +226,7 @@ impl Population {
             police: POLICE_BUNDLE,
             held: BTreeSet::new(),
             despawn: BTreeSet::new(),
+            departed: BTreeMap::new(),
         })
     }
 
@@ -232,20 +247,27 @@ impl Population {
         self.traffic_percent
     }
 
-    /// Never despawn these cops while a pursuit names them (its ghosts
-    /// reference their participants), whatever [`Self::set_despawnable`]
-    /// says. An advance without a focus still retires them.
+    /// The cops a pursuit names (its ghosts reference their participants):
+    /// a held cop [`Self::set_despawnable`] lists departs (its car and actor
+    /// go, its participant stays) instead of leaving whole, and a departed
+    /// cop's participant is deleted once it is no longer held. An advance
+    /// without a focus still retires them all.
     pub fn hold_cops(&mut self, cops: BTreeSet<u16>) {
         self.held = cops;
     }
     /// The cops the dispatch manager despawns at the next advance (S6,
     /// [`crate::pursuit::dispatch::Dispatch::despawnable`]: released, no
     /// holds, 400 m or more from every human). A cop leaves the pool only
-    /// this way, or with every car when the advance has no focus; the
-    /// traffic's distance retirement never takes a cop. Its slot is filled
-    /// again by a later advance ([`COP_POOL`]).
+    /// this way (whole, or departing when held: [`Self::hold_cops`]), or
+    /// with every car when the advance has no focus; the traffic's distance
+    /// retirement never takes a cop. Its slot is filled again by a later
+    /// advance ([`COP_POOL`]).
     pub fn set_despawnable(&mut self, cops: BTreeSet<u16>) {
         self.despawn = cops;
+    }
+    /// The departed cops' participants: no car, kept while held.
+    pub fn departed_cops(&self) -> Vec<u16> {
+        self.departed.values().copied().collect()
     }
     /// The live cops' participants.
     pub fn cops(&self) -> Vec<u16> {
@@ -370,8 +392,8 @@ impl Population {
                 focus.is_empty()
                     || match car.cop {
                         // A cop leaves by the dispatch manager's despawn
-                        // rule only (S6), never while a pursuit names it.
-                        Some(cop) => self.despawn.contains(&cop) && !self.held.contains(&cop),
+                        // rule only (S6).
+                        Some(cop) => self.despawn.contains(&cop),
                         None => {
                             now - car.born > 2000 && !focus.iter().any(|p| p.retains(car.anchor))
                         }
@@ -380,10 +402,29 @@ impl Population {
             .map(|(&key, _)| key)
             .collect();
         for key in retire {
-            if let Some(cop) = next.cars.get(&key).and_then(|car| car.cop) {
-                tracing::info!(cop, despawn = self.despawn.contains(&cop), "cop retired");
+            match next.cars.get(&key).and_then(|car| car.cop) {
+                // A cop a pursuit names departs: its participant stays.
+                Some(cop) if !focus.is_empty() && self.held.contains(&cop) => {
+                    tracing::info!(cop, "cop departed: car and actor deleted, participant held");
+                    next.depart(&mut world, connection, persona, key, &mut changes)?;
+                }
+                Some(cop) => {
+                    tracing::info!(cop, despawn = self.despawn.contains(&cop), "cop retired");
+                    next.remove(&mut world, connection, persona, key, &mut changes)?;
+                }
+                None => next.remove(&mut world, connection, persona, key, &mut changes)?,
             }
-            next.remove(&mut world, connection, persona, key, &mut changes)?;
+        }
+        // A departed cop's participant goes once no pursuit names it.
+        let released: Vec<_> = next
+            .departed
+            .iter()
+            .filter(|(_, cop)| focus.is_empty() || !self.held.contains(cop))
+            .map(|(&key, &cop)| (key, cop))
+            .collect();
+        for (key, cop) in released {
+            tracing::info!(cop, "departed cop's participant deleted");
+            next.release(&mut world, connection, persona, key, &mut changes)?;
         }
         next.timers.retain(|id, _| ids.contains(id));
         for point in focus {
@@ -445,13 +486,8 @@ impl Population {
         // The cop pool (module docs): a free slot is filled by one cop per
         // advance, at the first candidate from a random start that lies
         // outside every human's 400 m view; with none, the slot stays empty
-        // until a later advance. A cop S6 despawns but a pursuit holds
-        // keeps its car and leaves its slot (module docs).
-        let live_cops = next
-            .cars
-            .values()
-            .filter(|car| car.cop.is_some_and(|cop| !self.despawn.contains(&cop)))
-            .count();
+        // until a later advance. A departed cop has left its slot.
+        let live_cops = next.cars.values().filter(|car| car.cop.is_some()).count();
         if live_cops < COP_POOL
             && changes.spawned.is_none()
             && next.cars.len() < MAX_CARS
@@ -517,6 +553,10 @@ impl Population {
         for key in keys {
             next.remove(&mut world, connection, persona, key, &mut changes)?;
         }
+        let departed: Vec<u64> = next.departed.keys().copied().collect();
+        for key in departed {
+            next.release(&mut world, connection, persona, key, &mut changes)?;
+        }
         *self = next;
         *players = world;
         Ok(changes)
@@ -563,6 +603,79 @@ impl Population {
             .ok_or(Error::UnknownObject)?;
         *count = count.checked_sub(1).ok_or(Error::Shape)?;
         self.authority.remove_group(key);
+        Ok(())
+    }
+
+    /// A held cop departs (module docs): its Cops release goes first, then
+    /// the live-state and reset-volume leaves, and its goals, actor and car
+    /// are deleted; the participant stays ([`Self::release`]).
+    fn depart(
+        &mut self,
+        world: &mut Players,
+        connection: u8,
+        persona: u64,
+        key: u64,
+        changes: &mut Changes,
+    ) -> Result<(), Error> {
+        let cop = self
+            .cars
+            .get(&key)
+            .and_then(|car| car.cop)
+            .ok_or(Error::UnknownObject)?;
+        let scene = world
+            .objects()
+            .scene(COPS_SCENE)
+            .ok_or(Error::UnknownObject)?;
+        changes.leave.push(HostRpc::GameMode(
+            crate::event_logic::call(
+                world.objects(),
+                scene,
+                COPS_BIND_SELECTOR,
+                1,
+                Some(cop),
+                nfs_world::game_mode::Arguments::None,
+            )
+            .map_err(|_| Error::Shape)?,
+        ));
+        let removed = world.depart_ai_vehicle(connection, persona, key)?;
+        changes.records.extend(removed.records);
+        changes
+            .leave
+            .extend(removed.leave.into_iter().map(HostRpc::Participant));
+        changes
+            .leave
+            .extend(removed.untracked.into_iter().map(HostRpc::WorldActivation));
+        changes.deleted.extend(removed.deleted);
+        let car = self.cars.remove(&key).ok_or(Error::UnknownObject)?;
+        let count = self
+            .road_counts
+            .get_mut(&car.road)
+            .ok_or(Error::UnknownObject)?;
+        *count = count.checked_sub(1).ok_or(Error::Shape)?;
+        self.authority.remove_group(key);
+        self.departed.insert(key, cop);
+        Ok(())
+    }
+
+    /// Delete a departed cop's participant ([`Self::depart`]).
+    fn release(
+        &mut self,
+        world: &mut Players,
+        connection: u8,
+        persona: u64,
+        key: u64,
+        changes: &mut Changes,
+    ) -> Result<(), Error> {
+        self.departed.remove(&key).ok_or(Error::UnknownObject)?;
+        let removed = world.remove_ai_slot(connection, persona, key)?;
+        changes.records.extend(removed.records);
+        changes
+            .leave
+            .extend(removed.leave.into_iter().map(HostRpc::Participant));
+        changes
+            .leave
+            .extend(removed.untracked.into_iter().map(HostRpc::WorldActivation));
+        changes.deleted.extend(removed.deleted);
         Ok(())
     }
 

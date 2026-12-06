@@ -178,7 +178,8 @@ impl PlayerListener {
                     (cop, near.round() as i32, held.contains(&cop), entry)
                 })
                 .collect();
-            tracing::debug!(now_ms, ?rows, "cop pool state");
+            let departed = population.departed_cops();
+            tracing::debug!(now_ms, ?rows, ?departed, "cop pool state");
         }
         population.hold_cops(held);
         let mut players = self.players.clone();
