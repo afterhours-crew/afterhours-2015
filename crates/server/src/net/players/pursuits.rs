@@ -99,11 +99,13 @@
 //! WrongWayDriving, the plb's Racing poll, its drift Hooning (on the host's
 //! 1/30 s update walks), the join's CopJoin, the re-spot's Spotted and the
 //! RoadblockManager's RoadblockDeploy and RoadblockSmash
-//! ([`pursuit::roadblocks`], through the tracker); the donut and burnout
-//! Hooning and ResistedArrest are NOT MODELLED, so a pursuit's total is its
-//! remembered fines, its activation top-up, the passed offences of the
+//! ([`pursuit::roadblocks`], through the tracker) and the busting meter's
+//! ResistedArrest (police-r13 fix, [`pursuit::session::Session::resisted_arrest`]);
+//! the donut and burnout Hooning are NOT MODELLED, so a pursuit's total is
+//! its remembered fines, its activation top-up, the passed offences of the
 //! client's plb calls, the road query, the drift Hooning, the Racing poll,
-//! the joins, the re-spots, the roadblocks and the periodic fines.
+//! the joins, the re-spots, the roadblocks, ResistedArrest and the periodic
+//! fines.
 //!
 //! The dispatch manager ([`pursuit::dispatch`], police-r7 trace): every
 //! live cop has an entry (S1); a cop's Cops selector 11 request naming a
@@ -616,8 +618,12 @@ impl PlayerListener {
     /// that while a cop's ChaseTargetGoal names it; a Restart takes the car
     /// first, which S4 reads as gone). The release's timing at the event's
     /// end is INFERRED: the official host's order is not traced. A roaming
-    /// rival hands its car back at 800 m (the rivals' HANDOVER_OUT) before
-    /// its participant retires, so the release (S4) comes first.
+    /// rival can retire with its car (out of every human's 400 m view and
+    /// region) before S4 sees it gone, which the world refused for a
+    /// soft-chased rival (police-r13 fix run, won-outlaw-01-stage: rival 902
+    /// at world 575.3 s disabled the rivals); the rivals now keep a
+    /// soft-chased racer ([`Self::soft_chase_targets`], CONSTRUCTED) until
+    /// S4 releases it (its car handed back, or 800 m from the cop).
     pub(super) fn ai_racers(&self, players: &Players) -> BTreeMap<u16, (u16, [f32; 3])> {
         let connection = HOST_SELECTOR as u8;
         let traffic = self.traffic_population.as_ref();
@@ -1069,6 +1075,26 @@ impl PlayerListener {
         self.pursuit.dispatch.entry(cop)
     }
 
+    /// The racers a cop soft-chases (S2): the rivals keep them while the
+    /// chase lasts (`advance_rivals`), since the world refuses to delete a
+    /// participant a cop's ChaseTargetGoal names.
+    pub(super) fn soft_chase_targets(&self) -> Vec<u16> {
+        self.pursuit.dispatch.soft_targets().collect()
+    }
+
+    /// Test hook: S1 and S2 for `cop` on `racer` without the goals.
+    #[cfg(test)]
+    pub(super) fn grant_soft_chase(&mut self, cop: u16, racer: u16) -> bool {
+        self.pursuit.dispatch.add(cop);
+        self.pursuit.dispatch.request(cop, Some(racer)).is_some()
+    }
+
+    /// Test hook: the cop left (its dispatch entry goes).
+    #[cfg(test)]
+    pub(super) fn drop_dispatch_cop(&mut self, cop: u16) {
+        self.pursuit.dispatch.remove(cop);
+    }
+
     /// The live cops the dispatch manager despawns now (S6,
     /// [`pursuit::dispatch::Dispatch::despawnable`]): released, with no
     /// holds, and 400 m or more horizontally from every human. `cops` are
@@ -1479,6 +1505,17 @@ impl PlayerListener {
         // The live pursuit's frame: the client's inputs, its removed cops
         // and the surrender prompt.
         if let Some((session, _, pursued)) = &mut lane.session {
+            // The re-spot's geometry (`pursuit::host`, TRACED): the
+            // racer's speed and the cops' distances from its focus pose.
+            if let Some(&racer) = positions.get(pursued) {
+                session.set_spot_geometry(
+                    speeds.get(pursued).copied().unwrap_or(0.0),
+                    cop_motions
+                        .iter()
+                        .map(|&(cop, at, _)| (cop, distance(at, racer)))
+                        .collect(),
+                );
+            }
             let frame = session
                 .frame(now, &client)
                 .map_err(|_| replication::Error::Shape)?;
@@ -1597,6 +1634,25 @@ impl PlayerListener {
                 }
                 carriers.extend(frame.carriers);
                 result = result.or(frame.result);
+                // ResistedArrest (police-r13 fix, TRACED 0x14466bd5a): the
+                // emptied meter's fine through the racer's limiter, then the
+                // event that follows it whether or not the fine passed.
+                if frame.resisted && !session.finished() {
+                    let passed = lane.racers.get_mut(pursued).is_some_and(|racer| {
+                        racer
+                            .tracker
+                            .offence(now, Action::ResistedArrest, 0)
+                            .iter()
+                            .any(|e| matches!(e, Tracked::Fine { .. }))
+                    });
+                    match session.resisted_arrest(now, passed) {
+                        Ok(fine) => {
+                            result = result.or(fine.result);
+                            carriers.extend(fine.carriers);
+                        }
+                        Err(refused) => tracing::debug!(?refused, "ResistedArrest refused"),
+                    }
+                }
             }
             if let Some(result) = &result {
                 tracing::info!(?result, "pursuit finished");

@@ -209,6 +209,7 @@ fn hosted_with(
             bust_time: 4.0,
             bust_escape_time: 2.0,
             busting_enabled: false,
+            target_spot: nfs_content::pursuit::TargetSpot::INSTALLED,
         },
         wire: wire::Content::new(crate::pursuit::wire::tests::ghosts()).unwrap(),
         prompt: crate::pursuit::tests::prompt_rules(),
@@ -1671,6 +1672,87 @@ fn a_bust_locks_and_halts_the_racer_until_the_end_row() {
     let released = actor(&listener);
     assert_eq!(released.flag_a, Some(false));
     assert_eq!(released.references_a, Some(vec![]));
+}
+
+/// police-r13 fix (TRACED 0x14466bd5a-0x14466bda0; MRO ep3 row 138555,
+/// +210.599): a racer who lets the busting meter pass 0.5 and then gets
+/// away, so the meter empties, is fined ResistedArrest (1) through the
+/// limiter, and the mode's entity 2 `[36]` follows the fine. Before, the
+/// meter's `resisted` was dropped and no fine came (police-r13 integ, MRO
+/// ep3 26 / 670 short of 550).
+#[test]
+fn an_emptied_meter_past_half_fines_resisted_arrest_then_fires_36() {
+    use nfs_world::participants::HostRpc;
+    let (mut listener, _, pursued, cops) = hosted(1);
+    listener
+        .players
+        .create_actor(HOST_SELECTOR as u8, 100, pursued)
+        .unwrap();
+    let (_, at, _) = listener
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_motions()
+        .into_iter()
+        .find(|(cop, ..)| *cop == cops[0])
+        .unwrap();
+    let focus = |x: f32| {
+        Some(vec![crate::traffic_content::population::Focus {
+            id: pursued,
+            position: [at[0] + x, at[1], at[2]],
+            velocity: [0.; 3],
+            forward: [1., 0., 0.],
+        }])
+    };
+    listener.pursuit.focus = focus(5.);
+    trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 4);
+    listener.advance_pursuit(1_000).unwrap();
+    assert_eq!(session(&listener).state(), crate::pursuit::State::Active);
+    // 0.25/s from the first frame: past 0.5 after 2 s, below the bust.
+    for t in (1_050..=3_400).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+    }
+    assert!(session(&listener).pursuit().result().is_none());
+    // The racer gets 30 m away (the cop leaves at 20 m): 0.5/s down.
+    listener.pursuit.focus = focus(35.);
+    let mode = listener.pursuit.session.as_ref().unwrap().1.ids[&Ghost::Mode];
+    let calls = |l: &PlayerListener| -> Vec<HostRpc> {
+        l.outbound
+            .entries
+            .iter()
+            .flat_map(|(_, calls)| calls.iter().cloned())
+            .collect()
+    };
+    let before = calls(&listener).len();
+    for t in (3_450..=6_000).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+    }
+    let after: Vec<HostRpc> = calls(&listener).split_off(before);
+    let resisted = after
+        .iter()
+        .position(|c| {
+            matches!(c, HostRpc::GameMode(g)
+                if matches!(g.arguments, nfs_world::game_mode::Arguments::Fine { action: 1, .. }))
+        })
+        .expect("the ResistedArrest fine call");
+    let ended = after
+        .iter()
+        .position(|c| {
+            matches!(c, HostRpc::Event(f) if f.target.ghost == mode
+                && f.target.entity == 1 && f.events.as_slice() == [17])
+        })
+        .expect("busting ended [17]");
+    let fired = after
+        .iter()
+        .position(|c| {
+            matches!(c, HostRpc::Event(f) if f.target.ghost == mode
+                && f.target.entity == 2 && f.events.as_slice() == [36])
+        })
+        .expect("entity 2 [36] after the fine");
+    assert!(
+        ended < resisted && resisted < fired,
+        "{ended} {resisted} {fired}"
+    );
 }
 
 /// The live pursuit's session.

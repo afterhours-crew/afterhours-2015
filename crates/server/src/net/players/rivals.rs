@@ -153,6 +153,16 @@ impl PlayerListener {
         for (active, _, _) in self.intro_modes.values() {
             preserved.extend(active.locations(&players)?.into_iter().map(|(p, _)| p));
         }
+        // A soft-chased racer stays while the chase lasts: the world refuses
+        // to delete a participant a cop's ChaseTargetGoal names
+        // (`soft_chase_targets`).
+        for racer in self.soft_chase_targets() {
+            if !preserved.contains(&racer)
+                && players.owns_ai_participant(HOST_SELECTOR as u8, self.persona, racer)
+            {
+                preserved.push(racer);
+            }
+        }
         let changes = rivals.advance(
             &mut players,
             &mut registrations,
@@ -982,6 +992,54 @@ mod tests {
         let (delete, calls) = &listener.outbound.entries[2];
         assert!(calls.is_empty() && delete.records.is_empty());
         assert_eq!(delete.deleted.len(), 4);
+    }
+
+    /// police-r13 fix run (won-outlaw-01-stage, world 575.3 s): rival 902,
+    /// soft-chased by cop 1001, retired with its car out of every view while
+    /// the cop's ChaseTargetGoal still named it; the world refused the
+    /// participant's deletion (UnknownObject) and the rivals were disabled
+    /// for the session. A soft-chased rival now stays until the chase ends.
+    #[test]
+    fn a_soft_chased_rival_is_kept_until_the_chase_ends() {
+        let connection = HOST_SELECTOR as u8;
+        let (mut rivals, mut world, mut registrations, messages) =
+            crate::rival_content::population::tests::fixture(connection);
+        let ids = crate::rival_content::population::tests::spawn(
+            &mut rivals,
+            &mut world,
+            &mut registrations,
+            connection,
+        )
+        .spawned
+        .unwrap();
+        let mut population = Population::new(&messages).unwrap();
+        let before = population.registrations().clone();
+        population
+            .update_registrations(&before, registrations)
+            .unwrap();
+        let mut listener = PlayerListener::new(100);
+        listener.players = world;
+        listener.rival_population = Some(rivals);
+        listener.population = Some(population);
+        assert!(listener.grant_soft_chase(7, ids.participant));
+        // No human: an unchased rival retires here (the test above).
+        listener.advance_rivals(2).unwrap();
+        assert_eq!(listener.rival_population.as_ref().unwrap().count(), 1);
+        assert!(
+            listener
+                .players
+                .owns_ai_participant(connection, 100, ids.participant)
+        );
+        // The chase over (the cop left), the rival retires.
+        listener.drop_dispatch_cop(7);
+        listener.outbound.entries.clear();
+        listener.pending_content.clear();
+        listener.advance_rivals(3).unwrap();
+        assert!(
+            !listener
+                .players
+                .owns_ai_participant(connection, 100, ids.participant)
+        );
     }
 
     #[test]

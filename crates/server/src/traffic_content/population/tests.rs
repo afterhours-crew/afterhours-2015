@@ -1390,6 +1390,98 @@ fn the_live_ai_cars_never_exceed_the_participant_view() {
     assert!(!p.cops().is_empty());
 }
 
+/// Police-r13 review: this host ghosts every car to every client, so the
+/// union of several humans' views is what each client holds; it stays at
+/// [`CLIENT_VIEW_CARS`] AI cars (module docs, CONSTRUCTED cap), and each
+/// human keeps a share of it. Two humans 5 km apart, 30 cop slots 410-760 m
+/// around each and three times the traffic. Before (police-r13 integ) the
+/// union took every human's 11, 22 AI cars here, and more with each human.
+#[test]
+fn several_humans_share_the_clients_view_cap() {
+    use nfs_content::pursuit::slots::{District, Point};
+    let basis = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let far = [600., 0., 5000.];
+    let points = [[600., 0., 0.], far]
+        .into_iter()
+        .flat_map(|centre| {
+            (0..30).map(move |i| {
+                let angle = i as f32 * std::f32::consts::TAU / 30.;
+                let r = 410. + 12. * i as f32;
+                Point {
+                    position: [centre[0] + r * angle.cos(), 0., centre[2] + r * angle.sin()],
+                    basis,
+                    required_heat: 0,
+                    auto_spawn: true,
+                }
+            })
+        })
+        .collect();
+    let slots = Arc::new(CopSlots {
+        districts: vec![District {
+            name: "constructed/gameplay".into(),
+            scene: name_key(b"constructed/gameplay").unwrap(),
+            patrol_count: 0,
+            points,
+            patrols: vec![],
+        }],
+    });
+    let (mut p, mut world, c) = cop_fixture(1);
+    p.set_traffic_percent(300);
+    p.set_cop_slots(slots);
+    let humans = [
+        focus(),
+        Focus {
+            id: 2,
+            position: far,
+            ..focus()
+        },
+    ];
+    let mut most = 0;
+    for now in (0..=120_000).step_by(50) {
+        p.advance(&mut world, 1, 100, &c, input(now, &humans))
+            .unwrap();
+        assert!(
+            world.ai_count() <= CLIENT_VIEW_CARS,
+            "{} AI cars at {now}",
+            world.ai_count()
+        );
+        most = most.max(world.ai_count());
+    }
+    assert_eq!(most, CLIENT_VIEW_CARS);
+    for h in &humans {
+        let near = p
+            .cars
+            .values()
+            .filter(|car| distance_squared(car.anchor, h.position).sqrt() < VIEW_MAX_DISTANCE)
+            .count();
+        assert!(near >= 4, "{near} cars near {:?}", h.position);
+    }
+}
+
+/// Police-r13 review: a held cop takes its first place only in the view of
+/// a human within [`VIEW_MAX_DISTANCE`]; a human 5 km away keeps its own
+/// places (before, the held cop scored minus infinity in every human's
+/// view whatever its distance). The cop still counts against the client
+/// cap, as every client holds its car.
+#[test]
+fn a_held_cop_takes_no_place_in_a_far_humans_view() {
+    let (mut p, mut world, c) = cop_fixture(1);
+    fill(&mut p, &mut world, &c, 1, 100, 1);
+    let cop = p.cops()[0];
+    place_cop(&mut p, cop, [600., 0., 0.]);
+    p.hold_cops([cop].into());
+    let key = p.cop_key(cop).unwrap();
+    let far = Focus {
+        id: 2,
+        position: [600., 0., 5000.],
+        ..focus()
+    };
+    let humans = [focus(), far];
+    assert!(!p.view_of(&humans, far.position).contains(&Member::Car(key)));
+    assert_eq!(p.view_of(&humans, humans[0].position)[0], Member::Car(key));
+    assert!(p.view(&humans).contains(&Member::Car(key)));
+}
+
 /// Police-r12 trace item 2, police-r13 (TRACED 0x144618c79-0x144618cbf):
 /// a gone cop's slot goes to the end of the free list (the despawn pushes
 /// it back), not back to its first place; with a human covering it nothing

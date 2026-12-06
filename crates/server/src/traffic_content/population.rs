@@ -118,9 +118,27 @@ pub(crate) const RIVAL_KEY_START: u64 = 1 << 40;
 /// view: only this population's cars and the humans are scored.
 /// [`Population::advance`] applies the view to every car it owns: a cop out
 /// of every view is stowed ([`Stowed`]) and a traffic car out of every view
-/// retires, so the client never holds more of these AI cars than the
-/// official view allows; a traffic car that the view could not take is not
-/// spawned (CONSTRUCTED gate). DIVERGENCE: the official host keeps every
+/// retires; a traffic car that the view could not take is not spawned
+/// (CONSTRUCTED gate).
+///
+/// DIVERGENCE, several humans (police-r13 review): the official host
+/// scopes each car to the clients whose own view holds it, but this host
+/// ghosts every car of the shared world to every client, so each client
+/// receives the union of the humans' views. The union is therefore capped
+/// at [`CLIENT_VIEW_CARS`] AI cars (CONSTRUCTED): the humans' ranked views
+/// are walked rank by rank, round robin, until the cap is reached, so with
+/// one human the result is exactly that human's view and with several each
+/// human gets a share of the places nearest it. Without the cap a client
+/// could hold up to 11 cars per human plus the rivals and the event AI,
+/// past the client's fixed pool of about 45-50 AI cars (memory note
+/// ai-amounts-client-car-limit). A held cop counts against the cap wherever
+/// it is (every client holds its car), but it takes a place in a human's
+/// own ranked view only within [`VIEW_MAX_DISTANCE`] of that human
+/// (CONSTRUCTED, like its first place there: officially a held cop is
+/// scored by distance like any participant and simply leaves the views it
+/// is too far for, while this host keeps its car on every client).
+///
+/// DIVERGENCE: the official host keeps every
 /// cop's participant and actor ghosted and simulates the car out of view;
 /// this host cannot simulate a car, so a stowed cop has no participant,
 /// actor or car on the client and stands at its last pose (CONSTRUCTED)
@@ -183,6 +201,11 @@ pub const VIEW_PARTICIPANTS: usize = 12;
 pub const VIEW_MAX_DISTANCE: f32 = 800.;
 pub const VIEW_HYSTERESIS: f32 = 200.;
 pub const VIEW_PLAYER_BIAS: f32 = 100.;
+/// The most AI cars of this population every client holds at once, held
+/// cops included: one official view's AI places (`ParticipantCount` less
+/// the human's own; FITTED: 11 in drag, E1026 and MRO). CONSTRUCTED as a
+/// cap on the union of several humans' views (module docs).
+pub const CLIENT_VIEW_CARS: usize = VIEW_PARTICIPANTS - 1;
 /// The RequiredHeat gate's radius: a slot is open to the highest heat of a
 /// pursuit within this many metres (3D; police-r12 trace item 2).
 pub const HEAT_RADIUS: f32 = 500.;
@@ -1342,25 +1365,54 @@ impl Population {
             .collect()
     }
 
-    /// The cars and stowed cops the humans' participant views take, the
-    /// union over the humans (module docs; TRACED 0x1445f1000-0x1445f17ff
-    /// and 0x1445e2ff0): for each human, every human and car within
-    /// [`VIEW_MAX_DISTANCE`] (3D) of its car, scored by distance, less
-    /// [`VIEW_PLAYER_BIAS`] for a human, plus [`VIEW_HYSTERESIS`] for a cop
-    /// not on the client (stowed), lowest first, up to
-    /// [`VIEW_PARTICIPANTS`]. A cop a pursuit holds is always taken first
-    /// (CONSTRUCTED: the pursuit's ghosts name it).
+    /// The cars and stowed cops the humans' participant views take (module
+    /// docs; TRACED 0x1445f1000-0x1445f17ff and 0x1445e2ff0): every cop a
+    /// pursuit holds (CONSTRUCTED: the pursuit's ghosts name it), then the
+    /// humans' ranked views ([`Self::view_of`]) walked rank by rank, round
+    /// robin over the humans, while fewer than [`CLIENT_VIEW_CARS`] cars
+    /// are taken (CONSTRUCTED cap on the union: every client holds every
+    /// car this host ghosts). With one human this is exactly its view.
     fn view(&self, humans: &[Focus]) -> BTreeSet<Member> {
-        let mut taken = BTreeSet::new();
-        for centre in humans {
-            for member in self.view_of(humans, centre.position) {
+        let mut taken: BTreeSet<Member> = self
+            .cars
+            .iter()
+            .filter(|(_, car)| self.is_held(car))
+            .map(|(&key, _)| Member::Car(key))
+            .collect();
+        let mut cars = taken.len();
+        let views: Vec<Vec<Member>> = humans
+            .iter()
+            .map(|h| self.view_of(humans, h.position))
+            .collect();
+        let ranks = views.iter().map(Vec::len).max().unwrap_or(0);
+        for rank in 0..ranks {
+            for &member in views.iter().filter_map(|v| v.get(rank)) {
+                if taken.contains(&member) {
+                    continue;
+                }
+                if !matches!(member, Member::Human(_)) {
+                    if cars >= CLIENT_VIEW_CARS {
+                        continue;
+                    }
+                    cars += 1;
+                }
                 taken.insert(member);
             }
         }
         taken
     }
 
-    /// One human's view at `centre` ([`Self::view`]).
+    /// Whether `car` is a cop a live pursuit holds ([`Self::hold_cops`]).
+    fn is_held(&self, car: &Car) -> bool {
+        car.cop.is_some_and(|cop| self.held.contains(&cop))
+    }
+
+    /// One human's ranked view at `centre` ([`Self::view`]): every human
+    /// and car within [`VIEW_MAX_DISTANCE`] (3D), scored by distance, less
+    /// [`VIEW_PLAYER_BIAS`] for a human, plus [`VIEW_HYSTERESIS`] for a cop
+    /// not on the client (stowed), lowest first, up to
+    /// [`VIEW_PARTICIPANTS`]. A held cop within the distance comes first
+    /// (CONSTRUCTED); one beyond it takes no place here.
     fn view_of(&self, humans: &[Focus], centre: [f32; 3]) -> Vec<Member> {
         let within = |at: [f32; 3]| {
             let d = distance_squared(centre, at).sqrt();
@@ -1373,10 +1425,13 @@ impl Population {
             }
         }
         for (&key, car) in &self.cars {
-            if car.cop.is_some_and(|cop| self.held.contains(&cop)) {
-                scored.push((f32::NEG_INFINITY, Member::Car(key)));
-            } else if let Some(d) = within(car.anchor) {
-                scored.push((d, Member::Car(key)));
+            if let Some(d) = within(car.anchor) {
+                let score = if self.is_held(car) {
+                    f32::NEG_INFINITY
+                } else {
+                    d
+                };
+                scored.push((score, Member::Car(key)));
             }
         }
         for (i, stowed) in self.stowed.iter().enumerate() {
@@ -1393,10 +1448,17 @@ impl Population {
     }
 
     /// Whether the view at `centre` takes fewer than [`VIEW_PARTICIPANTS`]
-    /// humans and cars (live and stowed): a new car could enter it
+    /// humans and cars (live and stowed) and the union of the views fewer
+    /// than [`CLIENT_VIEW_CARS`] cars: a new car could enter it
     /// (CONSTRUCTED spawn gate, keeping a car out that would retire again).
     fn view_has_room(&self, humans: &[Focus], centre: [f32; 3]) -> bool {
         self.view_of(humans, centre).len() < VIEW_PARTICIPANTS
+            && self
+                .view(humans)
+                .iter()
+                .filter(|m| !matches!(m, Member::Human(_)))
+                .count()
+                < CLIENT_VIEW_CARS
     }
 }
 

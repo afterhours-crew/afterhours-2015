@@ -84,25 +84,41 @@
 //!   ep4 four calls, E1026 mode 985 two) names a participant that is not
 //!   the chased racer and then the null reference; its meaning is not
 //!   traced and no [`Report`] carries it (NOT MODELLED).
-//! - Re-spot (INFERRED from one data point, and contradicted at the
-//!   maximum): during cooldown, seeing time accumulates and the chase
-//!   resumes once it reaches `MinSpottedTime` (0.5 s). Accumulation is
-//!   chosen from drag ep2's 52.202 re-spot alone (its continuous stretch
-//!   from 51.985 is 0.217 s, below the minimum). Drag ep4's 939.303
-//!   re-spot comes after 3.363 s of accumulated seeing time, past
-//!   `MaxSpottedTime` 3.0 (3.029 s counted per stretch from the m2 at
-//!   936.274), and its 957.801 re-spot after 3.026 s accumulated against
-//!   2.593 s continuous, so neither model fits both fixtures. The official
-//!   re-spots
-//!   come 0.2-1.0 s after the first report, a few up to 2.7 s, and drag
-//!   ep4's five (its silent cops removed as above) after 0.86-3.36 s of
-//!   seeing time, so the host re-spots there up to 2.9 s of seeing time
-//!   early: the distance-scaled spotted time up to `MaxSpottedTime`
-//!   (3.0 s), which needs the cops' distance; NOT MODELLED beyond the
-//!   minimum. Seeing time counts only inside a cooldown: every cooldown,
-//!   the host's own or one the caller starts through
-//!   [`Host::pursuit_mut`], starts it at zero, counting a cop that already
-//!   sees from the first clock step after.
+//! - Re-spot (TRACED, police-r13 review: the cooldown state's update
+//!   0x14466cfa0 (frame time in xmm1) to 0x14466d40a, per cop 0x14466d640
+//!   tail-calling
+//!   0x14466d530; content `TargetSpot`). Each host update during cooldown
+//!   takes the racer's speed `v` (its vehicle's velocity length) and
+//!   `k = clamp((v - TargetSpotLowSpeed) / (TargetSpotHighSpeed -
+//!   TargetSpotLowSpeed), 0, 1)`; the spot distances are
+//!   `MinD = lerp(MinDistanceAtLowSpeed, MinDistanceAtHighSpeed, k)` and
+//!   `MaxD = lerp(MaxDistanceAtLowSpeed, MaxDistanceAtHighSpeed, k)` (the
+//!   EngineOff pair below LowSpeed with the engine off). Per cop record:
+//!   `d` = the 3D distance from the cop's car to the racer's car,
+//!   `c = 1 - clamp((d - MinD) / (MaxD - MinD), 0, 1)`; the cop sees when
+//!   it is in the TargetVisibility's visible list (its last client report
+//!   is method 2, 0x14462e320 state 2) and `d <= MaxD`; its spotted time
+//!   grows by the frame time while it sees and shrinks by it while not,
+//!   kept in `[0, MaxSpottedTime]`; it has spotted once
+//!   `time / (MinSpottedTime * c + MaxSpottedTime * (1 - c)) >= 1`, and
+//!   the first cop that has spotted re-spots the pursuit (0x14466d363:
+//!   `[rbx+0x343]`, then 0x14466d40a). On the official poses and reports
+//!   (research `police-r13f/respot/respot.py`) this puts all ten official
+//!   re-spots 0.03-0.45 s early (drag ep2 52.202, drag ep3 32.9, 44.002,
+//!   65.793, 90.402, drag ep4 392.796, 591.701, 824.102, 939.303 and
+//!   957.801, the last two contradicting the old MinSpottedTime rule) and
+//!   none in the five cooldowns that end in an outcome. INFERRED: the
+//!   engine flag (0x1441c86f0) reads as engine on for a driven racer (the
+//!   client does not report it; taken as on); the records start at zero at
+//!   each cooldown (no difference in the fit). CONSTRUCTED: a cop the
+//!   caller gives no distance for counts as close (`c = 1`, seeing by its
+//!   report alone). NOT MODELLED: the immediate re-spot through the
+//!   TargetVisibility entity's `+0x1c8` entity (0x14466d1d3-0x14466d2f9),
+//!   whose writer is not traced; no official re-spot needs it. Before
+//!   (police-r13 integ) seeing time accumulated to `MinSpottedTime` alone,
+//!   up to 2.9 s early: busted's first re-spot came at +32.6 against
+//!   +32.9, which let a Speeding at +32.7 through that the official
+//!   cooldown refuses.
 //! - Surrender: the client's request (LOGIC entity 2 event 3762967).
 //!
 //! NOT decided here (no client report precedes them; they follow the host's
@@ -113,7 +129,7 @@
 //! through [`Host::pursuit_mut`].
 use super::{Output, Pursuit, Refused, State};
 use nfs_content::pursuit::{Action, EscapeTimings};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Bound on the cops one pursuit tracks (the official episodes name at most
 /// a few dozen; drag ep4 has 53 patrol goals).
@@ -175,13 +191,17 @@ pub struct Host {
     seeing: BTreeSet<u16>,
     /// When no cop last saw the racer (the creation until a cop reports).
     hidden_since: f64,
-    /// Whether the pursuit was in cooldown at the last clock step: seeing
-    /// time restarts on every change.
+    /// Whether the pursuit was in cooldown at the last clock step: the
+    /// spotted times restart on every change.
     cooling: bool,
-    /// Seeing time accumulated in the current cooldown, and when the
-    /// current seeing stretch of the cooldown began.
-    spotted: f64,
-    seeing_since: Option<f64>,
+    /// The racer's speed (m/s) and each cop's distance from the racer (m)
+    /// the caller last gave ([`Self::set_geometry`]).
+    racer_speed: f32,
+    distances: BTreeMap<u16, f32>,
+    /// Each cop's spotted time in the current cooldown (0x14466d530's
+    /// record `+0xc`), and when they were last run.
+    spotted: BTreeMap<u16, f32>,
+    spot_clock: f64,
 }
 
 impl Host {
@@ -202,8 +222,10 @@ impl Host {
             seeing: BTreeSet::new(),
             hidden_since,
             cooling,
-            spotted: 0.0,
-            seeing_since: None,
+            racer_speed: 0.0,
+            distances: BTreeMap::new(),
+            spotted: BTreeMap::new(),
+            spot_clock: hidden_since,
         })
     }
 
@@ -222,6 +244,17 @@ impl Host {
     pub fn seeing(&self) -> &BTreeSet<u16> {
         &self.seeing
     }
+    /// The target-spot geometry for the clock steps that follow (module
+    /// docs): the racer's speed in m/s and each cop's 3D distance from the
+    /// racer in metres. The caller gives it before each frame.
+    pub fn set_geometry(&mut self, racer_speed: f32, distances: BTreeMap<u16, f32>) {
+        self.racer_speed = if racer_speed.is_finite() {
+            racer_speed.max(0.0)
+        } else {
+            0.0
+        };
+        self.distances = distances;
+    }
 
     /// When the cooldown falls due while active and unseen: the hidden time
     /// counts from the activation at the earliest (module docs).
@@ -237,8 +270,63 @@ impl Host {
             .map_or(self.hidden_since, |a| a.max(self.hidden_since));
         Some((start + hidden).max(self.pursuit.created() + allowed + hidden))
     }
-    fn spotted_at(&self, now: f64) -> f64 {
-        self.spotted + self.seeing_since.map_or(0.0, |s| (now - s).max(0.0))
+    /// Run the cops' spotted times to `now` (module docs, TRACED
+    /// 0x14466d530 and 0x14466d640): whether a cop has spotted the racer.
+    fn spot(&mut self, now: f64) -> bool {
+        let dt = (now - self.spot_clock).max(0.0) as f32;
+        self.spot_clock = now;
+        let s = self.timings.target_spot;
+        // INFERRED: the racer's engine runs (module docs).
+        let engine_on = true;
+        let v = self.racer_speed;
+        let (min_d, max_d) = if v < s.low_speed && !engine_on {
+            (s.min_distance_engine_off, s.max_distance_engine_off)
+        } else {
+            let k = ((v - s.low_speed) / (s.high_speed - s.low_speed)).clamp(0.0, 1.0);
+            (
+                (1.0 - k) * s.min_distance_at_low_speed + k * s.min_distance_at_high_speed,
+                (1.0 - k) * s.max_distance_at_low_speed + k * s.max_distance_at_high_speed,
+            )
+        };
+        let (min_t, max_t) = if engine_on {
+            (self.timings.min_spotted_time, self.timings.max_spotted_time)
+        } else {
+            (s.min_spotted_time_engine_off, s.max_spotted_time_engine_off)
+        };
+        let cops: BTreeSet<u16> = self
+            .seeing
+            .iter()
+            .chain(self.spotted.keys())
+            .copied()
+            .collect();
+        let mut due = false;
+        for cop in cops {
+            let reported = self.seeing.contains(&cop);
+            let (seen, close) = match self.distances.get(&cop).copied() {
+                Some(d) if d.is_finite() => {
+                    let f = (d - min_d) / (max_d - min_d);
+                    let f = if f > 0.0 { f.min(1.0) } else { 0.0 };
+                    (reported && d <= max_d, 1.0 - f)
+                }
+                Some(_) => (false, 0.0),
+                // CONSTRUCTED: no pose given counts as close.
+                None => (reported, 1.0),
+            };
+            let required = min_t * close + (1.0 - close) * max_t;
+            let time = self.spotted.get(&cop).copied().unwrap_or(0.0);
+            let time = if seen { time + dt } else { time - dt }.clamp(0.0, max_t);
+            if time > 0.0 || seen {
+                self.spotted.insert(cop, time);
+            } else {
+                self.spotted.remove(&cop);
+            }
+            // A ratio that is not a number reads as 0 (0x14466d5dc).
+            let ratio = time / required;
+            if ratio > 0.0 && ratio.min(1.0) >= 1.0 {
+                due = true;
+            }
+        }
+        due
     }
     /// Follow a change into or out of cooldown, whoever decided it: the
     /// seeing time restarts, from `now` if a cop already sees the racer. On
@@ -252,8 +340,8 @@ impl Host {
         let cooling = self.pursuit.state() == State::Cooldown;
         if cooling != self.cooling {
             self.cooling = cooling;
-            self.spotted = 0.0;
-            self.seeing_since = (cooling && !self.seeing.is_empty()).then_some(now);
+            self.spotted.clear();
+            self.spot_clock = now;
             if !cooling && self.seeing.is_empty() {
                 self.hidden_since = now;
             }
@@ -275,7 +363,7 @@ impl Host {
             out.extend(self.pursuit.lost_sight(now)?);
             self.sync(now);
         }
-        if self.cooling && self.spotted_at(now) >= f64::from(self.timings.min_spotted_time) {
+        if self.cooling && self.spot(now) {
             out.extend(self.pursuit.respotted(now)?);
             self.sync(now);
         }
@@ -298,17 +386,11 @@ impl Host {
                 if !self.seeing.contains(&cop) && self.seeing.len() >= MAX_COPS {
                     return Err(Refused::Bound);
                 }
-                if self.seeing.is_empty() && self.cooling {
-                    self.seeing_since = Some(now);
-                }
                 self.seeing.insert(cop);
             }
             Report::CopLost(cop) | Report::CopRemoved(cop) => {
                 if self.seeing.remove(&cop) && self.seeing.is_empty() {
                     self.hidden_since = now;
-                    if let Some(since) = self.seeing_since.take() {
-                        self.spotted += (now - since).max(0.0);
-                    }
                 }
             }
             Report::Offence(offence) => {

@@ -119,6 +119,13 @@ impl Dispatch {
         };
         Some(Goals::SoftChase(racer))
     }
+    /// The racers a state-1 cop soft-chases (its `Chase(racer)` names them).
+    pub fn soft_targets(&self) -> impl Iterator<Item = u16> + '_ {
+        self.cops
+            .values()
+            .filter(|e| e.state == State::Soft)
+            .filter_map(|e| e.target)
+    }
     /// S3: the cop is in the NonPursuitParticipants set (state 1).
     pub fn soft(&self, cop: u16) -> bool {
         self.cops.get(&cop).is_some_and(|e| e.state == State::Soft)

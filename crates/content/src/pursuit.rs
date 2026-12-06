@@ -619,6 +619,44 @@ pub struct EscapeTimings {
     pub bust_time: f32,
     pub bust_escape_time: f32,
     pub busting_enabled: bool,
+    /// The cooldown state's target-spot rule (police-r13 review).
+    pub target_spot: TargetSpot,
+}
+
+/// The cooldown state's target-spot distances and engine-off spotted times
+/// (CooldownGameModeStateEntityData `TargetSpot*`,
+/// `Min/MaxSpottedTimeEngineOff`). Their use in the re-spot is TRACED
+/// (0x14466d0d2-0x14466d174, 0x14466d530, 0x14466d640;
+/// `server::pursuit::host`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TargetSpot {
+    pub low_speed: f32,
+    pub min_distance_at_low_speed: f32,
+    pub max_distance_at_low_speed: f32,
+    pub high_speed: f32,
+    pub min_distance_at_high_speed: f32,
+    pub max_distance_at_high_speed: f32,
+    pub min_distance_engine_off: f32,
+    pub max_distance_engine_off: f32,
+    pub min_spotted_time_engine_off: f32,
+    pub max_spotted_time_engine_off: f32,
+}
+impl TargetSpot {
+    /// The installed `gameplay/cops/gamemodes/cooldowngamemodestateprefab`
+    /// values (object #5), for fixtures and tests; the server reads them
+    /// from the installation ([`escape_timings`]).
+    pub const INSTALLED: Self = Self {
+        low_speed: 10.0,
+        min_distance_at_low_speed: 30.0,
+        max_distance_at_low_speed: 120.0,
+        high_speed: 50.0,
+        min_distance_at_high_speed: 40.0,
+        max_distance_at_high_speed: 200.0,
+        min_distance_engine_off: 15.0,
+        max_distance_engine_off: 90.0,
+        min_spotted_time_engine_off: 2.0,
+        max_spotted_time_engine_off: 6.0,
+    };
 }
 
 /// Validate and assemble [`EscapeTimings`] from the escape state and the
@@ -649,9 +687,28 @@ pub fn escape_timings(escape: &Object, cooldown: &Object) -> Result<EscapeTiming
         busting_enabled: field(escape, "BustingEnabled")?
             .as_bool()
             .ok_or_else(|| bad("pursuit BustingEnabled"))?,
+        target_spot: TargetSpot {
+            low_speed: seconds(cooldown, "TargetSpotLowSpeed")?,
+            min_distance_at_low_speed: seconds(cooldown, "TargetSpotMinDistanceAtLowSpeed")?,
+            max_distance_at_low_speed: seconds(cooldown, "TargetSpotMaxDistanceAtLowSpeed")?,
+            high_speed: seconds(cooldown, "TargetSpotHighSpeed")?,
+            min_distance_at_high_speed: seconds(cooldown, "TargetSpotMinDistanceAtHighSpeed")?,
+            max_distance_at_high_speed: seconds(cooldown, "TargetSpotMaxDistanceAtHighSpeed")?,
+            min_distance_engine_off: seconds(cooldown, "TargetSpotMinDistanceEngineOff")?,
+            max_distance_engine_off: seconds(cooldown, "TargetSpotMaxDistanceEngineOff")?,
+            min_spotted_time_engine_off: seconds(cooldown, "MinSpottedTimeEngineOff")?,
+            max_spotted_time_engine_off: seconds(cooldown, "MaxSpottedTimeEngineOff")?,
+        },
     };
+    let s = t.target_spot;
+    // The re-spot divides by each of these spans (host docs).
     if t.min_spotted_time > t.max_spotted_time
         || t.surrender_request_min_time > t.surrender_request_max_time
+        || s.low_speed >= s.high_speed
+        || s.min_distance_at_low_speed >= s.max_distance_at_low_speed
+        || s.min_distance_at_high_speed >= s.max_distance_at_high_speed
+        || s.min_distance_engine_off >= s.max_distance_engine_off
+        || s.min_spotted_time_engine_off > s.max_spotted_time_engine_off
     {
         return Err(bad("pursuit escape timing ranges"));
     }

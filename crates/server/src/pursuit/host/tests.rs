@@ -25,6 +25,7 @@ fn timings() -> EscapeTimings {
         bust_time: 4.0,
         bust_escape_time: 2.0,
         busting_enabled: false,
+        target_spot: nfs_content::pursuit::TargetSpot::INSTALLED,
     }
 }
 
@@ -147,8 +148,8 @@ fn drag_ep2_visibility_decides_both_cooldowns_and_the_respot() {
     let respots = at(&out, |o| *o == Output::CooldownAborted);
     close(&respots, &[52.202], 0.3);
     // The official re-spot (52.202) comes before the second seeing stretch
-    // alone reaches MinSpottedTime (51.985 + 0.5): seeing time accumulates
-    // across the 51.919-51.985 loss.
+    // alone reaches MinSpottedTime (51.985 + 0.5): the spotted time of the
+    // first stretch shrinks over the 51.919-51.985 loss but is not reset.
     assert!(respots[0] < 51.985 + 0.5, "{respots:?}");
 }
 
@@ -648,8 +649,9 @@ fn the_fixtures_limited_reports_never_reach_the_host() {
 }
 
 /// The host's own removal of a cop empties the set as a method 3 does
-/// (drag ep4: cops stop reporting without a method 3); re-spot seeing time
-/// accumulates across short losses.
+/// (drag ep4: cops stop reporting without a method 3); a cop's spotted
+/// time grows while it sees and shrinks while it does not (TRACED
+/// 0x14466d530, module docs; before, police-r13 integ, it only grew).
 #[test]
 fn removed_cops_stop_seeing_and_spotting_time_accumulates() {
     let mut h = host(free_roam(), &[]);
@@ -667,12 +669,14 @@ fn removed_cops_stop_seeing_and_spotting_time_accumulates() {
             .iter()
             .any(|o| matches!(o, Output::CooldownStarted { .. }))
     );
-    // 0.3 s seen, lost, 0.3 s seen again: the re-spot at 0.5 s in all.
+    // 0.3 s seen, 0.2 s lost (down to 0.1 s), seen again: the re-spot once
+    // it is back at MinSpottedTime 0.5 s (no pose given: close), at 10.9.
     h.report(10.0, Report::CopSees(9)).unwrap();
     h.report(10.3, Report::CopLost(9)).unwrap();
     h.report(10.5, Report::CopSees(9)).unwrap();
-    assert!(h.advance(10.6).unwrap().is_empty());
-    assert_eq!(h.advance(10.7).unwrap(), vec![Output::CooldownAborted]);
+    assert!(h.advance(10.7).unwrap().is_empty());
+    assert!(h.advance(10.85).unwrap().is_empty());
+    assert_eq!(h.advance(10.95).unwrap(), vec![Output::CooldownAborted]);
 }
 
 /// Seeing time counts only inside a cooldown: a re-spot while a cop still
@@ -849,3 +853,5 @@ fn refused_reports_change_nothing() {
     let (pursuit, _) = Pursuit::create(rules(), 0.0, free_roam(), &[], None).unwrap();
     assert_eq!(Host::new(pursuit, bad).unwrap_err(), Refused::Range);
 }
+
+mod respot_fixtures;

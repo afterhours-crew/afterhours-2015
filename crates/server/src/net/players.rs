@@ -3717,8 +3717,27 @@ impl Listener for PlayerListener {
                         }
                         Ok(nfs_world::participants::Outcome::Repeated) => {}
                         Ok(nfs_world::participants::Outcome::Unsupported) => {
-                            unsupported += 1;
-                            self.diagnose_rpc(body, &players);
+                            // A call no handler took whose target this world
+                            // created and has since removed: the client sent
+                            // it before our deletion reached it (police-r13
+                            // fix run: a horn on traffic car 1209 3 ms after
+                            // its retirement). Dropped, as the engine's
+                            // datagram handler drops a call to a deleted
+                            // ghost (0x14411cb07, read on the client;
+                            // INFERRED for the host, which runs the same
+                            // netcode).
+                            if let Some(target) = refusal::route_label(body)
+                                .and_then(|label| label.references.first().copied())
+                                .filter(|&id| players.objects().retired(id))
+                            {
+                                tracing::info!(
+                                    target,
+                                    "late client call on a removed object dropped"
+                                );
+                            } else {
+                                unsupported += 1;
+                                self.diagnose_rpc(body, &players);
+                            }
                         }
                         Err(error) => {
                             return self.refuse_rpc(error, body);

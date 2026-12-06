@@ -258,6 +258,10 @@ pub struct Frame {
     /// A join's CopJoin fine is due ([`Session::join_cop`]): the caller
     /// passes it through the racer's limiter and charges it.
     pub cop_join: bool,
+    /// The busting meter emptied after passing 0.5 ([`Session::bust_frame`]):
+    /// the caller passes ResistedArrest through the racer's limiter and
+    /// calls [`Session::resisted_arrest`].
+    pub resisted: bool,
 }
 
 /// The creation inputs, all host decisions.
@@ -360,6 +364,10 @@ impl Session {
 
     pub fn host(&self) -> &Host {
         &self.host
+    }
+    /// The re-spot's geometry for the next frames ([`Host::set_geometry`]).
+    pub fn set_spot_geometry(&mut self, racer_speed: f32, distances: BTreeMap<u16, f32>) {
+        self.host.set_geometry(racer_speed, distances);
     }
     pub fn pursuit(&self) -> &Pursuit {
         self.host.pursuit()
@@ -844,8 +852,9 @@ impl Session {
     /// the racer's bank `balance`, code 1, the result sequence and the
     /// withdrawal). The meter runs only while active (a cooldown or the
     /// spotted phase resets it: INFERRED, every official `[16]` came while
-    /// active). ResistedArrest is not fined (module docs of
-    /// [`super::bust`]).
+    /// active). A meter that empties after passing 0.5 sets
+    /// [`Frame::resisted`] after its `[17]` (police-r13 fix, TRACED
+    /// 0x14466bd5a-0x14466bda0, [`Session::resisted_arrest`]).
     pub fn bust_frame(
         &mut self,
         now: f64,
@@ -875,7 +884,10 @@ impl Session {
         for event in next.meter.frame(now, racer_speed, &chasing) {
             match event {
                 bust::Event::Started => frame.carriers.push((now, logic(&[16]))),
-                bust::Event::Ended { .. } => frame.carriers.push((now, logic(&[17]))),
+                bust::Event::Ended { resisted } => {
+                    frame.carriers.push((now, logic(&[17])));
+                    frame.resisted |= resisted;
+                }
                 bust::Event::Busted => {
                     let outputs = next.host.pursuit_mut().busted(now, balance.max(0))?;
                     next.mapped(now, outputs, &mut frame);
@@ -883,6 +895,39 @@ impl Session {
             }
         }
         *self = next;
+        Ok(frame)
+    }
+
+    /// ResistedArrest after a [`Frame::resisted`] bust frame, TRACED in the
+    /// meter update 0x14466bb10: when the meter falls from above 0 to 0 and
+    /// the flag `+0x301` is set (set at 0x14466bd0d while busting with the
+    /// meter above `+0x58`, 0.5; cleared only when busting starts again,
+    /// the `word [+0x300] = 1` at 0x14466c251), the host reports
+    /// ResistedArrest (1) through the racer's limiter (0x1446305c0 at
+    /// 0x14466bd8a, the Spotted path) and then fires event 0x606620cc
+    /// unconditionally (0x14466bda0). `passed` is the limiter's verdict;
+    /// the fine is charged only then. The event's wire form, mode entity 2
+    /// `[36]` (the activation's), is OBSERVED: MRO ep3 row 138555 (+210.599)
+    /// carries the meter's 0, `[17]`, the fine (1, 550) and entity 2 `[36]`,
+    /// the conformance's former `activation_repeat`.
+    pub fn resisted_arrest(&mut self, now: f64, passed: bool) -> Result<Frame, Refused> {
+        let mut frame = if passed {
+            self.decide(now, |q, now| q.fine(now, Action::ResistedArrest, 0))?
+        } else if self.mode_deleted {
+            return Err(Refused::Ended);
+        } else {
+            Frame::default()
+        };
+        if !self.finished() {
+            frame.carriers.push((
+                now,
+                Carrier::Logic {
+                    ghost: Ghost::Mode,
+                    entity: 2,
+                    events: vec![36],
+                },
+            ));
+        }
         Ok(frame)
     }
 

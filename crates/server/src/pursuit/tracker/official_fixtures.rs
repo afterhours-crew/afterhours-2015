@@ -89,11 +89,11 @@ pub(super) fn latest(reports: &[Report], at_ms: f64) -> Option<usize> {
 /// The plb's road query (its installed configuration and the 70 mph
 /// override, a fresh query per plb) ticked every 50 ms world tick on the
 /// newest report's position, velocity and orientation, as the pursuit lane
-/// samples the racer (`racer_road_sample`): the WrongWayDriving begins.
-fn wrong_way_begins(
+/// samples the racer (`racer_road_sample`): every event `(time, id)`.
+fn query_events(
     episode: &Episode,
     network: &nfs_world::scoring::road_network::Network,
-) -> Vec<f64> {
+) -> Vec<(f64, u32)> {
     let config = road();
     let mut begins = Vec::new();
     for &(created, deleted) in &episode.plbs {
@@ -142,13 +142,23 @@ fn wrong_way_begins(
                 .tick(query::Frame { now, elapsed }, sample)
                 .unwrap_or_default()
             {
-                if id == query::WRONG_WAY_BEGIN {
-                    begins.push(now);
-                }
+                begins.push((now, id));
             }
         }
     }
     begins
+}
+
+/// The WrongWayDriving begins of [`query_events`].
+fn wrong_way_begins(
+    episode: &Episode,
+    network: &nfs_world::scoring::road_network::Network,
+) -> Vec<f64> {
+    query_events(episode, network)
+        .into_iter()
+        .filter(|&(_, id)| id == query::WRONG_WAY_BEGIN)
+        .map(|(t, _)| t)
+        .collect()
 }
 
 /// Drag ep2 (pursuit-order-drag-ep2-escape, created 823.681): the one
@@ -178,5 +188,35 @@ fn drag_ep2_wrong_way_begins_once_where_the_official_one_does() {
     assert!(
         !begins.iter().any(|t| (919.5..921.5).contains(t)),
         "{begins:?}"
+    );
+}
+
+/// Drag ep3 (pursuit-order-drag-ep3-busted, created 1164.984), police-r13
+/// review: the extra Speeding (+32.7 s) of the integrated busted run is no
+/// change of the road query's input. On the official racer poses the plb's
+/// query raises Speeding inside the official first cooldown (+31.402 to the
+/// re-spot at +32.9), where the official host fines nothing; ours fined it
+/// because its re-spot came at +32.6 (`pursuit::host`, the re-spot before
+/// the traced target-spot rule).
+#[test]
+fn drag_ep3_raises_speeding_inside_the_official_first_cooldown() {
+    let (Some(game), Some(poses)) = (nfs_content::installed_fixture::game_dir(), poses_dir())
+    else {
+        return;
+    };
+    let mut index =
+        nfs_content::assets::AssetIndex::open(&game, &nfs_content::Options::default()).unwrap();
+    let network = index.road_network().unwrap();
+    let episode = episode(&poses, "drag-ep3");
+    let created = 1164.984;
+    let speeding: Vec<f64> = query_events(&episode, &network)
+        .into_iter()
+        .filter(|&(_, id)| id == query::SPEEDING)
+        .map(|(t, _)| t - created)
+        .collect();
+    eprintln!("drag-ep3 Speeding (s after creation): {speeding:?}");
+    assert!(
+        speeding.iter().any(|t| (31.402..32.9).contains(t)),
+        "{speeding:?}"
     );
 }

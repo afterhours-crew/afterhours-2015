@@ -22,6 +22,7 @@ fn timings() -> EscapeTimings {
         bust_time: 4.0,
         bust_escape_time: 2.0,
         busting_enabled: false,
+        target_spot: nfs_content::pursuit::TargetSpot::INSTALLED,
     }
 }
 

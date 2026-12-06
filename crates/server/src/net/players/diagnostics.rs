@@ -236,14 +236,58 @@ mod tests {
         })
     }
 
+    /// police-r13 fix run (won-outlaw-01-stage, world 687.15 s): the client
+    /// honked traffic car 1209 3 ms after the host retired it (its deletion
+    /// still in flight); no handler takes a call on a removed object, so it
+    /// counted as an unsupported operation and the run's world reported
+    /// unhealthy. A call whose target this world created and removed is
+    /// now dropped; one naming an object never created still counts.
+    #[test]
+    fn a_late_call_on_a_removed_object_is_dropped_not_unsupported() {
+        let connection = HOST_SELECTOR as u8;
+        let (mut rivals, mut world, mut registrations, _) =
+            crate::rival_content::population::tests::fixture(connection);
+        let ids = crate::rival_content::population::tests::spawn(
+            &mut rivals,
+            &mut world,
+            &mut registrations,
+            connection,
+        )
+        .spawned
+        .unwrap();
+        world.remove_ai_for_connection(connection).unwrap();
+        assert!(world.objects().retired(ids.vehicle));
+        let mut listener = PlayerListener::new(100);
+        listener.players = world;
+        for (sequence, (target, unsupported)) in
+            [(ids.vehicle, 0), (4000, 1)].into_iter().enumerate()
+        {
+            let call = rpc_to(target, 0);
+            assert!(message(
+                &mut listener,
+                sequence as u8,
+                frame::Message::Opaque {
+                    index: 47,
+                    body: call.span()
+                }
+            ));
+            assert_eq!(listener.unsupported_rpcs, unsupported, "{target}");
+        }
+        assert_eq!(listener.refused, 0);
+    }
+
     fn rpc(method: u32) -> BitWriter {
+        rpc_to(22, method)
+    }
+
+    fn rpc_to(target: u16, method: u32) -> BitWriter {
         let mut payload = BitWriter::new();
         payload.put(7, 9).put(method.into(), 32).put(0, 7);
         let mut body = BitWriter::new();
         body.put(0, 32)
             .put(0, 32)
             .put(1, 8)
-            .put(22, 13)
+            .put(target.into(), 13)
             .put(payload.bytes().len() as u64, 9)
             .put_span(payload.span());
         body

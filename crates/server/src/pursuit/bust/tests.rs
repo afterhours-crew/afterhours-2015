@@ -126,3 +126,116 @@ fn more_cops_fill_faster_and_far_or_moving_cops_never_join() {
     assert_eq!(events, [(0.0, Event::Started), (3.4, Event::Busted)]);
     assert_eq!(meter.busting(), &BTreeSet::from([1, 2]));
 }
+
+/// One official episode's poses (`pursuit-poses-v1`): the racer's samples
+/// and those of every cop on the official CopMap (meta evidence `copmap`),
+/// times relative to the mode's creation.
+type Track = Vec<(f64, [f32; 3], f32)>;
+fn official_poses(path: &std::path::Path) -> (Track, Vec<(u16, Track)>) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let (mut created, mut racer, mut copmap) = (0.0, 0u16, BTreeSet::new());
+    let mut tracks: std::collections::BTreeMap<u16, Track> = Default::default();
+    for line in text.lines() {
+        if let Some(meta) = line.strip_prefix("# {") {
+            let meta: serde_json::Value = serde_json::from_str(&format!("{{{meta}")).unwrap();
+            created = meta["created_s"].as_f64().unwrap();
+            racer = meta["racer"]["participant"].as_u64().unwrap() as u16;
+            for cop in meta["cops"].as_array().unwrap() {
+                if cop["evidence"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e == "copmap")
+                {
+                    copmap.insert(cop["participant"].as_u64().unwrap() as u16);
+                }
+            }
+            continue;
+        }
+        if line.starts_with('#') || line.starts_with("t_ms") {
+            continue;
+        }
+        let c: Vec<&str> = line.split('\t').collect();
+        let f = |i: usize| c[i].parse::<f32>().unwrap();
+        let speed = (f(17) * f(17) + f(18) * f(18) + f(19) * f(19)).sqrt();
+        tracks.entry(c[6].parse().unwrap()).or_default().push((
+            c[0].parse::<f64>().unwrap() / 1000.0 - created,
+            [f(10), f(11), f(12)],
+            speed,
+        ));
+    }
+    for t in tracks.values_mut() {
+        t.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    let racer = tracks.remove(&racer).unwrap();
+    let cops = tracks
+        .into_iter()
+        .filter(|(p, _)| copmap.contains(p))
+        .collect();
+    (racer, cops)
+}
+
+/// police-r13 fix: the traced meter on the official poses (racer and the
+/// official CopMap cops, the newest sample at most 1 s old, 1/30 s host
+/// frames from the activation to the outcome) gives MRO ep3's one
+/// ResistedArrest (official fine +210.599, row 138555) 0.134 s early and
+/// none in the six other episodes with poses, which have none. Grounds
+/// [`Event::Ended`]'s `resisted`, which the world loop now fines. Gated on
+/// `AFTERHOURS_POLICE_POSES`.
+#[test]
+fn resisted_follows_the_official_resisted_arrest() {
+    let Some(poses) = std::env::var_os("AFTERHOURS_POLICE_POSES").map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    // (episode, activation, outcome, the official ResistedArrest fines)
+    for (episode, from, to, official) in [
+        ("mro-ep3", 7.2_f64, 302.407_f64, &[210.599_f64][..]),
+        ("mro-ep2", 0.099, 41.897, &[]),
+        ("drag-ep2", 8.902, 173.203, &[]),
+        ("drag-ep3", 25.0, 133.115, &[]),
+        ("drag-ep4", 8.296, 1369.107, &[]),
+        ("e1026-ep3", 0.201, 33.499, &[]),
+        ("e1026-ep4", 0.0, 3.496, &[]),
+    ] {
+        let (racer, cops) = official_poses(&poses.join(format!("{episode}.tsv")));
+        let newest = |track: &Track, t: f64| {
+            let i = track.partition_point(|s| s.0 <= t);
+            (i > 0 && t - track[i - 1].0 < 1.0).then(|| track[i - 1])
+        };
+        let mut meter = Meter::default();
+        let mut resisted = Vec::new();
+        let mut tick = (from * 30.0).ceil() as i64;
+        while (tick as f64) / 30.0 <= to {
+            let now = tick as f64 / 30.0;
+            tick += 1;
+            let Some((_, at, speed)) = newest(&racer, now) else {
+                continue;
+            };
+            let near: Vec<Cop> = cops
+                .iter()
+                .filter_map(|(id, track)| {
+                    let (_, p, s) = newest(track, now)?;
+                    let d = p.iter().zip(at).map(|(a, b)| (a - b).powi(2)).sum::<f32>();
+                    Some(Cop {
+                        id: *id,
+                        distance: d.sqrt(),
+                        speed: s,
+                    })
+                })
+                .collect();
+            for event in meter.frame(now, speed, &near) {
+                if event == (Event::Ended { resisted: true }) {
+                    resisted.push(now);
+                }
+            }
+        }
+        assert_eq!(resisted.len(), official.len(), "{episode}: {resisted:?}");
+        for (ours, official) in resisted.iter().zip(official) {
+            assert!(
+                (-0.3..=0.1).contains(&(ours - official)),
+                "{episode}: ours {ours}, official {official}"
+            );
+        }
+    }
+}

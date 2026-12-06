@@ -26,8 +26,15 @@
 //! 1273.200, ends at 1274.300 when the racer drives off, and starts again
 //! at 1281.367. The meter field itself (an escapegamemode per-frame float)
 //! is NOT MODELLED on the wire. ResistedArrest (a meter past 0.5 that
-//! falls back to 0, `resisted`) is reported to the caller and not fined
-//! here: the fine's path is not traced.
+//! falls back to 0, `resisted`) is reported to the caller, which fines it
+//! (police-r13 fix: the path is TRACED, `Session::resisted_arrest`). The
+//! `resisted` flag follows `+0x301`: set while busting above `+0x58`
+//! (0x14466bd0d) and cleared when busting starts (0x14466c251), so
+//! clearing it at the `[17]` is the same (the meter cannot rise without a
+//! new start). On the official poses with the official CopMap cops
+//! (`police-r13f/resist/fit2.py`) the rule gives MRO ep3's one
+//! ResistedArrest 0.134 s before the official +210.599 and none in the
+//! six other episodes, which have none.
 use std::collections::BTreeSet;
 
 pub const MPH: f32 = 0.447_04;

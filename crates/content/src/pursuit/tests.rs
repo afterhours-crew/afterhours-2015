@@ -525,6 +525,20 @@ fn spotting_cooldown() -> Object {
     let mut o = cooldown();
     put_field(&mut o, "MinSpottedTime", Value::Float32(0.5));
     put_field(&mut o, "MaxSpottedTime", Value::Float32(3.0));
+    for (name, v) in [
+        ("TargetSpotLowSpeed", 10.0),
+        ("TargetSpotMinDistanceAtLowSpeed", 30.0),
+        ("TargetSpotMaxDistanceAtLowSpeed", 120.0),
+        ("TargetSpotHighSpeed", 50.0),
+        ("TargetSpotMinDistanceAtHighSpeed", 40.0),
+        ("TargetSpotMaxDistanceAtHighSpeed", 200.0),
+        ("TargetSpotMinDistanceEngineOff", 15.0),
+        ("TargetSpotMaxDistanceEngineOff", 90.0),
+        ("MinSpottedTimeEngineOff", 2.0),
+        ("MaxSpottedTimeEngineOff", 6.0),
+    ] {
+        put_field(&mut o, name, Value::Float32(v));
+    }
     o
 }
 fn installed_escape_timings() -> EscapeTimings {
@@ -539,6 +553,7 @@ fn installed_escape_timings() -> EscapeTimings {
         bust_time: 4.0,
         bust_escape_time: 2.0,
         busting_enabled: false,
+        target_spot: TargetSpot::INSTALLED,
     }
 }
 
@@ -561,6 +576,11 @@ fn escape_timings_read_the_escape_and_cooldown_states() {
     let mut inverted = spotting_cooldown();
     put_field(&mut inverted, "MinSpottedTime", Value::Float32(4.0));
     assert!(escape_timings(&escape_state(), &inverted).is_err());
+    // The re-spot divides by the speed and distance spans: an empty span
+    // refuses.
+    let mut flat = spotting_cooldown();
+    put_field(&mut flat, "TargetSpotHighSpeed", Value::Float32(10.0));
+    assert!(escape_timings(&escape_state(), &flat).is_err());
     let mut flag = escape_state();
     put_field(&mut flag, "BustingEnabled", Value::Float32(0.0));
     assert!(escape_timings(&flag, &spotting_cooldown()).is_err());
