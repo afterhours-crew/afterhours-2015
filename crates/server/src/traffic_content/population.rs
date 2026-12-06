@@ -64,17 +64,9 @@ pub(crate) const RIVAL_KEY_START: u64 = 1 << 40;
 /// splines and points with their AutoSpawn, RequiredHeat and random start
 /// index, which the server content does not load: NOT MODELLED); the view
 /// position, which is the human's car (the client's camera is not known to
-/// the host). A cop leaves by the dispatch manager's despawn rule
-/// ([`crate::pursuit::dispatch`] S6, [`Population::set_despawnable`]), with
-/// every car when the player leaves the world, or, unless a pursuit names
-/// it, by the traffic's distance retirement. That last path is
-/// CONSTRUCTED, a DIVERGENCE: officially a cop in the escape mode's set
-/// keeps a hold until it is removed from the set (mode selector 46 method
-/// 1, police-r7 dispatch trace: Manu cops 30 and 37 in their despawn rows)
-/// or the mode ends, and what triggers that removal while the mode lives is
-/// not traced; with S6 alone the server's pool stays bound to the first
-/// three cops of a long pursuit (police-r11 fix0 run 1: drag ep4 never
-/// ended, 1,353 official cop inputs had no server cop).
+/// the host). A cop leaves only by the dispatch manager's despawn rule
+/// ([`crate::pursuit::dispatch`] S6, [`Population::set_despawnable`]), or
+/// with every car when the player leaves the world.
 ///
 /// DIVERGENCE (a stand-in, not the official cop): the pool's cops are cars
 /// of the traffic Crown Victoria bundle below, which the server already
@@ -238,8 +230,10 @@ impl Population {
     }
     /// The cops the dispatch manager despawns at the next advance (S6,
     /// [`crate::pursuit::dispatch::Dispatch::despawnable`]: released, no
-    /// holds, 400 m or more from every human), even within a focus's range.
-    /// Its slot is filled again by a later advance ([`COP_POOL`]).
+    /// holds, 400 m or more from every human). A cop leaves the pool only
+    /// this way, or with every car when the advance has no focus; the
+    /// traffic's distance retirement never takes a cop. Its slot is filled
+    /// again by a later advance ([`COP_POOL`]).
     pub fn set_despawnable(&mut self, cops: BTreeSet<u16>) {
         self.despawn = cops;
     }
@@ -365,13 +359,12 @@ impl Population {
             .filter(|(_, car)| {
                 focus.is_empty()
                     || match car.cop {
-                        // Never while a pursuit names it. A cop leaves by
-                        // the dispatch manager's despawn rule (S6) or, as
-                        // traffic, out of every focus's range (CONSTRUCTED,
-                        // module docs).
-                        Some(cop) if self.held.contains(&cop) => false,
-                        Some(cop) if self.despawn.contains(&cop) => true,
-                        _ => now - car.born > 2000 && !focus.iter().any(|p| p.retains(car.anchor)),
+                        // A cop leaves by the dispatch manager's despawn
+                        // rule only (S6), never while a pursuit names it.
+                        Some(cop) => self.despawn.contains(&cop) && !self.held.contains(&cop),
+                        None => {
+                            now - car.born > 2000 && !focus.iter().any(|p| p.retains(car.anchor))
+                        }
                     }
             })
             .map(|(&key, _)| key)

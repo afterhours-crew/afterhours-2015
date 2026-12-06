@@ -113,10 +113,7 @@
 //! creation and CopMaps hold their cops and its end releases them (S5).
 //! A released cop with no holds 400 m or more from every human is despawned
 //! (S6, [`PlayerListener::pursuit_despawnable_cops`]); a cop the live ghosts
-//! name never is (the CONSTRUCTED pinned hold, [`Lane::held`]); any other
-//! cop also retires out of the traffic's range (CONSTRUCTED: the trigger of
-//! the escape set's per-cop release, mode selector 46 method 1, is not
-//! traced; `population` module docs). The cops come
+//! name never is (the CONSTRUCTED pinned hold, [`Lane::held`]). The cops come
 //! from the traffic population's cop pool (`population::COP_POOL`: the
 //! traced slot list with its 400 m view rule on CONSTRUCTED candidates and a
 //! CONSTRUCTED slot count; no extra cop is spawned for a pursuit). NOT
