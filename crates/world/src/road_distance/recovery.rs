@@ -13,7 +13,7 @@ struct Piece {
 }
 
 impl Spline {
-    fn tangent(&self, offset: f32, forward: bool) -> Option<[f32; 3]> {
+    pub(super) fn tangent(&self, offset: f32, forward: bool) -> Option<[f32; 3]> {
         let t = self.parameter(offset);
         let v = std::array::from_fn(|i| {
             self.coefficients[1][i]

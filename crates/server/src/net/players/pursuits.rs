@@ -14,7 +14,7 @@
 //! series creates the racer's illegalactivityplb alone, the plb's road
 //! query raises the speeding and wrong-way offences, and its Racing poll
 //! the Racing offence, from the world ([`PlayerListener::pursuit_world`];
-//! Hooning NOT MODELLED), and the plb's own RpcBool calls (selectors 1, 4 and 8)
+//! Hooning by drift on the update walks), and the plb's own RpcBool calls (selectors 1, 4 and 8)
 //! are the collision offences, before and during the pursuit: every one
 //! goes through the racer's tracker, whose limiter is the client's one
 //! limiter per racer and action (TRACED 0x14462ca20, called by
@@ -96,12 +96,13 @@
 //! feedback messages are not sent. Of the fines the
 //! session leaves to its caller (`pursuit::host`) the world loop supplies
 //! the plb road query's Speeding, ExcessiveSpeeding, ObeyingSpeedLimit and
-//! WrongWayDriving, the plb's Racing poll and the join's CopJoin (through
-//! the tracker); Hooning (no inputs), Spotted, the roadblock fines and
+//! WrongWayDriving, the plb's Racing poll, its drift Hooning (on the host's
+//! 1/30 s update walks) and the join's CopJoin (through the tracker); the
+//! donut and burnout Hooning, Spotted, the roadblock fines and
 //! ResistedArrest are NOT MODELLED, so a pursuit's total is its remembered
 //! fines, its activation top-up, the passed offences of the client's plb
-//! calls, the road query, the Racing poll and the joins, and the periodic
-//! fines.
+//! calls, the road query, the drift Hooning, the Racing poll and the joins,
+//! and the periodic fines.
 //!
 //! The dispatch manager ([`pursuit::dispatch`], police-r7 trace): every
 //! live cop has an entry (S1); a cop's Cops selector 11 request naming a
@@ -220,6 +221,9 @@ pub(super) struct Lane {
     /// The busted racer's handbrake goal while the busted state holds it
     /// ([`busted_halt`]): `(pursued, goals)`.
     halted: Option<(u16, Vec<u16>)>,
+    /// The last host update walk the racers' plb drift chains ran
+    /// ([`Tracker::drift_walk`]).
+    walk: Option<u64>,
     failed: bool,
     /// Tests: the racers' poses in place of the world cars' (the hosted
     /// fixture has no world car).
@@ -665,8 +669,11 @@ impl PlayerListener {
     ///   (manu plb 4319, e1026 plb 2943) with the cop facing; whether the
     ///   reporter is false there or tryStart's exclusion set (escapegamemode
     ///   channel) refuses is not traced;
-    /// - Hooning: NOT MODELLED in the world loop (no donut, burnout or drift
-    ///   query runs for the plb), so none fires.
+    /// - Hooning: the drift path runs on the update walks, not here
+    ///   ([`Tracker::drift_walk`] in [`Self::advance_pursuit`]); the donut
+    ///   and burnout times are not supplied (their compare-on-change rule
+    ///   and splitter impulse count are not traced; the #409 refplay's
+    ///   zero controls keep both queries off), so neither fires.
     fn pursuit_world(
         &self,
         hosting: &pursuit::Hosting,
@@ -1446,6 +1453,30 @@ impl PlayerListener {
                     }
                 }
                 _ => {}
+            }
+        }
+        // The plb drift chains, one step per host update walk since the
+        // last tick (`Tracker::drift_walk`), on each racer's IsDrifting of
+        // that walk.
+        let walks = super::scoring::walks_after(lane.walk, now_ms);
+        lane.walk = Some(*walks.end());
+        for (&pursued, racer) in lane.racers.iter_mut() {
+            if !racer.tracker.plb() {
+                continue;
+            }
+            let car = self
+                .world_cars
+                .iter()
+                .find(|(_, (owner, ready))| *owner == pursued && *ready)
+                .map(|(&car, _)| car);
+            for walk in walks.clone() {
+                // No ready car: the query keeps its value, the delay runs.
+                let drifting = car.and_then(|car| {
+                    super::scoring::walk_drifting(&self.scoring_state, &players, pursued, car, walk)
+                });
+                let at = super::scoring::walk_ms(walk) / 1000.0;
+                let events = racer.tracker.drift_walk(at, drifting);
+                tracked.extend(events.into_iter().map(|e| (pursued, e)));
             }
         }
         let worlds: BTreeMap<u16, pursuit::tracker::World> = lane

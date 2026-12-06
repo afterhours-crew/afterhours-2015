@@ -507,23 +507,21 @@ fn wrong_way_driving_follows_the_road_direction_and_its_stopwatch() {
 }
 
 /// Hooning: the donut's TimeInDonut above 6.0 fires on the crossing and
-/// every 2 s while above (Delay #9 re-arming itself); a drift fires 2 s
-/// after it starts and every 2 s after (Delays #12, #13); either ends with
-/// its condition. Hooning is an IsPursuitTrigger (FA_Hooning).
+/// every 2 s while above (Delay #9 re-arming itself) and ends with its
+/// condition. Hooning is an IsPursuitTrigger (FA_Hooning).
 #[test]
 fn hooning_fires_on_the_donut_crossing_and_every_two_seconds() {
-    let hoon = |donut: Option<f32>, drifting: Option<bool>| World {
+    let hoon = |donut: Option<f32>| World {
         hooning: Hooning {
             time_in_donut: donut,
             burnout_time: None,
-            drifting,
         },
         ..World::default()
     };
     let mut t = tracker();
     t.sighting(10.0, 9);
     let events = drive_span(&mut t, 10.0, 11.0, Some(9), |now| {
-        hoon(Some(5.0 + (now - 10.0) as f32 * 2.0), None)
+        hoon(Some(5.0 + (now - 10.0) as f32 * 2.0))
     });
     assert!(
         matches!(
@@ -534,14 +532,79 @@ fn hooning_fires_on_the_donut_crossing_and_every_two_seconds() {
         "{events:?}"
     );
     let events = drive_span(&mut t, 11.1, 16.0, Some(9), |now| {
-        hoon(Some(if now < 15.0 { 8.0 } else { 0.0 }), None)
+        hoon(Some(if now < 15.0 { 8.0 } else { 0.0 }))
     });
     assert_eq!(fines(&events, Action::Hooning), [12.6, 14.6]);
-    // A drift: 2 s after its start, then every 2 s, until it ends.
-    let events = drive_span(&mut t, 16.1, 25.0, Some(9), |now| {
-        hoon(None, Some((17.0..23.5).contains(&now)))
-    });
-    assert_eq!(fines(&events, Action::Hooning), [19.0, 21.0, 23.0]);
+}
+
+/// The drift chain on the update walks (module docs): with IsDrifting true
+/// from walk 0, Delay #12's f32 countdown from 2.0 reaches 0 on the 61st
+/// walk (walk 60, edge + 2.000 s), then #13 every 60 walks; the query pass
+/// runs first, so a drift that ends on the walk its delay comes due fines
+/// nothing (official drag ep2 868.441..870.408, 59 walks, no fine; drag
+/// ep4 2441.908..2443.941, 61 walks, fined at 2443.997).
+#[test]
+fn a_drift_fines_on_its_sixty_first_walk_and_every_sixty_after() {
+    let walks = |t: &mut Tracker, from: u64, to: u64, on: &dyn Fn(u64) -> bool| {
+        let mut out = Vec::new();
+        for k in from..to {
+            let at = k as f64 / 30.0;
+            out.extend(t.drift_walk(at, Some(on(k))).into_iter().map(|e| (k, e)));
+        }
+        out
+    };
+    let hooned = |events: &[(u64, Event)]| -> Vec<u64> {
+        events
+            .iter()
+            .filter(|(_, e)| {
+                matches!(
+                    e,
+                    Event::Fine {
+                        action: Action::Hooning,
+                        ..
+                    } | Event::Start {
+                        reason: Action::Hooning,
+                        ..
+                    }
+                )
+            })
+            .map(|(k, _)| *k)
+            .collect()
+    };
+    // No plb: nothing.
+    let mut t = tracker();
+    assert!(walks(&mut t, 0, 200, &|_| true).is_empty());
+    // Exactly 60 walks of drift: the 61st walk's falling edge resets the
+    // delay before the delay pass reaches it.
+    let mut t = tracker();
+    t.sighting(0.0, 9);
+    assert!(hooned(&walks(&mut t, 0, 120, &|k| k < 60)).is_empty());
+    // 61 walks: Hooning on walk 60, the edge's own walk counting as the
+    // first decrement; it starts the pursuit (IsPursuitTrigger).
+    let mut t = tracker();
+    t.sighting(0.0, 9);
+    let events = walks(&mut t, 0, 120, &|k| k < 61);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [(
+                60,
+                Event::Start {
+                    reason: Action::Hooning,
+                    ..
+                }
+            )]
+        ),
+        "{events:?}"
+    );
+    // In the pursuit: repeats every 60 walks while the drift lasts; a
+    // new drift starts a new 61-walk delay.
+    let events = walks(&mut t, 120, 600, &|k| (130..400).contains(&k) || k >= 450);
+    assert_eq!(hooned(&events), [190, 250, 310, 370, 510, 570]);
+    // A walk before the plb's creation belongs to no plb.
+    let mut t = tracker();
+    t.sighting(5.0, 9);
+    assert!(t.drift_walk(4.9, Some(true)).is_empty());
 }
 
 /// startPursuit's facing check (`dispatch` S3): with the seeing cop in the

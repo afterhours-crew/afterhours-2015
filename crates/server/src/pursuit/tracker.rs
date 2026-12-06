@@ -97,12 +97,36 @@
 //!   EBX: #7 and #8 have `TriggerOnPropertyChange: true`, so they evaluate
 //!   on every change of TimeInDonut or the burnout time, not only on the
 //!   crossing; whether their OnGreater fires Hooning on each such change is
-//!   not traced (no live effect: the world loop supplies no hooning
-//!   values). IsDrifting over CompareBool
-//!   #5 fires it 2 s after a drift starts (Delay #12) and every 2 s after
-//!   (Delay #13), both reset when the drift ends. One fine per impulse
-//!   (INFERRED: the donut's four and the burnout's two splitter paths
-//!   never gave duplicate same-time fines in 65 official Hooning fines).
+//!   not traced (no live effect: the world loop supplies no donut or
+//!   burnout values, the #409 refplay's zero controls keep both queries
+//!   off). One fine per impulse (INFERRED: the donut's four and the
+//!   burnout's two splitter paths never gave duplicate same-time fines in
+//!   65 official Hooning fines).
+//! - Hooning by drift ([`Tracker::drift_walk`], police-r13 hooning trace
+//!   and verifier): the plb's SimpleDriftScoringLogic #2 IsDrifting
+//!   (`|v| >= 10 && |atan(lat/|fwd|)| > 0.15`, EBX; the same computation
+//!   as the racer's acquisition session, whose instance feeds NosBuildup
+//!   #10 DRIFTING) drives CompareBool #5 (edge only, AlwaysSend false):
+//!   OnTrue starts Delay #12 (2.0 s, World time), whose Out fires Hooning
+//!   and starts Delay #13, whose Out fires Hooning and restarts itself;
+//!   OnFalse resets both. The chain runs on the host's 1/30 s update
+//!   walks, never on the 50 ms world loop (verifier: a 50 ms chain
+//!   reproduces the 49 official drift fines at 14 of 125 alignments). In
+//!   one walk the query pass (IsDrifting, CompareBool, Delay In/Reset)
+//!   runs before the delay pass (registry order: queries priority 1, the
+//!   delay manager priority 11, registry sorted insert 037ab9a0; the
+//!   E1285 drift chains reproduce with it, research appendix 41 §3.2), so
+//!   a falling edge on the walk a delay would come due resets it first,
+//!   and an entry started by the edge is decremented in the edge's own
+//!   walk. The delay counts down in f32 (`remaining -= f32(1/30)`, fires
+//!   at `<= 0`, `delay.rs`): 2.0 takes 61 decrements, so the first
+//!   Hooning comes on the 61st walk of a drift (edge + 2.000 s) and only
+//!   when IsDrifting is still true on that walk. TRACED (order and
+//!   arithmetic). Delay #13, started from #12's Out inside the delay
+//!   pass, is visited in the same walk when an entry follows it in the
+//!   realm's list: INFERRED, the racer's own acquisition drift loops
+//!   (0.1 s, re-appended every 2 walks while it drifts) are pending then,
+//!   so the repeats come every 60 walks (2.000 s).
 //!
 //! startPursuit's facing check (`dot(racer - cop, cop forward) > 1e-6`
 //! for actions other than 4 and 6) runs only for a cop in the
@@ -125,7 +149,7 @@
 //! client's own frame order between a cop's deletion and the reports is
 //! not traced).
 use super::{Action, Limit, Rules, excessive_speeding_amount};
-use nfs_world::scoring::road;
+use nfs_world::scoring::{road, vehicle_query::DriftSample};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -141,6 +165,9 @@ pub const DONUT_TIME: f32 = 6.0;
 pub const BURNOUT_TIME: f32 = 2.5;
 /// Delays #9, #10, #12 and #13 (EBX, 2.0 s each).
 pub const HOONING_REPEAT: f64 = 2.0;
+/// The host's update walk: one query pass and one delay pass every 1/30 s
+/// (f32, as the delay manager subtracts it; `net::players::scoring`).
+pub const WALK_SECONDS: f32 = 1.0 / 30.0;
 /// StopWatch #35's TriggerOnTime (EBX).
 pub const WRONG_WAY_REPEAT: f64 = 2.0;
 
@@ -180,15 +207,37 @@ impl World {
     }
 }
 
-/// The plb's hooning query outputs (None: not supplied, nothing fires).
+/// SimpleDriftScoringLogic's IsDrifting in closed form (police-r13 hooning
+/// trace, EBX `simpledriftscoringlogic`): And #26 of Bool #28 (CompareFloat
+/// #34: `|LinearVelocity| >= 10`) and Bool #29 (CompareFloat #35: `Curve
+/// #9(|v|) * Curve #6(DriftAngle) * |v| / 20 > 0`); both curves are Linear
+/// (row0.z above 0x3a83126f, NATIVE-SCORING.md) and zero exactly for
+/// `|angle| <= 0.15` rad and `|v| <= 2` m/s, so IsDrifting is `|v| >= 10
+/// && |angle| > 0.15` (f32 rounding at the 0.15 knot aside). The angle is
+/// the drift query's ([`DriftSample::angle`], native 04735e30) on the
+/// transform and velocity the caller reads for the walk. None: a
+/// non-finite measurement (the query keeps its value).
+pub fn is_drifting(transform: [[f32; 3]; 4], velocity: [f32; 3]) -> Option<bool> {
+    let [x, y, z] = velocity;
+    let speed = (x * x + y * y + z * z).sqrt();
+    let angle = DriftSample {
+        transform,
+        velocity,
+    }
+    .angle()
+    .ok()?;
+    Some(speed >= 10.0 && angle.abs() > 0.15)
+}
+
+/// The plb's donut and burnout query outputs (None: not supplied, nothing
+/// fires). The drift path runs on the update walks
+/// ([`Tracker::drift_walk`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Hooning {
     /// RaceVehicleDonutQuery #30 TimeInDonut (s).
     pub time_in_donut: Option<f32>,
     /// RaceVehicleBurnoutQuery #29 TIME (s).
     pub burnout_time: Option<f32>,
-    /// simpledriftscoringlogic IsDrifting.
-    pub drifting: Option<bool>,
 }
 
 /// The plb's own timers (they live and die with the plb).
@@ -200,7 +249,11 @@ struct Timers {
     /// When each hooning repeat falls due (None: its condition is off).
     donut: Option<f64>,
     burnout: Option<f64>,
-    drift: Option<f64>,
+    /// CompareBool #5's last IsDrifting (false at the plb's creation).
+    drifting: bool,
+    /// The pending drift delay's remaining time (#12, then #13; None:
+    /// idle).
+    drift: Option<f32>,
     /// StopWatch #35's next trigger (None: stopped).
     wrong_way: Option<f64>,
 }
@@ -211,6 +264,7 @@ impl Timers {
             polls: 0,
             donut: None,
             burnout: None,
+            drifting: false,
             drift: None,
             wrong_way: None,
         }
@@ -591,22 +645,52 @@ impl Tracker {
                     (true, Some(_)) => {}
                 }
             }
-            // Drift: 2 s after it starts, then every 2 s.
-            match (h.drifting == Some(true), t.drift) {
-                (false, _) => t.drift = None,
-                (true, None) => t.drift = Some(now + HOONING_REPEAT),
-                (true, Some(at)) if now >= at => {
-                    offences.push((Action::Hooning, 0));
-                    t.drift = Some(now + HOONING_REPEAT);
-                }
-                (true, Some(_)) => {}
-            }
         }
         let mut out = Vec::new();
         for (action, passed) in offences {
             out.extend(self.offence(now, action, passed));
         }
         out
+    }
+
+    /// One host update walk of the plb's drift chain at walk time `at` (s)
+    /// with the racer's IsDrifting on that walk (None: no measurement, the
+    /// query keeps its value) (module docs): the query
+    /// pass first (CompareBool #5's edge starts Delay #12 or resets the
+    /// pending delay), then the delay pass (decrement by one walk, fire at
+    /// `<= 0`; a fire is a Hooning offence and restarts the delay as #13,
+    /// decremented in the same walk). Walks before the plb's creation and
+    /// without a plb change nothing; a walk stamped before the last
+    /// accepted call is taken at that call's time, like a late report.
+    pub fn drift_walk(&mut self, at: f64, drifting: Option<bool>) -> Vec<Event> {
+        if !self.plb || !at.is_finite() {
+            return Vec::new();
+        }
+        let Some(t) = self.timers.as_mut() else {
+            return Vec::new();
+        };
+        // The plb's instance starts with IsDrifting false at its creation;
+        // a walk before it belongs to no plb.
+        if at < t.enabled {
+            return Vec::new();
+        }
+        if let Some(drifting) = drifting.filter(|&d| d != t.drifting) {
+            t.drifting = drifting;
+            t.drift = drifting.then_some(HOONING_REPEAT as f32);
+        }
+        let mut fired = false;
+        if let Some(remaining) = t.drift.as_mut() {
+            *remaining -= WALK_SECONDS;
+            if *remaining <= 0.0 {
+                fired = true;
+                *remaining = HOONING_REPEAT as f32 - WALK_SECONDS;
+            }
+        }
+        if !fired {
+            return Vec::new();
+        }
+        let at = at.max(self.now);
+        self.offence(at, Action::Hooning, 0)
     }
 
     /// The racer's pursuit ended (its end row: the plb is deleted with the
@@ -635,5 +719,9 @@ fn swap_remove_where<T>(list: &mut Vec<T>, gone: impl Fn(&T) -> bool) {
     }
 }
 
+#[cfg(test)]
+mod drift_fixtures;
+#[cfg(test)]
+mod official_fixtures;
 #[cfg(test)]
 pub(crate) mod tests;
