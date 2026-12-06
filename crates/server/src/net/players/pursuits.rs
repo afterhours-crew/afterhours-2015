@@ -96,12 +96,13 @@
 //! feedback messages are not sent. Of the fines the
 //! session leaves to its caller (`pursuit::host`) the world loop supplies
 //! the plb road query's Speeding, ExcessiveSpeeding, ObeyingSpeedLimit and
-//! WrongWayDriving, the plb's Racing poll and the join's CopJoin (through
-//! the tracker); Hooning (no inputs), Spotted, the roadblock fines and
-//! ResistedArrest are NOT MODELLED, so a pursuit's total is its remembered
-//! fines, its activation top-up, the passed offences of the client's plb
-//! calls, the road query, the Racing poll and the joins, and the periodic
-//! fines.
+//! WrongWayDriving, the plb's Racing poll, the join's CopJoin, the
+//! re-spot's Spotted and the RoadblockManager's RoadblockDeploy and
+//! RoadblockSmash ([`pursuit::roadblocks`], through the tracker); Hooning
+//! (no inputs) and ResistedArrest are NOT MODELLED, so a pursuit's total is
+//! its remembered fines, its activation top-up, the passed offences of the
+//! client's plb calls, the road query, the Racing poll, the joins, the
+//! re-spots, the roadblocks and the periodic fines.
 //!
 //! The dispatch manager ([`pursuit::dispatch`], police-r7 trace): every
 //! live cop has an entry (S1); a cop's Cops selector 11 request naming a
@@ -220,6 +221,9 @@ pub(super) struct Lane {
     /// The busted racer's handbrake goal while the busted state holds it
     /// ([`busted_halt`]): `(pursued, goals)`.
     halted: Option<(u16, Vec<u16>)>,
+    /// The session's RoadblockManager ([`pursuit::roadblocks`]), from the
+    /// first tick with roadblock content.
+    roadblocks: Option<pursuit::roadblocks::Manager>,
     failed: bool,
     /// Tests: the racers' poses in place of the world cars' (the hosted
     /// fixture has no world car).
@@ -1593,6 +1597,110 @@ impl PlayerListener {
             if let Some(result) = &result {
                 tracing::info!(?result, "pursuit finished");
                 finished = Some((*pursued, *result));
+            }
+        }
+
+        // The RoadblockManager's frame (`pursuit::roadblocks`): the pursued
+        // racer's record at the pursuit's heat while the pursuit has no
+        // outcome (INFERRED lifetime), every player's car, then its state
+        // RPCs on the `D?_Cops` sub-levels and its fines through the
+        // racer's limiter (0x1446305c0) into the pursuit.
+        if let Some(content) = hosting.roadblocks.clone() {
+            let manager = lane
+                .roadblocks
+                .get_or_insert_with(|| pursuit::roadblocks::Manager::new(content.clone()));
+            let live = lane
+                .session
+                .as_ref()
+                .filter(|(session, ..)| !session.finished())
+                .map(|(session, _, pursued)| (*pursued, session.pursuit().heat()));
+            let recorded: Vec<u16> = manager.records().collect();
+            for racer in recorded {
+                if live.is_none_or(|(p, _)| p != racer) {
+                    manager.remove_record(racer);
+                }
+            }
+            if let Some((pursued, heat)) = live
+                && let Some(&at) = positions.get(&pursued)
+            {
+                manager.record(pursued, heat, at);
+            }
+            let racers: Vec<pursuit::roadblocks::Racer> = focus
+                .iter()
+                .filter(|f| participants.contains(&f.id))
+                .map(|f| pursuit::roadblocks::Racer {
+                    id: f.id,
+                    position: f.position,
+                    forward: f.forward,
+                })
+                .collect();
+            for event in manager.frame(now, &racers) {
+                match event {
+                    pursuit::roadblocks::Event::State {
+                        district,
+                        serializer,
+                        state,
+                    } => {
+                        let scene = content.districts[district].scene;
+                        let call = players
+                            .objects()
+                            .scene_endpoint(scene, serializer)
+                            .ok_or(replication::Error::UnknownObject)
+                            .and_then(|(ghost, selector)| {
+                                crate::event_logic::call(
+                                    players.objects(),
+                                    ghost,
+                                    selector,
+                                    0,
+                                    None,
+                                    nfs_world::game_mode::Arguments::Word(state),
+                                )
+                            });
+                        match call {
+                            Ok(call) => {
+                                tracing::info!(district, serializer, state, "roadblock state");
+                                out.calls
+                                    .push(nfs_world::participants::HostRpc::GameMode(call));
+                            }
+                            Err(error) => tracing::info!(
+                                ?error,
+                                district,
+                                serializer,
+                                state,
+                                "roadblock state not sent"
+                            ),
+                        }
+                    }
+                    pursuit::roadblocks::Event::Fine { racer, action, .. } => {
+                        let Some((session, _, pursued)) = &mut lane.session else {
+                            continue;
+                        };
+                        if *pursued != racer || session.finished() {
+                            continue;
+                        }
+                        let passed = lane.racers.get_mut(pursued).is_some_and(|r| {
+                            r.tracker
+                                .offence(now, action, 0)
+                                .iter()
+                                .any(|e| matches!(e, Tracked::Fine { .. }))
+                        });
+                        tracing::info!(?action, racer, passed, "roadblock fine");
+                        if !passed {
+                            continue;
+                        }
+                        match session.decide(now, |q, now| q.fine(now, action, 0)) {
+                            Ok(fine) => {
+                                if let Some(result) = fine.result {
+                                    finished = Some((racer, result));
+                                }
+                                carriers.extend(fine.carriers);
+                            }
+                            Err(refused) => {
+                                tracing::debug!(?refused, ?action, "roadblock fine refused");
+                            }
+                        }
+                    }
+                }
             }
         }
 

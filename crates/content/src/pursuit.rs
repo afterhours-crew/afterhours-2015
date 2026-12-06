@@ -844,6 +844,7 @@ impl AssetIndex {
 pub mod ghosts;
 #[cfg(test)]
 mod ghosts_installed_tests;
+pub mod roadblocks;
 pub mod slots;
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,527 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The host's RoadblockManager (#409, police-r13 roadblocks trace and its
+//! verification; research note "Pursuit specification" §11.37), as a
+//! sans-IO state machine: the caller passes the frame time, the players'
+//! vehicle poses and the pursued racers' heat, and gets back the roadblocks'
+//! state changes (the D?_Cops SubLevel RPCs) and the fines the manager
+//! charges, in order. Content: [`nfs_content::pursuit::roadblocks`].
+//!
+//! TRACED in the client's host code (ServerRoadblockManagerEntity, update
+//! 0x144753340):
+//! - Per frame, each racer record (mgr+0x100, 0x1447538d0) moves its
+//!   current position to the previous one and takes the vehicle's; a move of
+//!   more than [`TELEPORT_DISTANCE`] in one frame sets the
+//!   [`TELEPORT_TIMER`], otherwise the timer counts down by the frame time.
+//!   Then the smash check (0x144746240) runs over every entry: a Smashable
+//!   in state 2 or 3 whose plane the record's previous-to-current segment
+//!   crosses (signs differ, either way) within the smash radius of its
+//!   centre (0x14470ea30) charges RoadblockSmash (14) once per record and
+//!   roadblock: the record's smashed set (rec+0x78) takes the entry after
+//!   the fine call whatever the fine tracker decides.
+//! - Per frame, the queued removals (0x144753780): an entry goes when no
+//!   player is within MinDistanceToPlayer of its centre or its deadline has
+//!   passed, sending state 1 (4 when its list is not empty).
+//! - Every `UpdatePeriod * 0.1` s of accumulated frame time (one scan per
+//!   frame at most): a deployed entry (state 2 or 3) stays while a record
+//!   whose teleport timer has run out is within MaxDistanceToPlayer
+//!   (0x14474d2c0), otherwise its removal is queued with no deadline
+//!   (0x14474a520); an entry not deployed is skipped while any player is
+//!   within MinDistanceToPlayer (0x14474d5f0), and otherwise each record in
+//!   turn is checked (0x144752540: the facing test when the roadblock uses
+//!   it, `dot(centre - racer, forward) < 0`; `distance^2 <= Max^2`; the
+//!   racer's forward within the cone `dot >= cosf(4.18879)`), then rolled
+//!   (0x144752450): one draw of the manager's generator (seeded
+//!   [`SEED`] by the constructor), against `1 - powf(1 - p, 0.1)` for
+//!   Smashable, Static and Spikestrip and `p` for SuperStatic and
+//!   Staggered, `p` the content's probability at the record's heat. The
+//!   first successful roll deploys the entry (state 2) and ends the record
+//!   loop for it; a record that has not yet deployed that entry (rec+0x40)
+//!   is charged RoadblockDeploy (13).
+//! - The fines go through the racer's fine tracker (0x1446305c0, the
+//!   shared limiter); the caller runs it.
+//! - The collision handler (0x144750ce0) sets state 3 and queues the
+//!   removal after DespawnTimeout ([`Manager::collision`]).
+//!
+//! INFERRED: the update runs while the session has a player with a
+//! vehicle (link `0x4012c55a`, shared with the dispatch manager: the
+//! official removals in MRO ep3's outcome row 143220 need the update to run
+//! once the record is gone); a racer's record lives from its pursuit's
+//! creation to its outcome (0x144752bf0 / 0x144752a30, their callers not
+//! read) with the pursuit's heat (field 16) as its heat index (rec+8,
+//! written by 0x144752e70); the entries keep the content's link order,
+//! districts D1 to D4.
+//!
+//! NOT MODELLED: the entry lists (+0x10, state 4) and the external-control
+//! path (entity byte +0x1d8: 0x144746570, 0x14474d450); the inactive
+//! record flag (0x144752d90); which physics contact calls the collision
+//! handler (no state 3 is on the wire in any capture); the per-player send
+//! filter 0x144031e10 (every RPC goes to the world).
+use nfs_content::pursuit::{
+    Action,
+    roadblocks::{Kind, Roadblock, Roadblocks},
+};
+use nfs_world::crt_math::{cosf, powf};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+/// A record's move in one frame that starts its teleport timer (0x141f26bf8).
+pub const TELEPORT_DISTANCE: f32 = 100.;
+/// The teleport timer (rec+0x30).
+pub const TELEPORT_TIMER: f32 = 3.;
+/// The generator's seed (0x1433f5330 in mode 0 with offset 0).
+pub const SEED: u32 = 0x759d_c150;
+/// The deploy cone's angle, radians (0x142300cd8).
+const CONE_ANGLE: u32 = 0x4086_0a92;
+/// UpdatePeriod's unit and the roll's exponent (0x141f26ba4).
+const TENTH: u32 = 0x3dcc_cccd;
+/// The crossing test's bound on the segment's normal component (0x141f5a0c0).
+const CROSSING_EPSILON: u32 = 0x3586_37bd;
+/// The draw's scale (0x141f5c738).
+const UNIT: u32 = 0x3380_0000;
+/// Bound on racer records.
+const MAX_RECORDS: usize = 64;
+
+/// Entry states on the wire (`D?_Cops` RPC argument).
+pub const REMOVED: u32 = 1;
+pub const DEPLOYED: u32 = 2;
+pub const SMASHED: u32 = 3;
+
+/// The manager's generator (0x143400140): `s = s * 630360016 mod (2^31 -
+/// 1)` in two steps (multipliers 24112 and 26143), each by the routine's
+/// 16-bit split; the draw is `(((s | 0x80) >> 7) + 1) * 2^-24`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Random(i32);
+impl Default for Random {
+    fn default() -> Self {
+        Self::seeded(SEED)
+    }
+}
+impl Random {
+    /// The seeding routine's tail (0x1433f5475): zero becomes one and bit
+    /// 31 is cleared.
+    pub fn seeded(seed: u32) -> Self {
+        let s = seed as i32;
+        Self((if s == 0 { 1 } else { s }) & 0x7fff_ffff)
+    }
+    pub fn state(&self) -> u32 {
+        self.0 as u32
+    }
+    fn step(x: i32, a: i32) -> i32 {
+        let lo = x & 0xffff;
+        let hi = x >> 16;
+        let low = lo.wrapping_mul(a);
+        let high = hi.wrapping_mul(a).wrapping_add(low >> 16);
+        let r = ((high & 0x7fff) << 16)
+            .wrapping_add(high >> 15)
+            .wrapping_add(0x8000_0001u32 as i32)
+            .wrapping_add(low & 0xffff);
+        r.wrapping_add(if r < 0 { 0x7fff_ffff } else { 0 })
+    }
+    /// The next draw in `(0, 1]`.
+    pub fn draw(&mut self) -> f32 {
+        let x = if self.0 == 0 { 1 } else { self.0 };
+        let s = Self::step(Self::step(x, 0x5e30), 0x661f);
+        self.0 = s;
+        (((s | 0x80) >> 7) + 1) as f32 * f32::from_bits(UNIT)
+    }
+}
+
+/// A player's vehicle this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Racer {
+    pub id: u16,
+    pub position: [f32; 3],
+    /// The vehicle's forward (transform row 2).
+    pub forward: [f32; 3],
+}
+
+/// What the manager publishes, in order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    /// The entry's state RPC on its district's `D?_Cops` SubLevel ghost, at
+    /// the roadblock's serializer.
+    State {
+        district: usize,
+        serializer: usize,
+        state: u32,
+    },
+    /// A fine for the racer's tracker: [`Action::RoadblockDeploy`] or
+    /// [`Action::RoadblockSmash`].
+    Fine {
+        racer: u16,
+        action: Action,
+        entry: usize,
+    },
+}
+
+/// A deploy candidate the roll decides (an eligible entry and record).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Candidate {
+    pub now: f64,
+    pub entry: usize,
+    pub district: usize,
+    pub serializer: usize,
+    pub kind: Kind,
+    pub racer: u16,
+    pub heat: usize,
+    /// The probability the draw is compared with.
+    pub p: f32,
+}
+
+#[derive(Clone, Debug)]
+struct Entry {
+    district: usize,
+    index: usize,
+    state: u32,
+}
+
+#[derive(Clone, Debug)]
+struct Record {
+    racer: u16,
+    heat: usize,
+    current: [f32; 3],
+    previous: [f32; 3],
+    timer: f32,
+    /// rec+0x40: the entries deployed for this record (each fined once).
+    deployed: BTreeSet<usize>,
+    /// rec+0x60.
+    deploys: u32,
+    /// rec+0x78: the entries this record has smashed.
+    smashed: BTreeSet<usize>,
+}
+
+/// The session's roadblock manager.
+#[derive(Clone, Debug)]
+pub struct Manager {
+    content: Arc<Roadblocks>,
+    entries: Vec<Entry>,
+    records: Vec<Record>,
+    /// Queued removals with their deadlines (0x14474a520).
+    pending: Vec<(usize, f64)>,
+    accumulator: f32,
+    random: Random,
+    now: Option<f64>,
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn length_squared(a: [f32; 3]) -> f32 {
+    dot(a, a)
+}
+
+/// The sign 0x14470ea30 takes: zero, else one with the value's sign.
+fn sign(x: f32) -> f32 {
+    if -x.abs() >= 0. {
+        0.
+    } else if x >= 0. {
+        1.
+    } else {
+        -1.
+    }
+}
+
+/// The crossing test 0x14470ea30: the segment `previous -> current` changes
+/// side of the roadblock's plane and meets it within the smash radius.
+pub fn crosses(roadblock: &Roadblock, current: [f32; 3], previous: [f32; 3]) -> bool {
+    let n = roadblock.forward;
+    let d = roadblock.plane_d();
+    // `(x, y, z, 1) . (n, d)` summed as the routine's pair shuffles do.
+    let side = |p: [f32; 3]| (p[0] * n[0] + p[1] * n[1]) + (p[2] * n[2] + d);
+    if sign(side(current)) == sign(side(previous)) {
+        return false;
+    }
+    let along = sub(previous, current);
+    let denominator = dot(n, along);
+    if denominator.abs() <= f32::from_bits(CROSSING_EPSILON) {
+        return false;
+    }
+    let t = -((dot(n, current) + d) / denominator);
+    let at = [
+        t * along[0] + current[0],
+        t * along[1] + current[1],
+        t * along[2] + current[2],
+    ];
+    length_squared(sub(at, roadblock.centre)) <= roadblock.radius_squared
+}
+
+/// The deploy check 0x144752540 for one racer.
+pub fn deployable(roadblock: &Roadblock, racer: &Racer, max_distance: f32) -> bool {
+    let to = sub(roadblock.centre, racer.position);
+    if roadblock.use_facing && dot(to, roadblock.forward) >= 0. {
+        return false;
+    }
+    let distance_squared = length_squared(to);
+    if distance_squared > max_distance * max_distance {
+        return false;
+    }
+    let distance = distance_squared.sqrt();
+    if distance <= 0. {
+        return false;
+    }
+    let unit = [to[0] / distance, to[1] / distance, to[2] / distance];
+    dot(racer.forward, unit) >= cosf(f32::from_bits(CONE_ANGLE))
+}
+
+/// The probability the roll compares a draw with (0x144752450).
+pub fn deploy_probability(kind: Kind, p: f32) -> f32 {
+    match kind {
+        Kind::SuperStatic | Kind::Staggered => p,
+        Kind::Smashable | Kind::Static | Kind::Spikestrip => {
+            1. - powf(1. - p, f32::from_bits(TENTH))
+        }
+    }
+}
+
+impl Manager {
+    pub fn new(content: Arc<Roadblocks>) -> Self {
+        let entries = content
+            .districts
+            .iter()
+            .enumerate()
+            .flat_map(|(district, d)| {
+                (0..d.roadblocks.len()).map(move |index| Entry {
+                    district,
+                    index,
+                    state: 0,
+                })
+            })
+            .collect();
+        Self {
+            content,
+            entries,
+            records: Vec::new(),
+            pending: Vec::new(),
+            accumulator: 0.,
+            random: Random::default(),
+            now: None,
+        }
+    }
+    fn roadblock(&self, entry: usize) -> &Roadblock {
+        let e = &self.entries[entry];
+        &self.content.districts[e.district].roadblocks[e.index]
+    }
+    /// The deployed state of each entry, by (district, serializer).
+    pub fn state(&self, district: usize, serializer: usize) -> Option<u32> {
+        self.entries
+            .iter()
+            .position(|e| {
+                e.district == district
+                    && self.content.districts[district].roadblocks[e.index].serializer == serializer
+            })
+            .map(|n| self.entries[n].state)
+    }
+    /// An entry's district and serializer (the indexes [`Event::Fine`]
+    /// names).
+    pub fn entry(&self, entry: usize) -> Option<(usize, usize)> {
+        let e = self.entries.get(entry)?;
+        Some((
+            e.district,
+            self.content.districts[e.district].roadblocks[e.index].serializer,
+        ))
+    }
+    pub fn records(&self) -> impl Iterator<Item = u16> + '_ {
+        self.records.iter().map(|r| r.racer)
+    }
+    /// The racer's record count of first deploys (rec+0x60).
+    pub fn deploys(&self, racer: u16) -> Option<u32> {
+        self.records
+            .iter()
+            .find(|r| r.racer == racer)
+            .map(|r| r.deploys)
+    }
+
+    /// A racer's record (0x144752bf0) at its vehicle's position, or its
+    /// heat index when it has one (0x144752e70).
+    pub fn record(&mut self, racer: u16, heat: usize, position: [f32; 3]) {
+        if let Some(r) = self.records.iter_mut().find(|r| r.racer == racer) {
+            r.heat = heat;
+            return;
+        }
+        if self.records.len() >= MAX_RECORDS {
+            return;
+        }
+        self.records.push(Record {
+            racer,
+            heat,
+            current: position,
+            previous: position,
+            timer: 0.,
+            deployed: BTreeSet::new(),
+            deploys: 0,
+            smashed: BTreeSet::new(),
+        });
+    }
+    /// The racer's record goes (0x144752a30).
+    pub fn remove_record(&mut self, racer: u16) {
+        self.records.retain(|r| r.racer != racer);
+    }
+
+    fn set_state(&mut self, entry: usize, state: u32, out: &mut Vec<Event>) {
+        self.entries[entry].state = state;
+        let e = &self.entries[entry];
+        out.push(Event::State {
+            district: e.district,
+            serializer: self.content.districts[e.district].roadblocks[e.index].serializer,
+            state,
+        });
+    }
+    fn queue_removal(&mut self, entry: usize, deadline: f64) {
+        match self.pending.iter_mut().find(|(e, _)| *e == entry) {
+            Some(p) => p.1 = p.1.min(deadline),
+            None => self.pending.push((entry, deadline)),
+        }
+    }
+    fn near_player(&self, entry: usize, players: &[Racer]) -> bool {
+        let rb = self.roadblock(entry);
+        let min = self.content.settings.min_distance;
+        players
+            .iter()
+            .any(|p| length_squared(sub(p.position, rb.centre)) < min * min)
+    }
+
+    /// The collision handler (0x144750ce0) for a player's vehicle: state 3
+    /// and the removal after DespawnTimeout. Which contact calls it is NOT
+    /// MODELLED (no caller in the world loop).
+    pub fn collision(&mut self, entry: usize, now: f64) -> Vec<Event> {
+        let mut out = Vec::new();
+        if entry < self.entries.len() {
+            self.set_state(entry, SMASHED, &mut out);
+            let timeout = f64::from(self.content.settings.despawn_timeout);
+            self.queue_removal(entry, now + timeout);
+        }
+        out
+    }
+
+    /// One host frame at `now` with the traced roll.
+    pub fn frame(&mut self, now: f64, players: &[Racer]) -> Vec<Event> {
+        self.frame_with(now, players, |random, c| c.p > random.draw())
+    }
+
+    /// One host frame at `now`; `roll` decides each candidate from the
+    /// manager's generator (the traced roll is [`Self::frame`]).
+    pub fn frame_with(
+        &mut self,
+        now: f64,
+        players: &[Racer],
+        mut roll: impl FnMut(&mut Random, &Candidate) -> bool,
+    ) -> Vec<Event> {
+        let mut out = Vec::new();
+        // INFERRED: the update returns while the session has no player.
+        if players.is_empty() {
+            return out;
+        }
+        let dt = self.now.map_or(0., |t| (now - t).max(0.)) as f32;
+        self.now = Some(now);
+        // The records (0x1447538d0) and each one's smash check.
+        for n in 0..self.records.len() {
+            let Some(racer) = players.iter().find(|p| p.id == self.records[n].racer) else {
+                continue;
+            };
+            let r = &mut self.records[n];
+            r.previous = r.current;
+            r.current = racer.position;
+            if length_squared(sub(r.current, r.previous)) > TELEPORT_DISTANCE * TELEPORT_DISTANCE {
+                r.timer = TELEPORT_TIMER;
+            } else {
+                r.timer -= dt;
+            }
+            let (current, previous, id) = (r.current, r.previous, r.racer);
+            for entry in 0..self.entries.len() {
+                let e = &self.entries[entry];
+                if !matches!(e.state, DEPLOYED | SMASHED) {
+                    continue;
+                }
+                let rb = self.roadblock(entry);
+                if rb.kind != Kind::Smashable || !crosses(rb, current, previous) {
+                    continue;
+                }
+                let r = &mut self.records[n];
+                if r.smashed.insert(entry) {
+                    out.push(Event::Fine {
+                        racer: id,
+                        action: Action::RoadblockSmash,
+                        entry,
+                    });
+                }
+            }
+        }
+        // The queued removals (0x144753780).
+        let pending = std::mem::take(&mut self.pending);
+        for (entry, deadline) in pending {
+            if !self.near_player(entry, players) || now > deadline {
+                self.set_state(entry, REMOVED, &mut out);
+            } else {
+                self.pending.push((entry, deadline));
+            }
+        }
+        // The scan every UpdatePeriod tenths.
+        self.accumulator += dt;
+        let period = self.content.settings.update_period * f32::from_bits(TENTH);
+        if self.accumulator < period {
+            return out;
+        }
+        self.accumulator -= period;
+        let max = self.content.settings.max_distance;
+        for entry in 0..self.entries.len() {
+            let rb = self.roadblock(entry).clone();
+            if matches!(self.entries[entry].state, DEPLOYED | SMASHED) {
+                let kept = self.records.iter().any(|r| {
+                    r.timer <= 0. && length_squared(sub(r.current, rb.centre)) < max * max
+                });
+                if !kept && !self.pending.iter().any(|(e, _)| *e == entry) {
+                    self.queue_removal(entry, f64::INFINITY);
+                }
+                continue;
+            }
+            if self.near_player(entry, players) {
+                continue;
+            }
+            for n in 0..self.records.len() {
+                let record = &self.records[n];
+                let Some(racer) = players.iter().find(|p| p.id == record.racer) else {
+                    continue;
+                };
+                if !deployable(&rb, racer, max) {
+                    continue;
+                }
+                let e = &self.entries[entry];
+                let p = self.content.settings.probability(rb.kind, record.heat);
+                let candidate = Candidate {
+                    now,
+                    entry,
+                    district: e.district,
+                    serializer: rb.serializer,
+                    kind: rb.kind,
+                    racer: record.racer,
+                    heat: record.heat,
+                    p: deploy_probability(rb.kind, p),
+                };
+                if !roll(&mut self.random, &candidate) {
+                    continue;
+                }
+                self.set_state(entry, DEPLOYED, &mut out);
+                let r = &mut self.records[n];
+                if r.deployed.insert(entry) {
+                    r.deploys += 1;
+                    out.push(Event::Fine {
+                        racer: r.racer,
+                        action: Action::RoadblockDeploy,
+                        entry,
+                    });
+                }
+                break;
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests;

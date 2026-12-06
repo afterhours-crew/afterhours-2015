@@ -183,6 +183,14 @@ const RACING_CATEGORY: u32 = 0x5241_4345;
 /// A listener hosting pursuits over a traffic population of `cops` cops
 /// (`cop_fixture`), the pursued being its player's participant.
 fn hosted(cops: usize) -> (PlayerListener, nfs_content::traffic::Content, u16, Vec<u16>) {
+    hosted_with(cops, None)
+}
+
+/// [`hosted`] with the RoadblockManager's content.
+fn hosted_with(
+    cops: usize,
+    roadblocks: Option<std::sync::Arc<nfs_content::pursuit::roadblocks::Roadblocks>>,
+) -> (PlayerListener, nfs_content::traffic::Content, u16, Vec<u16>) {
     use crate::traffic_content::population::tests::{cop_fixture, fill};
     let connection = HOST_SELECTOR as u8;
     let (mut traffic, mut world, content) = cop_fixture(connection);
@@ -209,6 +217,7 @@ fn hosted(cops: usize) -> (PlayerListener, nfs_content::traffic::Content, u16, V
         // The constructed save's main objective stands for `OutlawFMV01`.
         outlaw_threads: vec![30],
         cop_slots: Default::default(),
+        roadblocks,
     };
     let mut listener = PlayerListener::new(100);
     listener.progression = Some(std::sync::Arc::new(
@@ -1748,4 +1757,115 @@ fn a_bust_locks_and_halts_the_racer_until_the_end_row() {
 /// The live pursuit's session.
 fn session(listener: &PlayerListener) -> &Session {
     &listener.pursuit.session.as_ref().unwrap().0
+}
+
+/// police-r13 roadblocks (#409): the world loop runs the RoadblockManager
+/// on the pursued racer's record at the pursuit's heat. A Smashable 300 m
+/// ahead deploys at the first scan (state 2 on its `D?_Cops` sub-level at
+/// its serializer, the wire selector serializer - 1) and charges
+/// RoadblockDeploy through the racer's limiter; driving through it charges
+/// RoadblockSmash once. Before, the world loop ran no manager: no state
+/// call and no roadblock fine (MRO ep3 had 11 deploy and 2 smash fines).
+#[test]
+fn the_world_loop_deploys_and_fines_the_roadblocks() {
+    use nfs_content::pursuit::roadblocks::{District, Kind, Roadblock, Roadblocks, Settings};
+    use nfs_world::game_mode::Arguments;
+    let (probe, ..) = hosted(1);
+    let cops_ghost = probe.players.objects().scene(COPS_SCENE).unwrap();
+    let (_, selector) = probe
+        .players
+        .objects()
+        .scene_endpoint(COPS_SCENE, 5)
+        .unwrap();
+    // Every heat deploys a Smashable (p = 1).
+    let settings = Settings {
+        update_period: 5.,
+        min_distance: 100.,
+        max_distance: 600.,
+        despawn_timeout: 15.,
+        probability: [[1.; 11]; 5],
+    };
+    let (_, at, _) = probe
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_motions()
+        .into_iter()
+        .next()
+        .unwrap();
+    let start = [at[0] + 5., at[1], at[2]];
+    let roadblocks = std::sync::Arc::new(Roadblocks {
+        settings,
+        districts: vec![District {
+            name: "D1_Cops".into(),
+            scene: COPS_SCENE,
+            roadblocks: vec![Roadblock {
+                serializer: 5,
+                kind: Kind::Smashable,
+                use_facing: false,
+                centre: [start[0] + 300., start[1], start[2]],
+                forward: [1., 0., 0.],
+                radius_squared: 100.,
+            }],
+        }],
+    });
+    let (mut listener, _, pursued, cops) = hosted_with(1, Some(roadblocks));
+    let focus = |x: f32| {
+        Some(vec![crate::traffic_content::population::Focus {
+            id: pursued,
+            position: [x, start[1], start[2]],
+            velocity: [0.; 3],
+            forward: [1., 0., 0.],
+        }])
+    };
+    listener.pursuit.focus = focus(start[0]);
+    // Active at once (fines are charged only while active), heat 4.
+    trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 30);
+    listener.advance_pursuit(1_000).unwrap();
+    assert_eq!(session(&listener).state(), crate::pursuit::State::Active);
+    assert_eq!(session(&listener).pursuit().heat(), 4);
+    let states = |l: &PlayerListener| -> Vec<u32> {
+        l.outbound
+            .entries
+            .iter()
+            .flat_map(|(_, calls)| calls)
+            .filter_map(|call| match call {
+                nfs_world::participants::HostRpc::GameMode(c)
+                    if c.target == cops_ghost && c.selector == selector =>
+                {
+                    match c.arguments {
+                        Arguments::Word(state) => Some(state),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let before = session(&listener).pursuit().total_fine();
+    let calls = fine_calls(&listener);
+    for t in (1_050..=1_600).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+    }
+    assert_eq!(states(&listener), [2], "deployed");
+    let deployed = session(&listener).pursuit().total_fine();
+    assert!(
+        deployed >= before + 50,
+        "RoadblockDeploy: {before} -> {deployed}"
+    );
+    assert!(fine_calls(&listener) > calls);
+    // Through the roadblock at 50 m a frame, and on.
+    let mut x = start[0];
+    let mut t = 1_600;
+    while x < start[0] + 450. {
+        x += 50.;
+        t += 50;
+        listener.pursuit.focus = focus(x);
+        listener.advance_pursuit(t).unwrap();
+    }
+    let smashed = session(&listener).pursuit().total_fine();
+    assert!(
+        (smashed - deployed) >= 300 && (smashed - deployed) < 600,
+        "one RoadblockSmash: {deployed} -> {smashed}"
+    );
 }
