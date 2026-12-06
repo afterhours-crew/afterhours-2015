@@ -477,6 +477,7 @@ fn route(body: BitSpan<'_>) -> Option<(Vec<u16>, u16, u32)> {
 pub(super) fn claim(
     players: &Players,
     cops: &[u16],
+    departed: &[u16],
     live: Option<&wire::Live>,
     body: BitSpan<'_>,
 ) -> Option<Claim> {
@@ -498,10 +499,22 @@ pub(super) fn claim(
             // a null reference; selector 0 (accepted without effect for a
             // live cop) and 11 (granted only for a cop the dispatch manager
             // holds) take the same no-effect path.
-            return (players.objects().retired(cop)
+            //
+            // A departed cop (its car and actor deleted, its participant
+            // held: `Population::depart`) takes the same path: the client's
+            // reports on it name a cop with no car (police-r12 run1: drag
+            // ep2's `s0 m8` on 2257 at +159.65 s named our 261, which had
+            // departed by the vehicle-loss removal 0.26 s before). INFERRED
+            // like the retired case; officially 2257 still had its car then.
+            return ((players.objects().retired(cop) || departed.contains(&cop))
                 && matches!(selector, 0 | SIGHTING_SELECTOR | SOFT_CHASE_SELECTOR))
             .then(|| {
-                tracing::info!(cop, selector, method, "late Cops report on a retired cop");
+                tracing::info!(
+                    cop,
+                    selector,
+                    method,
+                    "late Cops report on a retired or departed cop"
+                );
                 Claim::Dropped
             });
         }
@@ -728,17 +741,24 @@ impl PlayerListener {
             return self.late_pursuit_call(players, body).is_some();
         }
         let cops = self.pursuit_cops();
+        let departed = self
+            .traffic_population
+            .as_ref()
+            .map(|p| p.departed_cops())
+            .unwrap_or_default();
         let live = self.pursuit.session.as_ref().map(|(_, live, _)| live);
-        let claimed = claim(players, &cops, live, body)
+        let claimed = claim(players, &cops, &departed, live, body)
             .or_else(|| {
                 // A call on a racer's plb before its mode.
                 self.pursuit.racers.iter().find_map(|(&pursued, racer)| {
-                    Some(match claim(players, &cops, Some(&racer.plb), body)? {
-                        Claim::Input(ClientInput::IllegalActivity { selector }) => {
-                            Claim::Plb { pursued, selector }
-                        }
-                        _ => Claim::Dropped,
-                    })
+                    Some(
+                        match claim(players, &cops, &departed, Some(&racer.plb), body)? {
+                            Claim::Input(ClientInput::IllegalActivity { selector }) => {
+                                Claim::Plb { pursued, selector }
+                            }
+                            _ => Claim::Dropped,
+                        },
+                    )
                 })
             })
             .or_else(|| self.late_pursuit_call(players, body));

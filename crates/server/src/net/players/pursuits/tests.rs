@@ -80,18 +80,18 @@ fn sightings_and_calls_on_the_pursuit_ghosts_are_claimed_by_role() {
     let cop = 4046;
     let report = client(&[cops, cop, pursued], 4, 0, 7);
     assert_eq!(
-        claim(&players, &[cop], None, span(&report)),
+        claim(&players, &[cop], &[], None, span(&report)),
         Some(Claim::Sighting { cop, pursued })
     );
-    assert_eq!(claim(&players, &[], None, span(&report)), None);
+    assert_eq!(claim(&players, &[], &[], None, span(&report)), None);
     // Selector 11 method 0 `[Cops, cop, vehicle]` is the dispatch
     // manager's soft-chase request.
     let soft = client(&[cops, cop, 999], 11, 0, 7);
     assert_eq!(
-        claim(&players, &[cop], None, span(&soft)),
+        claim(&players, &[cop], &[], None, span(&soft)),
         Some(Claim::SoftChase { cop, vehicle: 999 })
     );
-    assert_eq!(claim(&players, &[], None, span(&soft)), None);
+    assert_eq!(claim(&players, &[], &[], None, span(&soft)), None);
     // A session cop's other Cops reports are accepted without effect: a
     // sighting of a non-player, another method, and selector 0 method 8
     // (`[Cops, cop]`, 39 argument bits) and selector 11's other methods.
@@ -102,21 +102,34 @@ fn sightings_and_calls_on_the_pursuit_ghosts_are_claimed_by_role() {
         client(&[cops, cop, 999], 11, 1, 7),
     ] {
         assert_eq!(
-            claim(&players, &[cop], None, span(&other)),
+            claim(&players, &[cop], &[], None, span(&other)),
             Some(Claim::Dropped)
         );
-        assert_eq!(claim(&players, &[], None, span(&other)), None);
+        assert_eq!(claim(&players, &[], &[], None, span(&other)), None);
+    }
+    // A departed cop (car gone, participant held): its reports are
+    // accepted without effect, as a retired cop's (police-r12 run1: drag
+    // ep2's `s0 m8` on a departed cop was an unsupported operation).
+    for report in [
+        client(&[cops, cop], 0, 8, 39),
+        client(&[cops, cop, pursued], 4, 0, 7),
+        client(&[cops, cop, 999], 11, 0, 7),
+    ] {
+        assert_eq!(
+            claim(&players, &[], &[cop], None, span(&report)),
+            Some(Claim::Dropped)
+        );
     }
     let unknown = client(&[cops, cop], 9, 0, 7);
-    assert_eq!(claim(&players, &[cop], None, span(&unknown)), None);
+    assert_eq!(claim(&players, &[cop], &[], None, span(&unknown)), None);
     // No pursuit: calls on unknown ghosts are not claimed.
     let visibility = client(&[2381, cop], 46, 2, 7);
-    assert_eq!(claim(&players, &[cop], None, span(&visibility)), None);
+    assert_eq!(claim(&players, &[cop], &[], None, span(&visibility)), None);
     let live = wire::Live {
         ids: [(Ghost::Mode, 2381), (Ghost::IllegalActivity, 2373)].into(),
     };
     assert_eq!(
-        claim(&players, &[cop], Some(&live), span(&visibility)),
+        claim(&players, &[cop], &[], Some(&live), span(&visibility)),
         Some(Claim::Input(ClientInput::Visibility {
             method: 2,
             participant: cop
@@ -124,17 +137,17 @@ fn sightings_and_calls_on_the_pursuit_ghosts_are_claimed_by_role() {
     );
     let root = client(&[2381, pursued], 0, 0, 7);
     assert_eq!(
-        claim(&players, &[cop], Some(&live), span(&root)),
+        claim(&players, &[cop], &[], Some(&live), span(&root)),
         Some(Claim::Input(ClientInput::ModeRoot { method: 0 }))
     );
     let smash = client(&[2373], 4, 0, 7);
     assert_eq!(
-        claim(&players, &[cop], Some(&live), span(&smash)),
+        claim(&players, &[cop], &[], Some(&live), span(&smash)),
         Some(Claim::Input(ClientInput::IllegalActivity { selector: 4 }))
     );
     let unmodelled = client(&[2373], 9, 0, 7);
     assert_eq!(
-        claim(&players, &[cop], Some(&live), span(&unmodelled)),
+        claim(&players, &[cop], &[], Some(&live), span(&unmodelled)),
         Some(Claim::Dropped)
     );
 }
@@ -1440,7 +1453,7 @@ fn the_plb_selector_2_call_is_a_near_miss() {
     // `the_official_near_miss_calls_are_claimed_from_their_chunks`.
     let near = client(&[2373], 2, 0, 135);
     assert_eq!(
-        claim(&players, &[], Some(&live), span(&near)),
+        claim(&players, &[], &[], Some(&live), span(&near)),
         Some(Claim::Input(ClientInput::IllegalActivity { selector: 2 }))
     );
     let (mut listener, _, pursued, cops) = hosted(1);
@@ -1497,7 +1510,7 @@ fn the_official_near_miss_calls_are_claimed_from_their_chunks() {
             ids: [(Ghost::Mode, 1), (Ghost::IllegalActivity, plb)].into(),
         };
         assert_eq!(
-            claim(&players, &[], Some(&live), body),
+            claim(&players, &[], &[], Some(&live), body),
             Some(Claim::Input(ClientInput::IllegalActivity { selector: 2 })),
             "{plb}"
         );
