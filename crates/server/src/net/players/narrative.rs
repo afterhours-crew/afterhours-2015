@@ -18,6 +18,100 @@ use nfs_world::{participants::HostRpc, sequences::Owner};
 
 /// Sections and calls a consumed narrative input queues.
 pub(super) type Queued = (Vec<Section>, Vec<HostRpc>);
+/// A consumed narrative EventSync: its sections and calls, and for an
+/// accept the intro sequence whose creation its one section carries.
+pub(super) type Signal = (Vec<Section>, Vec<HostRpc>, Option<u16>);
+
+/// Whether `section`, stamped, fits one replication frame as the session
+/// measures it.
+fn fits_one_frame(section: &Section) -> Result<bool, replication::Error> {
+    let bits = nfs_world::session::queued_replication_bits(section, &[])
+        .map_err(|_| replication::Error::Bound)?;
+    Ok(bits <= nfs_world::session::MAX_REPLICATION_FRAME_BITS)
+}
+
+/// The accept's whole output as one section: the spline goal, the actor's
+/// goal list, the intro sequence and the retired presentation logic's
+/// deletions. In 4 of 4 decoded official accepts one host row carries all
+/// of them, with the Alive leave and the accept's other calls (Manu r5578
+/// 113.982 s and r18892 380.800 s, MRO r34199 671.049 s and r96921
+/// 1,877.962 s); the host rows between the client's accept and that row
+/// carry none of it (police-r12 trace `intro`, out/acceptframe-*.txt). Ours
+/// queued the records and the deletions as two sections, which the session
+/// sends one per frame. Output past one frame keeps the split.
+pub(super) fn accept_sections(
+    records: Vec<replication::Record>,
+    deleted: Vec<u16>,
+) -> Result<Vec<Section>, replication::Error> {
+    // Stamped as `split_timed_records` stamps its record sections; the
+    // session stamps every queued section the same way.
+    let section = Section {
+        float_bits: Some(0),
+        flag: true,
+        setup: (!records.is_empty()).then_some(Setup::RawEscape([0; 3])),
+        records,
+        deleted,
+    };
+    if section.records.is_empty() && section.deleted.is_empty() {
+        return Ok(Vec::new());
+    }
+    if fits_one_frame(&section)? {
+        return Ok(vec![section]);
+    }
+    prologue::movies::sections(section.records, section.deleted)
+}
+
+/// Join the scene membership's output of a narrative accept's input frame
+/// (`batch`: the presentation it creates, suppressvoip in the installed
+/// content, and its deletions) into the accept's section, the one in
+/// `sections` that creates `intro`; returns what stays separate. The
+/// official accept row creates suppressvoip with the goal and the intro
+/// sequence, in the decoded order goal, suppressvoip, intro (Manu r5578:
+/// 693, 691, 692), so the membership's records go before the intro's
+/// creation. Ours queued it as its own section a frame ahead of the goal
+/// (police-r11 run-fix1 won-crew-01-stage: suppressvoip at 80,450 ms, goal
+/// and intro at 80,500, deletions at 80,550). A batch that would not fit
+/// one frame, or a frame without that section, keeps the separate sections.
+pub(super) fn join_accept(
+    sections: &mut [Section],
+    intro: u16,
+    batch: Vec<Section>,
+) -> Result<Vec<Section>, replication::Error> {
+    let Some(accept) = sections.iter_mut().find(|s| {
+        s.records
+            .iter()
+            .any(|r| r.id == intro && r.initial.is_some())
+    }) else {
+        return Ok(batch);
+    };
+    // The movie sections' setups only; the session stamps the clock.
+    if batch.is_empty()
+        || batch
+            .iter()
+            .any(|s| !matches!(s.setup, None | Some(Setup::RawEscape([0, 0, 0]))))
+    {
+        return Ok(batch);
+    }
+    let mut joined = accept.clone();
+    let at = joined
+        .records
+        .iter()
+        .position(|r| r.id == intro && r.initial.is_some())
+        .ok_or(replication::Error::Shape)?;
+    let mut records = Vec::new();
+    let mut deleted = Vec::new();
+    for section in &batch {
+        records.extend(section.records.iter().cloned());
+        deleted.extend(section.deleted.iter().copied());
+    }
+    joined.records.splice(at..at, records);
+    joined.deleted.extend(deleted);
+    if !fits_one_frame(&joined)? {
+        return Ok(batch);
+    }
+    *accept = joined;
+    Ok(Vec::new())
+}
 
 /// The input-frame state a narrative signal changes.
 pub(super) struct Frame<'a> {
@@ -131,7 +225,7 @@ impl PlayerListener {
         &self,
         frame: Frame<'_>,
         message: &nfs_world::logic::Message,
-    ) -> Result<Option<Queued>, replication::Error> {
+    ) -> Result<Option<Signal>, replication::Error> {
         let nfs_world::logic::Message::Reached { event, target, .. } = message else {
             return Ok(None);
         };
@@ -183,6 +277,7 @@ impl PlayerListener {
             begun,
             ..
         } = out;
+        let accepted = begun.is_some();
         let mut calls = Vec::new();
         if let Some(intro) = begun {
             let nfs_world::participants::Outcome::Advanced(chain) =
@@ -197,7 +292,7 @@ impl PlayerListener {
                     stage = ?frame.participants.stage(participant),
                     "narrative accept refused"
                 );
-                return Ok(Some((Vec::new(), Vec::new())));
+                return Ok(Some((Vec::new(), Vec::new(), None)));
             };
             calls.extend(chain.into_iter().map(HostRpc::Participant));
             if let Some(logic) = self.logic.as_deref() {
@@ -253,13 +348,17 @@ impl PlayerListener {
                 });
             }
         }
-        let sections = prologue::movies::sections(records, deleted)?;
+        let accept = accepted.then(|| session.sequence(participant)).flatten();
+        let sections = match accept {
+            Some(_) => accept_sections(records, deleted)?,
+            None => prologue::movies::sections(records, deleted)?,
+        };
         *frame.players = players;
         *frame.participants = participants;
         *frame.logic_ghosts = logic_ghosts;
         *frame.session = session;
         *frame.story_pending = pending;
-        Ok(Some((sections, calls)))
+        Ok(Some((sections, calls, accept)))
     }
 
     /// A narrative movie's sequence completion (`s0 m1`) or the client's FMV
