@@ -285,6 +285,98 @@ fn cooldown_and_respot_send_the_official_rows() {
     );
 }
 
+/// Drag ep4's third cooldown and re-spot (+823.202, +824.102): 1632 and
+/// 1947 chase; 1632 was last reported lost (+818.469) and 1947 re-spots
+/// the pursuit, and the re-spot's CopMap is the hidden one, both cops (the
+/// official [401, 1947, 1632], which keeps 1632 to +1038.905), not the
+/// seeing set. Here 2257 and 3000 at drag ep2's report times.
+#[test]
+fn the_respot_shows_the_cop_map_the_cooldown_hid() {
+    let (mut s, _) = start(
+        401,
+        2257,
+        range(0, 4),
+        &[(Action::ExcessiveSpeeding, 195)],
+        None,
+    );
+    let mut inputs = vis(&[
+        (0.055, true, 2257),
+        (20.0, true, 3000),
+        (30.0, false, 3000),
+        (46.315, false, 2257),
+        (46.348, true, 2257),
+        (46.482, false, 2257),
+        (51.485, true, 2257),
+        (51.818, false, 2257),
+        (51.985, true, 2257),
+    ]);
+    inputs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    run(&mut s, 0.1, 8.9, &inputs[..1]);
+    s.decide(8.902, |p, now| {
+        p.activate(now, Activation::IgnoredSurrender)
+    })
+    .unwrap();
+    run(&mut s, 9.0, 9.9, &[]);
+    s.join_cop(10.0, 3000).unwrap();
+    assert_eq!(s.chasing(), &BTreeSet::from([2257, 3000]));
+    let (carriers, ..) = run(&mut s, 10.1, 53.0, &inputs[1..]);
+    let cooling = logic(Ghost::Mode, 1, &[47, 48, 50]);
+    let t = first(&carriers, &cooling);
+    assert!((t - 50.7).abs() <= 0.3, "{t}");
+    assert!(at(&carriers, t).contains(&Carrier::CopMap(vec![])));
+    let respot = logic(Ghost::Mode, 1, &[54, 56, 57]);
+    let t = first(&carriers, &respot);
+    assert!(t < 51.985 + 0.5 && (t - 52.202).abs() <= 0.3, "{t}");
+    assert!(
+        at(&carriers, t).contains(&Carrier::CopMap(vec![2257, 3000, 401])),
+        "{:?}",
+        at(&carriers, t)
+    );
+    assert_eq!(s.chasing(), &BTreeSet::from([2257, 3000]));
+}
+
+/// The official evidence of the rule above: in every pursuit-sight
+/// fixture (`AFTERHOURS_POLICE_FIXTURES`), each re-spot's CopMap equals
+/// the one before its cooldown's empty map (10 re-spots).
+#[test]
+fn every_official_respot_shows_the_cop_map_its_cooldown_hid() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_POLICE_FIXTURES").map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    let mut respots = 0;
+    for name in ["drag-ep2", "drag-ep3", "drag-ep4", "mro-ep2", "mro-ep3"] {
+        let text = std::fs::read_to_string(dir.join(format!("pursuit-sight-{name}.json"))).unwrap();
+        let sight: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let maps: Vec<(f64, BTreeSet<u64>)> = sight["copmap"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                (
+                    m[0].as_f64().unwrap(),
+                    m[1].as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|c| c.as_u64().unwrap())
+                        .collect(),
+                )
+            })
+            .collect();
+        for w in maps.windows(3) {
+            if w[1].1.is_empty() {
+                assert_eq!(
+                    w[0].1, w[2].1,
+                    "{name} cooldown {} re-spot {}",
+                    w[1].0, w[2].0
+                );
+                respots += 1;
+            }
+        }
+    }
+    assert_eq!(respots, 10);
+}
+
 /// TT020 ep4 (mode 6892, created active at heat 5): the cooldown on the
 /// creation bound (9.002), code 3 20 s later (29.004) with the
 /// roadblockcollisionplb deleted in its row, the end row 3.6 s after, and

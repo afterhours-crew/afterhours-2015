@@ -24,7 +24,7 @@
 //!   ep3, TT020 ep4-ep6) and the cop first in drag ep2 and MRO ep2; later
 //!   maps put the pursued first, between or last (Manu 235.095 `[24, 40,
 //!   355]`, 940.789 `[468, 355, 3504]`). The order rule is NOT MODELLED:
-//!   [`ModeCreation`] carries both and the re-spot map lists the seeing
+//!   [`ModeCreation`] carries both and the re-spot map lists its chasing
 //!   cops, then the pursued. In every fixture creation the last client
 //!   Cops sublevel selector 4 method 0 report `[cop, pursued]` comes
 //!   0.05-0.24 s before the plb (or the mode, when the plb already
@@ -61,7 +61,8 @@
 //!   and field 50 `CopMap []` (drag 978.080 row 49550; at 874.284 the map
 //!   went one frame earlier);
 //! - re-spot: pursuitstatsplb `[10]`, mode entity 1 `[54, 56, 57]`, entity
-//!   4 `[8]` and field 50 `CopMap` with the seeing cops and the pursued
+//!   4 `[8]` and field 50 `CopMap` with the cops the cooldown hid (OBSERVED
+//!   10 of 10, police-r14; the seeing set is ruled out) and the pursued
 //!   (drag 875.883 row 44145 `[2257, 401]`; Manu 282.384 `[355, 30]` puts
 //!   the pursued first; order NOT MODELLED, see the creation);
 //! - outcome: entity 5 with the code and the roadblockcollisionplb deleted
@@ -300,6 +301,9 @@ pub struct Session {
     stopped: Option<f64>,
     /// The cops on the mode's CopMap (field 50), the pursued left out.
     chasing: BTreeSet<u16>,
+    /// The CopMap a cooldown hid, which its re-spot restores (OBSERVED,
+    /// [`Output::CooldownAborted`] in [`Self::mapped`]).
+    hidden_map: BTreeSet<u16>,
     /// The ChaseInterface drop-off over [`Self::chasing`].
     chase: Chase,
     /// The cops the ChaseInterface dropped in this pursuit: their later
@@ -334,6 +338,7 @@ impl Session {
             prompted: false,
             stopped: None,
             chasing: BTreeSet::from([start.cop]),
+            hidden_map: BTreeSet::new(),
             chase: Chase::default(),
             left: BTreeSet::new(),
             meter: Meter::default(),
@@ -442,7 +447,9 @@ impl Session {
                 amount: u32::try_from(amount).unwrap_or(0),
             }),
             Output::CooldownStarted { .. } => {
-                self.chasing.clear();
+                // The cooldown hides the CopMap (field 50 empty) and the
+                // re-spot shows it again ([`Output::CooldownAborted`]).
+                self.hidden_map = std::mem::take(&mut self.chasing);
                 out.extend([
                     logic(Ghost::Stats, 1, &[8]),
                     logic(Ghost::Mode, 1, &[47, 48, 50]),
@@ -450,7 +457,19 @@ impl Session {
                 ]);
             }
             Output::CooldownAborted => {
-                self.chasing = self.host.seeing().clone();
+                // OBSERVED (police-r14, `respotmap.py` over the sight
+                // fixtures): every official re-spot's CopMap is the one
+                // its cooldown hid, 10 of 10 (drag ep2 1, drag ep3 4, drag
+                // ep4 5). Drag ep4 +824.102 rules out the seeing set: 1632
+                // was last reported lost (method 3 at +818.469, seen again
+                // at +825.205) and is on the re-spot's map [401, 1947,
+                // 1632], which stays to +1038.905. A cop seeing at the
+                // re-spot that the hidden map lacks is added (INFERRED, the
+                // earlier rule; no official case). The host code that
+                // keeps the list is not traced.
+                let seeing = self.host.seeing().clone();
+                self.chasing = std::mem::take(&mut self.hidden_map);
+                self.chasing.extend(seeing);
                 let map = self.cop_map();
                 out.extend([
                     logic(Ghost::Stats, 1, &[10]),
@@ -478,6 +497,7 @@ impl Session {
                     out.push(Carrier::Create(Ghost::Lock));
                 }
                 self.chasing.clear();
+                self.hidden_map.clear();
                 out.push(Carrier::Delete(Ghost::RoadblockCollision));
                 if !self.result_sent {
                     self.result_sent = true;
