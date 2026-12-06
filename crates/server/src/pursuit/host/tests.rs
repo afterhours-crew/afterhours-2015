@@ -26,6 +26,7 @@ fn timings() -> EscapeTimings {
         bust_escape_time: 2.0,
         busting_enabled: false,
         target_spot: nfs_content::pursuit::TargetSpot::INSTALLED,
+        lost_sight: nfs_content::pursuit::LostSight::INSTALLED,
     }
 }
 
@@ -54,6 +55,12 @@ fn run(host: &mut Host, end: f64, inputs: &[(f64, In)]) -> Vec<(f64, Output)> {
         let mut reports = Vec::new();
         while next < inputs.len() && inputs[next].0 <= now + 1e-9 {
             let (t, input) = inputs[next];
+            if let In::Vis(_, cop) = input {
+                // CONSTRUCTED: every reporting cop is on the CopMap and in
+                // the TargetVisibility map from its first report, 10 m from
+                // the racer (no poses: the reports alone decide).
+                host.list(cop).unwrap();
+            }
             match input {
                 In::Vis(true, cop) => reports.push((t, Report::CopSees(cop))),
                 In::Vis(false, cop) => reports.push((t, Report::CopLost(cop))),
@@ -65,10 +72,18 @@ fn run(host: &mut Host, end: f64, inputs: &[(f64, In)]) -> Vec<(f64, Output)> {
             }
             next += 1;
         }
+        near(host);
         out.extend(applied(host.frame(now, &reports)));
         ms += 100;
     }
     out
+}
+
+/// The listed cops chase the racer from 10 m (CONSTRUCTED, `run`).
+fn near(host: &mut Host) {
+    let cops: BTreeSet<u16> = host.listed().keys().copied().collect();
+    host.set_chasing(&cops);
+    host.set_geometry(0.0, cops.iter().map(|&c| (c, 10.0)).collect());
 }
 
 /// A frame's outputs, every report applied.
@@ -145,8 +160,10 @@ fn drag_ep2_visibility_decides_both_cooldowns_and_the_respot() {
     let out = run(&mut h, 160.0, &inputs);
     let cooldowns = at(&out, |o| matches!(o, Output::CooldownStarted { .. }));
     close(&cooldowns, &[50.7, 154.399], 0.3);
+    // The re-spot's timing needs the poses (`respot_fixtures`, drag ep2
+    // 52.202 among them); here the constructed 10 m only checks there is one.
     let respots = at(&out, |o| *o == Output::CooldownAborted);
-    close(&respots, &[52.202], 0.3);
+    assert_eq!(respots.len(), 1, "{respots:?}");
     // The official re-spot (52.202) comes before the second seeing stretch
     // alone reaches MinSpottedTime (51.985 + 0.5): the spotted time of the
     // first stretch shrinks over the 51.919-51.985 loss but is not reset.
@@ -284,13 +301,18 @@ fn tt020_cooldowns_follow_the_creation_bound_or_the_hidden_time() {
 /// Manu mode 4920 (grounding `pursuit-tl-ref-manu.tsv`, created 978.290,
 /// `[36]` 978.488): cop 3516 loses the racer at +2.089 and sees it again at
 /// +8.958, 0.042 s before the creation bound (+9.0). The official host
-/// started no cooldown there; its first cooldown is at +14.709. Reports
-/// applied at their arrival time before the frame keep the bound from
-/// firing; the host then cools down 4 s after the last method 3 (+15.291,
-/// a report the official host received after its own cooldown), 4.6 s
-/// after the official one: the official cooldown is 2.8 s earlier than the
-/// method 3 at +13.524 allows, an early cooldown the reports cannot explain
-/// (research section 11.2; a host removal, not modelled).
+/// started no cooldown there; its first cooldown is at +14.709. The
+/// reports of a frame are applied before its update, which keeps the
+/// allowed and hidden times from firing there. The host then cools down
+/// about 4 s after the method 3 at +13.524 (+17.6): the method 2 and 3 at
+/// +15.257 and +15.291 fall in one 100 ms frame, so that frame sees no cop
+/// (frame-discrete, module docs; before, at their arrival times, they
+/// restarted the hidden time and the cooldown came at +19.291). The
+/// official cooldown is still 2.8 s earlier than the method 3 at +13.524
+/// allows with the cop near (research section 11.2): with these reports
+/// alone the reset conditions cannot explain it; whether the cop was over
+/// `CooldownDistThreshold` needs its pose (no Manu cop pose is in this
+/// test).
 #[test]
 fn manu_4920_sees_the_racer_again_just_before_the_creation_bound() {
     let mut h = host(
@@ -338,11 +360,15 @@ fn manu_4920_sees_the_racer_again_just_before_the_creation_bound() {
         cooldowns.first().is_none_or(|t| *t >= 14.709),
         "no cooldown before the official one: {cooldowns:?}"
     );
-    close(&cooldowns, &[19.291], 0.1);
+    close(&cooldowns, &[17.6], 0.05);
 }
 
 /// The creation bound alone: never seen, activated at once, the cooldown
-/// at 9.0 s (official e1026 985, manu 1457/1897, mro 2517: 9.0-9.1 s).
+/// 9.2 s after creation (official e1026 985, manu 1457/1897, mro 2517:
+/// 9.0-9.1 s at the official host's frames). In f32 the allowed time 5.0
+/// less fifty 0.1 s frames, and the hidden time 4.0 less forty, each stay a
+/// hair above 0, so each takes one frame more (the traced arithmetic,
+/// `subss`; module docs).
 #[test]
 fn an_unseen_pursuit_cools_down_nine_seconds_after_creation() {
     let mut h = host(free_roam(), &[]);
@@ -353,7 +379,7 @@ fn an_unseen_pursuit_cools_down_nine_seconds_after_creation() {
     );
     assert_eq!(
         at(&out, |o| matches!(o, Output::CooldownStarted { .. })),
-        vec![9.0]
+        vec![9.2]
     );
 }
 
@@ -405,10 +431,10 @@ fn offence_reports_are_fined_unless_inactive() {
     // Active (BustingEnabled at 500), then unseen into cooldown: an
     // offence there is not fined.
     assert_eq!(h.pursuit().state(), State::Active);
-    let out = h.advance(9.0).unwrap();
+    let out = frames(&mut h, 9.4);
     assert!(
         out.iter()
-            .any(|o| matches!(o, Output::CooldownStarted { .. }))
+            .any(|(_, o)| matches!(o, Output::CooldownStarted { .. }))
     );
     let (out, effect) = h.report(9.5, Report::Offence(Offence::CopSmash)).unwrap();
     assert_eq!(effect, Effect::Inactive);
@@ -648,57 +674,93 @@ fn the_fixtures_limited_reports_never_reach_the_host() {
     }
 }
 
-/// The host's own removal of a cop empties the set as a method 3 does
-/// (drag ep4: cops stop reporting without a method 3); a cop's spotted
+/// Host frames every 100 ms from the host's last frame to `end`, the
+/// listed cops near (`near`): every output with its frame time.
+fn frames(h: &mut Host, end: f64) -> Vec<(f64, Output)> {
+    step_frames(h, end, true)
+}
+/// Host frames every 100 ms after the host's last frame and clock to
+/// `end`, with the listed cops near (`near`) or the geometry as it is.
+fn step_frames(h: &mut Host, end: f64, set_near: bool) -> Vec<(f64, Output)> {
+    let mut out = Vec::new();
+    let mut ms = ((h.frame_clock * 1000.0).round() as i64 / 100 + 1) * 100;
+    while ms < (h.pursuit.now * 1000.0).round() as i64 {
+        ms += 100;
+    }
+    while ms <= (end * 1000.0).round() as i64 {
+        if set_near {
+            near(h);
+        }
+        out.extend(applied(h.frame(ms as f64 / 1000.0, &[])));
+        ms += 100;
+    }
+    out
+}
+fn cooling(out: &[(f64, Output)]) -> Vec<f64> {
+    at(out, |o| matches!(o, Output::CooldownStarted { .. }))
+}
+
+/// The host's own removal of a cop takes it out of the TargetVisibility
+/// map (drag ep4: cops stop reporting without a method 3); a cop's spotted
 /// time grows while it sees and shrinks while it does not (TRACED
 /// 0x14466d530, module docs; before, police-r13 integ, it only grew).
 #[test]
 fn removed_cops_stop_seeing_and_spotting_time_accumulates() {
     let mut h = host(free_roam(), &[]);
+    for cop in [7, 8, 9] {
+        h.list(cop).unwrap();
+    }
     h.pursuit_mut()
         .activate(0.2, Activation::NoSurrender)
         .unwrap();
     h.report(0.3, Report::CopSees(7)).unwrap();
     h.report(0.3, Report::CopSees(8)).unwrap();
+    assert!(cooling(&frames(&mut h, 5.0)).is_empty());
     h.report(5.0, Report::CopLost(7)).unwrap();
     h.report(5.0, Report::CopRemoved(8)).unwrap();
     assert!(h.seeing().is_empty());
-    assert!(
-        h.advance(9.1)
-            .unwrap()
-            .iter()
-            .any(|o| matches!(o, Output::CooldownStarted { .. }))
+    assert!(!h.listed().contains_key(&8));
+    // The removed cop's report changes nothing.
+    assert_eq!(
+        h.report(5.05, Report::CopSees(8)).unwrap().1,
+        Effect::NotListed
     );
+    // The allowed time keeps it full to the frame at 5.1 and 41 frames of
+    // 0.1 s run the 4 s out (f32, `an_unseen_pursuit_cools_down_...`).
+    assert_eq!(cooling(&frames(&mut h, 9.5)), vec![9.2]);
     // 0.3 s seen, 0.2 s lost (down to 0.1 s), seen again: the re-spot once
-    // it is back at MinSpottedTime 0.5 s (no pose given: close), at 10.9.
+    // it is back at MinSpottedTime 0.5 s (near: close), five frames later.
+    frames(&mut h, 10.0);
     h.report(10.0, Report::CopSees(9)).unwrap();
+    frames(&mut h, 10.3);
     h.report(10.3, Report::CopLost(9)).unwrap();
+    frames(&mut h, 10.5);
     h.report(10.5, Report::CopSees(9)).unwrap();
-    assert!(h.advance(10.7).unwrap().is_empty());
-    assert!(h.advance(10.85).unwrap().is_empty());
-    assert_eq!(h.advance(10.95).unwrap(), vec![Output::CooldownAborted]);
+    let out = frames(&mut h, 11.5);
+    assert_eq!(at(&out, |o| *o == Output::CooldownAborted), vec![10.9]);
 }
 
 /// Seeing time counts only inside a cooldown: a re-spot while a cop still
-/// sees, then a cooldown the caller decides, starts it at zero (the old
-/// stale stretch start re-spotted at once).
+/// sees, then a cooldown the caller decides, starts it at zero.
 #[test]
 fn a_caller_cooldown_after_a_respot_counts_seeing_time_afresh() {
     let mut h = host(free_roam(), &[]);
+    h.list(1).unwrap();
     h.pursuit_mut()
         .activate(0.2, Activation::NoSurrender)
         .unwrap();
     h.report(0.3, Report::CopSees(1)).unwrap();
+    frames(&mut h, 1.0);
     h.report(1.0, Report::CopLost(1)).unwrap();
-    assert!(
-        h.advance(9.0)
-            .unwrap()
-            .iter()
-            .any(|o| matches!(o, Output::CooldownStarted { .. }))
-    );
+    // The allowed time keeps the hidden time full to 5.1 s.
+    assert_eq!(cooling(&frames(&mut h, 10.0)), vec![9.2]);
     h.report(10.0, Report::CopSees(1)).unwrap();
-    assert_eq!(h.advance(10.5).unwrap(), vec![Output::CooldownAborted]);
+    assert_eq!(
+        at(&frames(&mut h, 10.5), |o| *o == Output::CooldownAborted),
+        vec![10.5]
+    );
     // Cop 1 still sees; the caller starts a cooldown of its own.
+    frames(&mut h, 12.1);
     assert!(
         h.pursuit_mut()
             .lost_sight(12.1)
@@ -706,45 +768,47 @@ fn a_caller_cooldown_after_a_respot_counts_seeing_time_afresh() {
             .iter()
             .any(|o| matches!(o, Output::CooldownStarted { .. }))
     );
-    assert!(h.advance(12.2).unwrap().is_empty());
-    assert!(h.advance(12.6).unwrap().is_empty());
-    assert_eq!(h.advance(12.7).unwrap(), vec![Output::CooldownAborted]);
+    let out = frames(&mut h, 13.0);
+    assert_eq!(at(&out, |o| *o == Output::CooldownAborted), vec![12.6]);
 }
 
-/// A late activation with nobody seeing does not cool down in its own
-/// frame: the hidden time counts from the activation (an untraced choice,
-/// module docs).
+/// The hidden time runs from the creation, not from the activation
+/// (TRACED, module docs): a late activation with nobody seeing finds it run
+/// out and cools down in the next frame (the machine cools down only while
+/// active, CONSTRUCTED).
 #[test]
-fn a_late_unseen_activation_cools_down_four_seconds_later() {
+fn a_late_unseen_activation_cools_down_at_the_next_frame() {
     let mut h = host(free_roam(), &[]);
     let out = run(
         &mut h,
         25.0,
         &[(20.0, In::Activate(Activation::NoSurrender))],
     );
-    assert_eq!(
-        at(&out, |o| matches!(o, Output::CooldownStarted { .. })),
-        vec![24.0]
-    );
+    assert_eq!(cooling(&out), vec![20.1]);
 }
 
 /// A frame applies its reports at their arrival time, each on its own: a
 /// refused report (out of order, after the frame, a surrender once active)
-/// is named by its index and the rest still apply, with their effects.
+/// is named by its index and the rest still apply, with their effects; a
+/// report on a cop the map does not hold changes nothing.
 #[test]
 fn frames_apply_reports_at_arrival_and_refuse_bad_ones_singly() {
     let mut h = host(free_roam(), &[]);
+    for cop in [1, 2, 3, 4] {
+        h.list(cop).unwrap();
+    }
     h.pursuit_mut()
         .activate(0.2, Activation::NoSurrender)
         .unwrap();
+    near(&mut h);
     let frame = h
         .frame(
-            9.0,
+            0.6,
             &[
                 (0.3, Report::CopSees(1)),
                 (0.4, Report::SurrenderRequest),
                 (0.5, Report::Offence(Offence::ObjectSmash)),
-                (5.1, Report::CopLost(1)),
+                (0.55, Report::CopSees(77)),
             ],
         )
         .unwrap();
@@ -754,7 +818,7 @@ fn frames_apply_reports_at_arrival_and_refuse_bad_ones_singly() {
             Ok(Effect::Applied),
             Err(Refused::Phase),
             Ok(Effect::Applied),
-            Ok(Effect::Applied)
+            Ok(Effect::NotListed)
         ]
     );
     assert_eq!(
@@ -768,19 +832,21 @@ fn frames_apply_reports_at_arrival_and_refuse_bad_ones_singly() {
             amount: 100
         }
     )));
-    let cooling = |out: &[(f64, Output)]| at(out, |o| matches!(o, Output::CooldownStarted { .. }));
-    assert!(cooling(&frame.outputs).is_empty(), "{frame:?}");
-    assert!(cooling(&applied(h.frame(9.0, &[]))).is_empty());
-    assert_eq!(cooling(&applied(h.frame(9.1, &[]))), vec![9.1]);
+    frames(&mut h, 5.1);
+    h.report(5.1, Report::CopLost(1)).unwrap();
+    // A frame at the host's clock runs no update; the hidden time falls
+    // from the next one.
+    assert!(cooling(&applied(h.frame(5.1, &[]))).is_empty());
+    assert_eq!(cooling(&frames(&mut h, 9.5)), vec![9.2]);
     // Out of order and after the frame: refused singly, the others apply.
     let frame = h
         .frame(
             10.0,
             &[
-                (9.5, Report::CopSees(2)),
-                (9.2, Report::CopSees(3)),
+                (9.7, Report::CopSees(2)),
+                (9.6, Report::CopSees(3)),
                 (10.5, Report::CopSees(4)),
-                (9.6, Report::Offence(Offence::CopSmash)),
+                (9.8, Report::Offence(Offence::CopSmash)),
             ],
         )
         .unwrap();
@@ -803,37 +869,151 @@ fn frames_apply_reports_at_arrival_and_refuse_bad_ones_singly() {
     assert_eq!(h.seeing(), before.seeing());
 }
 
-/// A caller's re-spot with nobody seeing restarts the hidden time: the next
-/// cooldown falls due 4 s after the first clock step that sees the re-spot,
-/// not at that step (an untraced
-/// choice, `Host::sync`).
+/// The hidden time is not restarted by a re-spot (TRACED: only the escape
+/// update writes it, module docs): a caller's re-spot with no cop near and
+/// seeing finds it run out and cools down again at the next frame. Before
+/// (an untraced choice) it restarted at the re-spot.
 #[test]
-fn a_caller_respot_with_nobody_seeing_restarts_the_hidden_time() {
+fn a_respot_with_no_cop_near_cools_down_again_at_the_next_frame() {
     let mut h = host(free_roam(), &[]);
+    h.list(1).unwrap();
     h.pursuit_mut()
         .activate(0.2, Activation::NoSurrender)
         .unwrap();
     h.report(0.3, Report::CopSees(1)).unwrap();
+    frames(&mut h, 1.0);
     h.report(1.0, Report::CopLost(1)).unwrap();
-    let cooling = |out: &[Output]| {
-        out.iter()
-            .any(|o| matches!(o, Output::CooldownStarted { .. }))
-    };
-    assert!(cooling(&h.advance(9.0).unwrap()));
+    assert_eq!(cooling(&frames(&mut h, 9.5)), vec![9.2]);
     assert_eq!(
-        h.pursuit_mut().respotted(10.0).unwrap(),
+        h.pursuit_mut().respotted(9.6).unwrap(),
         vec![Output::CooldownAborted]
     );
-    assert!(!cooling(&h.advance(10.1).unwrap()));
-    assert!(!cooling(&h.advance(14.0).unwrap()));
-    assert!(cooling(&h.advance(14.1).unwrap()));
+    assert_eq!(cooling(&frames(&mut h, 10.0)), vec![9.6]);
+}
+
+/// The traced reset conditions one by one (module docs): the allowed time,
+/// a blocking roadblock within 40 m, a spotter that has not crashed, and a
+/// chasing cop nearer than 250 m while a cop that has not crashed sees; a
+/// cop far off, or near but not seeing, lets the hidden time run out.
+#[test]
+fn each_traced_condition_keeps_the_hidden_time_full() {
+    let fresh = || {
+        let mut h = host(free_roam(), &[]);
+        h.list(1).unwrap();
+        h.pursuit_mut()
+            .activate(0.2, Activation::NoSurrender)
+            .unwrap();
+        h.report(0.3, Report::CopSees(1)).unwrap();
+        h
+    };
+    let chase = |h: &mut Host, d: f32| {
+        h.set_chasing(&BTreeSet::from([1]));
+        h.set_geometry(0.0, BTreeMap::from([(1, d)]));
+    };
+    let step = |h: &mut Host, end: f64| {
+        let out = step_frames(h, end, false);
+        cooling(&out)
+    };
+    // Seeing and near: kept.
+    let mut h = fresh();
+    chase(&mut h, 249.0);
+    assert!(step(&mut h, 20.0).is_empty());
+    // Seeing at 250 m (not nearer): runs out after the allowed time.
+    let mut h = fresh();
+    chase(&mut h, 250.0);
+    assert_eq!(step(&mut h, 20.0), vec![9.2]);
+    // Near, the cop reported lost: runs out.
+    let mut h = fresh();
+    chase(&mut h, 10.0);
+    h.report(0.4, Report::CopLost(1)).unwrap();
+    assert_eq!(step(&mut h, 20.0), vec![9.2]);
+    // Near and nothing reported yet (no cop left state 0): kept.
+    let mut h = host(free_roam(), &[]);
+    h.list(1).unwrap();
+    h.pursuit_mut()
+        .activate(0.2, Activation::NoSurrender)
+        .unwrap();
+    chase(&mut h, 10.0);
+    assert!(step(&mut h, 20.0).is_empty());
+    // Far, but a blocking roadblock within 40 m: kept; at 40.5 m: runs out.
+    let mut h = fresh();
+    chase(&mut h, 300.0);
+    h.set_roadblock_distance(Some(40.0));
+    assert!(step(&mut h, 20.0).is_empty());
+    let mut h = fresh();
+    chase(&mut h, 300.0);
+    h.set_roadblock_distance(Some(40.5));
+    assert_eq!(step(&mut h, 20.0), vec![9.2]);
+    // Far, but a method 4 spotter: kept until the null reference clears it.
+    let mut h = fresh();
+    chase(&mut h, 300.0);
+    h.report(0.5, Report::Spotter(Some(33))).unwrap();
+    assert!(step(&mut h, 12.0).is_empty());
+    h.report(12.0, Report::Spotter(None)).unwrap();
+    assert_eq!(step(&mut h, 20.0), vec![16.1]);
+    // Near and seeing, but upside down for the crash time: the crashed
+    // cop counts for nothing, so the time runs out.
+    let mut h = fresh();
+    chase(&mut h, 10.0);
+    h.set_upside_down(BTreeSet::from([1]));
+    assert_eq!(step(&mut h, 20.0), vec![9.2]);
+    assert!(h.crashed(1));
+    // Upside down for less than 0.75 s at a time: never crashed.
+    let mut h = fresh();
+    chase(&mut h, 10.0);
+    for n in 0..200 {
+        h.set_upside_down(if n % 8 < 7 {
+            BTreeSet::from([1])
+        } else {
+            BTreeSet::new()
+        });
+        assert!(step(&mut h, 0.1 * f64::from(n + 1)).is_empty());
+    }
+    assert!(!h.crashed(1));
+}
+
+/// In cooldown a spotter with a car re-spots at once (TRACED immediate
+/// path, 0x14466d1d3), and the roadblock record re-spots once the racer
+/// has stayed within 40 m of a blocking roadblock its spotted time.
+#[test]
+fn a_spotter_respots_at_once_and_a_roadblock_after_its_spotted_time() {
+    let cooled = || {
+        let mut h = host(free_roam(), &[]);
+        h.pursuit_mut()
+            .activate(0.2, Activation::NoSurrender)
+            .unwrap();
+        h.pursuit_mut().lost_sight(1.0).unwrap();
+        h
+    };
+    let step = |h: &mut Host, end: f64| {
+        let out = step_frames(h, end, false);
+        at(&out, |o| *o == Output::CooldownAborted)
+    };
+    let mut h = cooled();
+    h.set_geometry(0.0, BTreeMap::from([(33, 500.0)]));
+    step(&mut h, 2.0);
+    h.report(2.05, Report::Spotter(Some(33))).unwrap();
+    assert_eq!(step(&mut h, 3.0), vec![2.1]);
+    // A spotter without a car does not.
+    let mut h = cooled();
+    h.set_geometry(0.0, BTreeMap::new());
+    h.report(1.5, Report::Spotter(Some(33))).unwrap();
+    assert!(step(&mut h, 3.0).is_empty());
+    // The roadblock at 20 m, racer stopped (MinD 30): close, so
+    // MinSpottedTime 0.5 s, five frames.
+    let mut h = cooled();
+    step(&mut h, 2.0);
+    h.set_roadblock_distance(Some(20.0));
+    assert_eq!(step(&mut h, 3.0), vec![2.5]);
 }
 
 /// A refused report leaves the host unchanged (the machine's own
-/// all-or-nothing rule extends to the visibility state).
+/// all-or-nothing rule extends to the visibility state); the map holds at
+/// most `MAX_COPS` cops.
 #[test]
 fn refused_reports_change_nothing() {
     let mut h = host(free_roam(), &[]);
+    h.list(1).unwrap();
     h.report(1.0, Report::CopSees(1)).unwrap();
     assert_eq!(
         h.report(0.5, Report::CopLost(1)).unwrap_err(),
@@ -841,17 +1021,19 @@ fn refused_reports_change_nothing() {
     );
     assert!(h.seeing().contains(&1));
     for cop in 2..=MAX_COPS as u16 {
-        h.report(1.0, Report::CopSees(cop)).unwrap();
+        h.list(cop).unwrap();
     }
-    assert_eq!(
-        h.report(1.0, Report::CopSees(1000)).unwrap_err(),
-        Refused::Bound
-    );
-    assert_eq!(h.seeing().len(), MAX_COPS);
+    assert_eq!(h.list(1000).unwrap_err(), Refused::Bound);
+    assert_eq!(h.listed().len(), MAX_COPS);
     let mut bad = timings();
     bad.time_hidden_until_cooldown = f32::NAN;
+    let (pursuit, _) = Pursuit::create(rules(), 0.0, free_roam(), &[], None).unwrap();
+    assert_eq!(Host::new(pursuit, bad).unwrap_err(), Refused::Range);
+    let mut bad = timings();
+    bad.lost_sight.cooldown_dist_threshold = -1.0;
     let (pursuit, _) = Pursuit::create(rules(), 0.0, free_roam(), &[], None).unwrap();
     assert_eq!(Host::new(pursuit, bad).unwrap_err(), Refused::Range);
 }
 
 mod respot_fixtures;
+mod sight_fixtures;

@@ -1313,6 +1313,11 @@ impl PlayerListener {
             .as_ref()
             .map(|p| p.cop_motions())
             .unwrap_or_default();
+        let cop_ups = self
+            .traffic_population
+            .as_ref()
+            .map(|p| p.cop_ups())
+            .unwrap_or_default();
         let balance = self
             .persistent
             .as_ref()
@@ -1514,6 +1519,22 @@ impl PlayerListener {
                         .iter()
                         .map(|&(cop, at, _)| (cop, distance(at, racer)))
                         .collect(),
+                );
+                // The lost-sight inputs (`pursuit::host`, TRACED): the cops
+                // whose up axis points below cosf(160 degrees) (the crash
+                // detector 0x1446161a0) and the racer's distance to the
+                // nearest blocking roadblock (0x14474b800, the manager's
+                // state after its last frame).
+                let below = nfs_world::crt_math::cosf(f32::from_bits(pursuit::host::CRASH_ANGLE));
+                session.set_lost_sight_inputs(
+                    cop_ups
+                        .iter()
+                        .filter(|(_, up)| up[1] < below)
+                        .map(|&(cop, _)| cop)
+                        .collect(),
+                    lane.roadblocks
+                        .as_ref()
+                        .and_then(|m| m.target_distance(racer)),
                 );
             }
             let frame = session

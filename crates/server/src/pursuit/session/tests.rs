@@ -23,6 +23,7 @@ fn timings() -> EscapeTimings {
         bust_escape_time: 2.0,
         busting_enabled: false,
         target_spot: nfs_content::pursuit::TargetSpot::INSTALLED,
+        lost_sight: nfs_content::pursuit::LostSight::INSTALLED,
     }
 }
 
@@ -333,8 +334,11 @@ fn escape_sends_code_3_the_end_row_and_deletes_on_the_client_call() {
     );
     let end = first(&carriers, &Carrier::Delete(Ghost::IllegalActivity));
     assert!((end - t - 3.6).abs() <= 0.11, "{end}");
+    // The cooldown at 9.2 (0.1 s frames, `host` docs) puts the end row due
+    // at 32.8, so it goes with the client's call at 32.841, before its
+    // deletions.
     assert_eq!(
-        at(&carriers, end),
+        at(&carriers, end)[..3],
         vec![
             Carrier::Chase {
                 value: 0,
@@ -349,7 +353,7 @@ fn escape_sends_code_3_the_end_row_and_deletes_on_the_client_call() {
         ]
     );
     assert_eq!(
-        at(&carriers, 32.841),
+        at(&carriers, 32.841)[3..],
         [Ghost::Mode, Ghost::Vfx, Ghost::Stats].map(Carrier::Delete)
     );
     assert!(s.finished());
@@ -495,7 +499,7 @@ fn bust_sends_the_result_sequence_and_the_withdrawal() {
 }
 
 /// Offence calls map to their fines (illegalactivityplb selectors 4, 8, 1
-/// and the near-miss call); method 4 is taken and dropped; an unknown call,
+/// and the near-miss call); method 4 sets the spotter; an unknown call,
 /// an input after the frame or out of order is refused singly; a mode call
 /// before the end does nothing.
 #[test]
@@ -528,7 +532,7 @@ fn inputs_map_to_reports_or_are_refused_singly() {
         vec![
             Ok(Taken::Report(Effect::Applied)),
             Ok(Taken::Report(Effect::Applied)),
-            Ok(Taken::NotModelled),
+            Ok(Taken::Report(Effect::Applied)),
             Err(Refused::Range),
             Ok(Taken::Report(Effect::Applied)),
             Ok(Taken::Ignored),
@@ -684,8 +688,10 @@ fn a_join_below_the_cop_limit_owes_the_cop_join_fine() {
 /// Drag ep4: at heat 2 (CopLimit 1) the excess list computed 2.0 s after
 /// 4355 joined names 4046 (309.5 m against 83.9 m): it leaves the chase,
 /// field 50 goes out without it, and as the host counted it seeing, its
-/// removal starts the hidden time (no other cop reported seeing): the
-/// cooldown follows `TimeHiddenUntilCooldown` later.
+/// removal starts the hidden time (4355 reported seeing at its join and
+/// lost the racer before the drop; a near cop that never reported would
+/// keep the hidden time full, `host` docs): the cooldown follows
+/// `TimeHiddenUntilCooldown` later (41 frames of 0.1 s in f32).
 #[test]
 fn the_chase_interface_drops_the_excess_cop_and_the_hidden_time_starts() {
     let (mut s, _) = start(401, 4046, range(0, 4), &[(Action::CopSmash, 150)], None);
@@ -699,6 +705,18 @@ fn the_chase_interface_drops_the_excess_cop_and_the_hidden_time_starts() {
         let now = f64::from(ms) / 1000.0;
         if ms == 18_900 {
             s.join_cop(now, 4355).unwrap();
+            let seen = ClientInput::Visibility {
+                method: 2,
+                participant: 4355,
+            };
+            s.frame(now, &[(now, seen)]).unwrap();
+        }
+        if ms == 19_500 {
+            let lost = ClientInput::Visibility {
+                method: 3,
+                participant: 4355,
+            };
+            s.frame(now, &[(now, lost)]).unwrap();
         }
         if ms == 21_000 {
             // Dropped: its method 2 report counts for nothing (drag ep4
@@ -708,7 +726,7 @@ fn the_chase_interface_drops_the_excess_cop_and_the_hidden_time_starts() {
                 participant: 4046,
             };
             let frame = s.frame(now, &[(now, seen)]).unwrap();
-            assert_eq!(frame.inputs, vec![Ok(Taken::Ignored)]);
+            assert_eq!(frame.inputs, vec![Ok(Taken::Report(Effect::NotListed))]);
             carriers.extend(frame.carriers);
             assert!(s.join_cop(now, 4046).unwrap().carriers.is_empty());
         }
@@ -725,7 +743,7 @@ fn the_chase_interface_drops_the_excess_cop_and_the_hidden_time_starts() {
     assert!(!s.host().seeing().contains(&4046));
     let cooling = logic(Ghost::Mode, 1, &[47, 48, 50]);
     let t = first(&carriers, &cooling);
-    assert!((t - 24.9).abs() < 1e-6, "{t}");
+    assert!((t - 25.0).abs() < 1e-6, "{t}");
     assert!(s.chasing().is_empty());
 }
 

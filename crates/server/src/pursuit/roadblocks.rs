@@ -329,6 +329,22 @@ impl Manager {
     pub fn records(&self) -> impl Iterator<Item = u16> + '_ {
         self.records.iter().map(|r| r.racer)
     }
+    /// The distance from `position` to the nearest deployed (state 2 or 3)
+    /// Static, SuperStatic or Staggered roadblock's centre (0x14474b800,
+    /// TRACED: Smashable and Spikestrip entries are skipped), or `None`
+    /// for none (FLT_MAX). The TargetVisibility's `+0x214`
+    /// (`pursuit::host`).
+    pub fn target_distance(&self, position: [f32; 3]) -> Option<f32> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e.state, 2 | 3))
+            .map(|(n, _)| self.roadblock(n))
+            .filter(|rb| !matches!(rb.kind, Kind::Smashable | Kind::Spikestrip))
+            .map(|rb| length_squared(sub(position, rb.centre)))
+            .reduce(f32::min)
+            .map(f32::sqrt)
+    }
     /// The racer's record count of first deploys (rec+0x60).
     pub fn deploys(&self, racer: u16) -> Option<u32> {
         self.records
