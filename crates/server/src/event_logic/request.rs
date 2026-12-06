@@ -24,10 +24,13 @@ pub const AMY_OPENING_SPRINTS: [(&str, u64); 2] = [
 /// Narrative events reachable through the opening Build and Speed objectives,
 /// and crew01's Obj01 drift trial (reporter #59 completes `Obj01 Drift trial`
 /// on any reported result; its ScoreResultFilter #70 also counts wins into
-/// the chapter's Int #47, which the Obj02 invitation fork reads).
+/// the chapter's Int #47, which the Obj02 invitation fork reads), and
+/// outlaw02's `EVENT: Obj02 Time trial` (TT020_nar, reporter #61 completes it
+/// on any reported result; official MRO: started 2,899.198 s, completed
+/// 3,040 s, telemetry `coml=64 obid=$20b5cb4dbf3dde4e`).
 /// Preparation makes each start available to the session's normal eligibility
 /// check. Its objective's installed result reporter decides when it completes.
-pub const OPENING_STORY_EVENTS: [(&str, u64); 6] = [
+pub const OPENING_STORY_EVENTS: [(&str, u64); 7] = [
     AMY_OPENING_SPRINTS[0],
     AMY_OPENING_SPRINTS[1],
     (
@@ -45,6 +48,10 @@ pub const OPENING_STORY_EVENTS: [(&str, u64); 6] = [
     (
         "gameplay/gamemodes/drifttrial_023_nar",
         2_690_550_489_176_281_482,
+    ),
+    (
+        "gameplay/gamemodes/time_trial_020_nar",
+        2_357_013_514_779_745_870,
     ),
 ];
 

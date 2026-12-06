@@ -90,18 +90,34 @@
 //!   the tracker clock, whose official origin and frame times are not
 //!   reproduced ([`Tracker::offence`]'s limiter; 10.0 and 10.5 s top-ups
 //!   both occur officially).
-//! - Hooning (EBX): the donut query's TimeInDonut over CompareFloat #7
-//!   (6.0) and the burnout query's time over #8 (2.5) fire Hooning on the
-//!   crossing and every 2 s while above (Delays #9 and #10, self
-//!   re-arming, reset by the LESS_EQUAL side). INFERRED, not shown by the
-//!   EBX: #7 and #8 have `TriggerOnPropertyChange: true`, so they evaluate
-//!   on every change of TimeInDonut or the burnout time, not only on the
-//!   crossing; whether their OnGreater fires Hooning on each such change is
-//!   not traced (no live effect: the world loop supplies no donut or
-//!   burnout values, the #409 refplay's zero controls keep both queries
-//!   off). One fine per impulse (INFERRED: the donut's four and the
-//!   burnout's two splitter paths never gave duplicate same-time fines in
-//!   65 official Hooning fines).
+//! - Hooning by donut and burnout ([`Tracker::hooning_walk`], lane-tt020,
+//!   research note "Pursuit specification" §11.42): the plb's own donut
+//!   query #30 and burnout query #29 (fresh with the plb, the authored
+//!   thresholds of `nfs_content::pursuit::PlbHooning`) step once per host
+//!   update walk (the query manager's interval-one update, `walk / 30` s,
+//!   `nfs_world::scoring::donut`) on the racer's walk measurement. Their
+//!   TimeInDonut and burnout time are CompareFloat #7 (B 6.0) and #8 (B
+//!   2.5) A, `TriggerOnPropertyChange`; an equal write is no change
+//!   (the query publishes only a changed value). TRACED 0x1437a74e0, the
+//!   compare's property-change handler: it computes the relation (1 A > B,
+//!   2 equal, 3 A < B) against the stored one at `+0x50`, stores it, and
+//!   fires only the predicates newly true (`A>B` when the old one was not
+//!   1, `A>=B` when not 1 or 2, `A<=B` when not 2 or 3, `A<B` when not 3),
+//!   so `A>B` fires once at the crossing, not on every change above B. Its
+//!   `A>B` starts Delay #9 / #10 (2.0 s) and impulses the chain's
+//!   EventSplitters (four for the donut, two for the burnout, EBX); the
+//!   Delay's Out restarts it and impulses the same splitters; `A<=B`
+//!   resets it. TRACED 0x143962090, the splitter's impulse handler (vtable
+//!   slot 0x142028dc0): one OnImpulse (0xf7ce107f) per Impulse unless
+//!   RunOnce and already fired (`+0x30`), and every splitter here has
+//!   RunOnce false; each OnImpulse is one Hooning event, a separate
+//!   onActionDetected (spec §11.17) through the limiter, which FL_None
+//!   never refuses. So one crossing or Delay Out is four Hooning fines for
+//!   the donut and two for the burnout. The Delay runs in the walk's delay
+//!   pass after the query pass, as the drift chain's (the same registry
+//!   order and the same INFERRED same-walk restart). No official capture
+//!   shows a donut or burnout fine; the #409 refplay's zero controls keep
+//!   both queries off.
 //! - Hooning by drift ([`Tracker::drift_walk`], police-r13 hooning trace
 //!   and verifier): the plb's SimpleDriftScoringLogic #2 IsDrifting
 //!   (`|v| >= 10 && |atan(lat/|fwd|)| > 0.15`, EBX; the same computation
@@ -149,7 +165,8 @@
 //! client's own frame order between a cop's deletion and the reports is
 //! not traced).
 use super::{Action, Limit, Rules, excessive_speeding_amount};
-use nfs_world::scoring::{road, vehicle_query::DriftSample};
+use nfs_content::pursuit::{HoonChain, PlbHooning};
+use nfs_world::scoring::{burnout, donut, road, vehicle_query::DriftSample};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -159,11 +176,8 @@ pub const MAX_SEEN: usize = 64;
 pub const MAX_REMEMBERED: usize = 64;
 /// Delay #11: the Racing re-poll (EBX, TimeDeltaType_World).
 pub const RACING_POLL: f64 = 0.5;
-/// CompareFloat #7's B: TimeInDonut above it is hooning (EBX).
-pub const DONUT_TIME: f32 = 6.0;
-/// CompareFloat #8's B: burnout time above it is hooning (EBX).
-pub const BURNOUT_TIME: f32 = 2.5;
-/// Delays #9, #10, #12 and #13 (EBX, 2.0 s each).
+/// Delays #12 and #13 (EBX, 2.0 s each; #9 and #10 come with
+/// [`PlbHooning`]).
 pub const HOONING_REPEAT: f64 = 2.0;
 /// The host's update walk: one query pass and one delay pass every 1/30 s
 /// (f32, as the delay manager subtracts it; `net::players::scoring`).
@@ -187,7 +201,6 @@ pub struct World {
     /// with one of the plb's context-reporter categories (the world loop's
     /// choice of phase is documented there).
     pub racing: bool,
-    pub hooning: Hooning,
 }
 impl World {
     /// A racer on a road segment going its way at `speed_mps` (for tests
@@ -229,15 +242,90 @@ pub fn is_drifting(transform: [[f32; 3]; 4], velocity: [f32; 3]) -> Option<bool>
     Some(speed >= 10.0 && angle.abs() > 0.15)
 }
 
-/// The plb's donut and burnout query outputs (None: not supplied, nothing
-/// fires). The drift path runs on the update walks
-/// ([`Tracker::drift_walk`]).
+/// The racer's measurement on one update walk for the plb's donut and
+/// burnout queries ([`Tracker::hooning_walk`]); a query without one keeps
+/// its state and publishes nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Hooning {
-    /// RaceVehicleDonutQuery #30 TimeInDonut (s).
-    pub time_in_donut: Option<f32>,
-    /// RaceVehicleBurnoutQuery #29 TIME (s).
-    pub burnout_time: Option<f32>,
+pub struct HoonSample {
+    pub donut: Option<donut::Sample>,
+    pub burnout: Option<BurnoutSample>,
+}
+/// What the burnout query reads (native 04736170): the linear and angular
+/// velocity, the throttle and the four tire slips.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BurnoutSample {
+    pub velocity: [f32; 3],
+    pub angular_velocity: [f32; 3],
+    pub controls: burnout::Controls,
+}
+
+/// CompareFloat's stored relation of A to B (`+0x50`: 1, 2, 3; TRACED
+/// 0x1437a74e0).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Relation {
+    Greater,
+    Equal,
+    Less,
+}
+
+/// One query's compare and delay (module docs; [`PlbHooning`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Chain {
+    /// The query output as last written (the constructor's zero).
+    value: f32,
+    /// The compare's stored relation (none before its first change).
+    relation: Option<Relation>,
+    /// The delay's remaining time (None: idle).
+    delay: Option<f32>,
+}
+impl Chain {
+    fn new() -> Self {
+        Self {
+            value: 0.0,
+            relation: None,
+            delay: None,
+        }
+    }
+    /// The query pass: a changed output is the compare's property change;
+    /// a newly true `A>B` starts the delay and impulses the splitters, a
+    /// newly true `A<=B` resets the delay. The impulses fired.
+    fn publish<C>(&mut self, value: f32, chain: &HoonChain<C>) -> u32 {
+        if !value.is_finite() || value == self.value {
+            return 0;
+        }
+        self.value = value;
+        let relation = if value > chain.threshold {
+            Relation::Greater
+        } else if value == chain.threshold {
+            Relation::Equal
+        } else {
+            Relation::Less
+        };
+        let old = self.relation.replace(relation);
+        let mut impulses = 0;
+        if relation == Relation::Greater && old != Some(Relation::Greater) {
+            self.delay = Some(chain.delay);
+            impulses = chain.impulses;
+        }
+        if relation != Relation::Greater && !matches!(old, Some(Relation::Equal | Relation::Less)) {
+            self.delay = None;
+        }
+        impulses
+    }
+    /// The delay pass: one walk off the delay; its Out restarts it (visited
+    /// again in this walk, as the drift chain's) and impulses the
+    /// splitters. The impulses fired.
+    fn walk<C>(&mut self, chain: &HoonChain<C>) -> u32 {
+        let Some(remaining) = self.delay.as_mut() else {
+            return 0;
+        };
+        *remaining -= WALK_SECONDS;
+        if *remaining > 0.0 {
+            return 0;
+        }
+        *remaining = chain.delay - WALK_SECONDS;
+        chain.impulses
+    }
 }
 
 /// The plb's own timers (they live and die with the plb).
@@ -246,9 +334,12 @@ struct Timers {
     /// The plb's OnEnabled and the Racing polls done since.
     enabled: f64,
     polls: u64,
-    /// When each hooning repeat falls due (None: its condition is off).
-    donut: Option<f64>,
-    burnout: Option<f64>,
+    /// The plb's donut (#30, #7, #9) and burnout (#29, #8, #10) queries
+    /// and chains.
+    donut_query: donut::Node,
+    burnout_query: burnout::State,
+    donut: Chain,
+    burnout: Chain,
     /// CompareBool #5's last IsDrifting (false at the plb's creation).
     drifting: bool,
     /// The pending drift delay's remaining time (#12, then #13; None:
@@ -262,8 +353,10 @@ impl Timers {
         Self {
             enabled,
             polls: 0,
-            donut: None,
-            burnout: None,
+            donut_query: donut::Node::default(),
+            burnout_query: burnout::State::default(),
+            donut: Chain::new(),
+            burnout: Chain::new(),
             drifting: false,
             drift: None,
             wrong_way: None,
@@ -305,6 +398,8 @@ pub struct Road {
 pub struct Tracker {
     rules: Arc<Rules>,
     road: Road,
+    /// The plb's donut and burnout chains (None: the queries do not run).
+    hooning: Option<PlbHooning>,
     query: Option<road::Node>,
     /// The plb's Racing poll, hooning delays and wrong-way stopwatch.
     timers: Option<Timers>,
@@ -328,6 +423,7 @@ impl Tracker {
         Self {
             rules,
             road,
+            hooning: None,
             query: None,
             timers: None,
             seen: Vec::new(),
@@ -339,6 +435,12 @@ impl Tracker {
             refusing: BTreeSet::new(),
             now: f64::NEG_INFINITY,
         }
+    }
+    /// With the plb's donut and burnout Hooning chains
+    /// ([`Self::hooning_walk`]).
+    pub fn with_hooning(mut self, hooning: PlbHooning) -> Self {
+        self.hooning = Some(hooning);
+        self
     }
 
     /// The seen list in order; a deleted cop's entry is `None` until the
@@ -620,31 +722,6 @@ impl Tracker {
                     offences.push((Action::Racing, 0));
                 }
             }
-            let h = world.hooning;
-            // Donut and burnout: the crossing fires, then every 2 s.
-            for (above, due) in [
-                (
-                    h.time_in_donut.is_some_and(|v| v > DONUT_TIME),
-                    &mut t.donut,
-                ),
-                (
-                    h.burnout_time.is_some_and(|v| v > BURNOUT_TIME),
-                    &mut t.burnout,
-                ),
-            ] {
-                match (above, *due) {
-                    (false, _) => *due = None,
-                    (true, None) => {
-                        offences.push((Action::Hooning, 0));
-                        *due = Some(now + HOONING_REPEAT);
-                    }
-                    (true, Some(at)) if now >= at => {
-                        offences.push((Action::Hooning, 0));
-                        *due = Some(now + HOONING_REPEAT);
-                    }
-                    (true, Some(_)) => {}
-                }
-            }
         }
         let mut out = Vec::new();
         for (action, passed) in offences {
@@ -691,6 +768,51 @@ impl Tracker {
         }
         let at = at.max(self.now);
         self.offence(at, Action::Hooning, 0)
+    }
+
+    /// One host update walk of the plb's donut and burnout queries at walk
+    /// time `at` (s) on the racer's walk measurement (module docs): the
+    /// query pass (each query steps one walk and writes its output; a
+    /// change is its compare's property change), then the delay pass. Every
+    /// splitter impulse is one Hooning offence. Nothing without a plb, its
+    /// chains, or before the plb's creation; a walk stamped before the last
+    /// accepted call is taken at that call's time, as [`Self::drift_walk`].
+    pub fn hooning_walk(&mut self, at: f64, sample: HoonSample) -> Vec<Event> {
+        if !self.plb || !at.is_finite() {
+            return Vec::new();
+        }
+        let (Some(h), Some(t)) = (self.hooning, self.timers.as_mut()) else {
+            return Vec::new();
+        };
+        if at < t.enabled {
+            return Vec::new();
+        }
+        let mut impulses = 0;
+        if let Some(s) = sample.donut
+            && let Ok(step) = t.donut_query.step(h.donut.configuration, s, WALK_SECONDS)
+        {
+            impulses += t.donut.publish(step.time_in_donut, &h.donut);
+        }
+        if let Some(s) = sample.burnout
+            && t.burnout_query
+                .sample(
+                    h.burnout.configuration,
+                    s.velocity,
+                    s.angular_velocity,
+                    s.controls,
+                    WALK_SECONDS,
+                )
+                .is_ok()
+        {
+            impulses += t.burnout.publish(t.burnout_query.time(), &h.burnout);
+        }
+        impulses += t.donut.walk(&h.donut) + t.burnout.walk(&h.burnout);
+        let at = at.max(self.now);
+        let mut out = Vec::new();
+        for _ in 0..impulses {
+            out.extend(self.offence(at, Action::Hooning, 0));
+        }
+        out
     }
 
     /// The racer's pursuit ended (its end row: the plb is deleted with the

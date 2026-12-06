@@ -687,3 +687,49 @@ fn installed_prompt_and_plb_road_match_the_content_dump() {
         (10.0, 0.25, 0.0, 30.0, 10.0)
     );
 }
+
+/// The plb's donut and burnout Hooning chains (gated on
+/// `AFTERHOURS_GAME_DIR`; police-r13 hooning trace §1, EBX
+/// `gameplay/cops/illegalactivityplb`): donut query #30 (5-45 mph, scale
+/// 0.5, time 0.0, not in reverse) into CompareFloat #7 (B 6.0) with Delay
+/// #9 (2.0 s) and four splitters (#14, #16, #17, #19); burnout query #29
+/// (20 mph, 1.0 rad/s, throttle 0.7, 0.5 s, slips 1.0) into #8 (B 2.5) with
+/// Delay #10 and two splitters (#15, #18).
+#[test]
+fn installed_plb_hooning_chains_match_the_content_dump() {
+    let Some(dir) = crate::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index =
+        AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+    let h = index.pursuit_plb_hooning().unwrap();
+    assert_eq!(
+        (h.donut.threshold, h.donut.delay, h.donut.impulses),
+        (6.0, 2.0, 4)
+    );
+    assert_eq!(
+        h.donut.configuration,
+        nfs_world::scoring::donut::Configuration {
+            min_linear_velocity: 5.0,
+            max_linear_velocity: 45.0,
+            donut_scale_threshold: 0.5,
+            time_in_donut_threshold: 0.0,
+            allow_donuts_in_reverse: false,
+        }
+    );
+    assert_eq!(
+        (h.burnout.threshold, h.burnout.delay, h.burnout.impulses),
+        (2.5, 2.0, 2)
+    );
+    assert_eq!(
+        h.burnout.configuration,
+        nfs_world::scoring::burnout::Configuration {
+            max_linear_mph: 20.0,
+            max_angular: 1.0,
+            min_throttle: 0.7,
+            min_time: 0.5,
+            min_slip_front: 1.0,
+            min_slip_rear: 1.0,
+        }
+    );
+}

@@ -924,6 +924,9 @@ pub struct Hosting {
     pub prompt: nfs_content::pursuit::Prompt,
     /// The illegalactivityplb's road query.
     pub road: tracker::Road,
+    /// The plb's donut and burnout Hooning chains
+    /// (`AssetIndex::pursuit_plb_hooning`; None: those queries do not run).
+    pub hooning: Option<nfs_content::pursuit::PlbHooning>,
     /// The categories of the plb's Racing context reporters
     /// (`AssetIndex::pursuit_plb_racing`).
     pub racing: std::collections::BTreeSet<u32>,
@@ -949,6 +952,7 @@ impl Hosting {
         let prompt = index.pursuit_prompt()?;
         let plb = index.pursuit_plb_road()?;
         let racing = index.pursuit_plb_racing()?;
+        let hooning = Some(index.pursuit_plb_hooning()?);
         let wire = wire::Content::new(index.pursuit_ghosts()?)
             .map_err(|e| nfs_content::Error::Content(format!("pursuit ghosts: {e:?}")))?;
         let cop_slots = Arc::new(index.cop_slots()?);
@@ -961,6 +965,7 @@ impl Hosting {
                 configuration: plb.configuration,
                 speed_limit_override: plb.speed_limit_override,
             },
+            hooning,
             racing,
             outlaw_threads: OUTLAW_THREAD_COMPLETIONS.to_vec(),
             wire,

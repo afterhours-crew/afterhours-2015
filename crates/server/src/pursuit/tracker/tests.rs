@@ -506,35 +506,169 @@ fn wrong_way_driving_follows_the_road_direction_and_its_stopwatch() {
     );
 }
 
-/// Hooning: the donut's TimeInDonut above 6.0 fires on the crossing and
-/// every 2 s while above (Delay #9 re-arming itself) and ends with its
-/// condition. Hooning is an IsPursuitTrigger (FA_Hooning).
-#[test]
-fn hooning_fires_on_the_donut_crossing_and_every_two_seconds() {
-    let hoon = |donut: Option<f32>| World {
-        hooning: Hooning {
-            time_in_donut: donut,
-            burnout_time: None,
+/// The installed plb chains (content test
+/// `installed_plb_hooning_chains_match_the_content_dump`).
+pub(crate) fn plb_hooning() -> PlbHooning {
+    PlbHooning {
+        donut: HoonChain {
+            configuration: donut::Configuration {
+                min_linear_velocity: 5.0,
+                max_linear_velocity: 45.0,
+                donut_scale_threshold: 0.5,
+                time_in_donut_threshold: 0.0,
+                allow_donuts_in_reverse: false,
+            },
+            threshold: 6.0,
+            delay: 2.0,
+            impulses: 4,
         },
-        ..World::default()
-    };
-    let mut t = tracker();
-    t.sighting(10.0, 9);
-    let events = drive_span(&mut t, 10.0, 11.0, Some(9), |now| {
-        hoon(Some(5.0 + (now - 10.0) as f32 * 2.0))
-    });
-    assert!(
-        matches!(
-            events.as_slice(),
-            [(at, Event::Start { reason: Action::Hooning, .. }), ..]
-                if (at - 10.6).abs() < 1e-6
-        ),
+        burnout: HoonChain {
+            configuration: burnout::Configuration {
+                max_linear_mph: 20.0,
+                max_angular: 1.0,
+                min_throttle: 0.7,
+                min_time: 0.5,
+                min_slip_front: 1.0,
+                min_slip_rear: 1.0,
+            },
+            threshold: 2.5,
+            delay: 2.0,
+            impulses: 2,
+        },
+    }
+}
+
+/// A car turning in place on full throttle and steering: the donut
+/// query's scale grows `1.2 * 1/30` (0.04) a walk up to its ceiling 1.0
+/// (`nfs_world::scoring::donut`), so it first exceeds DonutScaleThreshold
+/// 0.5 on walk 12 (the 13th), and TimeInDonut counts up from there.
+fn donut_turn(on: bool) -> HoonSample {
+    HoonSample {
+        donut: Some(donut::Sample {
+            up: [0.0, 1.0, 0.0],
+            forward: [0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            angular_velocity: [0.0, if on { 2.0 } else { 0.0 }, 0.0],
+            controls: donut::Controls {
+                steering: 1.0,
+                throttle: if on { 1.0 } else { 0.0 },
+                brake: 0.0,
+                handbrake: 0.0,
+            },
+        }),
+        burnout: None,
+    }
+}
+/// A car standing on full throttle with spinning rear wheels.
+fn burnout_spin(on: bool) -> HoonSample {
+    HoonSample {
+        donut: None,
+        burnout: Some(BurnoutSample {
+            velocity: [0.0; 3],
+            angular_velocity: [0.0; 3],
+            controls: burnout::Controls {
+                throttle: if on { 1.0 } else { 0.0 },
+                slip: [0.0, 0.0, 2.0, 2.0],
+            },
+        }),
+    }
+}
+/// Walks `from..to` (walk k at k/30 s) with `sample(k)`; every event with
+/// its walk.
+fn hoon_walks(
+    t: &mut Tracker,
+    walks: std::ops::Range<u64>,
+    sample: impl Fn(u64) -> HoonSample,
+) -> Vec<(u64, Event)> {
+    let mut out = Vec::new();
+    for k in walks {
+        let at = k as f64 / 30.0;
+        out.extend(t.hooning_walk(at, sample(k)).into_iter().map(|e| (k, e)));
+    }
+    out
+}
+
+/// The donut chain (module docs, TRACED compare 0x1437a74e0 and splitter
+/// 0x143962090): TimeInDonut adds 1/30 s a walk from walk 12, so it first
+/// exceeds CompareFloat #7's B of 6.0 on walk 192 (its 181st f32 addition
+/// of 1/30; the 180th is not above 6.0, as the burnout's 75th is not above
+/// 2.5 below); that crossing is
+/// the only `A>B` while it keeps rising (property-change edge, not one per
+/// change) and impulses four splitters: four Hooning, the first of them
+/// the trigger (FA_Hooning IsPursuitTrigger, FL_None: no limiter), the
+/// other three fines of the new pursuit. Delay #9 (2.0 s, started in the
+/// crossing walk) then gives four more every 60 walks; the turn's end
+/// (TimeInDonut back to 0, `A<=B`) resets it. Old code: the 50 ms world
+/// loop's one fine per crossing and per 2 s (`old-donut.log`).
+#[test]
+fn a_donut_fines_four_hooning_at_the_crossing_and_every_two_seconds() {
+    let mut t = tracker().with_hooning(plb_hooning());
+    t.sighting(0.0, 9);
+    let events = hoon_walks(&mut t, 0..420, |k| donut_turn(k < 400));
+    let walks: Vec<u64> = events.iter().map(|(k, _)| *k).collect();
+    assert_eq!(
+        walks,
+        [
+            192, 192, 192, 192, 252, 252, 252, 252, 312, 312, 312, 312, 372, 372, 372, 372
+        ],
         "{events:?}"
     );
-    let events = drive_span(&mut t, 11.1, 16.0, Some(9), |now| {
-        hoon(Some(if now < 15.0 { 8.0 } else { 0.0 }))
-    });
-    assert_eq!(fines(&events, Action::Hooning), [12.6, 14.6]);
+    assert!(matches!(
+        events[0].1,
+        Event::Start {
+            cop: 9,
+            reason: Action::Hooning,
+            ..
+        }
+    ));
+    assert!(events[1..].iter().all(|(_, e)| *e
+        == Event::Fine {
+            action: Action::Hooning,
+            passed: 0
+        }));
+    // A turn shorter than the threshold fines nothing.
+    let mut t = tracker().with_hooning(plb_hooning());
+    t.sighting(0.0, 9);
+    assert!(hoon_walks(&mut t, 0..400, |k| donut_turn(k < 150)).is_empty());
+}
+
+/// The burnout chain: the burnout time adds 1/30 s a walk while the query
+/// is active (speed under 20 mph, |w| under 1.0, throttle over 0.7, both
+/// rear slips over 1.0), first exceeds #8's B of 2.5 on the 76th walk
+/// (walk 75), and each `A>B` or Delay #10 Out impulses two splitters; the
+/// burnout's end resets the time and the delay. Without the chains
+/// (`with_hooning` not called) no query runs.
+#[test]
+fn a_burnout_fines_two_hooning_at_the_crossing_and_every_two_seconds() {
+    let mut t = tracker().with_hooning(plb_hooning());
+    t.sighting(0.0, 9);
+    let events = hoon_walks(&mut t, 0..300, |k| burnout_spin(k < 200));
+    let walks: Vec<u64> = events.iter().map(|(k, _)| *k).collect();
+    assert_eq!(walks, [75, 75, 135, 135, 195, 195], "{events:?}");
+    let mut t = tracker();
+    t.sighting(0.0, 9);
+    assert!(hoon_walks(&mut t, 0..300, |k| burnout_spin(k < 200)).is_empty());
+}
+
+/// CompareFloat's property-change rule (TRACED 0x1437a74e0): only a
+/// changed value is evaluated, and only newly true predicates fire. A
+/// value that falls from above B to exactly B fires `A<=B` (reset); a
+/// later rise above B is a new `A>B`. An unchanged value (the query holds
+/// its output) fires nothing.
+#[test]
+fn the_compare_fires_only_newly_true_predicates_on_a_change() {
+    let h = plb_hooning();
+    let mut c = Chain::new();
+    assert_eq!(c.publish(0.0, &h.donut), 0, "the constructor's value");
+    assert_eq!(c.publish(3.0, &h.donut), 0);
+    assert_eq!(c.publish(6.5, &h.donut), 4);
+    assert_eq!(c.delay, Some(2.0));
+    assert_eq!(c.publish(7.0, &h.donut), 0, "still above: no A>B");
+    assert_eq!(c.publish(7.0, &h.donut), 0, "no change");
+    assert_eq!(c.delay, Some(2.0));
+    assert_eq!(c.publish(6.0, &h.donut), 0);
+    assert_eq!(c.delay, None, "A<=B at equality resets");
+    assert_eq!(c.publish(6.1, &h.donut), 4);
 }
 
 /// The drift chain on the update walks (module docs): with IsDrifting true
