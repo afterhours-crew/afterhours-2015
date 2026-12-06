@@ -1,0 +1,96 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use super::*;
+use crate::Options;
+use std::path::Path;
+
+/// Eight samples at `k * L / 8` along the polyline, consecutive duplicates
+/// dropped, each with the direction of the segment it falls on.
+#[test]
+fn patrol_samples_are_eight_arc_length_steps_along_the_polyline() {
+    let line = [[0., 0., 0.], [0., 0., 0.], [40., 0., 0.], [40., 0., 40.]];
+    let s = samples(&line).unwrap();
+    assert_eq!(s.len(), PATROL_SAMPLES);
+    let at: Vec<[f32; 3]> = s.iter().map(|s| s.position).collect();
+    assert_eq!(
+        at,
+        [
+            [0., 0., 0.],
+            [10., 0., 0.],
+            [20., 0., 0.],
+            [30., 0., 0.],
+            [40., 0., 0.],
+            [40., 0., 10.],
+            [40., 0., 20.],
+            [40., 0., 30.],
+        ]
+    );
+    assert_eq!(s[1].forward, [1., 0., 0.]);
+    assert_eq!(s[4].forward, [0., 0., 1.]);
+    assert!(samples(&[[1., 2., 3.], [1., 2., 3.]]).is_err());
+}
+
+fn near(a: [f32; 3], b: [f32; 3]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.1)
+}
+
+/// The installed slots against the police-r12 trace's table
+/// (`police-r12-trace/population/out/slots.tsv`, `patrol-samples.json`,
+/// read from the EBX dumps): linked points 10/10/9/8 and patrols 7/7/6/6,
+/// registered patrols 8/7/6/6 (the route goal's catalog counts: official
+/// bundle 135 with 8), D1 patrol 2 and D2 points 20-24 unlinked, 30
+/// heat-0 AutoSpawn slots (14 patrols, 16 points), D1 point 3 (official
+/// cop 5354's place) at (2015.2, 101, 1947.3), official cop 5354's first client pose. Gated on `AFTERHOURS_GAME_DIR`.
+#[test]
+fn installed_cop_slots_match_the_trace_table() {
+    let Some(dir) = crate::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index = AssetIndex::open(Path::new(&dir), &Options::default()).unwrap();
+    let slots = index.cop_slots().unwrap();
+    let d = &slots.districts;
+    assert_eq!(d.len(), 4);
+    let counts: Vec<(usize, usize, u16)> = d
+        .iter()
+        .map(|d| (d.points.len(), d.patrols.len(), d.patrol_count))
+        .collect();
+    assert_eq!(counts, [(10, 7, 8), (10, 7, 7), (9, 6, 6), (8, 6, 6)]);
+    let open = |heat: i32, auto: bool| heat == 0 && auto;
+    let points: usize = d
+        .iter()
+        .flat_map(|d| &d.points)
+        .filter(|p| open(p.required_heat, p.auto_spawn))
+        .count();
+    let patrols: usize = d
+        .iter()
+        .flat_map(|d| &d.patrols)
+        .filter(|p| open(p.required_heat, p.auto_spawn))
+        .count();
+    assert_eq!((points, patrols), (16, 14));
+    let d1 = &d[0];
+    assert_eq!(d1.name, DISTRICTS[0]);
+    assert_eq!(d1.scene, crate::assets::scene_key(DISTRICTS[0]));
+    assert!(!d1.patrols.iter().any(|p| p.local_index == 2));
+    let heat0: Vec<[f32; 3]> = d1
+        .points
+        .iter()
+        .filter(|p| p.required_heat == 0)
+        .map(|p| p.position)
+        .collect();
+    assert!(
+        heat0
+            .iter()
+            .any(|&p| near([p[0], 0., p[2]], [2015.2, 0., 1947.3]) && (p[1] - 101.).abs() < 2.),
+        "{heat0:?}"
+    );
+    let li0 = d1.patrols.iter().find(|p| p.local_index == 0).unwrap();
+    assert_eq!(li0.required_heat, 0);
+    assert!(near(li0.samples[0].position, [2401.7, 99.4, 1686.2]));
+    assert!(near(li0.samples[4].position, [2418.7, 103.1, 1471.0]));
+    let li5 = d[3].patrols.iter().find(|p| p.local_index == 5).unwrap();
+    assert!(near(li5.samples[4].position, [1324.8, 100.8, 3271.3]));
+    let li7 = d1.patrols.iter().find(|p| p.local_index == 7).unwrap();
+    assert_eq!(li7.required_heat, 8);
+}

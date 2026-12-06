@@ -858,6 +858,44 @@ impl Players {
         })
     }
 
+    /// Attach a patrol cop's goals in one list: its route's TrafficGoal
+    /// and a LookForLawbreakersGoal `{target 0, flag true}` (official
+    /// outlaw-drag row 39386: TrafficGoal 2076 serial 44 and LFL 2077
+    /// serial 45; MRO cop 6866, row 152657: TrafficGoal 6869 and LFL 6870,
+    /// actor `[6869, 6870]`). The cop must have no goals yet; a failure
+    /// changes nothing.
+    pub fn start_ai_patrol_goals(
+        &mut self,
+        connection: u8,
+        persona: u64,
+        key: u64,
+        route: traffic::Initial,
+    ) -> Result<GoalChanges, Error> {
+        let instance = self
+            .ai
+            .get(&(connection, persona, key))
+            .ok_or(Error::UnknownObject)?;
+        if !instance.goals.is_empty() {
+            return Err(Error::DuplicateObject);
+        }
+        let look =
+            Initial::LookForLawbreakersGoal(crate::replication::target_goal::LookForLawbreakers {
+                allocation_serial: 0,
+                target: 0,
+                flag: true,
+            });
+        self.replace_ai_goals(
+            connection,
+            persona,
+            key,
+            vec![
+                (Initial::TrafficGoal(route), Update::TrafficGoal),
+                (look, Update::LookForLawbreakersGoal),
+            ],
+            None,
+        )
+    }
+
     /// Replace a cop's goals with one of the official police goal lists
     /// ([`PoliceGoals`]), with consecutive allocation serials; the old goals
     /// are deleted ([`Self::replace_ai_goals`]).
