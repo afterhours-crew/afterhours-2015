@@ -105,7 +105,8 @@
 //!
 //! The dispatch manager ([`pursuit::dispatch`], police-r7 trace): every
 //! live cop has an entry (S1); a cop's Cops selector 11 request naming a
-//! roaming rival's vehicle is granted the soft chase `Chase(racer)` +
+//! roaming rival's or a running event's AI opponent's vehicle is granted
+//! the soft chase `Chase(racer)` +
 //! LookForLawbreakers `{0, true}` (S2); a soft-chasing cop that does not
 //! face a human racer refuses that racer's triggers but CopSmash and
 //! CopTakedown (S3, the tracker's refusing set, set each tick and at the
@@ -119,23 +120,30 @@
 //! 96415, 110238, 114347,
 //! `police-r4-trace/cop-rows/pursuit-tl/pursuit-tl-outlaw-drag.tsv`), and
 //! police-r7 saw it for Manu cops 30 and 37; INFERRED: it is the S5
-//! removal, taken here in the drop's tick. The same calls with no drop,
-//! in the row where a chasing cop's vehicle goes and its Cops bind is
-//! released (`s12 m1`), six of mode 6328's 18 method 1 rows (128233 cop
-//! 1632, 140708 6275 and 2860, 142330 2859, 144429 5981, 145043 6709), are
-//! the vehicle-loss removal (police-r12 trace item 3): a cop the mode holds
-//! loses its car 400 m or more from every human and the ChaseInterface
-//! drops it for having no vehicle ([`PlayerListener::pursuit_despawnable_cops`];
-//! the rule's sender INFERRED, the 0.9-9.8 s lag not modelled).
+//! removal, taken here in the drop's tick. The same calls in the row where
+//! a chasing cop's vehicle goes and its Cops bind is released (`s12 m1`),
+//! mode 6328's rows 128233 (cop 1632), 140708 (6275, 2860), 142330 (2859),
+//! 144429 (5981) and 145043 (6709), are a ChaseInterface drop followed by
+//! S6 in the same update (police-r13, `lane-cops` round): the despawn
+//! 0x144618920 skips a cop with holds (TRACED 0x1446189b4), so a cop the
+//! mode holds never loses its car to S6, and each of those cars was past
+//! the drop radius at its removal (1632 806.7 m past Outer 800; 2860, 2859
+//! and 6709 past Excess(4) 425 m, INFERRED from their racer's speed after
+//! the last samples at 401.6, 431.5 and 406.6 m; 8146 425.2 m at +775.4, r6
+//! `dropfit-events.tsv`). Official 8146 stayed in the mode 426-441 m from
+//! the racer at +582-+586 and 416-419 m at +612-+616 with no removal
+//! (`grounding/police/poses/drag-ep4.tsv`). Before (police-r12) a held cop
+//! lost its car when it crossed 400 m from every human (a CONSTRUCTED
+//! vehicle-loss removal): drag ep4's 745, standing in for 8146, departed at
+//! +581.5 and the third cooldown came at +710.4 against +823.2.
 //! A released cop with no holds 400 m or more from every human is despawned
 //! (S6, [`PlayerListener::pursuit_despawnable_cops`]); one the live ghosts
 //! name ([`Lane::held`]) departs instead: its car and actor go, its slot is
 //! free and its participant stays until no ghost names it
-//! (`Population::hold_cops`). The cops come
-//! from the traffic population's cop pool (`population::COP_POOL`: the
-//! traced slot list with its 400 m view rule on CONSTRUCTED candidates and a
-//! CONSTRUCTED slot count; no extra cop is spawned for a pursuit). NOT
-//! MODELLED: the patrol points and their RequiredHeat gate, and the actor's
+//! (`Population::hold_cops`). The cops come from the traffic population's
+//! cop pool (the traced free list of every linked D1-D4 spawn slot with
+//! its 400 m view rule and RequiredHeat gate, `traffic_content::population`;
+//! no extra cop is spawned for a pursuit). NOT MODELLED: the actor's
 //! flag_a write at a grant (officially true at E1026 row 22256; ours are
 //! created true). Grants run at the end of the tick, so a trigger
 //! in the grant's own tick is not yet refused (one 50 ms tick).
@@ -202,10 +210,6 @@ pub(super) struct Lane {
     /// The cops the live mode holds in the dispatch manager (S5: added
     /// once, released at a ChaseInterface drop or when the session ends).
     moded: BTreeSet<u16>,
-    /// The moded cops whose cars have been within 400 m of a human since
-    /// the mode took them: the vehicle-loss removal takes a cop when its
-    /// car crosses out ([`PlayerListener::pursuit_despawnable_cops`]).
-    near: BTreeSet<u16>,
     inputs: Vec<(u64, Claim)>,
     /// Each player's illegal-activity record and its plb before a mode
     /// names it (the plb's ids move to the session at the trigger).
@@ -592,26 +596,37 @@ pub(super) fn logic(
 impl PlayerListener {
     /// The racers a cop may soft-chase (`pursuit::dispatch` S2), by their
     /// vehicle: every AI of this connection with a car that is neither a
-    /// traffic or cop car nor an event's AI opponent (keys from
-    /// `event_ai::KEY_START`): the roaming rivals, with their participant
-    /// and their car's reported position.
+    /// traffic or cop car, with their participant and their car's reported
+    /// position: the roaming rivals, and the AI opponents of a running
+    /// event (TRACED S2, police-r7: E1026 cop 1115's grant names vehicle
+    /// 2134, race 2115's opponent; commit a83cebfb's `Chase(t2100)`).
     ///
-    /// NOT MODELLED: soft chases of an event's AI opponents. Officially
-    /// they are racers too, but the event's end removes their participants
-    /// in one step, which the world refuses while a cop's ChaseTargetGoal
-    /// names one. A roaming rival hands its car back at 800 m (the rivals'
-    /// HANDOVER_OUT) before its participant retires, so the release (S4)
-    /// comes first.
-    fn ai_racers(&self, players: &Players) -> BTreeMap<u16, (u16, [f32; 3])> {
+    /// An event's opponent stops being a racer here once its event stops
+    /// running (the human left the mode: its grid's members move to the
+    /// outro teardown), so S4 releases a soft chase on it in the next tick,
+    /// before the event's end removes its participant (the world refuses
+    /// that while a cop's ChaseTargetGoal names it; a Restart takes the car
+    /// first, which S4 reads as gone). The release's timing at the event's
+    /// end is INFERRED: the official host's order is not traced. A roaming
+    /// rival hands its car back at 800 m (the rivals' HANDOVER_OUT) before
+    /// its participant retires, so the release (S4) comes first.
+    pub(super) fn ai_racers(&self, players: &Players) -> BTreeMap<u16, (u16, [f32; 3])> {
         let connection = HOST_SELECTOR as u8;
         let traffic = self.traffic_population.as_ref();
         let Ok(all) = players.ai_participants(connection, self.persona) else {
             return BTreeMap::new();
         };
+        let running: BTreeSet<u64> = self
+            .event_state
+            .running_racers()
+            .map(|m| m.selection.car_key)
+            .collect();
         all.into_iter()
             .filter_map(|p| {
                 let (key, vehicle) = p.car?;
-                if traffic.is_some_and(|t| t.owns(key)) || key >= crate::event_ai::KEY_START {
+                if traffic.is_some_and(|t| t.owns(key))
+                    || (key >= crate::event_ai::KEY_START && !running.contains(&key))
+                {
                     return None;
                 }
                 let at = players
@@ -1051,63 +1066,21 @@ impl PlayerListener {
     /// (`Population::set_despawnable`; a held one departs) and the pool
     /// fills their slots.
     ///
-    /// A cop the escape mode holds (S5) whose car is 400 m or more
-    /// horizontally from every human loses its car too (police-r12 trace,
-    /// item 3, the vehicle-loss removal): it departs (its goals, actor and
-    /// car deleted with its Cops `s12 m1`, its participant kept while the
-    /// pursuit names it), and the pursuit's ChaseInterface, finding no
-    /// vehicle for it, drops it in the same tick (CopRemoved, the CopMap
-    /// without it, the mode's hold released). Official rows (mode 6328,
-    /// `police-r12-trace/population/out/trace-nondrop.txt`,
-    /// `nondrop-distances.txt`): 128233 (cop 1632), 140708 (2860, 6275),
-    /// 142330 (2859), 144429 (5981) and 145043 (6709) delete the actor,
-    /// vehicle and goals with the mode's removal calls and Cops `s12 m1` in
-    /// one row and keep the participant until the mode's deletion (row
-    /// 146013); each comes 0.9-1.7 s (2860, 2859, 6709) or 8.6-9.8 s (1632;
-    /// 33 in racer 103's pursuit, rows r99259/r99269) after the cop's car
-    /// crossed 400 m from the racer. That it is the S6 rule applied to a
-    /// cop the mode still holds is INFERRED (the sender, S6 or the
-    /// AiParticipantManager's destroy 0x144610fa0, is not traced); the
-    /// 0.9-9.8 s lag is not modelled (the next host update after the
-    /// crossing is taken), nor are the other humans' distances checked
-    /// officially (ours takes every human, as S6).
-    ///
-    /// The removal takes a cop whose car crossed out: one that has been
-    /// within 400 m of a human since the mode took it ([`Lane::near`]).
-    /// Every official case above crossed from inside. A cop the mode takes
-    /// while it is already 400 m or more from every human (a stand-in the
-    /// replayed reports name, police-r12 run2: drag ep4's 257, 253, 494, 261
-    /// and 408 joined from parked places 0.4-2 km away and lost their cars
-    /// within 0.07-13 s, so the escape came at +157 s against the official
-    /// +1368.8 s) is not removed until it has come within 400 m; no
-    /// official cop joined from there (CONSTRUCTED guard, recorded).
+    /// A cop the escape mode holds (S5) is never despawned (TRACED: the
+    /// despawn 0x144618920 skips a cop with holds, 0x1446189b4); it loses
+    /// its car only after the ChaseInterface drops it and the mode's
+    /// removal releases its hold (module docs: official 8146 stayed in the
+    /// mode 441 m from the racer at drag ep4 +584 s). Before (police-r12)
+    /// a CONSTRUCTED vehicle-loss removal took a held cop whose car crossed
+    /// 400 m from every human.
     pub(super) fn pursuit_despawnable_cops(
         &mut self,
         cops: &[(u16, [f32; 3])],
         humans: &[[f32; 3]],
     ) -> BTreeSet<u16> {
-        let Lane {
-            dispatch,
-            moded,
-            near,
-            ..
-        } = &mut self.pursuit;
-        near.retain(|cop| moded.contains(cop));
+        let dispatch = &self.pursuit.dispatch;
         cops.iter()
-            .filter(|&&(cop, at)| {
-                if dispatch.despawnable(cop, at, humans) {
-                    return true;
-                }
-                if !moded.contains(&cop) {
-                    return false;
-                }
-                if pursuit::dispatch::beyond_every_human(at, humans) {
-                    near.contains(&cop)
-                } else {
-                    near.insert(cop);
-                    false
-                }
-            })
+            .filter(|&&(cop, at)| dispatch.despawnable(cop, at, humans))
             .map(|&(cop, _)| cop)
             .collect()
     }

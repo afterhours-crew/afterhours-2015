@@ -73,14 +73,62 @@ pub(crate) const RIVAL_KEY_START: u64 = 1 << 40;
 /// when the cop goes. Without the slots (no pursuit hosting) the traffic
 /// roads near the first focus point stand in (CONSTRUCTED, as before).
 ///
-/// CONSTRUCTED: the slot count [`COP_POOL`] (who fills `dm+0x218` is not
-/// traced; the captures show 4 (outlaw-drag, Manu), 3 (E1026) and 2
-/// (outlaw-medium-long, MRO)); the free list's first order (points before
-/// patrols, districts 1-4: the order the client builds it in is untraced);
-/// the view position, which is the human's car (the client's camera is not
-/// known to the host). A cop leaves only by the dispatch manager's despawn
-/// rule ([`crate::pursuit::dispatch`] S6, [`Population::set_despawnable`]),
-/// or with every car when the player leaves the world.
+/// There is no slot count (police-r13 spawn trace, TRACED 0x144618160): the
+/// spawn loop walks the whole free list on every update with no count
+/// compare and no early exit, places a cop at every entry that passes and
+/// erases it; a failing entry stays for the next update. The free list
+/// starts with every linked point and patrol of D1-D4 (63 slots, 30 at
+/// heat 0; init 0x14460aed0), so with no heat-gated slot open the session
+/// holds about 30 cops (FITTED: drag 29, E1026 27 and MRO 25 created in one
+/// burst at 22.8-23.6 s). A point's view test is 2D (0x144607d20 reads x
+/// and z only); a patrol draws a fresh random start for each entry on each
+/// pass (0x1433ff940, TRACED per entry; the draw itself is CONSTRUCTED:
+/// [`draw`]). Before (police-r12 fix1) a CONSTRUCTED pool of 3 slots was
+/// filled one cop per advance, which was a lower bound of the churn, not a
+/// count.
+///
+/// CONSTRUCTED: the free list's first order (points before patrols,
+/// districts 1-4: the order the client builds it in is untraced); the view
+/// position, which is the human's car (the client's camera is not known to
+/// the host); a patrol needs its district's sub-level in the client's world
+/// (its route goal names it; the client's loop has no such check). A cop
+/// leaves only by the dispatch manager's despawn rule
+/// ([`crate::pursuit::dispatch`] S6, [`Population::set_despawnable`]), or
+/// with every car when the player leaves the world.
+///
+/// The client's participant view (police-r13 scoping). The official host
+/// ghosts a car only to the clients whose ParticipantView holds its
+/// participant: the view keeps at most `ParticipantCount` 12 participants
+/// within `MaxDistance` 800 m (EBX `levels/genesis01/gameplay/
+/// layer5_worldinstancing_schematic` object 3). TRACED in the view update
+/// 0x1445f1000-0x1445f17ff and its scoring functor 0x1445e2ff0: the centre
+/// is the human's car; a candidate at 3D distance `d >= MaxDistance` is
+/// skipped; its score is `d`, plus `HysteresisBias` 200 when it is not yet
+/// in the view, less `PlayerDistanceBias` 100 for a player and less
+/// `CohesionDistanceBias` 300 for a cohesive one; the sorted list is walked
+/// while fewer than `ParticipantCount` are taken (`cmp r8d, [r13+0xf0]`).
+/// FITTED: the recording client's live vehicle ghosts sit at 12 in steady
+/// state (one human and 11 AI cars; peaks of 14 with unnamed ones), and the
+/// AI cars an AI participant names never exceed 11 in drag, E1026 and MRO;
+/// drag 5354 (bound at 1301.284) had no car until 1887.690, 474.7 m from
+/// the racer (`police-r13/scoping/out-*.txt`, `carscope.py`). Read in part
+/// and NOT MODELLED: the overlap and minimum-inclusion sets of the walk
+/// (OverlapDistance and the speed-scaled MinInclusion distances), the
+/// cohesion test, and the other AI (roaming rivals, event opponents) in the
+/// view: only this population's cars and the humans are scored.
+/// [`Population::advance`] applies the view to every car it owns: a cop out
+/// of every view is stowed ([`Stowed`]) and a traffic car out of every view
+/// retires, so the client never holds more of these AI cars than the
+/// official view allows; a traffic car that the view could not take is not
+/// spawned (CONSTRUCTED gate). DIVERGENCE: the official host keeps every
+/// cop's participant and actor ghosted and simulates the car out of view;
+/// this host cannot simulate a car, so a stowed cop has no participant,
+/// actor or car on the client and stands at its last pose (CONSTRUCTED)
+/// until a view takes it (a patrol cop takes its route goal again), and a
+/// traffic car out of view retires. A cop a pursuit holds keeps its car
+/// (the pursuit's ghosts name it). One stowed cop enters per advance, the
+/// nearest first (CONSTRUCTED pacing, keeping the advance inside the
+/// outbound budget); placing a cop at a slot sends nothing.
 ///
 /// A cop S6 despawns while a live pursuit's ghost names it
 /// ([`Population::hold_cops`]) departs as officially: its goals, actor and
@@ -118,13 +166,23 @@ pub const POLICE_BUNDLE: u32 = 1_665_430_855;
 pub const COPS_SCENE: u32 = 1_909_634_446;
 pub const COP_PERSONA: &str = "SlowCopCrownVic";
 pub const COP_PERSONA_INDEX: u16 = 0;
-/// The cop slots of a session (CONSTRUCTED inside the evidenced 2-4; see
-/// the docs above).
-pub const COP_POOL: usize = 3;
+/// Without spawn slots (no pursuit hosting) the cops stand on traffic road
+/// candidates, one placed per advance up to this many (CONSTRUCTED stand-in,
+/// as before police-r13; with slots there is no count: module docs).
+pub const ROAD_STAND_IN_COPS: usize = 3;
 /// A spawn candidate inside this many metres of any human is skipped
 /// (TRACED, police-r7 dispatch trace: the 400 m view of 0x144618273).
-/// Measured in 3D, as the traced squared distance.
+/// Measured in 2D (x, z), as 0x144607d20 and the patrol test
+/// (0x14461829a-0x1446182b9) do (police-r13).
 pub const COP_VIEW_RADIUS: f32 = 400.;
+/// The participant view (module docs): `ParticipantCount`, `MaxDistance`,
+/// `HysteresisBias` and `PlayerDistanceBias` of the installed
+/// ParticipantViewEntityData (EBX values; their use TRACED in 0x1445e2ff0
+/// and 0x1445f12d0).
+pub const VIEW_PARTICIPANTS: usize = 12;
+pub const VIEW_MAX_DISTANCE: f32 = 800.;
+pub const VIEW_HYSTERESIS: f32 = 200.;
+pub const VIEW_PLAYER_BIAS: f32 = 100.;
 /// The RequiredHeat gate's radius: a slot is open to the highest heat of a
 /// pursuit within this many metres (3D; police-r12 trace item 2).
 pub const HEAT_RADIUS: f32 = 500.;
@@ -207,6 +265,26 @@ pub struct Population {
     /// The live pursuits' racers' positions with their heat, for the
     /// slots' RequiredHeat gate ([`Self::set_heats`]).
     heats: Vec<([f32; 3], usize)>,
+    /// Cops placed at a slot whose car is outside every human's view
+    /// (module docs), in placement order.
+    stowed: Vec<Stowed>,
+}
+
+/// A placed cop outside every human's participant view (module docs): its
+/// slot stays taken; it has nothing on the client.
+#[derive(Clone, Copy, Debug)]
+struct Stowed {
+    /// None for a cop on a CONSTRUCTED road candidate (no slots).
+    slot: Option<Slot>,
+    pose: vehicle::initialize::Pose,
+}
+
+/// One candidate of a human's participant view (module docs).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum Member {
+    Human(usize),
+    Car(u64),
+    Stowed(usize),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -278,6 +356,7 @@ impl Population {
             departed: BTreeMap::new(),
             pool: None,
             heats: Vec::new(),
+            stowed: Vec::new(),
         })
     }
 
@@ -357,8 +436,8 @@ impl Population {
     /// holds, 400 m or more from every human). A cop leaves the pool only
     /// this way (whole, or departing when held: [`Self::hold_cops`]), or
     /// with every car when the advance has no focus; the traffic's distance
-    /// retirement never takes a cop. Its slot is filled again by a later
-    /// advance ([`COP_POOL`]).
+    /// retirement never takes a cop. Its slot goes to the end of the free
+    /// list and a later advance fills it.
     pub fn set_despawnable(&mut self, cops: BTreeSet<u16>) {
         self.despawn = cops;
     }
@@ -548,7 +627,9 @@ impl Population {
             }
             let nearby = next.policy.nearby(point, &next.cars);
             timer.interval = policy::interval(nearby, query.target, next.traffic_percent);
-            if nearby >= query.target {
+            // A car the human's participant view could not take would only
+            // retire again (module docs).
+            if nearby >= query.target || !next.view_has_room(focus, point.position) {
                 continue;
             }
             if let Some(candidate) =
@@ -581,43 +662,125 @@ impl Population {
                 next.persona_cursor = cursor;
             }
         }
-        // The cop pool (module docs): a free slot is filled by one cop per
-        // advance, at the first candidate from a random start that lies
-        // outside every human's 400 m view; with none, the slot stays empty
-        // until a later advance. A departed cop has left its slot.
-        let live_cops = next.cars.values().filter(|car| car.cop.is_some()).count();
-        if live_cops < COP_POOL
+        // A placed cop with nothing on the client leaves with every car.
+        if focus.is_empty() {
+            for stowed in std::mem::take(&mut next.stowed) {
+                next.free_slot(stowed.slot);
+            }
+        }
+        let cops_ready = world.objects().scene(COPS_SCENE).is_some();
+        let police = police_persona(content, next.police);
+        // The cop pool with its spawn slots (module docs): every free-list
+        // entry that passes takes a cop in this advance, in list order; a
+        // failing entry stays. The placed cop enters the client's world
+        // only when a human's participant view takes it (below).
+        if cops_ready && police.is_some() && !focus.is_empty() && next.pool.is_some() {
+            let placed = next.slot_candidates(&world, focus, random[0]);
+            let room = MAX_CARS.saturating_sub(next.cars.len() + next.stowed.len());
+            let taken: BTreeSet<usize> = placed.iter().take(room).map(|p| p.0).collect();
+            if let Some(pool) = next.pool.as_mut() {
+                let mut n = 0;
+                pool.free.retain(|_| {
+                    n += 1;
+                    !taken.contains(&(n - 1))
+                });
+            }
+            for (_, slot, pose) in placed.into_iter().take(room) {
+                tracing::info!(?slot, at = ?pose.position, "cop pool slot filled");
+                next.stowed.push(Stowed {
+                    slot: Some(slot),
+                    pose,
+                });
+            }
+        }
+        // The participant view (module docs): a cop no view takes is
+        // stowed, a traffic car no view takes retires, and one stowed cop a
+        // view takes enters per advance.
+        if !focus.is_empty() {
+            let view = next.view(focus);
+            let out: Vec<u64> = next
+                .cars
+                .iter()
+                .filter(|&(key, car)| {
+                    !view.contains(&Member::Car(*key))
+                        && !car.cop.is_some_and(|cop| self.held.contains(&cop))
+                })
+                .map(|(&key, _)| key)
+                .collect();
+            for key in out {
+                let Some(car) = next.cars.get(&key).cloned() else {
+                    continue;
+                };
+                match car.cop {
+                    Some(cop) => {
+                        tracing::info!(cop, "cop stowed: outside every participant view");
+                        next.remove_car(&mut world, connection, persona, key, &mut changes, false)?;
+                        let pose = vehicle::initialize::Pose {
+                            position: car.anchor,
+                            basis: road_basis([0.; 3], car.forward).unwrap_or([
+                                [1., 0., 0.],
+                                [0., 1., 0.],
+                                [0., 0., 1.],
+                            ]),
+                            origin: [0.; 3],
+                        };
+                        next.stowed.push(Stowed {
+                            slot: car.slot,
+                            pose,
+                        });
+                    }
+                    None => next.remove(&mut world, connection, persona, key, &mut changes)?,
+                }
+            }
+            let entering = view
+                .iter()
+                .filter_map(|m| match m {
+                    Member::Stowed(i) => Some(*i),
+                    _ => None,
+                })
+                .min_by(|&a, &b| {
+                    let d = |i: usize| nearest(focus, next.stowed[i].pose.position);
+                    d(a).total_cmp(&d(b))
+                });
+            if let Some(i) = entering
+                && let Some(police) = police
+                && cops_ready
+                && changes.spawned.is_none()
+                && world.ai_count() < ai::MAX_AI
+            {
+                let stowed = next.stowed.remove(i);
+                let placement = Placement {
+                    spline: 0,
+                    persona: police,
+                    born: now,
+                    pose: stowed.pose,
+                    cop: true,
+                    slot: stowed.slot,
+                };
+                tracing::info!(slot = ?stowed.slot, at = ?stowed.pose.position, "cop entered a participant view");
+                next.spawn(
+                    &mut world,
+                    connection,
+                    persona,
+                    content,
+                    placement,
+                    &mut changes,
+                )?;
+            }
+        }
+        let live_cops =
+            next.cars.values().filter(|car| car.cop.is_some()).count() + next.stowed.len();
+        if next.pool.is_none()
+            && live_cops < ROAD_STAND_IN_COPS
             && changes.spawned.is_none()
             && next.cars.len() < MAX_CARS
             && world.ai_count() < ai::MAX_AI
-            && world.objects().scene(COPS_SCENE).is_some()
+            && cops_ready
             && let Some(point) = focus.first()
-            && let Some(police) = police_persona(content, next.police)
+            && let Some(police) = police
+            && next.view_has_room(focus, point.position)
         {
-            if next.pool.is_some() {
-                if let Some((n, slot, pose)) = next.slot_candidate(&world, focus, random[0]) {
-                    if let Some(pool) = next.pool.as_mut() {
-                        pool.free.remove(n);
-                    }
-                    let placement = Placement {
-                        spline: 0,
-                        persona: police,
-                        born: now,
-                        pose,
-                        cop: true,
-                        slot: Some(slot),
-                    };
-                    tracing::info!(live_cops, ?slot, at = ?pose.position, "cop pool slot filled");
-                    next.spawn(
-                        &mut world,
-                        connection,
-                        persona,
-                        content,
-                        placement,
-                        &mut changes,
-                    )?;
-                }
-            } else {
+            {
                 let query = next.policy.query(point, 100);
                 if let Some(candidate) = next.policy.outside_views(&query, focus, random[0]) {
                     let placement = Placement {
@@ -681,6 +844,9 @@ impl Population {
         for key in departed {
             next.release(&mut world, connection, persona, key, &mut changes)?;
         }
+        for stowed in std::mem::take(&mut next.stowed) {
+            next.free_slot(stowed.slot);
+        }
         *self = next;
         *players = world;
         Ok(changes)
@@ -695,6 +861,20 @@ impl Population {
         persona: u64,
         key: u64,
         changes: &mut Changes,
+    ) -> Result<(), Error> {
+        self.remove_car(world, connection, persona, key, changes, true)
+    }
+
+    /// [`Self::remove`]; a stowed cop (`free_slot` false) keeps its slot
+    /// off the free list.
+    fn remove_car(
+        &mut self,
+        world: &mut Players,
+        connection: u8,
+        persona: u64,
+        key: u64,
+        changes: &mut Changes,
+        free_slot: bool,
     ) -> Result<(), Error> {
         if let Some(cop) = self.cars.get(&key).and_then(|car| car.cop)
             && let Some(scene) = world.objects().scene(COPS_SCENE)
@@ -720,15 +900,32 @@ impl Population {
             .leave
             .extend(removed.untracked.into_iter().map(HostRpc::WorldActivation));
         changes.deleted.extend(removed.deleted);
-        self.forget_car(key)?;
+        let car = self.take_car(key)?;
+        if free_slot {
+            self.free_slot(car.slot);
+        }
         Ok(())
     }
 
-    /// Drop a removed or departed car's bookkeeping: its road count, its
-    /// authority group, and a cop's spawn slot, which goes to the end of the
-    /// free list (the despawn 0x144618920 pushes it back, police-r8 trace 0;
-    /// police-r12 trace item 2).
+    /// A gone cop's spawn slot goes to the end of the free list (TRACED:
+    /// the despawn 0x144618920 pushes it back at 0x144618c79-0x144618cbf,
+    /// police-r13 spawn trace).
+    fn free_slot(&mut self, slot: Option<Slot>) {
+        if let (Some(slot), Some(pool)) = (slot, self.pool.as_mut()) {
+            pool.free.push_back(slot);
+        }
+    }
+
+    /// Drop a removed or departed car's bookkeeping and free its slot
+    /// ([`Self::take_car`], [`Self::free_slot`]).
     fn forget_car(&mut self, key: u64) -> Result<Car, Error> {
+        let car = self.take_car(key)?;
+        self.free_slot(car.slot);
+        Ok(car)
+    }
+
+    /// Drop a car's bookkeeping: its road count and its authority group.
+    fn take_car(&mut self, key: u64) -> Result<Car, Error> {
         let car = self.cars.remove(&key).ok_or(Error::UnknownObject)?;
         if let Some(road) = car.road {
             let count = self
@@ -736,9 +933,6 @@ impl Population {
                 .get_mut(&road)
                 .ok_or(Error::UnknownObject)?;
             *count = count.checked_sub(1).ok_or(Error::Shape)?;
-        }
-        if let (Some(slot), Some(pool)) = (car.slot, self.pool.as_mut()) {
-            pool.free.push_back(slot);
         }
         self.authority.remove_group(key);
         Ok(car)
@@ -1065,73 +1259,166 @@ impl Population {
             .unwrap_or(0)
     }
 
-    /// The first free slot that can take a cop now, walking the free list
-    /// in order (police-r12 trace item 2, TRACED spawn loop 0x144618160):
+    /// Every free-list entry that can take a cop now, in list order (TRACED
+    /// spawn loop 0x144618160, police-r13: no count compare, no early exit;
+    /// a failing entry stays on the list):
     ///
-    /// - a point needs AutoSpawn and to be outside every human's view
-    ///   ([`COP_VIEW_RADIUS`], 3D; 0x144607d20);
-    /// - a patrol takes the first of its samples, from the random start
-    ///   `start` (EnableRandomPatrolPositions) and rotating, that is
-    ///   [`COP_VIEW_RADIUS`] or more from every human horizontally, and its
-    ///   district's sub-level must be in the client's world (its route goal
-    ///   names it);
-    /// - a slot with a RequiredHeat above 0 is skipped unless a live
-    ///   pursuit within 500 m of the place has at least that heat.
+    /// - a point needs AutoSpawn and to lie [`COP_VIEW_RADIUS`] or more
+    ///   from every human in 2D (0x144607d20 reads x and z only);
+    /// - a patrol draws its own start among its samples ([`draw`]; TRACED
+    ///   per entry and pass, 0x1433ff940) and takes the first sample,
+    ///   rotating, that lies [`COP_VIEW_RADIUS`] or more from every human
+    ///   in 2D; with none after a full turn the entry stays. Its district's
+    ///   sub-level must be in the client's world (CONSTRUCTED: its route
+    ///   goal names it; the client's loop has no such check);
+    /// - then RequiredHeat: a slot above 0 waits for a live pursuit within
+    ///   [`HEAT_RADIUS`] of the place with at least that heat; a failure
+    ///   keeps the entry without rotating (0x1446182f1-0x14461830e).
     ///
-    /// Returns the slot's position on the free list, the slot and the pose.
-    fn slot_candidate(
+    /// Returns each entry's position on the free list, the slot and the
+    /// pose.
+    fn slot_candidates(
         &self,
         world: &Players,
         humans: &[Focus],
-        start: u32,
-    ) -> Option<(usize, Slot, vehicle::initialize::Pose)> {
-        let pool = self.pool.as_ref()?;
+        random: u32,
+    ) -> Vec<(usize, Slot, vehicle::initialize::Pose)> {
+        let Some(pool) = self.pool.as_ref() else {
+            return Vec::new();
+        };
         let radius2 = COP_VIEW_RADIUS * COP_VIEW_RADIUS;
+        let outside = |at: [f32; 3]| {
+            humans
+                .iter()
+                .all(|h| horizontal_distance_squared(h.position, at) >= radius2)
+        };
         let gate = |required: i32, at: [f32; 3]| {
             required <= 0 || usize::try_from(required).is_ok_and(|r| r <= self.heat_near(at))
         };
-        pool.free.iter().enumerate().find_map(|(n, &slot)| {
-            let pose = match slot {
-                Slot::Point { district, index } => {
-                    let p = pool.slots.districts.get(district)?.points.get(index)?;
-                    let seen = humans
-                        .iter()
-                        .any(|h| distance_squared(h.position, p.position) < radius2);
-                    if !p.auto_spawn || seen || !gate(p.required_heat, p.position) {
-                        return None;
+        pool.free
+            .iter()
+            .enumerate()
+            .filter_map(|(n, &slot)| {
+                let pose = match slot {
+                    Slot::Point { district, index } => {
+                        let p = pool.slots.districts.get(district)?.points.get(index)?;
+                        if !p.auto_spawn
+                            || !outside(p.position)
+                            || !gate(p.required_heat, p.position)
+                        {
+                            return None;
+                        }
+                        vehicle::initialize::Pose {
+                            position: p.position,
+                            basis: p.basis,
+                            origin: [0.; 3],
+                        }
                     }
-                    vehicle::initialize::Pose {
-                        position: p.position,
-                        basis: p.basis,
-                        origin: [0.; 3],
+                    Slot::Patrol { district, index } => {
+                        let d = pool.slots.districts.get(district)?;
+                        let patrol = d.patrols.get(index)?;
+                        pool.levels.get(district).copied().flatten()?;
+                        world.objects().scene(d.scene)?;
+                        if !patrol.auto_spawn {
+                            return None;
+                        }
+                        let count = patrol.samples.len();
+                        let start = draw(random, n) as usize % count.max(1);
+                        let sample = (0..count)
+                            .map(|i| patrol.samples[(start + i) % count])
+                            .find(|s| outside(s.position))?;
+                        if !gate(patrol.required_heat, sample.position) {
+                            return None;
+                        }
+                        vehicle::initialize::Pose {
+                            position: sample.position,
+                            basis: road_basis([0.; 3], sample.forward)?,
+                            origin: [0.; 3],
+                        }
                     }
-                }
-                Slot::Patrol { district, index } => {
-                    let d = pool.slots.districts.get(district)?;
-                    let patrol = d.patrols.get(index)?;
-                    pool.levels.get(district).copied().flatten()?;
-                    world.objects().scene(d.scene)?;
-                    let n = patrol.samples.len();
-                    let sample = (0..n)
-                        .map(|i| patrol.samples[(start as usize % n.max(1) + i) % n])
-                        .find(|s| {
-                            humans.iter().all(|h| {
-                                horizontal_distance_squared(h.position, s.position) >= radius2
-                            })
-                        })?;
-                    if !gate(patrol.required_heat, sample.position) {
-                        return None;
-                    }
-                    vehicle::initialize::Pose {
-                        position: sample.position,
-                        basis: road_basis([0.; 3], sample.forward)?,
-                        origin: [0.; 3],
-                    }
-                }
-            };
-            Some((n, slot, pose))
-        })
+                };
+                Some((n, slot, pose))
+            })
+            .collect()
     }
+
+    /// The cars and stowed cops the humans' participant views take, the
+    /// union over the humans (module docs; TRACED 0x1445f1000-0x1445f17ff
+    /// and 0x1445e2ff0): for each human, every human and car within
+    /// [`VIEW_MAX_DISTANCE`] (3D) of its car, scored by distance, less
+    /// [`VIEW_PLAYER_BIAS`] for a human, plus [`VIEW_HYSTERESIS`] for a cop
+    /// not on the client (stowed), lowest first, up to
+    /// [`VIEW_PARTICIPANTS`]. A cop a pursuit holds is always taken first
+    /// (CONSTRUCTED: the pursuit's ghosts name it).
+    fn view(&self, humans: &[Focus]) -> BTreeSet<Member> {
+        let mut taken = BTreeSet::new();
+        for centre in humans {
+            for member in self.view_of(humans, centre.position) {
+                taken.insert(member);
+            }
+        }
+        taken
+    }
+
+    /// One human's view at `centre` ([`Self::view`]).
+    fn view_of(&self, humans: &[Focus], centre: [f32; 3]) -> Vec<Member> {
+        let within = |at: [f32; 3]| {
+            let d = distance_squared(centre, at).sqrt();
+            (d < VIEW_MAX_DISTANCE).then_some(d)
+        };
+        let mut scored: Vec<(f32, Member)> = Vec::new();
+        for (i, h) in humans.iter().enumerate() {
+            if let Some(d) = within(h.position) {
+                scored.push((d - VIEW_PLAYER_BIAS, Member::Human(i)));
+            }
+        }
+        for (&key, car) in &self.cars {
+            if car.cop.is_some_and(|cop| self.held.contains(&cop)) {
+                scored.push((f32::NEG_INFINITY, Member::Car(key)));
+            } else if let Some(d) = within(car.anchor) {
+                scored.push((d, Member::Car(key)));
+            }
+        }
+        for (i, stowed) in self.stowed.iter().enumerate() {
+            if let Some(d) = within(stowed.pose.position) {
+                scored.push((d + VIEW_HYSTERESIS, Member::Stowed(i)));
+            }
+        }
+        scored.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        scored
+            .into_iter()
+            .take(VIEW_PARTICIPANTS)
+            .map(|(_, member)| member)
+            .collect()
+    }
+
+    /// Whether the view at `centre` takes fewer than [`VIEW_PARTICIPANTS`]
+    /// humans and cars (live and stowed): a new car could enter it
+    /// (CONSTRUCTED spawn gate, keeping a car out that would retire again).
+    fn view_has_room(&self, humans: &[Focus], centre: [f32; 3]) -> bool {
+        self.view_of(humans, centre).len() < VIEW_PARTICIPANTS
+    }
+}
+
+/// A patrol entry's random start (CONSTRUCTED: the client's generator at
+/// `dm+0x3d0` is not modelled; a fresh draw per entry and pass is TRACED,
+/// 0x1433ff940): the advance's random word mixed with the entry's position
+/// on the free list.
+fn draw(random: u32, entry: usize) -> u32 {
+    let mut x = random ^ (entry as u32).wrapping_mul(0x9e37_79b9);
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^ (x >> 16)
+}
+
+/// The 3D distance from `at` to the nearest human.
+fn nearest(humans: &[Focus], at: [f32; 3]) -> f32 {
+    humans
+        .iter()
+        .map(|h| distance_squared(h.position, at).sqrt())
+        .fold(f32::INFINITY, f32::min)
 }
 
 /// The first traffic persona whose vehicle sits in the police bundle.

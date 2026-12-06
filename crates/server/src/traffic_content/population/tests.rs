@@ -865,12 +865,14 @@ fn the_pool_places_the_cop_and_a_traffic_crown_victoria_stays_traffic() {
     assert!(retired.deleted.contains(&car.vehicle));
 }
 
-/// The cop pool (police-r8 trace 0): with no pursuit and the traffic
-/// turned off, one slot is filled per advance up to [`COP_POOL`] and never
-/// beyond, each cop outside the human's 400 m view; the traffic's distance
-/// retirement takes no cop.
+/// The cop pool without spawn slots (the CONSTRUCTED road stand-in): with
+/// no pursuit and the traffic turned off, one cop is placed per advance up
+/// to [`ROAD_STAND_IN_COPS`] and never beyond, each outside the human's
+/// 400 m view; the traffic's distance retirement takes no cop, and a cop
+/// outside the human's participant view is stowed (no car on the client),
+/// not retired, and still counts.
 #[test]
-fn the_cop_pool_fills_its_slots_outside_every_view_and_never_exceeds_them() {
+fn the_road_stand_in_cops_fill_outside_every_view_and_never_exceed_them() {
     let (mut p, mut world, c) = cop_fixture(1);
     p.set_traffic_percent(0);
     let mut counts = Vec::new();
@@ -880,21 +882,30 @@ fn the_cop_pool_fills_its_slots_outside_every_view_and_never_exceeds_them() {
         counts.push(p.cops().len());
     }
     assert_eq!(&counts[..4], [1, 2, 3, 3]);
-    assert!(counts.iter().all(|&n| n <= COP_POOL), "{counts:?}");
-    assert_eq!(p.cops().len(), COP_POOL);
+    assert!(
+        counts.iter().all(|&n| n <= ROAD_STAND_IN_COPS),
+        "{counts:?}"
+    );
+    assert_eq!(p.cops().len(), ROAD_STAND_IN_COPS);
     for (_, at, _) in p.cop_motions() {
         assert!(distance_squared(at, focus().position).sqrt() >= COP_VIEW_RADIUS);
     }
-    // Far from every cop, long after their birth: no cop is retired.
+    // Far from every cop, long after their birth: no cop is retired; out
+    // of the participant view (800 m) each is stowed and none is replaced.
     let far = Focus {
-        position: [2000., 0., 0.],
+        position: [2600., 0., 0.],
         ..focus()
     };
-    let kept = p
+    let stowed = p
         .advance(&mut world, 1, 100, &c, input(200_000, &[far]))
         .unwrap();
-    assert!(kept.deleted.is_empty());
-    assert_eq!(p.cops().len(), COP_POOL);
+    assert!(!stowed.deleted.is_empty());
+    assert!(p.cops().is_empty());
+    assert_eq!(p.stowed.len(), ROAD_STAND_IN_COPS);
+    p.advance(&mut world, 1, 100, &c, input(200_050, &[far]))
+        .unwrap();
+    assert_eq!(p.stowed.len(), ROAD_STAND_IN_COPS);
+    assert!(p.cops().is_empty());
 }
 
 /// A cop leaves the pool only by the dispatch manager's despawn (S6) and
@@ -913,7 +924,7 @@ fn a_despawned_cop_is_replaced_and_a_slot_with_no_candidate_stays_empty() {
             .unwrap();
     }
     let before = p.cops();
-    assert_eq!(before.len(), COP_POOL);
+    assert_eq!(before.len(), ROAD_STAND_IN_COPS);
     let cops = world.objects().scene(COPS_SCENE).unwrap();
     let released = |calls: &[HostRpc], participant| {
         calls.iter().any(|call| {
@@ -937,7 +948,7 @@ fn a_despawned_cop_is_replaced_and_a_slot_with_no_candidate_stays_empty() {
     assert!(world.objects().get(ids.participant).is_some());
     assert!(held.spawned.is_some());
     let filled = p.cops();
-    assert_eq!(filled.len(), COP_POOL);
+    assert_eq!(filled.len(), ROAD_STAND_IN_COPS);
     assert!(!filled.contains(&before[0]));
     assert_eq!(p.departed_cops(), [before[0]]);
     // Still held: the participant stays.
@@ -958,7 +969,7 @@ fn a_despawned_cop_is_replaced_and_a_slot_with_no_candidate_stays_empty() {
     assert!(p.departed_cops().is_empty());
     assert!(replaced.spawned.is_none());
     let after = p.cops();
-    assert_eq!(after.len(), COP_POOL);
+    assert_eq!(after.len(), ROAD_STAND_IN_COPS);
     assert!(!after.contains(&before[0]));
     // Two humans whose views cover every candidate near the first: the
     // freed slot stays empty.
@@ -974,12 +985,12 @@ fn a_despawned_cop_is_replaced_and_a_slot_with_no_candidate_stays_empty() {
         .unwrap();
     assert!(!empty.deleted.is_empty());
     assert!(empty.spawned.is_none());
-    assert_eq!(p.cops().len(), COP_POOL - 1);
+    assert_eq!(p.cops().len(), ROAD_STAND_IN_COPS - 1);
 }
 
 /// Review police-r11-1: a pursuit that holds every cop while S6 marks
 /// every cop despawnable never takes the cops bound to the Cops sub-level
-/// (`s12 m0` less `m1`) or the live cop cars past [`COP_POOL`] (police-r8
+/// (`s12 m0` less `m1`) or the live cop cars past [`ROAD_STAND_IN_COPS`] (police-r8
 /// trace 0: in every capture the net binds never exceed the slot count).
 /// Before (police-r11 fix0) each held despawnable cop kept its car and its
 /// slot was refilled, so the bound cops grew by one per advance (1, 2, 3
@@ -1015,7 +1026,7 @@ fn held_despawnable_cops_never_take_the_bound_cops_past_the_pool() {
     assert!(
         counts
             .iter()
-            .all(|&(bound, live)| bound <= COP_POOL as i64 && live <= COP_POOL),
+            .all(|&(bound, live)| bound <= ROAD_STAND_IN_COPS as i64 && live <= ROAD_STAND_IN_COPS),
         "{counts:?}"
     );
     // The pool still refills: one cop placed per advance after a departure.
@@ -1066,14 +1077,20 @@ fn free_slots(p: &Population) -> Vec<Slot> {
     p.pool.as_ref().unwrap().free.iter().copied().collect()
 }
 
-/// Police-r12 trace item 2: with spawn slots the pool walks the free list
-/// in order and places each cop at the first slot that passes, a point
-/// (AutoSpawn, outside every view) with the LookForLawbreakersGoal alone,
-/// a patrol at its first sample 400 m or more from every human with its
-/// TrafficGoal `(level, 5373, local index)` in a catalog of the district's
-/// patrols and a LookForLawbreakersGoal `{0, true}`. A RequiredHeat slot
-/// waits for a pursuit of that heat within 500 m. Before, the cops stood on
-/// the traffic road (no slots, no patrol goal).
+/// The placed cops: live on the client or stowed (module docs).
+fn placed(p: &Population) -> usize {
+    p.cops().len() + p.stowed.len()
+}
+
+/// Police-r12 trace item 2 and police-r13: with spawn slots each advance
+/// walks the whole free list and places a cop at every slot that passes,
+/// a point (AutoSpawn, outside every view) with the LookForLawbreakersGoal
+/// alone, a patrol at its first sample 400 m or more from every human from
+/// its own random start, with its TrafficGoal `(level, 5373, local index)`
+/// in a catalog of the district's patrols and a LookForLawbreakersGoal
+/// `{0, true}`. A placed cop enters the client's world when the human's
+/// participant view takes it, one per advance, nearest first. A
+/// RequiredHeat slot waits for a pursuit of that heat within 500 m.
 #[test]
 fn the_pool_places_its_cops_at_the_spawn_slots_with_the_patrol_route_goal() {
     use nfs_world::replication::{Initial, target_goal::LookForLawbreakers};
@@ -1114,19 +1131,7 @@ fn the_pool_places_its_cops_at_the_spawn_slots_with_the_patrol_route_goal() {
         target: 0,
         flag: true,
     });
-    // Point 3: points 0-2 fail (view, AutoSpawn, heat).
-    let first = p
-        .advance(&mut world, 1, 100, &c, input(0, &[focus()]))
-        .unwrap();
-    assert!(first.spawned.is_some());
-    assert_eq!(goals(&first), std::slice::from_ref(&look));
-    let at: Vec<[f32; 3]> = p.cop_motions().iter().map(|m| m.1).collect();
-    assert_eq!(at, [[1200., 0., 0.]]);
-    // The patrol, at sample 4 (400 m from the focus).
-    let second = p
-        .advance(&mut world, 1, 100, &c, input(50, &[focus()]))
-        .unwrap();
-    let route = traffic::Initial {
+    let route = Initial::TrafficGoal(traffic::Initial {
         asset: Asset {
             bundle: level.id,
             type_id: PATROL_CLASS,
@@ -1135,53 +1140,271 @@ fn the_pool_places_its_cops_at_the_spawn_slots_with_the_patrol_route_goal() {
         catalog: Catalog::new(level.id, &[(PATROL_CLASS, 6)]).unwrap(),
         allocation_serial: 0,
         asset_mode: 2,
-    };
-    assert_eq!(goals(&second), [Initial::TrafficGoal(route), look.clone()]);
-    let at: Vec<[f32; 3]> = p.cop_motions().iter().map(|m| m.1).collect();
-    assert!(at.contains(&[1000., 0., 0.]), "{at:?}");
+    });
+    // The patrol's sample: from its drawn start, the first 400 m or more
+    // from the focus (samples 600 + 100 i; the focus at 600).
+    let start = draw(0, 4) as usize % 8;
+    let sample = (0..8).map(|i| (start + i) % 8).find(|&i| i >= 4).unwrap();
+    let patrol_x = 600. + 100. * sample as f32;
+    // One advance places point 3 and the patrol (points 0-2 fail: view,
+    // AutoSpawn, heat); the nearer enters the client's world.
+    let first = p
+        .advance(&mut world, 1, 100, &c, input(0, &[focus()]))
+        .unwrap();
     assert_eq!(free_slots(&p), [point(0), point(1), point(2)]);
-    // No slot passes: the third stays empty.
+    assert_eq!(placed(&p), 2);
+    let (near, far_x) = if patrol_x < 1200. {
+        (vec![route.clone(), look.clone()], 1200.)
+    } else {
+        (vec![look.clone()], patrol_x)
+    };
+    assert_eq!(goals(&first), near);
+    let second = p
+        .advance(&mut world, 1, 100, &c, input(50, &[focus()]))
+        .unwrap();
+    assert!(second.spawned.is_some());
+    let mut at: Vec<f32> = p.cop_motions().iter().map(|m| m.1[0]).collect();
+    at.sort_by(f32::total_cmp);
+    let mut expected = vec![1200., patrol_x];
+    expected.sort_by(f32::total_cmp);
+    assert_eq!(at, expected);
+    assert!(at.contains(&far_x));
+    assert!(p.stowed.is_empty());
+    // No slot passes: nothing is placed.
     let none = p
         .advance(&mut world, 1, 100, &c, input(100, &[focus()]))
         .unwrap();
     assert!(none.spawned.is_none());
-    assert_eq!(p.cops().len(), 2);
+    assert_eq!(placed(&p), 2);
     // A heat-2 pursuit near point 2 does not open it; heat 3 does, and
-    // only within 500 m.
+    // only within 500 m (3D). Point 2 (900 m from the focus) is outside
+    // the participant view (800 m): placed, it stays stowed.
     p.set_heats(vec![([1500., 0., 0.], 2)]);
-    let low = p
-        .advance(&mut world, 1, 100, &c, input(150, &[focus()]))
+    p.advance(&mut world, 1, 100, &c, input(150, &[focus()]))
         .unwrap();
-    assert!(low.spawned.is_none());
-    p.set_heats(vec![([2001., 0., 0.], 3)]);
-    let far = p
-        .advance(&mut world, 1, 100, &c, input(200, &[focus()]))
+    assert_eq!(placed(&p), 2);
+    p.set_heats(vec![([1500., 0., 501.], 3)]);
+    p.advance(&mut world, 1, 100, &c, input(200, &[focus()]))
         .unwrap();
-    assert!(far.spawned.is_none());
-    p.set_heats(vec![([1999., 0., 0.], 3)]);
+    assert_eq!(placed(&p), 2);
+    p.set_heats(vec![([1500., 0., 499.], 3)]);
     let open = p
         .advance(&mut world, 1, 100, &c, input(250, &[focus()]))
         .unwrap();
-    assert!(open.spawned.is_some());
+    assert!(open.spawned.is_none());
     assert_eq!(free_slots(&p), [point(0), point(1)]);
+    assert_eq!(p.stowed.len(), 1);
+    assert_eq!(p.stowed[0].slot, Some(point(2)));
 }
 
-/// Police-r12 trace item 2: a cop's slot goes to the end of the free list
-/// when the cop goes (the despawn 0x144618920 pushes it back), not back to
-/// its first place; with two humans covering every open slot nothing
+/// Police-r13 spawn trace: the spawn loop 0x144618160 has no count; one
+/// update places a cop at every linked slot that passes (official world
+/// start: drag 29, E1026 27 and MRO 25 cops created at 22.8-23.6 s). With
+/// 63 linked slots, 30 of them at heat 0 (the D1-D4 census), one advance
+/// places the 30 and keeps the 33 heat-gated ones on the list, and a
+/// traffic spawn in the same advance does not hold any back. Before
+/// (police-r12 fix1) a CONSTRUCTED pool of 3 was filled one cop per
+/// advance.
+#[test]
+fn one_advance_places_every_open_slot() {
+    use nfs_content::pursuit::slots::{District, Patrol, Point, Sample};
+    let basis = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let point = |z: f32, required_heat| Point {
+        position: [600., 0., z],
+        basis,
+        required_heat,
+        auto_spawn: true,
+    };
+    let patrol = |z: f32, required_heat| Patrol {
+        local_index: 0,
+        required_heat,
+        auto_spawn: true,
+        samples: (0..8)
+            .map(|i| Sample {
+                position: [600. + 10. * i as f32, 0., z],
+                forward: [1., 0., 0.],
+            })
+            .collect(),
+    };
+    // 16 points and 14 patrols at heat 0, 33 slots at heat 7-9, all 1 km
+    // and more from the focus.
+    let points = (0..16)
+        .map(|i| point(1000. + 50. * i as f32, 0))
+        .chain((0..20).map(|i| point(-1000. - 50. * i as f32, 7 + i % 3)))
+        .collect();
+    let patrols = (0..14)
+        .map(|i| patrol(2000. + 50. * i as f32, 0))
+        .chain((0..13).map(|i| patrol(-2000. - 50. * i as f32, 8 + i % 2)))
+        .collect();
+    let slots = Arc::new(CopSlots {
+        districts: vec![District {
+            name: "constructed/gameplay".into(),
+            scene: name_key(b"constructed/gameplay").unwrap(),
+            patrol_count: 27,
+            points,
+            patrols,
+        }],
+    });
+    let (mut p, mut world, c) = cop_fixture(1);
+    // No cop before the slots (no road stand-in): the police bundle unset.
+    let police = std::mem::replace(&mut p.police, 0);
+    p.advance(&mut world, 1, 100, &c, input(0, &[focus()]))
+        .unwrap();
+    assert_eq!(p.count(), 0);
+    p.police = police;
+    p.set_cop_slots(slots);
+    assert_eq!(free_slots(&p).len(), 63);
+    let changes = p
+        .advance(&mut world, 1, 100, &c, input(1001, &[focus()]))
+        .unwrap();
+    assert!(changes.spawned.is_some(), "the traffic's spawn");
+    assert_eq!(p.count(), 1);
+    assert!(p.cops().is_empty());
+    assert_eq!(placed(&p), 30);
+    let free = free_slots(&p);
+    assert_eq!(free.len(), 33);
+    let pool = p.pool.as_ref().unwrap();
+    for slot in free {
+        let heat = match slot {
+            Slot::Point { district, index } => {
+                pool.slots.districts[district].points[index].required_heat
+            }
+            Slot::Patrol { district, index } => {
+                pool.slots.districts[district].patrols[index].required_heat
+            }
+        };
+        assert!(heat >= 7, "{slot:?}");
+    }
+}
+
+/// Police-r13 spawn trace: a point's view test is 2D (0x144607d20 reads x
+/// and z only), as the patrols' (0x14461829a-0x1446182b9): a point 300 m
+/// from the human horizontally and 300 m above it (424 m in 3D) stays
+/// empty, one 401 m away horizontally is placed; a patrol whose every
+/// sample lies inside a view stays on the free list. Before (police-r12)
+/// the point was measured in 3D and placed.
+#[test]
+fn the_view_test_is_horizontal_and_a_patrol_inside_every_view_stays() {
+    use nfs_content::pursuit::slots::{District, Patrol, Point, Sample};
+    let basis = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let point = |position| Point {
+        position,
+        basis,
+        required_heat: 0,
+        auto_spawn: true,
+    };
+    let slots = Arc::new(CopSlots {
+        districts: vec![District {
+            name: "constructed/gameplay".into(),
+            scene: name_key(b"constructed/gameplay").unwrap(),
+            patrol_count: 1,
+            points: vec![point([600., 300., 300.]), point([600., 0., 401.])],
+            patrols: vec![Patrol {
+                local_index: 0,
+                required_heat: 0,
+                auto_spawn: true,
+                samples: (0..8)
+                    .map(|i| Sample {
+                        position: [600. + 40. * i as f32, 50., 100.],
+                        forward: [1., 0., 0.],
+                    })
+                    .collect(),
+            }],
+        }],
+    });
+    let (mut p, mut world, c) = cop_fixture(1);
+    p.set_traffic_percent(0);
+    p.set_cop_slots(slots);
+    for now in [0, 50, 100] {
+        p.advance(&mut world, 1, 100, &c, input(now, &[focus()]))
+            .unwrap();
+    }
+    assert_eq!(
+        free_slots(&p),
+        [
+            Slot::Point {
+                district: 0,
+                index: 0
+            },
+            Slot::Patrol {
+                district: 0,
+                index: 0
+            }
+        ]
+    );
+    let at: Vec<[f32; 3]> = p.cop_motions().iter().map(|m| m.1).collect();
+    assert_eq!(at, [[600., 0., 401.]]);
+}
+
+/// Police-r13 scoping (module docs): the client never holds more AI cars
+/// than the official participant view sends it, 12 participants with the
+/// human's own, so 11 AI cars for one human (FITTED: at most 11 AI cars
+/// in drag, E1026 and MRO), whatever the cops placed and the traffic
+/// amount. 30 cops at slots 400-790 m from the human and three times the
+/// traffic: the live cars stay at 11 or fewer, the cops outside the view
+/// are stowed, and a cop the view takes enters. Before (police-r12) every
+/// placed cop and traffic car stayed on the client, up to the client's
+/// fixed AI pool (memory note ai-amounts-client-car-limit: about 45-50).
+#[test]
+fn the_live_ai_cars_never_exceed_the_participant_view() {
+    use nfs_content::pursuit::slots::{District, Point};
+    let basis = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let points = (0..30)
+        .map(|i| {
+            let angle = i as f32 * std::f32::consts::TAU / 30.;
+            let r = 410. + 12. * i as f32;
+            Point {
+                position: [600. + r * angle.cos(), 0., r * angle.sin()],
+                basis,
+                required_heat: 0,
+                auto_spawn: true,
+            }
+        })
+        .collect();
+    let slots = Arc::new(CopSlots {
+        districts: vec![District {
+            name: "constructed/gameplay".into(),
+            scene: name_key(b"constructed/gameplay").unwrap(),
+            patrol_count: 0,
+            points,
+            patrols: vec![],
+        }],
+    });
+    let (mut p, mut world, c) = cop_fixture(1);
+    p.set_traffic_percent(300);
+    p.set_cop_slots(slots);
+    let mut most = 0;
+    for now in (0..=120_000).step_by(50) {
+        p.advance(&mut world, 1, 100, &c, input(now, &[focus()]))
+            .unwrap();
+        assert!(
+            world.ai_count() < VIEW_PARTICIPANTS,
+            "{} AI cars at {now}",
+            world.ai_count()
+        );
+        most = most.max(world.ai_count());
+    }
+    assert_eq!(most, VIEW_PARTICIPANTS - 1);
+    assert_eq!(placed(&p), 30);
+    assert!(!p.stowed.is_empty());
+    assert!(!p.cops().is_empty());
+}
+
+/// Police-r12 trace item 2, police-r13 (TRACED 0x144618c79-0x144618cbf):
+/// a gone cop's slot goes to the end of the free list (the despawn pushes
+/// it back), not back to its first place; with a human covering it nothing
 /// refills it.
 #[test]
 fn a_gone_cops_slot_goes_to_the_end_of_the_free_list() {
     let (mut p, mut world, c) = cop_fixture(1);
     p.set_traffic_percent(0);
     p.set_cop_slots(constructed_slots());
-    p.set_heats(vec![([1500., 0., 0.], 3)]);
     for now in [0, 50, 100] {
         p.advance(&mut world, 1, 100, &c, input(now, &[focus()]))
             .unwrap();
     }
     let point = |index| Slot::Point { district: 0, index };
-    assert_eq!(free_slots(&p), [point(0), point(1)]);
+    assert_eq!(free_slots(&p), [point(0), point(1), point(2)]);
     let cop_at = |p: &Population, x: f32| {
         p.cop_motions()
             .iter()
@@ -1189,23 +1412,16 @@ fn a_gone_cops_slot_goes_to_the_end_of_the_free_list() {
             .map(|m| m.0)
             .unwrap()
     };
-    p.set_heats(vec![]);
     let watcher = Focus {
         id: 2,
         position: [1300., 0., 0.],
         ..focus()
     };
     let views = [focus(), watcher];
-    // Point 3's cop, then point 2's.
     p.set_despawnable([cop_at(&p, 1200.)].into());
     let gone = p
         .advance(&mut world, 1, 100, &c, input(150, &views))
         .unwrap();
     assert!(!gone.deleted.is_empty() && gone.spawned.is_none());
-    p.set_despawnable([cop_at(&p, 1500.)].into());
-    let gone = p
-        .advance(&mut world, 1, 100, &c, input(200, &views))
-        .unwrap();
-    assert!(!gone.deleted.is_empty() && gone.spawned.is_none());
-    assert_eq!(free_slots(&p), [point(0), point(1), point(3), point(2)]);
+    assert_eq!(free_slots(&p), [point(0), point(1), point(2), point(3)]);
 }

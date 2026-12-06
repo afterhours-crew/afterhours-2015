@@ -1198,3 +1198,44 @@ fn an_event_hold_keeps_the_participant_out_driving_and_a_reset_does_not() {
     h.listener.free_roam_presented.remove(&p);
     assert!(!h.listener.out_driving(p));
 }
+
+/// lane-cops (E1026 ep3, `pursuit::dispatch` S2): a running event's AI
+/// opponents are racers a cop may soft-chase (TRACED S2, police-r7: E1026
+/// cop 1115's grant names vehicle 2134, race 2115's opponent), and stop
+/// being racers once the human leaves the mode, so S4 releases the chase
+/// before the event's end removes their participants. Before, the
+/// dispatch manager left every event opponent out (`ai_racers` NOT
+/// MODELLED), and E1026 ep3's official pre-creation soft chase was never
+/// granted (police-r12 fix1, first run-fix1 attempt).
+#[test]
+fn a_running_events_opponents_are_soft_chase_racers_until_it_ends() {
+    let mut h = harness();
+    race(&mut h);
+    let members = h.race().ai.as_ref().unwrap().racers.members.clone();
+    assert_eq!(members.len(), 2);
+    let racers = h.listener.ai_racers(&h.listener.players);
+    for member in &members {
+        assert_eq!(
+            racers.get(&member.ids.vehicle).map(|r| r.0),
+            Some(member.ids.participant),
+            "{racers:?}"
+        );
+    }
+    h.run(4400, vec![h.checkpoint(6, 4.4)]);
+    h.run(4500, vec![h.checkpoint(7, 4.5)]);
+    h.run(4700, vec![]);
+    let outro = h.race().sequence.unwrap().1;
+    h.run(4800, vec![logic(OUTRO_READY, outro)]);
+    h.run(4900, vec![h.completed(outro)]);
+    h.run(5100, vec![]);
+    h.run(5200, vec![h.leave()]);
+    assert!(
+        h.listener.event_state.entries[&h.participant]
+            .race
+            .is_none()
+    );
+    let racers = h.listener.ai_racers(&h.listener.players);
+    for member in &members {
+        assert!(!racers.contains_key(&member.ids.vehicle), "{racers:?}");
+    }
+}

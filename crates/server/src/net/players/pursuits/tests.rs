@@ -1091,90 +1091,17 @@ fn a_cop_the_chase_drops_loses_the_escape_modes_hold() {
     assert_eq!(listener.pursuit_cop_entry(near).unwrap().holds, 1);
 }
 
-/// police-r12 trace item 3 (the vehicle-loss removal, mode 6328 rows
-/// 128233, 140708, 142330, 144429 and 145043): a chasing cop the escape
-/// mode holds loses its car 400 m from every human (actor and car deleted
-/// with its Cops `s12 m1`, participant kept), and the pursuit's
-/// ChaseInterface drops it for having no vehicle in the same tick, which
-/// releases the mode's hold. The single chasing cop is the one the
-/// ChaseInterface's distance rule never drops (the last non-excess cop).
-/// Before police-r12 the mode's hold kept S6 from it, so it chased on
-/// from any distance (`pursuit_despawnable_cops` empty).
+/// lane-cops (drag ep4 from +581.5 s): a chasing cop the escape mode holds
+/// keeps its car 400 m and more from every human (TRACED: the despawn
+/// 0x144618920 skips a cop with holds; official 8146 stayed in the mode
+/// 426-441 m from the racer at +582-+586 s and 416-419 m at +612-+616 s,
+/// `grounding/police/poses/drag-ep4.tsv`, and left only at its
+/// ChaseInterface drop at +775.4). Its hold goes at the drop, and then S6
+/// takes it. Before (police-r12) a CONSTRUCTED vehicle-loss removal took
+/// it once its car crossed out from within 400 m: run-fix1's 745 departed
+/// at +581.5 and the third cooldown came 112.8 s early.
 #[test]
-fn a_held_chasing_cop_400_m_from_every_human_loses_its_car_and_leaves_the_chase() {
-    let (mut listener, content, pursued, cops) = hosted(1);
-    let cop = cops[0];
-    listener
-        .players
-        .create_actor(HOST_SELECTOR as u8, 100, pursued)
-        .unwrap();
-    let (_, at, _) = listener
-        .traffic_population
-        .as_ref()
-        .unwrap()
-        .cop_motions()
-        .into_iter()
-        .find(|(c, ..)| *c == cop)
-        .unwrap();
-    let racer = [at[0] + 5., at[1], at[2]];
-    listener.pursuit.focus = Some(vec![crate::traffic_content::population::Focus {
-        id: pursued,
-        position: racer,
-        velocity: [0.; 3],
-        forward: [1., 0., 0.],
-    }]);
-    trigger_after_smashes(&mut listener, 1_000, cop, pursued, 4);
-    listener.advance_pursuit(1_050).unwrap();
-    assert!(session(&listener).chasing().contains(&cop));
-    assert_eq!(listener.pursuit_cop_entry(cop).unwrap().holds, 1);
-    // 399 m: kept.
-    let close = [racer[0] + 399., racer[1], racer[2]];
-    assert!(
-        listener
-            .pursuit_despawnable_cops(&[(cop, close)], &[racer])
-            .is_empty()
-    );
-    let away = [racer[0] + 400., racer[1], racer[2]];
-    let mut traffic = listener.traffic_population.take().unwrap();
-    crate::traffic_content::population::tests::place_cop(&mut traffic, cop, away);
-    listener.traffic_population = Some(traffic);
-    for t in (1_100..=1_500).step_by(50) {
-        listener.advance_pursuit(t).unwrap();
-    }
-    assert!(session(&listener).chasing().contains(&cop), "distance drop");
-    let lost = listener.pursuit_despawnable_cops(&[(cop, away)], &[racer]);
-    assert_eq!(lost, BTreeSet::from([cop]));
-    let held = listener.pursuit_held_cops();
-    assert!(held.contains(&cop));
-    let key = listener
-        .traffic_population
-        .as_ref()
-        .unwrap()
-        .cop_key(cop)
-        .unwrap();
-    let ids = listener
-        .players
-        .ai_ids(HOST_SELECTOR as u8, 100, key)
-        .unwrap();
-    let deleted = far_traffic_step(&mut listener, &content, held, lost, 200_000);
-    assert!(deleted.contains(&ids.vehicle) && deleted.contains(&ids.actor));
-    assert!(!deleted.contains(&cop));
-    listener.advance_pursuit(1_550).unwrap();
-    assert!(!session(&listener).chasing().contains(&cop), "not dropped");
-    assert!(session(&listener).left().contains(&cop));
-    assert_eq!(listener.pursuit_cop_entry(cop), None);
-    assert!(listener.pursuit_held_cops().contains(&cop));
-    assert!(listener.players.objects().get(cop).is_some());
-}
-
-/// The vehicle-loss removal takes a cop whose car crossed out from
-/// within 400 m (every official case did): a moded cop first seen 400 m or
-/// more from every human (a replayed report's stand-in joining from a
-/// parked place, police-r12 run2) keeps its car until it has come within
-/// 400 m and left again. Before (police-r12 run2's code) it lost its car at
-/// once.
-#[test]
-fn a_moded_cop_loses_its_car_only_after_crossing_out_from_within_400_m() {
+fn a_held_chasing_cop_past_400_m_keeps_its_car_until_the_drop() {
     let (mut listener, _, pursued, cops) = hosted(1);
     let cop = cops[0];
     listener
@@ -1199,26 +1126,18 @@ fn a_moded_cop_loses_its_car_only_after_crossing_out_from_within_400_m() {
     trigger_after_smashes(&mut listener, 1_000, cop, pursued, 4);
     listener.advance_pursuit(1_050).unwrap();
     assert!(session(&listener).chasing().contains(&cop));
-    let far = [racer[0] + 900., racer[1], racer[2]];
+    assert_eq!(listener.pursuit_cop_entry(cop).unwrap().holds, 1);
     let close = [racer[0] + 100., racer[1], racer[2]];
-    let none = BTreeSet::new();
-    assert_eq!(
-        listener.pursuit_despawnable_cops(&[(cop, far)], &[racer]),
-        none,
-        "first seen far"
-    );
-    assert_eq!(
-        listener.pursuit_despawnable_cops(&[(cop, far)], &[racer]),
-        none
-    );
-    assert_eq!(
-        listener.pursuit_despawnable_cops(&[(cop, close)], &[racer]),
-        none
-    );
-    assert_eq!(
-        listener.pursuit_despawnable_cops(&[(cop, far)], &[racer]),
-        BTreeSet::from([cop])
-    );
+    let away = [racer[0] + 441., racer[1], racer[2]];
+    for at in [close, away, away, close, away] {
+        assert!(
+            listener
+                .pursuit_despawnable_cops(&[(cop, at)], &[racer])
+                .is_empty(),
+            "a held cop is never despawned"
+        );
+    }
+    assert_eq!(listener.pursuit_cop_entry(cop).unwrap().holds, 1);
 }
 
 /// A surrendered pursuit's fine leaves the bank (TRACED: E1026 ep4's

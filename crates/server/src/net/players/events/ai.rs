@@ -119,6 +119,17 @@ pub(super) fn append(out: &mut Out, changes: GoalChanges) {
 }
 
 impl State {
+    /// The racers of the events still running (their grids' members; a
+    /// left event's outro racers are in `teardowns`, not here).
+    pub(in crate::net::players) fn running_racers(
+        &self,
+    ) -> impl Iterator<Item = &crate::event_ai::Member> + '_ {
+        self.entries
+            .values()
+            .filter_map(|e| e.race.as_ref()?.ai.as_ref())
+            .flat_map(|grid| &grid.racers.members)
+    }
+
     /// Event cars remain racers in the location service throughout the intro,
     /// race and outro. Adoption removes a member here as it enters the roaming
     /// population, so the two sources never publish the same participant twice.
