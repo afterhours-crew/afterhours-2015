@@ -153,7 +153,8 @@ pub struct Population {
     traffic_percent: u16,
     /// The vehicle bundle whose cars are cops ([`POLICE_BUNDLE`]).
     police: u32,
-    /// Cops a live pursuit names: never despawned ([`Self::hold_cops`]).
+    /// Cops a live pursuit names: a despawn takes only their car and actor
+    /// ([`Self::hold_cops`]).
     held: BTreeSet<u16>,
     /// Cops the dispatch manager's S6 rule despawns at the next advance
     /// ([`Self::set_despawnable`]).

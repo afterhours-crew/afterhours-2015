@@ -950,13 +950,14 @@ fn a_join_below_the_cop_limit_is_fined_cop_join() {
 }
 
 /// A cop that joined after the plb (named only by a CopMap) and that the
-/// ChaseInterface dropped is released from the hold, so the traffic may
-/// retire it (officially a dropped cop's actor and vehicle are deleted
-/// later: drag ep4 4355 +71.495 -> +75.796). The creation's cop, which
-/// the plb and the mode name for good, stays held: CONSTRUCTED, a
-/// DIVERGENCE (officially drag ep4's creation cop 4046 lost its vehicle
-/// 24.6 s after its drop and kept only its participant, which our
-/// retirement cannot do; [`Lane::held`]). Before police-r8 fix0 the
+/// ChaseInterface dropped is released from the hold, so the traffic
+/// retires it whole (officially a dropped cop's actor and vehicle are
+/// deleted later, drag ep4 4355 +71.495 -> +75.796, and its participant
+/// with the mode: the remaining DIVERGENCE of [`Lane::held`]). The
+/// creation's cop, which the plb and the mode name for good, stays held,
+/// so a despawn takes only its car and actor, as officially for drag
+/// ep4's creation cop 4046 (vehicle gone 24.6 s after its drop, its
+/// participant kept; `Population::hold_cops`). Before police-r8 fix0 the
 /// dropped cop stayed held for the rest of the pursuit (review
 /// police-r8-0).
 #[test]
