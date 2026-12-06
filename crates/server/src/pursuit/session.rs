@@ -103,7 +103,8 @@
 //! drops that are not the ChaseInterface's (four of the 21 official drops
 //! fit no rule, [`super::chase`]). The police vehicles and their goals
 //! are the caller's (`net::players::pursuits`). The selector 46 method 4
-//! calls are taken and dropped ([`Taken::NotModelled`]).
+//! calls set the TargetVisibility's spotter ([`Report::Spotter`], TRACED
+//! 0x144634140, lane-sight); a null reference clears it.
 use super::bust::{self, Meter};
 use super::chase::{self, Chase};
 use super::host::{Effect, Host, Offence, Report};
@@ -233,8 +234,6 @@ pub enum ClientInput {
 pub enum Taken {
     /// A host report ([`Report`]) applied with this effect.
     Report(Effect),
-    /// Selector 46 method 4: meaning untraced, dropped.
-    NotModelled,
     /// The client's mode call after the end: the mode was deleted.
     Deleted,
     /// A mode call before the end: nothing follows from it.
@@ -321,7 +320,10 @@ impl Session {
             start.remembered,
             start.active,
         )?;
-        let host = Host::new(pursuit, start.timings)?;
+        let mut host = Host::new(pursuit, start.timings)?;
+        // The creation cop is in the TargetVisibility map from the mode's
+        // creation (field 53, module docs).
+        host.list(start.cop)?;
         let mut session = Self {
             host,
             pursued: start.pursued,
@@ -368,6 +370,13 @@ impl Session {
     /// The re-spot's geometry for the next frames ([`Host::set_geometry`]).
     pub fn set_spot_geometry(&mut self, racer_speed: f32, distances: BTreeMap<u16, f32>) {
         self.host.set_geometry(racer_speed, distances);
+    }
+    /// The cops upside down in this frame ([`Host::set_upside_down`]) and
+    /// the racer's distance to the nearest blocking roadblock
+    /// ([`Host::set_roadblock_distance`]).
+    pub fn set_lost_sight_inputs(&mut self, upside_down: BTreeSet<u16>, roadblock: Option<f32>) {
+        self.host.set_upside_down(upside_down);
+        self.host.set_roadblock_distance(roadblock);
     }
     pub fn pursuit(&self) -> &Pursuit {
         self.host.pursuit()
@@ -569,14 +578,11 @@ impl Session {
             return Ok(Taken::Completed);
         }
         let report = match input {
-            // A cop the ChaseInterface dropped no longer counts as seeing
-            // (INFERRED from drag ep4: 4046 dropped at +36.993 reports
-            // method 2 at +37.044 and nothing after, and the pursuit still
-            // cools down at +390.796, so the host ignored that report).
-            ClientInput::Visibility {
-                method: 2,
-                participant,
-            } if self.left.contains(&participant) => return Ok(Taken::Ignored),
+            // A cop the ChaseInterface dropped is out of the TargetVisibility
+            // map (the host's method 1), so its later reports change nothing
+            // (TRACED, `Effect::NotListed`; drag ep4: 4046 dropped at +36.993
+            // reports method 2 at +37.044 and the pursuit still cools down
+            // at +390.796).
             ClientInput::Visibility {
                 method: 2,
                 participant,
@@ -585,7 +591,12 @@ impl Session {
                 method: 3,
                 participant,
             } => Report::CopLost(participant),
-            ClientInput::Visibility { method: 4, .. } => return Ok(Taken::NotModelled),
+            // The spotter (TRACED 0x144634140): the participant, or the
+            // null reference (0) that clears it.
+            ClientInput::Visibility {
+                method: 4,
+                participant,
+            } => Report::Spotter((participant != 0).then_some(participant)),
             ClientInput::IllegalActivity { selector: 1 } => Report::Offence(Offence::ObjectSmash),
             ClientInput::IllegalActivity { selector: 4 } => Report::Offence(Offence::CopSmash),
             ClientInput::IllegalActivity { selector: 8 } => {
@@ -647,6 +658,7 @@ impl Session {
             frame.inputs.push(taken);
         }
         if !self.mode_deleted {
+            self.host.set_chasing(&self.chasing);
             let outputs = self.host.advance(now)?;
             self.mapped(now, outputs, &mut frame);
         }
@@ -776,6 +788,9 @@ impl Session {
         }
         let pursuit = self.host.pursuit();
         frame.cop_join = self.chasing.len() < chase::cop_limit(&pursuit.rules, pursuit.heat());
+        // The host's TargetVisibility method 0 at the join (drag ep4 4355,
+        // row 75591): the map takes the cop (module docs of `host`).
+        self.host.list(cop)?;
         self.chasing.insert(cop);
         frame.carriers.push((now, Carrier::CopMap(self.cop_map())));
         frame.carriers.push((
@@ -787,6 +802,13 @@ impl Session {
             },
         ));
         Ok(frame)
+    }
+
+    /// The TargetVisibility map takes `cop` without a join (the host's
+    /// method 0, [`Host::list`]), for tests that stand a reporting cop in.
+    #[cfg(test)]
+    pub(crate) fn list_cop(&mut self, cop: u16) -> Result<(), Refused> {
+        self.host.list(cop)
     }
 
     /// The cops the ChaseInterface dropped in this pursuit.

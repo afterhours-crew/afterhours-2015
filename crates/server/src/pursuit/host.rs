@@ -64,61 +64,89 @@
 //!   below (uplifts) and MRO ep3 210 below (its 275 spotted total is
 //!   topped up to 500 as officially; the uplifts remain): those three
 //!   fixtures cannot match an exact `total_fine` with this host.
-//! - Visibility: the client reports each cop that starts (TargetVisibility
-//!   selector 46 method 2) or stops (method 3) seeing the racer. The
-//!   cooldown starts `TimeHiddenUntilCooldown` (4.0 s) after no cop sees the
-//!   racer, and never earlier than `TimeBeforeCooldownAllowed +
-//!   TimeHiddenUntilCooldown` (9.0 s) after the mode's creation. Of the 42
-//!   official cooldowns, 33 come 0.0-0.4 s (one 0.58 s) after that
-//!   prediction, nine of them on the creation bound (9.0-9.1 s after
-//!   creation), and three 0.35-2.8 s early. Drag ep4's cops 4046 and 5391
-//!   send a method 2 and then nothing for 350 s; taken as removed at that
-//!   report, five of its six cooldowns come 0.10-0.23 s after the
-//!   prediction and one 3.8 s early. The early ones fit the host removing
-//!   a cop itself when it despawns or crashes ([`Report::CopRemoved`], its
-//!   own decision). The hidden time counts from the activation at the
-//!   earliest: UNTRACED choice; none of the 24 decoded activations came
-//!   more than 0.5 s after creation with no cop seeing (the ignored-prompt
-//!   ones all had one), so none separates it from counting from creation;
-//!   it keeps a late activation from cooling down in its own frame. Method 4 of the same selector (drag
-//!   ep4 four calls, E1026 mode 985 two) names a participant that is not
-//!   the chased racer and then the null reference; its meaning is not
-//!   traced and no [`Report`] carries it (NOT MODELLED).
-//! - Re-spot (TRACED, police-r13 review: the cooldown state's update
-//!   0x14466cfa0 (frame time in xmm1) to 0x14466d40a, per cop 0x14466d640
-//!   tail-calling
-//!   0x14466d530; content `TargetSpot`). Each host update during cooldown
-//!   takes the racer's speed `v` (its vehicle's velocity length) and
-//!   `k = clamp((v - TargetSpotLowSpeed) / (TargetSpotHighSpeed -
-//!   TargetSpotLowSpeed), 0, 1)`; the spot distances are
-//!   `MinD = lerp(MinDistanceAtLowSpeed, MinDistanceAtHighSpeed, k)` and
-//!   `MaxD = lerp(MaxDistanceAtLowSpeed, MaxDistanceAtHighSpeed, k)` (the
-//!   EngineOff pair below LowSpeed with the engine off). Per cop record:
-//!   `d` = the 3D distance from the cop's car to the racer's car,
-//!   `c = 1 - clamp((d - MinD) / (MaxD - MinD), 0, 1)`; the cop sees when
-//!   it is in the TargetVisibility's visible list (its last client report
-//!   is method 2, 0x14462e320 state 2) and `d <= MaxD`; its spotted time
-//!   grows by the frame time while it sees and shrinks by it while not,
-//!   kept in `[0, MaxSpottedTime]`; it has spotted once
-//!   `time / (MinSpottedTime * c + MaxSpottedTime * (1 - c)) >= 1`, and
-//!   the first cop that has spotted re-spots the pursuit (0x14466d363:
-//!   `[rbx+0x343]`, then 0x14466d40a). On the official poses and reports
-//!   (research `police-r13f/respot/respot.py`) this puts all ten official
-//!   re-spots 0.03-0.45 s early (drag ep2 52.202, drag ep3 32.9, 44.002,
-//!   65.793, 90.402, drag ep4 392.796, 591.701, 824.102, 939.303 and
-//!   957.801, the last two contradicting the old MinSpottedTime rule) and
-//!   none in the five cooldowns that end in an outcome. INFERRED: the
-//!   engine flag (0x1441c86f0) reads as engine on for a driven racer (the
-//!   client does not report it; taken as on); the records start at zero at
-//!   each cooldown (no difference in the fit). CONSTRUCTED: a cop the
-//!   caller gives no distance for counts as close (`c = 1`, seeing by its
-//!   report alone). NOT MODELLED: the immediate re-spot through the
-//!   TargetVisibility entity's `+0x1c8` entity (0x14466d1d3-0x14466d2f9),
-//!   whose writer is not traced; no official re-spot needs it. Before
-//!   (police-r13 integ) seeing time accumulated to `MinSpottedTime` alone,
-//!   up to 2.9 s early: busted's first re-spot came at +32.6 against
-//!   +32.9, which let a Speeding at +32.7 through that the official
-//!   cooldown refuses.
+//! - Lost sight (TRACED, lane-sight: the escape state's update 0x14466c3e0,
+//!   run every host frame from 0x14466af70 once the pursued racer entered
+//!   the escape state, `+0x338` set at 0x144667694; the racer is on the
+//!   CopMap from the creation). The client reports each cop that starts
+//!   (TargetVisibility selector 46 method 2, 0x144634230) or stops
+//!   (method 3, 0x144630e30) seeing the racer; both handlers only change
+//!   the state of a cop already in the ServerTargetVisibilityEntity's map
+//!   (`+0x1e0`, states 0 added, 1 lost, 2 sees, reader 0x14462e320), so a
+//!   report on any other cop is ignored ([`Effect::NotListed`]). The map
+//!   takes a cop when it joins (the host's method 0, drag ep4 4355 at row
+//!   75591) and the creation cop with the mode (field 53), and loses it at
+//!   the host's method 1 (a ChaseInterface drop, [`Report::CopRemoved`]);
+//!   a cooldown keeps it. Method 4 (0x144634140) sets or clears the
+//!   entity's `+0x1c8` participant, the spotter ([`Report::Spotter`]).
+//!   Per frame, with the frame time `dt`, the hidden time `+0x348` (from
+//!   `TimeHiddenUntilCooldown`, ctor 0x14465fd3d) is put back to
+//!   `TimeHiddenUntilCooldown` when any of these holds, and otherwise
+//!   falls by `dt`, not below 0:
+//!   1. the allowed time `+0x34c` (from `TimeBeforeCooldownAllowed`) is
+//!      still above 0; it falls by `dt` in that frame;
+//!   2. the racer is within `CooldownVisibleRadiusToRoadblocks` of a
+//!      deployed Static, SuperStatic or Staggered roadblock (the entity's
+//!      `+0x214`, 0x144637724 from the RoadblockManager's 0x14474b800);
+//!   3. a spotter is set and has not crashed;
+//!   4. the nearest chasing cop that has not crashed is nearer than
+//!      `CooldownDistThreshold` (0x144663f10 over the escape state's
+//!      participants, the CopMap), while no cop has reported yet or a cop
+//!      that has not crashed sees the racer.
+//!
+//!   The cooldown starts when the hidden time is 0 after the frame
+//!   (0x14466afe9 -> 0x14466b00f). "Crashed" is the CopCrashDetector's
+//!   flag (map `+0x68`, byte `+0x2c`, set at 0x144607f1b): its update
+//!   0x1446161a0 counts the time a cop's up axis points below
+//!   `cosf(160 degrees)` (0x4032b8c3) and sets the flag once that reaches
+//!   `CrashDetectTime`; it resets the count otherwise and never clears the
+//!   flag. The roadblock collision handler's call 0x144633f60 also sets it
+//!   (NOT MODELLED: the handler has no traced caller, §11.38). Before
+//!   (police-r13) the cooldown came `TimeHiddenUntilCooldown` after the
+//!   last seeing cop's method 3 and not before creation + 9 s, every cop's
+//!   report counting except a dropped one's.
+//!   CONSTRUCTED: the machine cools down only while active; a hidden time
+//!   run out while spotted waits for the activation (no official episode
+//!   has one). A chasing cop the caller gives no distance for counts as
+//!   near. The flag is kept for every cop the caller gives a pose for
+//!   (INFERRED: which cops the detector's map holds is not traced).
+//! - Re-spot (TRACED, police-r13 review and lane-sight: the cooldown
+//!   state's update 0x14466cfa0 (frame time in xmm1) to 0x14466d40a, per
+//!   cop 0x14466d640 tail-calling 0x14466d530; content `TargetSpot`). Each
+//!   host update during cooldown takes the racer's speed `v` (its vehicle's
+//!   velocity length) and `k = clamp((v - TargetSpotLowSpeed) /
+//!   (TargetSpotHighSpeed - TargetSpotLowSpeed), 0, 1)`; the spot
+//!   distances are `MinD = lerp(MinDistanceAtLowSpeed,
+//!   MinDistanceAtHighSpeed, k)` and `MaxD = lerp(MaxDistanceAtLowSpeed,
+//!   MaxDistanceAtHighSpeed, k)` (the EngineOff pair below LowSpeed with
+//!   the engine off). Per cop record: `d` = the 3D distance from the cop's
+//!   car to the racer's car, `c = 1 - clamp((d - MinD) / (MaxD - MinD), 0,
+//!   1)`; the cop sees when it has not crashed (0x14466d6ad), is in the
+//!   TargetVisibility's visible list (its last client report is method 2)
+//!   and `d <= MaxD`; its spotted time grows by the frame time while it
+//!   sees and shrinks by it while not, kept in `[0, MaxSpottedTime]`; it
+//!   has spotted once `time / (MinSpottedTime * c + MaxSpottedTime * (1 -
+//!   c)) >= 1`, and the first cop that has spotted re-spots the pursuit
+//!   (0x14466d363: `[rbx+0x343]`, then 0x14466d40a). Two more records come
+//!   first (lane-sight): a spotter with a car re-spots the pursuit at once
+//!   (0x14466d1d3-0x14466d304: `[rbx+0x343] = 1` when `+0x1c8` names a
+//!   participant with a vehicle, the immediate path), and the roadblock
+//!   record (0x14466d860 at 0x14466d2ca) sees while the racer is within
+//!   `VisibleRadiusToRoadblocks` of a blocking roadblock at that
+//!   roadblock's distance and re-spots once its own spotted time is full
+//!   (`[rbx+0x2c0]`, its flag). On the official poses and reports
+//!   (research `police-r13f/respot/respot.py`) the per-cop records put all
+//!   ten official re-spots 0.03-0.45 s early (drag ep2 52.202, drag ep3
+//!   32.9, 44.002, 65.793, 90.402, drag ep4 392.796, 591.701, 824.102,
+//!   939.303 and 957.801) and none in the five cooldowns that end in an
+//!   outcome. INFERRED: the engine flag (0x1441c86f0) reads as engine on
+//!   for a driven racer (the client does not report it; taken as on); the
+//!   records start at zero at each cooldown (no difference in the fit).
+//!   CONSTRUCTED: a cop the caller gives no distance for counts as close
+//!   (`c = 1`, seeing by its report alone).
+//! - Frames: the escape and cooldown updates run once per host frame, on
+//!   the reports applied since the last one ([`Host::advance`] at a later
+//!   time than the last frame); [`Host::report`] only changes the reported
+//!   state (and runs the machine's own timed outputs).
 //! - Surrender: the client's request (LOGIC entity 2 event 3762967).
 //!
 //! NOT decided here (no client report precedes them; they follow the host's
@@ -134,6 +162,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Bound on the cops one pursuit tracks (the official episodes name at most
 /// a few dozen; drag ep4 has 53 patrol goals).
 pub const MAX_COPS: usize = 64;
+
+/// The crash detector's angle: 160 degrees (0x4032b8c3 at 0x1422b9fd8,
+/// passed to the `cosf` thunk 0x144854088).
+pub const CRASH_ANGLE: u32 = 0x4032_b8c3;
 
 /// A client offence report on the pursuit's `illegalactivityplb`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,8 +197,12 @@ pub enum Report {
     CopSees(u16),
     /// TargetVisibility method 3 naming this cop participant.
     CopLost(u16),
-    /// The host despawned or lost this cop (its own decision).
+    /// The host removed this cop from the TargetVisibility map (its method
+    /// 1: a ChaseInterface drop, a despawn; its own decision).
     CopRemoved(u16),
+    /// TargetVisibility method 4: the participant it names, or `None` for
+    /// the null reference (the entity's `+0x1c8`, module docs).
+    Spotter(Option<u16>),
     /// An offence the racer's limiter already passed (module docs: the
     /// host applies no FineLimit of its own).
     Offence(Offence),
@@ -181,6 +217,28 @@ pub enum Effect {
     /// An offence during cooldown or after the end: no fine (official: 7
     /// reports, none fined).
     Inactive,
+    /// A visibility report on a cop the TargetVisibility map does not hold:
+    /// the handler finds no entry and changes nothing (module docs).
+    NotListed,
+}
+
+/// A cop's state in the TargetVisibility map (`+0x28` of its entry).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Sight {
+    /// 0: added, nothing reported yet.
+    Added,
+    /// 1: method 3.
+    Lost,
+    /// 2: method 2.
+    Sees,
+}
+
+/// The crash detector's record of one cop (map `+0x68` entry: `+0x28` the
+/// time upside down, `+0x2c` the flag).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Crash {
+    upside_down: f32,
+    crashed: bool,
 }
 
 /// One pursuit and the client reports that drive it.
@@ -188,44 +246,74 @@ pub enum Effect {
 pub struct Host {
     pursuit: Pursuit,
     timings: EscapeTimings,
+    /// The TargetVisibility map (module docs).
+    listed: BTreeMap<u16, Sight>,
+    /// Its cops in state 2 (the visible list, 0x14462e320).
     seeing: BTreeSet<u16>,
-    /// When no cop last saw the racer (the creation until a cop reports).
-    hidden_since: f64,
+    /// The entity's `+0x1c8` (method 4).
+    spotter: Option<u16>,
+    /// The escape state's participants besides the racer (the CopMap), as
+    /// the caller last gave them ([`Self::set_chasing`]).
+    chasing: BTreeSet<u16>,
+    /// The escape state's hidden time `+0x348` and allowed time `+0x34c`.
+    hidden: f32,
+    allowed: f32,
     /// Whether the pursuit was in cooldown at the last clock step: the
     /// spotted times restart on every change.
     cooling: bool,
-    /// The racer's speed (m/s) and each cop's distance from the racer (m)
-    /// the caller last gave ([`Self::set_geometry`]).
+    /// The racer's speed (m/s), each cop's distance from the racer (m), the
+    /// cops upside down and the racer's distance to the nearest blocking
+    /// roadblock, as the caller last gave them ([`Self::set_geometry`],
+    /// [`Self::set_upside_down`], [`Self::set_roadblock_distance`]).
     racer_speed: f32,
     distances: BTreeMap<u16, f32>,
+    upside_down: BTreeSet<u16>,
+    roadblock: Option<f32>,
+    /// The crash detector's records.
+    crashes: BTreeMap<u16, Crash>,
     /// Each cop's spotted time in the current cooldown (0x14466d530's
-    /// record `+0xc`), and when they were last run.
+    /// record `+0xc`), and the roadblock record's.
     spotted: BTreeMap<u16, f32>,
-    spot_clock: f64,
+    roadblock_spotted: f32,
+    /// The last host frame.
+    frame_clock: f64,
 }
 
 impl Host {
     pub fn new(pursuit: Pursuit, timings: EscapeTimings) -> Result<Self, Refused> {
+        let l = timings.lost_sight;
         let floats = [
             timings.time_hidden_until_cooldown,
             timings.time_before_cooldown_allowed,
             timings.min_spotted_time,
+            l.cooldown_dist_threshold,
+            l.cooldown_visible_radius_to_roadblocks,
+            l.visible_radius_to_roadblocks,
+            l.crash_detect_time,
         ];
         if floats.iter().any(|v| !v.is_finite() || *v < 0.0) {
             return Err(Refused::Range);
         }
-        let hidden_since = pursuit.created();
+        let created = pursuit.created();
         let cooling = pursuit.state() == State::Cooldown;
         Ok(Self {
+            hidden: timings.time_hidden_until_cooldown,
+            allowed: timings.time_before_cooldown_allowed,
             pursuit,
             timings,
+            listed: BTreeMap::new(),
             seeing: BTreeSet::new(),
-            hidden_since,
+            spotter: None,
+            chasing: BTreeSet::new(),
             cooling,
             racer_speed: 0.0,
             distances: BTreeMap::new(),
+            upside_down: BTreeSet::new(),
+            roadblock: None,
+            crashes: BTreeMap::new(),
             spotted: BTreeMap::new(),
-            spot_clock: hidden_since,
+            roadblock_spotted: 0.0,
+            frame_clock: created,
         })
     }
 
@@ -241,8 +329,36 @@ impl Host {
     pub fn pursuit_mut(&mut self) -> &mut Pursuit {
         &mut self.pursuit
     }
+    /// The cops whose last report is method 2 (the visible list).
     pub fn seeing(&self) -> &BTreeSet<u16> {
         &self.seeing
+    }
+    /// The TargetVisibility map's cops and their states.
+    pub fn listed(&self) -> &BTreeMap<u16, Sight> {
+        &self.listed
+    }
+    /// The hidden time left (module docs).
+    pub fn hidden(&self) -> f32 {
+        self.hidden
+    }
+    /// Whether the crash detector flagged this cop.
+    pub fn crashed(&self, cop: u16) -> bool {
+        self.crashes.get(&cop).is_some_and(|c| c.crashed)
+    }
+    /// The TargetVisibility map takes a cop (the host's method 0 when it
+    /// joins, or the creation cop with the mode): state 0 (module docs). A
+    /// cop it already holds keeps its state.
+    pub fn list(&mut self, cop: u16) -> Result<(), Refused> {
+        if !self.listed.contains_key(&cop) && self.listed.len() >= MAX_COPS {
+            return Err(Refused::Bound);
+        }
+        self.listed.entry(cop).or_insert(Sight::Added);
+        Ok(())
+    }
+    /// The escape state's participants besides the racer (the CopMap), for
+    /// the frames that follow.
+    pub fn set_chasing(&mut self, chasing: &BTreeSet<u16>) {
+        self.chasing = chasing.iter().copied().take(MAX_COPS).collect();
     }
     /// The target-spot geometry for the clock steps that follow (module
     /// docs): the racer's speed in m/s and each cop's 3D distance from the
@@ -255,26 +371,19 @@ impl Host {
         };
         self.distances = distances;
     }
-
-    /// When the cooldown falls due while active and unseen: the hidden time
-    /// counts from the activation at the earliest (module docs).
-    fn lost_sight_due(&self) -> Option<f64> {
-        if self.pursuit.state() != State::Active || !self.seeing.is_empty() {
-            return None;
-        }
-        let hidden = f64::from(self.timings.time_hidden_until_cooldown);
-        let allowed = f64::from(self.timings.time_before_cooldown_allowed);
-        let start = self
-            .pursuit
-            .activated()
-            .map_or(self.hidden_since, |a| a.max(self.hidden_since));
-        Some((start + hidden).max(self.pursuit.created() + allowed + hidden))
+    /// The cops whose up axis points below `cosf(160 degrees)` in this
+    /// frame (the crash detector's test, module docs).
+    pub fn set_upside_down(&mut self, cops: BTreeSet<u16>) {
+        self.upside_down = cops;
     }
-    /// Run the cops' spotted times to `now` (module docs, TRACED
-    /// 0x14466d530 and 0x14466d640): whether a cop has spotted the racer.
-    fn spot(&mut self, now: f64) -> bool {
-        let dt = (now - self.spot_clock).max(0.0) as f32;
-        self.spot_clock = now;
+    /// The racer's distance to the nearest deployed Static, SuperStatic or
+    /// Staggered roadblock (0x14474b800; `None` for none).
+    pub fn set_roadblock_distance(&mut self, distance: Option<f32>) {
+        self.roadblock = distance.filter(|d| d.is_finite());
+    }
+
+    /// The spot distances of the racer's speed (0x14466d0d2-0x14466d174).
+    fn spot_distances(&self) -> (f32, f32, f32, f32) {
         let s = self.timings.target_spot;
         // INFERRED: the racer's engine runs (module docs).
         let engine_on = true;
@@ -293,63 +402,155 @@ impl Host {
         } else {
             (s.min_spotted_time_engine_off, s.max_spotted_time_engine_off)
         };
+        (min_d, max_d, min_t, max_t)
+    }
+
+    /// One spotted-time record (0x14466d530): its new time and whether it
+    /// has spotted.
+    fn record(time: f32, dt: f32, seen: bool, close: f32, min_t: f32, max_t: f32) -> (f32, bool) {
+        let required = min_t * close + (1.0 - close) * max_t;
+        let time = if seen { time + dt } else { time - dt }.clamp(0.0, max_t);
+        // A ratio that is not a number reads as 0 (0x14466d5dc).
+        let ratio = time / required;
+        (time, ratio > 0.0 && ratio.min(1.0) >= 1.0)
+    }
+    /// Closeness `1 - clamp((d - MinD) / (MaxD - MinD), 0, 1)`.
+    fn closeness(d: f32, min_d: f32, max_d: f32) -> f32 {
+        let f = (d - min_d) / (max_d - min_d);
+        let f = if f > 0.0 { f.min(1.0) } else { 0.0 };
+        1.0 - f
+    }
+
+    /// The cooldown update's records for one frame of `dt` (module docs,
+    /// TRACED 0x14466cfa0): whether the pursuit re-spots.
+    fn spot(&mut self, dt: f32) -> bool {
+        let (min_d, max_d, min_t, max_t) = self.spot_distances();
+        // The immediate path: a spotter with a car (0x14466d1d3).
+        let immediate = self
+            .spotter
+            .is_some_and(|s| self.distances.get(&s).is_some_and(|d| d.is_finite()));
+        // The roadblock record (0x14466d860): seeing within the radius, at
+        // the roadblock's distance.
+        let radius = self.timings.lost_sight.visible_radius_to_roadblocks;
+        let (seen, close) = match self.roadblock {
+            Some(d) => (radius >= d, Self::closeness(d, min_d, max_d)),
+            // FLT_MAX: never within the radius, not close.
+            None => (false, 0.0),
+        };
+        let (time, by_roadblock) =
+            Self::record(self.roadblock_spotted, dt, seen, close, min_t, max_t);
+        self.roadblock_spotted = time;
         let cops: BTreeSet<u16> = self
             .seeing
             .iter()
             .chain(self.spotted.keys())
             .copied()
             .collect();
-        let mut due = false;
+        let mut due = immediate || by_roadblock;
         for cop in cops {
-            let reported = self.seeing.contains(&cop);
+            let reported = self.seeing.contains(&cop) && !self.crashed(cop);
             let (seen, close) = match self.distances.get(&cop).copied() {
                 Some(d) if d.is_finite() => {
-                    let f = (d - min_d) / (max_d - min_d);
-                    let f = if f > 0.0 { f.min(1.0) } else { 0.0 };
-                    (reported && d <= max_d, 1.0 - f)
+                    (reported && d <= max_d, Self::closeness(d, min_d, max_d))
                 }
                 Some(_) => (false, 0.0),
                 // CONSTRUCTED: no pose given counts as close.
                 None => (reported, 1.0),
             };
-            let required = min_t * close + (1.0 - close) * max_t;
-            let time = self.spotted.get(&cop).copied().unwrap_or(0.0);
-            let time = if seen { time + dt } else { time - dt }.clamp(0.0, max_t);
+            let before = self.spotted.get(&cop).copied().unwrap_or(0.0);
+            let (time, spotted) = Self::record(before, dt, seen, close, min_t, max_t);
             if time > 0.0 || seen {
                 self.spotted.insert(cop, time);
             } else {
                 self.spotted.remove(&cop);
             }
-            // A ratio that is not a number reads as 0 (0x14466d5dc).
-            let ratio = time / required;
-            if ratio > 0.0 && ratio.min(1.0) >= 1.0 {
-                due = true;
-            }
+            due |= spotted;
         }
         due
     }
-    /// Follow a change into or out of cooldown, whoever decided it: the
-    /// seeing time restarts, from `now` if a cop already sees the racer. On
-    /// leaving a cooldown with no cop seeing (only a caller's re-spot through
-    /// [`Self::pursuit_mut`] can do that; the host re-spots on seeing time)
-    /// the hidden time restarts too, at the clock step that follows it, so
-    /// the next cooldown falls due
-    /// `TimeHiddenUntilCooldown` later instead of at the next clock step.
-    /// UNTRACED choice: no official re-spot came with nobody seeing.
-    fn sync(&mut self, now: f64) {
-        let cooling = self.pursuit.state() == State::Cooldown;
-        if cooling != self.cooling {
-            self.cooling = cooling;
-            self.spotted.clear();
-            self.spot_clock = now;
-            if !cooling && self.seeing.is_empty() {
-                self.hidden_since = now;
+
+    /// The crash detector's frame (0x1446161a0, module docs).
+    fn detect_crashes(&mut self, dt: f32) {
+        let limit = self.timings.lost_sight.crash_detect_time;
+        for &cop in self.distances.keys() {
+            if !self.crashes.contains_key(&cop) && self.crashes.len() >= MAX_COPS * 4 {
+                continue;
+            }
+            let record = self.crashes.entry(cop).or_default();
+            if record.crashed {
+                continue;
+            }
+            if self.upside_down.contains(&cop) {
+                record.upside_down += dt;
+                if record.upside_down >= limit {
+                    record.crashed = true;
+                }
+            } else {
+                record.upside_down = 0.0;
             }
         }
     }
 
-    /// Run the clock: the machine's timed outputs, then a cooldown or a
-    /// re-spot that has fallen due.
+    /// The escape update for one frame of `dt` (module docs, TRACED
+    /// 0x14466c3e0): the hidden time after it.
+    fn escape(&mut self, dt: f32) {
+        let l = self.timings.lost_sight;
+        let mut full = false;
+        // 1. The allowed time (0x14466c57a).
+        if self.allowed > 0.0 {
+            self.allowed -= dt;
+            full = true;
+        }
+        // 2. A blocking roadblock near the racer (`r13b`).
+        if self
+            .roadblock
+            .is_some_and(|d| l.cooldown_visible_radius_to_roadblocks >= d)
+        {
+            full = true;
+        }
+        // 3. A spotter that has not crashed (`r12b`).
+        if self.spotter.is_some_and(|s| !self.crashed(s)) {
+            full = true;
+        }
+        // 4. A near chasing cop (`dl`) while a cop sees or none reported
+        //    (`r15b`).
+        // CONSTRUCTED: a chasing cop the caller gives no distance for
+        // counts as near, as for the re-spot (the world gives every live
+        // cop's; a chasing cop without a car leaves the chase in the same
+        // frame, `chase`).
+        let threshold = l.cooldown_dist_threshold;
+        let near = self.chasing.iter().filter(|c| !self.crashed(**c)).any(|c| {
+            self.distances
+                .get(c)
+                .is_none_or(|&d| threshold * threshold > d * d)
+        });
+        let reported = self.listed.values().any(|s| *s != Sight::Added);
+        let visible = self.seeing.iter().any(|c| !self.crashed(*c));
+        if near && (!reported || visible) {
+            full = true;
+        }
+        self.hidden = if full {
+            self.timings.time_hidden_until_cooldown
+        } else {
+            let left = self.hidden - dt;
+            if left > 0.0 { left } else { 0.0 }
+        };
+    }
+
+    /// Follow a change into or out of cooldown, whoever decided it: the
+    /// spotted times restart (INFERRED, module docs).
+    fn sync(&mut self) {
+        let cooling = self.pursuit.state() == State::Cooldown;
+        if cooling != self.cooling {
+            self.cooling = cooling;
+            self.spotted.clear();
+            self.roadblock_spotted = 0.0;
+        }
+    }
+
+    /// Run the clock: the machine's timed outputs, then, once per frame
+    /// (a time past the last frame), the crash detector, the escape update
+    /// and its cooldown, and the cooldown update and its re-spot.
     pub fn advance(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
         let mut next = self.clone();
         let out = next.advance_now(now)?;
@@ -358,21 +559,29 @@ impl Host {
     }
     fn advance_now(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
         let mut out = self.pursuit.advance(now)?;
-        self.sync(now);
-        if self.lost_sight_due().is_some_and(|due| due <= now) {
-            out.extend(self.pursuit.lost_sight(now)?);
-            self.sync(now);
+        self.sync();
+        if now <= self.frame_clock {
+            return Ok(out);
         }
-        if self.cooling && self.spot(now) {
+        let dt = (now - self.frame_clock) as f32;
+        self.frame_clock = now;
+        self.detect_crashes(dt);
+        self.escape(dt);
+        if self.hidden <= 0.0 && self.pursuit.state() == State::Active {
+            out.extend(self.pursuit.lost_sight(now)?);
+            self.sync();
+        }
+        if self.cooling && self.spot(dt) {
             out.extend(self.pursuit.respotted(now)?);
-            self.sync(now);
+            self.sync();
         }
         Ok(out)
     }
 
-    /// Apply one report at its arrival time `now` (the clock runs first).
-    /// Apply every report that arrived before a frame ahead of
-    /// `advance(frame)`, or use [`Self::frame`] (module docs).
+    /// Apply one report at its arrival time `now` (the machine's clock runs
+    /// first; the escape and cooldown updates wait for the frame). Apply
+    /// every report that arrived before a frame ahead of `advance(frame)`,
+    /// or use [`Self::frame`] (module docs).
     pub fn report(&mut self, now: f64, report: Report) -> Result<(Vec<Output>, Effect), Refused> {
         let mut next = self.clone();
         let result = next.report_now(now, report)?;
@@ -380,18 +589,19 @@ impl Host {
         Ok(result)
     }
     fn report_now(&mut self, now: f64, report: Report) -> Result<(Vec<Output>, Effect), Refused> {
-        let mut out = self.advance_now(now)?;
-        match report {
-            Report::CopSees(cop) => {
-                if !self.seeing.contains(&cop) && self.seeing.len() >= MAX_COPS {
-                    return Err(Refused::Bound);
-                }
-                self.seeing.insert(cop);
+        let mut out = self.pursuit.advance(now)?;
+        self.sync();
+        let effect = match report {
+            Report::CopSees(cop) => self.set_sight(cop, Sight::Sees),
+            Report::CopLost(cop) => self.set_sight(cop, Sight::Lost),
+            Report::CopRemoved(cop) => {
+                self.listed.remove(&cop);
+                self.seeing.remove(&cop);
+                Effect::Applied
             }
-            Report::CopLost(cop) | Report::CopRemoved(cop) => {
-                if self.seeing.remove(&cop) && self.seeing.is_empty() {
-                    self.hidden_since = now;
-                }
+            Report::Spotter(spotter) => {
+                self.spotter = spotter.filter(|&p| p != 0);
+                Effect::Applied
             }
             Report::Offence(offence) => {
                 if self.cooling || self.pursuit.state() == State::Ended {
@@ -400,23 +610,39 @@ impl Host {
                 let action = offence.action();
                 let amount = self.pursuit.rules.fine(action).amount;
                 out.extend(self.pursuit.fine(now, action, amount)?);
+                Effect::Applied
             }
-            Report::SurrenderRequest => out.extend(self.pursuit.surrender(now)?),
+            Report::SurrenderRequest => {
+                out.extend(self.pursuit.surrender(now)?);
+                Effect::Applied
+            }
+        };
+        self.sync();
+        Ok((out, effect))
+    }
+
+    /// A method 2 or 3 handler: only a listed cop's state changes.
+    fn set_sight(&mut self, cop: u16, sight: Sight) -> Effect {
+        let Some(state) = self.listed.get_mut(&cop) else {
+            return Effect::NotListed;
+        };
+        *state = sight;
+        if sight == Sight::Sees {
+            self.seeing.insert(cop);
+        } else {
+            self.seeing.remove(&cop);
         }
-        // A report can make a re-spot fall due at once (seeing time already
-        // accumulated) or open the hidden stretch that ends in a cooldown.
-        out.extend(self.advance_now(now)?);
-        Ok((out, Effect::Applied))
+        Effect::Applied
     }
 
     /// One host frame: every report received since the last frame at its
     /// arrival time, in order, then the clock to `now`. Each report is
     /// applied on its own and all-or-nothing ([`Self::report`]): a refused
-    /// one (out of order, after `now`, a surrender once active, a cop past
-    /// [`MAX_COPS`]) changes nothing and the rest still apply. The result
-    /// has every output with the time it was decided and, per report in
-    /// input order, its [`Effect`] or why it was refused. Only a frame time
-    /// before the host's clock refuses the whole frame (nothing applied).
+    /// one (out of order, after `now`, a surrender once active) changes
+    /// nothing and the rest still apply. The result has every output with
+    /// the time it was decided and, per report in input order, its
+    /// [`Effect`] or why it was refused. Only a frame time before the
+    /// host's clock refuses the whole frame (nothing applied).
     pub fn frame(&mut self, now: f64, reports: &[(f64, Report)]) -> Result<Frame, Refused> {
         if !now.is_finite() || now < self.pursuit.now {
             return Err(Refused::Time);

@@ -122,6 +122,11 @@ fn respot(
             .unwrap();
     }
     host.pursuit_mut().lost_sight(start).unwrap();
+    // Every reporting cop is in the TargetVisibility map (the cooldown keeps
+    // it; which joined when does not change the cooldown's records).
+    for &(_, _, cop) in reports {
+        host.list(cop).unwrap();
+    }
     // The cops whose last report before the cooldown is method 2 see.
     let mut seeing: BTreeMap<u16, bool> = BTreeMap::new();
     for &(_, method, cop) in reports.iter().filter(|r| r.0 <= start) {

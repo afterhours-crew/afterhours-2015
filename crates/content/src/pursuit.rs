@@ -621,6 +621,42 @@ pub struct EscapeTimings {
     pub busting_enabled: bool,
     /// The cooldown state's target-spot rule (police-r13 review).
     pub target_spot: TargetSpot,
+    /// The escape state's lost-sight inputs (lane-sight).
+    pub lost_sight: LostSight,
+}
+
+/// The escape state's lost-sight distances, the cooldown state's roadblock
+/// radius and the cop crash detector's time (lane-sight; their use is
+/// TRACED in the escape update 0x14466c3e0, the cooldown update
+/// 0x14466d860 and the crash detector 0x1446161a0; `server::pursuit::host`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LostSight {
+    /// EscapeGameModeStateEntityData `CooldownDistThreshold` (data+0x8c): a
+    /// chasing cop nearer than this keeps the hidden time full while a cop
+    /// sees the racer.
+    pub cooldown_dist_threshold: f32,
+    /// EscapeGameModeStateEntityData `CooldownVisibleRadiusToRoadblocks`
+    /// (data+0x98): the racer within this of a blocking roadblock keeps the
+    /// hidden time full.
+    pub cooldown_visible_radius_to_roadblocks: f32,
+    /// CooldownGameModeStateEntityData `VisibleRadiusToRoadblocks`
+    /// (data+0x54): the roadblock's spotted-time record sees the racer
+    /// within this.
+    pub visible_radius_to_roadblocks: f32,
+    /// CopCrashDetectorEntityData `CrashDetectTime` (copslogic #8,
+    /// data+0x18): a cop upside down this long has crashed.
+    pub crash_detect_time: f32,
+}
+impl LostSight {
+    /// The installed values (escapegamemodestateprefab #20,
+    /// cooldowngamemodestateprefab #5, copslogic #8), for fixtures and
+    /// tests; the server reads them from the installation.
+    pub const INSTALLED: Self = Self {
+        cooldown_dist_threshold: 250.0,
+        cooldown_visible_radius_to_roadblocks: 40.0,
+        visible_radius_to_roadblocks: 40.0,
+        crash_detect_time: 0.75,
+    };
 }
 
 /// The cooldown state's target-spot distances and engine-off spotted times
@@ -659,11 +695,16 @@ impl TargetSpot {
     };
 }
 
-/// Validate and assemble [`EscapeTimings`] from the escape state and the
-/// cooldown state.
-pub fn escape_timings(escape: &Object, cooldown: &Object) -> Result<EscapeTimings, Error> {
+/// Validate and assemble [`EscapeTimings`] from the escape state, the
+/// cooldown state and the cop crash detector.
+pub fn escape_timings(
+    escape: &Object,
+    cooldown: &Object,
+    crash: &Object,
+) -> Result<EscapeTimings, Error> {
     if escape.class != "EscapeGameModeStateEntityData"
         || cooldown.class != "CooldownGameModeStateEntityData"
+        || crash.class != "CopCrashDetectorEntityData"
     {
         return Err(bad("pursuit escape timings class"));
     }
@@ -698,6 +739,15 @@ pub fn escape_timings(escape: &Object, cooldown: &Object) -> Result<EscapeTiming
             max_distance_engine_off: seconds(cooldown, "TargetSpotMaxDistanceEngineOff")?,
             min_spotted_time_engine_off: seconds(cooldown, "MinSpottedTimeEngineOff")?,
             max_spotted_time_engine_off: seconds(cooldown, "MaxSpottedTimeEngineOff")?,
+        },
+        lost_sight: LostSight {
+            cooldown_dist_threshold: seconds(escape, "CooldownDistThreshold")?,
+            cooldown_visible_radius_to_roadblocks: seconds(
+                escape,
+                "CooldownVisibleRadiusToRoadblocks",
+            )?,
+            visible_radius_to_roadblocks: seconds(cooldown, "VisibleRadiusToRoadblocks")?,
+            crash_detect_time: seconds(crash, "CrashDetectTime")?,
         },
     };
     let s = t.target_spot;
@@ -816,9 +866,11 @@ impl AssetIndex {
     pub fn pursuit_escape_timings(&mut self) -> Result<EscapeTimings, Error> {
         let escape = self.assets.objects(ESCAPE_STATE)?.to_vec();
         let cooldown = self.assets.objects(COOLDOWN_STATE)?.to_vec();
+        let logic = self.assets.objects(COPS_LOGIC)?.to_vec();
         escape_timings(
             one(&escape, "EscapeGameModeStateEntityData")?,
             one(&cooldown, "CooldownGameModeStateEntityData")?,
+            one(&logic, "CopCrashDetectorEntityData")?,
         )
     }
 

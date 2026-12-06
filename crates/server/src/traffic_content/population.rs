@@ -230,6 +230,8 @@ struct Car {
     anchor: [f32; 3],
     velocity: [f32; 3],
     forward: [f32; 3],
+    /// Its up axis (the basis' row 1), for the cop crash detector.
+    up: [f32; 3],
     /// The traffic road it was placed on (none for a cop from a spawn slot).
     road: Option<usize>,
     /// A cop's spawn slot, back on the free list when the cop goes.
@@ -481,6 +483,14 @@ impl Population {
             .filter_map(|car| Some((car.cop?, car.anchor, car.velocity)))
             .collect()
     }
+    /// The live cops' participants with their up axis at the last advance
+    /// (the cop crash detector's test, `pursuit::host`).
+    pub fn cop_ups(&self) -> Vec<(u16, [f32; 3])> {
+        self.cars
+            .values()
+            .filter_map(|car| Some((car.cop?, car.up)))
+            .collect()
+    }
     /// The live cops' participants with their position and forward axis at
     /// the last advance (the dispatch manager's facing check).
     pub fn cop_poses(&self) -> Vec<(u16, [f32; 3], [f32; 3])> {
@@ -582,7 +592,9 @@ impl Population {
                 .decode([0.; 3])?;
             car.anchor = motion.position;
             car.velocity = motion.velocity;
-            car.forward = vehicle::orientation::basis_from_quaternion(motion.quaternion)?[2];
+            let basis = vehicle::orientation::basis_from_quaternion(motion.quaternion)?;
+            car.forward = basis[2];
+            car.up = basis[1];
         }
         let retire: Vec<_> = next
             .cars
@@ -1224,6 +1236,7 @@ impl Population {
                 anchor: placement.pose.position,
                 velocity: [0.; 3],
                 forward: placement.pose.basis[2],
+                up: placement.pose.basis[1],
                 road,
                 slot: placement.slot,
                 born: placement.born,

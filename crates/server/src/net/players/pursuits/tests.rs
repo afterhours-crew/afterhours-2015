@@ -210,6 +210,7 @@ fn hosted_with(
             bust_escape_time: 2.0,
             busting_enabled: false,
             target_spot: nfs_content::pursuit::TargetSpot::INSTALLED,
+            lost_sight: nfs_content::pursuit::LostSight::INSTALLED,
         },
         wire: wire::Content::new(crate::pursuit::wire::tests::ghosts()).unwrap(),
         prompt: crate::pursuit::tests::prompt_rules(),
@@ -527,6 +528,19 @@ fn far_traffic_step(
     changes.deleted
 }
 
+/// The creation cop reports losing the racer (TargetVisibility method 3,
+/// pushed for the 2,000 ms frame): no cop sees it, so the hidden time runs
+/// out (`pursuit::host`).
+fn unseen(listener: &mut PlayerListener, cop: u16) {
+    listener.pursuit.inputs.push((
+        2_000,
+        Claim::Input(ClientInput::Visibility {
+            method: 3,
+            participant: cop,
+        }),
+    ));
+}
+
 /// A pursuit with its creation's cop and a cop spawned after the creation
 /// that reports seeing the racer (TargetVisibility method 2), which no
 /// ghost names.
@@ -548,6 +562,25 @@ fn pursuit_with_a_later_seeing_cop(
     )[0]
     .participant;
     listener.traffic_population = Some(traffic);
+    // CONSTRUCTED: the later cop is in the TargetVisibility map, as a join
+    // would put it (only a listed cop's report counts, `pursuit::host`).
+    listener
+        .pursuit
+        .session
+        .as_mut()
+        .unwrap()
+        .0
+        .list_cop(later)
+        .unwrap();
+    // The creation cop reports losing the racer: only the later cop sees
+    // (a near cop that never reported would keep the hidden time full).
+    listener.pursuit.inputs.push((
+        1_100,
+        Claim::Input(ClientInput::Visibility {
+            method: 3,
+            participant: placed[0],
+        }),
+    ));
     listener.pursuit.inputs.push((
         1_100,
         Claim::Input(ClientInput::Visibility {
@@ -1215,6 +1248,9 @@ fn an_escape_rep_is_granted_three_and_a_half_seconds_after_the_code_3() {
     trigger(&mut listener, 1_000, cops[0], pursued);
     let mut outcome = None;
     for t in (1_050..=120_000).step_by(50) {
+        if t == 2_000 {
+            unseen(&mut listener, cops[0]);
+        }
         listener.advance_pursuit(t).unwrap();
         let ended = listener
             .pursuit
@@ -1261,6 +1297,9 @@ fn an_escape_credits_its_rep_to_the_total_keeper() {
     ));
     trigger(&mut listener, 1_000, cops[0], pursued);
     for t in (1_050..=120_000).step_by(50) {
+        if t == 2_000 {
+            unseen(&mut listener, cops[0]);
+        }
         listener.advance_pursuit(t).unwrap();
         if listener.pursuit.session.is_none() {
             break;

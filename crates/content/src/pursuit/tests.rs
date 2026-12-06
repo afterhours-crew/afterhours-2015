@@ -514,6 +514,8 @@ fn escape_state() -> Object {
         ("MinSurrenderPromptTime", 4.0),
         ("BustTime", 4.0),
         ("BustEscapeTime", 2.0),
+        ("CooldownDistThreshold", 250.0),
+        ("CooldownVisibleRadiusToRoadblocks", 40.0),
     ]
     .into_iter()
     .map(|(k, v)| (k, Value::Float32(v)))
@@ -536,6 +538,7 @@ fn spotting_cooldown() -> Object {
         ("TargetSpotMaxDistanceEngineOff", 90.0),
         ("MinSpottedTimeEngineOff", 2.0),
         ("MaxSpottedTimeEngineOff", 6.0),
+        ("VisibleRadiusToRoadblocks", 40.0),
     ] {
         put_field(&mut o, name, Value::Float32(v));
     }
@@ -554,36 +557,49 @@ fn installed_escape_timings() -> EscapeTimings {
         bust_escape_time: 2.0,
         busting_enabled: false,
         target_spot: TargetSpot::INSTALLED,
+        lost_sight: LostSight::INSTALLED,
     }
+}
+/// copslogic #8.
+fn crash_detector() -> Object {
+    object(
+        "CopCrashDetectorEntityData",
+        vec![("CrashDetectTime", Value::Float32(0.75))],
+    )
 }
 
 #[test]
 fn escape_timings_read_the_escape_and_cooldown_states() {
     assert_eq!(
-        escape_timings(&escape_state(), &spotting_cooldown()).unwrap(),
+        escape_timings(&escape_state(), &spotting_cooldown(), &crash_detector()).unwrap(),
         installed_escape_timings()
     );
     // Wrong classes, a missing or negative time and inverted ranges refuse.
-    assert!(escape_timings(&spotting_cooldown(), &escape_state()).is_err());
-    assert!(escape_timings(&escape_state(), &cooldown()).is_err());
+    assert!(escape_timings(&spotting_cooldown(), &escape_state(), &crash_detector()).is_err());
+    assert!(escape_timings(&escape_state(), &cooldown(), &crash_detector()).is_err());
     let mut negative = escape_state();
     put_field(
         &mut negative,
         "TimeHiddenUntilCooldown",
         Value::Float32(-1.0),
     );
-    assert!(escape_timings(&negative, &spotting_cooldown()).is_err());
+    assert!(escape_timings(&negative, &spotting_cooldown(), &crash_detector()).is_err());
     let mut inverted = spotting_cooldown();
     put_field(&mut inverted, "MinSpottedTime", Value::Float32(4.0));
-    assert!(escape_timings(&escape_state(), &inverted).is_err());
+    assert!(escape_timings(&escape_state(), &inverted, &crash_detector()).is_err());
     // The re-spot divides by the speed and distance spans: an empty span
     // refuses.
     let mut flat = spotting_cooldown();
     put_field(&mut flat, "TargetSpotHighSpeed", Value::Float32(10.0));
-    assert!(escape_timings(&escape_state(), &flat).is_err());
+    assert!(escape_timings(&escape_state(), &flat, &crash_detector()).is_err());
     let mut flag = escape_state();
     put_field(&mut flag, "BustingEnabled", Value::Float32(0.0));
-    assert!(escape_timings(&flag, &spotting_cooldown()).is_err());
+    assert!(escape_timings(&flag, &spotting_cooldown(), &crash_detector()).is_err());
+    // The crash detector must be one, and the lost-sight values present.
+    assert!(escape_timings(&escape_state(), &spotting_cooldown(), &escape_state()).is_err());
+    let mut far = escape_state();
+    put_field(&mut far, "CooldownDistThreshold", Value::Float32(-250.0));
+    assert!(escape_timings(&far, &spotting_cooldown(), &crash_detector()).is_err());
 }
 
 /// Installed content (gated on `AFTERHOURS_GAME_DIR`; skipped without it).
