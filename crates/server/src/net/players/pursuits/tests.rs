@@ -1167,6 +1167,60 @@ fn a_held_chasing_cop_400_m_from_every_human_loses_its_car_and_leaves_the_chase(
     assert!(listener.players.objects().get(cop).is_some());
 }
 
+/// The vehicle-loss removal takes a cop whose car crossed out from
+/// within 400 m (every official case did): a moded cop first seen 400 m or
+/// more from every human (a replayed report's stand-in joining from a
+/// parked place, police-r12 run2) keeps its car until it has come within
+/// 400 m and left again. Before (police-r12 run2's code) it lost its car at
+/// once.
+#[test]
+fn a_moded_cop_loses_its_car_only_after_crossing_out_from_within_400_m() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    let cop = cops[0];
+    listener
+        .players
+        .create_actor(HOST_SELECTOR as u8, 100, pursued)
+        .unwrap();
+    let (_, at, _) = listener
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_motions()
+        .into_iter()
+        .find(|(c, ..)| *c == cop)
+        .unwrap();
+    let racer = [at[0] + 5., at[1], at[2]];
+    listener.pursuit.focus = Some(vec![crate::traffic_content::population::Focus {
+        id: pursued,
+        position: racer,
+        velocity: [0.; 3],
+        forward: [1., 0., 0.],
+    }]);
+    trigger_after_smashes(&mut listener, 1_000, cop, pursued, 4);
+    listener.advance_pursuit(1_050).unwrap();
+    assert!(session(&listener).chasing().contains(&cop));
+    let far = [racer[0] + 900., racer[1], racer[2]];
+    let close = [racer[0] + 100., racer[1], racer[2]];
+    let none = BTreeSet::new();
+    assert_eq!(
+        listener.pursuit_despawnable_cops(&[(cop, far)], &[racer]),
+        none,
+        "first seen far"
+    );
+    assert_eq!(
+        listener.pursuit_despawnable_cops(&[(cop, far)], &[racer]),
+        none
+    );
+    assert_eq!(
+        listener.pursuit_despawnable_cops(&[(cop, close)], &[racer]),
+        none
+    );
+    assert_eq!(
+        listener.pursuit_despawnable_cops(&[(cop, far)], &[racer]),
+        BTreeSet::from([cop])
+    );
+}
+
 /// A surrendered pursuit's fine leaves the bank (TRACED: E1026 ep4's
 /// surrender of a Speeding 50 pursuit took 50, 33104 -> 33054): the code 2
 /// queues one durable withdrawal of the full fine, with no REP and no

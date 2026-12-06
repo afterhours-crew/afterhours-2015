@@ -152,18 +152,22 @@ impl PlayerListener {
             self.abandon_pursuit()?;
         }
         let held = self.pursuit_held_cops();
+        let humans: Vec<[f32; 3]> = focus.iter().map(|point| point.position).collect();
+        let cops: Vec<(u16, [f32; 3])> = self
+            .traffic_population
+            .as_ref()
+            .map(|p| p.cop_motions())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(cop, at, _)| (cop, at))
+            .collect();
+        let despawnable = self.pursuit_despawnable_cops(&cops, &humans);
         let (Some(content), Some(population)) = (&self.traffic_content, &self.traffic_population)
         else {
             return Ok(());
         };
         let mut population = population.clone();
-        let humans: Vec<[f32; 3]> = focus.iter().map(|point| point.position).collect();
-        let cops: Vec<(u16, [f32; 3])> = population
-            .cop_motions()
-            .into_iter()
-            .map(|(cop, at, _)| (cop, at))
-            .collect();
-        population.set_despawnable(self.pursuit_despawnable_cops(&cops, &humans));
+        population.set_despawnable(despawnable);
         if now_ms % 1000 < 50 && !cops.is_empty() {
             // Once a world second: each live cop's distance to the nearest
             // human, its pursuit hold and its dispatch entry.

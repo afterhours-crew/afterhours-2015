@@ -202,6 +202,10 @@ pub(super) struct Lane {
     /// The cops the live mode holds in the dispatch manager (S5: added
     /// once, released at a ChaseInterface drop or when the session ends).
     moded: BTreeSet<u16>,
+    /// The moded cops whose cars have been within 400 m of a human since
+    /// the mode took them: the vehicle-loss removal takes a cop when its
+    /// car crosses out ([`PlayerListener::pursuit_despawnable_cops`]).
+    near: BTreeSet<u16>,
     inputs: Vec<(u64, Claim)>,
     /// Each player's illegal-activity record and its plb before a mode
     /// names it (the plb's ids move to the session at the trigger).
@@ -1067,16 +1071,42 @@ impl PlayerListener {
     /// 0.9-9.8 s lag is not modelled (the next host update after the
     /// crossing is taken), nor are the other humans' distances checked
     /// officially (ours takes every human, as S6).
+    ///
+    /// The removal takes a cop whose car crossed out: one that has been
+    /// within 400 m of a human since the mode took it ([`Lane::near`]).
+    /// Every official case above crossed from inside. A cop the mode takes
+    /// while it is already 400 m or more from every human (a stand-in the
+    /// replayed reports name, police-r12 run2: drag ep4's 257, 253, 494, 261
+    /// and 408 joined from parked places 0.4-2 km away and lost their cars
+    /// within 0.07-13 s, so the escape came at +157 s against the official
+    /// +1368.8 s) is not removed until it has come within 400 m; no
+    /// official cop joined from there (CONSTRUCTED guard, recorded).
     pub(super) fn pursuit_despawnable_cops(
-        &self,
+        &mut self,
         cops: &[(u16, [f32; 3])],
         humans: &[[f32; 3]],
     ) -> BTreeSet<u16> {
+        let Lane {
+            dispatch,
+            moded,
+            near,
+            ..
+        } = &mut self.pursuit;
+        near.retain(|cop| moded.contains(cop));
         cops.iter()
             .filter(|&&(cop, at)| {
-                self.pursuit.dispatch.despawnable(cop, at, humans)
-                    || (self.pursuit.moded.contains(&cop)
-                        && pursuit::dispatch::beyond_every_human(at, humans))
+                if dispatch.despawnable(cop, at, humans) {
+                    return true;
+                }
+                if !moded.contains(&cop) {
+                    return false;
+                }
+                if pursuit::dispatch::beyond_every_human(at, humans) {
+                    near.contains(&cop)
+                } else {
+                    near.insert(cop);
+                    false
+                }
             })
             .map(|&(cop, _)| cop)
             .collect()
