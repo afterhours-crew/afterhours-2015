@@ -854,8 +854,9 @@ fn the_pool_places_the_cop_and_a_traffic_crown_victoria_stays_traffic() {
 
 /// The cop pool (police-r8 trace 0): with no pursuit and the traffic
 /// turned off, one slot is filled per advance up to [`COP_POOL`] and never
-/// beyond, each cop outside the human's 400 m view; the traffic's distance
-/// retirement takes no cop.
+/// beyond, each cop outside the human's 400 m view. A cop out of the
+/// focus's range retires like traffic (the CONSTRUCTED fallback, module
+/// docs), and a slot with no candidate near the focus stays empty.
 #[test]
 fn the_cop_pool_fills_its_slots_outside_every_view_and_never_exceeds_them() {
     let (mut p, mut world, c) = cop_fixture(1);
@@ -872,16 +873,18 @@ fn the_cop_pool_fills_its_slots_outside_every_view_and_never_exceeds_them() {
     for (_, at, _) in p.cop_motions() {
         assert!(distance_squared(at, focus().position).sqrt() >= COP_VIEW_RADIUS);
     }
-    // Far from every cop, long after their birth: no cop is retired.
+    // Far from every cop, long after their birth, with no road near: every
+    // cop retires and none replaces it.
     let far = Focus {
         position: [2000., 0., 0.],
         ..focus()
     };
-    let kept = p
+    let gone = p
         .advance(&mut world, 1, 100, &c, input(200_000, &[far]))
         .unwrap();
-    assert!(kept.deleted.is_empty());
-    assert_eq!(p.cops().len(), COP_POOL);
+    assert!(!gone.deleted.is_empty());
+    assert!(gone.spawned.is_none());
+    assert!(p.cops().is_empty());
 }
 
 /// A cop leaves the pool only by the dispatch manager's despawn (S6) and
