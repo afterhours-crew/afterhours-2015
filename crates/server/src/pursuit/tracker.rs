@@ -720,6 +720,8 @@ fn swap_remove_where<T>(list: &mut Vec<T>, gone: impl Fn(&T) -> bool) {
 }
 
 #[cfg(test)]
+mod chase_fixtures;
+#[cfg(test)]
 mod drift_fixtures;
 #[cfg(test)]
 mod official_fixtures;
