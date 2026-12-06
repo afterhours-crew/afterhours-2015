@@ -181,14 +181,18 @@ impl Dispatch {
     /// known keeps it).
     pub fn despawnable(&self, cop: u16, at: [f32; 3], humans: &[[f32; 3]]) -> bool {
         self.cops.get(&cop).is_some_and(|e| {
-            e.state != State::Patrol
-                && e.holds == 0
-                && !humans.is_empty()
-                && humans
-                    .iter()
-                    .all(|&h| horizontal(h, at) >= DESPAWN_DISTANCE)
+            e.state != State::Patrol && e.holds == 0 && beyond_every_human(at, humans)
         })
     }
+}
+
+/// S6's distance test: `at` is [`DESPAWN_DISTANCE`] or more horizontally
+/// from every human (`humans`; none known is never beyond).
+pub fn beyond_every_human(at: [f32; 3], humans: &[[f32; 3]]) -> bool {
+    !humans.is_empty()
+        && humans
+            .iter()
+            .all(|&h| horizontal(h, at) >= DESPAWN_DISTANCE)
 }
 
 /// S3: the cop at `cop` with forward axis `forward` faces the racer at

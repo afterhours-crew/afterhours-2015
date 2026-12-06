@@ -950,18 +950,16 @@ fn a_join_below_the_cop_limit_is_fined_cop_join() {
 }
 
 /// A cop that joined after the plb (named only by a CopMap) and that the
-/// ChaseInterface dropped is released from the hold, so the traffic
-/// retires it whole (officially a dropped cop's actor and vehicle are
-/// deleted later, drag ep4 4355 +71.495 -> +75.796, and its participant
-/// with the mode: the remaining DIVERGENCE of [`Lane::held`]). The
-/// creation's cop, which the plb and the mode name for good, stays held,
-/// so a despawn takes only its car and actor, as officially for drag
-/// ep4's creation cop 4046 (vehicle gone 24.6 s after its drop, its
-/// participant kept; `Population::hold_cops`). Before police-r8 fix0 the
-/// dropped cop stayed held for the rest of the pursuit (review
-/// police-r8-0).
+/// ChaseInterface dropped stays held, so a despawn takes only its car and
+/// actor and its participant stays until the mode ends, as officially
+/// for every dropped cop (drag ep4: 4355 dropped at +71.495, actor and
+/// vehicle deleted at +75.796, participant with the mode at row 146013;
+/// 5391 and 5386 the same). Before police-r12 it was released at the drop
+/// and the traffic deleted its participant with its car (the police-r11
+/// fix1 DIVERGENCE of [`Lane::held`]). Here the mode ends by the lane's
+/// disable, which deletes its ghosts like an end row.
 #[test]
-fn a_dropped_cop_that_only_a_cop_map_named_is_released() {
+fn a_dropped_cop_that_only_a_cop_map_named_keeps_its_participant_until_the_mode_ends() {
     use crate::traffic_content::population::tests::fill;
     let (mut listener, content, pursued, cops) = hosted(1);
     trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 4);
@@ -988,10 +986,37 @@ fn a_dropped_cop_that_only_a_cop_map_named_is_released() {
     let frame = session.chase_frame(4.1, &distances).unwrap();
     assert_eq!(frame.left, vec![later]);
     let held = listener.pursuit_held_cops();
-    assert!(!held.contains(&later), "{held:?}");
-    // CONSTRUCTED (DIVERGENCE, see the doc above): the creation cop is
-    // pinned, not dropped here, and would stay held after a drop too.
+    assert!(held.contains(&later), "dropped cop not held: {held:?}");
     assert!(held.contains(&cops[0]));
+    // A despawn departs it: car and actor go, the participant stays.
+    let key = listener
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_key(later)
+        .unwrap();
+    let ids = listener
+        .players
+        .ai_ids(HOST_SELECTOR as u8, 100, key)
+        .unwrap();
+    let deleted = far_traffic_step(&mut listener, &content, held, [later].into(), 200_000);
+    assert!(deleted.contains(&ids.vehicle) && deleted.contains(&ids.actor));
+    assert!(
+        !deleted.contains(&later),
+        "participant deleted with its car"
+    );
+    assert!(listener.players.objects().get(later).is_some());
+    // Still held while the mode lives; the participant goes once it ends.
+    let held = listener.pursuit_held_cops();
+    assert!(held.contains(&later));
+    let deleted = far_traffic_step(&mut listener, &content, held, BTreeSet::new(), 200_050);
+    assert!(!deleted.contains(&later));
+    listener.disable_pursuit();
+    let held = listener.pursuit_held_cops();
+    assert!(!held.contains(&later), "{held:?}");
+    let deleted = far_traffic_step(&mut listener, &content, held, BTreeSet::new(), 200_100);
+    assert!(deleted.contains(&later), "{deleted:?}");
+    assert!(listener.players.objects().get(later).is_none());
 }
 
 /// A cop the world loop's ChaseInterface drops leaves the escape mode's
@@ -1050,6 +1075,82 @@ fn a_cop_the_chase_drops_loses_the_escape_modes_hold() {
     );
     // The chasing creation cop keeps its hold.
     assert_eq!(listener.pursuit_cop_entry(near).unwrap().holds, 1);
+}
+
+/// police-r12 trace item 3 (the vehicle-loss removal, mode 6328 rows
+/// 128233, 140708, 142330, 144429 and 145043): a chasing cop the escape
+/// mode holds loses its car 400 m from every human (actor and car deleted
+/// with its Cops `s12 m1`, participant kept), and the pursuit's
+/// ChaseInterface drops it for having no vehicle in the same tick, which
+/// releases the mode's hold. The single chasing cop is the one the
+/// ChaseInterface's distance rule never drops (the last non-excess cop).
+/// Before police-r12 the mode's hold kept S6 from it, so it chased on
+/// from any distance (`pursuit_despawnable_cops` empty).
+#[test]
+fn a_held_chasing_cop_400_m_from_every_human_loses_its_car_and_leaves_the_chase() {
+    let (mut listener, content, pursued, cops) = hosted(1);
+    let cop = cops[0];
+    listener
+        .players
+        .create_actor(HOST_SELECTOR as u8, 100, pursued)
+        .unwrap();
+    let (_, at, _) = listener
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_motions()
+        .into_iter()
+        .find(|(c, ..)| *c == cop)
+        .unwrap();
+    let racer = [at[0] + 5., at[1], at[2]];
+    listener.pursuit.focus = Some(vec![crate::traffic_content::population::Focus {
+        id: pursued,
+        position: racer,
+        velocity: [0.; 3],
+        forward: [1., 0., 0.],
+    }]);
+    trigger_after_smashes(&mut listener, 1_000, cop, pursued, 4);
+    listener.advance_pursuit(1_050).unwrap();
+    assert!(session(&listener).chasing().contains(&cop));
+    assert_eq!(listener.pursuit_cop_entry(cop).unwrap().holds, 1);
+    // 399 m: kept.
+    let close = [racer[0] + 399., racer[1], racer[2]];
+    assert!(
+        listener
+            .pursuit_despawnable_cops(&[(cop, close)], &[racer])
+            .is_empty()
+    );
+    let away = [racer[0] + 400., racer[1], racer[2]];
+    let mut traffic = listener.traffic_population.take().unwrap();
+    crate::traffic_content::population::tests::place_cop(&mut traffic, cop, away);
+    listener.traffic_population = Some(traffic);
+    for t in (1_100..=1_500).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+    }
+    assert!(session(&listener).chasing().contains(&cop), "distance drop");
+    let lost = listener.pursuit_despawnable_cops(&[(cop, away)], &[racer]);
+    assert_eq!(lost, BTreeSet::from([cop]));
+    let held = listener.pursuit_held_cops();
+    assert!(held.contains(&cop));
+    let key = listener
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_key(cop)
+        .unwrap();
+    let ids = listener
+        .players
+        .ai_ids(HOST_SELECTOR as u8, 100, key)
+        .unwrap();
+    let deleted = far_traffic_step(&mut listener, &content, held, lost, 200_000);
+    assert!(deleted.contains(&ids.vehicle) && deleted.contains(&ids.actor));
+    assert!(!deleted.contains(&cop));
+    listener.advance_pursuit(1_550).unwrap();
+    assert!(!session(&listener).chasing().contains(&cop), "not dropped");
+    assert!(session(&listener).left().contains(&cop));
+    assert_eq!(listener.pursuit_cop_entry(cop), None);
+    assert!(listener.pursuit_held_cops().contains(&cop));
+    assert!(listener.players.objects().get(cop).is_some());
 }
 
 /// A surrendered pursuit's fine leaves the bank (TRACED: E1026 ep4's

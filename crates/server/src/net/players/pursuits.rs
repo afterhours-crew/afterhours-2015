@@ -79,9 +79,10 @@
 //! chases and a cop the ChaseInterface drops wanders ([`Chasers`]). NOT
 //! MODELLED: cops chasing other participants.
 //!
-//! The held cops ([`Lane::held`]): the traffic keeps the cops the live
-//! ghosts reference and the cops the host counts as seeing the racer,
-//! less the cops the ChaseInterface dropped that no ghost names for good. A
+//! The held cops ([`Lane::held`]): the traffic keeps the participants of
+//! the cops the live ghosts reference (a dropped cop too, until the mode
+//! ends) and of the cops the host counts as seeing the racer; a despawn
+//! takes only a held cop's car and actor. A
 //! seeing cop that is gone anyway (any retirement the hold does not cover)
 //! is reported to the host as removed ([`Session::remove_cop`]), so the
 //! hidden time can start: without that a retired cop stays seeing for
@@ -118,13 +119,14 @@
 //! 96415, 110238, 114347,
 //! `police-r4-trace/cop-rows/pursuit-tl/pursuit-tl-outlaw-drag.tsv`), and
 //! police-r7 saw it for Manu cops 30 and 37; INFERRED: it is the S5
-//! removal, taken here in the drop's tick. NOT MODELLED: the same calls
-//! with no drop, in the row where a chasing cop's vehicle goes or its Cops
-//! bind is released (`s12 m1`), six of mode 6328's 18 method 1 rows (128233
-//! cop 1632, 140708 6275 and 2860, 142330 2859, 144429 5981, 145043 6709;
-//! police-r7: a wreck, or the mode dropping a far cop); what removes those
-//! cars is untraced, and ours lose no car while the mode holds them, so
-//! here a chasing cop leaves the mode only at a drop or the mode's end.
+//! removal, taken here in the drop's tick. The same calls with no drop,
+//! in the row where a chasing cop's vehicle goes and its Cops bind is
+//! released (`s12 m1`), six of mode 6328's 18 method 1 rows (128233 cop
+//! 1632, 140708 6275 and 2860, 142330 2859, 144429 5981, 145043 6709), are
+//! the vehicle-loss removal (police-r12 trace item 3): a cop the mode holds
+//! loses its car 400 m or more from every human and the ChaseInterface
+//! drops it for having no vehicle ([`PlayerListener::pursuit_despawnable_cops`];
+//! the rule's sender INFERRED, the 0.9-9.8 s lag not modelled).
 //! A released cop with no holds 400 m or more from every human is despawned
 //! (S6, [`PlayerListener::pursuit_despawnable_cops`]); one the live ghosts
 //! name ([`Lane::held`]) departs instead: its car and actor go, its slot is
@@ -189,15 +191,10 @@ pub(super) struct Lane {
     session: Option<(Session, wire::Live, u16)>,
     /// The cops the live ghosts reference: every cop at the creation (the
     /// illegalactivityplb's fields 5 and 6; the mode's `[cop, pursued]`)
-    /// and the cops of a later CopMap. Held (their participants kept), with
+    /// and the cops of a later CopMap. Held (their participants kept) until
+    /// the pursuit and the racers' plbs are gone, a dropped cop too, with
     /// the seeing cops ([`Self::held`]).
     referenced: BTreeSet<u16>,
-    /// The referenced cops a ghost names for its life (the plb's reference
-    /// lists 5 and 6, the mode's root participants and field 1 `[cop,
-    /// pursued]`), as opposed to a CopMap's cops, which a later CopMap
-    /// drops. Held even after a drop, so S6 takes only their cars, as the
-    /// official host does to 4046 ([`Lane::held`]).
-    pinned: BTreeSet<u16>,
     /// The cops on the pursuit's goal lists, with their current list.
     chasers: BTreeMap<u16, PoliceGoals>,
     /// The dispatch manager's cop entries ([`pursuit::dispatch`]).
@@ -291,18 +288,21 @@ impl Lane {
     /// seeing is named by no ghost, but its method 3 or its removal is what
     /// lets the pursuit cool down). Not every session cop.
     ///
-    /// A cop the ChaseInterface dropped ([`Session::left`]) is released
-    /// unless a ghost names it for good ([`Self::pinned`]): it is off the
-    /// CopMap for the rest of the pursuit and no longer seeing, so the
-    /// traffic may retire it. Officially every dropped cop loses its actor
-    /// and vehicle later and keeps its participant until the mode ends
-    /// (drag ep4, `cops-drag.txt`: 4355 dropped at +71.495, actor and
-    /// vehicle deleted at +75.796; 5391 +70.494 and +138.298; 5386 +74.495
-    /// and +140.695; the participants go with the mode, row 146013
-    /// +1368.809). Without the release every cop that joined and was
-    /// dropped stayed held until the pursuit ended (review police-r8-0).
+    /// A cop the ChaseInterface dropped ([`Session::left`]) stays held: it
+    /// is off the CopMap for the rest of the pursuit and no longer seeing,
+    /// and its S5 hold is gone, so S6 may despawn it, but the despawn takes
+    /// only its car and actor (it departs, `Population::depart`) and its
+    /// participant stays until the mode ends, as officially for every
+    /// dropped cop (drag ep4, `cops-drag.txt`: 4355 dropped at +71.495,
+    /// actor and vehicle deleted at +75.796; 5391 +70.494 and +138.298;
+    /// 5386 +74.495 and +140.695; the participants go with the mode, row
+    /// 146013 +1368.809). Before police-r12 a CopMap-only cop was released
+    /// at its drop, so S6 deleted its participant with its car (police-r11
+    /// fix1 DIVERGENCE). A held cop never keeps its car: the hold no longer
+    /// stops a despawn (police-r11 fix1), so holding every dropped cop does
+    /// not keep the pool's slots taken (review police-r8-0's concern).
     ///
-    /// A pinned cop departs as officially: drag ep4's creation cop 4046
+    /// The creation cop departs the same way: drag ep4's creation cop 4046
     /// (the creation's CopMap `[401, 4046]`, the mode's `[cop, pursued]`)
     /// was dropped at +36.993 (row 76498), its LookForLawbreakersGoal, Cops
     /// bind, actor 4054 and vehicle 6059 went at +61.597/+61.697 (rows
@@ -311,18 +311,11 @@ impl Lane {
     /// end, still named by the mode. Ours: S6 despawns it at 400 m, the
     /// traffic deletes its goals, actor and car with the Cops `s12 m1`,
     /// keeps the participant while it is held and frees its pool slot
-    /// (`Population::depart`). DIVERGENCE (remaining): a released
-    /// CopMap-only cop is no longer held, so S6 deletes its participant with
-    /// its car; officially it is kept until the mode ends.
+    /// (`Population::depart`).
     fn held(&self) -> BTreeSet<u16> {
         let session = self.session.as_ref().map(|(s, ..)| s);
-        let left = session.map(Session::left);
-        let referenced = self
-            .referenced
-            .iter()
-            .filter(|cop| self.pinned.contains(cop) || !left.is_some_and(|l| l.contains(cop)));
         let seeing = session.into_iter().flat_map(|s| s.host().seeing());
-        referenced.chain(seeing).copied().collect()
+        self.referenced.iter().chain(seeing).copied().collect()
     }
 
     /// Stop taking pursuits: the queued inputs go, and the live pursuit is
@@ -1010,13 +1003,38 @@ impl PlayerListener {
     /// traffic removes them at its next advance
     /// (`Population::set_despawnable`; a held one departs) and the pool
     /// fills their slots.
+    ///
+    /// A cop the escape mode holds (S5) whose car is 400 m or more
+    /// horizontally from every human loses its car too (police-r12 trace,
+    /// item 3, the vehicle-loss removal): it departs (its goals, actor and
+    /// car deleted with its Cops `s12 m1`, its participant kept while the
+    /// pursuit names it), and the pursuit's ChaseInterface, finding no
+    /// vehicle for it, drops it in the same tick (CopRemoved, the CopMap
+    /// without it, the mode's hold released). Official rows (mode 6328,
+    /// `police-r12-trace/population/out/trace-nondrop.txt`,
+    /// `nondrop-distances.txt`): 128233 (cop 1632), 140708 (2860, 6275),
+    /// 142330 (2859), 144429 (5981) and 145043 (6709) delete the actor,
+    /// vehicle and goals with the mode's removal calls and Cops `s12 m1` in
+    /// one row and keep the participant until the mode's deletion (row
+    /// 146013); each comes 0.9-1.7 s (2860, 2859, 6709) or 8.6-9.8 s (1632;
+    /// 33 in racer 103's pursuit, rows r99259/r99269) after the cop's car
+    /// crossed 400 m from the racer. That it is the S6 rule applied to a
+    /// cop the mode still holds is INFERRED (the sender, S6 or the
+    /// AiParticipantManager's destroy 0x144610fa0, is not traced); the
+    /// 0.9-9.8 s lag is not modelled (the next host update after the
+    /// crossing is taken), nor are the other humans' distances checked
+    /// officially (ours takes every human, as S6).
     pub(super) fn pursuit_despawnable_cops(
         &self,
         cops: &[(u16, [f32; 3])],
         humans: &[[f32; 3]],
     ) -> BTreeSet<u16> {
         cops.iter()
-            .filter(|&&(cop, at)| self.pursuit.dispatch.despawnable(cop, at, humans))
+            .filter(|&&(cop, at)| {
+                self.pursuit.dispatch.despawnable(cop, at, humans)
+                    || (self.pursuit.moded.contains(&cop)
+                        && pursuit::dispatch::beyond_every_human(at, humans))
+            })
             .map(|&(cop, _)| cop)
             .collect()
     }
@@ -1041,7 +1059,6 @@ impl PlayerListener {
         }
         self.pursuit.session = None;
         self.pursuit.referenced.clear();
-        self.pursuit.pinned.clear();
         self.pursuit.moded.clear();
         self.pursuit.chasers.clear();
         self.pursuit.inputs.clear();
@@ -1142,7 +1159,6 @@ impl PlayerListener {
             self.pursuit.chasers.clear();
             if !kept {
                 self.pursuit.referenced.clear();
-                self.pursuit.pinned.clear();
                 self.pursuit.moded.clear();
             }
             return;
@@ -1158,7 +1174,6 @@ impl PlayerListener {
             Ok(()) => {
                 if !kept {
                     self.pursuit.referenced.clear();
-                    self.pursuit.pinned.clear();
                     self.pursuit.moded.clear();
                 }
                 self.pursuit.chasers.clear();
@@ -1530,7 +1545,6 @@ impl PlayerListener {
                         &mut out,
                     )?;
                     lane.referenced.extend(cops.iter().copied());
-                    lane.pinned.extend(cops.iter().copied());
                     // The plb's road query counts its frames from here.
                     // With the racer's speed known in this tick the drive
                     // loop above already ran the creation frame (elapsed
@@ -1706,7 +1720,6 @@ impl PlayerListener {
                 match carrier {
                     Carrier::Create(Ghost::IllegalActivity) => {
                         lane.referenced.extend(cops.iter().copied());
-                        lane.pinned.extend(cops.iter().copied());
                     }
                     // The end row: the racer's tracker leaves the pursuit
                     // (a later sighting starts a new series and plb).
@@ -1718,7 +1731,6 @@ impl PlayerListener {
                     }
                     Carrier::CreateMode(mode) => {
                         lane.referenced.insert(mode.cop);
-                        lane.pinned.insert(mode.cop);
                         // S5: the escape mode's add ends a soft chase.
                         if lane.moded.insert(mode.cop) {
                             lane.dispatch.mode_add(mode.cop);
@@ -1829,7 +1841,6 @@ impl PlayerListener {
         }
         if lane.session.is_none() && lane.racers.values().all(|r| r.plb.ids.is_empty()) {
             lane.referenced.clear();
-            lane.pinned.clear();
         }
         lane.record_deleted(&out.deleted);
         if out.records.is_empty() && out.calls.is_empty() && out.deleted.is_empty() {
