@@ -25,6 +25,8 @@ use std::sync::Arc;
 const PSM_LEVEL: u16 = 3100;
 const LOCATIONS_LEVEL: u16 = 3101;
 const AUTHORED_LEVEL: u16 = 3102;
+/// The presentation capture the constructed in-world teleport retires.
+const RETIRED_CAPTURE: u16 = 319;
 const EXIT_LEVEL: u16 = 3103;
 
 /// A client call `[scene, participant]` with selector, method and the
@@ -137,10 +139,49 @@ fn intro_enter(psm: u16) -> impl Fn(&HostRpc) -> bool {
 /// with the gate open: intro complete (objective 30 active) and the
 /// invitation read.
 async fn drive() -> Drive {
+    drive_with(false).await
+}
+
+/// [`drive`]; with `retiring`, the participant also holds one free-roam
+/// presentation logic ghost that the accept retires (the in-world teleport
+/// batch deletes its capture, as the installed content's does for
+/// freeroamstats and the rest; Manu 113.982 s).
+async fn drive_with(retiring: bool) -> Drive {
     let (mut listener, participant, _) = super::prologue::tests::setup();
     listener.prologue = None;
     // The narrative's own output only (no free-roam presentation logic).
     listener.logic = None;
+    if retiring {
+        let key = listener.vehicles.as_ref().unwrap().layout.item_scene_key;
+        let mut json: serde_json::Value = crate::garage_logic::tests::presentation_json()
+            .to_string()
+            .replace(
+                "\"scene_content_key\":101",
+                &format!("\"scene_content_key\":{key}"),
+            )
+            .parse()
+            .unwrap();
+        json["in_world_teleport"]["delete_capture_ids"] = serde_json::json!([RETIRED_CAPTURE]);
+        // The arrival recreates it, as the content's own pair does.
+        json["in_world_arrival"]["entities"] = serde_json::json!([json["entry"]["entities"][0]]);
+        listener.logic = Some(Arc::new(
+            crate::garage_logic::GarageLogic::from_json(&json).unwrap(),
+        ));
+        // The setup's own entity stands in for the held logic ghost.
+        let held = listener
+            .players
+            .objects()
+            .iter()
+            .find_map(|(id, o)| {
+                matches!(&o.initial, replication::Initial::Entity { prefix, .. }
+                    if prefix.asset.bundle == 30)
+                .then_some(id)
+            })
+            .expect("setup entity");
+        listener
+            .logic_ghosts
+            .insert(participant, BTreeMap::from([(RETIRED_CAPTURE, held)]));
+    }
     let mut kinds = vec![sublevel::Kind::Rpc; 10];
     kinds[0] = sublevel::Kind::Noop;
     let exit = sublevel::Content::new(vec![(910, sublevel::Profile::new(false, &kinds).unwrap())])
@@ -439,4 +480,137 @@ async fn narrative_calls_and_later_calls_follow_the_sections_of_their_input() {
         d.host.poll(d.now);
     }
     panic!("calls not sent");
+}
+
+/// Regression (intro-r2, police-r12 trace `intro`): the accept's output
+/// left over several frames, one queued section each (police-r11 run-fix1
+/// won-crew-01-stage: suppressvoip at 80,450 ms, the goal, the actor's goal
+/// list and the intro sequence at 80,500, the retired presentation logic
+/// and the Alive leave at 80,550). In 4 of 4 decoded official accepts one
+/// host row carries all of it with the accept's calls (Manu r5578
+/// 113.982 s, r18892 380.800 s; MRO r34199 671.049 s, r96921
+/// 1,877.962 s). Through the session queue the accept is one section:
+/// the first frame after the accept carries the goal, the actor's goal
+/// list, the intro and the retirement, and the Alive leave rides in it.
+#[tokio::test]
+async fn the_accept_leaves_in_one_frame_with_its_retirements_and_calls() {
+    let mut d = drive_with(true).await;
+    let p = d.participant;
+    d.pass();
+    let trigger = d.listener.narrative.trigger(p, 0).expect("trigger created");
+    let site = nfs_content::events::discovery::Endpoint {
+        scene_key: places::LOCATIONS,
+        serializer: 4,
+    };
+    d.listener.world_volumes.publish_for_test(p, site);
+    d.listener.activity_inside.insert((p, site), true);
+    d.pass();
+    let held = d.listener.logic_ghosts[&p][&RETIRED_CAPTURE];
+    d.logic(trigger, places::ACCEPT);
+    let intro = d.listener.narrative.sequence(p).expect("intro sequence");
+    assert!(d.listener.players.objects().get(held).is_none(), "retired");
+    let sections: Vec<Section> = d.listener.outbound.sections.iter().cloned().collect();
+    let goal = sections
+        .iter()
+        .flat_map(|s| &s.records)
+        .find(|r| matches!(r.initial, Some(replication::Initial::ScriptedSplineGoal(_))))
+        .expect("goal created")
+        .id;
+    let carries = |s: &Section| {
+        let created = |id| s.records.iter().any(|r| r.id == id && r.initial.is_some());
+        let assigned = s.records.iter().any(|r| {
+            r.initial.is_none()
+                && matches!(&r.update, replication::Update::Actor(u)
+                    if u.references_a.as_deref() == Some(&[goal][..]))
+        });
+        created(goal) && created(intro) && assigned && s.deleted.contains(&held)
+    };
+    assert_eq!(
+        sections.len(),
+        1,
+        "the accept's output in one section: {:?}",
+        sections
+            .iter()
+            .map(|s| (
+                s.records.iter().map(|r| r.id).collect::<Vec<_>>(),
+                s.deleted.clone()
+            ))
+            .collect::<Vec<_>>()
+    );
+    assert!(carries(&sections[0]), "{:?}", sections[0]);
+    let (records, calls, queued) = d.flush();
+    assert_eq!(records.len(), 1);
+    let leave = queued
+        .iter()
+        .position(|c| {
+            matches!(c,
+                HostRpc::Participant(Notification { call: Call::Leave, participant, .. })
+                    if *participant == p)
+        })
+        .expect("Alive leave");
+    // The frame that sends the section sends the Alive leave with it.
+    for _ in 0..200 {
+        let (r, _) = d.host.replication_progress();
+        if r >= records.end {
+            let (c, _) = d.host.rpc_progress();
+            assert!(
+                c > calls.start + leave,
+                "leave {leave} not in the section's frame: {c}"
+            );
+            return;
+        }
+        d.now += 50;
+        d.host.poll(d.now);
+    }
+    panic!("accept section not sent");
+}
+
+/// The input frame's scene membership output (installed: suppressvoip)
+/// joins the accept's section before the intro's creation, the decoded
+/// official order (Manu r5578: goal 693, suppressvoip 691, intro 692),
+/// with its deletions; without the accept's section it stays separate.
+#[tokio::test]
+async fn the_membership_output_joins_the_accept_section_before_the_intro() {
+    let mut d = drive_with(true).await;
+    let p = d.participant;
+    d.pass();
+    let trigger = d.listener.narrative.trigger(p, 0).expect("trigger created");
+    let site = nfs_content::events::discovery::Endpoint {
+        scene_key: places::LOCATIONS,
+        serializer: 4,
+    };
+    d.listener.world_volumes.publish_for_test(p, site);
+    d.listener.activity_inside.insert((p, site), true);
+    d.pass();
+    d.logic(trigger, places::ACCEPT);
+    let intro = d.listener.narrative.sequence(p).expect("intro sequence");
+    let mut sections: Vec<Section> = d.listener.outbound.sections.iter().cloned().collect();
+    let before = sections[0].records.iter().map(|r| r.id).collect::<Vec<_>>();
+    // The trigger's creation stands in for the membership's presentation.
+    let stand_in = d
+        .listener
+        .players
+        .objects()
+        .snapshot()
+        .into_iter()
+        .find(|r| r.id == trigger)
+        .unwrap();
+    let batch = || super::prologue::movies::sections(vec![stand_in.clone()], vec![4000]).unwrap();
+    assert_eq!(batch().len(), 2);
+    // No accept section in the frame: the batch stays as it was.
+    let mut other = sections[1..].to_vec();
+    assert_eq!(
+        super::narrative::join_accept(&mut other, intro, batch()).unwrap(),
+        batch()
+    );
+    let rest = super::narrative::join_accept(&mut sections, intro, batch()).unwrap();
+    assert!(rest.is_empty());
+    let at = before.iter().position(|&id| id == intro).unwrap();
+    let mut expected = before.clone();
+    expected.insert(at, trigger);
+    assert_eq!(
+        sections[0].records.iter().map(|r| r.id).collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(sections[0].deleted.last(), Some(&4000));
 }

@@ -52,7 +52,13 @@
 //!    update between its creation and its deletion (12 of 12 official
 //!    cycles); the deletion follows the client's intro completion `s0 m1`,
 //!    the sequence's Stopping -> Stopped ack (the outros, which send no
-//!    `s4 m0`, end on `s0 m1` alone).
+//!    `s4 m0`, end on `s0 m1` alone). The accept's output leaves as one
+//!    section in one frame (`net::players::narrative::accept_sections`):
+//!    the goal, the actor's goal list, the intro sequence and the retired
+//!    presentation logic, with the input frame's scene membership output
+//!    (suppressvoip) joined in, and the accept's calls follow it in that
+//!    frame (4 of 4 decoded official accept rows: Manu r5578 and r18892,
+//!    MRO r34199 and r96921).
 //! 4. Video: after the host's intro stop and the client's completion,
 //!    IntroState leave, FMV state enter and the movie (`s54 m1`, `s55 m0`,
 //!    `s55 m2`); `s55 m2`'s argument is the mission's registry video (all
@@ -87,8 +93,9 @@
 //! s18, s14, s10 and s6 m1 @171; E1026 36.888 s: s18 and s14 m1 @195; the
 //! rule choosing them is unknown), and the marker's 5-bit alignment tail
 //! (`01011` at completion, ours zero); `suppressvoip` and the fades of the
-//! accept frame as the narrative's own output (the world deactivation's
-//! presentation creates `suppressvoip` a pass later); the gates' closing by
+//! accept frame as the narrative's own output (`suppressvoip` comes from
+//! the scene membership, which the accept's frame joins into the accept's
+//! section; the fades are not sent); the gates' closing by
 //! the trigger's ParticipantProviderStateReporter (treated as open from
 //! the accept until the trigger's deletion); the delays the completion
 //! starts (other chapters' timers).

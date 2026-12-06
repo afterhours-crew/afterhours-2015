@@ -1970,6 +1970,10 @@ impl Listener for PlayerListener {
         // A narrative movie's calls follow the sections their input produced
         // (`crate::narrative`, host order): queued after this frame's output.
         let mut narrative_following = Vec::new();
+        // The intro sequence of a narrative accept consumed in this frame:
+        // its section takes the frame's scene membership output
+        // (`narrative::join_accept`).
+        let mut narrative_accept = None;
         let mut deferred_presentation = Vec::new();
         let mut pursuit_logic = Vec::new();
         let logic_result = (|| {
@@ -2008,7 +2012,7 @@ impl Listener for PlayerListener {
                 )? {
                     continue;
                 }
-                if let Some((sections, calls)) = self.narrative_signal(
+                if let Some((sections, calls, accept)) = self.narrative_signal(
                     narrative::Frame {
                         session: &mut narrative,
                         players: &mut players,
@@ -2020,6 +2024,7 @@ impl Listener for PlayerListener {
                 )? {
                     deferred_sections.extend(sections);
                     narrative_following.extend(calls);
+                    narrative_accept = accept.or(narrative_accept);
                     continue;
                 }
                 if self.licence_report(
@@ -4034,7 +4039,15 @@ impl Listener for PlayerListener {
             Err(error) => return self.refuse(error),
         };
         match prologue::movies::sections(scene_membership.records, scene_membership.deleted) {
-            Ok(batch) => sections.extend(batch),
+            // A narrative accept's frame carries the membership's output
+            // (suppressvoip) in the accept's own section (Manu r5578).
+            Ok(batch) => match narrative_accept {
+                Some(intro) => match narrative::join_accept(&mut deferred_sections, intro, batch) {
+                    Ok(rest) => sections.extend(rest),
+                    Err(error) => return self.refuse(error),
+                },
+                None => sections.extend(batch),
+            },
             Err(error) => return self.refuse(error),
         }
         deferred_sections = output::pack_motion(deferred_sections);
