@@ -26,7 +26,7 @@ verified in Afterhours releases. [specs/README.md](specs/README.md) is the guide
 - If a spec looks wrong or misses a behaviour, write the change as a proposal
   (`specs/proposals/`, or a new `DRAFT` file for a new feature) with its
   evidence, and ask the owner. A draft binds nobody until it is approved.
-- Run the structural checker (`tools/specs/check_specs.py`) and binding audit (`tools/specs/run_specs.py --check-bindings`) before handoff. Run affected scenarios through `run_specs.py --id ID` or the local lane kit, then run the independent Cargo suite. Record the actual results. The release handoff includes the full local scenario run with its fixtures. Only the owner can authorize an exact change to a previously approved rule.
+- Run the structural checker (`tools/specs/check_specs.py`) and binding audit (`tools/specs/run_specs.py --check-bindings`) before handoff. Run affected scenarios through `run_specs.py --id ID` or the local lane kit, then run the independent Cargo suite. Record the actual results. The private lane kit runs the independent suite and the full local scenario run together with `gates.sh LANE qualify`. Only the owner can authorize an exact change to a previously approved rule.
 
 ## Working in this repository
 
