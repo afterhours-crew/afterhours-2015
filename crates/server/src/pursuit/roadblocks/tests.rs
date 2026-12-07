@@ -6,6 +6,7 @@ use super::*;
 use nfs_content::pursuit::roadblocks::{District, HEATS, Settings};
 
 mod mro_ep3;
+mod own_deploys;
 
 const STATIC: [f32; HEATS] = [0., 0., 0., 0., 0., 0.2, 0.4, 0.6, 0.8, 1., 1.];
 const SMASHABLE: [f32; HEATS] = [0., 0., 0., 0., 0.4, 0.5, 0.6, 0.8, 1., 1., 1.];
@@ -664,4 +665,104 @@ fn mro_ep3_roadblocks_from_the_replayed_poses() {
             "removal {ser}: {t:?} (official {at})"
         );
     }
+}
+
+/// The host's view of the racer's car (`src=host`, `sim=client`: the
+/// host's relays of the client's samples) of an episode
+/// (`pursuit-poses-v1`): decode row, position and forward (rotation row 2).
+fn host_view(path: &std::path::Path, participant: &str) -> Vec<(u32, [f32; 3], [f32; 3])> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines = text.lines().filter(|l| !l.starts_with('#'));
+    let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
+    let col = |name: &str| header.iter().position(|h| *h == name).unwrap();
+    let (row, src, sim, role, part) = (
+        col("row"),
+        col("src"),
+        col("sim"),
+        col("role"),
+        col("participant"),
+    );
+    let p = col("px");
+    let q = col("qx");
+    let mut out: Vec<(u32, [f32; 3], [f32; 3])> = lines
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .filter(|f| {
+            f[src] == "host" && f[sim] == "client" && f[role] == "racer" && f[part] == participant
+        })
+        .map(|f| {
+            let v = |n: usize| f[n].parse::<f32>().unwrap();
+            let (x, y, z, w) = (v(q), v(q + 1), v(q + 2), v(q + 3));
+            let forward = [
+                2. * (x * z + w * y),
+                2. * (y * z - w * x),
+                1. - 2. * (x * x + y * y),
+            ];
+            (f[row].parse().unwrap(), [v(p), v(p + 1), v(p + 2)], forward)
+        })
+        .collect();
+    out.sort_by_key(|r| r.0);
+    out
+}
+
+/// Every one of the racer's own official deploys (drag ep4 38, MRO ep3
+/// 11: `own_deploys`) passes the traced deploy check 0x144752540 and the
+/// MinDistanceToPlayer skip (0x14474d5f0) on the installed roadblocks
+/// (`AFTERHOURS_GAME_DIR`), at the host's latest view of the racer's car in
+/// or before the capture row that carries the deploy RPC (`NFS_POLICE_POSES`,
+/// the grounding's `police/poses` or `police/poses-r14f1` folder). The check
+/// reads the car's transform (row 3 the position, row 2 the forward) and the
+/// roadblock's centre and, under UseFacingAngle, its entity transform's row 2
+/// (0x14470ec30: passes when `forward . (centre - racer) < 0`); the wire
+/// selector names the roadblock whose entity serializer is one more
+/// (`scene_endpoint`). With the police-r13 trace's map (the roadblock of the
+/// prefab whose last serializer is the selector) 25 of the 49 fail
+/// (`lane-rblock/old-own-map.log`; that trace counted 28 passing on the
+/// client's own samples at the row time).
+#[test]
+fn every_own_official_deploy_passes_the_traced_deploy_check() {
+    use own_deploys::*;
+    let (Some(dir), Some(poses)) = (
+        nfs_content::installed_fixture::game_dir(),
+        std::env::var_os("NFS_POLICE_POSES"),
+    ) else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR and NFS_POLICE_POSES");
+        return;
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let content = index.roadblocks().unwrap();
+    let settings = &content.settings;
+    let poses = std::path::Path::new(&poses);
+    let drag = host_view(&poses.join("drag-ep4.tsv"), "401");
+    let mro = host_view(&poses.join("mro-ep3.tsv"), "377");
+    let mut failed = Vec::new();
+    for &(episode, row, seconds, district, selector) in &DEPLOYS {
+        let view = match episode {
+            Episode::DragEp4 => &drag,
+            Episode::MroEp3 => &mro,
+        };
+        let n = view.partition_point(|r| r.0 <= row);
+        let (_, position, forward) = view[n.checked_sub(1).unwrap()];
+        let roadblock = content.districts[district]
+            .roadblocks
+            .iter()
+            .find(|rb| rb.serializer == selector + 1)
+            .unwrap_or_else(|| panic!("D{} selector {selector}", district + 1));
+        let to = sub(roadblock.centre, position);
+        let near = length_squared(to) < settings.min_distance * settings.min_distance;
+        let racer = racer(1, position, forward);
+        if near || !deployable(roadblock, &racer, settings.max_distance) {
+            failed.push((
+                episode,
+                seconds,
+                district + 1,
+                selector,
+                length_squared(to).sqrt(),
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{} of 49 fail: {failed:?}", failed.len());
 }

@@ -31,8 +31,12 @@
 //!   (0x14474a520); an entry not deployed is skipped while any player is
 //!   within MinDistanceToPlayer (0x14474d5f0), and otherwise each record in
 //!   turn is checked (0x144752540: the facing test when the roadblock uses
-//!   it, `dot(centre - racer, forward) < 0`; `distance^2 <= Max^2`; the
-//!   racer's forward within the cone `dot >= cosf(4.18879)`), then rolled
+//!   it, `dot(centre - racer, forward) < 0` with `forward` the roadblock
+//!   entity's world transform row 2 (0x14470ec30 on 0x1437a3730 of the
+//!   entity, data byte +0x64); `distance^2 <= Max^2`; the racer's forward
+//!   within the cone `dot >= cosf(4.18879)`, the racer read from its
+//!   vehicle's transform, row 3 the position and row 2 the forward, at the
+//!   scan's frame), then rolled
 //!   (0x144752450): one draw of the manager's generator (seeded
 //!   [`SEED`] by the constructor), against `1 - powf(1 - p, 0.1)` for
 //!   Smashable, Static and Spikestrip and `p` for SuperStatic and
@@ -45,20 +49,45 @@
 //! - The collision handler (0x144750ce0) sets state 3 and queues the
 //!   removal after DespawnTimeout ([`Manager::collision`]).
 //!
+//! FITTED (lane-rblock, `own_deploys`): all 49 of the racer's own official
+//! deploys (drag ep4 38, MRO ep3 11) pass that check at the host's view of
+//! the car in the deploy's row, with the selector map of `scene_endpoint`.
+//!
+//! TRACED (lane-rblock), the records: a record is added (0x1447523b0 ->
+//! 0x144752bf0, for a participant whose `+0x260` lookup misses, with its
+//! vehicle) by the manager's participant-added interface at `+0x30`
+//! (0x144750480) and by its handler of event 0x91c65904 for each
+//! participant of the event's group (0x14474b270); the escape mode removes
+//! it (0x144752a30 at 0x14466393f, 0x14466aedb, 0x14466be39), sets its heat
+//! index (0x144752e70 at 0x1446676ef; the heat set-up 0x14460ebd2) and sets
+//! its inactive byte rec+0xc (0x144752d90 at 0x14466740a, always 1, never
+//! cleared) when the participant the mode is given equals its `+0x2e8`
+//! link's entity. The generator is drawn once per eligible (entry, active
+//! record) whatever the probability (0x144752450 draws before it reads the
+//! kind).
+//!
 //! INFERRED: the update runs while the session has a player with a
 //! vehicle (link `0x4012c55a`, shared with the dispatch manager: the
 //! official removals in MRO ep3's outcome row 143220 need the update to run
 //! once the record is gone); a racer's record lives from its pursuit's
-//! creation to its outcome (0x144752bf0 / 0x144752a30, their callers not
-//! read) with the pursuit's heat (field 16) as its heat index (rec+8,
-//! written by 0x144752e70); the entries keep the content's link order,
-//! districts D1 to D4.
+//! creation to its outcome (which group and event add it is not resolved)
+//! with the pursuit's heat (field 16) as its heat index; the entries keep
+//! the content's link order, districts D1 to D4.
 //!
 //! NOT MODELLED: the entry lists (+0x10, state 4) and the external-control
 //! path (entity byte +0x1d8: 0x144746570, 0x14474d450); the inactive
 //! record flag (0x144752d90); which physics contact calls the collision
 //! handler (no state 3 is on the wire in any capture); the per-player send
-//! filter 0x144031e10 (every RPC goes to the world).
+//! filter 0x144031e10 (every RPC goes to the world). OPEN (lane-rblock,
+//! research note §11.48): the official draws are not reproduced. The
+//! generator's state at a pursuit is the session's history: other humans'
+//! records drew from it (MRO: 32 of the capture's 43 deploy RPCs before ep3
+//! fall in other racers' pursuits; drag ep4: 64 of the window's 102), and
+//! no draw index over the whole period fits MRO ep3's 11 deploys with this
+//! model; on MRO ep3's eligible candidates the model expects about 16
+//! Smashable deploys before heat 6 where the official host made 5 (the
+//! Static count fits), so a part of the eligibility (the entry lists, the
+//! inactive record) is still missing.
 use nfs_content::pursuit::{
     Action,
     roadblocks::{Kind, Roadblock, Roadblocks},
