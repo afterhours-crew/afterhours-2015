@@ -238,3 +238,25 @@ fn a_licensed_sender_names_its_report_objective_message_and_manager() {
 fn a_sender_without_a_licence_report_is_not_licensed() {
     assert!(fixture(false).index.licensed_messages().unwrap().is_empty());
 }
+
+mod spec_steps {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/specs/steps.rs"
+    ));
+}
+
+// Spec: PHO-LIC-001
+#[test]
+fn executes_pho_lic_001() {
+    spec_steps::example(
+        include_str!("../../../../specs/phone/licence-messages.feature"),
+        "PHO-LIC-001",
+        &[
+            "Given the installed story defines a sender tied to a licence report",
+            "When the server resolves that sender",
+            "Then it identifies the report, gating objective, message and manager specified by the sender",
+        ],
+        a_licensed_sender_names_its_report_objective_message_and_manager,
+    );
+}

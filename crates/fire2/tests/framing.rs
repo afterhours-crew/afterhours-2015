@@ -396,3 +396,25 @@ fn bounded_arbitrary_byte_corpus_never_panics_or_exceeds_buffer_limit() {
         assert!(decoder.buffered_len() <= limits.max_frame());
     }
 }
+
+mod spec_steps {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/specs/steps.rs"
+    ));
+}
+
+// Spec: NET-FIRE-001
+#[test]
+fn executes_net_fire_001() {
+    spec_steps::example(
+        include_str!("../../../specs/wire/blaze-framing.feature"),
+        "NET-FIRE-001",
+        &[
+            "Given the client sends a sequence of complete control frames",
+            "When the connection splits or combines their bytes across reads",
+            "Then the receiver returns those frames once in the original order",
+        ],
+        concatenation_and_arbitrary_read_boundaries_preserve_frames,
+    );
+}

@@ -702,3 +702,18 @@ fn a_two_win_load_reply_carries_each_part_offer_exactly_once() {
     assert_eq!(offers, [X, Y]);
     assert_eq!(outcome, Outcome::default());
 }
+
+// Spec: STY-RWD-001
+#[test]
+fn executes_sty_rwd_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/story/reward-parts.feature"),
+        "STY-RWD-001",
+        &[
+            "Given the driver completed two objectives that unlock shop parts and those offers are missing",
+            "When the server restores the driver and reconciles the earned offers again",
+            "Then both offers and their notification rows are present once and another driver's account is unaffected",
+        ],
+        a_two_win_save_gains_its_offers_and_rows_once,
+    );
+}

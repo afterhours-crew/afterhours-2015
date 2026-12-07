@@ -200,4 +200,19 @@ mod tests {
             assert_eq!(Balance::from_snapshot(&snapshot), Err(Error::Config));
         }
     }
+
+    // Spec: ECO-BNK-001
+    #[test]
+    fn executes_eco_bnk_001() {
+        crate::feature_steps::example(
+            include_str!("../../../specs/economy/bank-cash.feature"),
+            "ECO-BNK-001",
+            &[
+                "Given the driver's current balance",
+                "When a debit is requested",
+                "Then an amount above the balance is refused and spending the exact balance leaves zero",
+            ],
+            balance_is_account_owned_atomic_and_guarded_by_generation,
+        );
+    }
 }

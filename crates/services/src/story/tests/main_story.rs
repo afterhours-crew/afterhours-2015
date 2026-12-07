@@ -254,3 +254,18 @@ fn sqlite_restart_retains_main_completion_and_unrelated_active_objectives() {
     drop(repo);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+// Spec: STY-OBJ-001
+#[test]
+fn executes_sty_obj_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/story/objectives-and-timed-steps.feature"),
+        "STY-OBJ-001",
+        &[
+            "Given two story objectives are active on different branches",
+            "When the player completes one of them",
+            "Then its successor becomes active and the unrelated objective keeps its prior state",
+        ],
+        completion_preserves_concurrent_objectives_and_rewards_are_once_only,
+    );
+}

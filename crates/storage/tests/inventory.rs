@@ -1252,3 +1252,25 @@ fn pinned_connections_keep_one_writer_open_and_answer_as_separate_ones() {
         }
     }
 }
+
+mod spec_steps {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/specs/steps.rs"
+    ));
+}
+
+// Spec: SAV-STO-001
+#[test]
+fn executes_sav_sto_001() {
+    spec_steps::example(
+        include_str!("../../../specs/saves/atomic-changes-and-retries.feature"),
+        "SAV-STO-001",
+        &[
+            "Given a driver has a committed garage and saved tables",
+            "When a batch would leave a garage slot pointing to a removed car",
+            "Then the entire batch is refused and its identifier can be used for a corrected batch",
+        ],
+        tables_share_atomicity_retry_and_account_boundaries_and_survive_restart,
+    );
+}

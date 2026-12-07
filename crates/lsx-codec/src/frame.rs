@@ -155,4 +155,26 @@ mod tests {
         assert_eq!(frames.next_frame(), Some(b"retained".to_vec()));
         assert_eq!(frames.pending(), 0);
     }
+
+    mod spec_steps {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/specs/steps.rs"
+        ));
+    }
+
+    // Spec: LSX-COD-001
+    #[test]
+    fn executes_lsx_cod_001() {
+        spec_steps::example(
+            include_str!("../../../specs/lsx/launcher-socket-codec.feature"),
+            "LSX-COD-001",
+            &[
+                "Given two complete launcher messages followed by an unfinished message",
+                "When their bytes arrive across different socket reads",
+                "Then the receiver returns both complete messages in order and retains the unfinished tail",
+            ],
+            every_split_of_two_frames_and_a_tail_yields_the_same_frames,
+        );
+    }
 }

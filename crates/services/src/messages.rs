@@ -331,4 +331,19 @@ mod tests {
         let batch = append(&bad, STATIC, 1).unwrap().unwrap();
         assert!(table(&batch).rows.contains_key(&0));
     }
+
+    // Spec: PHO-BOX-003
+    #[test]
+    fn executes_pho_box_003() {
+        crate::feature_steps::example(
+            include_str!("../../../specs/phone/inbox.feature"),
+            "PHO-BOX-003",
+            &[
+                "Given a static invitation has more than one saved delivery",
+                "When the driver reads it",
+                "Then only the latest matching row is marked read and an unknown or already read message causes no write",
+            ],
+            read_marks_the_latest_row_once_and_ignores_unknown_messages,
+        );
+    }
 }

@@ -2245,4 +2245,26 @@ mod tests {
         args.extend(["--lsx-port".into(), "65536".into()]);
         assert!(parse_from(args.into_iter()).is_err());
     }
+
+    mod spec_steps {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/specs/steps.rs"
+        ));
+    }
+
+    // Spec: SRV-CLI-001
+    #[test]
+    fn executes_srv_cli_001() {
+        spec_steps::example(
+            include_str!("../../../specs/server/command-line-and-deployment.feature"),
+            "SRV-CLI-001",
+            &[
+                "Given an operator configures a local server deployment",
+                "When a required service configuration is absent or a replay option is supplied",
+                "Then startup rejects the arguments",
+            ],
+            deployment_requires_owned_configuration_and_rejects_replay_options,
+        );
+    }
 }

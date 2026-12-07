@@ -9,6 +9,49 @@ use nfs_world::{
     spawn_points::{RELEASE, REQUEST},
 };
 
+// Spec: EVT-RST-001
+#[test]
+fn executes_evt_rst_001() {
+    let mut h = started();
+    configure(&mut h);
+    let id = h.content.record_id();
+    let mut sent = Vec::new();
+    let mut destination = None;
+    crate::feature_steps::run(
+        include_str!("../../../../../../../specs/events/restart.feature"),
+        "EVT-RST-001",
+        || (),
+        |_, kind, step| {
+            match (kind, step) {
+                ("Given", "a restartable road race is in progress") => {
+                    assert_eq!(h.race().phase, Phase::Racing);
+                    assert_eq!(h.listener.event_state.event_id(h.participant), Some(id));
+                }
+                ("When", "the player chooses Restart") => {
+                    destination = Some(restart_round(&mut h, 5000, &mut sent));
+                }
+                ("Then", "the player returns to the start of the same race") => {
+                    assert_eq!(
+                        destination,
+                        Some(h.content.event().restart.as_ref().unwrap()[0].position)
+                    );
+                    assert_eq!(
+                        h.listener.participants.stage(h.participant),
+                        Some(Stage::FreeRoam)
+                    );
+                }
+                ("Then", "the server accepts a new start for that race") => {
+                    start_again(&mut h, 6100, &mut sent);
+                    assert_eq!(h.listener.event_state.event_id(h.participant), Some(id));
+                    assert_eq!(h.race().phase, Phase::Intro);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
 fn presentation_fixture(h: &mut Harness) {
     use crate::garage_logic::{GarageLogic, Which};
     use serde_json::json;

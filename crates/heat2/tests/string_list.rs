@@ -142,3 +142,25 @@ fn nested_depth_counts_truncations_and_bad_string_terminator_fail() {
     );
     assert!(w.finish().is_err());
 }
+
+mod spec_steps {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/specs/steps.rs"
+    ));
+}
+
+// Spec: NET-HEAT-001
+#[test]
+fn executes_net_heat_001() {
+    spec_steps::example(
+        include_str!("../../../specs/wire/heat2-fields.feature"),
+        "NET-HEAT-001",
+        &[
+            "Given a control field contains a list of strings",
+            "When the server encodes or decodes the list",
+            "Then it preserves every element's original bytes and order, including empty and repeated strings",
+        ],
+        independently_packed_strings_retain_order_duplicates_empty_and_non_utf8,
+    );
+}

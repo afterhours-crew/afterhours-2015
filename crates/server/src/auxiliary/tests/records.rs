@@ -312,3 +312,33 @@ fn livery_upserts_answer_like_the_official_record_service() {
         r#"{"recordName":"LiveryHeader2_0X1234","lastUpdateTime":9,"creationTime":5,"owner":{"type":"NUCLEUS_PERSONA","id":7}}"#
     ));
 }
+
+// Spec: NET-AUX-001
+#[test]
+fn executes_net_aux_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/wire/auxiliary-http-records.feature"),
+        "NET-AUX-001",
+        &[
+            "Given the driver has a local wrap record address",
+            "When the driver completes an upload and retries the same bytes",
+            "Then a fresh record service returns those bytes with the original creation and update times",
+        ],
+        upload_commits_exact_payload_before_ack_and_get_survives_reopen,
+    );
+}
+
+// Spec: NET-AUX-002
+#[test]
+fn executes_net_aux_002() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/wire/auxiliary-http-records.feature"),
+        "NET-AUX-002",
+        &[
+            "Given a local records session belongs to one driver",
+            "When an upload identifies a different driver as the user or owner",
+            "Then the service refuses the write",
+        ],
+        mutations_require_owner_supported_address_complete_frame_and_storage,
+    );
+}

@@ -201,3 +201,18 @@ fn dynamic_rows_use_typed_defaults_without_overwriting_sparse_saved_values() {
         .rows = (0..100).map(|id| (id, Row::new())).collect();
     assert_eq!(large_defaults.view(&snapshot), Err(Error::Bounds));
 }
+
+// Spec: SAV-TBL-001
+#[test]
+fn executes_sav_tbl_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/saves/persistent-tables.feature"),
+        "SAV-TBL-001",
+        &[
+            "Given two local accounts and saved progress on one of them",
+            "When their career tables are initialized or loaded again",
+            "Then saved progress survives and each account receives only its own rows",
+        ],
+        tables_initialize_once_preserve_sparse_progress_and_isolate_accounts,
+    );
+}

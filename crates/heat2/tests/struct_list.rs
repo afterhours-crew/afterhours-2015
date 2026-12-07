@@ -134,3 +134,25 @@ fn nested_struct_lists_obey_depth_and_malformed_counts_fail_decode() {
         assert!(decode(&bytes[..end], limits).is_err());
     }
 }
+
+mod spec_steps {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/specs/steps.rs"
+    ));
+}
+
+// Spec: NET-HEAT-002
+#[test]
+fn executes_net_heat_002() {
+    spec_steps::example(
+        include_str!("../../../specs/wire/heat2-fields.feature"),
+        "NET-HEAT-002",
+        &[
+            "Given a control field contains a list of structures including an empty structure",
+            "When the server encodes and decodes that field",
+            "Then the original element order and the empty structure are preserved",
+        ],
+        independently_packed_struct_list_preserves_element_order_and_empty_elements,
+    );
+}

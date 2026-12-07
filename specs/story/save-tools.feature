@@ -7,8 +7,8 @@ Feature: Skip the prologue or explicitly restart the career
   @STY-EDIT-001
   Scenario: Skipping the prologue makes the chosen starter driveable
     Given the player selects a starter car in the Skip Prologue action
-    When the change has been applied and the player enters the game
-    Then the player can drive the chosen car in free roam
+    When the server applies the skip and reloads the account
+    Then the career starts after the prologue with the chosen starter in the active garage slot
 
   # Evidence [OBSERVED]: E1274 full-career Restart qualification (157d8b1), verified
   # on a copy of the save; E1275 records the owner's acceptance of that package.

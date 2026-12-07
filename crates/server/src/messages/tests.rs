@@ -278,3 +278,33 @@ fn held_story_delays_are_not_run() {
     assert!(run.contains(&2_695_293_771_330_722_334));
     assert_eq!(HELD_STORY_DELAYS[0].1.len(), 3);
 }
+
+// Spec: PHO-BOX-001
+#[test]
+fn executes_pho_box_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/phone/inbox.feature"),
+        "PHO-BOX-001",
+        &[
+            "Given the driver has normal and underground messages in the save",
+            "When the server restores the phone on session entry",
+            "Then each manager receives its own messages before its initialization completes",
+        ],
+        each_manager_restores_its_rows_before_its_initiation,
+    );
+}
+
+// Spec: PHO-BOX-002
+#[test]
+fn executes_pho_box_002() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/phone/inbox.feature"),
+        "PHO-BOX-002",
+        &[
+            "Given a driver's saved inbox has read and unread messages",
+            "When the server restores the inbox and announces a new message",
+            "Then restored messages keep their saved read flags and the new message is unread",
+        ],
+        restored_messages_keep_their_read_flags_and_new_announcements_are_unread,
+    );
+}

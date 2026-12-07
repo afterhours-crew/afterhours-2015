@@ -464,3 +464,40 @@ fn concurrent_runs_have_separate_cas_endpoints_and_observations() {
     assert_cleanup(first.tls, first.udp);
     assert_cleanup(second.tls, second.udp);
 }
+
+mod spec_steps {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/specs/steps.rs"
+    ));
+}
+
+// Spec: NET-QOS-001
+#[test]
+fn executes_net_qos_001() {
+    spec_steps::example(
+        include_str!("../../../specs/wire/latency-service.feature"),
+        "NET-QOS-001",
+        &[
+            "Given the latency service is listening on its configured address",
+            "When the client requests the latency probe endpoint over TLS and sends probes to it",
+            "Then the service advertises its UDP port and replies to the client's probes",
+        ],
+        four_verified_tls_requests_and_forty_latency_probes_share_owned_endpoint,
+    );
+}
+
+// Spec: NET-QOS-002
+#[test]
+fn executes_net_qos_002() {
+    spec_steps::example(
+        include_str!("../../../specs/wire/latency-service.feature"),
+        "NET-QOS-002",
+        &[
+            "Given the latency service is receiving probes",
+            "When an invalid probe is followed by a valid one",
+            "Then the invalid probe receives no reply and the valid one receives its latency reply",
+        ],
+        invalid_and_oversized_datagrams_get_no_reply_and_do_not_poison_next_probe,
+    );
+}

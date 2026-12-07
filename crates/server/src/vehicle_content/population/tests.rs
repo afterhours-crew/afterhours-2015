@@ -718,7 +718,21 @@ fn temporary_lifetimes_preserve_owned_cars_isolate_players_and_roll_back_failed_
     assert!(population.temporary_items(other).is_some());
 }
 
-// Spec: GAR-SCN-001 (partly: the garage scene contains the owned inventory car with its saved appearance; the test does not render the garage)
+// Spec: GAR-SCN-001
+#[test]
+fn executes_gar_scn_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/garage/garage-scene.feature"),
+        "GAR-SCN-001",
+        &[
+            "Given the driver's garage has a saved active car with a custom finish",
+            "When the server loads that driver's garage",
+            "Then it sends the owned car with the saved finish and offers that car for loading once",
+        ],
+        current_inventory_creates_owned_scene_vehicle_and_matching_offer_once,
+    );
+}
+
 #[test]
 fn current_inventory_creates_owned_scene_vehicle_and_matching_offer_once() {
     let (mut population, mut players, content, layout, items, p) = fixture();

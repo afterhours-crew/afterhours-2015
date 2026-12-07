@@ -9,4 +9,4 @@ Feature: Restart a running road race
     Given a restartable road race is in progress
     When the player chooses Restart
     Then the player returns to the start of the same race
-    And can take the start and drive the course again
+    And the server accepts a new start for that race

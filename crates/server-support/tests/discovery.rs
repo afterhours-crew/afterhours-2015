@@ -181,3 +181,40 @@ fn elapsed_socket_deadline_returns_without_waiting_for_peer() {
         Err(Failure::Deadline)
     );
 }
+
+mod spec_steps {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/specs/steps.rs"
+    ));
+}
+
+// Spec: NET-RDR-001
+#[test]
+fn executes_net_rdr_001() {
+    spec_steps::example(
+        include_str!("../../../specs/wire/server-discovery.feature"),
+        "NET-RDR-001",
+        &[
+            "Given the server has a concrete IPv4 listen address and control port",
+            "When it builds a discovery response",
+            "Then the response advertises that same address and port",
+        ],
+        response_directs_the_game_to_the_listen_address,
+    );
+}
+
+// Spec: NET-RDR-002
+#[test]
+fn executes_net_rdr_002() {
+    spec_steps::example(
+        include_str!("../../../specs/wire/server-discovery.feature"),
+        "NET-RDR-002",
+        &[
+            "Given the redirector receives a server discovery request",
+            "When the request identifies another platform or a trial client",
+            "Then the request is ineligible for a server address",
+        ],
+        eligibility_checks_platform_unknown_fields_and_complete_body,
+    );
+}

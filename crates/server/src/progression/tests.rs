@@ -554,3 +554,18 @@ fn a_gated_delay_runs_only_once_its_opener_is_completed() {
     assert!(due(2, 1_279_999, true).is_empty());
     assert_eq!(due(2, 1_280_000, true), [objective]);
 }
+
+// Spec: STY-OBJ-002
+#[test]
+fn executes_sty_obj_002() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/story/objectives-and-timed-steps.feature"),
+        "STY-OBJ-002",
+        &[
+            "Given a timed objective is active while its prerequisite is incomplete",
+            "When that prerequisite completes",
+            "Then the objective runs its full delay starting when the gate opens",
+        ],
+        a_gated_delay_runs_only_once_its_opener_is_completed,
+    );
+}

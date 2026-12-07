@@ -230,3 +230,33 @@ fn sessions_keep_independent_timers_and_contexts() {
     assert!(due(&mut three.timers, 1_800_000, 0).is_empty());
     assert_eq!(due(&mut three.timers, 1_800_001, 1), [KEY]);
 }
+
+// Spec: PHO-REM-001
+#[test]
+fn executes_pho_rem_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../../specs/phone/reminders.feature"),
+        "PHO-REM-001",
+        &[
+            "Given an unread reminder is eligible when the session starts",
+            "When its chosen delay expires while the gate is open",
+            "Then that reminder is due once and a later evaluation does not queue it again",
+        ],
+        an_open_gate_at_session_start_sends_once_after_its_drawn_delay,
+    );
+}
+
+// Spec: PHO-REM-002
+#[test]
+fn executes_pho_rem_002() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../../specs/phone/reminders.feature"),
+        "PHO-REM-002",
+        &[
+            "Given reading an invitation has armed its reminder",
+            "When the invitation becomes ineligible before the reminder deadline",
+            "Then the pending timer is canceled and passing its former deadline sends nothing",
+        ],
+        a_later_read_starts_the_delay_and_a_closed_gate_drops_it,
+    );
+}

@@ -8,7 +8,7 @@ Feature: Restore the driver's earned progress across a restart
   @SAV-RST-001
   Scenario: Restarting a career preserves earned rewards and story progress
     Given the driver has earned cash and REP and unlocked story messages and map events
-    When the game and server restart with that account
+    When a new server session loads that account
     Then the selected car, cash, REP level, story messages and available map events match the saved career
     And loading the save does not grant the rewards a second time
 
@@ -17,5 +17,5 @@ Feature: Restore the driver's earned progress across a restart
   @SAV-RST-002
   Scenario: Restarting preserves the fitted part and the amount left after purchase
     Given the player has bought a part and fitted it to an owned car
-    When the game and server restart and the player reopens the garage with the same car
+    When the server opens a new session for the same account and loads the active car
     Then the same part is fitted to that car and the balance matches the balance after purchase

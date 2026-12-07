@@ -54,6 +54,27 @@ fn expand(text: &str, values: &BTreeMap<String, String>) -> String {
     result
 }
 
+/// Bind a whole single-case integration fixture. All ordered steps must match
+/// before calling the existing production regression, which also runs independently.
+#[allow(dead_code)] // Not all crate test binaries use whole-case fixtures.
+pub fn example(feature: &str, id: &str, expected: &[&str], exercise: impl FnOnce()) {
+    let mut actual = Vec::new();
+    run(
+        feature,
+        id,
+        || (),
+        |_, kind, step| {
+            actual.push(format!("{kind} {step}"));
+            true
+        },
+    );
+    assert_eq!(
+        actual, expected,
+        "{id}: this fixture does not implement these steps"
+    );
+    exercise();
+}
+
 pub fn run<W>(
     feature: &str,
     id: &str,

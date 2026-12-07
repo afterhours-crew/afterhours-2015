@@ -80,6 +80,83 @@ fn installed() -> &'static Starters {
     })
 }
 
+// Spec: STY-EDIT-001
+#[test]
+#[ignore = "uses the prepared installed starter catalogue"]
+fn executes_sty_edit_001() {
+    let data = installed();
+    let policy = Policy {
+        catalog: &data.progression,
+        settings: data.settings,
+    };
+    let path = std::env::temp_dir().join(format!("afterhours-skip-spec-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let who = account(65);
+    let mut chosen = None;
+    feature_steps::run(
+        include_str!("../../../../../specs/story/save-tools.feature"),
+        "STY-EDIT-001",
+        || (),
+        |_, kind, step| {
+            match (kind, step) {
+                ("Given", "the player selects a starter car in the Skip Prologue action") => {
+                    chosen = Some(data.models["BRZ"]);
+                    let repo = SqliteRepository::open_owned_directory(&path).unwrap();
+                    let initial = init(&repo, who);
+                    repo.apply(
+                        who,
+                        &Batch {
+                            id: 2,
+                            expected_generation: initial.generation,
+                            ops: vec![Op::SetGarage(GarageSlots::default())],
+                        },
+                        Timestamp(2),
+                    )
+                    .unwrap();
+                }
+                ("When", "the server applies the skip and reloads the account") => {
+                    let repo = SqliteRepository::open_existing_directory(&path).unwrap();
+                    let save = repo.snapshot(who).unwrap();
+                    let edit = policy
+                        .jump_with_vehicle(
+                            &save,
+                            save.generation,
+                            policy.next_operation(&save).unwrap(),
+                            Checkpoint::AfterIntro,
+                            Some((
+                                data.items.inventory().unwrap(),
+                                data.objective,
+                                chosen.unwrap(),
+                            )),
+                        )
+                        .unwrap();
+                    apply(&repo, who, edit);
+                }
+                (
+                    "Then",
+                    "the career starts after the prologue with the chosen starter in the active garage slot",
+                ) => {
+                    let repo = SqliteRepository::open_existing_directory(&path).unwrap();
+                    let save = repo.snapshot(who).unwrap();
+                    assert!(policy.objective(&save, data.objective).unwrap().completed);
+                    assert_eq!(
+                        save.tables[&key("ProgressionStats")].rows[&0][&key("IntroCompleted")],
+                        Value::Int(1)
+                    );
+                    let active = &save.items[&save.garage.unwrap().0[0].unwrap()];
+                    assert_eq!(
+                        (active.definition.0, active.state),
+                        (chosen.unwrap(), OWNED)
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 fn run(id: &str) {
     let data = installed();
     let policy = Policy {

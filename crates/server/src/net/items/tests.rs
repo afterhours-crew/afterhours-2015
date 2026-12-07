@@ -1065,3 +1065,33 @@ fn the_exchange_deadline_times_the_transfer_not_the_running_job() {
     old.started[0] = Some(0);
     assert!(!old.advance(&mut host, &[], EXCHANGE_MS));
 }
+
+// Spec: ITM-OPS-001
+#[test]
+fn executes_itm_ops_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/items/item-transactions.feature"),
+        "ITM-OPS-001",
+        &[
+            "Given a story reward contains a root item and child items",
+            "When the server announces the award",
+            "Then one change notification contains the complete awarded item tree",
+        ],
+        a_story_award_announces_its_whole_item_tree_in_one_change_notification,
+    );
+}
+
+// Spec: ITM-OPS-002
+#[test]
+fn executes_itm_ops_002() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/items/item-transactions.feature"),
+        "ITM-OPS-002",
+        &[
+            "Given a driver has an open inventory session",
+            "When the driver sends an unsupported inventory operation",
+            "Then the server returns a rejected transaction",
+        ],
+        every_unmodeled_items_operation_gets_the_rejected_transaction,
+    );
+}

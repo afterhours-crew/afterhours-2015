@@ -248,3 +248,18 @@ fn private_constructor_invariants_cannot_be_bypassed_by_a_snapshot() {
     value["groups"] = json!([]);
     assert!(serde_json::from_value::<nfs_world::race_pacing::Config>(value).is_err());
 }
+
+// Spec: SRV-CNT-003
+#[test]
+fn executes_srv_cnt_003() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/server/content-from-installation.feature"),
+        "SRV-CNT-003",
+        &[
+            "Given the server has a prepared event",
+            "When the installation, executable or input categories change",
+            "Then the event is rebuilt from the new inputs",
+        ],
+        compiled_event_is_reused_across_cache_instances_and_source_changes_invalidate,
+    );
+}

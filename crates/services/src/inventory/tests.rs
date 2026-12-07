@@ -485,3 +485,18 @@ fn sqlite_restart_returns_modified_typed_state_and_exact_response_bytes() {
     assert_eq!(decoded.items[&(first + 1)].buy_price, 999);
     assert_eq!(decoded.items[&(first + 1)].owner, first);
 }
+
+// Spec: ITM-INV-001
+#[test]
+fn executes_itm_inv_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/items/inventory-load.feature"),
+        "ITM-INV-001",
+        &[
+            "Given an owned item's price was changed and saved",
+            "When the same account requests its inventory after a restart",
+            "Then the returned item includes the changed price and the response matches the pre-restart inventory",
+        ],
+        sqlite_restart_returns_modified_typed_state_and_exact_response_bytes,
+    );
+}

@@ -263,3 +263,40 @@ async fn clock_and_completion_receipts_share_the_recording_byte_budget() {
     .unwrap();
     assert_eq!(complete["exhausted"], true);
 }
+
+mod spec_steps {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/specs/steps.rs"
+    ));
+}
+
+// Spec: SRV-REC-001
+#[test]
+fn executes_srv_rec_001() {
+    spec_steps::example(
+        include_str!("../../../specs/server/recording-privacy-and-refusals.feature"),
+        "SRV-REC-001",
+        &[
+            "Given the server uses its default diagnostics",
+            "When it receives a message containing private data",
+            "Then the log records the message size and creates no copy of its payload",
+        ],
+        default_diagnostics_never_persist_payloads_or_create_binary_streams,
+    );
+}
+
+// Spec: SRV-REC-002
+#[test]
+fn executes_srv_rec_002() {
+    spec_steps::example(
+        include_str!("../../../specs/server/recording-privacy-and-refusals.feature"),
+        "SRV-REC-002",
+        &[
+            "Given raw protocol recording is explicitly enabled with a finite event limit",
+            "When traffic continues after the limit is reached",
+            "Then only the accepted bytes are stored and the recording records that the limit stopped it",
+        ],
+        raw_capture_is_explicit_and_retains_exact_bytes_until_event_limit,
+    );
+}

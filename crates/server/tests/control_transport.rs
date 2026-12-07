@@ -538,3 +538,40 @@ fn recorder_refuses_output_outside_artifacts_or_existing_directories() {
     std::fs::create_dir(root.output()).unwrap();
     assert!(record::start(&root.0, &root.output()).is_err());
 }
+
+mod spec_steps {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/specs/steps.rs"
+    ));
+}
+
+// Spec: NET-CTL-001
+#[test]
+fn executes_net_ctl_001() {
+    spec_steps::example(
+        include_str!("../../../specs/wire/control-connection.feature"),
+        "NET-CTL-001",
+        &[
+            "Given an open menu connection",
+            "When one request arrives in fragments",
+            "Then the server handles the request once after the frame is complete",
+        ],
+        byte_by_byte_frame_is_handled_once_complete,
+    );
+}
+
+// Spec: NET-CTL-002
+#[test]
+fn executes_net_ctl_002() {
+    spec_steps::example(
+        include_str!("../../../specs/wire/control-connection.feature"),
+        "NET-CTL-002",
+        &[
+            "Given a client is connected to the control server",
+            "When it sends an unsupported request between supported requests",
+            "Then that request receives no reply and the supported replies arrive in request order",
+        ],
+        unsupported_request_gets_no_reply_and_later_requests_are_still_served,
+    );
+}

@@ -230,6 +230,36 @@ mod tests {
             );
         }
     }
+
+    // Spec: SRV-CNT-001
+    #[test]
+    fn executes_srv_cnt_001() {
+        crate::feature_steps::example(
+            include_str!("../../../specs/server/content-from-installation.feature"),
+            "SRV-CNT-001",
+            &[
+                "Given a supported installation that has not been prepared",
+                "When the server prepares its content and starts again with the same installation",
+                "Then it can load the generated content and reuses the prepared files on the second start",
+            ],
+            generated_content_loads_and_is_reused,
+        );
+    }
+
+    // Spec: SRV-CNT-002
+    #[test]
+    fn executes_srv_cnt_002() {
+        crate::feature_steps::example(
+            include_str!("../../../specs/server/content-from-installation.feature"),
+            "SRV-CNT-002",
+            &[
+                "Given an installation contains an executable outside the supported build",
+                "When the server resolves its content under the supported build policy",
+                "Then it reports an unsupported executable",
+            ],
+            explicit_cache_and_unsupported_build_are_honoured,
+        );
+    }
 }
 
 #[cfg(test)]
