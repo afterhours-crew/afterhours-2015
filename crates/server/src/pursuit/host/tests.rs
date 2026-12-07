@@ -132,6 +132,8 @@ fn tt020() -> HeatRange {
 
 /// Drag ep2 (mode 2381): cooldown 4.2 s after cop 2257's last report at
 /// 46.482, re-spot after 51.485, second cooldown after 150.224.
+// Spec: PUR-COOL-004 (partly: only the first test asserts the host's frame; the others allow 0.3 s around the capture's row times, which are not the host's times.)
+// Spec: PUR-SPOT-015 (partly: the spotted time is not read; only the re-spot time that follows from it is asserted.)
 #[test]
 fn drag_ep2_visibility_decides_both_cooldowns_and_the_respot() {
     let mut h = host(free_roam(), &[(Action::ExcessiveSpeeding, 195)]);
@@ -173,6 +175,8 @@ fn drag_ep2_visibility_decides_both_cooldowns_and_the_respot() {
 /// E1026 ep3 (2386): the 2.7 s gap at 10.823-13.552 stays under 4 s; the
 /// cooldown follows the last report at 15.452 (cop 1214's later method 3
 /// names a cop that never reported seeing).
+// Spec: PUR-COOL-004 (partly: only the first test asserts the host's frame; the others allow 0.3 s around the capture's row times, which are not the host's times.)
+// Spec: PUR-COOL-005
 #[test]
 fn e1026_ep3_short_gaps_do_not_start_a_cooldown() {
     let mut h = host(free_roam(), &[]);
@@ -208,6 +212,7 @@ fn e1026_ep3_short_gaps_do_not_start_a_cooldown() {
 
 /// MRO ep2 (2926, busted): two hidden stretches of 0.9 and 0.5 s, no
 /// cooldown.
+// Spec: PUR-COOL-005
 #[test]
 fn mro_ep2_has_no_cooldown() {
     let mut h = host(
@@ -238,6 +243,8 @@ fn mro_ep2_has_no_cooldown() {
 /// bound (9.0 s) decides; ep5 (7108) and ep6 (7315) are decided by the
 /// hidden time (6.869 + 4, 6.104 + 4). Each then evades at visual heat 3
 /// (20 s).
+// Spec: PUR-COOL-003 (partly: no test asserts 9.0 s; the first allows 0.3 s around a row time, the second asserts the server's arithmetic on a constructed grid and a constructed situation.)
+// Spec: PUR-COOL-004 (partly: only the first test asserts the host's frame; the others allow 0.3 s around the capture's row times, which are not the host's times.)
 #[test]
 fn tt020_cooldowns_follow_the_creation_bound_or_the_hidden_time() {
     for (reports, official, end) in [
@@ -307,6 +314,11 @@ fn tt020_cooldowns_follow_the_creation_bound_or_the_hidden_time() {
 /// story's +10.35 after its creation with the fine of a later walk first).
 /// Official: `[47, 48, 50]` at +10.199 (row 54227), the timer's start
 /// +10.293 after the root's.
+// Spec: PUR-ESC-001 (partly)
+// Spec: PUR-ESC-002
+// Spec: PUR-ESC-016 (partly: "stops at zero" is not asserted. The expected walk is worked out in the test with the same clamp as the code, and no assertion reads the hidden time: a hidden time that went below zero would pass.)
+// Spec: PUR-COOL-001
+// Spec: PUR-COOL-004 (partly: only the first test asserts the host's frame; the others allow 0.3 s around the capture's row times, which are not the host's times.)
 #[test]
 fn tt020_ep6_cools_down_on_the_walk_the_hidden_time_runs_out() {
     let (pursuit, _) = Pursuit::create(
@@ -383,6 +395,7 @@ fn tt020_ep6_cools_down_on_the_walk_the_hidden_time_runs_out() {
 /// alone the reset conditions cannot explain it; whether the cop was over
 /// `CooldownDistThreshold` needs its pose (no Manu cop pose is in this
 /// test).
+// Spec: PUR-COOL-012 (partly: the cop's distance is constructed; see the end of this file for the official +14.709.)
 #[test]
 fn manu_4920_sees_the_racer_again_just_before_the_creation_bound() {
     let mut h = host(
@@ -439,6 +452,8 @@ fn manu_4920_sees_the_racer_again_just_before_the_creation_bound() {
 /// less fifty 0.1 s frames, and the hidden time 4.0 less forty, each stay a
 /// hair above 0, so each takes one frame more (the traced arithmetic,
 /// `subss`; module docs).
+// Spec: PUR-ESC-003 (partly: no assertion reads the allowed time ("falls by dt"); the 9.2 s is the server's own arithmetic on a constructed 0.1 s grid.)
+// Spec: PUR-COOL-003 (partly: no test asserts 9.0 s; the first allows 0.3 s around a row time, the second asserts the server's arithmetic on a constructed grid and a constructed situation.)
 #[test]
 fn an_unseen_pursuit_cools_down_nine_seconds_after_creation() {
     let mut h = host(free_roam(), &[]);
@@ -774,6 +789,12 @@ fn cooling(out: &[(f64, Output)]) -> Vec<f64> {
 /// map (drag ep4: cops stop reporting without a method 3); a cop's spotted
 /// time grows while it sees and shrinks while it does not (TRACED
 /// 0x14466d530, module docs; before, police-r13 integ, it only grew).
+// Spec: PUR-VIS-003 (partly: the test cannot tell "lost" (state 1) from "added" (state 0) or from off the map, and that difference decides PUR-ESC-014.)
+// Spec: PUR-VIS-005
+// Spec: PUR-VIS-007
+// Spec: PUR-SPOT-003 (partly: the spotted time is not read; only the re-spot time that follows from it is asserted.)
+// Spec: PUR-SPOT-015 (partly: the spotted time is not read; only the re-spot time that follows from it is asserted.)
+// Spec: PUR-SPOT-004 (partly)
 #[test]
 fn removed_cops_stop_seeing_and_spotting_time_accumulates() {
     let mut h = host(free_roam(), &[]);
@@ -812,6 +833,8 @@ fn removed_cops_stop_seeing_and_spotting_time_accumulates() {
 
 /// Seeing time counts only inside a cooldown: a re-spot while a cop still
 /// sees, then a cooldown the caller decides, starts it at zero.
+// Spec: PUR-ESC-003 (partly: no assertion reads the allowed time ("falls by dt"); the 9.2 s is the server's own arithmetic on a constructed 0.1 s grid.)
+// Spec: PUR-SPOT-009
 #[test]
 fn a_caller_cooldown_after_a_respot_counts_seeing_time_afresh() {
     let mut h = host(free_roam(), &[]);
@@ -861,6 +884,8 @@ fn a_late_unseen_activation_cools_down_at_the_next_frame() {
 /// refused report (out of order, after the frame, a surrender once active)
 /// is named by its index and the rest still apply, with their effects; a
 /// report on a cop the map does not hold changes nothing.
+// Spec: PUR-VIS-002 (partly: that cop 1 is then seeing is not asserted; the test reads the seeing cops only later, for cop 2 after a different sequence of reports.)
+// Spec: PUR-VIS-004 (partly: that no cop's state changed and that cop 77 is still off the map is not asserted.)
 #[test]
 fn frames_apply_reports_at_arrival_and_refuse_bad_ones_singly() {
     let mut h = host(free_roam(), &[]);
@@ -943,6 +968,7 @@ fn frames_apply_reports_at_arrival_and_refuse_bad_ones_singly() {
 /// update writes it, module docs): a caller's re-spot with no cop near and
 /// seeing finds it run out and cools down again at the next frame. Before
 /// (an untraced choice) it restarted at the re-spot.
+// Spec: PUR-ESC-018
 #[test]
 fn a_respot_with_no_cop_near_cools_down_again_at_the_next_frame() {
     let mut h = host(free_roam(), &[]);
@@ -965,6 +991,18 @@ fn a_respot_with_no_cop_near_cools_down_again_at_the_next_frame() {
 /// a blocking roadblock within 40 m, a spotter that has not crashed, and a
 /// chasing cop nearer than 250 m while a cop that has not crashed sees; a
 /// cop far off, or near but not seeing, lets the hidden time run out.
+// Spec: PUR-ESC-004 (partly)
+// Spec: PUR-ESC-005 (partly)
+// Spec: PUR-ESC-008
+// Spec: PUR-ESC-010
+// Spec: PUR-ESC-011
+// Spec: PUR-ESC-013
+// Spec: PUR-ESC-014
+// Spec: PUR-ESC-015
+// Spec: PUR-VIS-006
+// Spec: PUR-VIS-009
+// Spec: PUR-CRASH-001 (partly)
+// Spec: PUR-CRASH-002
 #[test]
 fn each_traced_condition_keeps_the_hidden_time_full() {
     let fresh = || {
@@ -1045,6 +1083,9 @@ fn each_traced_condition_keeps_the_hidden_time_full() {
 /// In cooldown a spotter with a car re-spots at once (TRACED immediate
 /// path, 0x14466d1d3), and the roadblock record re-spots once the racer
 /// has stayed within 40 m of a blocking roadblock its spotted time.
+// Spec: PUR-SPOT-005
+// Spec: PUR-SPOT-006
+// Spec: PUR-SPOT-007 (partly)
 #[test]
 fn a_spotter_respots_at_once_and_a_roadblock_after_its_spotted_time() {
     let cooled = || {

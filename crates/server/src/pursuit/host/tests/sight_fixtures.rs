@@ -346,6 +346,8 @@ fn dirs() -> Option<(PathBuf, PathBuf)> {
 /// and takes the whole second off the hidden time in that frame) and MRO
 /// ep2 (none). Before (police-r13) the cooldowns came from the reports
 /// alone, MRO ep3's 4.6 s early in the story run.
+// Spec: PUR-ESC-012
+// Spec: PUR-ESC-017 (partly: the hidden time after the frame (2.999 s) is not asserted by any test.)
 #[test]
 fn the_traced_lost_sight_follows_every_official_cooldown_and_respot() {
     let Some((pose_dir, fixtures)) = dirs() else {

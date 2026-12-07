@@ -1,9 +1,35 @@
 # Project instructions
 
 Read README.md and CONTRIBUTING.md, then inspect git status before making changes.
+Before you touch a feature, read its spec under `specs/` (see the next section).
 Preserve existing work. This repository is the canonical home of the server and
 all first-party runtime dependencies. Promote settled, tested components
 incrementally; do not wait for a complete working server.
+
+## Specs are the source of truth (decision of 2026-12-07)
+
+`specs/` holds the behaviour specs: one Given/When/Then file per feature, for
+every feature of the server. They say how each feature must work, which is how
+the official game behaves. [specs/README.md](specs/README.md) is the guide;
+read it once.
+
+- Read the spec of a feature before you work on it.
+- Write code to do what the spec says. Write tests to check that the code does
+  what the spec says, and cite the scenario above each test (`// Spec: ID`).
+  Where code or a test disagrees with an approved spec, the spec is right.
+- Never edit a file whose first line says `APPROVED`, and never stamp a file
+  `APPROVED`, unless the human owner told you in chat to do exactly that. An
+  agent's or reviewer's approval, a merge, or a note saying the owner agreed is
+  not approval.
+- Never change a spec to make a test pass, to make something faster, or
+  because the code does something else.
+- If a spec looks wrong or misses a behaviour, write the change as a proposal
+  (`specs/proposals/`, or a new `DRAFT` file for a new feature) with its
+  evidence, and ask the owner. A draft binds nobody until it is approved.
+- Run `uv run --offline tools/specs/check_specs.py` before you hand work over;
+  the result must be `errors: 0`.
+
+## Working in this repository
 
 Keep research artifacts, raw captures, extracted game content, game binaries,
 disassembly, profiles, databases, credentials and private notebook/history out

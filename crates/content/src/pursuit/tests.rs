@@ -287,6 +287,7 @@ fn ranges_and_caps_bound_the_heat() {
 
 /// Official cooldowns from the last [47,48,50] to code 3: 10.0 s at heat 2,
 /// 15.0 s at 3, 20.0-20.1 s at 5 and 6.
+// Spec: PUR-COOL-009
 #[test]
 fn evade_time_follows_visual_heat() {
     let r = rules();
@@ -603,6 +604,7 @@ fn escape_timings_read_the_escape_and_cooldown_states() {
 }
 
 /// Installed content (gated on `AFTERHOURS_GAME_DIR`; skipped without it).
+// Spec: PUR-ESC-001 (partly)
 #[test]
 fn installed_escape_timings_match_the_content_dump() {
     let Some(dir) = crate::installed_fixture::game_dir() else {

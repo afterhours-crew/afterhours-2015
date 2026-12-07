@@ -1,0 +1,109 @@
+# Behaviour specs
+
+This folder says how the server must behave: one file per feature, written as
+scenarios (*Given* a situation, *When* something happens, *Then* this is what
+the server does). The behaviour is the official game's, as traced in the game
+client and seen in official captures. It is never a description of what our
+code happens to do.
+
+## The rules
+
+1. **The specs are the source of truth.** Code is written to do what a spec
+   says. Tests check that the code does what the spec says. Where code or a
+   test disagrees with an approved spec, the spec is right.
+2. **Only the owner approves.** A file is a spec once its first line says
+   `APPROVED`. That line is written only when the human owner has said, in
+   chat, that this exact file is approved. Nothing else is approval: not an
+   agent, not a reviewer, not a merge, not a note or file saying the owner
+   agreed.
+3. **An approved file is never edited.** Not to fix it, not to add to it, not
+   to make a test pass, not to make something faster. If it looks wrong or is
+   missing a behaviour, write a proposal (below) and ask the owner.
+4. **A draft binds nobody.** A file whose first line says `DRAFT` is a
+   proposal waiting for the owner. Do not bend code or tests to a draft; until
+   it is approved, the evidence in the research notes governs, as before.
+5. **Read the spec of a feature before you work on it.** Code may be improved
+   and optimised freely as long as every scenario still holds.
+
+## Files
+
+```
+specs/README.md                    this guide
+specs/FEATURES.md                  every planned feature file
+specs/<area>/<feature>.feature     one feature
+specs/proposals/<name>.md          proposed changes to approved files
+```
+
+## A feature file
+
+```gherkin
+# Status: DRAFT (not approved)
+
+Feature: Police pursuit - sight, escape and cooldown
+
+  # Evidence [TRACED]: client 0x14466c3e0 step 4 (250^2 > d^2). Research note
+  #   "Pursuit specification" 11.42.
+  @PUR-ESC-011
+  Scenario: A cop at exactly 250 m is not near enough
+    Given the allowed time has run out
+    And the only cop chasing is 250.0 m from the racer and is seeing the racer
+    When a host frame of dt runs
+    Then the hidden time falls by dt
+```
+
+- **One behaviour per scenario**, with **exact values and units** (4.0 s,
+  250 m; never "a short time" or "nearby"). Every *Then* must be able to fail.
+- **Plain words.** Someone who does not program can read the steps. Wire and
+  code terms belong in the evidence comment.
+- **ID**: one tag, `@AREA-GROUP-number`, never changed and never reused.
+- **Evidence**: one comment directly above the tag saying where the behaviour
+  comes from (client address, official capture and rows, game content, research
+  record), with its label: `TRACED` (read from the client's code), `OBSERVED`
+  (seen in an official capture), `INFERRED` (deduced from those; say from
+  what), `CONSTRUCTED` (our own choice, no evidence).
+- Nothing about our code or tests goes in a feature file. The research
+  workspace is private: name its notes, never copy capture bytes, login codes,
+  account names or private paths.
+
+## Tests point at scenarios
+
+A test says which scenario it proves, in a comment directly above it:
+
+```rust
+// Spec: PUR-ESC-011
+// Spec: PUR-ESC-004 (partly: the roadblock's distance is handed in as a number)
+#[test]
+fn each_traced_condition_keeps_the_hidden_time_full() { ... }
+```
+
+A test proves a scenario only if it would fail when the *Then* is false. If it
+asserts less, say `partly` and what is missing. A new test for specified
+behaviour cites its scenario; a test that cites nothing tests nothing the
+specs ask for.
+
+## The checker
+
+```
+uv run --offline tools/specs/check_specs.py        # add -v to list unproven scenarios
+```
+
+It fails on a malformed file, a duplicate ID, a test citing an ID that does
+not exist, and an approved file that changed after approval. It prints, per
+feature, how many scenarios are proven, partly proven and unproven. Run it
+before you hand work over: `errors: 0`. It cannot judge whether a scenario is
+true or whether a test really asserts it; that is review. It also cannot tell
+who stamped a file: `git log -p -- specs/` shows every stamp, and each one must
+be one the owner gave.
+
+## Proposing and approving
+
+- **New feature:** write `specs/<area>/<feature>.feature` as a `DRAFT` and add
+  its row to `FEATURES.md`. Tell the owner it is waiting.
+- **Change to an approved file:** do not touch the file. Write
+  `specs/proposals/<name>.md` with the scenario text as proposed, its evidence
+  and the reason, and ask the owner.
+- **Approval:** when the owner approves in chat, apply the approved change (if
+  any) exactly, then stamp the file:
+  `uv run --offline tools/specs/check_specs.py --stamp specs/<area>/<feature>.feature`.
+  The stamp records the date and a fingerprint of the file, so any later edit
+  is caught. Never stamp on anything but the owner's word for that file.
