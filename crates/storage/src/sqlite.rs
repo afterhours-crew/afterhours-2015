@@ -61,6 +61,79 @@ const MAX_LIST_BYTES: usize = MAX_NESTED * 8;
 mod maintenance;
 pub use maintenance::WriterLease;
 
+thread_local! {
+    /// Writer connections kept open between the repository calls of one
+    /// [`with_pinned_connections`] scope on this thread, by database file.
+    static PINNED: std::cell::RefCell<Option<BTreeMap<PathBuf, Connection>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `work` with this thread's writer connections kept open between the
+/// repository calls it makes, and closed when it returns.
+///
+/// Every call still checks the file and runs its own transaction, as before;
+/// only the connection is reused instead of opened and closed per call. A
+/// server job that makes several calls on one account (a driving-distance
+/// checkpoint loads the inventory, opens its stream, reads a snapshot and
+/// applies a batch: four connections per world-second of driving) otherwise
+/// pays the file opens each time, which dominated a story replay's waits for
+/// its blocking jobs. The connection's settings are the ones each open sets
+/// (limits, `trusted_schema`, `foreign_keys`, `synchronous`, page and journal
+/// bounds); no transaction is held between calls, so other connections lock
+/// and read exactly as before. The last close still checkpoints the log, now
+/// once at the end of the scope instead of after each call.
+pub fn with_pinned_connections<R>(work: impl FnOnce() -> R) -> R {
+    struct Restore(Option<BTreeMap<PathBuf, Connection>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            // The scope's own connections close here, in path order.
+            let _ = PINNED.try_with(|pinned| pinned.replace(outer));
+        }
+    }
+    let outer = PINNED.with(|pinned| pinned.replace(Some(BTreeMap::new())));
+    let _restore = Restore(outer);
+    work()
+}
+
+/// A writer connection; inside a [`with_pinned_connections`] scope it returns
+/// to the scope when dropped (unless the scope already holds one for the same
+/// file, from a nested call), otherwise it closes.
+pub(crate) struct Pooled {
+    conn: Option<Connection>,
+    path: Option<PathBuf>,
+}
+
+impl std::ops::Deref for Pooled {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().expect("connection held until drop")
+    }
+}
+
+impl std::ops::DerefMut for Pooled {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.conn.as_mut().expect("connection held until drop")
+    }
+}
+
+impl Drop for Pooled {
+    fn drop(&mut self) {
+        let (Some(conn), Some(path)) = (self.conn.take(), self.path.take()) else {
+            return;
+        };
+        // A connection is only kept when it holds no transaction.
+        if !conn.is_autocommit() {
+            return;
+        }
+        let _ = PINNED.try_with(|pinned| {
+            if let Some(pinned) = pinned.borrow_mut().as_mut() {
+                pinned.entry(path).or_insert(conn);
+            }
+        });
+    }
+}
+
 pub(crate) fn open_connection(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
     // Story backups add a receipt directory beneath the account root. SQLite's
     // default Windows VFS can refuse their database/journal paths even when the
@@ -222,14 +295,30 @@ impl SqliteRepository {
         conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
         Ok((conn, bytes))
     }
-    pub(crate) fn connect(&self, account: AccountId, create: bool) -> Result<Connection, Error> {
+    pub(crate) fn connect(&self, account: AccountId, create: bool) -> Result<Pooled, Error> {
         let path = self.path(account);
         self.checked_file(account, create)?;
+        let pinning = PINNED.with(|pinned| pinned.borrow().is_some());
+        if let Some(conn) =
+            PINNED.with(|pinned| pinned.borrow_mut().as_mut().and_then(|p| p.remove(&path)))
+        {
+            return Ok(Pooled {
+                conn: Some(conn),
+                path: Some(path),
+            });
+        }
+        let conn = self.open_writer(&path, create)?;
+        Ok(Pooled {
+            conn: Some(conn),
+            path: pinning.then_some(path),
+        })
+    }
+    fn open_writer(&self, path: &Path, create: bool) -> Result<Connection, Error> {
         let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         if create {
             flags |= OpenFlags::SQLITE_OPEN_CREATE;
         }
-        let conn = open_connection(&path, flags)?;
+        let conn = open_connection(path, flags)?;
         Self::limit(&conn)?;
         // EXTRA protects the initial rollback-journal import; it equals FULL
         // once the file is in WAL mode.

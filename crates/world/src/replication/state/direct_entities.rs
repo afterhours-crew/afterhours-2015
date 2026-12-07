@@ -78,9 +78,8 @@ impl World {
         }
         .encode()?;
         self.objects
-            .get_mut(&record.id)
-            .ok_or(Error::UnknownObject)?
-            .current = current;
+            .set_current(&record.id, current)
+            .ok_or(Error::UnknownObject)?;
         Ok(Some(record))
     }
 

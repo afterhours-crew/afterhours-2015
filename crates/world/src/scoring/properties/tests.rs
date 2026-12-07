@@ -664,3 +664,52 @@ fn publication_fanout_consumes_the_shared_dispatch_budget() {
     assert!(original.trace.is_empty());
     assert_eq!(original.properties.read(port(2)), Ok(None));
 }
+
+/// lane-perf (2026-12-07): the interpreter clones its whole state per
+/// transaction; the store's cells, ports and registrations are shared by a
+/// clone and copied only where one side writes, and a clone reads, compares
+/// and formats as the store it was taken from.
+#[test]
+fn a_cloned_store_shares_its_cells_until_one_side_writes() {
+    let mut store = Store::with_registrations(
+        3,
+        vec![
+            isolated(Some(1.0), vec![port(0)]),
+            isolated(None, vec![port(1), port(2)]),
+        ],
+        &[Registration::Notify(port(2))],
+    )
+    .unwrap();
+    let copy = store.clone();
+    assert!(Arc::ptr_eq(&store.cells, &copy.cells));
+    assert!(Arc::ptr_eq(&store.ports, &copy.ports));
+    assert!(Arc::ptr_eq(&store.registrations, &copy.registrations));
+    assert_eq!(format!("{store:?}"), format!("{copy:?}"));
+    let change = store.write(port(1), Value::Float(2.5)).unwrap();
+    assert!(change.first);
+    assert_eq!(change.listeners, vec![Registration::Notify(port(2))]);
+    // The written cell is the writer's own; the other cell and the layout
+    // stay shared, and the clone still reads what it had.
+    assert!(!Arc::ptr_eq(&store.cells, &copy.cells));
+    assert!(Arc::ptr_eq(&store.cells[0], &copy.cells[0]));
+    assert!(!Arc::ptr_eq(&store.cells[1], &copy.cells[1]));
+    assert!(Arc::ptr_eq(&store.ports, &copy.ports));
+    assert_eq!(store.read(port(2)).unwrap(), Some(Value::Float(2.5)));
+    assert_eq!(copy.read(port(2)).unwrap(), None);
+    assert_ne!(store, copy);
+    let mut again = copy.clone();
+    again.write(port(1), Value::Float(2.5)).unwrap();
+    assert_eq!(again, store);
+    // A refused write changes nothing on either side.
+    assert!(again.write(port(0), Value::Boolean(true)).is_err());
+    assert_eq!(again, store);
+    again.register(Registration::Notify(port(1))).unwrap();
+    assert_eq!(
+        copy.listeners(port(1)).unwrap(),
+        vec![Registration::Notify(port(2))]
+    );
+    assert_eq!(
+        again.listeners(port(1)).unwrap(),
+        vec![Registration::Notify(port(2)), Registration::Notify(port(1))]
+    );
+}

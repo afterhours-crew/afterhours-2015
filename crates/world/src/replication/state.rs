@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod actors;
 mod ai;
+#[cfg(test)]
+mod cow_tests;
 mod direct_entities;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -15,16 +17,124 @@ pub struct Object {
     pub current: Update,
 }
 
+/// The world's objects by ID, copy-on-write: a clone shares the map and every
+/// object with its source until one side changes it, and a change copies only
+/// the map's entries and the one object it touches. The host's subsystems
+/// take a transactional copy of the replication world every tick (commit on
+/// success, drop on refusal), so the copy must not cost a deep clone of every
+/// object. Reads and iteration order are those of the plain map.
+///
+/// The scene IDs by content key are kept beside the map, so [`World::scene`]
+/// (asked every tick by the event and scoring owners) does not walk every
+/// object. Every change of the map goes through `insert`, `set_current` and
+/// `remove`, which keep the index.
+#[derive(Clone, Default)]
+struct Objects(std::sync::Arc<ObjectMap>);
+
+#[derive(Clone, Default)]
+struct ObjectMap {
+    objects: BTreeMap<u16, std::sync::Arc<Object>>,
+    scenes: BTreeMap<u32, BTreeSet<u16>>,
+}
+
+type ObjectEntry<'a> = (&'a u16, &'a Object);
+
+fn scene_key(object: &Object) -> Option<u32> {
+    match &object.initial {
+        Initial::SubLevel { prefix, .. } => Some(prefix.content_key),
+        _ => None,
+    }
+}
+
+impl Objects {
+    fn get(&self, id: &u16) -> Option<&Object> {
+        self.0.objects.get(id).map(|object| &**object)
+    }
+    fn contains_key(&self, id: &u16) -> bool {
+        self.0.objects.contains_key(id)
+    }
+    fn len(&self) -> usize {
+        self.0.objects.len()
+    }
+    fn is_empty(&self) -> bool {
+        self.0.objects.is_empty()
+    }
+    fn iter(&self) -> <&Self as IntoIterator>::IntoIter {
+        self.into_iter()
+    }
+    fn values(&self) -> impl Iterator<Item = &Object> {
+        self.0.objects.values().map(|object| &**object)
+    }
+    /// The IDs of the scenes with this content key, ascending.
+    fn scenes(&self, content_key: u32) -> Option<&BTreeSet<u16>> {
+        self.0.scenes.get(&content_key)
+    }
+    fn insert(&mut self, id: u16, object: Object) {
+        let map = std::sync::Arc::make_mut(&mut self.0);
+        let key = scene_key(&object);
+        if let Some(old) = map.objects.insert(id, std::sync::Arc::new(object)) {
+            map.unindex(id, &old);
+        }
+        if let Some(key) = key {
+            map.scenes.entry(key).or_default().insert(id);
+        }
+    }
+    /// Replace an object's current state; its initial state (and so its scene
+    /// key) stays.
+    fn set_current(&mut self, id: &u16, current: Update) -> Option<()> {
+        let object = std::sync::Arc::make_mut(&mut self.0).objects.get_mut(id)?;
+        std::sync::Arc::make_mut(object).current = current;
+        Some(())
+    }
+    fn remove(&mut self, id: &u16) -> Option<Object> {
+        let map = std::sync::Arc::make_mut(&mut self.0);
+        let object = map.objects.remove(id)?;
+        map.unindex(*id, &object);
+        Some(std::sync::Arc::unwrap_or_clone(object))
+    }
+}
+
+impl ObjectMap {
+    fn unindex(&mut self, id: u16, object: &Object) {
+        if let Some(key) = scene_key(object)
+            && let Some(ids) = self.scenes.get_mut(&key)
+        {
+            ids.remove(&id);
+            if ids.is_empty() {
+                self.scenes.remove(&key);
+            }
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a Objects {
+    type Item = ObjectEntry<'a>;
+    type IntoIter = std::iter::Map<
+        std::collections::btree_map::Iter<'a, u16, std::sync::Arc<Object>>,
+        fn((&'a u16, &'a std::sync::Arc<Object>)) -> ObjectEntry<'a>,
+    >;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.objects.iter().map(|(id, object)| (id, &**object))
+    }
+}
+
+/// Formats exactly as the plain `BTreeMap<u16, Object>` did.
+impl std::fmt::Debug for Objects {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct World {
-    objects: BTreeMap<u16, Object>,
+    objects: Objects,
     levels: BTreeSet<u16>,
     next: usize,
 }
 impl Default for World {
     fn default() -> Self {
         Self {
-            objects: BTreeMap::new(),
+            objects: Objects::default(),
             levels: BTreeSet::new(),
             next: 1,
         }
@@ -48,14 +158,10 @@ impl World {
     pub fn iter(&self) -> impl Iterator<Item = (u16, &Object)> {
         self.objects.iter().map(|(id, object)| (*id, object))
     }
+    /// The one scene with this content key; none when there is none or more
+    /// than one.
     pub fn scene(&self, content_key: u32) -> Option<u16> {
-        let mut found = self
-            .objects
-            .iter()
-            .filter_map(|(id, object)| match &object.initial {
-                Initial::SubLevel { prefix, .. } if prefix.content_key == content_key => Some(*id),
-                _ => None,
-            });
+        let mut found = self.objects.scenes(content_key)?.iter().copied();
         let first = found.next()?;
         found.next().is_none().then_some(first)
     }
@@ -189,9 +295,8 @@ impl World {
             return Ok(None);
         }
         self.objects
-            .get_mut(&id)
-            .ok_or(Error::UnknownObject)?
-            .current = current;
+            .set_current(&id, current)
+            .ok_or(Error::UnknownObject)?;
         Ok(Some(record))
     }
     pub fn remove(&mut self, id: u16) -> Result<Object, Error> {

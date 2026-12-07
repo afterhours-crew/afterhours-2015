@@ -44,6 +44,29 @@ pub(crate) fn scene_roots(
     level: &str,
     startup: &[StartupEntry],
 ) -> Result<BTreeMap<String, Site>, Error> {
+    // A pure function of the immutable installed assets and these entries:
+    // read once per index and entry list (only a success is kept).
+    if let Some((entries, roots)) = graph.source.roots_cache.get(level)
+        && entries.as_slice() == startup
+    {
+        return Ok(roots.as_ref().clone());
+    }
+    let roots = read_scene_roots(graph, level, startup)?;
+    graph.source.roots_cache.insert(
+        level.to_owned(),
+        (
+            std::sync::Arc::new(startup.to_vec()),
+            std::sync::Arc::new(roots.clone()),
+        ),
+    );
+    Ok(roots)
+}
+
+fn read_scene_roots(
+    graph: &mut Graph<Assets>,
+    level: &str,
+    startup: &[StartupEntry],
+) -> Result<BTreeMap<String, Site>, Error> {
     let level = level.to_lowercase();
     let mut roots = BTreeMap::from([(level.clone(), Site::root(&level))]);
     for entry in startup.iter().filter(|e| e.kind == StartupKind::SubLevel) {

@@ -24,6 +24,11 @@ pub struct Participant {
 pub struct State {
     content: Arc<Content>,
     copies: copies::State,
+    /// The last update applied no signal and its sync changed no input
+    /// owner: the copied memberships it evaluated against are the ones held
+    /// now, so the same roster and the same external answers give the same
+    /// result again (see [`State::settled`]).
+    settled: bool,
 }
 impl State {
     pub fn new(content: Arc<Content>) -> Result<Self, Error> {
@@ -35,10 +40,22 @@ impl State {
                 .collect(),
             &a.channels,
         )?;
-        Ok(Self { content, copies })
+        Ok(Self {
+            content,
+            copies,
+            settled: false,
+        })
     }
     pub fn handles(&self, signal: &Signal) -> bool {
         self.copies.handles(signal)
+    }
+    /// Whether the last successful [`State::update`] left the copied
+    /// memberships as they were (no signal, no input change). Then the
+    /// state is a fixed point: an update with the same players, no signals
+    /// and the same answer to every external fact evaluates every program
+    /// against the same copies and returns the same result, unchanged.
+    pub fn settled(&self) -> bool {
+        self.settled
     }
     /// Reconcile the complete human roster and current external facts before
     /// applying ordered authored control signals. Missing input or an invalid
@@ -64,7 +81,7 @@ impl State {
             }
             inputs.insert(id.clone(), members);
         }
-        next.sync(&inputs)?;
+        let changed = next.sync(&inputs)?;
         for signal in signals {
             next.signal(signal)?;
         }
@@ -106,6 +123,7 @@ impl State {
             );
         }
         self.copies = next;
+        self.settled = !changed && signals.is_empty();
         Ok(result)
     }
 }

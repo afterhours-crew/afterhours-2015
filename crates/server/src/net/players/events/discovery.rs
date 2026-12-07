@@ -28,6 +28,37 @@ struct Model {
     content: Arc<availability::Content>,
     runtime: availability::State,
     saved: Option<Saved>,
+    memo: Option<Memo>,
+}
+/// The last full projection while the runtime was settled
+/// ([`availability::State::settled`]). Every external answer of that
+/// evaluation is fixed by the model's content and saved facts (both replaced
+/// together with the memo), the roster and the presented level, except the
+/// scene-state questions, which are kept with their answers. The same roster,
+/// level and scene answers give the same evaluation, so the result is reused
+/// instead of evaluating every authored program again each tick.
+#[derive(Clone, Debug)]
+struct Memo {
+    roster: BTreeSet<u64>,
+    presented_level: Option<i32>,
+    states: Vec<(u64, Vec<Site>, bool)>,
+    result: BTreeMap<u64, availability::Participant>,
+    /// Every participant's notifications of `result` (what `wanted` is set to).
+    wanted: BTreeSet<Site>,
+}
+/// A `Fact::States` answer: whether the participant is in any of the scene
+/// states; none when a site does not resolve (every site is checked).
+fn states_value(
+    scene: Option<&crate::prologue::membership::Session>,
+    participant: u64,
+    sites: &[Site],
+) -> Option<bool> {
+    let participant = u16::try_from(participant).ok()?;
+    let scene = scene?;
+    // Validate every endpoint, even when an earlier state is true.
+    sites.iter().try_fold(false, |any, site| {
+        Some(scene.contains_at(*site, participant).ok()? || any)
+    })
 }
 #[derive(Clone, Debug)]
 struct Saved {
@@ -59,12 +90,14 @@ impl State {
                 runtime: availability::State::new(content.clone())
                     .map_err(|error| format!("map owner construction: {error:?}"))?,
                 saved: None,
+                memo: None,
             });
         }
         let model = self.model.as_mut().ok_or("map owner missing")?;
         if model.saved.as_ref().is_none_or(|s| {
             !Arc::ptr_eq(&s.loaded, loaded) || !Arc::ptr_eq(&s.progression, progression)
         }) {
+            model.memo = None;
             model.saved = Some(Saved {
                 facts: content
                     .saved_facts(progression, loaded)
@@ -73,8 +106,28 @@ impl State {
                 progression: progression.clone(),
             });
         }
+        if model.runtime.settled()
+            && let Some(memo) = &model.memo
+            && memo.roster == *roster
+            && memo.presented_level == presented_level
+            && memo.states.iter().all(|(participant, sites, value)| {
+                states_value(scene, *participant, sites) == Some(*value)
+            })
+        {
+            // Set both as the full evaluation would (a caller may have taken
+            // `wanted` since); unchanged values are not copied again.
+            if self.wanted != memo.wanted {
+                self.wanted = memo.wanted.clone();
+            }
+            if self.eligible != memo.result {
+                self.eligible = memo.result.clone();
+            }
+            return Ok(());
+        }
+        model.memo = None;
         let saved = model.saved.as_ref().ok_or("saved projection missing")?;
         let mut missing = None;
+        let mut states = Vec::new();
         let result = model
             .runtime
             .update(roster, &[], |participant, fact| {
@@ -83,12 +136,15 @@ impl State {
                         Some(roster.contains(&participant))
                     }
                     Fact::States(sites) => {
-                        let participant = u16::try_from(participant).ok()?;
-                        let scene = scene?;
-                        // Validate every endpoint, even when an earlier state is true.
-                        sites.iter().try_fold(false, |any, site| {
-                            Some(scene.contains_at(*site, participant).ok()? || any)
-                        })
+                        let value = states_value(scene, participant, sites);
+                        if let Some(value) = value
+                            && !states.iter().any(|(p, s, _): &(u64, Vec<Site>, bool)| {
+                                *p == participant && s == sites
+                            })
+                        {
+                            states.push((participant, sites.clone(), value));
+                        }
+                        value
                     }
                     Fact::IntegerRange(id) if presented_level.is_some() => {
                         let (range, store) = content.integer(id)?;
@@ -110,6 +166,15 @@ impl State {
             .values()
             .flat_map(|p| p.notifications.iter().copied())
             .collect();
+        if model.runtime.settled() {
+            model.memo = Some(Memo {
+                roster: roster.clone(),
+                presented_level,
+                states,
+                result: result.clone(),
+                wanted: self.wanted.clone(),
+            });
+        }
         self.eligible = result;
         Ok(())
     }

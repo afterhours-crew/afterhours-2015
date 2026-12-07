@@ -154,7 +154,9 @@ impl State {
     }
     /// Supply every exact input owner after evaluating its authored membership.
     /// Removed players leave both input and listener-maintained copy when enabled.
-    pub fn sync(&mut self, projected: &BTreeMap<Identity, BTreeSet<u64>>) -> Result<(), Error> {
+    /// `Ok(false)` when every input already had exactly these members, so no
+    /// command ran and the state is unchanged.
+    pub fn sync(&mut self, projected: &BTreeMap<Identity, BTreeSet<u64>>) -> Result<bool, Error> {
         if projected.keys().cloned().collect::<BTreeSet<_>>() != self.inputs {
             return Err(Error::MissingInput);
         }
@@ -165,6 +167,7 @@ impl State {
             return Err(Error::Bound);
         }
         let mut next = self.clone();
+        let mut changed = false;
         for (id, members) in projected {
             let source = SetSource::Local(id.clone());
             let old = next
@@ -192,10 +195,11 @@ impl State {
                     }
                 }
                 next.run(commands)?;
+                changed = true;
             }
         }
         *self = next;
-        Ok(())
+        Ok(changed)
     }
     pub fn handles(&self, signal: &Signal) -> bool {
         self.channels.handles(signal)

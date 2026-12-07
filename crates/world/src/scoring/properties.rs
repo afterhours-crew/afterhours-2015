@@ -7,6 +7,7 @@
 //! Installed binding and listener registration order are the caller's contract.
 use super::{Error, events::MAX_NODES, finite, math::Value};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub const MAX_PROPERTIES: usize = 16_384;
 pub const MAX_PORTS: usize = 65_536;
@@ -91,9 +92,9 @@ pub enum DefaultMode {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Store {
     nodes: usize,
-    cells: Vec<Definition>,
-    ports: BTreeMap<Port, usize>,
-    registrations: Vec<Vec<Registration>>,
+    cells: Arc<Vec<Arc<Definition>>>,
+    ports: Arc<BTreeMap<Port, usize>>,
+    registrations: Arc<Vec<Vec<Registration>>>,
     registration_count: usize,
 }
 
@@ -144,18 +145,20 @@ impl Store {
         }
         Ok(Self {
             nodes,
-            registrations: cells
-                .iter()
-                .map(|c| {
-                    c.listeners
-                        .iter()
-                        .copied()
-                        .map(Registration::Notify)
-                        .collect()
-                })
-                .collect(),
-            cells,
-            ports,
+            registrations: Arc::new(
+                cells
+                    .iter()
+                    .map(|c| {
+                        c.listeners
+                            .iter()
+                            .copied()
+                            .map(Registration::Notify)
+                            .collect()
+                    })
+                    .collect(),
+            ),
+            cells: Arc::new(cells.into_iter().map(Arc::new).collect()),
+            ports: Arc::new(ports),
             registration_count: listener_count,
         })
     }
@@ -214,7 +217,7 @@ impl Store {
             }
         };
         let &index = self.ports.get(&source).ok_or(Error::MissingInput)?;
-        self.registrations[index].push(registration);
+        Arc::make_mut(&mut self.registrations)[index].push(registration);
         self.registration_count += 1;
         Ok(())
     }
@@ -224,8 +227,8 @@ impl Store {
     /// for this publication even if a nested publication happens meanwhile.
     pub(crate) fn write(&mut self, port: Port, value: Value) -> Result<Change, Error> {
         let index = self.ports.get(&port).ok_or(Error::MissingInput)?;
-        let cell = &mut self.cells[*index];
-        cell.kind.validate(&value)?;
+        self.cells[*index].kind.validate(&value)?;
+        let cell = Arc::make_mut(&mut Arc::make_mut(&mut self.cells)[*index]);
         let first = cell.initial.replace(value).is_none();
         Ok(Change {
             first,

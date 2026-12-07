@@ -450,3 +450,107 @@ fn failed_projection_rolls_back_control_signals_and_full_roster_removes_departed
             .contains(&site(3))
     );
 }
+
+/// lane-perf (2026-12-07): the map owner reuses a projection while the
+/// runtime is settled. `settled` holds exactly after an update that applied no
+/// signal and changed no input owner, and then the same roster and answers
+/// give the same result again without changing the copied memberships.
+#[test]
+fn a_settled_update_is_a_fixed_point_and_signals_or_input_changes_unsettle_it() {
+    use nfs_content::{
+        events::discovery::{
+            channels::{Publisher, Signal},
+            membership::copies::Control,
+        },
+        scoring::nodes::Configuration,
+    };
+    use nfs_world::scoring::{nodes, participant_properties::Property};
+    let id = |index| Identity {
+        asset: "constructed/controls".into(),
+        index,
+        instances: vec![],
+    };
+    let property = Property {
+        channel: "constructed/channel".into(),
+        port: 91,
+    };
+    let signal = |event| Signal {
+        source: id(20),
+        event,
+    };
+    let mut raw = source();
+    raw.availability.copies.insert(
+        id(2),
+        Control {
+            input_owner: id(1),
+            input: raw.availability.memberships[0].program.clone(),
+            comparison: id(3),
+            channel: property.clone(),
+            comparison_config: Configuration {
+                definition: nodes::Definition::CompareBoolean {
+                    on_change: true,
+                    on_start: false,
+                    always_send: false,
+                },
+                defaults: vec![],
+            },
+        },
+    );
+    raw.availability.channels.insert(
+        property,
+        vec![Publisher {
+            channel: id(4),
+            input: id(5),
+            configuration: Configuration {
+                definition: nodes::Definition::Boolean { default: false },
+                defaults: vec![],
+            },
+            writes: vec![(signal(1), nodes::SET_TRUE), (signal(2), nodes::SET_FALSE)],
+        }],
+    );
+    raw.availability.memberships.push(Binding {
+        notification: site(3),
+        program: program(json!([{"Fact":{"Copy":id(2)}}])),
+    });
+    let content = Arc::new(Content::new(raw, &known()).unwrap());
+    let mut state = State::new(content.clone()).unwrap();
+    assert!(!state.settled());
+    let player = BTreeSet::from([7]);
+    let answer = |member: bool| {
+        move |_: u64, f: &Fact| match f {
+            Fact::Player(_) => Some(true),
+            Fact::Boolean(_) => Some(member),
+            _ => None,
+        }
+    };
+    // The first update supplies the input owner (7 joins it): not settled.
+    let first = state.update(&player, &[], answer(true)).unwrap();
+    assert!(!state.settled());
+    // The same answers again change no input: settled, same result.
+    assert_eq!(state.update(&player, &[], answer(true)).unwrap(), first);
+    assert!(state.settled());
+    for _ in 0..3 {
+        assert_eq!(state.update(&player, &[], answer(true)).unwrap(), first);
+        assert!(state.settled());
+    }
+    // A signal unsettles it even when nothing else changes.
+    let signalled = state.update(&player, &[signal(1)], answer(true)).unwrap();
+    assert!(!state.settled());
+    assert!(signalled[&7].notifications.contains(&site(3)));
+    assert_eq!(state.update(&player, &[], answer(true)).unwrap(), signalled);
+    assert!(state.settled());
+    // A roster change changes the input owner: not settled.
+    let both = BTreeSet::from([7, 8]);
+    let left = state.update(&both, &[], answer(false)).unwrap();
+    assert!(!state.settled());
+    assert_eq!(state.update(&both, &[], answer(false)).unwrap(), left);
+    assert!(state.settled());
+    // A refused update keeps the settled state and its result.
+    assert!(
+        state
+            .update(&player, &[signal(999)], answer(false))
+            .is_err()
+    );
+    assert!(state.settled());
+    assert_eq!(state.update(&both, &[], answer(false)).unwrap(), left);
+}

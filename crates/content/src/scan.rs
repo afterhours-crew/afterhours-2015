@@ -11,9 +11,22 @@ use nfs_frostbite::install::{EbxLocation, Installation, Store};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Scene roots by name read from a startup entry list (the list kept to check
+/// a later caller passes the same one).
+pub(crate) type StartupRoots = (
+    Arc<Vec<crate::world::StartupEntry>>,
+    Arc<std::collections::BTreeMap<String, crate::graph::Site>>,
+);
+
 pub struct Assets {
     pub(crate) scene_cache: crate::graph::scenes::cache::Cache,
     pub(crate) ai_manager_cache: crate::ai::cache::Cache,
+    /// Startup entries by level asset (`world::startup_entries`) and the scene
+    /// roots read from them (`graph::scenes::scene_roots`), with the entries
+    /// they were read from: pure functions of these immutable installed
+    /// assets, which every content reader asks for again.
+    pub(crate) startup_cache: HashMap<String, Arc<Vec<crate::world::StartupEntry>>>,
+    pub(crate) roots_cache: HashMap<String, StartupRoots>,
     store: Store,
     index: Arc<HashMap<String, Vec<EbxLocation>>>,
     by_guid: Arc<HashMap<[u8; 16], String>>,
@@ -27,6 +40,8 @@ impl Assets {
         Self {
             scene_cache: self.scene_cache.clone(),
             ai_manager_cache: self.ai_manager_cache.clone(),
+            startup_cache: self.startup_cache.clone(),
+            roots_cache: self.roots_cache.clone(),
             store: self.store.fork(),
             index: self.index.clone(),
             by_guid: self.by_guid.clone(),
@@ -94,6 +109,8 @@ impl Assets {
         Ok(Self {
             scene_cache: Default::default(),
             ai_manager_cache: Default::default(),
+            startup_cache: HashMap::new(),
+            roots_cache: HashMap::new(),
             store,
             index: Arc::new(index),
             by_guid: Arc::new(by_guid),
