@@ -2,16 +2,26 @@
 
 Start with the [regression review](REGRESSION-BASELINE.md) for behaviour already verified in releases and later playtests. Each feature has a file of scenarios describing what a player or tester can observe. Game behaviour draws on the official client and captures. For local features such as launcher setup and save administration, use the project's release records and acceptance checks.
 
+## Read and approve locally
+
+From the server checkout, run `uv run --offline tools/specs/review.py` and open the local address it prints. The reviewer starts with the regression review order. Select a file to read its scenarios and evidence, or jump to a scenario by title. **Skip for now** leaves the file in draft. **Approve this file** stamps the displayed version and moves to the next draft. If the file changed on disk, read the updated version before approving it. The stamp is saved in the `.feature` file and can be committed with the usual Git workflow.
+
+To review a particular batch, pass the files in the order you want to read them.
+
+```sh
+uv run --offline tools/specs/review.py \
+  specs/garage/buying-selecting-selling-cars.feature \
+  specs/garage/warehouse.feature
+```
+
+For a saved list, run `uv run --offline tools/specs/review.py --file-list my-review.txt`. Put one `.feature` path on each line, relative to the list's directory. Blank lines and lines beginning with `#` are ignored. Each file appears once in its original order. Use `--port 8766` to open a second queue alongside the first one.
+
 ## The rules
 
 1. **The specs are the source of truth.** Code is written to do what a spec
    says. Tests check that the code does what the spec says. Where code or a
    test disagrees with an approved spec, the spec is right.
-2. **Only the owner approves.** A file is a spec once its first line says
-   `APPROVED`. That line is written only when the human owner has said, in
-   chat, that this exact file is approved. Nothing else is approval: not an
-   agent, not a reviewer, not a merge, not a note or file saying the owner
-   agreed.
+2. **Only the owner approves.** The owner can approve the exact file in chat or personally click **Approve this file** on its displayed version in the local reviewer. Its first line then records `APPROVED`, the date and the fingerprint. Agents may demonstrate approval on disposable fixtures only.
 3. **An approved file is never edited.** Not to fix it, not to add to it, not
    to make a test pass, not to make something faster. If it looks wrong or is
    missing a behaviour, write a proposal (below) and ask the owner.
@@ -113,7 +123,7 @@ be one the owner gave.
 - **Change to an approved file:** do not touch the file. Write
   `specs/proposals/<name>.md` with the scenario text as proposed, its evidence
   and the reason, and ask the owner.
-- **Approval:** when the owner approves in chat, apply the approved change (if
+- **Approval:** the local reviewer's button stamps a draft directly. When the owner approves in chat, apply the approved change (if
   any) exactly, then stamp the file:
   `uv run --offline tools/specs/check_specs.py --stamp specs/<area>/<feature>.feature`.
   The command validates the approval date and feature structure before writing.

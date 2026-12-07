@@ -1,6 +1,6 @@
 # Review of previously verified behaviour
 
-Start with [buying, selecting and selling cars](garage/buying-selecting-selling-cars.feature). The first scenario records what the player saw on the successful run after an earlier build charged for the car without displaying it. For each file, check the starting state, the action and what must still be true afterwards. Name the exact file when you approve it or point to the scenario you want changed. Each file carries its own approval status.
+Open the [local spec reviewer](README.md#read-and-approve-locally) to read these files in order, starting with [buying, selecting and selling cars](garage/buying-selecting-selling-cars.feature). The first scenario records what the player saw on the successful run after an earlier build charged for the car without displaying it. Review each file’s starting state, action and expected outcome. You can approve the displayed version in the tool or name the exact file in chat.
 
 ## Garage and garage purchases
 

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spec review · Afterhours</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand"><span class="mark" aria-hidden="true">A</span> Afterhours</div>
+    <span class="mast-divider" aria-hidden="true"></span>
+    <span>Spec review</span>
+    <button id="queue-toggle" class="secondary" type="button" aria-controls="queue" aria-expanded="false">Files</button>
+  </header>
+  <div class="workspace">
+    <aside id="queue" aria-label="Review queue">
+      <div class="queue-head">
+        <label class="section-label" for="scope">Review queue</label>
+        <select id="scope" disabled></select>
+        <div class="progress-label"><span id="progress-count">Loading files…</span></div>
+        <progress id="progress" max="1" value="0" aria-label="Approved files"></progress>
+      </div>
+      <nav id="file-list" aria-label="Files in this queue"></nav>
+    </aside>
+    <main>
+      <div id="reader" tabindex="-1">
+        <div class="page">
+          <div class="reader-nav">
+            <span id="position"></span>
+            <div class="nav-buttons">
+              <button id="previous" type="button" aria-label="Previous file" title="Previous file" disabled>←</button>
+              <button id="next" type="button" aria-label="Next file" title="Next file" disabled>→</button>
+            </div>
+          </div>
+          <div id="notice" role="status" aria-live="polite"></div>
+          <section aria-labelledby="file-title">
+            <div class="file-meta"><span id="area"></span><span id="status"></span></div>
+            <h1 id="file-title" tabindex="-1">Loading spec…</h1>
+            <div id="document" hidden>
+              <div class="doc-tools">
+                <code id="file-path"></code>
+                <label id="jump-wrap"><span class="visually-hidden">Jump to a scenario in this file</span><select id="jump"></select></label>
+              </div>
+              <pre id="source" aria-label="Full feature file with syntax highlighting"></pre>
+            </div>
+          </section>
+        </div>
+      </div>
+      <footer>
+        <span id="review-state"></span>
+        <div class="actions">
+          <button id="skip" class="secondary" type="button" disabled>Skip for now</button>
+          <button id="approve" class="primary" type="button" disabled>Approve this file</button>
+        </div>
+      </footer>
+    </main>
+  </div>
+  <noscript>Enable JavaScript to read and approve files in this local reviewer.</noscript>
+</body>
+</html>

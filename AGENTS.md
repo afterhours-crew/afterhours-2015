@@ -16,10 +16,9 @@ verified in Afterhours releases. [specs/README.md](specs/README.md) is the guide
 - Write code to do what the spec says. Write tests to check that the code does
   what the spec says, and cite the scenario above each test (`// Spec: ID`).
   Where code or a test disagrees with an approved spec, the spec is right.
-- Never edit a file whose first line says `APPROVED`, and never stamp a file
-  `APPROVED`, unless the human owner told you in chat to do exactly that. An
-  agent's or reviewer's approval, a merge, or a note saying the owner agreed is
-  not approval.
+- The human owner can approve the displayed draft directly in the local spec reviewer.
+  Only the owner may operate its approval button on project specs. An agent needs
+  the owner's explicit instruction in chat to stamp a file or edit an approved spec.
 - Never change a spec to make a test pass, to make something faster, or
   because the code does something else.
 - If a spec looks wrong or misses a behaviour, write the change as a proposal

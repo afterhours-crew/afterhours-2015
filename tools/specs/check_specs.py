@@ -252,18 +252,26 @@ def check(root, verbose=False, out=print, base=None):
     return len(errors)
 
 
-def stamp(path, date):
-    """Mark a file approved. Only on the owner's word for this file as it is now."""
-    text = path.read_text()
+def approved_text(text, path, date):
+    """Validate and stamp the supplied feature text using the checker's fingerprint."""
     if not STATUS.match(text.split("\n", 1)[0]):
-        sys.exit(f"{path}: no status line")
+        raise ValueError(f"{path}: no status line")
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
-        sys.exit(f"{path}: approval date must be YYYY-MM-DD")
+        raise ValueError(f"{path}: approval date must be YYYY-MM-DD")
     candidate = f"# Status: APPROVED {date} {fingerprint(date, text)}\n" + text.partition("\n")[2]
     errors = []
     parse_spec(candidate, path, errors)
     if errors:
-        sys.exit("\n".join(errors))
+        raise ValueError("\n".join(errors))
+    return candidate
+
+
+def stamp(path, date):
+    """Mark a file approved. Only on the owner's word for this file as it is now."""
+    try:
+        candidate = approved_text(path.read_text(), path, date)
+    except ValueError as exc:
+        sys.exit(str(exc))
     path.write_text(candidate)
     print(f"{path}: stamped APPROVED {date}. This is only valid if the owner approved this exact file.")
 
