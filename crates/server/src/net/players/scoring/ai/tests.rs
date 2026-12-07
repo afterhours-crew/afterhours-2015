@@ -552,3 +552,78 @@ fn proximity_uses_the_starting_pose_until_reports_arrive_and_never_uses_a_future
         "the oldest report was evicted"
     );
 }
+
+#[test]
+fn matching_waits_for_the_drivers_pose_when_only_the_rivals_pose_is_known() {
+    let (mut listener, mut registry) = fixture();
+    advance_population(&mut listener, &mut registry, 10_000, Some([0., 1., 0.]));
+    listener.advance_scoring(10_000).unwrap();
+    let owner = nfs_world::sequences::Owner {
+        connection: HOST_SELECTOR as u8,
+        persona: 100,
+        participant: listener.players.player_participants().next().unwrap(),
+    };
+    let driver = crate::net::players::crashing::tests::car(&mut listener, owner);
+    let players = &mut listener.players;
+    let mut inputs = idle_inputs(owner.persona, 10_000);
+    inputs.participants = members(
+        listener.scoring.as_ref().unwrap(),
+        players,
+        &listener.scoring_state,
+        owner.persona,
+    )
+    .unwrap();
+    let rival = inputs.participants[0].vehicle;
+    players
+        .record_pose(rival.identity.try_into().unwrap(), 10_000)
+        .unwrap();
+    let mut nearby = players
+        .vehicle_physics(owner.connection, owner.persona, driver)
+        .unwrap();
+    nearby.position =
+        replication::vehicle::Vector::from_position(rival.position, [0.; 3], 7).unwrap();
+    players
+        .set_vehicle_physics(owner.connection, owner.persona, driver, nearby.clone())
+        .unwrap();
+    inputs.vehicle = Some(Vehicle::from_physics(u32::from(driver), &nearby).unwrap());
+    let matches = |players: &Players, at| {
+        let view = posed(players, &inputs, at).unwrap();
+        let vehicle = view.vehicle.unwrap();
+        let own = draft::Vehicle {
+            identity: vehicle.identity,
+            position: vehicle.transform[3],
+            velocity: vehicle.velocity,
+        };
+        nfs_world::scoring::proximity::count(own, &view.participants, 201, 20.).unwrap()
+    };
+    assert_eq!(
+        matches(players, 10_060.),
+        1,
+        "the driver's starting transform is known"
+    );
+    let mut distant = nearby.clone();
+    let mut point = inputs.vehicle.unwrap().transform[3];
+    point[0] += 100.;
+    distant.position = replication::vehicle::Vector::from_position(point, [0.; 3], 7).unwrap();
+    players
+        .set_vehicle_physics(owner.connection, owner.persona, driver, distant)
+        .unwrap();
+    players.record_pose(driver, 10_100).unwrap();
+    players
+        .set_vehicle_physics(owner.connection, owner.persona, driver, nearby)
+        .unwrap();
+    players.record_pose(driver, 10_150).unwrap();
+    // Before the first applicable driver report, then with the distant and nearby reports.
+    assert_eq!(
+        [10_120., 10_140., 10_190.].map(|t| matches(players, t)),
+        [0, 0, 1]
+    );
+    for i in 0..nfs_world::replication::players::MAX_POSES {
+        players.record_pose(driver, 10_200 + 50 * i as u64).unwrap();
+    }
+    assert_eq!(
+        matches(players, 10_140.),
+        0,
+        "evicting the distant report cannot turn it into a match"
+    );
+}

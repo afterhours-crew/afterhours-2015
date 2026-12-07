@@ -1252,6 +1252,9 @@ pub(in crate::net::players) fn posed<'a>(
     // Keep membership and velocity from the input. A later receipt cannot
     // place a car on an earlier walk, even when publication was delayed.
     posed.participants.clear();
+    if pose.is_none() && players.has_reported_pose(car) {
+        return Ok(Cow::Owned(posed));
+    }
     for mut member in inputs.participants.iter().copied() {
         let car = u16::try_from(member.vehicle.identity).map_err(|_| replication::Error::Shape)?;
         if let Some(pose) = players.pose_at(car, tick_ms) {
