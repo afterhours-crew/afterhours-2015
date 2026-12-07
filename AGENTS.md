@@ -1,9 +1,37 @@
 # Project instructions
 
 Read README.md and CONTRIBUTING.md, then inspect git status before making changes.
+Before you touch a feature, read its spec under `specs/` (see the next section).
 Preserve existing work. This repository is the canonical home of the server and
 all first-party runtime dependencies. Promote settled, tested components
 incrementally; do not wait for a complete working server.
+
+## Specs are the source of truth (decision of 2026-12-07)
+
+`specs/` at the root of this repository holds the behaviour specs: one
+Given/When/Then file per feature, for every feature of the server, those
+already built and those being built. They say how each feature must work,
+which is how the official game behaves. [specs/README.md](specs/README.md) is
+the format guide.
+
+- Read the spec for a feature before you work on it.
+- Write code to do what the spec says. Write tests to check that the code does
+  what the spec says. Where code or a test disagrees with a spec, the spec is
+  right and the code or test is wrong.
+- Never create, change, move, rename or delete anything under `specs/` without
+  the human owner's approval. Another agent's or a reviewer's approval does not
+  count. Approval means the owner said so in chat for that exact change, or the
+  owner merged the pull request that contains it.
+- Never change a spec to make a test pass, to make something faster, or because
+  the code does something else.
+- If a spec looks wrong, is missing a behaviour, or new evidence contradicts
+  it: do not edit it. Write the proposed change with its evidence as a draft on
+  its own branch, touching only `specs/`, and ask the owner.
+- Run `uv run --offline tools/specs/check_specs.py --guard origin/main` before
+  you hand work over. It fails when an approved spec differs from that ref and
+  lists every change under `specs/`.
+
+## Working in this repository
 
 Keep research artifacts, raw captures, extracted game content, game binaries,
 disassembly, profiles, databases, credentials and private notebook/history out
