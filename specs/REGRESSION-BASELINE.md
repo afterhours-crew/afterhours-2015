@@ -22,6 +22,8 @@ The tagged car-ownership and garage-upgrade guides carry the October garage runs
 | Music and map destinations | [Music heard in the client](evidence/driving-client-observations.md) · [Level order needed for audio](world/level-loading.feature) · [Travel to Roadrunning](garage/departure-choice-and-map-travel.feature) |
 | Earning REP and unlocking items | [Banking REP](rep/live-rep-banking.feature) · [Style](rep/style-rep.feature) · [Speed and Outlaw](rep/speed-and-outlaw-rep.feature) · [Level increases](rep/levels.feature) · [Unlocked shop offers](rep/shop-unlocks.feature) |
 
+The regression run also checks [matching speed with an AI rival in a solo sprint](rep/matching-speed.feature). This additional Crew REP scenario is a draft awaiting owner review.
+
 E866–E870 cover ordinary garage trips. E1136 and E1137 are later music playtests. Roadrunning has a November replay on a two-win save. The earlier failed Jump to Garage action and the missing garage prompt after an in-race Restart have separate records.
 
 ## Starting, saving and completing the early story
