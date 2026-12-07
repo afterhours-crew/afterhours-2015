@@ -1049,7 +1049,7 @@ fn held_despawnable_cops_never_take_the_bound_cops_past_the_pool() {
 /// focus's view), 1 (no AutoSpawn), 2 (RequiredHeat 3) and 3 (open), and
 /// one patrol, local index 4 of 6, whose eight samples run from the focus
 /// outward 100 m apart.
-fn constructed_slots() -> Arc<CopSlots> {
+pub(crate) fn constructed_slots() -> Arc<CopSlots> {
     use nfs_content::pursuit::slots::{District, Patrol, Point, Sample};
     let basis = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
     let point = |x: f32, required_heat, auto_spawn| Point {
@@ -1091,8 +1091,89 @@ fn free_slots(p: &Population) -> Vec<Slot> {
 }
 
 /// The placed cops: live on the client or stowed (module docs).
-fn placed(p: &Population) -> usize {
+pub(crate) fn placed(p: &Population) -> usize {
     p.cops().len() + p.stowed.len()
+}
+
+// Spec: PUR-CAR-MODEL-005
+// Spec: PUR-DSP-SLOT-003
+#[test]
+fn executes_pur_car_model_005() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/police/dispatched-police-cars.feature"),
+        "PUR-CAR-MODEL-005",
+        &[
+            "Given the open world's police districts are ready and the first driver is still in the garage",
+            "When dispatch assigns officers to the available parking spots and routes",
+            "Then the officers keep those posts while the driver is in the garage",
+            "Then when the driver enters free roam near an occupied spot, the officer is already there",
+        ],
+        || {
+            let (mut p, mut world, content) = cop_fixture(1);
+            p.set_traffic_percent(0);
+            p.set_cop_slots(constructed_slots());
+            let mut first_posts = None;
+            for (now, draw) in [(0, 0), (50, u32::MAX)] {
+                let tick = Input {
+                    random: [draw, 0],
+                    ..input(now, &[])
+                };
+                let changes = p.advance(&mut world, 1, 100, &content, tick).unwrap();
+                assert_eq!(placed(&p), 3);
+                assert!(changes.records.is_empty() && changes.calls.is_empty());
+                assert_eq!(world.ai_count(), 0);
+                let posts: Vec<_> = p.stowed.iter().map(|s| (s.slot, s.pose.position)).collect();
+                assert_eq!(first_posts.get_or_insert_with(|| posts.clone()), &posts);
+            }
+
+            let driver = Focus {
+                position: [300., 0., 0.],
+                ..focus()
+            };
+            let first = p
+                .advance(&mut world, 1, 100, &content, input(100, &[driver]))
+                .unwrap();
+            let cop = first.spawned.unwrap().participant;
+            assert!(
+                p.cop_motions()
+                    .iter()
+                    .any(|&(id, position, _)| id == cop && position == [300., 0., 0.])
+            );
+            let leave = p
+                .advance(&mut world, 1, 100, &content, input(150, &[]))
+                .unwrap();
+            assert!(!leave.deleted.is_empty());
+            for now in [200, 250] {
+                p.advance(&mut world, 1, 100, &content, input(now, &[]))
+                    .unwrap();
+                assert_eq!(placed(&p), 0);
+            }
+            p.advance(&mut world, 1, 100, &content, input(300, &[driver]))
+                .unwrap();
+            assert!(
+                free_slots(&p).contains(&Slot::Point {
+                    district: 0,
+                    index: 0
+                }),
+                "on return dispatch must leave the parking spot inside the driver's view empty"
+            );
+        },
+    );
+}
+
+#[test]
+fn clearing_dispatch_before_the_first_view_waits_for_a_driver_to_return() {
+    let (mut p, mut world, content) = cop_fixture(1);
+    p.set_cop_slots(constructed_slots());
+    p.advance(&mut world, 1, 100, &content, input(0, &[]))
+        .unwrap();
+    assert_eq!(placed(&p), 3);
+    p.retire_all(&mut world, 1, 100).unwrap();
+    for now in [50, 100] {
+        p.advance(&mut world, 1, 100, &content, input(now, &[]))
+            .unwrap();
+        assert_eq!(placed(&p), 0);
+    }
 }
 
 /// Police-r12 trace item 2 and police-r13: with spawn slots each advance

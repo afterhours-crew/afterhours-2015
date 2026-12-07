@@ -325,6 +325,8 @@ pub struct Population {
     /// Departed cops (spawn key to participant): car and actor gone, the
     /// participant kept while a pursuit names it (module docs).
     departed: BTreeMap<u64, u16>,
+    /// A new world's free-roam patrols can take up their posts before a driver arrives.
+    awaiting_first_view: bool,
     /// The cop pool's spawn slots ([`Self::set_cop_slots`]); without them
     /// the CONSTRUCTED road candidates stand in.
     pool: Option<CopPool>,
@@ -428,6 +430,7 @@ impl Population {
             held: BTreeSet::new(),
             despawn: BTreeSet::new(),
             departed: BTreeMap::new(),
+            awaiting_first_view: true,
             pool: None,
             heats: Vec::new(),
             stowed: Vec::new(),
@@ -474,6 +477,10 @@ impl Population {
     /// Whether the spawn slots are set ([`Self::set_cop_slots`]).
     pub fn has_cop_slots(&self) -> bool {
         self.pool.is_some()
+    }
+
+    pub(crate) fn require_driver_for_dispatch(&mut self) {
+        self.awaiting_first_view = false;
     }
     /// The event instance a human is in (`(game mode, scene key, instance)`, the
     /// event's game mode holding it), or None. A new instance's manager
@@ -946,8 +953,11 @@ impl Population {
                 next.persona_cursor = cursor;
             }
         }
-        // A placed cop with nothing on the client leaves with every car.
-        if focus.is_empty() {
+        if !focus.is_empty() {
+            next.require_driver_for_dispatch();
+        }
+        let place_free_roam_patrols = next.awaiting_first_view || !focus.is_empty();
+        if !place_free_roam_patrols {
             for stowed in std::mem::take(&mut next.stowed) {
                 next.free_slot(stowed.slot);
             }
@@ -958,7 +968,7 @@ impl Population {
         // entry that passes takes a cop in this advance, in list order; a
         // failing entry stays. The placed cop enters the client's world
         // only when a human's participant view takes it (below).
-        if cops_ready && !focus.is_empty() && next.pool.is_some() {
+        if cops_ready && place_free_roam_patrols && next.pool.is_some() {
             // Dispatch scans the opening free list before it retires officers.
             // Any slots appended to `next` by those retirements wait one update.
             let mut placed = self.slot_candidates(&world, focus, random[0]);
@@ -1172,6 +1182,7 @@ impl Population {
         for stowed in std::mem::take(&mut next.stowed) {
             next.free_slot(stowed.slot);
         }
+        next.require_driver_for_dispatch();
         *self = next;
         *players = world;
         Ok(changes)

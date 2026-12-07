@@ -35,3 +35,12 @@ Feature: Cars assigned to police officers
     When dispatch removes the officer
     Then the spot stays empty for the rest of that update
     And a different officer arrives at that spot on the next update
+
+  # Server: crates/server/src/traffic_content/population.rs::Population::advance_with_models
+  # Evidence [TRACED]: dispatch checks eligible parking spots and patrol routes before the first driver has a view.
+  @PUR-CAR-MODEL-005
+  Scenario: Police take up their posts before the first driver leaves the garage
+    Given the open world's police districts are ready and the first driver is still in the garage
+    When dispatch assigns officers to the available parking spots and routes
+    Then the officers keep those posts while the driver is in the garage
+    And when the driver enters free roam near an occupied spot, the officer is already there

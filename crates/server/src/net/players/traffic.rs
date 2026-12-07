@@ -197,6 +197,9 @@ impl PlayerListener {
             return Ok(());
         };
         let mut population = population.clone();
+        if self.traffic_failed {
+            population.require_driver_for_dispatch();
+        }
         population.set_despawnable(despawnable);
         population.set_instance(instance);
         for &(mode, scene, serializer) in &self.pursuit.patrols {
@@ -640,6 +643,34 @@ mod tests {
         let (delete, before) = &listener.outbound.entries[2];
         assert!(before.is_empty() && delete.records.is_empty());
         assert_eq!(delete.deleted.len(), 4);
+    }
+
+    // The world tick before the first view, including queue backpressure and disabling traffic.
+    #[test]
+    fn also_pur_car_model_005() {
+        use crate::traffic_content::population::tests::{constructed_slots, cop_fixture, placed};
+        let (mut population, world, content) = cop_fixture(HOST_SELECTOR as u8);
+        population.set_cop_slots(constructed_slots());
+        let mut listener =
+            PlayerListener::new(100).with_traffic(Some(std::sync::Arc::new(content)), None);
+        listener.players = world;
+        listener.traffic_population = Some(population);
+        let before = listener.players.objects().snapshot();
+        listener.session_backlog = 2;
+        listener.advance_traffic(0).unwrap();
+        assert_eq!(placed(listener.traffic_population.as_ref().unwrap()), 0);
+        listener.session_backlog = 0;
+        for now in [50, 100] {
+            listener.advance_traffic(now).unwrap();
+            assert_eq!(placed(listener.traffic_population.as_ref().unwrap()), 3);
+            assert_eq!(listener.players.objects().snapshot(), before);
+            assert!(listener.outbound.entries.is_empty());
+        }
+        assert!(listener.disable_traffic());
+        for now in [150, 200] {
+            listener.advance_traffic(now).unwrap();
+            assert_eq!(placed(listener.traffic_population.as_ref().unwrap()), 0);
+        }
     }
 
     #[test]
