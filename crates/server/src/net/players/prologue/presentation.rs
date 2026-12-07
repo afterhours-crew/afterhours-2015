@@ -773,4 +773,23 @@ mod tests {
         assert!(log.contains("waited_ms=1050"), "{log}");
         assert_eq!(listener.presentation_hold.reports, 2);
     }
+
+    // Executes: PRO-MOV-003
+    // Spec: PRO-MOV-003
+    #[test]
+    fn executes_pro_mov_003() {
+        crate::feature_steps::example(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../specs/prologue/videos-fades-screens.feature"
+            )),
+            "PRO-MOV-003",
+            &[
+                "Given the prologue session has its driving HUD and screen-fade logic",
+                "When the driver transitions through opening, first drive, relocation and the movie",
+                "Then the server sends the first-drive HUD and the fade events in the order defined for those transitions",
+            ],
+            intro_states_carry_the_official_presentation_events,
+        );
+    }
 }

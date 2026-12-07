@@ -1192,3 +1192,64 @@ fn the_movie_selection_restores_story_state_only_for_a_candidate() {
     listener.world_ms = world_ms;
     assert!(listener.advance_story_movies().is_ok());
 }
+
+// Executes: PRO-MOV-001
+// Spec: PRO-MOV-001
+#[test]
+fn executes_pro_mov_001() {
+    crate::feature_steps::example(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/prologue/videos-fades-screens.feature"
+        )),
+        "PRO-MOV-001",
+        &[
+            "Given the driver has reached the story objective that starts its intro movie",
+            "When the server starts the movie transition and receives its sequence reports",
+            "Then a report from another participant cannot complete the movie",
+            "Then the server advances the owned sequence once and sends the fade after its preceding publication",
+        ],
+        || {
+            committed_activation_and_native_movie_gates_are_transactional_and_once_only();
+            movie_fade_waits_for_publication_and_capacity_failure_keeps_the_movie_unchanged();
+        },
+    );
+}
+
+// Executes: PRO-MOV-002
+// Spec: PRO-MOV-002
+#[test]
+fn executes_pro_mov_002() {
+    crate::feature_steps::example(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/prologue/videos-fades-screens.feature"
+        )),
+        "PRO-MOV-002",
+        &[
+            "Given the driver has completed the second prologue race and reached the Diner",
+            "When the Diner sequence starts and its playback timer elapses",
+            "Then the server stops the owned sequence and waits for its completion report before the return drive",
+        ],
+        diner_replaces_finished_movie_and_timer_waits_for_capacity_and_native_ack,
+    );
+}
+
+// Executes: PRO-VOL-001
+// Spec: PRO-VOL-001
+#[test]
+fn executes_pro_vol_001() {
+    crate::feature_steps::example(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/prologue/map-markers-and-zones.feature"
+        )),
+        "PRO-VOL-001",
+        &[
+            "Given the driving player is subscribed to the configured activity volumes",
+            "When the prologue movie begins and the server publishes the driver’s departure from active play",
+            "Then the server withdraws each activity volume after publishing the departure",
+        ],
+        movie_start_leaves_the_activity_volumes_once_sent,
+    );
+}

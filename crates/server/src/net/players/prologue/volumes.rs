@@ -1510,4 +1510,25 @@ mod tests {
         assert_eq!(listener.unsupported_rpcs, unsupported);
         assert_eq!(listener.outbound.rpcs.len(), rpcs);
     }
+
+    // Executes: PRO-VOL-002
+    // Spec: PRO-VOL-002
+    #[test]
+    fn executes_pro_vol_002() {
+        crate::feature_steps::example(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../specs/prologue/map-markers-and-zones.feature"
+            )),
+            "PRO-VOL-002",
+            &[
+                "Given the prologue has configured event start volumes, activity volumes and start-area map notifications",
+                "When the driver leaves the opening sequence for a prologue drive",
+                "Then the server subscribes the driver to the event start areas and enables their map notifications",
+                "When the driver leaves active play and the garage starts loading",
+                "Then the server withdraws activity memberships first and the event start subscriptions at garage loading",
+            ],
+            intro_transitions_publish_world_volume_memberships_in_batches,
+        );
+    }
 }

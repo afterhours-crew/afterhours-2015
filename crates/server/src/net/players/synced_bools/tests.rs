@@ -953,3 +953,192 @@ async fn a_selected_garage_composite_holds_composite_state_and_completes_once() 
     );
     assert_eq!(listener.story_pending.len(), 1);
 }
+
+// Executes: STY-SYN-001
+// Spec: STY-SYN-001
+#[test]
+fn executes_sty_syn_001() {
+    crate::feature_steps::example(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/story/synced-switches.feature"
+        )),
+        "STY-SYN-001",
+        &[
+            "Given the driver has an active objective and an unread invitation that gates a story switch",
+            "When the account commits the invitation read",
+            "Then the server sends one update opening the switch and repeating the commit does not send another",
+            "When the account commits completion of that objective",
+            "Then the completion update closes the switch",
+        ],
+        || {
+            a_read_commit_sends_true_once_in_one_bool_only_update();
+            the_gate_objective_completion_commits_false();
+        },
+    );
+}
+
+// Executes: STY-SYN-002
+// Spec: STY-SYN-002
+#[test]
+fn executes_sty_syn_002() {
+    crate::feature_steps::example(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/story/synced-switches.feature"
+        )),
+        "STY-SYN-002",
+        &[
+            "Given the driver has saved an open invitation-and-objective gate",
+            "When a new session creates that driver’s story object",
+            "Then its first replicated state already contains the open gate and the next update does not resend it",
+        ],
+        a_restart_restores_an_open_gate_in_the_creation,
+    );
+}
+
+// Executes: STY-CMP-001
+// Spec: STY-CMP-001
+#[test]
+fn executes_sty_cmp_001() {
+    crate::feature_steps::example(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/story/chapter-end-garage-video.feature"
+        )),
+        "STY-CMP-001",
+        &[
+            "Given the driver’s saved chapter-end invitation and objective open the garage video gate",
+            "When the driver loads the garage and completes the selected composite sequence",
+            "Then the server holds the garage in its composite state through playback",
+            "Then the owned completion queues one objective completion and repeating that report cannot queue a second",
+        ],
+        || {
+            the_boot_entry_selects_the_composite_from_its_synced_field();
+            a_selected_garage_composite_holds_composite_state_and_completes_once();
+        },
+    );
+}
+
+// Executes: PHO-LIC-002
+// Spec: PHO-LIC-002
+#[test]
+fn executes_pho_lic_002() {
+    crate::feature_steps::example(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/phone/licence-messages.feature"
+        )),
+        "PHO-LIC-002",
+        &[
+            "Given the driver has completed the intro objective for the pre-order message and has not received it",
+            "When the driver’s intro logic reports the pre-order licence",
+            "Then the server stores one unread pre-order message in the Underground inbox and announces it on that manager",
+            "Then repeating the licence report cannot produce a second message",
+        ],
+        || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(verify_preorder_licence())
+        },
+    );
+}
+async fn verify_preorder_licence() {
+    use crate::messages::{Licensed, Manager};
+    use nfs_content::messages::{Catalog, Message};
+    let mut s = session().await;
+    s.create();
+    let mut messages = fixture::messages();
+    const PREORDER: u32 = 985_423_157;
+    const REPORT: u32 = 23_126_408;
+    messages.catalog = Catalog::new(
+        3,
+        [
+            (INVITE, 10, "fixture/invite"),
+            (OTHER, 11, "fixture/other"),
+            (PREORDER, 205, "preorderclaimparts"),
+        ]
+        .into_iter()
+        .map(|(hash, flat, name)| {
+            (
+                (name.to_owned(), 0),
+                Message {
+                    name: name.to_owned(),
+                    hash,
+                    flat,
+                    persisted: true,
+                },
+            )
+        })
+        .collect(),
+    )
+    .unwrap();
+    messages.licensed.push(Licensed {
+        accept: REPORT,
+        objective: 20,
+        hash: PREORDER,
+        manager: Manager::Underground,
+    });
+    s.progression = Arc::new(s.progression.as_ref().clone().with_messages(messages));
+    s.listener.progression = Some(s.progression.clone());
+    let owner = s.participant;
+    let asset = s
+        .progression
+        .construction
+        .blueprint(crate::progression::Branch::Intro)
+        .unwrap()
+        .asset();
+    let ghost=s.listener.players.objects().iter().find_map(|(id, o)| match &o.initial {
+        replication::Initial::Entity { prefix,fields } if prefix.asset==asset && matches!(fields.first(), Some(Field::Root { reference,.. }) if *reference==owner) => Some(id),
+        _=>None,
+    }).unwrap();
+    let report = nfs_world::logic::Message::Reached {
+        target: nfs_world::logic::EntityRef { ghost, entity: 1 },
+        event: REPORT,
+        player: 0,
+    };
+    let mut seen = BTreeSet::new();
+    let mut pending = std::collections::VecDeque::new();
+    assert!(read_rows(&s, "UgStaticMessages", PREORDER).is_empty());
+    assert!(
+        s.listener
+            .licence_report(&mut seen, &s.listener.players, &mut pending, &report)
+            .unwrap()
+    );
+    assert_eq!(seen, BTreeSet::from([owner]));
+    let request = pending.pop_front().unwrap();
+    assert_eq!(request.participant, owner);
+    assert_eq!(
+        request.action,
+        Action::Message {
+            hash: PREORDER,
+            manager: Manager::Underground
+        }
+    );
+    s.clock += 1;
+    let committed = s
+        .profile
+        .story_for_test(&request, Timestamp(s.clock))
+        .await
+        .unwrap();
+    s.listener.outbound.rpcs.clear();
+    s.listener.story_committed(&request, committed).unwrap();
+    assert_eq!(read_rows(&s, "UgStaticMessages", PREORDER), [false]);
+    assert!(read_rows(&s, "StaticMessage", PREORDER).is_empty());
+    let messages = s.progression.messages.as_ref().unwrap();
+    let endpoint = s
+        .listener
+        .players
+        .objects()
+        .scene_endpoint(messages.managers.scene_key, messages.managers.underground)
+        .unwrap();
+    assert!(s.listener.outbound.rpcs.iter().any(|rpc| matches!(rpc,HostRpc::GameMode(call) if (call.target,call.selector)==endpoint && call.method==2 && matches!(call.arguments,nfs_world::game_mode::Arguments::Message { flat:205,.. }))));
+    assert!(
+        s.listener
+            .licence_report(&mut seen, &s.listener.players, &mut pending, &report)
+            .unwrap()
+    );
+    assert!(pending.is_empty());
+}
