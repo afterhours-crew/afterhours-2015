@@ -243,10 +243,9 @@ pub(super) struct Lane {
     /// The IllegalActivityTracker entity in the loaded police scene, plus its
     /// level clock. Racer entries share it and target release leaves it running.
     fine_clock: Option<(u16, FineClock)>,
-    /// Patrol requests on an event instance's patrols, `(scene key,
-    /// serializer)`, for the next traffic advance (bounded;
-    /// [`PlayerListener::queue_patrol`]).
-    patrols: Vec<(u16, u32, usize)>,
+    /// The requesting mode, scene and patrol serializer. Requests stay queued
+    /// until the traffic population commits its registrations and records.
+    pub(super) patrols: Vec<(u16, u32, usize)>,
     failed: bool,
     /// Tests: the racers' poses in place of the world cars' (the hosted
     /// fixture has no world car).
@@ -828,9 +827,6 @@ impl PlayerListener {
         self.pursuit
             .patrols
             .push((mode, site.scene_key, site.serializer));
-    }
-    pub(super) fn take_patrols(&mut self) -> Vec<(u16, u32, usize)> {
-        std::mem::take(&mut self.pursuit.patrols)
     }
     fn pursuit_hosting(&self) -> Option<std::sync::Arc<pursuit::Hosting>> {
         self.progression

@@ -153,12 +153,22 @@ impl PlayerListener {
         &mut self,
         now_ms: u64,
     ) -> Result<(), replication::Error> {
-        if self.ai_busy() {
+        if self.ai_busy() || self.traffic_content.is_none() || self.traffic_population.is_none() {
             return Ok(());
         }
-        if self.traffic_content.is_none() || self.traffic_population.is_none() {
-            return Ok(());
-        }
+        let instance = self.pursuit_patrol_instance();
+        self.advance_traffic_instance(now_ms, instance)
+    }
+
+    fn advance_traffic_instance(
+        &mut self,
+        now_ms: u64,
+        instance: Option<(
+            u16,
+            u32,
+            std::sync::Arc<nfs_content::pursuit::instance::EventInstance>,
+        )>,
+    ) -> Result<(), replication::Error> {
         let focus = if self.traffic_failed {
             vec![]
         } else {
@@ -182,8 +192,6 @@ impl PlayerListener {
         let despawnable = self.pursuit_despawnable_cops(&cops, &humans);
         // The event instance's own dispatch manager and the patrol requests
         // on its patrols (lane-tt020b, `population::InstancePool`).
-        let instance = self.pursuit_patrol_instance();
-        let patrols = self.take_patrols();
         let (Some(content), Some(population)) = (&self.traffic_content, &self.traffic_population)
         else {
             return Ok(());
@@ -191,7 +199,7 @@ impl PlayerListener {
         let mut population = population.clone();
         population.set_despawnable(despawnable);
         population.set_instance(instance);
-        for (mode, scene, serializer) in patrols {
+        for &(mode, scene, serializer) in &self.pursuit.patrols {
             let forced = population.force_patrol(mode, scene, serializer);
             tracing::info!(scene, serializer, forced, "instance patrol request");
         }
@@ -284,6 +292,7 @@ impl PlayerListener {
         }
         self.players = players;
         self.traffic_population = Some(population);
+        self.pursuit.patrols.clear();
         self.pending_content.extend(changes.messages);
         self.queue_entries(entries);
         Ok(())

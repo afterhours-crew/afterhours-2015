@@ -26,7 +26,12 @@ const CHARGER: &str =
 fn district_world(
     installed: &crate::event_logic::installed_tests::Installed,
     original: &nfs_content::pursuit::slots::CopSlots,
-) -> (PlayerListener, Arc<nfs_content::traffic::Content>) {
+    points: &[usize],
+) -> (
+    PlayerListener,
+    Arc<nfs_content::traffic::Content>,
+    crate::net::InventoryProfile,
+) {
     let connection = HOST_SELECTOR as u8;
     let (mut population, world, traffic) = cop_fixture(connection);
     let mut slots = original.clone();
@@ -36,8 +41,9 @@ fn district_world(
     district.scene = traffic.managers.scene;
     // Keep the installed drivers and equipment. Place these three test points
     // within the test racer's view so the server publishes each new car.
-    district.points = [4, 8, 9]
-        .into_iter()
+    district.points = points
+        .iter()
+        .copied()
         .enumerate()
         .map(|(i, index)| {
             let mut point = original.districts[0].points[index].clone();
@@ -80,27 +86,27 @@ fn district_world(
     let traffic = Arc::new(traffic);
     listener = listener.with_traffic(Some(traffic.clone()), None);
     listener.traffic_population = Some(population);
-    let before = listener.players.objects().len();
-    assert!(matches!(
-        listener.advance_traffic(0),
-        Err(replication::Error::Unsupported)
-    ));
-    assert_eq!(listener.players.objects().len(), before);
     let profile = crate::net::items::Service::new(
         Arc::new(nfs_storage::MemoryRepository::default()),
         Arc::new(installed.items.inventory().unwrap().clone()),
     )
     .with_purchase_offers(installed.items.purchase_offers().unwrap().clone())
     .bind(nfs_storage::AccountId::from_owned_config([1; 16]).unwrap());
-    listener = listener.with_traffic(Some(traffic.clone()), Some(&profile));
-    (listener, traffic)
+    (listener, traffic, profile)
 }
 
 fn check_models() {
     let mut installed = crate::event_logic::installed_tests::installed()
         .expect("installed police vehicles are required");
     let original = installed.index.cop_slots().unwrap();
-    let (mut listener, traffic) = district_world(&installed, &original);
+    let (mut listener, traffic, profile) = district_world(&installed, &original, &[4, 8, 9]);
+    let before = listener.players.objects().len();
+    assert!(matches!(
+        listener.advance_traffic(0),
+        Err(replication::Error::Unsupported)
+    ));
+    assert_eq!(listener.players.objects().len(), before);
+    listener = listener.with_traffic(Some(traffic.clone()), Some(&profile));
     let expected = [
         ("FastCopCrownVic", 2, CROWN, 11),
         ("FastCopDodgeCharger", 3, CHARGER, 10),
@@ -278,6 +284,78 @@ fn check_equipment(
     );
 }
 
+// A newly required vehicle bundle consumes content capacity even when no
+// replication records are pending. A rejected publication must retain the
+// event's one-shot client request along with the untouched dispatch pool.
+fn check_requested_event_patrol() {
+    let mut installed = crate::event_logic::installed_tests::installed().expect("installed TT020");
+    let slots = installed.index.cop_slots().unwrap();
+    let (listener, traffic, profile) = district_world(&installed, &slots, &[]);
+    let mut listener = listener.with_traffic(Some(traffic.clone()), Some(&profile));
+    let event_scene = "levels/genesis01/district05_timetrials";
+    let area = (format!("{event_scene}/layer2_time_trial_020_content"), 6);
+    let mut instance = installed
+        .index
+        .pursuit_event_instance(event_scene, &area)
+        .unwrap()
+        .unwrap();
+    let patrol = instance
+        .patrols
+        .iter_mut()
+        .find(|p| p.object == 53)
+        .unwrap();
+    assert!(!patrol.patrol.auto_spawn);
+    patrol.patrol.samples[0].position = [170., 2., -80.];
+    let route = patrol.patrol.local_index;
+    let serializer = patrol.serializer;
+    let mode = 42;
+    let scene = traffic.managers.scene;
+    let instance = Some((mode, scene, Arc::new(instance)));
+    let queued = nfs_content::events::discovery::Endpoint {
+        scene_key: scene,
+        serializer,
+    };
+    listener.queue_patrol(mode, queued);
+    let original = listener.players.objects().len();
+    let mut registry = registrations::Registry::default();
+    let message = registry
+        .prepare(&["constructed/waiting"])
+        .unwrap()
+        .messages
+        .remove(0);
+    listener
+        .pending_content
+        .extend(std::iter::repeat_n(message, MAX_PENDING));
+    listener
+        .advance_traffic_instance(0, instance.clone())
+        .unwrap();
+    assert_eq!(listener.players.objects().len(), original);
+    assert!(listener.outbound.entries.is_empty());
+    assert_eq!(listener.traffic_population.as_ref().unwrap().count(), 0);
+
+    listener.pending_content.clear();
+    listener
+        .advance_traffic_instance(50, instance.clone())
+        .unwrap();
+    let mut records = Vec::new();
+    while let Some((section, _)) = listener.outbound.entries.pop_front() {
+        records.extend(section.records);
+    }
+    assert!(
+        records.iter().any(|r| matches!(&r.initial,
+        Some(Initial::TrafficGoal(goal)) if goal.asset.local_index == route)),
+        "the original requested patrol must be published on retry"
+    );
+    assert_eq!(
+        listener.traffic_population.as_ref().unwrap().cops().len(),
+        1
+    );
+    assert!(listener.pursuit.patrols.is_empty());
+    listener.pending_content.clear();
+    listener.advance_traffic_instance(100, instance).unwrap();
+    assert!(listener.outbound.entries.is_empty());
+}
+
 // Executes: PUR-CAR-MODEL-001
 // Spec: PUR-CAR-MODEL-001
 #[test]
@@ -293,5 +371,22 @@ fn executes_pur_car_model_001() {
             "Then the second Charger uses the same model as the first and belongs to a different officer",
         ],
         check_models,
+    );
+}
+
+// Executes: PUR-CAR-MODEL-003
+// Spec: PUR-CAR-MODEL-003
+#[test]
+#[ignore = "requires installed TT020 patrols and police vehicles"]
+fn executes_pur_car_model_003() {
+    crate::feature_steps::example(
+        FEATURE,
+        "PUR-CAR-MODEL-003",
+        &[
+            "Given the time trial requests a patrol while the server is busy sending car models",
+            "When there is room to send the patrol car",
+            "Then one officer arrives on the requested route without the racer requesting the patrol again",
+        ],
+        check_requested_event_patrol,
     );
 }

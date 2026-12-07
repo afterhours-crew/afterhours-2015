@@ -18,3 +18,11 @@ Feature: Cars assigned to police officers
     Given a police parking spot has no car assigned
     When the racer reaches the required heat and gives police enough room to park
     Then the spot stays empty while a nearby patrol enters the racer's view
+
+  # Server: crates/server/src/net/players/traffic.rs::PlayerListener::advance_traffic_instance
+  # Evidence [CONSTRUCTED]: the time trial's installed patrol request is retried against a full model queue.
+  @PUR-CAR-MODEL-003
+  Scenario: A requested patrol arrives even when its car has to wait
+    Given the time trial requests a patrol while the server is busy sending car models
+    When there is room to send the patrol car
+    Then one officer arrives on the requested route without the racer requesting the patrol again
