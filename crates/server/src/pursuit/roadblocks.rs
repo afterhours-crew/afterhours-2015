@@ -79,7 +79,7 @@
 //! record flag (0x144752d90); which physics contact calls the collision
 //! handler (no state 3 is on the wire in any capture); the per-player send
 //! filter 0x144031e10 (every RPC goes to the world). OPEN (lane-rblock,
-//! research note §11.48): the official draws are not reproduced. The
+//! research note §11.49): the official draws are not reproduced. The
 //! generator's state at a pursuit is the session's history: other humans'
 //! records drew from it (MRO: 32 of the capture's 43 deploy RPCs before ep3
 //! fall in other racers' pursuits; drag ep4: 64 of the window's 102), and

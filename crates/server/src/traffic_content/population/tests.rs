@@ -1520,7 +1520,7 @@ fn a_gone_cops_slot_goes_to_the_end_of_the_free_list() {
 }
 
 /// Lane-tt020b (TRACED 0x14460dc60 -> 0x1446056e0, spawn loop 0x144618160;
-/// research note §11.48): an event instance's own dispatch manager holds
+/// research note §11.50): an event instance's own dispatch manager holds
 /// its patrols on a free list of its own. A patrol with AutoSpawn false
 /// (TT020's three) is never placed by itself; a patrol request forces its
 /// entry, and the next advance places its cop at the patrol's first sample

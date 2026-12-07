@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! An event's pursuit instance (#409, lane-tt020b; research note "Pursuit
-//! specification" §11.48): the PursuitHeatInstance range and the
+//! specification" §11.50): the PursuitHeatInstance range and the
 //! instance's own CopSpawnPatrols of an event start area, read from the
 //! event scene's SubWorldData connections.
 //!

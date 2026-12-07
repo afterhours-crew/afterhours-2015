@@ -260,7 +260,7 @@ pub(crate) enum Slot {
 }
 
 /// An event instance's own CopDispatchManager (lane-tt020b, research note
-/// "Pursuit specification" §11.48): the instance game mode's
+/// "Pursuit specification" §11.50): the instance game mode's
 /// `copsinstanceprefab` takes the instance launcher's CopSpawnPatrols
 /// (`nfs_content::pursuit::instance`), each a free-list entry `{index, type
 /// 1}`. TT020's three have AutoSpawn false, so the spawn loop never places

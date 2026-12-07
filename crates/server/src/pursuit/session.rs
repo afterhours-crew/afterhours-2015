@@ -108,7 +108,7 @@
 //! 2719.902 s, +1254.8), so they are not `[3]`s without a CopMap change,
 //! as police-r8 read them.
 //!
-//! Modelled since lane-wire (research note §11.48): the mode's participant
+//! Modelled since lane-wire (research note §11.51): the mode's participant
 //! lists on the wire ([`List`]: the escape, final, busted, cooldown,
 //! evaded and surrendered states' `RpcReferences` fields 1, 18, 19, 22, 27
 //! and 35, official selectors 1, 14, 15, 18, 21 and 29; the field
@@ -134,7 +134,7 @@
 //! queue's pacing, not traced); here all in its frame.
 //!
 //! NOT MODELLED (no rule; the carriers are not sent), research note
-//! §11.48's table: the escapegamemode per-frame floats (field 2 the
+//! §11.51's table: the escapegamemode per-frame floats (field 2 the
 //! escape state's busting meter, 23 the cooldown state's progress, 25
 //! its Spottedness, 54 the ChaseInterface's ClosestCopDistance; their
 //! host values run on the official host's 30 Hz ticks and the cops it

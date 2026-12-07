@@ -696,7 +696,7 @@ impl PlayerListener {
             .as_ref()
     }
     /// The creation's heat range inside an event instance (lane-tt020b,
-    /// research note §11.48): the mode's heat set-up 0x144601af0 asks the
+    /// research note §11.50): the mode's heat set-up 0x144601af0 asks the
     /// PursuitHeatManager's range getter 0x14462dd20 for the pursued
     /// participant, which returns the entry a PursuitHeatInstance added for
     /// it (0x14462de21-0x14462de69) and the free-roam range otherwise
