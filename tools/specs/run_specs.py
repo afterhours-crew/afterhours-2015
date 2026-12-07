@@ -142,7 +142,11 @@ def execute(root, by_file, cargo_args, replay_adapter=None, desktop_adapter=None
         result = subprocess.run(cmd, cwd=root, env={**os.environ, "CARGO_TERM_COLOR": "never"},
                                 stdout=subprocess.PIPE, text=True, errors="replace")
     observed = {}
-    for match in re.finditer(r"^test ([\w:]+) \.\.\. (ok|FAILED|ignored)\b", result.stdout, re.M):
+    # installed_fixture::game_dir writes its fingerprint directly to stdout.
+    # In serial libtest output it can land between a test name and its result.
+    marker = r"installed content: dir=[^\n]+ nfs16_sha256=[0-9a-f]{64} builder_revision=[0-9]+"
+    result_line = rf"^test ([\w:]+) \.\.\. (?:\n{marker}\n)?(ok|FAILED|ignored)\b"
+    for match in re.finditer(result_line, result.stdout, re.M):
         leaf = match[1].rsplit("::", 1)[-1]
         if leaf not in names:
             issues.append(f"Unexpected test matching a scenario filter: {match[1]}")

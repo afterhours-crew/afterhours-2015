@@ -61,6 +61,21 @@ class RunSpecsTest(unittest.TestCase):
             self.assertEqual(result, int(expected != "PASS"))
             self.assertIn(f"{expected:<8} GAR-PRT-006", report.getvalue())
 
+    def test_installed_fingerprint_can_split_a_libtest_result(self):
+        started = "test install::executes_gar_prt_006 ... "
+        marker = f"installed content: dir=/test/Need for Speed nfs16_sha256={'a' * 64} builder_revision=48"
+        other = "test purchase::executes_gar_prt_008 ... ok\n"
+        for status, expected in [("ok", "PASS"), ("FAILED", "FAIL"), ("ignored, fixture", "NOT RUN")]:
+            with self.subTest(status=status):
+                code, report, _ = self.report(started + f"\n{marker}\n{status}\n" + other,
+                                              101 if status == "FAILED" else 0)
+                self.assertIn(f"{expected:<8} GAR-PRT-006", report)
+                self.assertEqual(code, int(expected != "PASS"))
+        for tail in ["", other, "unrelated output\nok\n"]:
+            with self.subTest(tail=tail):
+                self.assertIn("NOT RUN  GAR-PRT-006", self.report(started + f"\n{marker}\n" + tail)[1])
+        self.assertIn("NOT RUN  GAR-PRT-006", self.report(started + "\nunrelated output\nok\n")[1])
+
     def test_external_outline_runs_once_per_row_and_without_an_adapter_stays_unverified(self):
         root = run_specs.review.ROOT
         spec = "specs/story/amy-opening-races.feature"
