@@ -1737,10 +1737,10 @@ fn executes_pur_car_model_004() {
         include_str!("../../../../../specs/police/dispatched-police-cars.feature"),
         "PUR-CAR-MODEL-004",
         &[
-            "Given a patrol officer is due to leave and their parking spot is clear of the racer",
-            "When dispatch removes the officer",
-            "Then the spot stays empty for the rest of that update",
-            "Then a different officer arrives at that spot on the next update",
+            "Given the racer has a parked patrol in view from a distance",
+            "When the officer leaves and the parking spot remains clear",
+            "Then the departing patrol car disappears from the racer's view",
+            "Then a different officer appears in a new car at the same spot afterward",
         ],
         || {
             let (mut population, mut world, traffic) = cop_fixture(1);
@@ -1751,29 +1751,35 @@ fn executes_pur_car_model_004() {
             let parking_position = district.points[0].position;
             population.set_cop_slots(slots);
             population.set_traffic_percent(0);
-            population
+            let first = population
                 .advance(&mut world, 1, 100, &traffic, input(0, &[focus()]))
+                .unwrap()
+                .spawned
                 .unwrap();
             let [(officer, position, _)] = population.cop_motions()[..] else {
                 panic!("expected one officer in the district");
             };
+            assert_eq!(officer, first.participant);
             assert_eq!(position, parking_position);
             population.set_despawnable([officer].into());
             let departure = population
                 .advance(&mut world, 1, 100, &traffic, input(50, &[focus()]))
                 .unwrap();
             assert!(departure.deleted.contains(&officer));
+            assert!(departure.deleted.contains(&first.vehicle));
             assert!(departure.spawned.is_none());
             assert_eq!(placed(&population), 0);
 
             let replacement = population
                 .advance(&mut world, 1, 100, &traffic, input(100, &[focus()]))
                 .unwrap();
-            assert!(replacement.spawned.is_some());
+            let next_car = replacement.spawned.unwrap();
             let [(new_officer, position, _)] = population.cop_motions()[..] else {
                 panic!("expected one replacement officer");
             };
             assert_ne!(new_officer, officer);
+            assert_eq!(new_officer, next_car.participant);
+            assert_ne!(first.vehicle, next_car.vehicle);
             assert_eq!(position, parking_position);
         },
     );

@@ -30,11 +30,11 @@ Feature: Cars assigned to police officers
   # Server: crates/server/src/traffic_content/population.rs::Population::advance_with_models
   # Evidence [TRACED]: dispatch checks open spots before removing officers from the world.
   @PUR-CAR-MODEL-004
-  Scenario: A replacement officer takes a parking spot on the next dispatch update
-    Given a patrol officer is due to leave and their parking spot is clear of the racer
-    When dispatch removes the officer
-    Then the spot stays empty for the rest of that update
-    And a different officer arrives at that spot on the next update
+  Scenario: Another officer can take over a vacated parking spot
+    Given the racer has a parked patrol in view from a distance
+    When the officer leaves and the parking spot remains clear
+    Then the departing patrol car disappears from the racer's view
+    And a different officer appears in a new car at the same spot afterward
 
   # Server: crates/server/src/traffic_content/population.rs::Population::advance_with_models
   # Evidence [TRACED]: dispatch checks eligible parking spots and patrol routes before the first driver has a view.
