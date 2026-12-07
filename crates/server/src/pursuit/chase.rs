@@ -38,9 +38,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const OUTER: f32 = 800.0;
 /// Seconds over which the keep radius shrinks from Outer to Inner.
-pub const SHRINK: f64 = 5.0;
+pub const SHRINK: f32 = 5.0;
 /// Seconds between excess recomputations after an add.
-pub const RECOMPUTE: f64 = 2.0;
+pub const RECOMPUTE: f32 = 2.0;
 /// Bound on the chasing cops one pursuit tracks.
 pub const MAX_CHASERS: usize = super::host::MAX_COPS;
 
@@ -70,9 +70,9 @@ pub fn cop_limit(rules: &Rules, heat: usize) -> usize {
 pub struct Chase {
     cops: BTreeSet<u16>,
     excess: BTreeSet<u16>,
-    recompute: Option<f64>,
-    /// The first frame of the current stretch with no cop within Inner.
-    far_since: Option<f64>,
+    recompute: f32,
+    far_time: f32,
+    last: Option<f64>,
 }
 
 impl Chase {
@@ -96,37 +96,51 @@ impl Chase {
         limit: usize,
         cops: &BTreeMap<u16, Option<f32>>,
     ) -> Vec<u16> {
-        if cops.is_empty() || cops.len() > MAX_CHASERS || !now.is_finite() {
+        if !now.is_finite() {
+            *self = Self::default();
+            return Vec::new();
+        }
+        let dt = self.last.map_or(0.0, |last| (now - last).max(0.0) as f32);
+        self.last = Some(now);
+        self.walk(dt, heat, limit, cops)
+    }
+
+    fn rank(&mut self, cops: &BTreeMap<u16, Option<f32>>, limit: usize) {
+        let mut order: Vec<_> = self
+            .cops
+            .iter()
+            .map(|&id| (id, cops[&id].unwrap_or(f32::INFINITY)))
+            .collect();
+        order.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let n = order.len().saturating_sub(limit);
+        self.excess = order.into_iter().take(n).map(|(id, _)| id).collect();
+    }
+
+    /// The simulation checks distance with the previous excess list before
+    /// its single-precision countdown ranks the surviving cars (0x14460e6b2
+    /// and 0x14460e73b). Removing a car also refreshes the list immediately.
+    pub(super) fn walk(
+        &mut self,
+        dt: f32,
+        heat: usize,
+        limit: usize,
+        cops: &BTreeMap<u16, Option<f32>>,
+    ) -> Vec<u16> {
+        if cops.is_empty() || cops.len() > MAX_CHASERS {
             *self = Self::default();
             return Vec::new();
         }
         let added = cops.keys().any(|c| !self.cops.contains(c));
         let removed = self.cops.iter().any(|c| !cops.contains_key(c));
+        self.cops = cops.keys().copied().collect();
         if added {
-            self.recompute = Some(now + RECOMPUTE);
+            self.recompute = RECOMPUTE;
         }
         if removed {
-            self.recompute = Some(now);
-        }
-        self.cops = cops.keys().copied().collect();
-        self.excess.retain(|c| cops.contains_key(c));
-        if let Some(due) = self.recompute.filter(|&t| t <= now + 1e-9) {
-            let mut order: Vec<(u16, f32)> = cops
-                .iter()
-                .map(|(&c, d)| (c, d.unwrap_or(f32::INFINITY)))
-                .collect();
-            order.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-            let n = cops.len().saturating_sub(limit);
-            self.excess = order.iter().take(n).map(|&(c, _)| c).collect();
-            let mut next = due + RECOMPUTE;
-            while next <= now + 1e-9 {
-                next += RECOMPUTE;
-            }
-            self.recompute = Some(next);
+            self.rank(cops, limit);
         }
         let (excess, inner) = (excess_distance(heat), inner_distance(heat));
-        let far = self.far_since.map_or(0.0, |t| (now - t).max(0.0));
-        let shrink = (far / SHRINK).clamp(0.0, 1.0) as f32;
+        let shrink = (self.far_time / SHRINK).clamp(0.0, 1.0);
         let keep = OUTER + (inner - OUTER) * shrink;
         let mut kept = cops.keys().filter(|c| !self.excess.contains(c)).count();
         let mut dropped = Vec::new();
@@ -148,17 +162,19 @@ impl Chase {
             }
         }
         let near = cops.values().flatten().any(|&d| d < inner);
-        if near {
-            self.far_since = None;
-        } else {
-            self.far_since.get_or_insert(now);
-        }
+        self.far_time = if near { 0.0 } else { self.far_time + dt };
         if !dropped.is_empty() {
             for cop in &dropped {
                 self.cops.remove(cop);
-                self.excess.remove(cop);
             }
-            self.recompute = Some(now);
+            self.rank(cops, limit);
+        }
+        if self.recompute > 0.0 {
+            self.recompute -= dt;
+            if self.recompute <= 0.0 {
+                self.rank(cops, limit);
+                self.recompute = RECOMPUTE;
+            }
         }
         dropped
     }

@@ -1533,13 +1533,16 @@ impl PlayerListener {
         // pursuit created on a walk of this tick (police-r15 fix1).
         let tick_inputs = |session: &mut Session, pursued: u16| {
             let racer = positions.get(&pursued).copied();
-            if let Some(racer) = racer {
+            let distances = racer.map(|racer| {
+                cop_motions
+                    .iter()
+                    .map(|&(cop, at, _)| (cop, distance(at, racer)))
+                    .collect::<BTreeMap<_, _>>()
+            });
+            if let Some(distances) = &distances {
                 session.set_spot_geometry(
                     speeds.get(&pursued).copied().unwrap_or(0.0),
-                    cop_motions
-                        .iter()
-                        .map(|&(cop, at, _)| (cop, distance(at, racer)))
-                        .collect(),
+                    distances.clone(),
                 );
             }
             let mph = speeds
@@ -1560,19 +1563,42 @@ impl PlayerListener {
                     (speeds.get(&pursued).copied().unwrap_or(0.0), cops, balance)
                 }),
             });
+            distances
         };
         let roadblock_distance = |roadblocks: Option<&pursuit::roadblocks::Manager>,
                                   pursued: u16| {
             let racer = positions.get(&pursued)?;
             roadblocks?.target_distance(*racer)
         };
-        if let Some((session, _, pursued)) = &mut lane.session {
-            tick_inputs(session, *pursued);
-        }
+        let distances = lane
+            .session
+            .as_mut()
+            .and_then(|(session, _, pursued)| tick_inputs(session, *pursued));
+        let mut gone = lane
+            .session
+            .as_ref()
+            .map(|(session, ..)| {
+                // A seeing cop the session no longer has (retired by a path
+                // the hold does not cover, or reported after it went) is
+                // removed from the host's seeing set (module docs), and a cop
+                // a cooldown hid that is gone leaves the CopMap the re-spot
+                // restores. Any cop of the mode's state lists that is gone
+                // leaves them (`Session::remove_cop`: the final list's `14 m1`
+                // for a dropped cop, drag ep4 row 77792).
+                session
+                    .host()
+                    .seeing()
+                    .union(session.hidden_map())
+                    .copied()
+                    .chain(session.listed_cops())
+                    .collect::<BTreeSet<u16>>()
+                    .into_iter()
+                    .filter(|cop| !cops.contains(cop))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         // The live pursuit's walk-driven tick (`Session::tick_walks`): its
         // frames, the client inputs given to it and the fines it decided.
-        let mut session_carriers: Vec<(f64, Carrier)> = Vec::new();
-        let mut session_result: Option<pursuit::PursuitResult> = None;
         let mut given = 0;
         // The host's update walks due by now (1/30 s, `scoring::walks_after`):
         // the client's inputs of each walk first (the host reads the
@@ -1863,80 +1889,50 @@ impl PlayerListener {
                     }
                 }
                 given = client.len();
-                session_carriers.extend(frame.carriers);
-                session_result = session_result.or(frame.result);
-            }
-        }
-
-        // The live pursuit's tick after its walks: its removed cops, the
-        // ChaseInterface drop-off and the uplift.
-        carriers.extend(session_carriers);
-        if let Some((session, _, pursued)) = &mut lane.session {
-            let mut result = session_result;
-            // A seeing cop the session no longer has (retired by a path
-            // the hold does not cover, or reported after it went) is
-            // removed from the host's seeing set (module docs), and a cop
-            // a cooldown hid that is gone leaves the CopMap the re-spot
-            // restores. Any cop of the mode's state lists that is gone
-            // leaves them (`Session::remove_cop`: the final list's `14 m1`
-            // for a dropped cop, drag ep4 row 77792).
-            let gone: Vec<u16> = session
-                .host()
-                .seeing()
-                .union(session.hidden_map())
-                .copied()
-                .chain(session.listed_cops())
-                .collect::<BTreeSet<u16>>()
-                .into_iter()
-                .filter(|cop| !cops.contains(cop))
-                .collect();
-            for cop in gone {
-                if session.finished() {
-                    break;
-                }
-                let removed = session
-                    .remove_cop(now, cop)
-                    .map_err(|_| replication::Error::Shape)?;
-                tracing::info!(
-                    cop,
-                    "seeing or hidden cop removed: the session no longer has it"
-                );
-                carriers.extend(removed.carriers);
-                result = result.or(removed.result);
-            }
-            // The ChaseInterface drop-off and the uplift on the chasing
-            // cops' distances (`pursuit::chase`, TRACED; its update
-            // 0x14460e500 is not the mode's, and its walks are not traced,
-            // so it runs once per tick), on the racer's focus pose and the
-            // cops' poses (the stand-in cops' own, not the official host's
-            // cop simulation: module docs). The surrender prompt and the
-            // busting meter run on the walks above.
-            if let (false, Some(&racer)) = (session.finished(), positions.get(pursued)) {
-                let distances: BTreeMap<u16, f32> = cop_motions
-                    .iter()
-                    .map(|&(cop, at, _)| (cop, distance(at, racer)))
-                    .collect();
-                let frame = session
-                    .chase_frame(now, &distances)
-                    .map_err(|_| replication::Error::Shape)?;
                 carriers.extend(frame.carriers);
-                result = result.or(frame.result);
-                for cop in frame.left {
-                    tracing::info!(cop, "cop left the chase (ChaseInterface drop-off)");
-                    // S5: the mode removes a dropped cop from its set (the
-                    // host's selector 46 method 1 naming it, module docs),
-                    // releasing its hold, so S6 may despawn it.
-                    if lane.moded.remove(&cop) {
-                        lane.dispatch.mode_remove(cop);
+                let mut result = frame.result;
+                for cop in gone.drain(..) {
+                    if session.finished() {
+                        break;
                     }
-                    if let Some(n) = carriers.len().checked_sub(1) {
-                        chase_steps.push((n, Chasers::Leave(cop), PoliceGoals::Resume));
+                    let removed = session
+                        .remove_cop(time, cop)
+                        .map_err(|_| replication::Error::Shape)?;
+                    tracing::info!(
+                        cop,
+                        "seeing or hidden cop removed: the session no longer has it"
+                    );
+                    carriers.extend(removed.carriers);
+                    result = result.or(removed.result);
+                }
+                // The ChaseInterface is a simulation updater (0x1445f917c,
+                // 0x14460e500). Only its walks test the current chase cars.
+                if step.is_some()
+                    && !session.finished()
+                    && let Some(distances) = &distances
+                {
+                    let frame = session
+                        .chase_frame(time, distances)
+                        .map_err(|_| replication::Error::Shape)?;
+                    carriers.extend(frame.carriers);
+                    result = result.or(frame.result);
+                    for cop in frame.left {
+                        tracing::info!(cop, "cop left the chase (ChaseInterface drop-off)");
+                        // S5: the mode removes a dropped cop from its set (the
+                        // host's selector 46 method 1 naming it, module docs),
+                        // releasing its hold, so S6 may despawn it.
+                        if lane.moded.remove(&cop) {
+                            lane.dispatch.mode_remove(cop);
+                        }
+                        if let Some(n) = carriers.len().checked_sub(1) {
+                            chase_steps.push((n, Chasers::Leave(cop), PoliceGoals::Resume));
+                        }
                     }
                 }
-            }
-            if let Some(result) = &result {
-                tracing::info!(?result, "pursuit finished");
-                finished = Some((*pursued, *result));
+                if let Some(result) = result {
+                    tracing::info!(?result, "pursuit finished");
+                    finished = Some((pursued, result));
+                }
             }
         }
 

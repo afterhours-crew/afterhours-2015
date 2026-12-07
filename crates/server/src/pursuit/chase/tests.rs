@@ -4,6 +4,72 @@
 
 use super::*;
 
+// Executes: PUR-COP-EXC-007
+// Spec: PUR-COP-EXC-007
+#[test]
+fn executes_pur_cop_exc_007() {
+    let feature = include_str!("../../../../../specs/police/extra-police-cars.feature");
+    let dt = 1.0 / 30.0;
+    crate::feature_steps::run(
+        feature,
+        "PUR-COP-EXC-007",
+        || (Chase::default(), BTreeMap::new()),
+        |(chase, cars), keyword, sentence| {
+            match (keyword, sentence) {
+                (
+                    "Given",
+                    "one police car is chasing the driver at heat 2 from 310 metres away",
+                ) => {
+                    cars.insert(1, Some(310.));
+                    assert!(chase.frame(0., 2, 1, cars).is_empty());
+                }
+                ("When", "a second police car joins 80 metres from the driver") => {
+                    cars.insert(2, Some(80.));
+                }
+                ("Then", "both cars keep chasing until police mark the distant car as surplus") => {
+                    for walk in 1..=60 {
+                        assert!(chase.frame(f64::from(walk) * dt, 2, 1, cars).is_empty());
+                        assert!(chase.excess().is_empty());
+                    }
+                }
+                ("Then", "both cars are still chasing on the update that marks it") => {
+                    assert!(chase.frame(61. * dt, 2, 1, cars).is_empty());
+                    assert_eq!(chase.excess(), &BTreeSet::from([1]));
+                    assert_eq!(chase.cops(), &BTreeSet::from([1, 2]));
+                }
+                ("Then", "only the closer car is chasing after the next update") => {
+                    assert_eq!(chase.frame(62. * dt, 2, 1, cars), [1]);
+                    assert_eq!(chase.cops(), &BTreeSet::from([2]));
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
+#[test]
+fn removing_a_cop_ranks_the_remaining_cars_without_restarting_the_countdown() {
+    let mut chase = Chase::default();
+    let mut cars = BTreeMap::from([(1, Some(10.)), (2, Some(280.)), (3, Some(30.))]);
+    let dt = crate::pursuit::tracker::WALK_SECONDS;
+    for _ in 0..30 {
+        assert!(chase.walk(dt, 2, 1, &cars).is_empty());
+    }
+    assert!(chase.excess().is_empty());
+    cars.remove(&3);
+    assert!(chase.walk(dt, 2, 1, &cars).is_empty());
+    assert_eq!(chase.excess(), &BTreeSet::from([2]));
+    cars.insert(1, Some(280.));
+    cars.insert(2, Some(10.));
+    for _ in 32..=60 {
+        assert!(chase.walk(dt, 2, 1, &cars).is_empty());
+        assert_eq!(chase.excess(), &BTreeSet::from([2]));
+    }
+    assert!(chase.walk(dt, 2, 1, &cars).is_empty());
+    assert_eq!(chase.excess(), &BTreeSet::from([1]));
+}
+
 fn rules() -> Rules {
     (*crate::pursuit::tests::rules()).clone()
 }
@@ -29,7 +95,7 @@ fn run(
             .into_iter()
             .filter(|(c, _)| out.iter().all(|&(_, d)| d != *c))
             .collect();
-        for cop in chase.frame(now, heat, limit, &present) {
+        for cop in chase.walk(0.1, heat, limit, &present) {
             out.push(((now * 10.0).round() / 10.0, cop));
         }
         k += 1;
@@ -56,7 +122,7 @@ fn the_radii_and_cop_limits_follow_the_heat() {
 
 /// Drag ep4 (mode 6328): 4355 joins at +18.892 next to 4046; heat 2,
 /// CopLimit 1. The excess list is computed 2.0 s after the add, so 4046
-/// (the farther, past 300 m) leaves at that recompute and not before;
+/// (the farther, past 300 m) leaves on the following simulation walk;
 /// 4355 is the last non-excess cop and stays however far it gets.
 // Spec: PUR-COP-DROP-003
 // Spec: PUR-COP-DROP-011 (partly: the last kept cop stays at 900 m for 20 s; the scenario's 5000 m for 30 s is in another test.)
@@ -65,7 +131,7 @@ fn the_radii_and_cop_limits_follow_the_heat() {
 // Spec: PUR-COP-EXC-006 (partly: asserts the drop at two seconds and which cop stays; membership of the excess list at the drop is not read)
 // Spec: PUR-HEAT-COP-001 (partly: checks the heat-2 decision on an excess cop; the heat-4 limit is not exercised)
 #[test]
-fn an_excess_cop_leaves_at_the_recompute_two_seconds_after_an_add() {
+fn an_excess_cop_leaves_after_the_recompute_two_seconds_after_an_add() {
     let mut chase = Chase::default();
     let drops = run(&mut chase, 0.0, 60.0, 2, |now| {
         let mut cops = BTreeMap::from([(4046, Some(if now < 19.0 { 60.0 } else { 309.5 }))]);

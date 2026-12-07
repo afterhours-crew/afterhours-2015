@@ -225,18 +225,6 @@ Feature: Police pursuit - cops joining and dropping out of a chase
     Then cop A stays in the chase while the 2.0 s recomputation timer is still positive
     And cop A is dropped once the excess list has been worked out and names it
 
-  # Evidence [TRACED]: the chase list's update (0x14460e500) calls the drop-off first (0x14460e6b2)
-  #   and counts the timer down, working the excess list out, after it (0x14460e73b-0x14460e76a):
-  #   the order of the calls in the chase trace's listing of the update. So a cop put on the excess
-  #   list in one frame is first tested as an excess cop in the next frame.
-  @PUR-COP-EXC-007
-  Scenario: A cop newly on the excess list is dropped in the following frame
-    Given the pursuit's heat is 2
-    And cop A is 310.0 m away and cop B is 80.0 m away, both kept cops
-    When the timer runs out in a host frame and the excess list names cop A
-    Then cop A is not dropped in that frame
-    And cop A is dropped in the next host frame
-
   # ----------------------------------------------------------------------------------------------
   # The drop-off
   # ----------------------------------------------------------------------------------------------

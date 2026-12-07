@@ -1769,7 +1769,12 @@ impl Session {
             .map(|&c| (c, distances.get(&c).copied().filter(|d| d.is_finite())))
             .collect();
         let mut next = self.clone();
-        let dropped = next.chase.frame(now, heat, limit, &cops);
+        let dropped = if self.on_walks {
+            next.chase
+                .walk(super::tracker::WALK_SECONDS, heat, limit, &cops)
+        } else {
+            next.chase.frame(now, heat, limit, &cops)
+        };
         for &cop in &dropped {
             let (outputs, _) = next.host.report(now, Report::CopRemoved(cop))?;
             if cooling {

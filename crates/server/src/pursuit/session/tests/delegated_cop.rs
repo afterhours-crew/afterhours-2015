@@ -162,6 +162,7 @@ fn another_controllers_live_police_car_counts_until_it_leaves_the_chase() {
     )
     .unwrap();
     distances.insert(away, distance(beyond, [2996.977, 103.523, 1651.773]));
+    assert!(both.chase_frame(3., &distances).unwrap().left.is_empty());
     assert_eq!(both.chase_frame(4., &distances).unwrap().left, [away]);
     assert!(absent.chase_frame(4., &distances).unwrap().left.is_empty());
 }

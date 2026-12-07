@@ -1196,8 +1196,16 @@ fn a_dropped_cop_that_only_a_cop_map_named_keeps_its_participant_until_the_mode_
     // farther cop, beyond Excess(2) = 300 m.
     let session = &mut listener.pursuit.session.as_mut().unwrap().0;
     let distances = BTreeMap::from([(cops[0], 10.0), (later, 400.0)]);
-    session.chase_frame(2.05, &distances).unwrap();
-    let frame = session.chase_frame(4.1, &distances).unwrap();
+    for walk in 61..=121 {
+        assert!(
+            session
+                .chase_frame(f64::from(walk) / 30., &distances)
+                .unwrap()
+                .left
+                .is_empty()
+        );
+    }
+    let frame = session.chase_frame(122. / 30., &distances).unwrap();
     assert_eq!(frame.left, vec![later]);
     let held = listener.pursuit_held_cops();
     assert!(held.contains(&later), "dropped cop not held: {held:?}");
@@ -1244,8 +1252,8 @@ fn a_dropped_cop_that_only_a_cop_map_named_keeps_its_participant_until_the_mode_
 #[test]
 fn a_cop_the_chase_drops_loses_the_escape_modes_hold() {
     use crate::traffic_content::population::tests::place_cop;
-    let (mut listener, _, pursued, cops) = hosted(2);
-    let (near, far) = (cops[0], cops[1]);
+    let (mut listener, _, pursued, cops) = hosted(3);
+    let (near, far, idle) = (cops[0], cops[1], cops[2]);
     listener
         .players
         .create_actor(HOST_SELECTOR as u8, 100, pursued)
@@ -1272,16 +1280,29 @@ fn a_cop_the_chase_drops_loses_the_escape_modes_hold() {
     assert!(session(&listener).chasing().contains(&far), "joined");
     let joined = listener.pursuit_cop_entry(far).unwrap();
     assert_eq!(joined.holds, 1, "{joined:?}");
-    // Heat 2 (CopLimit 1): beyond Excess(2) = 300 m the later cop drops at
-    // the excess list's recomputation 2.0 s after the add.
-    let away = [racer[0] + 1000., racer[1], racer[2]];
-    let mut traffic = listener.traffic_population.take().unwrap();
-    place_cop(&mut traffic, far, away);
-    listener.traffic_population = Some(traffic);
-    for t in (2_050..=5_000).step_by(50) {
+    // The idle cop is present in the world and closer than either chaser.
+    // The excess car is within the normal keep radius (800 m).
+    let away = [racer[0] + 401., racer[1], racer[2]];
+    let traffic = listener.traffic_population.as_mut().unwrap();
+    place_cop(traffic, far, away);
+    place_cop(traffic, idle, racer);
+    assert_eq!(session(&listener).chasing(), &BTreeSet::from([near, far]));
+    assert_eq!(listener.pursuit_cop_entry(idle).unwrap().holds, 0);
+    for t in (2_050..=4_000).step_by(50) {
         listener.advance_pursuit(t).unwrap();
+        listener.outbound.entries.clear();
     }
-    assert!(!session(&listener).chasing().contains(&far), "dropped");
+    // Walk 121 marks the extra car. Calls between walks keep both chasers.
+    for t in [4_034, 4_050, 4_066] {
+        listener.advance_pursuit(t).unwrap();
+        assert_eq!(session(&listener).chasing(), &BTreeSet::from([near, far]));
+        assert_eq!(listener.pursuit_cop_entry(far).unwrap().holds, 1);
+    }
+    listener.advance_pursuit(4_067).unwrap();
+    assert_eq!(session(&listener).chasing(), &BTreeSet::from([near]));
+    assert!(session(&listener).left().contains(&far));
+    assert!(listener.pursuit_held_cops().contains(&far));
+    assert!(!session(&listener).left().contains(&idle));
     let dropped = listener.pursuit_cop_entry(far).unwrap();
     assert_eq!(dropped.holds, 0, "{dropped:?}");
     assert_eq!(
