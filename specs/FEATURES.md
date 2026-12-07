@@ -261,6 +261,7 @@ The original plan names 163 feature paths. Each row describes the planned scope.
 | PUR-COOL | `specs/police/losing-and-regaining-sight.feature` | Losing and regaining sight | What happens to a pull-over request and to driving fines when the police lose or regain sight of the driver. |
 | PUR-BST | `specs/police/pursuit-bust.feature` | Getting busted | Stopping (5 mph or less) with a stopped cop within 15 m fills the busting meter; one cop busts a stopped player in 4 s, more cops faster; driving off (20 mph or 20 m) drains it at 0.5 per second; a full meter ends the pursuit as busted, the car is held, the busted sequence plays and the fine (at most the bank balance) is taken |
 | PUR-BST | `specs/police/resisting-arrest.feature` | Resisting arrest | When a driver breaks free from successive arrest attempts. |
+| PUR-BST | `specs/police/driver-control-after-an-arrest.feature` | Driver control after an arrest | How an arrest takes control of a driver’s car during a race. |
 | PUR-BST | `specs/police/patrol-after-an-arrest.feature` | Returning to patrol after an arrest | When the arresting officer releases the handbrake and resumes patrol. |
 | PUR-COP | `specs/police/pursuit-cops-joining-and-dropping.feature` | Cops joining and dropping out of a chase | How new cops join or leave a chase, how the heat limit affects those decisions and when a cop keeps its vehicle. |
 | PUR-COP | `specs/police/extra-police-cars.feature` | Extra police cars in a pursuit | When distant police cars stop chasing a driver. |

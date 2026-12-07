@@ -1518,6 +1518,7 @@ impl PlayerListener {
         let mut carriers: Vec<(f64, Carrier)> = Vec::new();
         // Where the bust row's second batch starts (records, calls, deleted).
         let mut bust_split: Option<(usize, usize, usize)> = None;
+        let mut changed_event = None;
 
         // The trackers: sightings, the plb's calls, the road query and the
         // update, in that order (the traffic advanced first in this tick: a
@@ -2474,10 +2475,15 @@ impl PlayerListener {
                             }
                         }
                     }
-                    // The busted racer's halt ([`busted_halt`]); a racer
-                    // whose Actor already has goals (a bust inside an
-                    // event) keeps them, NOT MODELLED.
+                    // The arrest replaces this driver's race orders. Other racers
+                    // keep the same route and shared pacing group.
                     Carrier::Create(Ghost::Lock) => {
+                        let mut event = self.event_state.clone();
+                        let withdrawn = event
+                            .race_driving_orders(*pursued)
+                            .map(|orders| orders.arrest_driver(&mut players))
+                            .transpose()?
+                            .flatten();
                         match players.start_controlled_goals(
                             HOST_SELECTOR as u8,
                             self.persona,
@@ -2485,13 +2491,21 @@ impl PlayerListener {
                             vec![busted_halt()],
                         ) {
                             Ok(records) => {
-                                let goals: Vec<u16> = records[..records.len().saturating_sub(1)]
-                                    .iter()
-                                    .map(|r| r.id)
-                                    .collect();
-                                lane.halted = Some((*pursued, goals));
+                                let (actor, goals) =
+                                    records.split_last().ok_or(replication::Error::Shape)?;
+                                if let Some(changes) = withdrawn {
+                                    // Send only the final assignment to the driver.
+                                    out.records.extend(
+                                        changes.records.into_iter().filter(|r| r.id != actor.id),
+                                    );
+                                    out.deleted.extend(changes.deleted);
+                                    changed_event = Some(event);
+                                }
+                                lane.halted =
+                                    Some((*pursued, goals.iter().map(|r| r.id).collect()));
                                 out.records.extend(records);
                             }
+                            Err(error) if withdrawn.is_some() => return Err(error),
                             Err(error) => {
                                 tracing::info!(?error, pursued, "busted racer not halted");
                             }
@@ -2505,7 +2519,29 @@ impl PlayerListener {
                                 racer,
                                 &goals,
                             )?;
-                            out.records.push(cleared);
+                            let mut event = changed_event
+                                .take()
+                                .unwrap_or_else(|| self.event_state.clone());
+                            if let Some(orders) = event.race_driving_orders(racer)
+                                && let Some(changes) = orders.release_driver(&mut players)?
+                            {
+                                // The returned route names the replacement goals. Keep
+                                // the change to manual control on that same Actor update.
+                                let mut restored = changes.records;
+                                let actor = restored
+                                    .iter_mut()
+                                    .find(|r| r.id == cleared.id)
+                                    .ok_or(replication::Error::Shape)?;
+                                let replication::Update::Actor(update) = &mut actor.update else {
+                                    return Err(replication::Error::TypeMismatch);
+                                };
+                                update.flag_a = Some(false);
+                                out.records.extend(restored);
+                                out.deleted.extend(changes.deleted);
+                                changed_event = Some(event);
+                            } else {
+                                out.records.push(cleared);
+                            }
                             out.deleted.extend(goals);
                         }
                     }
@@ -2607,6 +2643,9 @@ impl PlayerListener {
         };
         if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
             return Ok(());
+        }
+        if let Some(event) = changed_event {
+            self.event_state = event;
         }
         self.players = players;
         self.pursuit = lane;

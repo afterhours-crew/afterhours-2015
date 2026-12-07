@@ -130,6 +130,45 @@ pub(super) fn race(h: &mut Harness) {
             "AI spawn readiness uses its own authored state, not the root main state"
         );
     }
+    finish_countdown(h);
+}
+
+/// A running race on a world that can also host police traffic.
+pub(in crate::net::players) fn running_race(
+    opponents: bool,
+    already_finished: bool,
+) -> (PlayerListener, u16, Vec<(u16, Input)>) {
+    let mut h = harness();
+    if opponents {
+        race(&mut h);
+    } else {
+        h.content = Arc::new(fixture::content());
+        h.listener.events = Some(Arc::new(h.content.as_ref().clone().into()));
+        start(&mut h);
+        h.run(2100, vec![]);
+        finish_countdown(&mut h);
+    }
+    assert!(h.listener.event_state.racing_in_event(h.participant));
+    let cars: Vec<_> = h
+        .race()
+        .ai
+        .iter()
+        .flat_map(|grid| &grid.racers.members)
+        .map(|m| (m.ids.actor, m.ids.vehicle))
+        .collect();
+    let mut crossings = Vec::new();
+    for (actor, car) in cars {
+        if already_finished {
+            h.run(4_000, vec![checkpoint(&h, car, 6, 4.)]);
+            h.run(4_500, vec![checkpoint(&h, car, 7, 4.5)]);
+        } else {
+            crossings.push((actor, checkpoint(&h, car, 6, 12.)));
+        }
+    }
+    (h.listener, h.participant, crossings)
+}
+
+fn finish_countdown(h: &mut Harness) {
     let intro = h.race().sequence.unwrap().1;
     h.run(3000, vec![logic(INTRO_READY, intro)]);
     h.run(3100, vec![h.completed(intro)]);

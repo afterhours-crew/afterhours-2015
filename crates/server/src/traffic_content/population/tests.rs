@@ -119,6 +119,12 @@ pub(crate) fn racer_car(
 pub(crate) fn cop_fixture(connection: u8) -> (Population, Players, Content) {
     let (mut p, mut world, c) = fixture_with(connection);
     p.police = name_key(super::super::tests::definition().bundle.as_bytes()).unwrap();
+    add_cop_scenes(&mut world);
+    (p, world, c)
+}
+
+/// Install the police and gameplay scenes in a world that already hosts traffic.
+pub(crate) fn add_cop_scenes(world: &mut Players) {
     let profile = sublevel::Profile::new(
         false,
         &std::iter::once(sublevel::Kind::Noop)
@@ -145,7 +151,6 @@ pub(crate) fn cop_fixture(connection: u8) -> (Population, Players, Content) {
         })
         .collect();
     world.create_scenes(&[3, 4], creations, &scenes).unwrap();
-    (p, world, c)
 }
 
 /// Record another owner, as another session's advance would; that owner's

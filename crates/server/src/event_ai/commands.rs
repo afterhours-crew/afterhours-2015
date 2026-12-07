@@ -18,6 +18,8 @@ pub struct Commands {
     routes: BTreeMap<u16, Route>,
     /// Started for a human racing without opponents.
     solo: bool,
+    /// The driver's race route and pacing value while police hold the car.
+    arrested: Option<(goto_waypoint::Initial, pacing::Entry)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -165,6 +167,7 @@ impl Commands {
                 members,
                 routes,
                 solo: racers.is_empty(),
+                arrested: None,
             },
             changes,
         ))
@@ -228,6 +231,108 @@ impl Commands {
             return Err(Error::Shape);
         }
         self.withdraw_or_clear(players, participant)
+    }
+
+    pub fn driver_is_arrested(&self) -> bool {
+        self.arrested.is_some()
+    }
+
+    /// An arrest takes the driver's orders away, including a pacing group if
+    /// its last remaining member is the driver (MRO after its opponent finished).
+    pub fn arrest_driver(
+        &mut self,
+        players: &mut Players,
+    ) -> Result<Option<ai::GoalChanges>, Error> {
+        let Some(route) = self.routes.get(&self.human) else {
+            return Ok(None);
+        };
+        let Some(Initial::GotoWaypointGoal(course)) =
+            players.objects().get(route.goal).map(|o| &o.initial)
+        else {
+            return Err(Error::TypeMismatch);
+        };
+        let Some(Update::AiPacingGroup(group)) = self
+            .pacing
+            .and_then(|g| players.objects().get(g))
+            .map(|o| &o.current)
+        else {
+            return Err(Error::TypeMismatch);
+        };
+        let entry = *group
+            .entries
+            .iter()
+            .flatten()
+            .find(|e| e.participant == self.human)
+            .ok_or(Error::Shape)?;
+        let course = course.clone();
+        let changes = if self.members == [self.human] {
+            self.clear(players)?
+        } else {
+            self.withdraw(players, self.human)?
+        };
+        self.arrested = Some((course, entry));
+        Ok(Some(changes))
+    }
+
+    /// The arrest result releases the driver onto the same course. The new
+    /// order starts at waypoint zero; the race keeps its checkpoint history.
+    pub fn release_driver(
+        &mut self,
+        players: &mut Players,
+    ) -> Result<Option<ai::GoalChanges>, Error> {
+        let Some((course, entry)) = &self.arrested else {
+            return Ok(None);
+        };
+        let mut world = players.clone();
+        let mut changes = ai::GoalChanges::default();
+        let group = match self.pacing {
+            Some(group) => {
+                let Some(Update::AiPacingGroup(pacing)) =
+                    world.objects().get(group).map(|o| &o.current)
+                else {
+                    return Err(Error::TypeMismatch);
+                };
+                let mut entries = pacing.entries.clone().ok_or(Error::Shape)?;
+                entries.insert(0, *entry);
+                changes.records.extend(world.change(
+                    group,
+                    Update::AiPacingGroup(pacing::Update {
+                        entries: Some(entries),
+                    }),
+                )?);
+                group
+            }
+            None => {
+                let group =
+                    world.create_ai_pacing_group(self.connection, self.persona, vec![*entry])?;
+                let id = group.id;
+                changes.records.push(group);
+                id
+            }
+        };
+        let assigned = world.start_player_race_goals(
+            self.connection,
+            self.persona,
+            self.human,
+            course.clone(),
+            group,
+        )?;
+        let goal = assigned.goals[0];
+        let actor = assigned.records.last().ok_or(Error::Shape)?.id;
+        extend(&mut changes, assigned);
+        *players = world;
+        self.pacing = Some(group);
+        self.members.insert(0, self.human);
+        self.routes.insert(
+            self.human,
+            Route {
+                actor,
+                goal,
+                car: None,
+            },
+        );
+        self.arrested = None;
+        Ok(Some(changes))
     }
 
     /// [`Self::withdraw`], except that a human racing alone takes the whole

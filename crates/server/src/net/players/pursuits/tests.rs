@@ -1950,13 +1950,22 @@ fn busted_in_the_world_loop() -> (PlayerListener, u16, u16, u64) {
         .players
         .create_actor(HOST_SELECTOR as u8, 100, pursued)
         .unwrap();
+    bust_at_rest(listener, pursued, cops[0], 1_000)
+}
+
+fn bust_at_rest(
+    mut listener: PlayerListener,
+    pursued: u16,
+    cop: u16,
+    start: u64,
+) -> (PlayerListener, u16, u16, u64) {
     let (_, at, _) = listener
         .traffic_population
         .as_ref()
         .unwrap()
         .cop_motions()
         .into_iter()
-        .find(|(cop, ..)| *cop == cops[0])
+        .find(|(found, ..)| *found == cop)
         .unwrap();
     listener.pursuit.focus = Some(vec![crate::traffic_content::population::Focus {
         id: pursued,
@@ -1964,15 +1973,15 @@ fn busted_in_the_world_loop() -> (PlayerListener, u16, u16, u64) {
         velocity: [0.; 3],
         forward: [1., 0., 0.],
     }]);
-    trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 4);
-    listener.advance_pursuit(1_000).unwrap();
+    trigger_after_smashes(&mut listener, start, cop, pursued, 4);
+    listener.advance_pursuit(start).unwrap();
     assert_eq!(
         session(&listener).state(),
         crate::pursuit::State::Active,
         "created active"
     );
     let mut busted = None;
-    for t in (1_050..=8_000).step_by(50) {
+    for t in (start + 50..=start + 7_000).step_by(50) {
         // The live sender consumes each update; retain the final bust row.
         listener.outbound.entries.clear();
         listener.advance_pursuit(t).unwrap();
@@ -1986,7 +1995,7 @@ fn busted_in_the_world_loop() -> (PlayerListener, u16, u16, u64) {
         session(&listener).pursuit().result().unwrap().outcome,
         crate::pursuit::Outcome::Busted
     );
-    (listener, pursued, cops[0], busted)
+    (listener, pursued, cop, busted)
 }
 
 /// The outbound entries' positions of the outcome Fire (mode entity 5
@@ -2679,4 +2688,5 @@ mod cooldown_progress;
 mod distance;
 mod outlaw_heat;
 mod patrol_after_arrest;
+mod race_arrest;
 mod road_sighting;

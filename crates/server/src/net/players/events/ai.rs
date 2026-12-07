@@ -711,6 +711,16 @@ impl PlayerListener {
                 continue;
             }
             let progress = race.progress.as_ref().ok_or(replication::Error::Shape)?;
+            // The held driver retains their race progress. Until their route
+            // returns, only the remaining pacing members can be ranked together.
+            let mut available;
+            let progress = if commands.driver_is_arrested() {
+                available = progress.clone();
+                available.withdraw(human);
+                &available
+            } else {
+                progress
+            };
             let samples = samples(
                 content,
                 players,

@@ -446,6 +446,18 @@ impl State {
                 race.phase == Phase::Racing && race.finish.is_none() && race.exit.is_none()
             })
     }
+    /// The race commands that still belong to this driver when police take control.
+    pub(super) fn race_driving_orders(
+        &mut self,
+        participant: u16,
+    ) -> Option<&mut crate::event_ai::Commands> {
+        let race = self.entries.get_mut(&participant)?.race.as_mut()?;
+        if race.phase != Phase::Racing || race.finish.is_some() || race.exit.is_some() {
+            return None;
+        }
+        race.route.as_mut()
+    }
+
     /// The native crash transition excludes participants with an active
     /// sequence. Keep event presentation and relocation protected through their
     /// handoffs too, until this participant is driving again.

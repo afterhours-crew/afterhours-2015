@@ -296,19 +296,6 @@ Feature: Police pursuit - getting busted
     When the client receives the busted outcome
     Then the collision object is deleted in that update
 
-  # Evidence [OBSERVED]: MRO ep2 row 30927 creates the racer's ScriptedInputGoal 3090 (handbrake
-  #   1.0, every other input 0), sets the racer's Actor 402 to name it (flag_a true, refs [3090]),
-  #   deletes the racer's standing goals (2301, 2302), and creates the busted state's input lock
-  #   3091 (gameplay/lockvehicleinputparticipantlogic on the mode, for participant 377); drag ep3
-  #   row 65648 the same (goal 5259, lock 5257, the racer's Wander 5069 deleted). EBX
-  #   bustedgamemodestateprefab #2, #3, #7, #10. Bust trace; spec note 1.10, 11.27.
-  @PUR-BST-OUT-004
-  Scenario: A busted racer's car is held
-    When the racer is busted
-    Then in that frame the racer's car is given one driving order: handbrake fully on, throttle, steering and brake at 0
-    And the racer's earlier driving orders are removed
-    And an input lock for the racer is created on the pursuit mode in that frame
-
   # Evidence [OBSERVED]: MRO ep2 row 30927 creates the cop's ScriptedInputGoal 3093 (handbrake 1.0,
   #   every other input 0), sets cop Actor 1695 to refs [3093] and deletes its chase pair (2925,
   #   2930); drag ep3 row 65648 the same (goal 5260, chase pair 5070/5071 deleted). Each official

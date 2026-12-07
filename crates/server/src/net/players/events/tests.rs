@@ -9,6 +9,7 @@ use nfs_world::{bits::BitWriter, logic::EntityRef};
 use std::sync::Arc;
 
 mod ai;
+pub(in crate::net::players) use ai::running_race;
 mod availability;
 mod catalog;
 mod departures;
