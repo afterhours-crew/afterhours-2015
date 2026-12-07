@@ -274,6 +274,8 @@ fn cooldown_and_respot_send_the_official_rows() {
     let respot = logic(Ghost::Mode, 1, &[54, 56, 57]);
     let t = first(&carriers, &respot);
     assert!(t < 51.985 + 0.5 && (t - 52.202).abs() <= 0.3, "{t}");
+    // Drag ep2 rows 44145 and 44151 (+0.099): the escape state's `[3]`
+    // for each of the two members.
     assert_eq!(
         at(&carriers, t),
         vec![
@@ -281,8 +283,113 @@ fn cooldown_and_respot_send_the_official_rows() {
             respot,
             logic(Ghost::Mode, 4, &[8]),
             Carrier::CopMap(vec![2257, 401]),
+            logic(Ghost::Mode, 1, &[3]),
+            logic(Ghost::Mode, 1, &[3]),
         ]
     );
+}
+
+/// The re-spot's inputs of drag ep2 with a second cop: 2257 is the
+/// creation cop, 3000 the other one, at drag ep2's report times.
+fn two_cop_inputs(respotter: u16) -> Vec<(f64, ClientInput)> {
+    let mut inputs = vis(&[
+        (0.055, true, 2257),
+        (46.315, false, 2257),
+        (46.348, true, 2257),
+        (46.482, false, 2257),
+        (51.485, true, respotter),
+        (51.818, false, respotter),
+        (51.985, true, respotter),
+    ]);
+    inputs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    inputs
+}
+
+/// police-r14 fix1: a cop that joins during the cooldown enters the
+/// cooldown state's list and the TargetVisibility map (Manu row 40983, cop
+/// 671 0.4 s into the cooldown: field 50 `[]` again and the `[3]`, no
+/// CopJoin), so its reports re-spot the pursuit and the re-spot shows it
+/// (Manu row 41024 `[355, 671]`, two `[3]`s). On the old rule (no join
+/// outside spotted and active) the join sends nothing and 3000's reports
+/// are ignored.
+#[test]
+fn a_cop_joining_in_the_cooldown_is_on_the_respots_cop_map() {
+    let (mut s, _) = start(
+        401,
+        2257,
+        range(0, 4),
+        &[(Action::ExcessiveSpeeding, 195)],
+        None,
+    );
+    let inputs = two_cop_inputs(3000);
+    run(&mut s, 0.1, 8.9, &inputs[..1]);
+    s.decide(8.902, |p, now| {
+        p.activate(now, Activation::IgnoredSurrender)
+    })
+    .unwrap();
+    let (carriers, ..) = run(&mut s, 9.0, 51.0, &inputs[1..4]);
+    let t = first(&carriers, &logic(Ghost::Mode, 1, &[47, 48, 50]));
+    assert!((t - 50.7).abs() <= 0.3, "{t}");
+    let frame = s.join_cop(51.1, 3000).unwrap();
+    assert_eq!(
+        frame.carriers,
+        vec![
+            (51.1, Carrier::CopMap(vec![])),
+            (51.1, logic(Ghost::Mode, 1, &[3])),
+        ]
+    );
+    assert!(!frame.cop_join);
+    assert_eq!(s.hidden_map(), &BTreeSet::from([2257, 3000]));
+    assert!(s.chasing().is_empty());
+    let (carriers, ..) = run(&mut s, 51.2, 53.0, &inputs[4..]);
+    let respot = logic(Ghost::Mode, 1, &[54, 56, 57]);
+    let t = first(&carriers, &respot);
+    assert!(t < 51.985 + 0.5 && (t - 52.202).abs() <= 0.3, "{t}");
+    let row = at(&carriers, t);
+    assert!(
+        row.contains(&Carrier::CopMap(vec![2257, 3000, 401])),
+        "{row:?}"
+    );
+    let threes = row
+        .iter()
+        .filter(|c| **c == logic(Ghost::Mode, 1, &[3]))
+        .count();
+    assert_eq!(threes, 3, "{row:?}");
+    assert_eq!(s.chasing(), &BTreeSet::from([2257, 3000]));
+}
+
+/// The re-spot shows the cooldown state's list, not the cops then seeing
+/// the racer (TRACED 0x14465d370): a cop in the TargetVisibility map that
+/// never joined (CONSTRUCTED with `list_cop`: in the world loop a listed
+/// cop has joined) re-spots the pursuit but is not on its CopMap. Fails on
+/// police-r14 integ's rule, which added the seeing cops to the restored
+/// map.
+#[test]
+fn a_seeing_cop_outside_the_cooldowns_list_is_not_on_the_respots_map() {
+    let (mut s, _) = start(
+        401,
+        2257,
+        range(0, 4),
+        &[(Action::ExcessiveSpeeding, 195)],
+        None,
+    );
+    let inputs = two_cop_inputs(3000);
+    run(&mut s, 0.1, 8.9, &inputs[..1]);
+    s.decide(8.902, |p, now| {
+        p.activate(now, Activation::IgnoredSurrender)
+    })
+    .unwrap();
+    let (carriers, ..) = run(&mut s, 9.0, 51.0, &inputs[1..4]);
+    first(&carriers, &logic(Ghost::Mode, 1, &[47, 48, 50]));
+    s.list_cop(3000).unwrap();
+    let (carriers, ..) = run(&mut s, 51.1, 53.0, &inputs[4..]);
+    let t = first(&carriers, &logic(Ghost::Mode, 1, &[54, 56, 57]));
+    assert!(
+        at(&carriers, t).contains(&Carrier::CopMap(vec![2257, 401])),
+        "{:?}",
+        at(&carriers, t)
+    );
+    assert_eq!(s.chasing(), &BTreeSet::from([2257]));
 }
 
 /// Drag ep4's third cooldown and re-spot (+823.202, +824.102): 1632 and

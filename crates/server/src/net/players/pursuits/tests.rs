@@ -641,6 +641,131 @@ fn a_seeing_cop_the_traffic_retires_anyway_lets_the_pursuit_cool_down() {
     assert!(cooled);
 }
 
+/// police-r14 review 1: a cop the cooldown hid that the traffic retires
+/// during the cooldown, while not seeing the racer, leaves the hidden
+/// CopMap, so the re-spot's field 50 does not name it. The world loop
+/// reports every gone cop of the seeing set and of the hidden map
+/// (`Session::remove_cop`); before it took the seeing set only, so this
+/// cop stayed hidden and came back on the re-spot's map.
+#[test]
+fn a_hidden_cop_the_traffic_retires_in_the_cooldown_is_not_on_the_respots_map() {
+    let (mut listener, content, pursued, cops) = hosted(2);
+    let (stays, retired) = (cops[0], cops[1]);
+    trigger_after_smashes(&mut listener, 1_000, stays, pursued, 4);
+    listener.advance_pursuit(1_050).unwrap();
+    sighting(&mut listener, 2_000, retired, pursued);
+    listener.advance_pursuit(2_000).unwrap();
+    assert_eq!(
+        session(&listener).chasing(),
+        &BTreeSet::from([stays, retired])
+    );
+    for cop in [stays, retired] {
+        listener.pursuit.inputs.push((
+            2_100,
+            Claim::Input(ClientInput::Visibility {
+                method: 3,
+                participant: cop,
+            }),
+        ));
+    }
+    let mut cooled = None;
+    for t in (2_100..=40_000).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+        if session(&listener).state() == crate::pursuit::State::Cooldown {
+            cooled = Some(t);
+            break;
+        }
+    }
+    let cooled = cooled.expect("a cooldown");
+    assert_eq!(
+        session(&listener).hidden_map(),
+        &BTreeSet::from([stays, retired])
+    );
+    assert!(session(&listener).host().seeing().is_empty());
+    // The traffic retires the hidden, non-seeing cop: it is held (the
+    // CopMap named it), so it departs and the session's cops lose it.
+    let held = listener.pursuit_held_cops();
+    far_traffic_step(&mut listener, &content, held, [retired].into(), 200_000);
+    assert!(!listener.pursuit_cops().contains(&retired));
+    listener.advance_pursuit(cooled + 50).unwrap();
+    assert_eq!(session(&listener).hidden_map(), &BTreeSet::from([stays]));
+    // The remaining cop sees the racer again: the re-spot names it alone.
+    listener.pursuit.inputs.push((
+        cooled + 500,
+        Claim::Input(ClientInput::Visibility {
+            method: 2,
+            participant: stays,
+        }),
+    ));
+    let mut respot = false;
+    for t in (cooled + 500..=cooled + 6_000).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+        if session(&listener).state() == crate::pursuit::State::Active {
+            respot = true;
+            break;
+        }
+    }
+    assert!(respot, "no re-spot");
+    assert_eq!(session(&listener).chasing(), &BTreeSet::from([stays]));
+}
+
+/// police-r14 fix1: a sighting during a cooldown is a join (the client's
+/// join path has no state gate, TRACED 0x1446357d0; OBSERVED Manu row
+/// 40983, cop 671): the cop enters the cooldown's list, the mode holds it,
+/// it searches with the others, its reports count, and the re-spot it
+/// causes shows it (Manu row 41024 `[355, 671]`). Before, the cooldown
+/// refused the join and the cop's reports were ignored.
+#[test]
+fn a_sighting_in_the_cooldown_joins_the_cooldowns_list_and_the_respot() {
+    let (mut listener, _, pursued, cops) = hosted(2);
+    let (first, late) = (cops[0], cops[1]);
+    trigger_after_smashes(&mut listener, 1_000, first, pursued, 4);
+    listener.advance_pursuit(1_050).unwrap();
+    unseen(&mut listener, first);
+    let mut cooled = None;
+    for t in (2_000..=40_000).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+        if session(&listener).state() == crate::pursuit::State::Cooldown {
+            cooled = Some(t);
+            break;
+        }
+    }
+    let cooled = cooled.expect("a cooldown");
+    sighting(&mut listener, cooled + 400, late, pursued);
+    listener.advance_pursuit(cooled + 400).unwrap();
+    assert_eq!(
+        session(&listener).hidden_map(),
+        &BTreeSet::from([first, late])
+    );
+    assert!(session(&listener).chasing().is_empty());
+    assert_eq!(
+        listener.pursuit.chasers.get(&late),
+        Some(&PoliceGoals::Search(pursued))
+    );
+    assert!(listener.pursuit_held_cops().contains(&late));
+    listener.pursuit.inputs.push((
+        cooled + 450,
+        Claim::Input(ClientInput::Visibility {
+            method: 2,
+            participant: late,
+        }),
+    ));
+    let mut respot = false;
+    for t in (cooled + 450..=cooled + 6_000).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+        if session(&listener).state() == crate::pursuit::State::Active {
+            respot = true;
+            break;
+        }
+    }
+    assert!(respot, "no re-spot");
+    assert_eq!(session(&listener).chasing(), &BTreeSet::from([first, late]));
+    assert_eq!(
+        listener.pursuit.chasers.get(&late),
+        Some(&PoliceGoals::Chase(pursued))
+    );
+}
+
 /// A held seeing cop that is despawned departs (review police-r11-1; drag
 /// ep4's 4046, rows 77792-77796): its car and actor go and its
 /// participant stays; the session no longer has the cop, so it leaves the

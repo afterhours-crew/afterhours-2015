@@ -61,10 +61,16 @@
 //!   and field 50 `CopMap []` (drag 978.080 row 49550; at 874.284 the map
 //!   went one frame earlier);
 //! - re-spot: pursuitstatsplb `[10]`, mode entity 1 `[54, 56, 57]`, entity
-//!   4 `[8]` and field 50 `CopMap` with the cops the cooldown hid (OBSERVED
-//!   10 of 10, police-r14; the seeing set is ruled out) and the pursued
-//!   (drag 875.883 row 44145 `[2257, 401]`; Manu 282.384 `[355, 30]` puts
-//!   the pursued first; order NOT MODELLED, see the creation);
+//!   4 `[8]`, field 50 `CopMap` with the cooldown state's participants
+//!   (TRACED 0x14465d370: the cops the cooldown took in and those that
+//!   joined during it, less any that left; [`Output::CooldownAborted`])
+//!   and the pursued (drag 875.883 row 44145 `[2257, 401]`; Manu 282.384
+//!   `[355, 30]` puts the pursued first; order NOT MODELLED, see the
+//!   creation), then mode entity 1 `[3]` once per CopMap member (the
+//!   escape state taking each participant back, OBSERVED in the 20
+//!   official re-spots of the six timelines, in the re-spot's row or the
+//!   next; the count equals the escape-list adds in the 14 whose list
+//!   calls the decode has, police-r14 fix1 `threecount.py`);
 //! - outcome: entity 5 with the code and the roadblockcollisionplb deleted
 //!   in the same row (34 episodes); surrender adds field 10 false (E1026
 //!   301.793 row 15443, 582.695 row 30173); busted adds entity 2 `[22]`, `CopMap
@@ -86,18 +92,32 @@
 //!
 //! Modelled since police-r8: a cop joining (field 50 with the cop added,
 //! entity 1 `[3]` and the CopJoin fine below the CopLimit,
-//! [`Session::join_cop`]), the ChaseInterface dropping a cop (field 50
-//! without it, [`Session::chase_frame`]) and the busting meter `[16]/[17]`
-//! ([`Session::bust_frame`]).
+//! [`Session::join_cop`]; since police-r14 fix1 also during a cooldown:
+//! the empty field 50 again and the `[3]`), the ChaseInterface dropping a
+//! cop (field 50 without it, [`Session::chase_frame`]) and the busting
+//! meter `[16]/[17]` ([`Session::bust_frame`]). Entity 1 `[3]` is the
+//! escape state taking a participant into its list (RpcReferences
+//! selector 1 method 0 in the official rows): one per join (all 36 host
+//! joins, GameModeRoot method 2, of the six timelines have a `[3]` within
+//! 0.21 s, six of them, in five rows, in a cooldown), one per CopMap member at a
+//! re-spot, two at the creation. Drag ep4's `[3]`s at +1283.508 (5981)
+//! and +1329.108 (6709) are joins, with the join's GameModeRoot method 2,
+//! RpcReferences method 0 and TargetVisibility method 0 (rows 141407,
+//! 143867, as 2859's at row 139165); the CopMap change is not in the
+//! decode (field 50 is lost after the Unsupported(25) host frame at
+//! 2719.902 s, +1254.8), so they are not `[3]`s without a CopMap change,
+//! as police-r8 read them.
 //!
 //! NOT MODELLED (no rule; the carriers are not sent): the escapegamemode
-//! per-frame floats (fields 2, 23, 25, 54), field 49 and the 0/1 toggles of
+//! per-frame floats (fields 2, 23, 25, 54), field 49 and the 0/1/2 values of
 //! field 56, field 10 turning true before activation (field 9 is the
-//! prompt, sent since police-r10), the entity 1 `[3]`s of the creation (two, 0.1-1.4 s after
-//! it) and of the re-spot (one per CopMap member, in its row or the
-//! next), a `[3]` with no CopMap change (drag ep4 +1283.508 and +1329.108
-//! while four cops chase), a cop reported during a cooldown (a `[3]` and
-//! an empty field 50 before the re-spot), the busting meter's per-frame
+//! prompt, sent since police-r10), the creation's two entity 1 `[3]`s
+//! (0.1-1.4 s after it: what moves the creation's participants into the
+//! escape state that late is not traced; the list walkers 0x14465d040 to
+//! 0x14465df50 are found, not read), the host's participant-list calls on
+//! the mode (GameModeRoot methods 2 and 3, RpcReferences selectors 1, 14
+//! and 18, selectors 19, 20 and 45, and the host's TargetVisibility
+//! methods 0 and 1), the busting meter's per-frame
 //! field, the Chase value 2 and the busted Chase changes before the end,
 //! the illegalactivityplb fields 17/18 and its selector 9/10 host calls,
 //! the PursuitInfo ghosts and the Cops sublevel PursuitMaps, and the CopMap
@@ -303,7 +323,8 @@ pub struct Session {
     chasing: BTreeSet<u16>,
     /// The CopMap a cooldown hid, which its re-spot restores (TRACED,
     /// [`Output::CooldownAborted`] in [`Self::mapped`]): the cooldown
-    /// state's participants. A cop the session retires meanwhile leaves it
+    /// state's participants. A cop joining during the cooldown enters it
+    /// ([`Self::join_cop`]); a cop the session retires meanwhile leaves it
     /// ([`Self::remove_cop`]).
     hidden_map: BTreeSet<u16>,
     /// The ChaseInterface drop-off over [`Self::chasing`].
@@ -473,22 +494,38 @@ impl Session {
                 // 0x14466d4c1, which walks the cooldown state's own
                 // participant list `+0x1d0` and sends every participant
                 // on event 0xeafec20f (the cooldown prefab's output event
-                // -352402929): the re-spot's CopMap is the participants the
-                // cooldown took in, less any that left meanwhile, never the
-                // cops then seeing the racer. OBSERVED with it: every
-                // official re-spot's CopMap is the one its cooldown hid, 10
-                // of 10 (drag ep2 1, drag ep3 4, drag ep4 5); drag ep4
-                // +824.102 has 1632 on it ([401, 1947, 1632]) though last
-                // reported lost (method 3 at +818.469). The schematic route
-                // of the two events between the states is not followed.
+                // -352402929): the re-spot's CopMap is the cooldown state's
+                // participants, never a cop merely seeing the racer then.
+                // How that list is filled, OBSERVED in the replicated list
+                // calls (RpcReferences selector 1 = the escape state's
+                // list, 18 = the cooldown state's; police-r14 fix1): at the
+                // cooldown start every escape participant moves (`1 m1`,
+                // `18 m0`, drag ep4 row 116853); a cop that joins during the
+                // cooldown goes into the escape list and on into the
+                // cooldown's in its row (`1 m0`, `1 m1`, `18 m0`: Manu row
+                // 40983 cop 671, medium-long rows 22060, 114776, 139095,
+                // 140386) and is on the re-spot's map (Manu row 41024
+                // `[355, 671]`); a cop dropped during it leaves (`18 m1`,
+                // Manu row 40983 cop 15, not on that map). At the re-spot
+                // every member moves back (`18 m1`, `1 m0`) and the escape
+                // state's `[3]` follows once per member (20 official
+                // re-spots; in the 14 whose list calls the decode has, the
+                // count equals the adds; in the re-spot's row or the next:
+                // here in its row). Every official
+                // re-spot's CopMap is the one its cooldown hid, 10 of 10 in
+                // the sight fixtures (no join or drop in those cooldowns);
+                // drag ep4 +824.102 has 1632 on it ([401, 1947, 1632])
+                // though last reported lost (method 3 at +818.469).
                 self.chasing = std::mem::take(&mut self.hidden_map);
                 let map = self.cop_map();
+                let members = map.len();
                 out.extend([
                     logic(Ghost::Stats, 1, &[10]),
                     logic(Ghost::Mode, 1, &[54, 56, 57]),
                     logic(Ghost::Mode, 4, &[8]),
                     Carrier::CopMap(map),
                 ]);
+                out.extend((0..members).map(|_| logic(Ghost::Mode, 1, &[3])));
             }
             Output::Ended(outcome) => {
                 out.push(logic(Ghost::Mode, 5, &[outcome as u32]));
@@ -732,9 +769,14 @@ impl Session {
     /// The host lost a cop that the host counts as seeing the racer, or
     /// one a cooldown hid (the traffic retired it): [`Report::CopRemoved`]
     /// at `now`, so that the hidden time can start, and the cop leaves the
-    /// hidden CopMap, so the re-spot does not show it again (a participant
-    /// that is gone is in no state's list; INFERRED, the list's removal
-    /// path is not read). Call it after the frame at `now` (the clock
+    /// hidden CopMap, so the re-spot does not show it again. OBSERVED in the
+    /// replicated list calls: a participant that goes is taken out of the
+    /// state's list it is in (RpcReferences selector 1 method 1 in the
+    /// escape state, drag ep4 rows 140708, 142330, 144429; selector 18
+    /// method 1 in the cooldown, Manu row 40983, cop 15, with GameModeRoot
+    /// method 3 and TargetVisibility method 1), and Manu's re-spot at row
+    /// 41024 leaves 15 out (`[355, 671]`); the client's removal code is not
+    /// read. Call it after the frame at `now` (the clock
     /// never runs backwards). A cop neither seeing nor hidden changes
     /// nothing.
     pub fn remove_cop(&mut self, now: f64, cop: u16) -> Result<Frame, Refused> {
@@ -803,35 +845,64 @@ impl Session {
     /// The join's carriers (drag ep4, every join row): field 50 with the cop
     /// added and mode entity 1 `[3]` in the same row (row 139165 +1241.610
     /// sends the `[3]` 0.096 s later), 0.09-0.16 s after the client's first
-    /// report (the next host frame). A cooldown takes no join here
-    /// (INFERRED; officially a cop reported during a cooldown sends a `[3]`
-    /// and an empty field 50 before the re-spot, medium-long 2678 +39.302
-    /// and 461 +35.605: NOT MODELLED). A cop already chasing changes
+    /// report (the next host frame). A cop already chasing changes
     /// nothing, and a cop the ChaseInterface dropped never rejoins
     /// (INFERRED from drag ep4: 5391, dropped at +70.494, is reported
     /// seeing the racer 38 more times from +88.576 and 5386, dropped at
     /// +74.495, 29 times from +80.608; neither is on a later CopMap).
+    ///
+    /// A join during a cooldown (police-r14 fix1; before, refused here on
+    /// an INFERRED state gate the client's join path does not have): the
+    /// cop joins the cooldown state's list, so the re-spot shows it, and
+    /// the TargetVisibility map, so its reports count; field 50 goes out
+    /// empty again and the `[3]` follows. OBSERVED: Manu row 40983
+    /// (816.989, cop 671 0.4 s into the cooldown: GameModeRoot method 2,
+    /// RpcReferences selector 1 method 0, TargetVisibility method 0, then
+    /// selector 1 method 1 and selector 18 method 0, field 50 `[]`, field
+    /// 14 Chase value 1, `[3]`; the re-spot at 817.687 shows `[355, 671]`),
+    /// and the same list calls and `[3]` at medium-long rows 22060, 114776,
+    /// 139095 (two cops) and 140386. None of the six owes CopJoin (no
+    /// action-3 fine in the join's frame or the next, OBSERVED; the
+    /// cooldown takes no fine, `host` docs). The Chase value change is NOT
+    /// MODELLED (the Chase value 2 above).
     pub fn join_cop(&mut self, now: f64, cop: u16) -> Result<Frame, Refused> {
         if self.mode_deleted {
             return Err(Refused::Ended);
         }
         let mut frame = self.frame(now, &[])?;
-        if !matches!(self.state(), State::Spotted | State::Active)
-            || self.pursuit().heat() <= 1
+        let cooling = self.state() == State::Cooldown;
+        if !matches!(
+            self.state(),
+            State::Spotted | State::Active | State::Cooldown
+        ) || self.pursuit().heat() <= 1
             || cop == self.pursued
             || self.chasing.contains(&cop)
+            || self.hidden_map.contains(&cop)
             || self.left.contains(&cop)
         {
             return Ok(frame);
         }
-        if self.chasing.len() >= chase::MAX_CHASERS {
+        if self.chasing.len().max(self.hidden_map.len()) >= chase::MAX_CHASERS {
             return Err(Refused::Bound);
         }
-        let pursuit = self.host.pursuit();
-        frame.cop_join = self.chasing.len() < chase::cop_limit(&pursuit.rules, pursuit.heat());
         // The host's TargetVisibility method 0 at the join (drag ep4 4355,
         // row 75591): the map takes the cop (module docs of `host`).
         self.host.list(cop)?;
+        if cooling {
+            self.hidden_map.insert(cop);
+            frame.carriers.push((now, Carrier::CopMap(Vec::new())));
+            frame.carriers.push((
+                now,
+                Carrier::Logic {
+                    ghost: Ghost::Mode,
+                    entity: 1,
+                    events: vec![3],
+                },
+            ));
+            return Ok(frame);
+        }
+        let pursuit = self.host.pursuit();
+        frame.cop_join = self.chasing.len() < chase::cop_limit(&pursuit.rules, pursuit.heat());
         self.chasing.insert(cop);
         frame.carriers.push((now, Carrier::CopMap(self.cop_map())));
         frame.carriers.push((

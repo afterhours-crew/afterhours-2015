@@ -1616,7 +1616,10 @@ impl PlayerListener {
                 let removed = session
                     .remove_cop(now, cop)
                     .map_err(|_| replication::Error::Shape)?;
-                tracing::info!(cop, "seeing cop removed: the session no longer has it");
+                tracing::info!(
+                    cop,
+                    "seeing or hidden cop removed: the session no longer has it"
+                );
                 carriers.extend(removed.carriers);
                 result = result.or(removed.result);
             }
@@ -1937,8 +1940,26 @@ impl PlayerListener {
                     {
                         tracing::info!(cop, pursued, frame.cop_join, "cop joined the chase");
                         carriers.extend(frame.carriers);
+                        // A cop joining during a cooldown searches with the
+                        // others (Manu row 40989, 0.1 s after the join row
+                        // 40983: a SearchFindTarget, SearchGoto and
+                        // LookForLawbreakers triple naming the pursued) and
+                        // chases from the re-spot on.
+                        // Its field 50 is the empty map, which names no
+                        // cop, so the mode's add (GameModeRoot method 2,
+                        // Manu row 40983) holds it here: S5 and the held
+                        // participants, as a CopMap would.
+                        let goals = if session.state() == pursuit::State::Cooldown {
+                            lane.referenced.insert(cop);
+                            if lane.moded.insert(cop) {
+                                lane.dispatch.mode_add(cop);
+                            }
+                            PoliceGoals::Search(pursued)
+                        } else {
+                            PoliceGoals::Chase(pursued)
+                        };
                         if let Some(n) = carriers.len().checked_sub(1) {
-                            chase_steps.push((n, Chasers::Join(cop), PoliceGoals::Chase(pursued)));
+                            chase_steps.push((n, Chasers::Join(cop), goals));
                         }
                     } else {
                         carriers.extend(frame.carriers);
