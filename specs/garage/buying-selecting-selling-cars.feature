@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 1488f68f8339fafd
 # Shipped emulator regression. Line references are to docs/CAR-OWNERSHIP.md at v0.3.0, unchanged through v0.5.0.
 # E936–E940 and E942–E943 are the 2026-10-18 local garage and warehouse acceptance receipts.
 # OBSERVED records the named local run on the supported NFS16 client (92aa6ff4). The release guides carry the results forward.
