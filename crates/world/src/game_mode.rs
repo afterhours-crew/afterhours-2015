@@ -72,6 +72,15 @@ pub enum Arguments {
         action: u32,
         amount: u32,
     },
+    /// A SyncedTimer's start, method 0 with no participant reference: the
+    /// bits of the f32 start time on the host clock, then of the f32
+    /// length (official outlaw-drag row 44062: the escape game mode's
+    /// selector 20, `0x46414f77` 12371.866 and `0x41200000` 10.0, then five
+    /// alignment bits; row 49550 12475.634 and 15.0).
+    TimerStart {
+        start: u32,
+        length: u32,
+    },
     /// Waypoints method 2 (client reader `0x14445e5d0`): passed and next checkpoint
     /// ordinals, the bits of the f32 race time in seconds and the lap.
     Progress {
@@ -174,6 +183,18 @@ impl Call {
                     return Err(Error::Shape);
                 }
                 payload.put(action.into(), 32).put(amount.into(), 32);
+            }
+            Arguments::TimerStart { start, length } => {
+                if self.method != 0 || self.reference.is_some() {
+                    return Err(Error::Shape);
+                }
+                if [start, length]
+                    .iter()
+                    .any(|&b| !f32::from_bits(b).is_finite() || f32::from_bits(b) < 0.)
+                {
+                    return Err(Error::Shape);
+                }
+                payload.put(start.into(), 32).put(length.into(), 32);
             }
             Arguments::Progress {
                 passed,
