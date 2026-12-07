@@ -67,8 +67,9 @@ def groups_for(root, selected):
     groups = {}
     for href in re.findall(r"\]\(([^)#]+\.feature)\)", index):
         name = f"specs/{href}"
-        if name in files:
-            groups[name] = "baseline"
+        if name not in files:
+            raise ValueError(f"Regression review links to a missing feature: {name}")
+        groups[name] = "baseline"
     groups.update((name, "other") for name in sorted(files - groups.keys()))
     return groups
 

@@ -19,7 +19,7 @@ The tagged car-ownership and garage-upgrade guides carry the October garage runs
 | Opening the saved garage and taking the same car out and back | [Saved garage](garage/garage-scene.feature) · [Exit Garage](garage/garage-exit.feature) · [Roll-out and driving HUD](garage/exit-teleport-and-arrive.feature) · [Entrance prompt](garage/spawn-points-and-entrance-prompt.feature) · [PageDown return](garage/return-to-garage.feature) |
 | What the driver sees and can do on the road | [Car movement](vehicle/driving-movement.feature) · [Own-car minimap marker](freeroam/world-activation.feature) · [Nitrous](vehicle/nitrous.feature) · [Crash recovery](vehicle/crash-and-reset.feature) |
 | Who else is on the road | [Traffic](traffic/ambient-traffic.feature) · [Traffic amount and limits](traffic/amounts-and-car-limit.feature) · [Roaming rivals](rivals/roaming-rivals.feature) |
-| Music and map destinations | [Garage and free-roam music](freeroam/music.feature) · [Level order needed for audio](world/level-loading.feature) · [Travel to Roadrunning](garage/departure-choice-and-map-travel.feature) |
+| Music and map destinations | [Music heard in the client](evidence/driving-client-observations.md) · [Level order needed for audio](world/level-loading.feature) · [Travel to Roadrunning](garage/departure-choice-and-map-travel.feature) |
 | Earning REP and unlocking items | [Banking REP](rep/live-rep-banking.feature) · [Style](rep/style-rep.feature) · [Speed and Outlaw](rep/speed-and-outlaw-rep.feature) · [Level increases](rep/levels.feature) · [Unlocked shop offers](rep/shop-unlocks.feature) |
 
 E866–E870 cover ordinary garage trips. E1136 and E1137 are later music playtests. Roadrunning has a November replay on a two-win save. The earlier failed Jump to Garage action and the missing garage prompt after an in-race Restart have separate records.
@@ -47,8 +47,154 @@ The v0.5.0 tester account started after the prologue with test resources. The la
 
 The server and desktop launcher have independent version histories. The Windows terminal bundle shipped as `Afterhours.exe` in server v0.3.0–v0.5.0. The relay run used two roles on one physical PC. The desktop first-run receipts and update-preference checks name the app version or preview they exercised.
 
+## More settled server contracts
+
+These files cover the remaining released server operations and the underlying rules exercised by the local regression fixtures. Start with the area affected by a change.
+
+### Activities
+
+- [Drift corner results](activities/drift-corners.feature)
+- [Speed run results](activities/speed-runs.feature)
+
+### Collectibles
+
+- [Donor cars and their rewards](collectibles/donor-cars.feature)
+- [Collecting donut spots](collectibles/donut-spots.feature)
+- [Vista and urbex cinematics](collectibles/vista-and-urbex-spots.feature)
+
+### Economy
+
+- [Keep the driver's bank balance consistent](economy/bank-cash.feature)
+
+### Events
+
+- [Offer road starts for available events](events/availability-and-start-areas.feature)
+- [Stage drag races and pay the driver’s finishing place](events/drag-races.feature)
+- [Score drift trials and rank drift contests](events/drift-trials-and-contests.feature)
+- [Leave a race or resume it after a crash](events/leaving-timeout-crash.feature)
+- [Populate the event grid with the event’s opponents](events/opponents.feature)
+- [Award a payout on each completed race](events/payouts.feature)
+- [Count route checkpoints and laps in sprints and circuits](events/sprint-and-circuit.feature)
+- [Start racing after the intro and countdown](events/start-sequence.feature)
+- [Keep one race record for the story and ordinary versions of the same event](events/story-variants.feature)
+- [Judge solo time trials against the course clock](events/time-trials.feature)
+- [Resolve a touge result after its holding period](events/touge.feature)
+
+### Freeroam
+
+- [Enable a bound start marker for its requesting driver](freeroam/launchers.feature)
+- [Remember the driver’s seen map locations](freeroam/map-markers.feature)
+- [Track world-area membership for each driver](freeroam/world-volumes.feature)
+
+### Items
+
+- [Load the driver's committed inventory](items/inventory-load.feature)
+- [Acknowledge changes to an account's inventory](items/item-transactions.feature)
+
+### Login
+
+- [Client state, telemetry report, text filter](login/client-state-telemetry-text-filter.feature)
+- [Account entitlements and game licence declarations](login/entitlements-and-licences.feature)
+- [Friends, recommendations, news](login/friends-recommendations-news.feature)
+- [Pre-login configuration](login/pre-login-configuration.feature)
+- [Startup catalogs](login/startup-catalogs.feature)
+- [User session updates and lookup](login/user-session-updates.feature)
+
+### Launcher socket
+
+- [Deliver complete launcher messages in stream order](lsx/launcher-socket-codec.feature)
+
+### Menu
+
+- [Daily challenges for the local driver](menu/daily-challenges.feature)
+- [Read and save local driver settings](menu/player-settings.feature)
+- [Menu statistics and awards](menu/statistics-and-awards.feature)
+
+### Phone
+
+- [Deliver and restore the driver's phone inboxes](phone/inbox.feature)
+- [Resolve messages granted by a reported licence](phone/licence-messages.feature)
+- [Remind the driver about an outstanding invitation](phone/reminders.feature)
+
+### Prologue
+
+- [Offer tutorial prompts to the eligible driver](prologue/tutorial-prompts.feature)
+
+### REP
+
+- [Driver-owned scoring state](rep/score-engine.feature)
+- [Arithmetic in driving-score graphs](rep/score-maths.feature)
+
+### Rivals
+
+- [Keep a roaming rival on the map across changes of driving authority](rivals/hand-over-and-map-dots.feature)
+- [Guide wandering rivals along the road network](rivals/wandering.feature)
+
+### Saves
+
+- [Apply each account change atomically](saves/atomic-changes-and-retries.feature)
+- [Restore only the current account's career tables](saves/persistent-tables.feature)
+- [Reading and upgrading older local careers](saves/save-upgrades-and-limits.feature)
+
+### Server
+
+- [Start the server with an owned local deployment](server/command-line-and-deployment.feature)
+- [Prepare the server from the installed game](server/content-from-installation.feature)
+- [Protect traffic in default diagnostics](server/recording-privacy-and-refusals.feature)
+
+### Session
+
+- [Connection validation, readiness and attributes](session/connection-validation-and-readiness.feature)
+- [Leaving the world](session/leaving-the-world.feature)
+- [AllDrive matchmaking and world setup](session/matchmaking-and-world-setup.feature)
+- [Local one-driver group lifecycle](session/startup-group.feature)
+
+### Story
+
+- [Advance only eligible story objectives](story/objectives-and-timed-steps.feature)
+- [Keep earned story part offers available to the driver](story/reward-parts.feature)
+
+### Traffic
+
+- [AI participants in the shared world](traffic/ai-participants.feature)
+- [Traffic delivery order and removal](traffic/delivery-order-and-removal.feature)
+- [Traffic road goals](traffic/traffic-goals-and-paths.feature)
+
+### Vehicle
+
+- [Vehicle audio state sent by the server](vehicle/car-audio-state.feature)
+- [Saved finishes on the driven car](vehicle/car-looks.feature)
+- [The driver’s saved odometer](vehicle/driving-distance.feature)
+- [World car ownership and lifetime](vehicle/world-car-creation.feature)
+
+### Network services
+
+- [Store and retrieve each driver's uploaded records](wire/auxiliary-http-records.feature)
+- [Keep request framing independent of network packet boundaries](wire/blaze-framing.feature)
+- [Preserve request ordering on the control connection](wire/control-connection.feature)
+- [Preserve typed lists in control requests and replies](wire/heat2-fields.feature)
+- [Measure latency on the advertised service](wire/latency-service.feature)
+- [Find the control server](wire/server-discovery.feature)
+
+### World
+
+- [Reliable application messages on a world link](world/application-layer.feature)
+- [Receiving client world reports](world/client-reports.feature)
+- [Delivering world-object calls](world/entity-calls.feature)
+- [Completing a world file transfer](world/file-transfer.feature)
+- [Reading world frames](world/frame-and-message-codec.feature)
+- [World session handshake](world/handshake.feature)
+- [Leaving, disconnecting and coming back](world/leaving-and-reconnecting.feature)
+- [Polling the active level](world/level-poll.feature)
+- [Starting an authenticated world link](world/link-cipher.feature)
+- [Player objects and runtime slots](world/players-and-slots.feature)
+- [Lifetimes of replicated world objects](world/replicated-objects.feature)
+- [Entering the world session](world/session-entry.feature)
+
 ## Evidence and approval
 
 The feature comments identify the release guide, playtest, replay or portable check behind each scenario. The private research index is *Feature inventory — implemented and regression-tested* (2026-11-02). Its fourth appendix, *Live validation ledger*, links directly to the primary run records and later failures. The [full feature catalog](FEATURES.md) also lists protocol details and planned systems. Police has a separate draft review.
+
+For the full disposition of the original catalog, see the [release inventory](evidence/server-release-inventory.md). Release observations of client presentation are retained for [garage](evidence/garage-client-observations.md), [driving](evidence/driving-client-observations.md) and [launcher](evidence/launcher-client-observations.md) behavior.
 
 Approval applies to the exact feature file reviewed. After approval, an implementation or optimisation must preserve its scenarios. A proposed change to an approved outcome goes back to the owner. The [spec guide](README.md) explains the approval stamp, the CI check and how to find the test assertions for a scenario.

@@ -6,6 +6,45 @@ use super::*;
 use crate::graph::tests::{Memory, edge, local, ptr};
 use nfs_frostbite::ebx::{Fields, Object};
 
+// Spec: PRO-FLOW-001 (partly: identifies the issued loaner; the headless prologue drives it to the club)
+#[test]
+#[ignore = "uses the installed vehicle catalogue"]
+fn also_pro_flow_001() {
+    let game = crate::installed_fixture::game_dir().expect("set AFTERHOURS_GAME_DIR");
+    let mut assets =
+        crate::assets::AssetIndex::open(std::path::Path::new(&game), &crate::Options::default())
+            .unwrap();
+    let loaner = extract(&mut assets).unwrap().vehicle_item;
+    let content = std::path::PathBuf::from(
+        std::env::var_os("AFTERHOURS_SPEC_CONTENT").expect("set AFTERHOURS_SPEC_CONTENT"),
+    );
+    let profiles: serde_json::Value = serde_json::from_reader(
+        std::fs::File::open(content.join("vehicle-profiles.json")).unwrap(),
+    )
+    .unwrap();
+    let id = format!("{:032x}", u128::from_be_bytes(loaner));
+    let vehicle = profiles["vehicles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| {
+            row["definitions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d.as_str() == Some(id.as_str()))
+        })
+        .expect("issued loaner must resolve to a driveable vehicle definition");
+    assert!(
+        vehicle["blueprint"]
+            .as_str()
+            .unwrap()
+            .contains("/Car_Ford_Mustang"),
+        "loaner was {}",
+        vehicle["blueprint"]
+    );
+}
+
 fn transform(position: [f32; 3]) -> Value {
     let vectors = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], position];
     Value::Struct(Fields(

@@ -1,0 +1,6 @@
+# Owner review for the behavior contracts and their enforcement.
+/specs/ @0x20F
+/tools/specs/ @0x20F
+/AGENTS.md @0x20F
+/.github/workflows/ci.yml @0x20F
+/.github/CODEOWNERS @0x20F

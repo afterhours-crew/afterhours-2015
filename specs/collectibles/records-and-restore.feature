@@ -7,5 +7,5 @@ Feature: Show the driver's recorded collectibles in My NFS
   @COL-REC-001
   Scenario: My NFS shows the driver's collected donut spots and donor cars
     Given the driver has saved records for collected donut spots and donor cars
-    When the player opens My NFS and selects Collectibles
-    Then the corresponding spots and cars are shown as collected for that driver
+    When My NFS requests the driver's collectible records
+    Then the response identifies the collected spots and cars as completed for that driver

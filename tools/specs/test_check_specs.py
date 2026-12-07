@@ -261,6 +261,21 @@ class Case(unittest.TestCase):
             errors = []
             check_specs.check_approved_paths(root, base, errors)
             self.assertEqual(errors, [])
+            original = path.read_text()
+            path.write_text(original.replace("When 1 is added", "When 2 is added"))
+            check_specs.stamp(path, "2026-12-08")
+            restamped = []
+            check_specs.check_approved_paths(root, base, restamped)
+            self.assertTrue(any("has changed" in error for error in restamped))
+            digest = check_specs.hashlib.sha256(path.read_bytes()).hexdigest()
+            amendment = f"specs/demo/adding.feature {digest}"
+            check_specs.check_approved_paths(root, base, errors, [amendment])
+            self.assertEqual(errors, [])
+            path.write_text(path.read_text().replace("When 2 is added", "When 3 is added"))
+            check_specs.stamp(path, "2026-12-08")
+            stale = []
+            check_specs.check_approved_paths(root, base, stale, [amendment])
+            self.assertEqual(len(stale), 1)
             path.write_text(SPEC)
             check_specs.check_approved_paths(root, base, errors)
             self.assertEqual(len(errors), 1)

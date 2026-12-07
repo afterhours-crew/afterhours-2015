@@ -8,7 +8,7 @@ Feature: Finish Amy's first two races and continue the story
   Scenario: In The Driver's Seat remains playable through the finish
     Given the player starts Amy's race In The Driver's Seat
     When the player drives the course through the finish
-    Then the player's race position and next waypoint update during the race
+    Then the server sends updated race progress as the driver crosses checkpoints
     And the first race finishes and the player can continue to Amy's second race in the same session
 
   # Evidence [OBSERVED]: E1282 race 2, second attempt. On the first attempt the race

@@ -43,6 +43,40 @@ class RunSpecsTest(unittest.TestCase):
         self.assertIn("PARTIAL  GAR-PRT-008", report)
         self.assertIn("NOT RUN  GAR-PRT-006", report)
 
+    def test_passing_primary_requires_every_declared_companion(self):
+        names = {"executes_gar_prt_006", "also_gar_prt_006"}
+        primary = "test fixture::executes_gar_prt_006 ... ok\n"
+        for extra, expected in [("", "NOT RUN"), ("ok", "PASS"), ("FAILED", "FAIL")]:
+            output = primary + (f"test receiver::also_gar_prt_006 ... {extra}\n" if extra else "")
+            report = StringIO()
+            with (patch("run_specs.declared_bindings", return_value=names),
+                  patch("run_specs.subprocess.run", return_value=CompletedProcess([], 0, stdout=output)),
+                  redirect_stdout(report)):
+                result = run_specs.execute(Path.cwd(), {"garage.feature": ["GAR-PRT-006"]}, [])
+            self.assertEqual(result, int(expected != "PASS"))
+            self.assertIn(f"{expected:<8} GAR-PRT-006", report.getvalue())
+
+    def test_external_outline_runs_once_per_row_and_without_an_adapter_stays_unverified(self):
+        root = run_specs.review.ROOT
+        spec = "specs/story/amy-opening-races.feature"
+        rows = run_specs.replay.examples((root / spec).read_text(), "AMY-RACE-002")
+        self.assertEqual([r[-1][1] for r in rows], [
+            "the driver receives the good-result story invitation",
+            "the driver receives the bad-result story invitation"])
+        with patch("run_specs.subprocess.run") as run, redirect_stdout(StringIO()):
+            self.assertEqual(run_specs.execute(root, {spec: ["AMY-RACE-002"]}, []), 1)
+        run.assert_not_called()
+
+    def test_audit_rejects_a_duplicate_binding_or_orphaned_adapter(self):
+        ids = {"specs/test/demo.feature": ["TST-RUN-001"]}
+        duplicate = run_specs.Counter(executes_tst_run_001=2)
+        with (patch("run_specs.declared_bindings", return_value=duplicate), redirect_stderr(StringIO()) as errors,
+              patch("run_specs.review.groups_for", return_value=dict.fromkeys(ids, "baseline")),
+              patch("run_specs.EXTERNAL", {"TST-DEL-001"})):
+            self.assertEqual(run_specs.audit(Path.cwd(), ids, check_index=True), 1)
+        self.assertIn("one full executable binding", errors.getvalue())
+        self.assertIn("TST-DEL-001: adapter has no scenario", errors.getvalue())
+
     def test_selects_individual_scenario_and_rejects_unknown_id(self):
         root = run_specs.review.ROOT
         ids = run_specs.selected_scenarios(root, [], None, ["GAR-PRT-006"])

@@ -70,10 +70,10 @@ Feature: Police pursuit - sight, escape and cooldown
   comes from (client address, official capture and rows, game content, research
   record), with its label: `TRACED` (read from the client's code), `OBSERVED`
   (recorded outcome), `INFERRED` (deduced from named evidence), `CONSTRUCTED`
-  (our own choice). For `OBSERVED`, identify the source: an official capture,
+  (a project-defined rule or a constructed fixture, with its source identified). For `OBSERVED`, identify the source: an official capture,
   an owner playtest, a server recording, a release check or a replay with constructed inputs.
   Give the release or evidence ID and say which part of the outcome it verified.
-- Nothing about our code or tests goes in a feature file. The research
+- Keep fixture and implementation details in the evidence comments. The research
   workspace is private: name its notes, never copy capture bytes, login codes,
   account names or private paths.
 
@@ -98,9 +98,11 @@ uv run --offline tools/specs/run_specs.py specs/garage/buying-parts.feature
 uv run --offline tools/specs/run_specs.py --file-list my-review.txt
 ```
 
-With no arguments the runner selects every scenario in the regression review. It reports a result for each ID and exits unsuccessfully if any selected scenario fails, has no binding or could not run. A new binding is a Rust test named `executes_<lowercase_scenario_id>` with hyphens replaced by underscores. Use `tools/specs/steps.rs` to read the checked-in steps, run the production operation and check each result. A scenario outline runs once per example with fresh state. An unrecognized step fails the test.
+The default run selects the settled review queue and any approved feature. The police pilot has its own draft queue. Every selected ID must pass. An unexpected result, missing test, missing adapter or failed secondary assertion returns a failing exit status. Use `--check-bindings` to check the review index and binding names without running tests. Public CI also runs `--portable` and the independent Cargo unit and integration suites.
 
-Some cases use a locally owned game installation (`AFTERHOURS_GAME_DIR`) or its prepared content (`AFTERHOURS_SPEC_CONTENT`). Missing fixtures cannot earn a pass. If a binding exercises the server side and a player-visible outcome still needs the client, name the test `partial_<lowercase_scenario_id>` and cite the outstanding outcome. A passing subcheck reports `PARTIAL` and keeps the overall run incomplete. An approval records the owner’s decision about the rule. The execution report records what passed on this build.
+Rust bindings named `executes_<id>` read the checked-in steps through `tools/specs/steps.rs`. Bind operations individually or bind a whole single-case integration test that checks every ordered step. Keep the existing unit tests independently runnable. An outline must exercise every example. A secondary Rust check named `also_<id>` must pass whenever the main binding runs.
+
+The complete local run can use the installed data (`AFTERHOURS_GAME_DIR` and `AFTERHOURS_SPEC_CONTENT`), a headless server-replay executable (`--replay-adapter`) and a desktop release test executable (`--desktop-adapter`). The adapters receive the selected feature's expanded steps on standard input and return one result per ID. The private lane kit's `specs.sh LANE` configures all three from the local project. No game session is required. Keep historical playtest observations in the evidence notes. An incomplete binding reports `PARTIAL` and fails the run.
 
 ## The checker
 
@@ -138,3 +140,5 @@ be one the owner gave.
   The command validates the approval date and feature structure before writing.
   The stamp records the date and a fingerprint of the file, so any later edit
   is caught. Never stamp on anything but the owner's word for that file.
+
+For an amendment to an already approved file, the base comparison also checks the SHA-256 of the entire revised file (with LF line endings). After the owner accepts the exact proposal, the owner can allow the reported `specs/path.feature digest` pair in `APPROVED_SPEC_REVISIONS`. The local checker reads that variable. CI reads the repository variable of the same name, one exact revision per line. A new edit requires a new decision. Removing a protected file or returning it to draft still fails. First-time approval in the local reviewer requires no extra setup. GitHub routes changes to the specs and their tooling to the owner via `.github/CODEOWNERS`. Requiring that review before merging depends on the repository's branch protection settings.

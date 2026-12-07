@@ -18,6 +18,7 @@ The rules are in specs/README.md.
 import argparse
 import datetime
 import hashlib
+import os
 import pathlib
 import re
 import subprocess
@@ -186,7 +187,7 @@ def read_tests(root, errors):
     return cites, total, citing
 
 
-def check_approved_paths(root, base, errors):
+def check_approved_paths(root, base, errors, amendments=()):
     """A fingerprint in a file cannot detect deleting that file or replacing its status with DRAFT."""
     def git(*args):
         return subprocess.run(["git", "-C", root, *args], capture_output=True, check=True).stdout
@@ -201,16 +202,23 @@ def check_approved_paths(root, base, errors):
             # Added files have no previous status; only compare paths that existed at the base.
             if not git("ls-tree", "-z", commit, "--", name):
                 continue
-            old = git("show", f"{commit}:{name}").split(b"\n", 1)[0]
+            old = git("show", f"{commit}:{name}")
             if old.startswith(b"# Status: APPROVED "):
                 path = root / name
                 if not path.is_file() or not path.read_bytes().startswith(b"# Status: APPROVED "):
                     errors.append(f"{name} was approved at {base} and has been removed or returned to draft")
+                else:
+                    current = path.read_bytes().replace(b"\r\n", b"\n")
+                    if current != old.replace(b"\r\n", b"\n"):
+                        digest = hashlib.sha256(current).hexdigest()
+                        if f"{name} {digest}" not in amendments:
+                            errors.append(f"{name} was approved at {base} and has changed; "
+                                          f"owner review required for {name} {digest}")
     except (OSError, UnicodeError, subprocess.CalledProcessError) as e:
         errors.append(f"could not compare approvals against {base}: {e}")
 
 
-def check(root, verbose=False, out=print, base=None):
+def check(root, verbose=False, out=print, base=None, amendments=()):
     errors, owner = [], {}
     specs = root / "specs"
     features = sorted(specs.rglob("*.feature")) if specs.is_dir() else []
@@ -227,7 +235,7 @@ def check(root, verbose=False, out=print, base=None):
         report.append((rel, status, scenarios))
     cites, total, citing = read_tests(root, errors)
     if base is not None:
-        check_approved_paths(root, base, errors)
+        check_approved_paths(root, base, errors, amendments)
     for sid, c in sorted(cites.items()):
         if sid not in owner:
             errors.append(f"{c['at']} cites {sid}, which no spec has")
@@ -288,7 +296,8 @@ def main():
         stamp(a.stamp, a.date)
         return 0
     base = a.base or ("HEAD" if (a.root / ".git").exists() else None)
-    return 1 if check(a.root, a.verbose, base=base) else 0
+    amendments = os.environ.get("APPROVED_SPEC_REVISIONS", "").splitlines()
+    return 1 if check(a.root, a.verbose, base=base, amendments=amendments) else 0
 
 
 if __name__ == "__main__":

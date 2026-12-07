@@ -46,9 +46,12 @@ jobs:
         env:
           SPEC_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          APPROVED_SPEC_REVISIONS: ${{ vars.APPROVED_SPEC_REVISIONS }}
         run: |
           python3 tools/specs/test_check_specs.py
           python3 tools/specs/test_run_specs.py
+          python3 tools/specs/test_review.py
+          python3 tools/specs/run_specs.py --check-bindings
           if [[ -z "$SPEC_BASE" || "$SPEC_BASE" =~ ^0+$ ]]; then
             SPEC_BASE=$(git merge-base HEAD "origin/$DEFAULT_BRANCH")
             if [[ "$SPEC_BASE" == "$(git rev-parse HEAD)" ]]; then
@@ -92,8 +95,8 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo test -p nfs-server --features network-test --locked
 
-      - name: Execute the core purchase and save rules
-        run: python3 tools/specs/run_specs.py --id GAR-PRT-006 --id SAV-MNT-001 --id SAV-MNT-002
+      - name: Execute the portable shipped-feature scenarios
+        run: python3 tools/specs/run_specs.py --portable
 
       - name: Report build storage
         if: always()

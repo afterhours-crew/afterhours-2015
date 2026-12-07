@@ -9,4 +9,4 @@ Feature: Credit the road race Speedwall when the story race finishes
     Given the player has entered the story version of In The Driver's Seat
     When the player finishes and the race result is handed to the Speedwall
     Then the result identifies the standard race rather than a separate story-only race
-    And the game stays open through the outro
+    And the server releases the driver from the outro and accepts the next race in the same session

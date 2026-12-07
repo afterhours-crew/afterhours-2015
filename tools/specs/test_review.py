@@ -45,6 +45,11 @@ class ReviewTest(unittest.TestCase):
         )
         self.start_reviewer()
 
+    def test_dangling_review_link_fails(self):
+        (self.root / CAR).unlink()
+        with self.assertRaisesRegex(ValueError, "missing feature"):
+            review.groups_for(self.root, None)
+
     def start_reviewer(self, selected=None):
         server = review.make_server(self.root, port=0, selected=selected)
         self.addCleanup(server.server_close)
