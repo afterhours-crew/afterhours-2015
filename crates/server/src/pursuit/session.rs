@@ -140,10 +140,10 @@
 //! here all in its frame, the rest after a full frame in the next.
 //!
 //! NOT MODELLED (no rule; the carriers are not sent), research note
-//! §11.51's table: the escapegamemode per-frame floats (field 2 the
-//! escape state's busting meter, 23 the cooldown state's progress, 25
-//! its Spottedness, 54 the ChaseInterface's ClosestCopDistance; their
-//! host values run on the official host's 30 Hz ticks and the cops it
+//! §11.51's table: the escapegamemode per-frame floats (23 the cooldown
+//! state's progress, 25 its Spottedness, 54 the ChaseInterface's
+//! ClosestCopDistance; their host values run on the official host's
+//! 30 Hz ticks and the cops it
 //! simulated), field 56 (the CopAudioInterface's int, 0-3) and field 32's
 //! changes, the creation's two entity 1 `[3]`s (0.1-1.4 s after it; the
 //! trigger is not traced), the loudhailer RPCs (fields 3-8, 11, 13, 24
@@ -264,6 +264,8 @@ pub enum Carrier {
     /// The mode with its creation fields; the three plbs follow as
     /// [`Carrier::Create`].
     CreateMode(ModeCreation),
+    /// Mode field 2, the arrest meter as an IEEE 754 FloatProperty.
+    ArrestMeter(u32),
     /// Mode fields 9, 10 and 12 (`BoolProperty`).
     Bool {
         field: u8,
@@ -397,6 +399,18 @@ pub struct Frame {
     /// walk: the tick goes on without them, as the world loop's per-tick
     /// path only logged them before police-r15 fix0 (police-r15 fix1).
     pub refused: Vec<(f64, Action, Refused)>,
+}
+
+impl Frame {
+    // The active escape state's update writes the clamped float through
+    // its property connection before raising the empty/full events
+    // (0x14466bcb0–0x14466bcc7, MRO ep2 bust and ep3 empty meter).
+    fn arrest_meter(&mut self, at: f64, previous: f32, current: f32) {
+        if current != previous {
+            self.carriers
+                .push((at, Carrier::ArrestMeter(current.to_bits())));
+        }
+    }
 }
 
 /// The creation inputs, all host decisions.
@@ -1332,9 +1346,11 @@ impl Session {
             entity: 1,
             events: events.to_vec(),
         };
+        let previous = self.meter.value();
         let events = self
             .meter
             .walk(at, super::tracker::WALK_SECONDS, speed, &chasing);
+        frame.arrest_meter(at, previous, self.meter.value());
         for event in events {
             match event {
                 bust::Event::Started => frame.carriers.push((at, logic(&[16]))),
@@ -1830,7 +1846,9 @@ impl Session {
             .copied()
             .collect();
         let mut next = self.clone();
-        for event in next.meter.frame(now, racer_speed, &chasing) {
+        let events = next.meter.frame(now, racer_speed, &chasing);
+        frame.arrest_meter(now, self.meter.value(), next.meter.value());
+        for event in events {
             match event {
                 bust::Event::Started => frame.carriers.push((now, logic(&[16]))),
                 bust::Event::Ended { resisted } => {

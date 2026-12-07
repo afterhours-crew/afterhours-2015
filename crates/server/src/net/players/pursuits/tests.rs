@@ -1759,6 +1759,8 @@ fn busted_in_the_world_loop() -> (PlayerListener, u16, u16, u64) {
     );
     let mut busted = None;
     for t in (1_050..=8_000).step_by(50) {
+        // The live sender consumes each update; retain the final bust row.
+        listener.outbound.entries.clear();
         listener.advance_pursuit(t).unwrap();
         if session(&listener).pursuit().result().is_some() {
             busted = Some(t);
@@ -1943,24 +1945,25 @@ fn an_emptied_meter_past_half_fines_resisted_arrest_then_fires_36() {
     assert_eq!(session(&listener).state(), crate::pursuit::State::Active);
     // 0.25/s from the first frame: past 0.5 after 2 s, below the bust.
     for t in (1_050..=3_400).step_by(50) {
+        listener.outbound.entries.clear();
         listener.advance_pursuit(t).unwrap();
     }
     assert!(session(&listener).pursuit().result().is_none());
     // The racer gets 30 m away (the cop leaves at 20 m): 0.5/s down.
     listener.pursuit.focus = focus(35.);
     let mode = listener.pursuit.session.as_ref().unwrap().1.ids[&Ghost::Mode];
-    let calls = |l: &PlayerListener| -> Vec<HostRpc> {
-        l.outbound
-            .entries
-            .iter()
-            .flat_map(|(_, calls)| calls.iter().cloned())
-            .collect()
-    };
-    let before = calls(&listener).len();
+    listener.outbound.entries.clear();
+    let mut after = Vec::new();
     for t in (3_450..=6_000).step_by(50) {
         listener.advance_pursuit(t).unwrap();
+        after.extend(
+            listener
+                .outbound
+                .entries
+                .drain(..)
+                .flat_map(|(_, calls)| calls),
+        );
     }
-    let after: Vec<HostRpc> = calls(&listener).split_off(before);
     let resisted = after
         .iter()
         .position(|c| {
@@ -2434,4 +2437,5 @@ fn the_world_loop_charges_a_plb_fine_raised_before_the_cooldowns_walk_in_its_tic
     );
 }
 
+mod arrest_meter;
 mod road_sighting;

@@ -2296,7 +2296,15 @@ impl PlayerListener {
             steps.extend(chase_steps);
             steps.sort_by_key(|(n, ..)| *n);
             let population = self.traffic_population.as_ref();
+            // A property is sampled once per publication. Several 30 Hz
+            // meter updates can precede this send (MRO ep2, field 2).
+            let last_meter = carriers
+                .iter()
+                .rposition(|(_, c)| matches!(c, Carrier::ArrestMeter(_)));
             for (n, (at, carrier)) in carriers.iter().enumerate() {
+                if matches!(carrier, Carrier::ArrestMeter(_)) && Some(n) != last_meter {
+                    continue;
+                }
                 // The bust row's order (MRO row 30927): the outcome Fire
                 // (entity 5 `[1]`) goes before the busted state's creations
                 // (the goals, the lock and the result sequence), so they

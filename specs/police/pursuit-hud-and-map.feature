@@ -49,54 +49,6 @@ Feature: Pursuit HUD and map feeds
     And no value for the far-cop count
 
   # ----------------------------------------------------------------------------------------------
-  # The busting meter (the mode's field 2)
-  # ----------------------------------------------------------------------------------------------
-
-  # Evidence [OBSERVED, INFERRED]: MRO ep2 rows 30713 to 30927: 41 values of field 2, one per row, from
-  #   0.0167 at 604.951 to 0.9917 at 608.851 in steps of 0.025 (one cop). The final update
-  #   at 608.949 reaches the cap of 1.0. The whole-frame timing is inferred as in PUR-HUD-MTR-002.
-  #   MRO ep3 rows 138344 on: 0.025, 0.05, 0.075 ... from the row of the busting start (mode
-  #   entity 1 event 16) at 2668.668. Spec note 9, 11.16, 11.51.
-  @PUR-HUD-MTR-001
-  Scenario: The busting meter's value is told in every update while it fills
-    Given the chase is live and the busting meter fills at 0.25 per second
-    And the meter was below 0.975 in the last update
-    When three host frames (0.1 s) have run since the last update
-    Then the next update tells the client the meter's value
-    And that value is 0.025 above the value of the last update
-
-  # Evidence [OBSERVED, INFERRED]: OBSERVED - the first value told is 0.0167 (MRO ep2 row 30713;
-  #   MRO ep3 row 129746 at 2509.068) or 0.025 (MRO ep3 row 138344). INFERRED - these are the
-  #   meter after two and three host frames of 1/30 s at 0.25 per second (0.25 / 30 = 0.00833 a
-  #   frame); that the host frame is 1/30 s is itself inferred (spec note 11.53 item 2).
-  @PUR-HUD-MTR-002
-  Scenario: The value told is the meter after whole host frames
-    Given the chase is live and the busting meter is 0
-    And one cop starts busting a stopped racer
-    When two host frames have run and the host sends an update
-    Then the update tells the client a meter value of 0.0167 rounded to four decimal places
-
-  # Evidence [OBSERVED]: MRO ep3 rows 138528 to 138555: 0.2414, 0.1914, 0.1414, 0.0914, 0.0414, 0
-  #   (0.05 a row, 0.5 per second), the 0 at 2672.668, the time of the busting-ended event (mode
-  #   entity 1 event 17, spec note 9). The mode sends 119 values of field 2 in its 300 s: none
-  #   while the meter rests.
-  @PUR-HUD-MTR-003
-  Scenario: A draining meter is told down to exactly zero and then no more
-    Given the busting meter is 0.0414 and no cop is busting
-    When the host sends its next update
-    Then the update tells the client a meter value of 0
-    And no meter value is sent in later updates while the meter stays at 0
-
-  # Evidence [OBSERVED]: MRO ep2 row 30927 (608.949): field 2 is exactly 1.0 in the row of the
-  #   bust (outcome code 1); no value of field 2 follows before the mode is deleted at 621.348.
-  @PUR-HUD-MTR-004
-  Scenario: A full meter is told as exactly 1 with the bust
-    Given the busting meter is 0.9917 and one cop is busting a stopped racer
-    When the meter fills and the racer is busted
-    Then the update that tells the client of the bust carries a meter value of 1.0
-    And no meter value is sent after it
-
-  # ----------------------------------------------------------------------------------------------
   # The cooldown's progress (the mode's field 23)
   # ----------------------------------------------------------------------------------------------
 
