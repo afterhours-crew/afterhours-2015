@@ -61,13 +61,16 @@ impl PlayerListener {
                 references = ?envelope,
                 "unexpected cop patrol call; dropped"
             );
-        } else if self.instance_patrol(players, site) {
+        } else if let Some(participant) =
+            players.participant_for_player(HOST_SELECTOR as u8, self.persona, envelope[1])
+            && let Some(mode) = self.instance_patrol(participant, site)
+        {
             tracing::info!(
                 scene_key = site.scene_key,
                 serializer = site.serializer,
                 "cop patrol request in an event instance; forced at the next advance"
             );
-            self.queue_patrol(site);
+            self.queue_patrol(mode, site);
         } else {
             tracing::debug!(
                 scene_key = site.scene_key,

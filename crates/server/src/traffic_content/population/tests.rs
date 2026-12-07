@@ -1700,7 +1700,7 @@ fn a_patrol_request_places_the_instance_patrols_cop_at_its_start_without_a_cops_
         random_positions: false,
         patrol_count: 3,
     });
-    p.set_instance(Some((scene, instance.clone())));
+    p.set_instance(Some((42, scene, instance.clone())));
     let level = p.instance.as_ref().unwrap().level.unwrap();
     // AutoSpawn false: nothing is placed without a request.
     let idle = p
@@ -1709,9 +1709,9 @@ fn a_patrol_request_places_the_instance_patrols_cop_at_its_start_without_a_cops_
     assert!(idle.spawned.is_none());
     assert_eq!(placed(&p), 0);
     // Another serializer or scene names no instance patrol.
-    assert!(!p.force_patrol(scene, 8));
-    assert!(!p.force_patrol(scene + 1, 7));
-    assert!(p.force_patrol(scene, 7));
+    assert!(!p.force_patrol(42, scene, 8));
+    assert!(!p.force_patrol(42, scene + 1, 7));
+    assert!(p.force_patrol(42, scene, 7));
     let forced = p
         .advance(&mut world, 1, 100, &c, input(50, &[focus()]))
         .unwrap();
@@ -1762,9 +1762,9 @@ fn a_patrol_request_places_the_instance_patrols_cop_at_its_start_without_a_cops_
         "an instance patrol cop is not bound on the Cops sub-level"
     );
     // Its cop lives: a second request forces nothing.
-    assert!(!p.force_patrol(scene, 7));
+    assert!(!p.force_patrol(42, scene, 7));
     // The same instance keeps its list; the cop's despawn returns the entry.
-    p.set_instance(Some((scene, instance)));
+    p.set_instance(Some((42, scene, instance)));
     let cop = p.cops()[0];
     p.set_despawnable([cop].into());
     let gone = p
@@ -1778,7 +1778,101 @@ fn a_patrol_request_places_the_instance_patrols_cop_at_its_start_without_a_cops_
         "no Cops release for an instance patrol cop"
     );
     assert!(p.cops().is_empty());
-    assert!(p.force_patrol(scene, 7));
+    assert!(p.force_patrol(42, scene, 7));
+}
+
+#[test]
+fn departed_event_patrols_never_fill_or_free_the_next_events_slots() {
+    use nfs_content::pursuit::{
+        instance::{EventInstance, InstancePatrol},
+        slots::{Patrol, Sample},
+    };
+    let (mut population, mut world, traffic) = cop_fixture(1);
+    population.set_traffic_percent(0);
+    population.set_cop_slots(Arc::new(CopSlots::default()));
+    let scene = name_key(b"constructed/gameplay").unwrap();
+    let config = Arc::new(EventInstance {
+        range: None,
+        patrols: [600., 620., 2400.]
+            .into_iter()
+            .enumerate()
+            .map(|(index, x)| InstancePatrol {
+                asset: "constructed/layer".into(),
+                object: index,
+                serializer: 7 + index,
+                patrol: Patrol {
+                    persona: CopVehicle::Unspecified,
+                    local_index: index as u16,
+                    required_heat: 0,
+                    auto_spawn: false,
+                    samples: vec![Sample {
+                        position: [x, 0., 0.],
+                        forward: [1., 0., 0.],
+                    }],
+                },
+            })
+            .collect(),
+        random_positions: false,
+        patrol_count: 3,
+    });
+    let head = focus();
+    let advance = |population: &mut Population, world: &mut Players, now, driver| {
+        population
+            .advance(world, 1, 100, &traffic, input(now, &[driver]))
+            .unwrap()
+    };
+    population.set_instance(Some((42, scene, config.clone())));
+    for serializer in 7..=9 {
+        assert!(population.force_patrol(42, scene, serializer));
+    }
+    let old = advance(&mut population, &mut world, 0, head)
+        .spawned
+        .unwrap();
+    let other = advance(&mut population, &mut world, 50, head)
+        .spawned
+        .unwrap();
+    assert_eq!(population.stowed.len(), 1);
+    // A restart can replace the game mode before the next dispatch update.
+    // The event and scene data are identical; only its world object changes.
+    population.set_instance(Some((43, scene, config)));
+    assert!(
+        population.stowed.is_empty(),
+        "the old manager lost its unseen patrol"
+    );
+    assert_eq!(population.cops(), [old.participant, other.participant]);
+    assert!(!population.force_patrol(42, scene, 7));
+    assert!(population.force_patrol(43, scene, 7));
+    let current = advance(&mut population, &mut world, 100, head)
+        .spawned
+        .unwrap();
+    population.set_despawnable([old.participant].into());
+    let retired = advance(&mut population, &mut world, 150, head);
+    assert!(retired.deleted.contains(&old.vehicle));
+    assert!(
+        !population.force_patrol(43, scene, 7),
+        "the new officer still owns this patrol"
+    );
+    // While the new officer is held in its pursuit, the remaining old officer
+    // leaves view. It must not be stored for re-entry into the new event.
+    population.hold_cops([current.participant].into());
+    let far = Focus {
+        position: [3000., 0., 0.],
+        ..head
+    };
+    let out = advance(&mut population, &mut world, 200, far);
+    assert!(out.deleted.contains(&other.vehicle));
+    assert!(population.stowed.is_empty());
+    assert!(
+        advance(&mut population, &mut world, 250, head)
+            .spawned
+            .is_none()
+    );
+    assert_eq!(population.cops(), [current.participant]);
+    assert!(population.force_patrol(43, scene, 9));
+    advance(&mut population, &mut world, 300, head);
+    assert_eq!(population.stowed.len(), 1);
+    population.set_instance(None);
+    assert!(population.stowed.is_empty());
 }
 
 /// Lane-tt020b: the instance manager runs the spawn loop over its own
@@ -1815,8 +1909,9 @@ fn an_auto_spawn_instance_patrol_takes_its_first_sample_outside_every_view() {
                 .collect(),
         },
     };
-    let instance = |x0| {
+    let instance = |mode, x0| {
         Some((
+            mode,
             scene,
             Arc::new(EventInstance {
                 range: None,
@@ -1827,12 +1922,12 @@ fn an_auto_spawn_instance_patrol_takes_its_first_sample_outside_every_view() {
         ))
     };
     // Every sample within 400 m of the focus (x 600): nothing is placed.
-    p.set_instance(instance(250.));
+    p.set_instance(instance(42, 250.));
     p.advance(&mut world, 1, 100, &c, input(0, &[focus()]))
         .unwrap();
     assert_eq!(placed(&p), 0);
     // Samples 1000-1700: the first outside the view, sample 0 at x 1000.
-    p.set_instance(instance(1000.));
+    p.set_instance(instance(43, 1000.));
     p.advance(&mut world, 1, 100, &c, input(50, &[focus()]))
         .unwrap();
     assert_eq!(placed(&p), 1);

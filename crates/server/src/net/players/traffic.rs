@@ -191,8 +191,8 @@ impl PlayerListener {
         let mut population = population.clone();
         population.set_despawnable(despawnable);
         population.set_instance(instance);
-        for (scene, serializer) in patrols {
-            let forced = population.force_patrol(scene, serializer);
+        for (mode, scene, serializer) in patrols {
+            let forced = population.force_patrol(mode, scene, serializer);
             tracing::info!(scene, serializer, forced, "instance patrol request");
         }
         if now_ms % 1000 < 50 && !cops.is_empty() {

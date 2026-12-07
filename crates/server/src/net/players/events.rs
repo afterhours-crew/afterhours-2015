@@ -422,12 +422,9 @@ impl State {
     /// The event whose game mode holds the participant, from the mode's
     /// creation until its teardown (the pursuit instance's range and
     /// patrols, `net::players::pursuits`).
-    pub(super) fn game_mode_event(&self, participant: u16) -> Option<u32> {
-        self.entries
-            .get(&participant)?
-            .race
-            .as_ref()
-            .map(|race| race.event_id)
+    pub(super) fn game_mode_event(&self, participant: u16) -> Option<(u16, u32)> {
+        let race = self.entries.get(&participant)?.race.as_ref()?;
+        Some((race.game_mode, race.event_id))
     }
 
     /// A participant admitted to a running mode keeps its course clear until

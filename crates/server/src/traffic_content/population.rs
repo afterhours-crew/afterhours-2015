@@ -255,6 +255,7 @@ pub(crate) enum Slot {
     /// A patrol of the event instance's own dispatch manager
     /// ([`InstancePool`]), by its position there.
     Instance {
+        mode: u16,
         index: usize,
     },
 }
@@ -276,6 +277,8 @@ pub(crate) enum Slot {
 /// so its request forces nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InstancePool {
+    /// World-unique game mode that owns these patrol slots.
+    mode: u16,
     /// The event scene's content key.
     pub scene: u32,
     pub instance: Arc<nfs_content::pursuit::instance::EventInstance>,
@@ -472,7 +475,7 @@ impl Population {
     pub fn has_cop_slots(&self) -> bool {
         self.pool.is_some()
     }
-    /// The event instance a human is in (`(scene key, instance)`, the
+    /// The event instance a human is in (`(game mode, scene key, instance)`, the
     /// event's game mode holding it), or None. A new instance's manager
     /// starts with every patrol on its free list (its init, as 0x14460aed0
     /// for the `D?_Cops` slots); the same instance keeps its list; None
@@ -480,19 +483,19 @@ impl Population {
     /// is not returned).
     pub fn set_instance(
         &mut self,
-        instance: Option<(u32, Arc<nfs_content::pursuit::instance::EventInstance>)>,
+        instance: Option<(u16, u32, Arc<nfs_content::pursuit::instance::EventInstance>)>,
     ) {
-        let Some((scene, instance)) = instance else {
-            self.instance = None;
-            return;
-        };
-        if self
-            .instance
-            .as_ref()
-            .is_some_and(|i| i.scene == scene && i.instance == instance)
+        if self.instance.as_ref().map(|pool| pool.mode)
+            == instance.as_ref().map(|(mode, _, _)| *mode)
         {
             return;
         }
+        self.stowed
+            .retain(|cop| !matches!(cop.slot, Some(Slot::Instance { .. })));
+        let Some((mode, scene, instance)) = instance else {
+            self.instance = None;
+            return;
+        };
         let levels = self.bindings.hierarchy();
         let mut found = levels.iter().filter(|l| l.content_key == scene);
         let level = match (found.next(), found.next()) {
@@ -500,6 +503,7 @@ impl Population {
             _ => None,
         };
         self.instance = Some(InstancePool {
+            mode,
             scene,
             free: (0..instance.patrols.len()).collect(),
             instance,
@@ -512,8 +516,12 @@ impl Population {
     /// ([`InstancePool`]): forces its free-list entry. False when no
     /// instance has that patrol or its entry is not on the free list (its
     /// cop lives).
-    pub fn force_patrol(&mut self, scene: u32, serializer: usize) -> bool {
-        let Some(pool) = self.instance.as_mut().filter(|i| i.scene == scene) else {
+    pub fn force_patrol(&mut self, mode: u16, scene: u32, serializer: usize) -> bool {
+        let Some(pool) = self
+            .instance
+            .as_mut()
+            .filter(|i| i.mode == mode && i.scene == scene)
+        else {
             return false;
         };
         let Some(index) = pool
@@ -647,10 +655,11 @@ impl Population {
                     .get(index)?
                     .persona,
             ),
-            Slot::Instance { index } => Some(
+            Slot::Instance { mode, index } => Some(
                 &self
                     .instance
-                    .as_ref()?
+                    .as_ref()
+                    .filter(|pool| pool.mode == mode)?
                     .instance
                     .patrols
                     .get(index)?
@@ -971,10 +980,19 @@ impl Population {
         }
         // The event instance's own entries ([`InstancePool`]): a forced patrol
         // and an AutoSpawn one that passes place their cops here too.
-        if cops_ready && !focus.is_empty() {
+        if cops_ready
+            && !focus.is_empty()
+            && let Some(mode) = next.instance.as_ref().map(|pool| pool.mode)
+        {
             let mut forced = next.instance_candidates(&world, focus, random[0]);
             forced.retain(|(index, _)| {
-                next.has_cop_vehicle(Slot::Instance { index: *index }, police)
+                next.has_cop_vehicle(
+                    Slot::Instance {
+                        mode,
+                        index: *index,
+                    },
+                    police,
+                )
             });
             let room = MAX_CARS.saturating_sub(next.cars.len() + next.stowed.len());
             for (index, pose) in forced.into_iter().take(room) {
@@ -984,7 +1002,7 @@ impl Population {
                 }
                 tracing::info!(index, at = ?pose.position, "instance patrol placed");
                 next.stowed.push(Stowed {
-                    slot: Some(Slot::Instance { index }),
+                    slot: Some(Slot::Instance { mode, index }),
                     pose,
                 });
             }
@@ -1011,6 +1029,11 @@ impl Population {
                     Some(cop) => {
                         tracing::info!(cop, "cop stowed: outside every participant view");
                         next.remove_car(&mut world, connection, persona, key, &mut changes, false)?;
+                        if let Some(Slot::Instance { mode, .. }) = car.slot
+                            && next.instance.as_ref().is_none_or(|pool| pool.mode != mode)
+                        {
+                            continue;
+                        }
                         let pose = vehicle::initialize::Pose {
                             position: car.anchor,
                             basis: road_basis([0.; 3], car.forward).unwrap_or([
@@ -1216,12 +1239,12 @@ impl Population {
     /// police-r13 spawn trace).
     fn free_slot(&mut self, slot: Option<Slot>) {
         match (slot, self.pool.as_mut(), self.instance.as_mut()) {
-            (Some(Slot::Instance { index }), _, Some(instance)) => {
+            (Some(Slot::Instance { mode, index }), _, Some(instance)) if instance.mode == mode => {
                 if !instance.free.contains(&index) {
                     instance.free.push_back(index);
                 }
             }
-            (Some(Slot::Instance { .. }), _, None) => {}
+            (Some(Slot::Instance { .. }), _, _) => {}
             (Some(slot), Some(pool), _) => pool.free.push_back(slot),
             _ => {}
         }
@@ -1525,7 +1548,9 @@ impl Population {
         // 40637). A cop placed on a CONSTRUCTED road candidate (no slots)
         // takes the LookForLawbreakersGoal alone, as before.
         let route = match (cops, placement.slot) {
-            (Some(_), Some(Slot::Instance { index })) => Some(self.instance_route(world, index)?),
+            (Some(_), Some(Slot::Instance { index, .. })) => {
+                Some(self.instance_route(world, index)?)
+            }
             (Some(_), Some(Slot::Patrol { district, index })) => {
                 Some(self.patrol_route(world, district, index)?)
             }

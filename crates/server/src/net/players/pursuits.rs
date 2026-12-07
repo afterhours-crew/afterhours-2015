@@ -246,7 +246,7 @@ pub(super) struct Lane {
     /// Patrol requests on an event instance's patrols, `(scene key,
     /// serializer)`, for the next traffic advance (bounded;
     /// [`PlayerListener::queue_patrol`]).
-    patrols: Vec<(u32, usize)>,
+    patrols: Vec<(u16, u32, usize)>,
     failed: bool,
     /// Tests: the racers' poses in place of the world cars' (the hosted
     /// fixture has no world car).
@@ -753,7 +753,7 @@ impl PlayerListener {
         &self,
         pursued: u16,
     ) -> Option<&nfs_content::pursuit::instance::EventInstance> {
-        let event = self.event_state.game_mode_event(pursued)?;
+        let (_, event) = self.event_state.game_mode_event(pursued)?;
         self.events
             .as_deref()?
             .get(event)?
@@ -776,56 +776,60 @@ impl PlayerListener {
         self.pursuit_instance(pursued)?.range
     }
     /// The event instance with patrols that a human of this session is in
-    /// (`(event scene key, instance)`, the traffic population's
+    /// (`(game mode, event scene key, instance)`, the traffic population's
     /// `InstancePool`), the first such human's.
     pub(super) fn pursuit_patrol_instance(
         &self,
     ) -> Option<(
+        u16,
         u32,
         std::sync::Arc<nfs_content::pursuit::instance::EventInstance>,
     )> {
         let events = self.events.as_deref()?;
         self.players.player_participants().find_map(|p| {
-            let event = events.get(self.event_state.game_mode_event(p)?)?.event();
+            let (mode, event) = self.event_state.game_mode_event(p)?;
+            let event = events.get(event)?.event();
             let instance = event.pursuit_instance.as_ref()?;
             (!instance.patrols.is_empty()).then(|| {
                 (
+                    mode,
                     event.scene_content_key,
                     std::sync::Arc::new(instance.clone()),
                 )
             })
         })
     }
-    /// Whether `site` is a patrol of the event instance a human of
-    /// `players` is in (the WorldInstancing test of 0x1446056e0).
+    /// The requester's live event game mode, when the requested patrol belongs to it.
     pub(super) fn instance_patrol(
         &self,
-        players: &Players,
+        requester: u16,
         site: nfs_content::events::discovery::Endpoint,
-    ) -> bool {
-        let Some(events) = self.events.as_deref() else {
-            return false;
-        };
-        players.player_participants().any(|p| {
-            self.event_state
-                .game_mode_event(p)
-                .and_then(|event| events.get(event))
-                .map(|c| c.event())
-                .filter(|e| e.scene_content_key == site.scene_key)
-                .and_then(|e| e.pursuit_instance.as_ref())
-                .is_some_and(|i| i.patrols.iter().any(|p| p.serializer == site.serializer))
-        })
+    ) -> Option<u16> {
+        let (mode, event) = self.event_state.game_mode_event(requester)?;
+        let event = self.events.as_deref()?.get(event)?.event();
+        (event.scene_content_key == site.scene_key
+            && event
+                .pursuit_instance
+                .as_ref()?
+                .patrols
+                .iter()
+                .any(|p| p.serializer == site.serializer))
+        .then_some(mode)
     }
-    /// Queue a patrol request for the next traffic advance (bounded: the
-    /// oldest goes).
-    pub(super) fn queue_patrol(&mut self, site: nfs_content::events::discovery::Endpoint) {
+    /// Queue the request for its original game mode, even if a restart occurs before dispatch.
+    pub(super) fn queue_patrol(
+        &mut self,
+        mode: u16,
+        site: nfs_content::events::discovery::Endpoint,
+    ) {
         if self.pursuit.patrols.len() >= 16 {
             self.pursuit.patrols.remove(0);
         }
-        self.pursuit.patrols.push((site.scene_key, site.serializer));
+        self.pursuit
+            .patrols
+            .push((mode, site.scene_key, site.serializer));
     }
-    /// The queued patrol requests ([`Self::queue_patrol`]).
-    pub(super) fn take_patrols(&mut self) -> Vec<(u32, usize)> {
+    pub(super) fn take_patrols(&mut self) -> Vec<(u16, u32, usize)> {
         std::mem::take(&mut self.pursuit.patrols)
     }
     fn pursuit_hosting(&self) -> Option<std::sync::Arc<pursuit::Hosting>> {
