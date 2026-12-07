@@ -152,22 +152,28 @@ fn executes_rep_crew_001() {
         || (Score::default(), Score::default()),
         |scores, keyword, step| {
             match (keyword, step) {
-                ("Given", "a driver and a rival keep matching speed within scoring distance") => {
+                (
+                    "Given",
+                    "a driver and an AI rival keep matching speed within scoring distance in a solo sprint",
+                ) => {
                     scores.0 = drive_pair(&world, &content, &scoring, 16., false);
                     assert!(
                         scores.0.peak_matching_speed > 0. && scores.0.banked_crew > 0,
                         "driving together earns matching-speed Crew REP"
                     );
                 }
-                ("When", "the server delivers updates late during the same drive") => {
+                ("When", "the driver repeats the same drive with some updates delivered late") => {
                     scores.1 = drive_pair(&world, &content, &scoring, 16., true);
                 }
-                ("Then", "the driver banks the same Crew REP for matching speed") => {
+                (
+                    "Then",
+                    "the driver earns the same matching-speed score and banks the same Crew REP as with timely updates",
+                ) => {
                     assert_eq!(scores.0, scores.1)
                 }
                 (
                     "Then",
-                    "a rival who stays outside scoring distance earns the driver no matching-speed REP",
+                    "on a separate drive at the same speed, an AI rival outside scoring distance earns the driver no matching-speed REP",
                 ) => {
                     let separated = drive_pair(&world, &content, &scoring, 30., true);
                     assert_eq!(separated.peak_matching_speed, 0.);
