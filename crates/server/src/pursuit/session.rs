@@ -140,8 +140,8 @@
 //! here all in its frame, the rest after a full frame in the next.
 //!
 //! NOT MODELLED (no rule; the carriers are not sent), research note
-//! §11.51's table: the escapegamemode per-frame floats (23 the cooldown
-//! state's progress, 25 its Spottedness, 54 the ChaseInterface's
+//! §11.51's table: the escapegamemode per-frame floats (25 the cooldown
+//! state's Spottedness, 54 the ChaseInterface's
 //! ClosestCopDistance; their host values run on the official host's
 //! 30 Hz ticks and the cops it
 //! simulated), field 56 (the CopAudioInterface's int, 0-3) and field 32's
@@ -257,6 +257,13 @@ pub struct ModeCreation {
     pub snapshot: super::Snapshot,
 }
 
+/// The escape mode's HUD progress properties.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Gauge {
+    Arrest = 2,
+    Cooldown = 23,
+}
+
 /// One host carrier on the pursuit's ghosts, in send order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Carrier {
@@ -264,8 +271,8 @@ pub enum Carrier {
     /// The mode with its creation fields; the three plbs follow as
     /// [`Carrier::Create`].
     CreateMode(ModeCreation),
-    /// Mode field 2, the arrest meter as an IEEE 754 FloatProperty.
-    ArrestMeter(u32),
+    /// Changing HUD FloatProperty and its f32 bits.
+    Gauge(Gauge, u32),
     /// Mode fields 9, 10 and 12 (`BoolProperty`).
     Bool {
         field: u8,
@@ -402,13 +409,10 @@ pub struct Frame {
 }
 
 impl Frame {
-    // The active escape state's update writes the clamped float through
-    // its property connection before raising the empty/full events
-    // (0x14466bcb0–0x14466bcc7, MRO ep2 bust and ep3 empty meter).
-    fn arrest_meter(&mut self, at: f64, previous: f32, current: f32) {
+    fn gauge(&mut self, at: f64, gauge: Gauge, previous: f32, current: f32) {
         if current != previous {
             self.carriers
-                .push((at, Carrier::ArrestMeter(current.to_bits())));
+                .push((at, Carrier::Gauge(gauge, current.to_bits())));
         }
     }
 }
@@ -465,6 +469,8 @@ pub struct Session {
     /// The cops the ChaseInterface dropped in this pursuit: their later
     /// visibility reports are ignored and their sightings join nothing.
     left: BTreeSet<u16>,
+    /// Most recent cooldown reading from the state manager.
+    cooldown_progress: f32,
     /// The busting meter over the chasing cops.
     meter: Meter,
     /// Every participant in one of the mode's state lists ([`List`]) and
@@ -543,6 +549,7 @@ impl Session {
             hidden_map: BTreeSet::new(),
             chase: Chase::default(),
             left: BTreeSet::new(),
+            cooldown_progress: 0.0,
             meter: Meter::default(),
             // The creation's field 1 names the cop and the pursued in the
             // escape state (drag ep2 row 41422 `[2257, 401]`).
@@ -1014,6 +1021,11 @@ impl Session {
         self.host.pursuit().result().map(|r| r.outcome) == Some(Outcome::Busted)
     }
     fn mapped(&mut self, at: f64, outputs: Vec<Output>, frame: &mut Frame) {
+        // The pursued participant resets both elapsed and its connected
+        // progress property on entry and exit (0x144667349, 0x1446693b7).
+        let progress = self.host.pursuit().cooldown_progress();
+        frame.gauge(at, Gauge::Cooldown, self.cooldown_progress, progress);
+        self.cooldown_progress = progress;
         let mut carriers = Vec::new();
         for output in outputs {
             self.map(at, output, &mut carriers, frame, false);
@@ -1350,7 +1362,9 @@ impl Session {
         let events = self
             .meter
             .walk(at, super::tracker::WALK_SECONDS, speed, &chasing);
-        frame.arrest_meter(at, previous, self.meter.value());
+        // The active state writes its connected float before raising the
+        // empty/full events (0x14466bcb0–0x14466bcc7).
+        frame.gauge(at, Gauge::Arrest, previous, self.meter.value());
         for event in events {
             match event {
                 bust::Event::Started => frame.carriers.push((at, logic(&[16]))),
@@ -1852,7 +1866,7 @@ impl Session {
             .collect();
         let mut next = self.clone();
         let events = next.meter.frame(now, racer_speed, &chasing);
-        frame.arrest_meter(now, self.meter.value(), next.meter.value());
+        frame.gauge(now, Gauge::Arrest, self.meter.value(), next.meter.value());
         for event in events {
             match event {
                 bust::Event::Started => frame.carriers.push((now, logic(&[16]))),

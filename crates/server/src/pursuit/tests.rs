@@ -552,6 +552,34 @@ fn tt020_instance_pursuits_follow_the_official_order() {
     );
 }
 
+#[test]
+fn the_hosted_cooldown_expires_only_on_a_walk_past_its_duration() {
+    let dt = tracker::WALK_SECONDS;
+    let mut rules = rules();
+    for (_, duration) in &mut Arc::make_mut(&mut rules).evade_time.points {
+        *duration = 2.0 * dt;
+    }
+    let (mut p, _) = Pursuit::create(rules.clone(), 0.0, free(&rules, 0), &[], None).unwrap();
+    p.lost_sight_now(0.0, CooldownClock::Elapsed(0.0)).unwrap();
+    assert!(
+        p.advance(10.0).unwrap().is_empty(),
+        "wall time alone does not run PreSim"
+    );
+    assert_eq!(p.cooldown_walk(10.0, dt), None);
+    assert_eq!(p.cooldown_progress(), 0.5);
+    assert_eq!(
+        p.cooldown_walk(10.1, dt),
+        None,
+        "strictly beyond the duration"
+    );
+    assert_eq!(
+        p.cooldown_walk(10.2, dt),
+        Some(Output::Ended(Outcome::Evaded))
+    );
+    assert_eq!(p.cooldown_progress(), 0.0);
+    assert_eq!(p.result().unwrap().ended, 10.2);
+}
+
 /// ref-e1026 ep2 (1692): created at heat 1 with (10, 115); the client's
 /// surrender LOGIC (event 3762967) at 301.654, code 2 at 301.793, deleted
 /// 302.993 (the surrendered state's 1.0 s delay plus frames).

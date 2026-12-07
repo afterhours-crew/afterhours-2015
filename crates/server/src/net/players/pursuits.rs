@@ -2292,13 +2292,18 @@ impl PlayerListener {
             steps.extend(chase_steps);
             steps.sort_by_key(|(n, ..)| *n);
             let population = self.traffic_population.as_ref();
-            // A property is sampled once per publication. Several 30 Hz
-            // meter updates can precede this send (MRO ep2, field 2).
-            let last_meter = carriers
-                .iter()
-                .rposition(|(_, c)| matches!(c, Carrier::ArrestMeter(_)));
+            // Sample each HUD property once even when several 30 Hz
+            // simulation updates precede this publication.
+            let mut last_gauge = BTreeMap::new();
+            for (index, (_, carrier)) in carriers.iter().enumerate() {
+                if let Carrier::Gauge(gauge, _) = carrier {
+                    last_gauge.insert(*gauge, index);
+                }
+            }
             for (n, (at, carrier)) in carriers.iter().enumerate() {
-                if matches!(carrier, Carrier::ArrestMeter(_)) && Some(n) != last_meter {
+                if let Carrier::Gauge(gauge, _) = carrier
+                    && last_gauge[gauge] != n
+                {
                     continue;
                 }
                 // The bust row's order (MRO row 30927): the outcome Fire

@@ -677,12 +677,23 @@ impl Host {
         }
 
         self.detect_crashes(dt);
-        self.escape(dt);
-        if self.hidden <= 0.0 && matches!(self.pursuit.state(), State::Spotted | State::Active) {
-            out.extend(self.pursuit.lost_sight(now)?);
+        // The cooldown manager runs before escape in PreSim. Its elapsed
+        // time and sight records are eligible only if it owned the racer
+        // at the start of this walk (0x14466ae74..0x14466aead).
+        let already_cooling = self.cooling;
+        if let Some(escaped) = self.pursuit.cooldown_walk(now, dt) {
+            out.push(escaped);
             self.sync();
         }
-        if self.cooling && self.spot(dt) {
+        self.escape(dt);
+        if self.hidden <= 0.0 && matches!(self.pursuit.state(), State::Spotted | State::Active) {
+            out.extend(
+                self.pursuit
+                    .lost_sight_now(now, super::CooldownClock::Elapsed(0.0))?,
+            );
+            self.sync();
+        }
+        if already_cooling && self.cooling && self.spot(dt) {
             out.extend(self.pursuit.respotted_now(now, spotted_fine)?);
             self.sync();
         }

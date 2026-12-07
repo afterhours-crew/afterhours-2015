@@ -170,8 +170,16 @@ pub fn excessive_speeding_amount(rules: &Rules, k: i32) -> i32 {
 enum Phase {
     Spotted,
     Active,
-    Cooldown { ends: f64 },
+    Cooldown { seconds: f32, clock: CooldownClock },
     Ended,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CooldownClock {
+    /// The standalone machine advances directly to a supplied time.
+    Since(f64),
+    /// The hosted cooldown manager advances once on each simulation pass.
+    Elapsed(f32),
 }
 
 /// A finished pursuit, as reported to the progression.
@@ -781,9 +789,9 @@ impl Pursuit {
 
     /// The cops lost sight: cooldown for the evade time of the current heat.
     pub fn lost_sight(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
-        self.atomically(|p| p.lost_sight_now(now))
+        self.atomically(|p| p.lost_sight_now(now, CooldownClock::Since(now)))
     }
-    fn lost_sight_now(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
+    fn lost_sight_now(&mut self, now: f64, clock: CooldownClock) -> Result<Vec<Output>, Refused> {
         self.live()?;
         self.step(now)?;
         let mut out = self.advance_to(now)?;
@@ -795,14 +803,48 @@ impl Pursuit {
             .evade_seconds(self.heat)
             .filter(|s| s.is_finite() && *s >= 0.0)
             .ok_or(Refused::Range)?;
-        self.phase = Phase::Cooldown {
-            ends: now + f64::from(seconds),
-        };
+        self.phase = Phase::Cooldown { seconds, clock };
         // The cooldown start fires #fe73a620, the tracker's Disable
         // (0x14465d440 at 0x14466b00f, pair at 0x14465d4a3).
         self.disable_fines();
         out.push(Output::CooldownStarted { seconds });
         Ok(out)
+    }
+
+    fn cooldown_progress(&self) -> f32 {
+        let Phase::Cooldown { seconds, clock } = self.phase else {
+            return 0.0;
+        };
+        let elapsed = match clock {
+            CooldownClock::Since(start) => (self.now - start) as f32,
+            CooldownClock::Elapsed(elapsed) => elapsed,
+        };
+        if seconds > 0.0 {
+            (elapsed / seconds).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// The cooldown PreSim manager (0x14466ae8e) accumulates dt in f32,
+    /// publishes elapsed / duration, then checks strictly beyond duration
+    /// (0x14466c32a..0x14466c3b8). A completed cooldown skips re-sighting.
+    fn cooldown_walk(&mut self, now: f64, dt: f32) -> Option<Output> {
+        let Phase::Cooldown {
+            seconds,
+            clock: CooldownClock::Elapsed(elapsed),
+        } = &mut self.phase
+        else {
+            return None;
+        };
+        *elapsed += dt;
+        (*elapsed > *seconds).then(|| self.evade(now))
+    }
+
+    fn evade(&mut self, at: f64) -> Output {
+        self.end(at, Outcome::Evaded);
+        self.scheduled.push((at + EVADED_SEQUENCE, Output::Deleted));
+        Output::Ended(Outcome::Evaded)
     }
 
     /// Re-spotted during cooldown: back to the chase.
@@ -882,11 +924,11 @@ impl Pursuit {
                     self.next_periodic = Some(due + f64::from(self.rules.periodic_fine_time));
                     self.charge_and_publish(Action::Periodic, 0, &mut out)?;
                 }
-                Phase::Cooldown { ends } if ends <= now => {
-                    self.end(ends, Outcome::Evaded);
-                    out.push(Output::Ended(Outcome::Evaded));
-                    self.scheduled
-                        .push((ends + EVADED_SEQUENCE, Output::Deleted));
+                Phase::Cooldown {
+                    seconds,
+                    clock: CooldownClock::Since(start),
+                } if start + f64::from(seconds) <= now => {
+                    out.push(self.evade(start + f64::from(seconds)));
                 }
                 _ => break,
             }

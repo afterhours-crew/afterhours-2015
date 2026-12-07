@@ -350,6 +350,7 @@ fn cooldown_and_respot_send_the_official_rows() {
     // for each of the two members; row 44156 (+0.201): `18 m1 [401]`,
     // selector 20 method 1, `1 m0 [401]`, `18 m1 [2257]`, `1 m0 [2257]`.
     let mut expected = vec![
+        Carrier::Gauge(Gauge::Cooldown, 0),
         logic(Ghost::Stats, 1, &[10]),
         respot,
         logic(Ghost::Mode, 4, &[8]),
@@ -409,7 +410,9 @@ fn a_cop_joining_in_the_cooldown_is_on_the_respots_cop_map() {
     let frame = s.join_cop(51.1, 3000).unwrap();
     // Manu row 40983: `0 m2`, `1 m0`, `46 m0`, `1 m1`, `18 m0`, field 14's
     // count, field 50 `[]`, `[3]` (medium-long row 22060 the same calls).
-    let mut expected = joined(3000);
+    // Six elapsed 0.1-second updates of the ten-second cooldown.
+    let mut expected = vec![Carrier::Gauge(Gauge::Cooldown, (0.6_f32 / 10.0).to_bits())];
+    expected.extend(joined(3000));
     expected.extend(moved(List::Escape, List::Cooldown, 3000));
     expected.extend([
         Carrier::ChaseCount(2),
@@ -812,7 +815,7 @@ fn escape_sends_code_3_the_end_row_and_deletes_on_the_client_call() {
     // Row 154408: code 3 and the walk into the evaded list, the timer
     // stopped at the pursued's exit (`18 m1 [6866]`, `21 m0 [6866]`, `18 m1
     // [377]`, selector 20 method 1, `21 m0 [377]`; here ascending IDs).
-    let mut expected = vec![code];
+    let mut expected = vec![Carrier::Gauge(Gauge::Cooldown, 0), code];
     expected.extend([
         list(List::Cooldown, false, 377),
         Carrier::Timer(None),

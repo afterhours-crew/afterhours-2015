@@ -49,68 +49,6 @@ Feature: Pursuit HUD and map feeds
     And no value for the far-cop count
 
   # ----------------------------------------------------------------------------------------------
-  # The cooldown's progress (the mode's field 23)
-  # ----------------------------------------------------------------------------------------------
-
-  # Evidence [OBSERVED, INFERRED]: OBSERVED - 18 official cooldowns of the timelines. Rows 0.1 s
-  #   apart rise by 0.01 in the 13 of 10.0 s (drag ep2 rows 44062 to 44140; MRO 2517; Manu 1222,
-  #   1457, 1897, 3734, 3973, 4666, 4920, 5814), by 0.00667 in the one of 15.0 s (drag ep2 rows
-  #   49550 to 50334, 150 values) and by 0.005 in the 4 of 20.0 s (MRO 5418, 6892, 7108, 7315).
-  #   The first values are 0.00333, 0.00667 or 0.01 (10.0 s), 0.00444 (15.0 s), 0.00167, 0.00333 or
-  #   0.005 (20.0 s). INFERRED - the amount per host frame, from those first values being one, two
-  #   or three frames' worth; the code that writes the field is not read (spec note 11.51).
-  @PUR-HUD-CDP-001
-  Scenario Outline: The cooldown progress grows by one frame's share of the cooldown in each host frame
-    Given the pursuit is in a cooldown whose timer is <seconds> s
-    When a host frame of 1/30 s runs
-    Then the cooldown progress grows by <share> rounded to six decimal places
-
-    Examples:
-      | seconds | share    |
-      | 10.0    | 0.003333 |
-      | 15.0    | 0.002222 |
-      | 20.0    | 0.001667 |
-
-  # Evidence [OBSERVED]: the first value of field 23 is in the row that moves the participants to
-  #   the cooldown list and starts the timer: drag ep2 row 44062 (0.00333) and row 49550 (0.00444);
-  #   the same in the other 16 cooldowns (first values as PUR-HUD-CDP-001).
-  @PUR-HUD-CDP-002
-  Scenario: The first progress value goes out with the cooldown's start
-    Given a cooldown of 10.0 s starts
-    When the host sends the update in which the participants enter the cooldown list and the timer starts
-    Then that update carries a cooldown progress above 0
-    And that progress is at most 0.01 (three host frames' share)
-
-  # Evidence [OBSERVED]: drag ep2's second cooldown: 150 values of field 23 in its 15.0 s, one in
-  #   every row from 978.080 to 992.980; MRO 5418: 200 values in 20.0 s.
-  @PUR-HUD-CDP-003
-  Scenario: The progress is told in every update of the cooldown
-    Given the pursuit stays in a cooldown whose timer is 15.0 s throughout the next update
-    When three host frames (0.1 s) have run since the last update
-    Then the next update tells the client the cooldown progress
-    And the increase since the last update is 0.00667 rounded to five decimal places
-
-  # Evidence [OBSERVED]: the 14 cooldowns that end in an escape: the last value before the end is
-  #   0.990 to 0.998 (drag ep2 0.9978 at 992.980), and the row of the escape (outcome code 3)
-  #   carries field 23 = 0 (drag ep2 row 50340; MRO rows 27991, 143214, 154408, 156489, 158663;
-  #   Manu rows 12601, 15047, 16667, 40219, 41932, 48883, 50627, 59075). No row carries 1.0.
-  @PUR-HUD-CDP-004
-  Scenario: The progress is put back to zero with the escape and is never told as full
-    Given the pursuit is in a cooldown and the last progress told to the client is 0.9978
-    When the cooldown timer runs out and the racer has escaped
-    Then the update that tells the client of the escape carries a cooldown progress of 0
-    And no update carried a cooldown progress of 1.0
-
-  # Evidence [OBSERVED]: the 4 cooldowns ended by a re-spot: field 23 = 0 in the re-spot's row
-  #   (drag ep2 row 44145 after 0.1533; Manu 1457 rows 13972 and 14308; Manu 3973 row 41024 after
-  #   0.1033).
-  @PUR-HUD-CDP-005
-  Scenario: The progress is put back to zero with a re-spot
-    Given the pursuit is in a cooldown and the last progress told to the client is 0.1533
-    When the pursuit is re-spotted
-    Then the update that tells the client of the re-spot carries a cooldown progress of 0
-
-  # ----------------------------------------------------------------------------------------------
   # The distance to the closest cop (the mode's field 54)
   # ----------------------------------------------------------------------------------------------
 

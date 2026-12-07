@@ -594,11 +594,11 @@ impl Content {
             Carrier::CreateMode(mode) => {
                 self.mode_creation(players, live, context, mode, sampled_at, out)
             }
-            Carrier::ArrestMeter(bits) => self.change(
+            Carrier::Gauge(gauge, bits) => self.change(
                 players,
                 live,
                 Ghost::Mode,
-                BTreeMap::from([(2, Update::FloatProperty(Some(*bits)))]),
+                BTreeMap::from([(*gauge as usize, Update::FloatProperty(Some(*bits)))]),
                 out,
             ),
             Carrier::Bool { field, value } => self.change(

@@ -1437,6 +1437,7 @@ fn an_escape_rep_is_granted_three_and_a_half_seconds_after_the_code_3() {
             assert_eq!(session(&listener).state(), crate::pursuit::State::Active);
             unseen(&mut listener, t, cops[0]);
         }
+        listener.outbound.entries.clear();
         listener.advance_pursuit(t).unwrap();
         let ended = listener
             .pursuit
@@ -1496,6 +1497,7 @@ fn an_escape_credits_its_rep_to_the_total_keeper() {
             assert_eq!(session(&listener).state(), crate::pursuit::State::Active);
             unseen(&mut listener, t, cops[0]);
         }
+        listener.outbound.entries.clear();
         listener.advance_pursuit(t).unwrap();
         if listener.pursuit.session.is_none() {
             break;
@@ -2458,5 +2460,29 @@ fn the_world_loop_charges_a_plb_fine_raised_before_the_cooldowns_walk_in_its_tic
     );
 }
 
+fn publish_walk(listener: &mut PlayerListener, walk: u64) {
+    listener.outbound.entries.clear();
+    listener
+        .advance_pursuit((walk * 1000).div_ceil(30))
+        .unwrap();
+}
+
+fn gauge_readings(section: &Section, mode: u16, field: usize) -> impl Iterator<Item = f32> + '_ {
+    use nfs_world::replication::{Update, entity};
+    section.records.iter().filter_map(move |record| {
+        if record.id != mode {
+            return None;
+        }
+        let Update::Entity { fields, .. } = &record.update else {
+            return None;
+        };
+        match fields.get(field)? {
+            Some(entity::Update::FloatProperty(Some(bits))) => Some(f32::from_bits(*bits)),
+            _ => None,
+        }
+    })
+}
+
 mod arrest_meter;
+mod cooldown_progress;
 mod road_sighting;
