@@ -188,62 +188,6 @@ Feature: Outlaw objectives completed by pursuits
     And it stays active
 
   # ----------------------------------------------------------------------------------------------
-  # Outlaw 02: the roadblock objective
-  # ----------------------------------------------------------------------------------------------
-
-  # Evidence [OBSERVED, TRACED, INFERRED]: OBSERVED - MRO ep3 (mode 5418, created 2462.069):
-  #   exactly two RoadblockSmash fines (action 14), fine total 8,470, escaped (code 3) at
-  #   2760.676; the objective's completion is row 143214 at 2760.577. Its invitation was read
-  #   before (Manu, 582.842). TRACED - the chapter's count (interface field 585783473) is the
-  #   RoadblockSmash entry of the client's per-action field table (key 14 -> 0x22ea58b1, built at
-  #   0x1445fb0df-0x1445fb11a; spec note 11.38). INFERRED - from the outlaw02 graph: reporter
-  #   #60 -> ScoreResultFilter #72 (pursuitresultscoretag GreaterOrEqual 3) -> EventGate #45 ->
-  #   Complete; CompareInt #37 (A = the count, B = Int #52 = 2), run when the count changes
-  #   (PropertyChanged #17), opens the gate on A=B and A>B and closes it on A<B. Spec note 1.8, 5.
-  @PUR-OBJ-RBL-001
-  Scenario: Escaping after smashing 2 roadblocks completes the roadblock objective
-    Given the roadblock objective is active and its invitation is read
-    And a pursuit's count of smashed roadblocks is 2
-    When that pursuit ends escaped
-    Then the roadblock objective is completed
-
-  # Evidence [INFERRED]: from the outlaw02 graph: EventGate #45 starts closed (Default False)
-  #   and CompareInt #37 closes it while the count is below 2, so the escaped result passes
-  #   nothing on. No official escape with one smashed roadblock while this objective was active
-  #   is recorded.
-  @PUR-OBJ-RBL-002
-  Scenario: Escaping after smashing 1 roadblock does not complete the roadblock objective
-    Given the roadblock objective is active and its invitation is read
-    And a pursuit's count of smashed roadblocks is 1
-    When that pursuit ends escaped
-    Then the roadblock objective is not completed
-    And it stays active
-
-  # Evidence [INFERRED]: from the outlaw02 graph: CompareInt #37's A>B output opens EventGate #45
-  #   as A=B does. No official escape with more than two smashed roadblocks while this objective
-  #   was active is recorded.
-  @PUR-OBJ-RBL-003
-  Scenario: Escaping after smashing 3 roadblocks completes the roadblock objective
-    Given the roadblock objective is active and its invitation is read
-    And a pursuit's count of smashed roadblocks is 3
-    When that pursuit ends escaped
-    Then the roadblock objective is completed
-
-  # Evidence [INFERRED, OBSERVED]: INFERRED - from the outlaw02 graph: only a result that passes
-  #   filter #72 (pursuit result score 3 or more, escaped) enters the gate; a busted result
-  #   passes #74 (LessOrEqual 2), which leads to the "lost" message only. OBSERVED - MRO ep2
-  #   (mode 2926): the objective was active with its invitation read (Manu, 582.842), the
-  #   pursuit ended busted at 608.949 (row 30927) and the objective was completed only by MRO
-  #   ep3 (row 143214); how many roadblocks ep2 smashed is not recorded.
-  @PUR-OBJ-RBL-004
-  Scenario: Getting busted after smashing 2 roadblocks does not complete the roadblock objective
-    Given the roadblock objective is active and its invitation is read
-    And a pursuit's count of smashed roadblocks is 2
-    When that pursuit ends busted
-    Then the roadblock objective is not completed
-    And it stays active
-
-  # ----------------------------------------------------------------------------------------------
   # Active, and the invitation read
   # ----------------------------------------------------------------------------------------------
 

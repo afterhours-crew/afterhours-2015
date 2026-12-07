@@ -409,6 +409,12 @@ fn repeated_return_prepares_a_second_lifetime_and_swaps_only_after_detach() {
 }
 
 pub(crate) fn fixture() -> (Population, Players, Content, Layout, Arc<Collection>, u16) {
+    let (population, mut players, content, layout, items) = unoccupied();
+    let participant = join(&mut players, 3, 0x100000002);
+    (population, players, content, layout, items, participant)
+}
+
+pub(crate) fn unoccupied() -> (Population, Players, Content, Layout, Arc<Collection>) {
     let (value, classes, items) = crate::vehicle_content::tests::fixture();
     let content = Content::from_json(&value, &classes).unwrap();
     let slots = (0..5).map(|i| {
@@ -479,15 +485,7 @@ pub(crate) fn fixture() -> (Population, Players, Content, Layout, Arc<Collection
     players
         .create_scenes(&[1, 2, 24], scenes, &scene_content)
         .unwrap();
-    let participant = join(&mut players, 3, 0x100000002);
-    (
-        population,
-        players,
-        content,
-        layout,
-        Arc::new(items),
-        participant,
-    )
+    (population, players, content, layout, Arc::new(items))
 }
 fn join(players: &mut Players, connection: u8, persona: u64) -> u16 {
     let player = players

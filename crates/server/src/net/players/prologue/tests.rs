@@ -424,12 +424,23 @@ pub(in crate::net::players) fn tick_with_normal_presentation(
     Ok(())
 }
 pub(in crate::net::players) fn setup() -> (PlayerListener, u16, Arc<nfs_world::items::Collection>) {
+    setup_world(false)
+}
+
+pub(in crate::net::players) fn setup_world(
+    solo: bool,
+) -> (PlayerListener, u16, Arc<nfs_world::items::Collection>) {
+    let (population, mut players, vehicles, layout, items) = if solo {
+        crate::vehicle_content::population::tests::unoccupied()
+    } else {
+        let (population, players, vehicles, layout, items, _) =
+            crate::vehicle_content::population::tests::fixture();
+        (population, players, vehicles, layout, items)
+    };
     let _ = tracing_subscriber::fmt()
         .with_test_writer()
         .without_time()
         .try_init();
-    let (population, mut players, vehicles, layout, items, _) =
-        crate::vehicle_content::population::tests::fixture();
     let persona = 0x100000002;
     let player = players
         .create(

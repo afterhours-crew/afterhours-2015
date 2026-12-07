@@ -240,7 +240,7 @@ fn intent(
 struct Offer {
     listener: PlayerListener,
     participant: u16,
-    repository: std::sync::Arc<nfs_storage::MemoryRepository>,
+    repository: std::sync::Arc<dyn InventoryRepository>,
     account: nfs_storage::AccountId,
     progression: std::sync::Arc<crate::progression::Content>,
     profile: crate::net::items::Profile,
@@ -282,17 +282,27 @@ impl Offer {
     }
 }
 async fn offer(granting: u64) -> Offer {
-    offer_with(granting, None).await
+    offer_with(granting, None, None).await
 }
 
-async fn offer_with(granting: u64, progression: Option<crate::progression::Content>) -> Offer {
-    use crate::net::players::prologue::tests::setup;
+async fn offer_with(
+    granting: u64,
+    progression: Option<crate::progression::Content>,
+    solo_account_dir: Option<&std::path::Path>,
+) -> Offer {
+    use crate::net::players::prologue::tests::setup_world;
     use nfs_content::messages::{Catalog, Managers, Message};
     use nfs_world::items::{Definition, DefinitionClass, DefinitionFlags, Derived, Layout};
     use std::sync::Arc;
-    let (mut listener, participant, _) = setup();
-    let (repository, account, _) = crate::progression::tests::local();
-    let repository = Arc::new(repository);
+    let (mut listener, participant, _) = setup_world(solo_account_dir.is_some());
+    let (repository, account): (Arc<dyn InventoryRepository>, _) =
+        if let Some(dir) = solo_account_dir {
+            let (repo, account, _) = crate::progression::tests::local_sqlite(dir);
+            (Arc::new(repo), account)
+        } else {
+            let (repo, account, _) = crate::progression::tests::local();
+            (Arc::new(repo), account)
+        };
     let definition = |class, buy_price, sell_price, quantity, derived| Definition {
         class,
         buy_price,

@@ -269,6 +269,7 @@ The original plan names 163 feature paths. Each row describes the planned scope.
 | PUR-RBL | `specs/police/roadblocks.feature` | Roadblocks | How a roadblock is chosen, deployed, crossed, hit and removed. A hit roadblock can clear early if nobody is within 100 m; with a nearby player it clears after the 15 s deadline. |
 | PUR-RBL | `specs/police/roadblock-pursuit-lifecycle.feature` | Roadblocks during a pursuit | When police deploy and clear roadblocks, how cooldown affects a pursuit, and which roads stay clear for races. |
 | PUR-OBJ | `specs/police/outlaw-objectives.feature` | Outlaw objectives completed by pursuits | Invitation and objective gates, chase time, fine-total and roadblock requirements in Outlaw 01 and 02. |
+| PUR-OBJ-RBL | `specs/police/outlaw-roadblock-objective.feature` | Escape after smashing two roadblocks | How roadblock smashes and an escape or arrest affect the driver’s Outlaw 02 objective. |
 | PUR-OBJ-SOLO | `specs/police/solo-outlaw-chapter.feature` | Finishing Outlaw 01 alone | Complete all three pursuit objectives, meet at the Diner, and unlock Outlaw 02. |
 | PUR-OBJ-MSG | `specs/police/outlaw-pursuit-messages.feature` | Outlaw messages after a pursuit | Escape and retry messages for the racer’s active Outlaw objective. |
 | PUR-EVT | `specs/police/pursuit-inside-events.feature` | Pursuits inside an event (Time Trial 020 story run) | Patrol sightings and heat ranges during the Outlaw time trial, including a pursuit that continues after the event. |

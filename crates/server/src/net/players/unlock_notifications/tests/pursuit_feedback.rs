@@ -12,7 +12,7 @@ use nfs_content::progression::pursuits::PursuitCompletion;
 /// Use the original four objective contracts, senders, messages, manager
 /// selectors and invitation gates. Only the fixture's scene key and its
 /// single main objective slot differ from the installed world.
-async fn chase(objective: u64) -> Offer {
+fn chapter(objective: u64) -> crate::progression::Content {
     static CONTENT: std::sync::OnceLock<(Vec<PursuitCompletion>, crate::messages::Content)> =
         std::sync::OnceLock::new();
     let (contracts, messages) = CONTENT.get_or_init(|| {
@@ -33,12 +33,15 @@ async fn chase(objective: u64) -> Offer {
         .find(|r| r.objective == objective)
         .unwrap()
         .clone();
-    let progression = crate::progression::Content::from_json(&definition)
+    crate::progression::Content::from_json(&definition)
         .unwrap()
         .with_messages(messages.clone())
         .with_pursuit_completions(vec![rule])
-        .unwrap();
-    offer_with(objective, Some(progression)).await
+        .unwrap()
+}
+
+async fn chase(objective: u64) -> Offer {
+    offer_with(objective, Some(chapter(objective)), None).await
 }
 
 fn hash(f: &Offer, name: &str) -> u32 {
@@ -63,7 +66,6 @@ async fn deliver(f: &mut Offer, action: Action) {
 }
 
 async fn finish(f: &mut Offer, outcome: Outcome, total_fine: i64) {
-    f.listener.outbound.rpcs.clear();
     let result = PursuitResult {
         outcome,
         total_fine,
@@ -74,6 +76,11 @@ async fn finish(f: &mut Offer, outcome: Outcome, total_fine: i64) {
         heat: 2,
         rep: 0,
     };
+    report(f, result).await;
+}
+
+async fn report(f: &mut Offer, result: PursuitResult) {
+    f.listener.outbound.rpcs.clear();
     f.listener.report_pursuit(Some((f.participant, result)));
     while let Some(request) = f.listener.story_pending.pop_front() {
         let committed = f
@@ -238,3 +245,5 @@ async fn executes_pur_obj_msg_003() {
         assert!(!f.completed(objective));
     }
 }
+
+mod roadblock_objective;
