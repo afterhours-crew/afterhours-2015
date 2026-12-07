@@ -1166,6 +1166,8 @@ fn a_surrender_after_the_prompt_closes_it_and_hides_the_cop_map() {
     assert_eq!(carriers[code..code + expected.len()], expected[..]);
 }
 
+mod pull_over_clock;
+
 /// A pursuit created inactive activates through the traced surrender
 /// prompt: a racer that never slows below 20 mph at the 25 s cap (drag ep3:
 /// exactly 25.000 s), with `[36]`, the heat and the IgnoredSurrender top-up;

@@ -106,13 +106,9 @@ Feature: Police pursuit - roadblocks
   # The records of the pursued racers
   # ----------------------------------------------------------------------------------------------
 
-  # Evidence [TRACED, INFERRED]: TRACED - a record is added by 0x1447523b0 -> 0x144752bf0 from the
-  #   manager's participant-added interface (+0x30, 0x144750480) and its handler of event 0x91c65904;
-  #   the escape mode removes it (0x144752a30, called at 0x14466393f, 0x14466aedb and 0x14466be39).
-  #   Which group or event adds the pursued racer is not resolved. INFERRED - "from the pursuit's
-  #   creation to its outcome", from MRO ep3: the outcome frame (row 143214, +298.508) is a scan
-  #   frame and the next row (143220, +298.607) carries the last two removals, which is what a record
-  #   gone at the outcome gives. Spec note 11.38, 11.49.
+  # Evidence [TRACED, OBSERVED]: joining the escape list creates the pursued racer's record.
+  #   The pursuit's creation puts the racer on that list.
+  # Server: crates/server/src/pursuit/roadblocks.rs::Manager::record
   @PUR-RBL-REC-001
   Scenario: A pursued racer has a record at the pursuit's creation
     When a pursuit of a racer is created
@@ -165,20 +161,6 @@ Feature: Police pursuit - roadblocks
     And the racer's car is 5.0 m from the record's position
     When a host frame of 0.25 s runs
     Then the record's teleport time is 2.75 s
-
-  # Evidence [TRACED, INFERRED]: TRACED - the update 0x144753340 returns at once (0x144753374), with
-  #   the records, the queued removals and the scan's accumulated time untouched, while the list at
-  #   mgr+0x80 (link 0x4012c55a) is empty. INFERRED - that this list is the session's players with a
-  #   vehicle (its meaning is not traced; MRO ep3's removals in row 143220 need the update to run
-  #   once the record is gone). Spec note 11.38, 11.49.
-  @PUR-RBL-REC-006
-  Scenario: With no player in the session nothing is updated
-    Given a deployed roadblock whose removal is queued
-    And the session has no player with a car
-    When host frames run for 2.0 s
-    Then no roadblock changes state
-    And no fine is charged
-    And the time counted towards the next scan does not grow
 
   # ----------------------------------------------------------------------------------------------
   # Driving through a roadblock (RoadblockSmash)
@@ -512,19 +494,6 @@ Feature: Police pursuit - roadblocks
     When a scan runs and the roll for A's record fails
     Then one draw is taken for B's record and that roadblock in that scan
 
-  # Evidence [TRACED]: the scan checks and rolls only active records (byte rec+0xc equal to 0). The
-  #   byte is set to 1, and never cleared, by 0x144752d90, called only at 0x14466740a in the escape
-  #   mode's participant-added handler when the participant equals the mode's +0x2e8 link's entity.
-  #   What that link names is not resolved, so when a record becomes inactive is not known.
-  #   Spec note 11.49 item 2.
-  @PUR-RBL-ROLL-008
-  Scenario: A record marked inactive is not rolled for
-    Given a roadblock that is put away, 300.0 m straight ahead of a pursued racer
-    And that racer's record is marked inactive
-    When a scan runs
-    Then no draw is taken for that record
-    And the roadblock is not deployed for it
-
   # Evidence [OBSERVED, TRACED]: OBSERVED - MRO ep3 (heat 4 from +131.199, heat 5 from +193.198):
   #   the three deploys at heat 4 (+134.499, +144.501, +162.099) are Smashables; the first Static is
   #   deployed at +200.999, after heat 5. TRACED - the installed chances at heat index 4 are 0.4
@@ -747,8 +716,7 @@ Feature: Police pursuit - roadblocks
 #     changes the state only for players that pass it;
 #   - the five bits that follow the state in the call (constant per roadblock on deploys; several
 #     values on removals): their source is not traced;
-#   - what makes a record inactive (the +0x2e8 link), which group or event adds the pursued racer's
-#     record, and the record's removal when the racer's handle dies;
+#   - the record's removal when the racer's handle dies;
 #   - the comparisons at exactly 100.0 m (least distance, both uses), at exactly 100.0 m of a jump,
 #     at a crossing exactly at the reach, and at exactly 120 degrees off the heading: not recorded;
 #   - whether one long frame can give more than one scan: the notes record one subtraction of 0.5 s;

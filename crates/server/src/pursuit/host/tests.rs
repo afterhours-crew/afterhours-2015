@@ -871,19 +871,34 @@ fn a_caller_cooldown_after_a_respot_counts_seeing_time_afresh() {
     assert_eq!(at(&out, |o| *o == Output::CooldownAborted), vec![12.6]);
 }
 
-/// The hidden time runs from the creation, not from the activation
-/// (TRACED, module docs): a late activation with nobody seeing finds it run
-/// out and cools down in the next frame (the machine cools down only while
-/// active, CONSTRUCTED).
+// Spec: PUR-COOL-002
 #[test]
-fn a_late_unseen_activation_cools_down_at_the_next_frame() {
+fn losing_the_racer_starts_cooldown_before_activation() {
     let mut h = host(free_roam(), &[]);
-    let out = run(
-        &mut h,
-        25.0,
-        &[(20.0, In::Activate(Activation::NoSurrender))],
-    );
-    assert_eq!(cooling(&out), vec![20.1]);
+    h.list(9).unwrap();
+    near(&mut h);
+    h.report(0.0, Report::CopLost(9)).unwrap();
+    // At 30 Hz, the f32 five-second allowance takes 151 walks, the
+    // four-second hidden time another 121. The prompt has not activated.
+    for walk in 1..272 {
+        assert!(h.walk(f64::from(walk) / 30.0).unwrap().is_empty());
+    }
+    assert!(h.hidden() > 0.0);
+    assert_eq!(h.pursuit().state(), State::Spotted);
+    let start = h.walk(272.0 / 30.0).unwrap();
+    assert_eq!(h.hidden(), 0.0);
+    assert!(matches!(start.as_slice(), [Output::CooldownStarted { .. }]));
+    assert_eq!(h.pursuit().state(), State::Cooldown);
+    assert_eq!(h.pursuit().activated(), None);
+    assert!(!h.pursuit().fines_enabled());
+
+    // Returning to the escape state enables fines again. It does not
+    // supply an activation that never happened.
+    h.report(9.1, Report::Spotter(Some(9))).unwrap();
+    assert_eq!(h.walk(9.1).unwrap(), [Output::CooldownAborted]);
+    assert_eq!(h.pursuit().state(), State::Spotted);
+    assert_eq!(h.pursuit().activated(), None);
+    assert!(h.pursuit().fines_enabled());
 }
 
 /// A frame applies its reports at their arrival time, each on its own: a

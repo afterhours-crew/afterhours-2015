@@ -1871,17 +1871,19 @@ impl PlayerListener {
                 .session
                 .as_ref()
                 .filter(|(session, ..)| !session.finished())
-                .map(|(session, _, pursued)| (*pursued, session.pursuit().heat()));
+                .map(|(session, _, pursued)| (*pursued, session.pursuit().heat(), session.state()));
             let recorded: Vec<u16> = manager.records().collect();
             for racer in recorded {
-                if live.is_none_or(|(p, _)| p != racer) {
+                if live.is_none_or(|(p, _, _)| p != racer) {
                     manager.remove_record(racer);
                 }
             }
-            if let Some((pursued, heat)) = live
-                && let Some(&at) = positions.get(&pursued)
-            {
-                manager.record(pursued, heat, at);
+            if let Some((pursued, heat, state)) = live {
+                if state == pursuit::State::Cooldown {
+                    manager.cooldown(pursued);
+                } else if let Some(&at) = positions.get(&pursued) {
+                    manager.record(pursued, heat, at);
+                }
             }
             let racers: Vec<pursuit::roadblocks::Racer> = focus
                 .iter()

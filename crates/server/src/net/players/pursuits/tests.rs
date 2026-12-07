@@ -458,19 +458,23 @@ fn a_trigger_promotes_the_plb_to_a_pursuit() {
 /// The surrender prompt runs on the racer's speed (TRACED updatePrompt):
 /// with no motion known the mode stays spotted past the old inferred 7 s
 /// and activates at the 25 s cap (`SurrenderAllowedTimeWithoutStopping`).
-// Spec: PUR-ACT-CAP-005 (partly: the racer's missing car is stood for by an unknown speed; frames are 50 ms, not 1/30 s)
-// Spec: PUR-ACT-PRM-004 (partly: only implied: the pursuit stays waiting until 25.0 s and goes live there, which a shown prompt would move to 30.0 s; the absence of the prompt message is not asserted)
+// Spec: PUR-ACT-CAP-005 (partly: the racer's missing car is represented by an unknown speed)
+// Spec: PUR-ACT-PRM-004 (partly: activation at the waiting cap implies no prompt; the prompt message itself is not inspected)
 #[test]
 fn the_prompt_activates_at_its_traced_cap_without_motion() {
     let (mut listener, _, pursued, cops) = hosted(1);
     trigger(&mut listener, 1_000, cops[0], pursued);
     listener.advance_pursuit(1_000).unwrap();
     let state = |l: &PlayerListener| l.pursuit.session.as_ref().unwrap().0.state();
-    for t in (1_050..=25_950).step_by(50) {
+    for t in (1_050..=26_000).step_by(50) {
         listener.advance_pursuit(t).unwrap();
         assert_eq!(state(&listener), crate::pursuit::State::Spotted, "at {t}");
     }
-    listener.advance_pursuit(26_000).unwrap();
+    // At 26.000 the 750 completed updates have added 24.999962 seconds.
+    // The following update is due at 26.033333, between these two polls.
+    listener.advance_pursuit(26_033).unwrap();
+    assert_eq!(state(&listener), crate::pursuit::State::Spotted);
+    listener.advance_pursuit(26_034).unwrap();
     assert_eq!(state(&listener), crate::pursuit::State::Active);
 }
 
@@ -544,12 +548,10 @@ fn far_traffic_step(
     changes.deleted
 }
 
-/// The creation cop reports losing the racer (TargetVisibility method 3,
-/// pushed for the 2,000 ms frame): no cop sees it, so the hidden time runs
-/// out (`pursuit::host`).
-fn unseen(listener: &mut PlayerListener, cop: u16) {
+/// The cop reports losing sight of the racer (TargetVisibility method 3).
+fn unseen(listener: &mut PlayerListener, at: u64, cop: u16) {
     listener.pursuit.inputs.push((
-        2_000,
+        at,
         Claim::Input(ClientInput::Visibility {
             method: 3,
             participant: cop,
@@ -738,7 +740,7 @@ fn a_sighting_in_the_cooldown_joins_the_cooldowns_list_and_the_respot() {
     let (first, late) = (cops[0], cops[1]);
     trigger_after_smashes(&mut listener, 1_000, first, pursued, 4);
     listener.advance_pursuit(1_050).unwrap();
-    unseen(&mut listener, first);
+    unseen(&mut listener, 2_000, first);
     let mut cooled = None;
     for t in (2_000..=40_000).step_by(50) {
         listener.advance_pursuit(t).unwrap();
@@ -825,16 +827,13 @@ fn a_despawned_held_cop_departs_and_its_participant_goes_once_released() {
 #[test]
 fn a_respot_charges_the_spotted_fine() {
     let (mut listener, _, _, later) = pursuit_with_a_later_seeing_cop(1);
-    listener.pursuit.inputs.push((
-        1_200,
-        Claim::Input(ClientInput::Visibility {
-            method: 3,
-            participant: later,
-        }),
-    ));
     let session = |l: &PlayerListener| l.pursuit.session.as_ref().unwrap().0.clone();
     let mut cooled = None;
     for t in (1_200..=40_000).step_by(50) {
+        if t == 27_000 {
+            assert_eq!(session(&listener).state(), crate::pursuit::State::Active);
+            unseen(&mut listener, t, later);
+        }
         listener.advance_pursuit(t).unwrap();
         if session(&listener).state() == crate::pursuit::State::Cooldown {
             cooled = Some(t);
@@ -1409,8 +1408,9 @@ fn an_escape_rep_is_granted_three_and_a_half_seconds_after_the_code_3() {
     trigger(&mut listener, 1_000, cops[0], pursued);
     let mut outcome = None;
     for t in (1_050..=120_000).step_by(50) {
-        if t == 2_000 {
-            unseen(&mut listener, cops[0]);
+        if t == 27_000 {
+            assert_eq!(session(&listener).state(), crate::pursuit::State::Active);
+            unseen(&mut listener, t, cops[0]);
         }
         listener.advance_pursuit(t).unwrap();
         let ended = listener
@@ -1467,8 +1467,9 @@ fn an_escape_credits_its_rep_to_the_total_keeper() {
     ));
     trigger(&mut listener, 1_000, cops[0], pursued);
     for t in (1_050..=120_000).step_by(50) {
-        if t == 2_000 {
-            unseen(&mut listener, cops[0]);
+        if t == 27_000 {
+            assert_eq!(session(&listener).state(), crate::pursuit::State::Active);
+            unseen(&mut listener, t, cops[0]);
         }
         listener.advance_pursuit(t).unwrap();
         if listener.pursuit.session.is_none() {

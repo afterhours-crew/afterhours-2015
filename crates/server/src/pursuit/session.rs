@@ -1211,7 +1211,7 @@ impl Session {
     /// 0x1446305c0; every official re-spot carries one, 6 of 6, police-r10),
     /// then the mode's state branch of 0x14466af70 (`+0x37c`, 0x14466b014):
     /// not active, `updatePrompt` with the walk's dt (0x14466b03b; the
-    /// machine's prompt runs on the elapsed time, [`Pursuit::prompt`]);
+    /// prompt clock accumulates the walk's delta in single precision);
     /// active, the busting membership and meter with the walk's dt
     /// (0x14466b143, 0x14466b151, [`Meter::walk`]), its `[16]`/`[17]`, the
     /// ResistedArrest of an emptied meter through the limiter and the bust.
@@ -1262,7 +1262,14 @@ impl Session {
             if let Some((mph, prompt)) = self.walk_inputs.prompt
                 && self.state() == State::Spotted
             {
-                let shown = self.decide(at, |p, now| p.prompt(now, mph, &prompt))?;
+                let shown = self.decide(at, |p, now| {
+                    p.prompt_now(
+                        now,
+                        p.prompt_clock + super::tracker::WALK_SECONDS,
+                        mph,
+                        &prompt,
+                    )
+                })?;
                 merge(frame, shown);
             }
             return Ok(());

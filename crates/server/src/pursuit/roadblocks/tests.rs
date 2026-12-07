@@ -56,6 +56,8 @@ fn racer(id: u16, position: [f32; 3], forward: [f32; 3]) -> Racer {
 }
 
 const AHEAD: [f32; 3] = [0., 0., 1.];
+const FEATURE: &str =
+    include_str!("../../../../../specs/police/roadblock-pursuit-lifecycle.feature");
 
 fn fines(events: &[Event], action: Action) -> usize {
     events
@@ -285,6 +287,99 @@ fn the_first_successful_roll_ends_the_record_loop() {
     }
 }
 
+#[test]
+fn cooldown_skips_the_racers_roll_and_leaves_other_racers_eligible() {
+    let mut m = Manager::new(content(vec![block(
+        7,
+        Kind::Smashable,
+        [0., 0., 300.],
+        AHEAD,
+    )]));
+    let players = [racer(1, [0.; 3], AHEAD), racer(2, [0.; 3], AHEAD)];
+    m.record(1, 4, players[0].position);
+    m.cooldown(1);
+    m.frame(0., &players);
+    let seed = m.random.state();
+    assert!(m.frame(0.5, &players).is_empty());
+    assert_eq!(
+        m.random.state(),
+        seed,
+        "cooldown must leave the next draw available"
+    );
+
+    m.record(2, 4, players[1].position);
+    let events = m.frame_with(1., &players, |_, c| {
+        assert_eq!(c.racer, 2);
+        true
+    });
+    assert_eq!(states(&events), [(7, DEPLOYED)]);
+    assert_eq!(m.deploys(1), Some(0));
+    assert_eq!(m.deploys(2), Some(1));
+}
+
+#[test]
+fn respot_resumes_deployments_and_preserves_the_first_deploy_fine() {
+    let mut m = Manager::new(content(vec![block(
+        7,
+        Kind::Smashable,
+        [0., 0., 300.],
+        AHEAD,
+    )]));
+    let near = [racer(1, [0.; 3], AHEAD)];
+    let far = [racer(1, [0., 0., -400.], AHEAD)];
+    m.record(1, 4, near[0].position);
+    m.frame(0., &near);
+    let first = m.frame_with(0.5, &near, |_, _| true);
+    assert_eq!(fines(&first, Action::RoadblockDeploy), 1);
+    m.cooldown(1);
+    m.frame(1., &far);
+    assert_eq!(states(&m.frame(1.25, &far)), [(7, REMOVED)]);
+    assert!(
+        m.frame_with(1.5, &near, |_, _| panic!("draw during cooldown"))
+            .is_empty()
+    );
+    m.record(1, 5, near[0].position);
+    let again = m.frame_with(2., &near, |_, c| {
+        assert_eq!(c.heat, 5);
+        true
+    });
+    assert_eq!(states(&again), [(7, DEPLOYED)]);
+    assert_eq!(fines(&again, Action::RoadblockDeploy), 0);
+    assert_eq!(m.deploys(1), Some(1));
+}
+
+// Spec: PUR-RBL-ROLL-008
+#[test]
+fn executes_pur_rbl_roll_008() {
+    crate::feature_steps::example(
+        FEATURE,
+        "PUR-RBL-ROLL-008",
+        &[
+            "Given a roadblock is ready to deploy 300 metres ahead of a pursued racer",
+            "When the racer enters cooldown",
+            "Then the next roadblock check leaves that roadblock put away for this racer",
+            "Then the next random draw stays available for another pursued racer",
+        ],
+        cooldown_skips_the_racers_roll_and_leaves_other_racers_eligible,
+    );
+}
+
+// Spec: PUR-RBL-ROLL-010
+#[test]
+fn executes_pur_rbl_roll_010() {
+    crate::feature_steps::example(
+        FEATURE,
+        "PUR-RBL-ROLL-010",
+        &[
+            "Given the racer was fined for a roadblock before entering cooldown",
+            "Given that roadblock has since been cleared",
+            "When the police spot the racer again and redeploy the same roadblock",
+            "Then the roadblock returns without a second deployment fine",
+        ],
+        respot_resumes_deployments_and_preserves_the_first_deploy_fine,
+    );
+}
+
 /// A deploy sends state 2 and charges RoadblockDeploy once per record and
 /// entry (rec+0x40): a later re-deploy of the same entry is not charged.
 /// A racer beyond MaxDistanceToPlayer loses the entry (removal queued at
@@ -508,9 +603,49 @@ fn a_removal_waits_for_players_within_min_distance() {
     );
 }
 
-/// With no player the update does nothing (INFERRED) and its records go
-/// with their pursuit.
-// Spec: PUR-RBL-REC-006 (partly: asserts no event with no player; no removal is queued in the test and the time counted towards the next scan is not read.)
+// Spec: PUR-RBL-REC-006
+#[test]
+fn executes_pur_rbl_rec_006() {
+    crate::feature_steps::example(
+        FEATURE,
+        "PUR-RBL-REC-006",
+        &[
+            "Given a deployed roadblock is waiting to be removed",
+            "Given nobody in the session has a car",
+            "When two seconds pass",
+            "Then the roadblock stays in place and nobody is fined",
+            "Then the next roadblock check resumes with the time it had left",
+        ],
+        empty_frames_leave_the_pending_removal_and_scan_clock_alone,
+    );
+}
+
+#[test]
+fn empty_frames_leave_the_pending_removal_and_scan_clock_alone() {
+    let mut m = Manager::new(content(vec![block(
+        7,
+        Kind::Smashable,
+        [0., 0., 300.],
+        AHEAD,
+    )]));
+    let car = [racer(1, [0.; 3], AHEAD)];
+    m.record(1, 10, car[0].position);
+    assert!(m.frame(0., &car).is_empty());
+    assert!(m.frame(0.125, &car).is_empty());
+    assert_eq!(states(&m.collision(0, 0.125)), [(7, SMASHED)]);
+
+    for now in [0.25, 0.5, 1., 2., 2.125] {
+        assert!(m.frame(now, &[]).is_empty());
+    }
+    assert_eq!(m.state(0, 7), Some(SMASHED));
+    let resumed = m.frame(2.25, &car);
+    assert_eq!(states(&resumed), [(7, REMOVED)]);
+    assert_eq!(fines(&resumed, Action::RoadblockDeploy), 0);
+    let scan = m.frame(2.5, &car);
+    assert_eq!(states(&scan), [(7, DEPLOYED)]);
+    assert_eq!(fines(&scan, Action::RoadblockDeploy), 1);
+}
+
 // Spec: PUR-RBL-REC-007 (partly: asserts only that the manager's record can be dropped; the pursuit's creation and outcome are not exercised.)
 #[test]
 fn no_player_no_update() {

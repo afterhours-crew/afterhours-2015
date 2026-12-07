@@ -113,22 +113,6 @@ Feature: Police pursuit - pull-over prompt and the chase going live
   # The prompt clock
   # ----------------------------------------------------------------------------------------------
 
-  # Evidence [TRACED, INFERRED]: TRACED - the mode's update 0x14466af70 calls the prompt update 0x14466cb40
-  #   once per run while the mode is not live (state +0x37c not 4, 0x14466b014) with the run's
-  #   frame time (0x14466b032); the prompt update adds it to the clock (+0x388) in states 0 and 1
-  #   (0x14466cb64-0x14466cb71). INFERRED - that this update runs on the host's 1/30 s update walks
-  #   with dt = 1/30 s (the pass and its dt are not traced). Spec note 11.13, 11.53 items 1-2.
-  @PUR-ACT-CLK-001
-  Scenario Outline: The prompt clock counts every host frame while the pursuit is <state>
-    Given a <state> pursuit whose prompt clock is 10.0 s
-    When the host runs one frame of 1/30 s
-    Then the prompt clock is 10.0 s plus 1/30 s
-
-    Examples:
-      | state     |
-      | waiting   |
-      | prompting |
-
   # Evidence [TRACED]: the mode's update runs the prompt update only while the mode is not live
   #   (0x14466b014), and the prompt update leaves the clock alone above state 1 (0x14466cb67).
   #   Spec note 11.53 item 1.
@@ -271,26 +255,6 @@ Feature: Police pursuit - pull-over prompt and the chase going live
   # ----------------------------------------------------------------------------------------------
   # Going live because a time limit runs out
   # ----------------------------------------------------------------------------------------------
-
-  # Evidence [TRACED, OBSERVED]: TRACED - the prompt update first tests the state's time limit
-  #   (0x14466cb69-0x14466cb9c): in state 0 the clock against SurrenderAllowedTimeWithoutStopping,
-  #   going live when the clock is at or past it. OBSERVED - drag ep3 (the racer never below 20
-  #   mph): live flag and go-live events exactly 25.000 s after the creation (row 60584), and no
-  #   prompt flag at any time. Spec note 11.12, 11.13.
-  @PUR-ACT-CAP-001
-  Scenario: A racer that never slows below 20 mph is chased for real after 25.0 s
-    Given a waiting pursuit whose racer drives at 60 mph all the time
-    When a host frame brings the prompt clock to 25.0 s
-    Then the pursuit goes live in that frame
-
-  # Evidence [TRACED]: in state 1 the limit tested is SurrenderAllowedTimeTotal
-  #   (0x14466cb92-0x14466cb9c). No official pursuit reaches it. Spec note 11.12, 11.13.
-  @PUR-ACT-CAP-002
-  Scenario: A racer that stays stopped at the prompt is chased for real after 30.0 s
-    Given a pursuit that showed the prompt when its prompt clock was 2.0 s
-    And the racer's speed is 0 mph from then on
-    When a host frame brings the prompt clock to 30.0 s
-    Then the pursuit goes live in that frame
 
   # Evidence [TRACED]: the time limit is tested before the state's own rule (0x14466cb69-0x14466cb9c
   #   come before 0x14466cba1), and a pursuit that has just gone live skips both rules. Spec note

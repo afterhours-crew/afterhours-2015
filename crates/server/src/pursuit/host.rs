@@ -111,10 +111,10 @@
 //!   (police-r13) the cooldown came `TimeHiddenUntilCooldown` after the
 //!   last seeing cop's method 3 and not before creation + 9 s, every cop's
 //!   report counting except a dropped one's.
-//!   CONSTRUCTED: the machine cools down only while active; a hidden time
-//!   run out while spotted waits for the activation (no official episode
-//!   has one). A chasing cop the caller gives no distance for counts as
-//!   near. The flag is kept for every cop the caller gives a pose for
+//!   The cooldown decision precedes the mode's activation test in the
+//!   same update (0x14466b00f, then 0x14466b014), so a racer can go into
+//!   cooldown while still spotted. A chasing cop without a supplied distance
+//!   counts as near. The flag is kept for every cop the caller gives a pose for
 //!   (INFERRED: which cops the detector's map holds is not traced).
 //! - Re-spot (TRACED, police-r13 review and lane-sight: the cooldown
 //!   state's update 0x14466cfa0 (frame time in xmm1) to 0x14466d40a, per
@@ -632,7 +632,7 @@ impl Host {
         self.frame_clock = now;
         self.detect_crashes(dt);
         self.escape(dt);
-        if self.hidden <= 0.0 && self.pursuit.state() == State::Active {
+        if self.hidden <= 0.0 && matches!(self.pursuit.state(), State::Spotted | State::Active) {
             out.extend(self.pursuit.lost_sight(now)?);
             self.sync();
         }

@@ -146,7 +146,7 @@ enum PromptState {
     Waiting,
     /// State 1: prompt shown, activation allowed after `deadline` (seconds
     /// from the creation).
-    Shown { deadline: f64 },
+    Shown { deadline: f32 },
 }
 
 /// The amount `onActionDetected` passes for an ExcessiveSpeeding report of
@@ -231,6 +231,8 @@ pub struct Pursuit {
     /// The near/far cop uplift `m` (0x144605cf0), 1.0 without cops.
     uplift: f32,
     prompt: PromptState,
+    /// Sum of the frame deltas passed to updatePrompt while waiting or prompting.
+    prompt_clock: f32,
     /// The CopFineTracker's enable byte `+0x1f0` (TRACED, police-r10):
     /// set at construction (0x1445f98d2); its event handler 0x144604c90
     /// clears it on Disable #4b57e81e (and zeroes the periodic accumulator
@@ -311,6 +313,7 @@ impl Pursuit {
             fined: BTreeSet::new(),
             uplift: 1.0,
             prompt: PromptState::Waiting,
+            prompt_clock: 0.0,
             fines_enabled: true,
             roadblocks: 0,
             ended: None,
@@ -643,22 +646,23 @@ impl Pursuit {
     /// squared speeds, 0x14466cdfb), with the deadline `elapsed +
     /// min_prompt_time` (`+0x34`); state 1 activates at `elapsed >=
     /// deadline` (`jb` skip at 0x14466cbc6) above `end_speed_mph` (strict,
-    /// 0x14466cc4d). Without a racer vehicle neither rule runs. Losing sight
-    /// in state <= 1 (state 3) and the re-sight activation are NOT MODELLED
-    /// (never in the 34 official episodes). Nothing once active. The
-    /// client's elapsed is a float32 sum of frame times; here it is the f64
-    /// difference from the creation.
+    /// 0x14466cc4d). Without a racer vehicle neither rule runs. The prompt clock pauses
+    /// during cooldown. Nothing once active. The
+    /// timestamp-based entry point samples elapsed time from creation. The
+    /// world loop supplies the accumulated prompt clock on each update.
     pub fn prompt(
         &mut self,
         now: f64,
         speed_mph: Option<f32>,
         prompt: &nfs_content::pursuit::Prompt,
     ) -> Result<Vec<Output>, Refused> {
-        self.atomically(|p| p.prompt_now(now, speed_mph, prompt))
+        let elapsed = (now - self.created) as f32;
+        self.atomically(|p| p.prompt_now(now, elapsed, speed_mph, prompt))
     }
     fn prompt_now(
         &mut self,
         now: f64,
+        elapsed: f32,
         speed_mph: Option<f32>,
         prompt: &nfs_content::pursuit::Prompt,
     ) -> Result<Vec<Output>, Refused> {
@@ -668,20 +672,20 @@ impl Pursuit {
         if self.phase != Phase::Spotted {
             return Ok(out);
         }
-        let elapsed = now - self.created;
+        self.prompt_clock = elapsed;
         let speed = speed_mph.filter(|s| s.is_finite());
         let cap = match self.prompt {
             PromptState::Waiting => prompt.allowed_without_stopping,
             PromptState::Shown { .. } => prompt.allowed_total,
         };
-        let due = elapsed >= f64::from(cap)
+        let due = elapsed >= cap
             || match self.prompt {
                 PromptState::Waiting => {
-                    if elapsed >= f64::from(prompt.delay_time)
+                    if elapsed >= prompt.delay_time
                         && speed.is_some_and(|s| s < prompt.start_speed_mph)
                     {
                         self.prompt = PromptState::Shown {
-                            deadline: elapsed + f64::from(prompt.min_prompt_time),
+                            deadline: elapsed + prompt.min_prompt_time,
                         };
                         // The prompt's #4f3af01d is the tracker's Disable
                         // (0x14466ce47): drag ep2's ObjectSmash at +3.081
@@ -757,7 +761,7 @@ impl Pursuit {
         self.live()?;
         self.step(now)?;
         let mut out = self.advance_to(now)?;
-        if self.phase != Phase::Active {
+        if !matches!(self.phase, Phase::Spotted | Phase::Active) {
             return Err(Refused::Phase);
         }
         let seconds = self
@@ -786,7 +790,15 @@ impl Pursuit {
         if !matches!(self.phase, Phase::Cooldown { .. }) {
             return Err(Refused::Phase);
         }
-        self.start_active(now);
+        // A re-spot returns the racer to the escape state and enables
+        // fines (0x14466d40a). The pull-over and activation state is
+        // separate; an unactivated racer can still be prompted.
+        if self.activated.is_some() {
+            self.start_active(now);
+        } else {
+            self.phase = Phase::Spotted;
+            self.fines_enabled = true;
+        }
         out.push(Output::CooldownAborted);
         Ok(out)
     }

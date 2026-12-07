@@ -53,30 +53,25 @@
 //! deploys (drag ep4 38, MRO ep3 11) pass that check at the host's view of
 //! the car in the deploy's row, with the selector map of `scene_endpoint`.
 //!
-//! TRACED (lane-rblock), the records: a record is added (0x1447523b0 ->
-//! 0x144752bf0, for a participant whose `+0x260` lookup misses, with its
-//! vehicle) by the manager's participant-added interface at `+0x30`
-//! (0x144750480) and by its handler of event 0x91c65904 for each
-//! participant of the event's group (0x14474b270); the escape mode removes
-//! it (0x144752a30 at 0x14466393f, 0x14466aedb, 0x14466be39), sets its heat
-//! index (0x144752e70 at 0x1446676ef; the heat set-up 0x14460ebd2) and sets
-//! its inactive byte rec+0xc (0x144752d90 at 0x14466740a, always 1, never
-//! cleared) when the participant the mode is given equals its `+0x2e8`
-//! link's entity. The generator is drawn once per eligible (entry, active
-//! record) whatever the probability (0x144752450 draws before it reads the
-//! kind).
+//! TRACED: entering the escape list creates or reactivates the chased racer's
+//! record (0x1446676b1 calls 0x144749c20) and updates its heat (0x1446676ef).
+//! Entering the cooldown list suspends its deploy rolls (0x14466740a), until
+//! a re-spot reactivates the same record (0x144749d4d). The cooldown's
+//! field 0x8e67b649 links to the EscapeChaseTargetProvider. The scan skips
+//! inactive records (0x144753510) and draws once per eligible active record,
+//! even at zero probability (0x144752450). The pursuit's outcome removes the
+//! record (0x144752a30 at 0x14466393f, 0x14466aedb, 0x14466be39).
 //!
 //! INFERRED: the update runs while the session has a player with a
 //! vehicle (link `0x4012c55a`, shared with the dispatch manager: the
 //! official removals in MRO ep3's outcome row 143220 need the update to run
 //! once the record is gone); a racer's record lives from its pursuit's
-//! creation to its outcome (which group and event add it is not resolved)
+//! creation to its outcome
 //! with the pursuit's heat (field 16) as its heat index; the entries keep
 //! the content's link order, districts D1 to D4.
 //!
 //! NOT MODELLED: the entry lists (+0x10, state 4) and the external-control
-//! path (entity byte +0x1d8: 0x144746570, 0x14474d450); the inactive
-//! record flag (0x144752d90); which physics contact calls the collision
+//! path (entity byte +0x1d8: 0x144746570, 0x14474d450); which physics contact calls the collision
 //! handler (no state 3 is on the wire in any capture); the per-player send
 //! filter 0x144031e10 (every RPC goes to the world). OPEN (lane-rblock,
 //! research note §11.49): the official draws are not reproduced. The
@@ -86,8 +81,7 @@
 //! no draw index over the whole period fits MRO ep3's 11 deploys with this
 //! model; on MRO ep3's eligible candidates the model expects about 16
 //! Smashable deploys before heat 6 where the official host made 5 (the
-//! Static count fits), so a part of the eligibility (the entry lists, the
-//! inactive record) is still missing.
+//! Static count fits). The effect of the unmodelled entry lists is open.
 use nfs_content::pursuit::{
     Action,
     roadblocks::{Kind, Roadblock, Roadblocks},
@@ -211,6 +205,7 @@ struct Entry {
 struct Record {
     racer: u16,
     heat: usize,
+    inactive: bool,
     current: [f32; 3],
     previous: [f32; 3],
     timer: f32,
@@ -382,11 +377,12 @@ impl Manager {
             .map(|r| r.deploys)
     }
 
-    /// A racer's record (0x144752bf0) at its vehicle's position, or its
-    /// heat index when it has one (0x144752e70).
+    /// Escape entry creates or reactivates the racer's record (0x144749c20).
+    /// Its heat follows the pursuit (0x144752e70).
     pub fn record(&mut self, racer: u16, heat: usize, position: [f32; 3]) {
         if let Some(r) = self.records.iter_mut().find(|r| r.racer == racer) {
             r.heat = heat;
+            r.inactive = false;
             return;
         }
         if self.records.len() >= MAX_RECORDS {
@@ -395,6 +391,7 @@ impl Manager {
         self.records.push(Record {
             racer,
             heat,
+            inactive: false,
             current: position,
             previous: position,
             timer: 0.,
@@ -403,6 +400,13 @@ impl Manager {
             smashed: BTreeSet::new(),
         });
     }
+    /// Pause new deployments for a racer who has entered cooldown.
+    pub fn cooldown(&mut self, racer: u16) {
+        if let Some(record) = self.records.iter_mut().find(|r| r.racer == racer) {
+            record.inactive = true;
+        }
+    }
+
     /// The racer's record goes (0x144752a30).
     pub fn remove_record(&mut self, racer: u16) {
         self.records.retain(|r| r.racer != racer);
@@ -458,12 +462,12 @@ impl Manager {
         mut roll: impl FnMut(&mut Random, &Candidate) -> bool,
     ) -> Vec<Event> {
         let mut out = Vec::new();
+        // The manager receives this frame's time even after an empty frame.
+        let dt = self.now.replace(now).map_or(0., |t| (now - t).max(0.)) as f32;
         // INFERRED: the update returns while the session has no player.
         if players.is_empty() {
             return out;
         }
-        let dt = self.now.map_or(0., |t| (now - t).max(0.)) as f32;
-        self.now = Some(now);
         // The records (0x1447538d0) and each one's smash check.
         for n in 0..self.records.len() {
             let Some(racer) = players.iter().find(|p| p.id == self.records[n].racer) else {
@@ -530,6 +534,9 @@ impl Manager {
             }
             for n in 0..self.records.len() {
                 let record = &self.records[n];
+                if record.inactive {
+                    continue;
+                }
                 let Some(racer) = players.iter().find(|p| p.id == record.racer) else {
                     continue;
                 };
