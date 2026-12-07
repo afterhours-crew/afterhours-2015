@@ -959,7 +959,9 @@ impl Population {
         // failing entry stays. The placed cop enters the client's world
         // only when a human's participant view takes it (below).
         if cops_ready && !focus.is_empty() && next.pool.is_some() {
-            let mut placed = next.slot_candidates(&world, focus, random[0]);
+            // Dispatch scans the opening free list before it retires officers.
+            // Any slots appended to `next` by those retirements wait one update.
+            let mut placed = self.slot_candidates(&world, focus, random[0]);
             placed.retain(|(_, slot, _)| next.has_cop_vehicle(*slot, police));
             let room = MAX_CARS.saturating_sub(next.cars.len() + next.stowed.len());
             let taken: BTreeSet<usize> = placed.iter().take(room).map(|p| p.0).collect();
@@ -984,7 +986,7 @@ impl Population {
             && !focus.is_empty()
             && let Some(mode) = next.instance.as_ref().map(|pool| pool.mode)
         {
-            let mut forced = next.instance_candidates(&world, focus, random[0]);
+            let mut forced = self.instance_candidates(&world, focus, random[0]);
             forced.retain(|(index, _)| {
                 next.has_cop_vehicle(
                     Slot::Instance {

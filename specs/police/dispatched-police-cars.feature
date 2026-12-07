@@ -26,3 +26,12 @@ Feature: Cars assigned to police officers
     Given the time trial requests a patrol while the server is busy sending car models
     When there is room to send the patrol car
     Then one officer arrives on the requested route without the racer requesting the patrol again
+
+  # Server: crates/server/src/traffic_content/population.rs::Population::advance_with_models
+  # Evidence [TRACED]: dispatch checks open spots before removing officers from the world.
+  @PUR-CAR-MODEL-004
+  Scenario: A replacement officer takes a parking spot on the next dispatch update
+    Given a patrol officer is due to leave and their parking spot is clear of the racer
+    When dispatch removes the officer
+    Then the spot stays empty for the rest of that update
+    And a different officer arrives at that spot on the next update

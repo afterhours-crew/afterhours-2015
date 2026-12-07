@@ -1647,6 +1647,57 @@ fn a_gone_cops_slot_goes_to_the_end_of_the_free_list() {
     assert_eq!(free_slots(&p), [point(0), point(1), point(2), point(3)]);
 }
 
+// Executes: PUR-CAR-MODEL-004
+// Spec: PUR-CAR-MODEL-004
+// Spec: PUR-DSP-GONE-008
+#[test]
+fn executes_pur_car_model_004() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/police/dispatched-police-cars.feature"),
+        "PUR-CAR-MODEL-004",
+        &[
+            "Given a patrol officer is due to leave and their parking spot is clear of the racer",
+            "When dispatch removes the officer",
+            "Then the spot stays empty for the rest of that update",
+            "Then a different officer arrives at that spot on the next update",
+        ],
+        || {
+            let (mut population, mut world, traffic) = cop_fixture(1);
+            let mut slots = constructed_slots();
+            let district = &mut Arc::make_mut(&mut slots).districts[0];
+            district.patrols.clear();
+            district.points = vec![district.points[3].clone()];
+            let parking_position = district.points[0].position;
+            population.set_cop_slots(slots);
+            population.set_traffic_percent(0);
+            population
+                .advance(&mut world, 1, 100, &traffic, input(0, &[focus()]))
+                .unwrap();
+            let [(officer, position, _)] = population.cop_motions()[..] else {
+                panic!("expected one officer in the district");
+            };
+            assert_eq!(position, parking_position);
+            population.set_despawnable([officer].into());
+            let departure = population
+                .advance(&mut world, 1, 100, &traffic, input(50, &[focus()]))
+                .unwrap();
+            assert!(departure.deleted.contains(&officer));
+            assert!(departure.spawned.is_none());
+            assert_eq!(placed(&population), 0);
+
+            let replacement = population
+                .advance(&mut world, 1, 100, &traffic, input(100, &[focus()]))
+                .unwrap();
+            assert!(replacement.spawned.is_some());
+            let [(new_officer, position, _)] = population.cop_motions()[..] else {
+                panic!("expected one replacement officer");
+            };
+            assert_ne!(new_officer, officer);
+            assert_eq!(position, parking_position);
+        },
+    );
+}
+
 /// Lane-tt020b (TRACED 0x14460dc60 -> 0x1446056e0, spawn loop 0x144618160;
 /// research note §11.50): an event instance's own dispatch manager holds
 /// its patrols on a free list of its own. A patrol with AutoSpawn false
@@ -1937,6 +1988,15 @@ fn an_auto_spawn_instance_patrol_takes_its_first_sample_outside_every_view() {
         .map(|s| s.pose.position)
         .or_else(|| p.cop_motions().first().map(|m| m.1));
     assert_eq!(at, Some([1000., 0., 0.]));
+    let officer = p.cops()[0];
+    p.set_despawnable([officer].into());
+    p.advance(&mut world, 1, 100, &c, input(100, &[focus()]))
+        .unwrap();
+    assert_eq!(placed(&p), 0);
+    p.advance(&mut world, 1, 100, &c, input(150, &[focus()]))
+        .unwrap();
+    assert_eq!(placed(&p), 1);
+    assert_ne!(p.cops()[0], officer);
 }
 
 // Executes: AI-LIM-001
