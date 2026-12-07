@@ -20,15 +20,20 @@ import datetime
 import hashlib
 import pathlib
 import re
+import subprocess
 import sys
 
 STATUS = re.compile(r"^# Status: (DRAFT \(not approved\)|APPROVED (\d{4}-\d{2}-\d{2}) ([0-9a-f]{16}))$")
 ID = re.compile(r"^[A-Z][A-Z0-9]*(-[A-Z0-9]+)+-\d{3}$")
 LABELS = {"TRACED", "OBSERVED", "INFERRED", "CONSTRUCTED"}
-EVIDENCE = re.compile(r"^\s*# Evidence \[([A-Z, ]+)\]:")
-CITE = re.compile(r"^\s*// Spec: (\S+?)(?: \((partly)(?:: .*)?\))?\s*$")
+EVIDENCE = re.compile(r"^\s*# Evidence \[([A-Z, ]+)\]:\s*\S")
+SCENARIO = re.compile(r"^\s*Scenario( Outline)?:")
+TABLE_CELL = re.compile(r"((?:\\.|[^|\\])*)\|")
+PLACEHOLDER = re.compile(r"<([^\s<>][^<>\n]*?)>")
+CITE = re.compile(r"^\s*// Spec: (\S+?)(?: \((partly): [^\s)].*\))?\s*$")
 TEST_ATTR = re.compile(r"^\s*#\[(\w+::)*test\b")
 FN = re.compile(r"^\s*(pub(\(\w+\))? )?(async )?fn (\w+)")
+COMMENT_DELIMITER = re.compile(r"/\*|\*/")
 
 
 def fingerprint(date, text):
@@ -37,21 +42,72 @@ def fingerprint(date, text):
     return hashlib.sha256((date + "\n" + body).encode()).hexdigest()[:16]
 
 
-def read_spec(path, rel, errors):
+def check_examples(body, outline, title, where, errors):
+    """Validate each Examples table and return the scenario steps before it."""
+    starts = [i for i, line in enumerate(body) if line.startswith("Examples:")]
+    if not starts:
+        if outline:
+            errors.append(f"{where} Scenario Outline needs Examples:")
+        return body
+    steps = body[:starts[0]]
+    if not outline:
+        errors.append(f"{where} Examples: belongs to a Scenario Outline")
+        return steps
+    required = set(PLACEHOLDER.findall("\n".join([title, *steps])))
+    for start, end in zip(starts, starts[1:] + [len(body)]):
+        table = body[start + 1:end]
+        if len(table) < 2:
+            errors.append(f"{where} each Examples: needs a header and at least one row")
+            continue
+        columns = []
+        for i, line in enumerate(table):
+            # A Gherkin table can escape a pipe inside a cell.
+            raw = TABLE_CELL.findall(line[1:])
+            if not raw or "|" + "".join(cell + "|" for cell in raw) != line:
+                errors.append(f"{where} expected a pipe-delimited row in Examples: {line}")
+                break
+            cells = [cell.strip() for cell in raw]
+            if i == 0:
+                columns = cells
+                if "" in columns:
+                    errors.append(f"{where} empty column name in Examples:")
+                if len(set(columns)) != len(columns):
+                    errors.append(f"{where} duplicate column name in Examples:")
+                for missing in sorted(required.difference(columns)):
+                    errors.append(f"{where} Examples: has no column for <{missing}>")
+            elif len(cells) != len(columns):
+                errors.append(f"{where} expected {len(columns)} cells in Examples: {line}")
+            elif "" in cells:
+                errors.append(f"{where} empty example value in {line}")
+    return steps
+
+
+def parse_spec(text, rel, errors):
     """Return (status, {id: title}) for one feature file."""
-    text = path.read_text()
     lines = text.split("\n")
     status = STATUS.match(lines[0])
     if not status:
         errors.append(f"{rel}:1 first line must be '# Status: DRAFT (not approved)' or '# Status: APPROVED <date> <hash>'")
-    elif status.group(2) and status.group(3) != fingerprint(status.group(2), text):
-        errors.append(f"{rel} changed after it was approved: ask the owner (do not re-stamp it yourself)")
+    elif status.group(2):
+        try:
+            datetime.date.fromisoformat(status.group(2))
+        except ValueError:
+            errors.append(f"{rel}:1 invalid approval date {status.group(2)}")
+        if status.group(3) != fingerprint(status.group(2), text):
+            errors.append(f"{rel} changed after it was approved: ask the owner (do not re-stamp it yourself)")
+    if len([line for line in lines if re.fullmatch(r"\s*Feature:\s*\S.*", line)]) != 1:
+        errors.append(f"{rel}: expected one named Feature")
     scenarios = {}
     for i, line in enumerate(lines):
-        if not re.match(r"^\s*Scenario( Outline)?:", line):
+        if line.lstrip().startswith("@") and (i + 1 == len(lines) or not SCENARIO.match(lines[i + 1])):
+            errors.append(f"{rel}:{i + 1} tag must immediately precede a scenario")
+        heading = SCENARIO.match(line)
+        if not heading:
             continue
         where = f"{rel}:{i + 1}"
         title = line.split(":", 1)[1].strip()
+        if not title:
+            errors.append(f"{where} needs a scenario title")
         tags = lines[i - 1].split() if i and lines[i - 1].strip().startswith("@") else []
         if len(tags) != 1 or not ID.match(tags[0][1:]):
             errors.append(f"{where} needs exactly one tag above it, its ID (like @PUR-ESC-003)")
@@ -67,13 +123,17 @@ def read_spec(path, rel, errors):
             errors.append(f"{where} {sid} needs one '# Evidence [LABEL]:' comment directly above its tag")
         elif not {x.strip() for x in labels[0].split(",")} <= LABELS:
             errors.append(f"{where} {sid} evidence label must be of {', '.join(sorted(LABELS))}")
-        steps = []
-        for step in lines[i + 1:]:
-            if not step.strip() or step.strip().startswith(("#", "@", "Scenario")):
+        body = []
+        for j in range(i + 1, len(lines)):
+            step = lines[j].strip()
+            if step.startswith("@") or SCENARIO.match(step):
                 break
-            steps.append(step.strip())
-        if not any(s.startswith("Then ") for s in steps):
-            errors.append(f"{where} {sid} has no Then")
+            if step and not step.startswith("#"):
+                body.append(step)
+        steps = check_examples(body, heading.group(1), title, f"{where} {sid}", errors)
+        for keyword in ("When", "Then"):
+            if not any(s.startswith(keyword + " ") for s in steps):
+                errors.append(f"{where} {sid} has no {keyword}")
         if sid in scenarios:
             errors.append(f"{where} {sid} is used twice")
         scenarios[sid] = title
@@ -87,15 +147,27 @@ def read_tests(root, errors):
     cites, total, citing = {}, 0, 0
     for path in sorted((root / "crates").rglob("*.rs")):
         rel = path.relative_to(root)
-        pending, is_test = [], False
+        pending, is_test, comment_depth = [], False, 0
         for n, line in enumerate(path.read_text(errors="replace").split("\n"), 1):
+            # Rust permits doc comments, including nested block comments, after #[test].
+            while is_test and (comment_depth or line.lstrip().startswith("/*")):
+                marker = COMMENT_DELIMITER.search(line)
+                if marker is None:
+                    line = ""
+                    break
+                comment_depth += 1 if marker[0] == "/*" else -1
+                line = line[marker.end():]
             m = CITE.match(line)
             if m:
+                if any(sid == m.group(1) for sid, _, _ in pending):
+                    errors.append(f"{rel}:{n} repeats a scenario on the same test")
                 pending.append((m.group(1), m.group(2), n))
             elif line.strip().startswith("// Spec:"):
                 errors.append(f"{rel}:{n} write '// Spec: ID' or '// Spec: ID (partly: what is not asserted)'")
             elif TEST_ATTR.match(line):
                 is_test = True
+            elif is_test and (not line.strip() or line.lstrip().startswith("//")):
+                continue
             elif FN.match(line):
                 if pending and not is_test:
                     errors.append(f"{rel}:{pending[0][2]} '// Spec:' must sit above a test")
@@ -105,10 +177,40 @@ def read_tests(root, errors):
                     for sid, partly, _ in pending:
                         cites.setdefault(sid, {"full": 0, "partly": 0, "at": f"{rel}:{n}"})["partly" if partly else "full"] += 1
                 pending, is_test = [], False
+            elif (pending or is_test) and not line.lstrip().startswith("#["):
+                if pending:
+                    errors.append(f"{rel}:{pending[0][2]} '// Spec:' must sit above a test")
+                pending, is_test = [], False
+        if pending:
+            errors.append(f"{rel}:{pending[0][2]} '// Spec:' must sit above a test")
     return cites, total, citing
 
 
-def check(root, verbose=False, out=print):
+def check_approved_paths(root, base, errors):
+    """A fingerprint in a file cannot detect deleting that file or replacing its status with DRAFT."""
+    def git(*args):
+        return subprocess.run(["git", "-C", root, *args], capture_output=True, check=True).stdout
+
+    try:
+        commit = git("rev-parse", "--verify", "--end-of-options", base + "^{commit}").decode().strip()
+        names = git("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", commit, "--", "specs/")
+        for raw in names.split(b"\0"):
+            if not raw.endswith(b".feature"):
+                continue
+            name = raw.decode()
+            # Added files have no previous status; only compare paths that existed at the base.
+            if not git("ls-tree", "-z", commit, "--", name):
+                continue
+            old = git("show", f"{commit}:{name}").split(b"\n", 1)[0]
+            if old.startswith(b"# Status: APPROVED "):
+                path = root / name
+                if not path.is_file() or not path.read_bytes().startswith(b"# Status: APPROVED "):
+                    errors.append(f"{name} was approved at {base} and has been removed or returned to draft")
+    except (OSError, UnicodeError, subprocess.CalledProcessError) as e:
+        errors.append(f"could not compare approvals against {base}: {e}")
+
+
+def check(root, verbose=False, out=print, base=None):
     errors, owner = [], {}
     specs = root / "specs"
     features = sorted(specs.rglob("*.feature")) if specs.is_dir() else []
@@ -117,13 +219,15 @@ def check(root, verbose=False, out=print):
     report = []
     for path in features:
         rel = path.relative_to(root)
-        status, scenarios = read_spec(path, rel, errors)
+        status, scenarios = parse_spec(path.read_text(), rel, errors)
         for sid in scenarios:
             if sid in owner:
                 errors.append(f"{rel} {sid} is also in {owner[sid]}")
             owner[sid] = rel
         report.append((rel, status, scenarios))
     cites, total, citing = read_tests(root, errors)
+    if base is not None:
+        check_approved_paths(root, base, errors)
     for sid, c in sorted(cites.items()):
         if sid not in owner:
             errors.append(f"{c['at']} cites {sid}, which no spec has")
@@ -153,7 +257,14 @@ def stamp(path, date):
     text = path.read_text()
     if not STATUS.match(text.split("\n", 1)[0]):
         sys.exit(f"{path}: no status line")
-    path.write_text(f"# Status: APPROVED {date} {fingerprint(date, text)}\n" + text.split("\n", 1)[1])
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+        sys.exit(f"{path}: approval date must be YYYY-MM-DD")
+    candidate = f"# Status: APPROVED {date} {fingerprint(date, text)}\n" + text.partition("\n")[2]
+    errors = []
+    parse_spec(candidate, path, errors)
+    if errors:
+        sys.exit("\n".join(errors))
+    path.write_text(candidate)
     print(f"{path}: stamped APPROVED {date}. This is only valid if the owner approved this exact file.")
 
 
@@ -161,13 +272,15 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--root", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2])
     p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("--base", help="compare approved paths with this Git revision (default: HEAD in the server checkout)")
     p.add_argument("--stamp", type=pathlib.Path, metavar="FILE")
     p.add_argument("--date", default=datetime.date.today().isoformat())
     a = p.parse_args()
     if a.stamp:
         stamp(a.stamp, a.date)
         return 0
-    return 1 if check(a.root, a.verbose) else 0
+    base = a.base or ("HEAD" if (a.root / ".git").exists() else None)
+    return 1 if check(a.root, a.verbose, base=base) else 0
 
 
 if __name__ == "__main__":

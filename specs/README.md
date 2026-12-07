@@ -19,7 +19,7 @@ code happens to do.
 3. **An approved file is never edited.** Not to fix it, not to add to it, not
    to make a test pass, not to make something faster. If it looks wrong or is
    missing a behaviour, write a proposal (below) and ask the owner.
-4. **A draft binds nobody.** A file whose first line says `DRAFT` is a
+4. **A draft binds nobody.** A file whose first line says `# Status: DRAFT (not approved)` is a
    proposal waiting for the owner. Do not bend code or tests to a draft; until
    it is approved, the evidence in the research notes governs, as before.
 5. **Read the spec of a feature before you work on it.** Code may be improved
@@ -55,7 +55,11 @@ Feature: Police pursuit - sight, escape and cooldown
   250 m; never "a short time" or "nearby"). Every *Then* must be able to fail.
 - **Plain words.** Someone who does not program can read the steps. Wire and
   code terms belong in the evidence comment.
-- **ID**: one tag, `@AREA-GROUP-number`, never changed and never reused.
+- **ID**: one tag, `@AREA-GROUP-number`, directly above its scenario, never
+  changed and never reused.
+- A **Scenario Outline** uses an `Examples:` table. Name each column once.
+  Bind every `<placeholder>` in the title and steps. Give at least one row
+  with a value for each column. Each additional examples table follows the same rules.
 - **Evidence**: one comment directly above the tag saying where the behaviour
   comes from (client address, official capture and rows, game content, research
   record), with its label: `TRACED` (read from the client's code), `OBSERVED`
@@ -88,9 +92,18 @@ uv run --offline tools/specs/check_specs.py        # add -v to list unproven sce
 ```
 
 It fails on a malformed file, a duplicate ID, a test citing an ID that does
-not exist, and an approved file that changed after approval. It prints, per
+not exist, and an approved file that changed after approval. It checks Git
+for an approved file deleted or returned to draft. Locally it compares with
+`HEAD`; pass `--base <commit>` to check a whole branch. CI compares with the
+pull request base or the previous pushed commit. For manual runs and new
+branches it uses the common ancestor with the default branch. If that is the
+current commit, it uses its parent when one exists. It prints, per
 feature, how many scenarios are proven, partly proven and unproven. Run it
-before you hand work over: `errors: 0`. It cannot judge whether a scenario is
+before you hand work over: `errors: 0`. The same check and its own tests run in CI.
+Coverage counts citations in Rust test source. A full citation means a reviewer
+found that the assertions cover the whole scenario, including every example.
+It does not record that the test ran with its required fixtures, or that a
+replay passed. The checker cannot judge whether a scenario is
 true or whether a test really asserts it; that is review. It also cannot tell
 who stamped a file: `git log -p -- specs/` shows every stamp, and each one must
 be one the owner gave.
@@ -105,5 +118,6 @@ be one the owner gave.
 - **Approval:** when the owner approves in chat, apply the approved change (if
   any) exactly, then stamp the file:
   `uv run --offline tools/specs/check_specs.py --stamp specs/<area>/<feature>.feature`.
+  The command validates the approval date and feature structure before writing.
   The stamp records the date and a fingerprint of the file, so any later edit
   is caught. Never stamp on anything but the owner's word for that file.

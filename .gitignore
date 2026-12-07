@@ -3,6 +3,7 @@
 /runtime/
 /artifacts/
 /cargo-home/
+__pycache__/
 *.log
 *.db
 *.db-*
