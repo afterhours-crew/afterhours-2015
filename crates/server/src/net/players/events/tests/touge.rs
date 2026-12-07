@@ -1273,3 +1273,136 @@ fn a_touge_without_progress_for_80_s_ends_as_a_dnf() {
         (22, 90, 5)
     );
 }
+fn spec_touge(id: &str, human: i32, opponents: Vec<i32>) -> Touge {
+    let mut installed = installed().expect("requires the installed Touge event");
+    let prepared = installed.prepare(&[id]);
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = Arc::new(
+        prepared
+            .scoring(crate::scoring::Content::new(installed.scoring.clone()).unwrap())
+            .unwrap(),
+    );
+    race_touge(
+        &world,
+        touge_content(&prepared, id),
+        scoring,
+        &DriftScores { human, opponents },
+    )
+}
+
+// Executes: EVT-TOU-002
+// Spec: EVT-TOU-002
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_evt_tou_002() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/events/touge.feature"
+        )),
+        "EVT-TOU-002",
+        || {
+            spec_touge(
+                "gameplay/gamemodes/touge_014_pres",
+                733_617,
+                vec![35_599, 277_533, 280_142, 41_916, 300_837, 278_638, 276_095],
+            )
+        },
+        |t, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the driver has the highest banked score but is still racing their Touge route",
+                ) => {
+                    assert!(t.h.race().finish.is_none());
+                    assert_eq!(t.members.len(), 7);
+                }
+                ("When", "one opponent reaches the line before the driver") => {
+                    let (opponent, car) = t.members[6];
+                    let delivered = t.cross_all(car);
+                    let calls = sent(&t.h, &delivered);
+                    assert!(calls.contains(&Sent::Call(t.gm(Gm::Holding), 0, Some(opponent))));
+                    assert!(t.h.race().logics.contains_key(&Logic::Score));
+                }
+                (
+                    "Then",
+                    "at the end of the holding timer the driver finishes first on score without crossing the line",
+                ) => {
+                    t.run_out_timer();
+                    let finish = t.h.race().finish.unwrap();
+                    assert_eq!(
+                        (finish.position, finish.score, finish.participants),
+                        (1, Some(733_617), 8)
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
+// Executes: EVT-QUIT-003
+// Spec: EVT-QUIT-003
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_evt_quit_003() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/events/leaving-timeout-crash.feature"
+        )),
+        "EVT-QUIT-003",
+        || {
+            (
+                spec_touge(
+                    "gameplay/gamemodes/touge_014_nar",
+                    0,
+                    vec![29_091, 23_965, 21_293, 4_148],
+                ),
+                0,
+            )
+        },
+        |(t, last_progress), keyword, instruction| {
+            match (keyword, instruction) {
+                ("Given", "the driver crosses a checkpoint during an active touge") => {
+                    let start = t.h.race().start.unwrap();
+                    let crossing = vehicle_crossing(&t.h, t.h.car, 0, start + 5.);
+                    step(&mut t.h, vec![crossing], &mut t.run, &mut t.now);
+                    *last_progress = t.now;
+                }
+                ("When", "the driver goes eighty seconds without another checkpoint") => {
+                    t.now = *last_progress + 79_800;
+                    step(&mut t.h, vec![], &mut t.run, &mut t.now);
+                    assert_eq!(t.h.race().exit, None);
+                    assert!(t.h.race().holding.is_none());
+                }
+                (
+                    "Then",
+                    "the server ends the attempt through the DNF state without a finish award",
+                ) => {
+                    step(&mut t.h, vec![], &mut t.run, &mut t.now);
+                    assert_eq!(t.h.race().exit, Some(Exit::TimedOut));
+                    let final_tick = step(&mut t.h, vec![], &mut t.run, &mut t.now);
+                    let calls = sent(&t.h, &final_tick);
+                    assert!(calls.contains(&Sent::Call(
+                        t.gm(Gm::DnfState),
+                        0,
+                        Some(t.h.participant)
+                    )));
+                    assert!(calls.contains(&Sent::Call(t.gm(Gm::Final), 0, Some(t.h.participant))));
+                    assert!(
+                        t.h.listener
+                            .scoring_state
+                            .pending_awards
+                            .iter()
+                            .all(|award| award.event.is_none())
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

@@ -2441,3 +2441,224 @@ fn a_drag_burnout_leaving_its_lane_after_half_a_second_completes() {
     assert_eq!(run.calls[at + 1], (134, 0), "{:?}", run.calls);
     assert!(check_logics(&h).is_some());
 }
+
+// Executes: EVT-SPR-001
+// Spec: EVT-SPR-001
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_evt_spr_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/events/sprint-and-circuit.feature"
+        )),
+        "EVT-SPR-001",
+        || {
+            (
+                installed().expect("requires the installed event catalog"),
+                Vec::new(),
+            )
+        },
+        |(installed, checks), keyword, step| {
+            match (keyword, step) {
+                ("Given", "the driver can enter the installed sprint and circuit routes") => {
+                    assert!(
+                        !installed
+                            .family(event_logic::request::SPRINT_MODE)
+                            .is_empty()
+                    );
+                    assert!(
+                        !installed
+                            .family(event_logic::request::CIRCUIT_MODE)
+                            .is_empty()
+                    );
+                }
+                (
+                    "When",
+                    "the driver crosses the checkpoints of each route in order through its final lap",
+                ) => {
+                    for family in [
+                        event_logic::request::SPRINT_MODE,
+                        event_logic::request::CIRCUIT_MODE,
+                    ] {
+                        let ids = installed.family(family);
+                        let prepared =
+                            installed.prepare(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+                        assert!(prepared.refused().is_empty());
+                        assert_eq!(prepared.contents().count(), ids.len());
+                        let world = world(installed, &prepared);
+                        for content in prepared.contents() {
+                            let course = &content.event().game_mode;
+                            let expected = course.checkpoints.len() * usize::from(course.laps);
+                            assert!(expected > 0);
+                            let result = drive(&world, Arc::new(content.clone()));
+                            checks.push((expected, result));
+                        }
+                    }
+                }
+                (
+                    "Then",
+                    "the server reports each checkpoint and lap in sequence and credits one finish per completed route",
+                ) => {
+                    for (expected, run) in checks.iter() {
+                        assert_eq!(run.crossings, *expected);
+                        assert_eq!(run.position, Some(1));
+                        assert_eq!(run.credits, 1);
+                        assert!(run.race_ms.unwrap() > 0);
+                    }
+                    assert!(!checks.is_empty());
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
+// Executes: EVT-DRF-001
+// Spec: EVT-DRF-001
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_evt_drf_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/events/drift-trials-and-contests.feature"
+        )),
+        "EVT-DRF-001",
+        || {
+            (
+                installed().expect("requires the installed drift catalog"),
+                Vec::new(),
+            )
+        },
+        |(installed, results), keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "a drift trial defines a score target and passed and failed reward tiers",
+                ) => {
+                    assert!(
+                        installed
+                            .family(event_logic::request::DRIFT_TRIAL_MODE)
+                            .iter()
+                            .any(|id| id == "gameplay/gamemodes/drifttrial_023_nar")
+                    );
+                }
+                (
+                    "When",
+                    "the driver finishes with a score just below the target or exactly on it",
+                ) => {
+                    let prepared = installed.prepare(&["gameplay/gamemodes/drifttrial_023_nar"]);
+                    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+                    let world = world(installed, &sprint);
+                    let scoring = scoring_for(installed, &prepared);
+                    let trial = prepared.contents().next().unwrap();
+                    let e = trial.event();
+                    let target = e.game_mode.target_score.unwrap() as i32;
+                    for (score, passed) in [(target - 1, false), (target, true)] {
+                        let run = drive_drift(
+                            &world,
+                            Arc::new(trial.clone()),
+                            scoring.clone(),
+                            &DriftScores {
+                                human: score,
+                                opponents: vec![0; e.ai.spawns.len()],
+                            },
+                            None,
+                            None,
+                        );
+                        let expected = if passed {
+                            (e.rewards.cash, e.rewards.rep)
+                        } else {
+                            (e.failed_cash.unwrap(), e.failed_rep.unwrap())
+                        };
+                        results.push((score, expected, run));
+                    }
+                }
+                (
+                    "Then",
+                    "the server reports the banked score and pays the failed tier below target and the passed tier at target",
+                ) => {
+                    assert_ne!(results[0].1, results[1].1);
+                    for (score, (cash, rep), run) in results {
+                        assert_eq!(run.score, Some(*score));
+                        assert_eq!(run.cash, Some(*cash as u32));
+                        assert_eq!(run.rep, Some(*rep));
+                    }
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
+// Executes: EVT-DRF-002
+// Spec: EVT-DRF-002
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_evt_drf_002() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/events/drift-trials-and-contests.feature"
+        )),
+        "EVT-DRF-002",
+        || {
+            (
+                installed().expect("requires the installed drift contest"),
+                Vec::new(),
+            )
+        },
+        |(installed, results), keyword, step| {
+            match (keyword, step) {
+                ("Given", "a timed drift contest has the driver and three opponents") => {
+                    let prepared = installed.prepare(&["gameplay/gamemodes/driftcontest_029_nar"]);
+                    let event = prepared.contents().next().unwrap().event();
+                    assert_eq!(event.ai.spawns.len(), 3);
+                    assert!(event.game_mode.event_time.unwrap() > 0.);
+                }
+                (
+                    "When",
+                    "the contest timer expires with the driver scoring above everyone or below everyone",
+                ) => {
+                    let prepared = installed.prepare(&["gameplay/gamemodes/driftcontest_029_nar"]);
+                    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+                    let world = world(installed, &sprint);
+                    let scoring = scoring_for(installed, &prepared);
+                    let contest = prepared.contents().next().unwrap();
+                    for human in [52_970, 107] {
+                        let scores = DriftScores {
+                            human,
+                            opponents: vec![17_848, 16_822, 9_000],
+                        };
+                        results.push(drive_drift(
+                            &world,
+                            Arc::new(contest.clone()),
+                            scoring.clone(),
+                            &scores,
+                            None,
+                            None,
+                        ));
+                    }
+                }
+                (
+                    "Then",
+                    "the server reports first or fourth place respectively and grants the corresponding cash and event REP",
+                ) => {
+                    assert_eq!(
+                        (results[0].position, results[0].cash, results[0].rep),
+                        (Some(1), Some(4000), Some(13500))
+                    );
+                    assert_eq!(
+                        (results[1].position, results[1].cash, results[1].rep),
+                        (Some(4), Some(500), Some(1500))
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

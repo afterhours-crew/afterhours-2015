@@ -1165,3 +1165,61 @@ fn countdown_calls_never_leave_ahead_of_the_countdown_frame_behind_a_backlog() {
     assert_eq!(host.rpc_progress(), (published_before + calls.len(), 0));
     assert_eq!(host.replication_progress().1, 0);
 }
+
+// Executes: EVT-START-001
+// Spec: EVT-START-001
+#[test]
+fn executes_evt_start_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/events/start-sequence.feature"
+        )),
+        "EVT-START-001",
+        || (Harness::new(), 0, 0),
+        |(h, intro, countdown), keyword, step| {
+            match (keyword, step) {
+                ("Given", "the driver has accepted a road race and its intro is playing") => {
+                    *intro = intro_played(h);
+                    assert!(h.world().get(*intro).is_some());
+                }
+                ("When", "the client completes the intro sequence") => {
+                    let frame = h.run(3100, vec![h.completed(*intro)]);
+                    *countdown = h.race().sequence.unwrap().1;
+                    assert!(frame.deleted().contains(intro));
+                }
+                (
+                    "Then",
+                    "the server creates the countdown for the human driver before the race begins",
+                ) => {
+                    assert_eq!(h.race().phase, Phase::Countdown);
+                    assert_eq!(
+                        initial_root(&h.world().get(*countdown).unwrap().initial),
+                        Some((1, vec![h.participant], true))
+                    );
+                }
+                ("When", "the client completes the countdown and the race clock starts") => {
+                    assert_eq!(
+                        h.run(3150, vec![h.completed(*countdown)]).deleted(),
+                        [*countdown]
+                    );
+                    let start = h.run(3200, vec![]);
+                    assert!(!start.calls().is_empty());
+                }
+                (
+                    "Then",
+                    "the server is racing and a repeated countdown completion cannot start a second race",
+                ) => {
+                    assert_eq!(h.race().phase, Phase::Racing);
+                    let clock = h.race().start.unwrap();
+                    let repeat = h.run(3250, vec![h.completed(*countdown)]);
+                    assert!(repeat.deleted().is_empty() && repeat.rpcs.is_empty());
+                    assert!(h.run(3400, vec![]).calls().is_empty());
+                    assert_eq!(h.race().start, Some(clock));
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

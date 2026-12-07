@@ -459,3 +459,69 @@ fn retired_participants_report_inertly_until_reactivated_and_retirement_is_bound
     assert!(a.retired.contains(&10));
     assert!(a.retired.contains(&(9 + MAX_PARTICIPANTS as u16)));
 }
+
+// Executes: FRM-VOL-001
+// Spec: FRM-VOL-001
+#[test]
+fn executes_frm_vol_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/freeroam/world-volumes.feature"
+        )),
+        "FRM-VOL-001",
+        || bound(2),
+        |(activation, scene, _), keyword, step| {
+            match (keyword, step) {
+                ("Given", "the server has subscribed two drivers to the same world volume") => {
+                    for player in [7, 8] {
+                        activation.set(player, true, 10, |_| true).unwrap();
+                    }
+                }
+                ("When", "one driver reports entering, enters again, then reports leaving") => {
+                    for (method, at, inside, changed) in [
+                        (2, 12.5, true, true),
+                        (2, 12.5, true, false),
+                        (3, 13., false, true),
+                    ] {
+                        let report = activation
+                            .receive(client(scene.id, 7, 3, method, Some(at), 0).span(), |p| {
+                                p == 7
+                            })
+                            .unwrap();
+                        assert!(
+                            matches!(report, Some(Report::Crossing { inside: i, changed: c, .. }) if i == inside && c == changed)
+                        );
+                    }
+                }
+                ("Then", "a late entry leaves that driver outside the volume") => {
+                    let report = activation
+                        .receive(client(scene.id, 7, 3, 2, Some(12.5), 0).span(), |p| p == 7)
+                        .unwrap();
+                    assert!(matches!(
+                        report,
+                        Some(Report::Crossing { changed: false, .. })
+                    ));
+                    assert_eq!(
+                        activation.members[&7].observations[&(scene.id, 3)],
+                        (13., false)
+                    );
+                }
+                (
+                    "Then",
+                    "an entry naming the other driver is rejected and leaves their membership untouched",
+                ) => {
+                    let original = activation.clone();
+                    assert_eq!(
+                        activation
+                            .receive(client(scene.id, 8, 3, 2, Some(14.), 0).span(), |p| p == 7),
+                        Err(Error::UnknownObject)
+                    );
+                    assert_eq!(*activation, original);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

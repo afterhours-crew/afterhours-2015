@@ -1795,3 +1795,110 @@ fn executes_riv_pop_001() {
         },
     );
 }
+
+// Executes: RIV-DEL-001
+// Spec: RIV-DEL-001
+#[test]
+fn executes_riv_del_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/rivals/hand-over-and-map-dots.feature"
+        )),
+        "RIV-DEL-001",
+        || (far_fixture(), 0, 0),
+        |((population, world, registry), participant, car), keyword, step| {
+            match (keyword, step) {
+                ("Given", "a host-driven rival is on the map outside delegation range") => {
+                    let changes = population
+                        .advance(world, registry, 1, 100, input(0, &[focus()]))
+                        .unwrap();
+                    *participant = changes.activated.unwrap().participant;
+                    assert!(changes.spawned.is_none());
+                    assert_eq!(
+                        population.locations(world, 1, 100).unwrap(),
+                        [(*participant, [1000., 0., 2.])]
+                    );
+                }
+                ("When", "a driver comes within 790 metres of the rival") => {
+                    for (distance, expected) in [(791., false), (790., true)] {
+                        let (mut probe, mut remote, mut meshes) = far_fixture();
+                        let driver = Focus {
+                            id: 2,
+                            position: [1000. - distance, 0., 2.],
+                        };
+                        let changes = probe
+                            .advance(
+                                &mut remote,
+                                &mut meshes,
+                                1,
+                                100,
+                                input(0, &[focus(), driver]),
+                            )
+                            .unwrap();
+                        assert!(changes.activated.is_some());
+                        assert_eq!(changes.spawned.is_some(), expected, "{distance} metres");
+                    }
+                    let near = population
+                        .advance(world, registry, 1, 100, input(10_000, &[focus()]))
+                        .unwrap()
+                        .spawned
+                        .unwrap();
+                    assert_eq!(near.participant, *participant);
+                    *car = near.vehicle;
+                }
+                (
+                    "Then",
+                    "the driver gets a moving car for that same rival and its map location follows the car",
+                ) => {
+                    assert_eq!(
+                        population.delegated(world, 1, 100).get(car),
+                        Some(&RIVAL_KEY_START)
+                    );
+                    let motion = world
+                        .ai_vehicle_physics(1, 100, RIVAL_KEY_START)
+                        .unwrap()
+                        .decode([0.; 3])
+                        .unwrap();
+                    assert!((motion.velocity[0] + WANDER_SPEED).abs() <= 1. / 32.);
+                    place(world, RIVAL_KEY_START, [-800., 1., 0.], [-20., 0., 0.]);
+                    let changes = population
+                        .advance(world, registry, 1, 100, input(10001, &[focus()]))
+                        .unwrap();
+                    assert!(changes.deleted.is_empty());
+                    assert_eq!(
+                        population.locations(world, 1, 100).unwrap(),
+                        [(*participant, [-800., 1., 0.])]
+                    );
+                }
+                ("When", "the car moves beyond 800 metres from the driver") => {
+                    place(world, RIVAL_KEY_START, [-801., 0., 2.], [-20., 0., 0.]);
+                    let changes = population
+                        .advance(world, registry, 1, 100, input(10002, &[focus()]))
+                        .unwrap();
+                    assert!(
+                        changes.deleted.contains(car) && !changes.deleted.contains(participant)
+                    );
+                }
+                (
+                    "Then",
+                    "the host continues the same rival along the road from the last reported car position",
+                ) => {
+                    assert!(population.delegated(world, 1, 100).is_empty());
+                    assert_eq!(
+                        population.locations(world, 1, 100).unwrap(),
+                        [(*participant, [-801., 0., 2.])]
+                    );
+                    population
+                        .advance(world, registry, 1, 100, input(12002, &[focus()]))
+                        .unwrap();
+                    let locations = population.locations(world, 1, 100).unwrap();
+                    assert_eq!(locations[0].0, *participant);
+                    assert!((locations[0].1[0] - (-801. - 2. * WANDER_SPEED)).abs() < 0.01);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

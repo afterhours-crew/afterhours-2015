@@ -211,3 +211,62 @@ fn relocation_keeps_the_generator_and_flags() {
     assert_eq!(moved.pose(&graph).unwrap().tangent, [0.0, 0.0, 1.0]);
     assert_eq!(moved.flags, wander.flags);
 }
+
+// Executes: RIV-WAND-001
+// Spec: RIV-WAND-001
+#[test]
+fn executes_riv_wand_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/rivals/wandering.feature"
+        )),
+        "RIV-WAND-001",
+        || (sample(), Vec::new(), Vec::new()),
+        |(graph, straight, ordinary), keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "a rival approaches a junction with a straight road, a turning road and a U-turn",
+                ) => {
+                    assert_eq!(graph.exits(1).unwrap().len(), 3);
+                }
+                (
+                    "When",
+                    "the road guide selects exits with and without the prefer-straight instruction",
+                ) => {
+                    let direction = [1., 0., 0.];
+                    for seed in 1..=128 {
+                        for (prefer, results) in [(true, &mut *straight), (false, &mut *ordinary)] {
+                            let exit = choose_exit(
+                                graph,
+                                1,
+                                direction,
+                                prefer,
+                                &mut NativeRandom::new(seed),
+                            )
+                            .unwrap()
+                            .unwrap();
+                            results.push(exit.lane);
+                        }
+                    }
+                }
+                (
+                    "Then",
+                    "the prefer-straight instruction selects the straight road every time",
+                ) => {
+                    assert_eq!(straight.as_slice(), &[2; 128]);
+                }
+                (
+                    "Then",
+                    "ordinary wandering can use either onward road and excludes the U-turn",
+                ) => {
+                    assert!(ordinary.contains(&1) && ordinary.contains(&2));
+                    assert!(ordinary.iter().all(|lane| [1, 2].contains(lane)));
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

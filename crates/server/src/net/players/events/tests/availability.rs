@@ -419,3 +419,78 @@ fn a_map_trip_retained_area_is_released_when_its_journey_ends_outside_free_roam(
     restart::zone_pass(&mut h, 5600, vec![], &mut sent);
     assert_eq!(start_calls(&sent), 1);
 }
+
+// Executes: EVT-MAP-001
+// Spec: EVT-MAP-001
+#[test]
+fn executes_evt_map_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/events/availability-and-start-areas.feature"
+        )),
+        "EVT-MAP-001",
+        || (setup(), 0, Vec::new()),
+        |(h, prompt, objects), keyword, step| {
+            match (keyword, step) {
+                ("Given", "the driver has not unlocked a story event") => {
+                    let locked = h.run(1000, vec![h.start_crossing(2)]);
+                    assert!(locked.created().is_empty() && locked.rpcs.is_empty());
+                    assert!(!h.listener.event_available(&h.content, h.participant));
+                }
+                (
+                    "When",
+                    "the relevant objective becomes active and the driver enters its start area",
+                ) => {
+                    h.listener.persistent = Some(saved(true, false));
+                    let enabled = h.run(2000, vec![]);
+                    assert_eq!(
+                        enabled
+                            .rpcs
+                            .iter()
+                            .filter(|r| matches!(r, HostRpc::WorldActivation(_)))
+                            .count(),
+                        1
+                    );
+                    assert_eq!(enabled.calls().len(), 3);
+                    assert!(h.run(2100, vec![]).rpcs.is_empty());
+                    h.run(2200, vec![h.start_crossing(2)]);
+                }
+                ("Then", "the server creates the start prompt for that driver") => {
+                    let area = &h.listener.event_state.entries[&h.participant].areas
+                        [&h.content.record_id()];
+                    assert!(area.inside);
+                    *prompt = area.area[1];
+                    objects.extend(area.area.iter().chain(&area.filters).copied());
+                    assert!(h.world().get(*prompt).is_some());
+                }
+                (
+                    "When",
+                    "the objective is completed and the driver tries the old start prompt",
+                ) => {
+                    h.listener.persistent = Some(saved(true, true));
+                    let disabled = h.run(2300, vec![logic(START, *prompt)]);
+                    assert!(objects.iter().all(|id| disabled.deleted().contains(id)));
+                }
+                (
+                    "Then",
+                    "the server withdraws the start area and the old prompt can no longer start a race",
+                ) => {
+                    assert!(!h.listener.event_available(&h.content, h.participant));
+                    assert!(
+                        h.listener.event_state.entries[&h.participant]
+                            .race
+                            .is_none()
+                    );
+                    assert!(
+                        h.run(2400, vec![h.start_crossing(2), logic(START, *prompt)])
+                            .created()
+                            .is_empty()
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

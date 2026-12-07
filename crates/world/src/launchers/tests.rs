@@ -227,3 +227,59 @@ fn static_roles_and_endpoint_bounds_are_strict() {
         );
     }
 }
+
+// Executes: FRM-LAUN-001
+// Spec: FRM-LAUN-001
+#[test]
+fn executes_frm_laun_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/freeroam/launchers.feature"
+        )),
+        "FRM-LAUN-001",
+        || (bound(), None),
+        |(launchers, enabled), keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the server has a bound launcher that has not been enabled for this driver",
+                ) => {
+                    assert_eq!(launchers.enabled_count(), 0);
+                }
+                ("When", "the driver requests that launcher") => {
+                    let Outcome::Enabled(reply) = launchers.receive(request(), |p| p == 9).unwrap()
+                    else {
+                        panic!("no launcher response")
+                    };
+                    *enabled = Some(reply);
+                }
+                (
+                    "Then",
+                    "the server sends the enable reply for that launcher and repeats the reply when asked again",
+                ) => {
+                    let reply = enabled.unwrap();
+                    assert_eq!(reply.encode().unwrap().bytes(), REPLY);
+                    assert_eq!(
+                        launchers.receive(request(), |p| p == 9),
+                        Ok(Outcome::Repeated(reply))
+                    );
+                    assert_eq!(launchers.enabled_count(), 1);
+                }
+                (
+                    "Then",
+                    "a request from a connection that does not own the driver cannot enable the launcher",
+                ) => {
+                    let mut other = bound();
+                    assert_eq!(
+                        other.receive(request(), |_| false),
+                        Err(replication::Error::UnknownObject)
+                    );
+                    assert_eq!(other.enabled_count(), 0);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

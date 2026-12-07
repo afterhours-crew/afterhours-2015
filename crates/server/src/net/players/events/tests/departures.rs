@@ -811,3 +811,48 @@ fn abandon_keeps_the_roaming_racers_cars() {
     );
     assert_eq!(h.listener.ai_focus().unwrap().len(), 1);
 }
+
+// Executes: EVT-QUIT-001
+// Spec: EVT-QUIT-001
+#[test]
+fn executes_evt_quit_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/events/leaving-timeout-crash.feature"
+        )),
+        "EVT-QUIT-001",
+        || (Harness::with(time_trial_content()), 0),
+        |(h, mode), keyword, step| {
+            match (keyword, step) {
+                ("Given", "the driver is racing a solo time trial") => {
+                    h.run(1000, vec![h.start_crossing(2)]);
+                    let prompt = h.listener.event_state.entries[&h.participant].areas
+                        [&h.content.record_id()]
+                        .area[1];
+                    h.run(2000, vec![logic(START, prompt)]);
+                    catalog::race_from_intro(h, 2000);
+                    *mode = h.race().game_mode;
+                    assert!(h.race().ai.is_none());
+                }
+                ("When", "the driver requests to leave before the finish") => {
+                    let leave = h.race().logics[&Logic::Leave];
+                    let mut calls = h.run(5000, vec![logic(LEAVE, leave)]).calls();
+                    calls.extend(h.run(5100, vec![]).calls());
+                    assert!(calls.contains(&(*mode, 0, 1, None)));
+                }
+                (
+                    "Then",
+                    "the server removes the event on the driver’s leave acknowledgement and does not award a finish",
+                ) => {
+                    assert!(h.race().awaiting_leave);
+                    assert!(h.run(5200, vec![h.leave()]).deleted().contains(mode));
+                    assert!(h.world().get(*mode).is_none());
+                    assert!(h.listener.scoring_state.pending_awards.is_empty());
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

@@ -582,3 +582,74 @@ fn route_sampling_excludes_only_the_native_airborne_state() {
     assert_eq!(command.position, [0.; 3]);
     assert_eq!(command.speed, 15.);
 }
+
+// Executes: EVT-QUIT-002
+// Spec: EVT-QUIT-002
+#[test]
+fn executes_evt_quit_002() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/events/leaving-timeout-crash.feature"
+        )),
+        "EVT-QUIT-002",
+        || (setup(), 0, None, None, 0),
+        |(h, mode, opponents, progress, sequence), keyword, step| {
+            match (keyword, step) {
+                ("Given", "a driver is racing with opponents on a checkpoint route") => {
+                    *mode = h.race().game_mode;
+                    *progress = h
+                        .race()
+                        .progress
+                        .as_ref()
+                        .unwrap()
+                        .participant(h.participant)
+                        .cloned();
+                    assert!(progress.is_some());
+                    let field = h
+                        .listener
+                        .event_state
+                        .delegated(&h.listener.players, h.listener.persona);
+                    assert!(!field.is_empty());
+                    *opponents = Some(field);
+                }
+                (
+                    "When",
+                    "the server receives a crash after a grounded position and a later airborne position",
+                ) => {
+                    *sequence = crash(h, 100, 10.).0;
+                }
+                ("Then", "the server resets the car to its last grounded route position") => {
+                    let cmd = complete(h, *sequence).unwrap();
+                    assert_eq!(cmd.position, [1., 0., 0.]);
+                    assert_eq!(cmd.basis[2], [1., 0., 0.]);
+                }
+                (
+                    "Then",
+                    "the driver keeps their checkpoint progress, race and opponents without receiving a finish award",
+                ) => {
+                    assert_eq!(h.race().game_mode, *mode);
+                    assert_eq!(
+                        h.race()
+                            .progress
+                            .as_ref()
+                            .unwrap()
+                            .participant(h.participant),
+                        progress.as_ref()
+                    );
+                    assert_eq!(
+                        Some(
+                            h.listener
+                                .event_state
+                                .delegated(&h.listener.players, h.listener.persona)
+                        ),
+                        *opponents
+                    );
+                    assert!(h.listener.scoring_state.pending_awards.is_empty());
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

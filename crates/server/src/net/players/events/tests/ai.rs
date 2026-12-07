@@ -1240,3 +1240,69 @@ fn a_running_events_opponents_are_soft_chase_racers_until_it_ends() {
         assert!(!racers.contains_key(&member.ids.vehicle), "{racers:?}");
     }
 }
+
+// Executes: EVT-AI-002
+// Spec: EVT-AI-002
+#[test]
+fn executes_evt_ai_002() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/events/opponents.feature"
+        )),
+        "EVT-AI-002",
+        || (harness(), 0, 0),
+        |(h, finished, unfinished), keyword, step| {
+            match (keyword, step) {
+                ("Given", "an event is running with two opponents") => {
+                    race(h);
+                    let m = &h.race().ai.as_ref().unwrap().racers.members;
+                    *finished = m[0].ids.vehicle;
+                    *unfinished = m[1].ids.vehicle;
+                }
+                (
+                    "When",
+                    "one opponent finishes first and the player later departs while the other opponent is still racing",
+                ) => {
+                    h.run(4100, vec![checkpoint(h, *finished, 6, 4.1)]);
+                    h.run(4200, vec![checkpoint(h, *finished, 7, 4.2)]);
+                    h.run(4400, vec![h.checkpoint(6, 4.4)]);
+                    h.run(4500, vec![h.checkpoint(7, 4.5)]);
+                    h.run(4700, vec![]);
+                    let outro = h.race().sequence.unwrap().1;
+                    h.run(4800, vec![logic(OUTRO_READY, outro)]);
+                    h.run(4900, vec![h.completed(outro)]);
+                    h.run(5100, vec![]);
+                    h.run(5200, vec![h.leave()]);
+                }
+                (
+                    "Then",
+                    "the finished opponent joins the roaming population thirty seconds after its own finish and the other joins thirty seconds after departure",
+                ) => {
+                    for (time, first, second) in [
+                        (34_199, false, false),
+                        (34_200, true, false),
+                        (35_199, true, false),
+                        (35_200, true, true),
+                    ] {
+                        h.run(time, vec![]);
+                        let roaming = h.listener.rival_population.as_ref().unwrap().delegated(
+                            &h.listener.players,
+                            HOST_SELECTOR as u8,
+                            100,
+                        );
+                        assert_eq!(
+                            (
+                                roaming.contains_key(finished),
+                                roaming.contains_key(unfinished)
+                            ),
+                            (first, second)
+                        );
+                    }
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

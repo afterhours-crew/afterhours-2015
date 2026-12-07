@@ -2282,3 +2282,69 @@ fn drag_pre_race_anchors_resolve_from_the_authored_graph() {
         Err(Error::Unsupported)
     );
 }
+
+// Executes: EVT-TT-001
+// Spec: EVT-TT-001
+#[test]
+fn executes_evt_tt_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/events/time-trials.feature"
+        )),
+        "EVT-TT-001",
+        || {
+            (
+                Content::new(
+                    time_trial_event(9000),
+                    "SpeedWall_TimeTrial".into(),
+                    nfs_services::speedwall::Layout::TimeRep,
+                )
+                .unwrap(),
+                Vec::new(),
+            )
+        },
+        |(trial, outcomes), keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "a solo time trial defines a target time and separate passed and failed rewards",
+                ) => {
+                    assert_eq!(trial.family(), Family::TimeTrial);
+                    assert!(!trial.has_state(State::Positions));
+                    assert_eq!(trial.event().game_mode.target_time, Some(100.));
+                }
+                (
+                    "When",
+                    "the driver finishes just before, exactly on or just after the target",
+                ) => {
+                    for race_ms in [99_999, 100_000, 100_001] {
+                        let finish = Finish {
+                            race_ms,
+                            position: 1,
+                            participants: 1,
+                            score: None,
+                        };
+                        let paid = trial.rewards_for_finish(finish).unwrap();
+                        outcomes.push((
+                            trial.speedwall_position(finish).unwrap(),
+                            paid.cash,
+                            paid.rep,
+                        ));
+                    }
+                }
+                (
+                    "Then",
+                    "the first two finishes earn the passed rewards and the late finish earns the failed cash and REP",
+                ) => {
+                    assert_eq!(
+                        outcomes.as_slice(),
+                        [(1, 3000, 9000), (1, 3000, 9000), (0, 750, 1500)]
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

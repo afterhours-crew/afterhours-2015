@@ -724,3 +724,59 @@ pub(crate) fn human_car(
     }
     car
 }
+
+// Executes: EVT-AI-001
+// Spec: EVT-AI-001
+#[test]
+fn executes_evt_ai_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/events/opponents.feature"
+        )),
+        "EVT-AI-001",
+        || (event_fixture(), None),
+        |((content, world, registry), racers), keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "an event defines an opponent and a grid position for each of its starting slots",
+                ) => {
+                    assert_eq!(content.roster.spawns.len(), 2);
+                    assert_eq!(world.ai_count(), 0);
+                }
+                ("When", "the server creates the opponent field for that event") => {
+                    let created = content
+                        .create(world, registry, 1, 100, &selections())
+                        .unwrap();
+                    *racers = Some(created.racers);
+                }
+                (
+                    "Then",
+                    "each opponent has a stationary car at its own authored grid position",
+                ) => {
+                    let racers = racers.as_ref().unwrap();
+                    assert_eq!(racers.members.len(), content.roster.spawns.len());
+                    for (member, grid) in racers.members.iter().zip(&content.roster.spawns) {
+                        let key = member.selection.car_key;
+                        assert_eq!(world.ai_ids(1, 100, key), Some(member.ids));
+                        let motion = world
+                            .ai_vehicle_physics(1, 100, key)
+                            .unwrap()
+                            .decode([0.; 3])
+                            .unwrap();
+                        for i in 0..3 {
+                            assert!(
+                                (motion.position[i] - (grid.position[i] + grid.basis[1][i])).abs()
+                                    < 0.001
+                            );
+                        }
+                        assert_eq!(motion.velocity, [0.; 3]);
+                    }
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
