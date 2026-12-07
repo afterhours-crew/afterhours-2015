@@ -156,8 +156,8 @@
 //! in the grant's own tick is not yet refused (one 50 ms tick).
 use super::*;
 use crate::pursuit::{
-    self,
-    session::{Carrier, ClientInput, Ghost, Session, Start},
+    self, UpdatePass,
+    session::{Carrier, ClientInput, Ghost, Session, Start, WalkFine},
     tracker::{Event as Tracked, Tracker},
     wire,
 };
@@ -1519,7 +1519,7 @@ impl PlayerListener {
                 .tracker
                 .set_refusing(refusing(&lane.dispatch, pursued));
         }
-        let mut tracked: Vec<(u16, f64, Tracked)> = Vec::new();
+        let mut tracked: Vec<(u16, f64, UpdatePass, Tracked)> = Vec::new();
         let mut client: Vec<(f64, ClientInput)> = Vec::new();
         // A live pursuit's inputs of this tick, before its walks: the
         // re-spot's geometry and the lost-sight inputs (`pursuit::host`,
@@ -1588,9 +1588,9 @@ impl PlayerListener {
         // The host's update walks due by now (1/30 s, `scoring::walks_after`):
         // the client's inputs of each walk first (the host reads the
         // network before it updates its entities), then every racer's plb
-        // queries and the tracker's update on that walk (lane-frame,
-        // module docs), then the live pursuit's mode updates on the walk
-        // with the fines those raised (police-r15 fix0). The inputs after
+        // queries and tracker collect the fines raised on that walk. The
+        // session applies them around the mode update in their native
+        // phases (PreSim stopwatch, pursuit mode, PostSim queries). Inputs after
         // the last walk follow it.
         let walks = super::scoring::walks_after(lane.walk, now_ms);
         lane.walk = Some(*walks.end());
@@ -1625,7 +1625,11 @@ impl PlayerListener {
                         });
                         let at = at.max(racer.tracker.now());
                         let events = racer.tracker.sighting(at, cop);
-                        tracked.extend(events.into_iter().map(|e| (pursued, at, e)));
+                        tracked.extend(
+                            events
+                                .into_iter()
+                                .map(|e| (pursued, at, UpdatePass::PreSim, e)),
+                        );
                     }
                     Claim::SoftChase { cop, vehicle } if cops.contains(&cop) => {
                         let racer = ai_racers.get(&vehicle).map(|&(racer, _)| racer);
@@ -1644,7 +1648,11 @@ impl PlayerListener {
                         };
                         let at = at.max(racer.tracker.now());
                         let events = racer.tracker.offence(at, action, 0);
-                        tracked.extend(events.into_iter().map(|e| (pursued, at, e)));
+                        tracked.extend(
+                            events
+                                .into_iter()
+                                .map(|e| (pursued, at, UpdatePass::PreSim, e)),
+                        );
                     }
                     Claim::Input(input) => {
                         // A plb offence during the pursuit passes the racer's
@@ -1724,11 +1732,14 @@ impl PlayerListener {
                             }),
                         };
                         if let Some(world) = world {
-                            let events =
-                                racer
-                                    .tracker
-                                    .drive(at, pursuit::tracker::WALK_SECONDS, &world);
-                            tracked.extend(events.into_iter().map(|e| (pursued, at, e)));
+                            racer.tracker.drive_in_passes(
+                                at,
+                                pursuit::tracker::WALK_SECONDS,
+                                &world,
+                                |pass, event| {
+                                    tracked.push((pursued, at, pass, event));
+                                },
+                            );
                         }
                         // The plb drift chain (`Tracker::drift_walk`) on the
                         // racer's IsDrifting of the walk; no ready car: the
@@ -1743,7 +1754,11 @@ impl PlayerListener {
                             )
                         });
                         let events = racer.tracker.drift_walk(at, drifting);
-                        tracked.extend(events.into_iter().map(|e| (pursued, at, e)));
+                        tracked.extend(
+                            events
+                                .into_iter()
+                                .map(|e| (pursued, at, UpdatePass::PostSim, e)),
+                        );
                         // The plb's donut and burnout queries on the same walk.
                         let sample = car
                             .map(|car| {
@@ -1756,12 +1771,20 @@ impl PlayerListener {
                             })
                             .unwrap_or_default();
                         let events = racer.tracker.hooning_walk(at, sample);
-                        tracked.extend(events.into_iter().map(|e| (pursued, at, e)));
+                        tracked.extend(
+                            events
+                                .into_iter()
+                                .map(|e| (pursued, at, UpdatePass::PostSim, e)),
+                        );
                     }
                     // The tracker manager's update on the walk (seen list decay,
                     // plb deletion, remembered fines).
                     let events = racer.tracker.update(at);
-                    tracked.extend(events.into_iter().map(|e| (pursued, at, e)));
+                    tracked.extend(
+                        events
+                            .into_iter()
+                            .map(|e| (pursued, at, UpdatePass::PreSim, e)),
+                    );
                 }
             }
             // The live pursuit's mode updates on this walk (or, after the
@@ -1775,14 +1798,19 @@ impl PlayerListener {
                 let pursued = *pursued;
                 let time = step.map_or(now, |w| super::scoring::walk_ms(w) / 1000.0);
                 let mut fines = Vec::new();
-                tracked.retain(|(p, t, event)| match *event {
+                tracked.retain(|(p, t, pass, event)| match *event {
                     Tracked::Fine { action, passed } if *p == pursued => {
-                        fines.push((*t, action, passed));
+                        fines.push(WalkFine {
+                            at: *t,
+                            action,
+                            passed,
+                            pass: *pass,
+                        });
                         false
                     }
                     _ => true,
                 });
-                fines.sort_by(|a, b| a.0.total_cmp(&b.0));
+                fines.sort_by(|a, b| a.at.total_cmp(&b.at));
                 let racers = &mut lane.racers;
                 let mut limiter = |at: f64, action: Action| {
                     racers.get_mut(&pursued).is_some_and(|racer| {
@@ -1796,15 +1824,15 @@ impl PlayerListener {
                 };
                 let walk_times: Vec<f64> = step.map(|_| time).into_iter().collect();
                 let frame = session
-                    .tick_walks(time, &walk_times, &client[given..], &fines, &mut limiter)
+                    .tick_walks_in_passes(time, &walk_times, &client[given..], &fines, &mut limiter)
                     .map_err(|_| replication::Error::Shape)?;
                 for (n, taken) in frame.inputs.iter().enumerate() {
                     if let Err(refused) = taken {
                         tracing::info!(?refused, input = ?client[given + n].1, "pursuit input refused");
                     }
                 }
-                for ((at, action, _), decided) in fines.iter().zip(&frame.fines) {
-                    tracing::info!(at, ?action, ?decided, "pursuit fine raised on its walk");
+                for (fine, decided) in fines.iter().zip(&frame.fines) {
+                    tracing::info!(at = fine.at, action = ?fine.action, ?decided, "pursuit fine raised on its walk");
                 }
                 for (at, action, refused) in &frame.refused {
                     tracing::debug!(at, ?action, ?refused, "the mode's own fine refused");
@@ -2013,7 +2041,7 @@ impl PlayerListener {
             .clone()
             .map(|w| super::scoring::walk_ms(w) / 1000.0)
             .collect();
-        for (pursued, raised, event) in tracked {
+        for (pursued, raised, pass, event) in tracked {
             let Some(racer) = lane.racers.get_mut(&pursued) else {
                 continue;
             };
@@ -2114,13 +2142,17 @@ impl PlayerListener {
                         "pursuit created on a trigger"
                     );
                     carriers.extend(created);
-                    // Its host frames run on the walks after its own: the
-                    // rest of this tick's on this tick's inputs (as the
-                    // live pursuit's, above), then the next ticks'.
-                    let later: Vec<f64> = walk_times
+                    // Received offences are read before PreSim. Its dispatcher
+                    // drains pending registrations (0x1437b22b6) and each
+                    // updater takes new members before walking its entities
+                    // (HeatEscalation, 0x1446344ac). A PostSim road offence has
+                    // already missed both PreSim updates on the creation walk.
+                    let mode_walks: Vec<f64> = walk_times
                         .iter()
                         .copied()
-                        .filter(|&w| w > created_at && w <= now)
+                        .filter(|&w| {
+                            w > created_at || (w == created_at && pass == UpdatePass::PreSim)
+                        })
                         .collect();
                     tick_inputs(
                         &mut session,
@@ -2136,7 +2168,7 @@ impl PlayerListener {
                             .any(|e| matches!(e, Tracked::Fine { .. }))
                     };
                     let frame = session
-                        .tick_walks(now, &later, &[], &[], &mut limiter)
+                        .tick_walks(now, &mode_walks, &[], &[], &mut limiter)
                         .map_err(|_| replication::Error::Shape)?;
                     for (at, action, refused) in &frame.refused {
                         tracing::debug!(at, ?action, ?refused, "the mode's own fine refused");

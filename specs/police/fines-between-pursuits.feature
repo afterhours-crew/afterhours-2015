@@ -10,3 +10,13 @@ Feature: Fines when a new pursuit starts
     And another officer has since spotted the driver
     When the driver hits a police car two seconds after the previous chase closed
     Then the new collision starts a pursuit and counts toward its fine
+
+  # Server: crates/server/src/pursuit/host.rs::Host::host_frame
+  # Server: crates/server/src/pursuit/session.rs::fold_into_creation
+  # Evidence [TRACED, OBSERVED]: heat escalation activates the chase on its own update.
+  @PUR-ACT-NEW-005
+  Scenario: High heat starts a chase and adds the ignored-surrender fine once
+    Given a driver at heat 5 starts a pursuit with a $95 excessive-speeding fine
+    When police start the chase because of the driver's heat
+    Then the driver owes $500 including a single $405 ignored-surrender fine
+    And if the driver already received the $95 fine, the $405 arrives with the chase notification

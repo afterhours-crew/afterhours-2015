@@ -45,6 +45,13 @@ use nfs_content::pursuit::{Action, Activation, HeatRange, Limit, Rules};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+/// Native simulation passes in the order the server dispatches them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum UpdatePass {
+    PreSim,
+    PostSim,
+}
+
 /// `surrenderedgamemodestateprefab` Delay before the mode ends (official
 /// deletions 1.1-1.2 s after code 2: the delay plus host frames).
 pub const SURRENDERED_DELAY: f64 = 1.0;
@@ -280,6 +287,12 @@ fn heat_value(heat: usize) -> Result<i8, Refused> {
     i8::try_from(heat).map_err(|_| Refused::Range)
 }
 
+/// A mode sampled for a snapshot can have seen a heat update already.
+enum CreationHeat {
+    BeforeUpdate,
+    AfterUpdate(Option<Activation>),
+}
+
 impl Pursuit {
     /// Create the mode. `remembered` are the fines the tracker charged
     /// before the mode existed (the trigger, MRO ep2's ObeyingSpeedLimit);
@@ -293,6 +306,22 @@ impl Pursuit {
         range: HeatRange,
         remembered: &[(Action, i32)],
         active: Option<Activation>,
+    ) -> Result<(Self, Vec<Output>), Refused> {
+        Self::create_with_heat(
+            rules,
+            now,
+            range,
+            remembered,
+            CreationHeat::AfterUpdate(active),
+        )
+    }
+
+    fn create_with_heat(
+        rules: Arc<Rules>,
+        now: f64,
+        range: HeatRange,
+        remembered: &[(Action, i32)],
+        heat: CreationHeat,
     ) -> Result<(Self, Vec<Output>), Refused> {
         if !range.valid() || i8::try_from(range.maximum).is_err() {
             return Err(Refused::Range);
@@ -341,18 +370,15 @@ impl Pursuit {
             charge(&mut pursuit, action, passed)?;
         }
         let mut after = Vec::new();
-        // BustingEnabled (HeatEscalation: heat above
-        // SurrenderHeatLevelThreshold) activates the mode at once
-        // (0x14466b42c -> activate 0x14466a8d0): state 4, `[36]` and the
-        // IgnoredSurrender report, whose top-up travels in the snapshot
-        // (E1026 ep3 (0, 0), MRO ep2 (0, 0), TT020 ep4 (0, 450)).
-        // DIVERGENCE, UNTRACED: TT020 ep5 (7108) was created inactive at
-        // heat 5 with only (10, 95) and received IgnoredSurrender +405 as an RPC 0.197 s after its
-        // creation (Racing +0 0.2 s later), so above the threshold the
-        // official mode is not always active at the creation instant; what
-        // separates 7108 from 6892 is not traced.
-        let busting = pursuit.clamped(pursuit.total)? > pursuit.threshold();
-        let cause = active.or(busting.then_some(Activation::IgnoredSurrender));
+        // A newly raised trigger has the initial fine and heat. The
+        // HeatEscalation PreSim update publishes BustingEnabled later.
+        // An already evaluated snapshot includes the activation top-up.
+        let cause = match heat {
+            CreationHeat::BeforeUpdate => None,
+            CreationHeat::AfterUpdate(active) => active
+                .or((pursuit.clamped(pursuit.total)? > pursuit.threshold())
+                    .then_some(Activation::IgnoredSurrender)),
+        };
         if let Some(cause) = cause {
             for (i, &action) in cause.actions().iter().enumerate() {
                 if cause == Activation::Instance && i > 0 {
@@ -781,25 +807,32 @@ impl Pursuit {
 
     /// Re-spotted during cooldown: back to the chase.
     pub fn respotted(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
-        self.atomically(|p| p.respotted_now(now))
+        self.atomically(|p| p.respotted_now(now, &mut |_, _| {}))
     }
-    fn respotted_now(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
+    fn respotted_now(
+        &mut self,
+        now: f64,
+        spotted_fine: &mut dyn FnMut(&mut Self, &mut Vec<Output>),
+    ) -> Result<Vec<Output>, Refused> {
         self.live()?;
         self.step(now)?;
         let mut out = self.advance_to(now)?;
         if !matches!(self.phase, Phase::Cooldown { .. }) {
             return Err(Refused::Phase);
         }
-        // A re-spot returns the racer to the escape state and enables
-        // fines (0x14466d40a). The pull-over and activation state is
-        // separate; an unactivated racer can still be prompted.
+        out.push(Output::CooldownAborted);
+        // The cooldown enables fines and reports Spotted before moving
+        // the participants back to escape (0x14466d40a..0x14466d4c1).
+        self.fines_enabled = true;
+        spotted_fine(self, &mut out);
         if self.activated.is_some() {
             self.start_active(now);
         } else {
+            // Removing the pursued car from escape in prompt state 0 or 1
+            // set state 3 (0x14466966d). Its return activates immediately.
             self.phase = Phase::Spotted;
-            self.fines_enabled = true;
+            out.extend(self.activate_now(now, Activation::IgnoredSurrender)?);
         }
-        out.push(Output::CooldownAborted);
         Ok(out)
     }
 

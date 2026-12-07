@@ -165,7 +165,7 @@
 use super::bust::{self, Meter};
 use super::chase::{self, Chase};
 use super::host::{Effect, Host, Offence, Report};
-use super::{Outcome, Output, Pursuit, PursuitResult, Refused, State};
+use super::{Outcome, Output, Pursuit, PursuitResult, Refused, State, UpdatePass};
 use nfs_content::pursuit::{Action, Activation, EscapeTimings, HeatRange, Rules};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -430,8 +430,8 @@ pub struct Session {
     on_walks: bool,
     /// The busted sequence exists.
     sequence: bool,
-    /// Field 9 went true (the surrender prompt shown).
-    prompted: bool,
+    /// While surrender is available (field 10), whether the prompt is shown (field 9).
+    surrender_prompt: Option<bool>,
     /// When the busted sequence's Stop went out (the end row then waits
     /// for the client's completion).
     stopped: Option<f64>,
@@ -488,19 +488,26 @@ pub struct WalkInputs {
 pub type Limiter<'a> = &'a mut dyn FnMut(f64, Action) -> bool;
 /// The host fines of a walk-driven tick still to decide (time, action and
 /// the limiter's amount), in time order.
-type Fines<'a> = std::iter::Peekable<std::iter::Copied<std::slice::Iter<'a, (f64, Action, i32)>>>;
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WalkFine {
+    pub at: f64,
+    pub action: Action,
+    pub passed: i32,
+    pub pass: UpdatePass,
+}
+
+type Fines<'a> = &'a [WalkFine];
 
 impl Session {
     /// Create the pursuit: the creation carriers (and, for a mode created
     /// active, the activation's).
     pub fn start(start: Start<'_>) -> Result<(Self, Vec<(f64, Carrier)>), Refused> {
-        let (pursuit, outputs) = Pursuit::create(
-            start.rules,
-            start.now,
-            start.range,
-            start.remembered,
-            start.active,
-        )?;
+        let heat = match start.active {
+            Some(cause) => super::CreationHeat::AfterUpdate(Some(cause)),
+            None => super::CreationHeat::BeforeUpdate,
+        };
+        let (pursuit, outputs) =
+            Pursuit::create_with_heat(start.rules, start.now, start.range, start.remembered, heat)?;
         let mut host = Host::new(pursuit, start.timings)?;
         // The creation cop is in the TargetVisibility map from the mode's
         // creation (field 53, module docs).
@@ -513,7 +520,7 @@ impl Session {
             result_sent: false,
             on_walks: false,
             sequence: false,
-            prompted: false,
+            surrender_prompt: Some(false),
             stopped: None,
             chasing: BTreeSet::from([start.cop]),
             hidden_map: BTreeSet::new(),
@@ -575,6 +582,21 @@ impl Session {
         self.mode_deleted
     }
 
+    fn close_surrender_prompt(&mut self, out: &mut Vec<Carrier>) {
+        if let Some(shown) = self.surrender_prompt.take() {
+            if shown {
+                out.push(Carrier::Bool {
+                    field: 9,
+                    value: false,
+                });
+            }
+            out.push(Carrier::Bool {
+                field: 10,
+                value: false,
+            });
+        }
+    }
+
     /// Map one machine output; `creating` for the outputs of the creation.
     fn map(
         &mut self,
@@ -595,7 +617,7 @@ impl Session {
             // updatePrompt's `+0x318 = 1` (TRACED 0x14466cb40): field 9
             // true (drag ep2 825.383 row 41518).
             Output::PromptShown => {
-                self.prompted = true;
+                self.surrender_prompt = Some(true);
                 out.push(Carrier::Bool {
                     field: 9,
                     value: true,
@@ -603,25 +625,14 @@ impl Session {
             }
             Output::Activated => {
                 out.push(logic(Ghost::Mode, 2, &[36]));
-                if !creating {
-                    // Field 9 goes false at the activation only after it
-                    // went true (drag ep2 832.583 row 41887).
-                    if std::mem::take(&mut self.prompted) {
-                        out.push(Carrier::Bool {
-                            field: 9,
-                            value: false,
-                        });
-                    }
-                    out.extend([
-                        Carrier::Bool {
-                            field: 10,
-                            value: false,
-                        },
-                        Carrier::Bool {
-                            field: 12,
-                            value: true,
-                        },
-                    ]);
+                if creating {
+                    self.surrender_prompt = None;
+                } else {
+                    self.close_surrender_prompt(out);
+                    out.push(Carrier::Bool {
+                        field: 12,
+                        value: true,
+                    });
                 }
                 out.push(logic(Ghost::Mode, 1, &[60, 61, 63, 64]));
             }
@@ -715,19 +726,8 @@ impl Session {
                     // at an activation after it) and hides the CopMap with
                     // field 10 false (E1026 row 15443 and drag row 39829:
                     // `CopMap []`, 9 false, 10 false; lane-wire).
-                    if std::mem::take(&mut self.prompted) {
-                        out.push(Carrier::Bool {
-                            field: 9,
-                            value: false,
-                        });
-                    }
-                    out.extend([
-                        Carrier::Bool {
-                            field: 10,
-                            value: false,
-                        },
-                        Carrier::CopMap(Vec::new()),
-                    ]);
+                    self.close_surrender_prompt(out);
+                    out.push(Carrier::CopMap(Vec::new()));
                 }
                 if outcome == Outcome::Busted {
                     out.push(logic(Ghost::Mode, 2, &[22]));
@@ -888,6 +888,11 @@ impl Session {
                 add: false,
                 participant,
             });
+            if participant == self.pursued && from == List::Escape && to == List::Cooldown {
+                // Removing the pursued car closes an outstanding pull-over request
+                // (escape participant removal, 0x144669614..0x14466966d).
+                self.close_surrender_prompt(out);
+            }
             if participant == self.pursued && from == List::Cooldown {
                 out.push(Carrier::Timer(None));
             }
@@ -1104,22 +1109,19 @@ impl Session {
     /// fines raised on them (police-r15 fix0): as [`Self::frame_walks`],
     /// and each fine in `fines` (its time, action and the limiter's
     /// `passed` amount, [`Pursuit::fine`]) is decided at its time, after
-    /// the client inputs up to it and before the walk at that time; so a
+    /// the client inputs up to it; so a
     /// fine raised on a walk before the one the cooldown starts on is
     /// charged, and one raised in the cooldown before the walk that
-    /// re-spots is not (the plb's queries and the mode's updates run per
-    /// walk, module docs). Fines raised on the same walk as the mode's
-    /// update go before it (INFERRED: the query manager's and the mode's
-    /// order within one update pass is not traced). On each walk, after
+    /// re-spots is not. On the same walk the escape and cooldown modes run
+    /// in PreSim, before the PostSim road and hooning queries and delays
+    /// (the two passes of 0x14391dd40, see [`Host::walk`]). On each walk, after
     /// the escape and cooldown updates ([`Host::walk`]): a re-spot's
     /// Spotted fine through `limiter`, then, while not active, the
     /// surrender prompt and, while active, the busting meter with its
     /// ResistedArrest through `limiter` ([`WalkInputs`]; TRACED, the order
     /// of 0x14466af70: escape 0x14466afe4, cooldown start 0x14466b00f, then
-    /// `updatePrompt` 0x14466b03b or the meter 0x14466b151; INFERRED, the
-    /// re-spot and its Spotted fine before the prompt or the meter on the
-    /// same walk: the re-spot is 0x14466ae20's, another update,
-    /// [`Self::walk_mode`]).
+    /// `updatePrompt` 0x14466b03b or the meter 0x14466b151). The cooldown
+    /// manager precedes the escape manager in PreSim ([`Self::walk_mode`]).
     pub fn tick_walks(
         &mut self,
         now: f64,
@@ -1128,10 +1130,39 @@ impl Session {
         fines: &[(f64, Action, i32)],
         limiter: Limiter<'_>,
     ) -> Result<Frame, Refused> {
+        let fines: Vec<_> = fines
+            .iter()
+            .map(|&(at, action, passed)| WalkFine {
+                at,
+                action,
+                passed,
+                pass: match action {
+                    Action::Speeding
+                    | Action::ExcessiveSpeeding
+                    | Action::ObeyingSpeedLimit
+                    | Action::Hooning
+                    | Action::Racing => UpdatePass::PostSim,
+                    _ => UpdatePass::PreSim,
+                },
+            })
+            .collect();
+        self.tick_walks_in_passes(now, walks, inputs, &fines, limiter)
+    }
+
+    /// The world loop supplies the producing update's pass. Wrong-way driving
+    /// can originate in the PostSim road query or the PreSim repeat stopwatch.
+    pub(crate) fn tick_walks_in_passes(
+        &mut self,
+        now: f64,
+        walks: &[f64],
+        inputs: &[(f64, ClientInput)],
+        fines: Fines<'_>,
+        limiter: Limiter<'_>,
+    ) -> Result<Frame, Refused> {
         if walks.iter().any(|w| !w.is_finite() || *w > now)
             || !walks.is_sorted()
-            || fines.iter().any(|(t, ..)| !t.is_finite() || *t > now)
-            || !fines.is_sorted_by(|a, b| a.0 <= b.0)
+            || fines.iter().any(|f| !f.at.is_finite() || f.at > now)
+            || !fines.is_sorted_by(|a, b| a.at <= b.at)
         {
             return Err(Refused::Time);
         }
@@ -1196,16 +1227,24 @@ impl Session {
                 continue;
             }
             self.host.set_chasing(&self.chasing);
-            let outputs = self.host.walk(w)?;
-            let respotted = outputs.contains(&Output::CooldownAborted);
+            let outputs = self
+                .host
+                .walk_with_spotted_fine(w, &mut |pursuit, outputs| {
+                    if limiter.as_mut().is_some_and(|l| l(w, Action::Spotted)) {
+                        match pursuit.fine(w, Action::Spotted, 0) {
+                            Ok(fine) => outputs.extend(fine),
+                            Err(refused) => frame.refused.push((w, Action::Spotted, refused)),
+                        }
+                    }
+                })?;
             self.mapped(w, outputs, frame);
-            self.walk_mode(w, respotted, frame, limiter)?;
+            self.walk_mode(w, frame, limiter)?;
         }
         Ok(())
     }
 
     /// The rest of the mode's update on the walk at `at` (police-r15
-    /// fix0), after [`Host::walk`]: the re-spot's Spotted fine (the
+    /// fix0), after [`Host::walk`] and the re-spot's Spotted fine (the
     /// cooldown update enables the tracker at 0x14466d40a and reports
     /// Spotted, 2, at 0x14466d4b6 through the racer's one limiter
     /// 0x1446305c0; every official re-spot carries one, 6 of 6, police-r10),
@@ -1217,16 +1256,14 @@ impl Session {
     /// ResistedArrest of an emptied meter through the limiter and the bust.
     /// Outside active the meter resets ([`Self::bust_frame`]).
     ///
-    /// The order of these on one walk is only partly traced (police-r15
-    /// fix1, review police-r15-1 ungrounded 1): within 0x14466af70 the
-    /// escape update (0x14466afe4) and the cooldown start (0x14466b00f) go
-    /// before `updatePrompt` or the meter (TRACED). The re-spot is the
-    /// cooldown update 0x14466cfa0, called from 0x14466ae20 (0x14466aead),
-    /// the update of another vtable (0x1422c7580), not from 0x14466af70; so
-    /// that the re-spot and its Spotted fine come on the same walk as, and
-    /// before, the prompt or the meter (a re-spot's meter running on that
-    /// walk) is INFERRED: which pass runs 0x14466ae20 and in what order
-    /// against 0x14466af70 is not traced (`Host::walk`).
+    /// Both mode managers register in PreSim at priority 200000. At equal
+    /// priority the dispatcher sorts by unsigned name hash (0x1437ae498,
+    /// 0x1437ab9f1..0x1437aba03) and calls each updater in ascending
+    /// order (0x1437b249d..0x1437b24c6). HeatEscalation (0x066da7e6)
+    /// precedes cooldown (0x785921dc), then escape (0x8127afa0).
+    /// Thus a re-spot and its fine precede the escape state's prompt or
+    /// busting meter. The escape update checks for cooldown before the
+    /// prompt or meter (0x14466afe4, 0x14466b00f, 0x14466b014).
     ///
     /// Not modelled here, also in 0x14466af70 (police-r15 fix1, review
     /// ungrounded 2; r2 on the e1280 image): in state 2 the walk over the
@@ -1243,17 +1280,9 @@ impl Session {
     fn walk_mode(
         &mut self,
         at: f64,
-        respotted: bool,
         frame: &mut Frame,
         limiter: &mut Option<Limiter<'_>>,
     ) -> Result<(), Refused> {
-        if respotted && !self.finished() && limiter.as_mut().is_some_and(|l| l(at, Action::Spotted))
-        {
-            match self.decide(at, |q, now| q.fine(now, Action::Spotted, 0)) {
-                Ok(fine) => merge(frame, fine),
-                Err(refused) => frame.refused.push((at, Action::Spotted, refused)),
-            }
-        }
         if self.mode_deleted || self.finished() {
             return Ok(());
         }
@@ -1329,18 +1358,27 @@ impl Session {
         frame: &mut Frame,
         limiter: &mut Option<Limiter<'_>>,
     ) -> Result<(), Refused> {
-        while let Some((t, action, passed)) = fines.next_if(|(t, ..)| until.is_none_or(|u| *t < u))
-        {
-            if let Some(walks) = walks.as_mut() {
-                self.run_walks(walks, t, false, frame, limiter)?;
+        while let Some(fine) = fines.first().filter(|f| until.is_none_or(|u| f.at < u)) {
+            let t = fine.at;
+            let (same_time, later) = fines.split_at(fines.partition_point(|f| f.at == t));
+            *fines = later;
+            let start = frame.fines.len();
+            frame.fines.resize(start + same_time.len(), Ok(()));
+            for pass in [UpdatePass::PreSim, UpdatePass::PostSim] {
+                if let Some(walks) = walks.as_mut() {
+                    self.run_walks(walks, t, pass == UpdatePass::PostSim, frame, limiter)?;
+                }
+                for (i, fine) in same_time.iter().enumerate() {
+                    if fine.pass == pass {
+                        frame.fines[start + i] = if t < self.host.pursuit().now {
+                            Err(Refused::Time)
+                        } else {
+                            self.decide(t, |q, now| q.fine(now, fine.action, fine.passed))
+                                .map(|fine| merge(frame, fine))
+                        };
+                    }
+                }
             }
-            let decided = if t < self.host.pursuit().now {
-                Err(Refused::Time)
-            } else {
-                self.decide(t, |q, now| q.fine(now, action, passed))
-                    .map(|fine| merge(frame, fine))
-            };
-            frame.fines.push(decided);
         }
         Ok(())
     }
@@ -1350,7 +1388,7 @@ impl Session {
         now: f64,
         walks: Option<&[f64]>,
         inputs: &[(f64, ClientInput)],
-        fines: &[(f64, Action, i32)],
+        fines: Fines<'_>,
         mut limiter: Option<Limiter<'_>>,
     ) -> Result<Frame, Refused> {
         if !now.is_finite() || now < self.host.pursuit().now {
@@ -1358,7 +1396,7 @@ impl Session {
         }
         let mut frame = Frame::default();
         let mut walks = walks.map(|w| w.iter().peekable());
-        let mut fines = fines.iter().copied().peekable();
+        let mut fines = fines;
         for &(at, input) in inputs {
             // A host fine at an input's time goes after it (the host reads
             // the network before the walk that raised the fine).
@@ -1889,6 +1927,12 @@ pub fn fold_into_creation(carriers: &mut Vec<(f64, Carrier)>) -> Vec<Option<usiz
     else {
         return (0..carriers.len()).map(Some).collect();
     };
+    // Activation before the first send puts the top-up in the snapshot.
+    // In all four recorded creations with that top-up, the prompt and
+    // activation flag changes are absent from both creation and updates.
+    let initially_activated = carriers[at + 1..].iter().any(|(_, c)| {
+        matches!(c, Carrier::Logic { ghost: Ghost::Mode, entity: 2, events } if events.as_slice() == [36])
+    });
     let mut folded: Vec<(Action, i32)> = Vec::new();
     let mut heat = None;
     let mut kept = Vec::with_capacity(carriers.len());
@@ -1904,6 +1948,19 @@ pub fn fold_into_creation(carriers: &mut Vec<(f64, Carrier)>) -> Vec<Option<usiz
         match (fine, carrier) {
             (Some(fine), _) => {
                 folded.push(fine);
+                index.push(None);
+            }
+            (
+                None,
+                Carrier::Bool {
+                    field: 10,
+                    value: false,
+                }
+                | Carrier::Bool {
+                    field: 12,
+                    value: true,
+                },
+            ) if n > at && initially_activated => {
                 index.push(None);
             }
             (None, Carrier::Heat(h)) if n > at => {

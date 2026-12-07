@@ -774,7 +774,8 @@ fn frames(h: &mut Host, end: f64) -> Vec<(f64, Output)> {
 /// `end`, with the listed cops near (`near`) or the geometry as it is.
 fn step_frames(h: &mut Host, end: f64, set_near: bool) -> Vec<(f64, Output)> {
     let mut out = Vec::new();
-    let mut ms = ((h.frame_clock * 1000.0).round() as i64 / 100 + 1) * 100;
+    let mut ms =
+        ((h.frame_clock.unwrap_or(h.pursuit().created()) * 1000.0).round() as i64 / 100 + 1) * 100;
     while ms < (h.pursuit.now * 1000.0).round() as i64 {
         ms += 100;
     }
@@ -892,12 +893,21 @@ fn losing_the_racer_starts_cooldown_before_activation() {
     assert_eq!(h.pursuit().activated(), None);
     assert!(!h.pursuit().fines_enabled());
 
-    // Returning to the escape state enables fines again. It does not
-    // supply an activation that never happened.
+    // Removing the racer from escape while waiting sets activation state
+    // 3. Re-entering escape in that state activates on the same walk.
     h.report(9.1, Report::Spotter(Some(9))).unwrap();
-    assert_eq!(h.walk(9.1).unwrap(), [Output::CooldownAborted]);
-    assert_eq!(h.pursuit().state(), State::Spotted);
-    assert_eq!(h.pursuit().activated(), None);
+    let output = h.walk(9.1).unwrap();
+    assert_eq!(output[0], Output::CooldownAborted);
+    assert_eq!(output[1], Output::Activated);
+    assert!(output.iter().any(|o| matches!(
+        o,
+        Output::Fine {
+            action: Action::IgnoredSurrender,
+            ..
+        }
+    )));
+    assert_eq!(h.pursuit().state(), State::Active);
+    assert_eq!(h.pursuit().activated(), Some(9.1));
     assert!(h.pursuit().fines_enabled());
 }
 

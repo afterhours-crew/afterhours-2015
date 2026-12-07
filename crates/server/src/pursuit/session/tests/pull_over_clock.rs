@@ -46,7 +46,7 @@ fn executes_pur_act_clk_001() {
                         .prompt(10.0, Some(speed), &crate::pursuit::tests::prompt_rules())
                         .unwrap();
                     assert_eq!(session.pursuit().prompt_clock, 10.0);
-                    assert_eq!(session.prompted, visible);
+                    assert_eq!(session.surrender_prompt, Some(visible));
                     set_speed(session, speed);
                 }
                 ("When", "one more pursuit update runs") => {
@@ -77,7 +77,7 @@ fn chase_at_time_limit(stops: bool, limit: u16) {
             State::Spotted,
             "chase started early at {at}"
         );
-        assert_eq!(session.prompted, stops && walk >= 60);
+        assert_eq!(session.surrender_prompt, Some(stops && walk >= 60));
         let shown = frame.carriers.contains(&(at, prompt_flag(true)));
         assert_eq!(shown, stops && walk == 60);
     }
@@ -92,7 +92,7 @@ fn chase_at_time_limit(stops: bool, limit: u16) {
     let frame = session.frame_walks(at, &[at], &[]).unwrap();
     assert!(session.pursuit().prompt_clock >= f32::from(limit));
     assert_eq!(session.state(), State::Active);
-    assert!(!session.prompted);
+    assert_eq!(session.surrender_prompt, None);
     assert_eq!(frame.carriers.contains(&(at, prompt_flag(false))), stops);
     assert!(frame.carriers.contains(&(at, logic(Ghost::Mode, 2, &[36]))));
 }

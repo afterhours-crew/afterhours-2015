@@ -1166,6 +1166,114 @@ fn a_surrender_after_the_prompt_closes_it_and_hides_the_cop_map() {
     assert_eq!(carriers[code..code + expected.len()], expected[..]);
 }
 
+/// A post-simulation speeding offence can create a high-heat pursuit
+/// after heat escalation has already run for this walk (TT020 episode 5).
+#[test]
+fn a_new_pursuit_can_publish_its_trigger_before_heat_escalation() {
+    let (mut session, creation) = start(
+        377,
+        7067,
+        range(5, 7),
+        &[(Action::ExcessiveSpeeding, 95)],
+        None,
+    );
+    assert_eq!(session.state(), State::Spotted);
+    assert_eq!(session.pursuit().total_fine(), 95);
+    let initial = creation
+        .iter()
+        .find_map(|(_, c)| match c {
+            Carrier::CreateMode(m) => Some(&m.snapshot),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(initial.entries, [(Action::ExcessiveSpeeding, 95)]);
+    assert!(
+        session
+            .frame_walks(0.01, &[], &[])
+            .unwrap()
+            .carriers
+            .is_empty()
+    );
+
+    let next = 1.0 / 30.0;
+    let update = session.frame_walks(next, &[next], &[]).unwrap();
+    assert_eq!(session.state(), State::Active);
+    assert_eq!(session.pursuit().total_fine(), 500);
+    let ignored = Carrier::Fine {
+        action: Action::IgnoredSurrender as u8,
+        amount: 405,
+    };
+    assert_eq!(
+        update
+            .carriers
+            .iter()
+            .filter(|(at, c)| *at == next && *c == ignored)
+            .count(),
+        1
+    );
+    assert!(
+        update
+            .carriers
+            .contains(&(next, logic(Ghost::Mode, 2, &[36])))
+    );
+    let later = 2.0 / 30.0;
+    let following = session.frame_walks(later, &[later], &[]).unwrap();
+    assert!(!following.carriers.iter().any(|(_, c)| *c == ignored));
+    assert!(update.carriers.contains(&(
+        next,
+        Carrier::Bool {
+            field: 10,
+            value: false
+        }
+    )));
+    assert!(update.carriers.contains(&(
+        next,
+        Carrier::Bool {
+            field: 12,
+            value: true
+        }
+    )));
+
+    // If the host first publishes after the heat update, its initial fine
+    // snapshot already contains the top-up (TT020 episodes 4 and 6).
+    let mut same_send = creation;
+    same_send.extend(update.carriers);
+    fold_into_creation(&mut same_send);
+    assert!(
+        same_send
+            .iter()
+            .any(|(_, c)| matches!(c, Carrier::CreateMode(m)
+        if m.snapshot.entries == [(Action::IgnoredSurrender,405), (Action::ExcessiveSpeeding,95)]))
+    );
+    assert!(!same_send.iter().any(|(_, c)| matches!(
+        c,
+        Carrier::Fine { .. } | Carrier::Bool { field: 10 | 12, .. }
+    )));
+    assert!(
+        same_send
+            .iter()
+            .any(|(_, c)| *c == logic(Ghost::Mode, 2, &[36]))
+    );
+}
+
+// Executes: PUR-ACT-NEW-005
+// Spec: PUR-ACT-NEW-005
+#[test]
+fn executes_pur_act_new_005() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/police/fines-between-pursuits.feature"),
+        "PUR-ACT-NEW-005",
+        &[
+            "Given a driver at heat 5 starts a pursuit with a $95 excessive-speeding fine",
+            "When police start the chase because of the driver's heat",
+            "Then the driver owes $500 including a single $405 ignored-surrender fine",
+            "Then if the driver already received the $95 fine, the $405 arrives with the chase notification",
+        ],
+        a_new_pursuit_can_publish_its_trigger_before_heat_escalation,
+    );
+}
+
+mod losing_sight;
 mod pull_over_clock;
 
 /// A pursuit created inactive activates through the traced surrender
@@ -1611,9 +1719,25 @@ fn cooled_on_walks(until: f64) -> (Session, Vec<(f64, ClientInput)>, u64) {
 /// charged (the old order, every walk first and the fines at the tick's
 /// time, lost it to the cooldown's disabled fines), one raised on the walk
 /// after is not.
+// Executes: PUR-COOL-FIN-001
 // Spec: PUR-FIN-GATE-005
 // Spec: PUR-COOL-010 (partly: checks the fine messages at the changeover, without reading the total)
+// Spec: PUR-COOL-FIN-001
 #[test]
+fn executes_pur_cool_fin_001() {
+    crate::feature_steps::example(
+        losing_sight::FEATURE,
+        "PUR-COOL-FIN-001",
+        &[
+            "Given a driver is being chased",
+            "When police lose the driver long enough for cooldown to begin",
+            "Then a road-speed fine from just before cooldown counts",
+            "Then a road-speed check as cooldown begins or just afterwards adds no fine",
+        ],
+        a_fine_raised_on_a_walk_before_the_cooldown_in_the_same_tick_is_charged,
+    );
+}
+
 fn a_fine_raised_on_a_walk_before_the_cooldown_in_the_same_tick_is_charged() {
     let mut hidden = 4.0_f32;
     let mut n = 0;
@@ -1633,6 +1757,11 @@ fn a_fine_raised_on_a_walk_before_the_cooldown_in_the_same_tick_is_charged() {
     );
     let fines = [
         (before, Action::ExcessiveSpeeding, 0),
+        (
+            f64::from(cooldown_walk) / 30.0,
+            Action::ObeyingSpeedLimit,
+            0,
+        ),
         (after, Action::Speeding, 0),
     ];
     let mut never = |_: f64, _: Action| false;
@@ -1654,15 +1783,31 @@ fn a_fine_raised_on_a_walk_before_the_cooldown_in_the_same_tick_is_charged() {
         vec![(before, Action::ExcessiveSpeeding as u8)],
         "{frame:?}"
     );
-    assert_eq!(frame.fines, vec![Ok(()), Ok(())]);
+    assert_eq!(frame.fines, vec![Ok(()), Ok(()), Ok(())]);
 }
 
 /// police-r15 fix0 (review defect 2, the reverse): in the cooldown, a
 /// fine raised on a walk before the re-spot's is not charged and one
 /// raised after it is, in the same tick; the re-spot's own Spotted fine
 /// goes through the limiter on its walk (0x14466d4b6).
+// Executes: PUR-COOL-FIN-002
 // Spec: PUR-SPOT-011 (partly: checks the fine kind and the re-spot frame without asserting the amount charged)
+// Spec: PUR-COOL-FIN-002
 #[test]
+fn executes_pur_cool_fin_002() {
+    crate::feature_steps::example(
+        losing_sight::FEATURE,
+        "PUR-COOL-FIN-002",
+        &[
+            "Given a driver is in cooldown",
+            "When police spot the driver again",
+            "Then a road-speed check just before the sighting adds no fine",
+            "Then road-speed fines count from the moment police regain sight",
+        ],
+        a_fine_raised_in_the_cooldown_before_the_respot_in_the_same_tick_is_not_charged,
+    );
+}
+
 fn a_fine_raised_in_the_cooldown_before_the_respot_in_the_same_tick_is_not_charged() {
     let run = |fines: &dyn Fn(f64) -> Vec<(f64, Action, i32)>, respot_walk: Option<u64>| {
         let (mut s, _) = start(
@@ -1710,6 +1855,7 @@ fn a_fine_raised_in_the_cooldown_before_the_respot_in_the_same_tick_is_not_charg
         &|t| {
             vec![
                 (t - 1.0 / 30.0, Action::ExcessiveSpeeding, 0),
+                (t, Action::ObeyingSpeedLimit, 0),
                 (t + 1.0 / 30.0, Action::Speeding, 0),
             ]
         },
@@ -1731,6 +1877,7 @@ fn a_fine_raised_in_the_cooldown_before_the_respot_in_the_same_tick_is_not_charg
         charged,
         vec![
             (respot, Action::Spotted as u8),
+            (respot, Action::ObeyingSpeedLimit as u8),
             (respot + 1.0 / 30.0, Action::Speeding as u8)
         ]
     );

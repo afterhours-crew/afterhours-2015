@@ -466,15 +466,16 @@ fn the_prompt_activates_at_its_traced_cap_without_motion() {
     trigger(&mut listener, 1_000, cops[0], pursued);
     listener.advance_pursuit(1_000).unwrap();
     let state = |l: &PlayerListener| l.pursuit.session.as_ref().unwrap().0.state();
-    for t in (1_050..=26_000).step_by(50) {
+    for t in (1_050..=25_950).step_by(50) {
         listener.advance_pursuit(t).unwrap();
         assert_eq!(state(&listener), crate::pursuit::State::Spotted, "at {t}");
     }
-    // At 26.000 the 750 completed updates have added 24.999962 seconds.
-    // The following update is due at 26.033333, between these two polls.
-    listener.advance_pursuit(26_033).unwrap();
+    // The received smash starts the mode before the 1.000 PreSim update.
+    // Through 25.9667 the first 750 updates add 24.999962 s in f32.
+    // The 26.000 update is the first that reaches the 25-second cap.
+    listener.advance_pursuit(25_999).unwrap();
     assert_eq!(state(&listener), crate::pursuit::State::Spotted);
-    listener.advance_pursuit(26_034).unwrap();
+    listener.advance_pursuit(26_000).unwrap();
     assert_eq!(state(&listener), crate::pursuit::State::Active);
 }
 
@@ -2114,6 +2115,11 @@ fn the_world_loop_deploys_and_fines_the_roadblocks() {
 /// = 0.267; 7 walks are 0.233), walk 607 at 20,233.3 ms: Speeding, a
 /// pursuit trigger, creates the mode in the 20,250 ms tick. On 50 ms world
 /// ticks (the drive before lane-frame) it came in the 20,300 ms tick.
+/// The five earlier ObjectSmash reports put the pursuit above the pull-over
+/// heat threshold. The road check starts it after PreSim; the following
+/// walk must run HeatEscalation before the driver is charged for ignoring
+/// the pull-over request.
+// Spec: PUR-ACT-NEW-005 (partly: tests the order of the road trigger and heat activation in the world loop; the recorded $95/$405 example is exercised by the session binding.)
 // Spec: PUR-OFF-GEN-002 (partly: shows updates 1/30 s apart inside 50 ms ticks through the tick the pursuit is created in; the counted time is not read and no frame of another length is run.)
 // Spec: PUR-OFF-SPD-002 (partly: asserts that a pursuit exists in the tick after the eighth update and not before; that the offence is Speeding is not read.)
 #[test]
@@ -2128,13 +2134,33 @@ fn the_plbs_road_query_runs_on_the_update_walks() {
         forward: [1., 0., 0.],
     }]);
     sighting(&mut listener, 20_000, cops[0], pursued);
+    for _ in 0..5 {
+        listener.pursuit.inputs.push((
+            20_000,
+            Claim::Plb {
+                pursued,
+                selector: 1,
+            },
+        ));
+    }
     for t in (20_000..=20_200).step_by(50) {
         listener.advance_pursuit(t).unwrap();
         assert!(listener.pursuit.session.is_none(), "{t}");
     }
     assert!(plb(&listener, pursued).is_some());
     listener.advance_pursuit(20_250).unwrap();
-    assert!(listener.pursuit.session.is_some(), "created at 20,250");
+    let chase = session(&listener);
+    assert_eq!(chase.state(), crate::pursuit::State::Spotted);
+    assert_eq!(chase.pursuit().heat(), 2);
+    assert_eq!(chase.pursuit().activated(), None);
+    assert_eq!(chase.pursuit().total_fine(), 550);
+    listener.advance_pursuit(20_300).unwrap();
+    let chase = session(&listener);
+    assert_eq!(chase.state(), crate::pursuit::State::Active);
+    assert_eq!(
+        chase.pursuit().activated(),
+        Some(super::super::scoring::walk_ms(608) / 1000.0)
+    );
 }
 
 /// police-r15 fix0: a tick's field changes and its first calls go in one
@@ -2302,7 +2328,7 @@ fn the_pursuit_is_created_on_the_walk_that_read_its_trigger() {
     );
 }
 
-// Spec: PUR-ESC-002 (the hidden time uses the visibility available at that frame).
+// Spec: PUR-ESC-002 (partly: the hidden time uses the visibility available at that frame)
 #[test]
 fn a_visibility_report_only_affects_walks_after_its_datagram_arrives() {
     let hidden = |received_ms| {
@@ -2326,7 +2352,7 @@ fn a_visibility_report_only_affects_walks_after_its_datagram_arrives() {
     assert!(hidden(12_033) < hidden(12_034));
 }
 
-// Spec: PUR-SUR-REQ-005 (the request keeps its receipt time for the next frame).
+// Spec: PUR-SUR-REQ-005 (partly: the request keeps its receipt time for the next frame)
 #[test]
 fn logic_events_keep_their_datagrams_arrival_time() {
     let (mut listener, _, _, _) = hosted(1);

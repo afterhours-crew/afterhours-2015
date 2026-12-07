@@ -95,10 +95,7 @@
 //!
 //!   The cooldown starts when the hidden time is 0 after the frame
 //!   (0x14466afe9 -> 0x14466b00f). The frame is the host's update walk
-//!   since police-r15 ([`Host::walk`]: the mode's update 0x14466af70 sits
-//!   in the same vtable slot as the query manager's, which the world loop
-//!   runs on its walks; that both run on the same walks is INFERRED, the
-//!   update schedule is not traced, and `dt` = f32(1/30) is INFERRED); the
+//!   in the server's PreSim pass ([`Host::walk`]); the
 //!   world loop drives the session's frames on its walks
 //!   ([`super::session::Session::tick_walks`]),
 //!   before on its 50 ms ticks with the tick's time as `dt`. "Crashed" is the CopCrashDetector's
@@ -283,7 +280,7 @@ pub struct Host {
     spotted: BTreeMap<u16, f32>,
     roadblock_spotted: f32,
     /// The last host frame.
-    frame_clock: f64,
+    frame_clock: Option<f64>,
 }
 
 impl Host {
@@ -301,7 +298,6 @@ impl Host {
         if floats.iter().any(|v| !v.is_finite() || *v < 0.0) {
             return Err(Refused::Range);
         }
-        let created = pursuit.created();
         let cooling = pursuit.state() == State::Cooldown;
         Ok(Self {
             hidden: timings.time_hidden_until_cooldown,
@@ -320,7 +316,7 @@ impl Host {
             crashes: BTreeMap::new(),
             spotted: BTreeMap::new(),
             roadblock_spotted: 0.0,
-            frame_clock: created,
+            frame_clock: None,
         })
     }
 
@@ -567,11 +563,12 @@ impl Host {
     fn advance_now(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
         let mut out = self.pursuit.advance(now)?;
         self.sync();
-        if now <= self.frame_clock {
+        let previous = self.frame_clock.unwrap_or(self.pursuit.created());
+        if now <= previous {
             return Ok(out);
         }
-        let dt = (now - self.frame_clock) as f32;
-        self.host_frame(now, dt, &mut out)?;
+        let dt = (now - previous) as f32;
+        self.host_frame(now, dt, &mut out, &mut |_, _| {})?;
         Ok(out)
     }
 
@@ -584,32 +581,33 @@ impl Host {
     /// and the busting meter 0x14466bb10 (0x14466b148, while active;
     /// [`super::session::Session::tick_walks`]). The cooldown update
     /// 0x14466cfa0 (the re-spot) is not called from 0x14466af70 but from
-    /// 0x14466ae20 (at 0x14466aead, with its own UpdateInfo's dt, `movss
-    /// xmm1, [rbp]`), the +0x50 entry of a third vtable, 0x1422c7580
-    /// (police-r15 fix0; police-r15 had named 0x14466cb40 the cooldown
-    /// update). 0x14466af70 and 0x14466ae20 sit in the same vtable slot
-    /// (+0x50 past the shared base entries 0x1437a1600, 0x1437a6f20,
-    /// 0x144206620, 0x143c34190: vtables 0x1422c8180, 0x1422c7580) as the
-    /// query manager's update 0x14469fb90 (vtable 0x1422d2bb0), which the
-    /// world loop runs on the host's walks (lane-frame,
-    /// `scoring::walks_after`). A shared slot shows that they override the
-    /// same virtual update, not which pass runs them: that the mode updates
-    /// once per walk is INFERRED. The three vtables belong to statics
-    /// registered by the same type registration (0x14379dff0 with kind 1,
-    /// at 0x1432166f8, 0x143216458 and 0x14321a908), which 2347 other types
-    /// share, so it does not settle the pass either. The delta value:
-    /// INFERRED as the walk's 1/30 s: the query manager counts one call of
-    /// its update as one 1/30 s frame (`interval * f32(1/30)`, the constant
-    /// 0x3d088889 at 0x14469fbd3), which holds only on a 30 Hz pass; the
-    /// UpdateInfo's own first float is not read there, and the official
-    /// host's frames are three per 100 ms send (§11.48). A walk at or
-    /// before the last frame runs the machine's clock only.
+    /// 0x14466ae20 (0x14466aead). The escape and cooldown constructors
+    /// register their updaters in PreSim, side 1, pass 0, priority 200000
+    /// (0x14465feaf, 0x14465f889). Their vtables start at 0x1422c81c0 and
+    /// 0x1422c75c0. The road query constructor registers in PostSim, pass
+    /// 1, priority 1 (0x14469cefa, vtable 0x1422d2bf0). The server calls
+    /// PreSim then PostSim with the same delta (0x14391ddb3, 0x14391ddf0),
+    /// through slot +0x10 in both passes (0x1437b24ac).
+    ///
+    /// The fixed-step branch (0x143975545..0x1439755f0) takes the timing
+    /// controller's frame duration, normally 1/rate (0x143929bf0), for
+    /// each due step. GameTimeSettings defaults to 30 Hz and disables
+    /// VariableSimTickTimeEnable (0x145434492, 0x1454344be). A walk at
+    /// or before the last frame runs the machine's clock only.
     pub fn walk(&mut self, at: f64) -> Result<Vec<Output>, Refused> {
+        self.walk_with_spotted_fine(at, &mut |_, _| {})
+    }
+
+    pub(super) fn walk_with_spotted_fine(
+        &mut self,
+        at: f64,
+        spotted_fine: &mut dyn FnMut(&mut Pursuit, &mut Vec<Output>),
+    ) -> Result<Vec<Output>, Refused> {
         let mut next = self.clone();
         let mut out = next.pursuit.advance(at)?;
         next.sync();
-        if at > next.frame_clock {
-            next.host_frame(at, super::tracker::WALK_SECONDS, &mut out)?;
+        if next.frame_clock.is_none_or(|last| at > last) {
+            next.host_frame(at, super::tracker::WALK_SECONDS, &mut out, spotted_fine)?;
         }
         *self = next;
         Ok(out)
@@ -628,8 +626,25 @@ impl Host {
 
     /// The host frame at `now` of `dt`: the crash detector, the escape
     /// update and its cooldown, and the cooldown update and its re-spot.
-    fn host_frame(&mut self, now: f64, dt: f32, out: &mut Vec<Output>) -> Result<(), Refused> {
-        self.frame_clock = now;
+    fn host_frame(
+        &mut self,
+        now: f64,
+        dt: f32,
+        out: &mut Vec<Output>,
+        spotted_fine: &mut dyn FnMut(&mut Pursuit, &mut Vec<Output>),
+    ) -> Result<(), Refused> {
+        self.frame_clock = Some(now);
+        // HeatEscalation reads the fine tracker's published heat during
+        // PreSim and writes BustingEnabled (0x144634519–0x1446345a1).
+        // A trigger raised by a PostSim road query waits for this pass.
+        if self.pursuit.state() == State::Spotted && self.pursuit.heat() > self.pursuit.threshold()
+        {
+            out.extend(
+                self.pursuit
+                    .activate(now, super::Activation::IgnoredSurrender)?,
+            );
+        }
+
         self.detect_crashes(dt);
         self.escape(dt);
         if self.hidden <= 0.0 && matches!(self.pursuit.state(), State::Spotted | State::Active) {
@@ -637,7 +652,7 @@ impl Host {
             self.sync();
         }
         if self.cooling && self.spot(dt) {
-            out.extend(self.pursuit.respotted(now)?);
+            out.extend(self.pursuit.respotted_now(now, spotted_fine)?);
             self.sync();
         }
         Ok(())

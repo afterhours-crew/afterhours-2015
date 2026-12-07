@@ -1011,10 +1011,11 @@ fn the_wrong_way_stopwatch_counts_the_walks_deltas() {
         [Event::Start { .. }]
     ));
     let mut walks = Vec::new();
+    let mut passes = Vec::new();
     for k in 301..900_i64 {
         let now = k as f64 / 30.0;
         t.sighting(now, 9);
-        for e in t.drive(now, WALK_SECONDS, &wrong) {
+        t.drive_in_passes(now, WALK_SECONDS, &wrong, |pass, e| {
             if matches!(
                 e,
                 Event::Fine {
@@ -1023,10 +1024,13 @@ fn the_wrong_way_stopwatch_counts_the_walks_deltas() {
                 }
             ) {
                 walks.push(k);
+                passes.push(pass);
             }
-        }
+        });
         t.update(now);
     }
+    assert_eq!(passes[0], UpdatePass::PostSim);
+    assert!(passes[1..].iter().all(|pass| *pass == UpdatePass::PreSim));
     let begin = walks[0];
     assert_eq!(
         walks,

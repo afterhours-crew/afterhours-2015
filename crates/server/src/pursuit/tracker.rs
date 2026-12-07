@@ -162,7 +162,7 @@
 //! start of its tick, before the client's reports of that tick (the
 //! client's own frame order between a cop's deletion and the reports is
 //! not traced).
-use super::{Action, Limit, Rules, excessive_speeding_amount};
+use super::{Action, Limit, Rules, UpdatePass, excessive_speeding_amount};
 use nfs_content::pursuit::{HoonChain, PlbHooning};
 use nfs_world::scoring::{burnout, donut, road, vehicle_query::DriftSample};
 use std::collections::{BTreeMap, BTreeSet};
@@ -658,9 +658,9 @@ impl Tracker {
 
     /// One host update walk of the plb's queries at `now` (`elapsed`: the
     /// walk's f32 delta, [`WALK_SECONDS`] on the host's walks) on the
-    /// walk's `world` sample: the road query (Speeding, ExcessiveSpeeding,
-    /// ObeyingSpeedLimit, WrongWayDriving), StopWatch #35 and the Racing
-    /// poll, each an offence in that order (module docs). The stopwatch
+    /// walk's `world` sample: StopWatch #35 in PreSim, then the road query
+    /// (Speeding, ExcessiveSpeeding, ObeyingSpeedLimit, WrongWayDriving)
+    /// and Racing poll in PostSim. The stopwatch
     /// adds `elapsed` in f32 and triggers when it passes 2.0 (strict, the
     /// stopwatch manager's `advance`); its trigger fires WrongWayDriving
     /// and resets it. A Start in a walk takes effect at the next update
@@ -669,6 +669,18 @@ impl Tracker {
     /// than 2.0, so the repeat comes 61 walks after the
     /// begin. Nothing without a plb.
     pub fn drive(&mut self, now: f64, elapsed: f32, world: &World) -> Vec<Event> {
+        let mut events = Vec::new();
+        self.drive_in_passes(now, elapsed, world, |_, event| events.push(event));
+        events
+    }
+
+    pub(crate) fn drive_in_passes(
+        &mut self,
+        now: f64,
+        elapsed: f32,
+        world: &World,
+        mut emit: impl FnMut(UpdatePass, Event),
+    ) {
         if !self.plb
             || !world.speed_mps.is_finite()
             || !elapsed.is_finite()
@@ -676,10 +688,24 @@ impl Tracker {
             || !now.is_finite()
             || now < self.now
         {
-            return Vec::new();
+            return;
+        }
+        // The installed wrong-way stopwatch runs in PreSim at priority
+        // 10, before the escape state (200000) and the PostSim road query.
+        if let Some(watch) = self
+            .timers
+            .as_mut()
+            .and_then(|timers| timers.wrong_way.as_mut())
+        {
+            *watch += elapsed;
+            if *watch > WRONG_WAY_REPEAT as f32 {
+                *watch = 0.0;
+                for event in self.offence(now, Action::WrongWayDriving, 0) {
+                    emit(UpdatePass::PreSim, event);
+                }
+            }
         }
         let mut offences: Vec<(Action, i32)> = Vec::new();
-        let mut started = false;
         if let Some(query) = self.query.as_mut() {
             // The plb's authored override replaces the segment's limit
             // (road.rs applies any strictly positive override).
@@ -702,7 +728,6 @@ impl Tracker {
                         offences.push((Action::WrongWayDriving, 0));
                         if let Some(t) = self.timers.as_mut() {
                             t.wrong_way = Some(0.0);
-                            started = true;
                         }
                     }
                     road::WRONG_WAY_END => {
@@ -715,15 +740,6 @@ impl Tracker {
             }
         }
         if let Some(t) = self.timers.as_mut() {
-            // StopWatch #35: its trigger fires and resets it (it keeps
-            // running until WRONG_WAY_END).
-            if let Some(watch) = t.wrong_way.as_mut().filter(|_| !started) {
-                *watch += elapsed;
-                if *watch > WRONG_WAY_REPEAT as f32 {
-                    offences.push((Action::WrongWayDriving, 0));
-                    *watch = 0.0;
-                }
-            }
             // Delay #11: every due poll evaluates CompareBool #6 (the
             // enable's own evaluation does not fire, module docs).
             while t.enabled + RACING_POLL * (t.polls + 1) as f64 <= now + 1e-9 {
@@ -733,11 +749,11 @@ impl Tracker {
                 }
             }
         }
-        let mut out = Vec::new();
         for (action, passed) in offences {
-            out.extend(self.offence(now, action, passed));
+            for event in self.offence(now, action, passed) {
+                emit(UpdatePass::PostSim, event);
+            }
         }
-        out
     }
 
     /// One host update walk of the plb's drift chain at walk time `at` (s)
