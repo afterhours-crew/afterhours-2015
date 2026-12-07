@@ -1026,3 +1026,7 @@ fn the_busted_end_row_follows_the_clients_completion() {
         &session.frame(23.0 + COMPLETION_WAIT, &[]).unwrap().carriers
     ));
 }
+
+pub(crate) fn pursuit_codec() -> nfs_world::replication::entity::creation::Content {
+    Content::new(ghosts()).unwrap().codec
+}

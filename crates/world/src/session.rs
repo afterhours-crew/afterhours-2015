@@ -16,6 +16,7 @@ use std::fmt;
 mod entry;
 mod files;
 mod motion;
+mod pursuit_opening;
 pub use files::{FILE_ORDER_WAIT_MS, FileRelease};
 
 fn rpc_message(rpc: crate::participants::HostRpc) -> frame::Message<'static> {
@@ -812,6 +813,7 @@ impl Host {
         self.replication_bits += bits;
         self.replication_queue
             .push_back((section, bits, before, chunks.len()));
+        self.update_unpublished_pursuits();
         self.motion_tail_open = true;
         Ok(())
     }
@@ -1573,6 +1575,7 @@ impl Host {
             }
             let mut timed = section.clone();
             timed.float_bits = Some(replication_time(application, now_ms).to_bits());
+            pursuit_opening::sample_ages(&mut timed, now_ms);
             // Send notifications for objects already held by the client ahead
             // of these records, so continuous replication cannot starve them.
             // Queue order is kept: the prefix up to the first notification

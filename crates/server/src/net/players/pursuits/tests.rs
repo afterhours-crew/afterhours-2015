@@ -2690,3 +2690,5 @@ mod outlaw_heat;
 mod patrol_after_arrest;
 mod race_arrest;
 mod road_sighting;
+
+mod opening_publication;
