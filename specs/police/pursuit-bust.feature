@@ -372,24 +372,6 @@ Feature: Police pursuit - getting busted
     Then the cop moves from the busted list to the final list
     And the cop leaves the pursuit and its visibility target is removed, with zero chasing cops reported
 
-  # Evidence [OBSERVED]: the released cop takes Wander and LookForLawbreakers goals: MRO ep2 row
-  #   31563 (+12.098 s, goals 3161 and 3162, 0.099 s after its handbrake goal went); drag ep3 row
-  #   66253 (goals 5341 and 5342, in the row that deletes its handbrake goal). Bust trace; spec
-  #   note 11.11.
-  @PUR-BST-SEQ-004
-  Scenario: The released cop goes back on patrol
-    Given the cop's handbrake order was removed 12.0 s after the bust
-    When at most 0.1 s have passed
-    Then the cop has the two patrol orders: wander, and look for lawbreakers
-
-  # Evidence [OBSERVED]: MRO ep2 row 31558 and drag ep3 row 66253 both delete the cop's
-  #   scripted handbrake goal in phase 4's row. Spec note 11.24 and 11.51.
-  @PUR-BST-SEQ-005
-  Scenario: Phase 4 releases the busting cop's handbrake
-    Given the busting cop is held by the busted result sequence
-    When the result switches to phase 4
-    Then the cop's handbrake order is removed in the same captured update
-
   # Evidence [TRACED, OBSERVED]: TRACED (content) - gameplay/cops/pursuitscoring_busted: the bank
   #   balance query, a compare and an int hub feed one Withdraw of min(Fine, Balance). OBSERVED -
   #   MRO ep2: 104732 -> 103532 for the fine 1200; drag ep3: 86244 -> 83604 for 2640. Bust trace

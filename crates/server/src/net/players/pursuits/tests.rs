@@ -972,6 +972,11 @@ fn the_goal_steps_follow_the_official_carriers() {
         logic(Ghost::Stats, 1, &[10]),
         logic(Ghost::Mode, 5, &[3]),
         logic(Ghost::Mode, 5, &[1]),
+        Carrier::ResultTag {
+            words: [0; 2],
+            tag: 4,
+        },
+        Carrier::StopSequence,
         Carrier::Delete(Ghost::IllegalActivity),
         logic(Ghost::Mode, 1, &[47, 48, 50]),
     ]
@@ -2485,4 +2490,5 @@ fn gauge_readings(section: &Section, mode: u16, field: usize) -> impl Iterator<I
 
 mod arrest_meter;
 mod cooldown_progress;
+mod patrol_after_arrest;
 mod road_sighting;

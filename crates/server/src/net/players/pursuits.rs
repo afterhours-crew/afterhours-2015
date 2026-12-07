@@ -414,12 +414,10 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 ///   pair (E1026 row 30173 with the code 2; row 24599, one frame before
 ///   the code 3, here in its frame); busted halts the cop with a
 ///   handbrake ScriptedInputGoal (MRO 608.949 row 30927, actor 1695);
-/// - the end row (the illegalactivityplb's deletion): a halted cop takes
-///   the wander pair (MRO 621.047 row 31563, actor 1695, 0.1 s before the
-///   end row of 621.147; the ScriptedInputGoal was deleted alone one frame
-///   earlier, row 31558). Observed for the same cop: actor 1695 takes the
-///   chase pair at the creation (row 29293), the halt at the bust and the
-///   wander pair at the end.
+/// - the closing fine display (result tag 4): release the arresting
+///   officer's handbrake. The officer resumes patrol in this update or the
+///   next publication (MRO rows 31558/31563, drag row 66253), even if the
+///   driver's results sequence is still running.
 ///
 /// INFERRED, from one cop per outcome: that every chaser follows the
 /// outcome step. E1026 ep3's evade rests on the creation cop 1119 alone
@@ -455,7 +453,7 @@ fn goal_steps(pursued: u16, carriers: &[(f64, Carrier)]) -> Vec<(usize, Chasers,
                 [_] => Some((Chasers::All, PoliceGoals::Resume)),
                 _ => None,
             },
-            Carrier::Delete(Ghost::IllegalActivity) => Some((Chasers::Halted, PoliceGoals::Resume)),
+            Carrier::ResultTag { tag: 4, .. } => Some((Chasers::Halted, PoliceGoals::Resume)),
             _ => None,
         };
         steps.extend(step.map(|(who, goals)| (n, who, goals)));
