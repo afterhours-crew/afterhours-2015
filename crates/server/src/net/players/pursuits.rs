@@ -158,7 +158,7 @@ use super::*;
 use crate::pursuit::{
     self, UpdatePass,
     session::{Carrier, ClientInput, Ghost, Session, Start, WalkFine},
-    tracker::{Event as Tracked, Tracker},
+    tracker::{Event as Tracked, FineClock, Tracker},
     wire,
 };
 use nfs_content::pursuit::Action;
@@ -238,6 +238,9 @@ pub(super) struct Lane {
     /// The last host update walk the racers' plb drift chains ran
     /// ([`Tracker::drift_walk`]).
     walk: Option<u64>,
+    /// The IllegalActivityTracker entity in the loaded police scene, plus its
+    /// level clock. Racer entries share it and target release leaves it running.
+    fine_clock: Option<(u16, FineClock)>,
     /// Patrol requests on an event instance's patrols, `(scene key,
     /// serializer)`, for the next traffic advance (bounded;
     /// [`PlayerListener::queue_patrol`]).
@@ -274,6 +277,15 @@ struct Racer {
     /// wheel data keeps the previous slips
     /// (`nfs_world::scoring::burnout::Controls::from_wire`).
     burnout: Option<nfs_world::scoring::burnout::Controls>,
+}
+
+impl Racer {
+    fn accepts_fine(&mut self, at: f64, action: Action) -> bool {
+        self.tracker
+            .offence(at.max(self.tracker.now()), action, 0)
+            .iter()
+            .any(|e| matches!(e, Tracked::Fine { .. }))
+    }
 }
 
 /// The plb RpcBool selector's offence (as the session maps it in a
@@ -1667,6 +1679,14 @@ impl PlayerListener {
             .iter()
             .map(|&(cop, up)| (cop, up[1] < below))
             .collect();
+        let scene = players.objects().scene(hosting.wire.ghosts.scene_key);
+        if lane.fine_clock.map(|(id, _)| id) != scene {
+            lane.fine_clock = scene.map(|id| (id, FineClock::default()));
+            for racer in lane.racers.values_mut() {
+                racer.tracker.reset_fine_clock();
+            }
+        }
+        let mut fine_readings = BTreeMap::new();
         let mut pending = inputs.iter().copied().peekable();
         for step in walks.clone().map(Some).chain([None]) {
             let until = step.map_or(f64::INFINITY, super::scoring::walk_ms);
@@ -1685,6 +1705,9 @@ impl PlayerListener {
                             if let Some(hooning) = hosting.hooning {
                                 tracker = tracker.with_hooning(hooning);
                             }
+                            tracker.sample_fine_clock(
+                                lane.fine_clock.map(|(_, clock)| clock).unwrap_or_default(),
+                            );
                             tracker.set_refusing(refusing(&lane.dispatch, pursued));
                             Racer {
                                 tracker,
@@ -1898,15 +1921,10 @@ impl PlayerListener {
                     roadblock_distance(lane.roadblocks.as_ref(), pursued),
                 );
                 let racers = &mut lane.racers;
-                let mut limiter = |at: f64, action: Action| {
-                    racers.get_mut(&pursued).is_some_and(|racer| {
-                        let at = at.max(racer.tracker.now());
-                        racer
-                            .tracker
-                            .offence(at, action, 0)
-                            .iter()
-                            .any(|e| matches!(e, Tracked::Fine { .. }))
-                    })
+                let mut limiter = |at, action| {
+                    racers
+                        .get_mut(&pursued)
+                        .is_some_and(|r| r.accepts_fine(at, action))
                 };
                 let walk_times: Vec<f64> = step.map(|_| time).into_iter().collect();
                 let frame = session
@@ -1978,6 +1996,18 @@ impl PlayerListener {
                 if let Some(result) = result {
                     tracing::info!(?result, "pursuit finished");
                     finished = Some((pursued, result));
+                }
+            }
+            // The tracker's updater registers in UpdatePass_PostFrame
+            // (0x14462e714, group 2). Reports, PreSim and PostSim on this
+            // walk use its previous reading; the next receive sees the sum.
+            if let Some(walk) = step
+                && let Some((_, clock)) = &mut lane.fine_clock
+            {
+                fine_readings.insert(walk, *clock);
+                clock.advance(pursuit::tracker::WALK_SECONDS);
+                for racer in lane.racers.values_mut() {
+                    racer.tracker.sample_fine_clock(*clock);
                 }
             }
         }
@@ -2065,17 +2095,17 @@ impl PlayerListener {
                         if *pursued != racer || session.finished() {
                             continue;
                         }
-                        let passed = lane.racers.get_mut(pursued).is_some_and(|r| {
-                            r.tracker
-                                .offence(now, action, 0)
-                                .iter()
-                                .any(|e| matches!(e, Tracked::Fine { .. }))
-                        });
+                        let Some(racer_state) = lane.racers.get_mut(pursued) else {
+                            continue;
+                        };
+                        let passed = racer_state.accepts_fine(now, action);
                         tracing::info!(?action, racer, passed, "roadblock fine");
                         if !passed {
                             continue;
                         }
-                        match session.decide(now, |q, now| q.fine(now, action, 0)) {
+                        match session.passed_fine(now, action, 0, &mut |at, action| {
+                            racer_state.accepts_fine(at, action)
+                        }) {
                             Ok(fine) => {
                                 if let Some(result) = fine.result {
                                     finished = Some((racer, result));
@@ -2219,17 +2249,16 @@ impl PlayerListener {
                         &lane.crashes,
                         roadblock_distance(lane.roadblocks.as_ref(), pursued),
                     );
-                    let mut limiter = |at: f64, action: Action| {
-                        let at = at.max(racer.tracker.now());
-                        racer
-                            .tracker
-                            .offence(at, action, 0)
-                            .iter()
-                            .any(|e| matches!(e, Tracked::Fine { .. }))
-                    };
                     // A first publication can contain several simulation
                     // updates. Each observes the racer physics available on it.
                     for step in mode_walks.map(Some).chain([None]) {
+                        let reading = step
+                            .and_then(|walk| fine_readings.get(&walk).copied())
+                            .or_else(|| lane.fine_clock.map(|(_, clock)| clock));
+                        if let Some(clock) = reading {
+                            racer.tracker.sample_fine_clock(clock);
+                        }
+                        let mut limiter = |at, action| racer.accepts_fine(at, action);
                         let time = step.map(super::scoring::walk_ms);
                         if let Some(at_ms) = time {
                             session.set_racer_crashed(self.pursuit_car_crashed(pursued, at_ms));
@@ -2261,7 +2290,9 @@ impl PlayerListener {
                     if *p != pursued || session.finished() {
                         continue;
                     }
-                    match session.decide(now, |q, now| q.fine(now, action, passed)) {
+                    match session.passed_fine(now, action, passed, &mut |at, action| {
+                        racer.accepts_fine(at, action)
+                    }) {
                         Ok(frame) => {
                             if let Some(result) = frame.result {
                                 finished = Some((pursued, result));
@@ -2329,7 +2360,9 @@ impl PlayerListener {
                             .iter()
                             .any(|e| matches!(e, Tracked::Fine { .. }));
                     if passed && !session.finished() {
-                        match session.decide(now, |q, now| q.fine(now, Action::CopJoin, 0)) {
+                        match session.passed_fine(now, Action::CopJoin, 0, &mut |at, action| {
+                            racer.accepts_fine(at, action)
+                        }) {
                             Ok(fine) => {
                                 if let Some(result) = fine.result {
                                     finished = Some((pursued, result));

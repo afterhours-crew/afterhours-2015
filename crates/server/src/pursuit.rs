@@ -301,6 +301,22 @@ enum CreationHeat {
     AfterUpdate(Option<Activation>),
 }
 
+/// A fine raised by the running mode itself (IgnoredSurrender or Spotted).
+type ModeFine<'a> = dyn FnMut(&mut Pursuit, Action, &mut Vec<Output>) -> Result<(), Refused> + 'a;
+
+/// Standalone decisions charge activation directly; only a host with a
+/// racer tracker can decide a sighting fine.
+fn standalone_mode_fine(
+    p: &mut Pursuit,
+    action: Action,
+    out: &mut Vec<Output>,
+) -> Result<(), Refused> {
+    if action != Action::Spotted {
+        p.charge_and_publish(action, 0, out)?;
+    }
+    Ok(())
+}
+
 impl Pursuit {
     /// Create the mode. `remembered` are the fines the tracker charged
     /// before the mode existed (the trigger, MRO ep2's ObeyingSpeedLimit);
@@ -596,12 +612,8 @@ impl Pursuit {
     ///   (0x14466a9e0-0x14466a9ed) and updatePrompt's inline activation
     ///   (0x14466cd44-0x14466cd51) report it with action 0 through
     ///   0x1446305c0 -> onActionDetected (0x144630613), so it passes the
-    ///   same shared limiter (TRACED). It is once per chase and reported
-    ///   once per pursuit, so that limiter refuses it only if its slot
-    ///   survived an earlier pursuit; the slot's reset at a pursuit's end is
-    ///   INFERRED ([`tracker`]), and with it the limiter always passes, so
-    ///   it is charged here directly and the tracker's slot for it is not
-    ///   moved (NOT MODELLED, no observable effect under that inference);
+    ///   same shared limiter as a reported offence. Releasing the chased
+    ///   racer clears its once-per-chase slot ([`tracker::Tracker::pursuit_ended`]);
     /// - the remembered fines replayed at the creation (onPursuitCreated
     ///   calls fineAdd directly, TRACED, [`Self::create`]);
     /// - the periodic fine: its caller is NOT TRACED; its descriptor has no
@@ -646,9 +658,15 @@ impl Pursuit {
     /// `SurrenderHeatLevelThreshold` activates it (BustingEnabled, TRACED
     /// 0x14466b42c).
     pub fn fine(&mut self, now: f64, action: Action, amount: i32) -> Result<Vec<Output>, Refused> {
-        self.atomically(|p| p.fine_now(now, action, amount))
+        self.atomically(|p| p.fine_now(now, action, amount, &mut standalone_mode_fine))
     }
-    fn fine_now(&mut self, now: f64, action: Action, amount: i32) -> Result<Vec<Output>, Refused> {
+    fn fine_now(
+        &mut self,
+        now: f64,
+        action: Action,
+        amount: i32,
+        mode_fine: &mut ModeFine<'_>,
+    ) -> Result<Vec<Output>, Refused> {
         self.live()?;
         self.step(now)?;
         let mut out = self.advance_to(now)?;
@@ -664,7 +682,7 @@ impl Pursuit {
         }
         self.charge_and_publish(action, amount, &mut out)?;
         if self.phase == Phase::Spotted && self.heat > self.threshold() {
-            out.extend(self.activate_now(now, Activation::IgnoredSurrender)?);
+            out.extend(self.activate_now(now, Activation::IgnoredSurrender, mode_fine)?);
         }
         Ok(out)
     }
@@ -691,7 +709,9 @@ impl Pursuit {
         prompt: &nfs_content::pursuit::Prompt,
     ) -> Result<Vec<Output>, Refused> {
         let elapsed = (now - self.created) as f32;
-        self.atomically(|p| p.prompt_now(now, elapsed, speed_mph, prompt))
+        self.atomically(|p| {
+            p.prompt_now(now, elapsed, speed_mph, prompt, &mut standalone_mode_fine)
+        })
     }
     fn prompt_now(
         &mut self,
@@ -699,6 +719,7 @@ impl Pursuit {
         elapsed: f32,
         speed_mph: Option<f32>,
         prompt: &nfs_content::pursuit::Prompt,
+        mode_fine: &mut ModeFine<'_>,
     ) -> Result<Vec<Output>, Refused> {
         self.live()?;
         self.step(now)?;
@@ -734,7 +755,7 @@ impl Pursuit {
                 }
             };
         if due {
-            out.extend(self.activate_now(now, Activation::IgnoredSurrender)?);
+            out.extend(self.activate_now(now, Activation::IgnoredSurrender, mode_fine)?);
         }
         Ok(out)
     }
@@ -742,9 +763,14 @@ impl Pursuit {
     /// Activation `[36]`: the activation heat in the same row, then the
     /// cause's top-up fines.
     pub fn activate(&mut self, now: f64, cause: Activation) -> Result<Vec<Output>, Refused> {
-        self.atomically(|p| p.activate_now(now, cause))
+        self.atomically(|p| p.activate_now(now, cause, &mut standalone_mode_fine))
     }
-    fn activate_now(&mut self, now: f64, cause: Activation) -> Result<Vec<Output>, Refused> {
+    fn activate_now(
+        &mut self,
+        now: f64,
+        cause: Activation,
+        mode_fine: &mut ModeFine<'_>,
+    ) -> Result<Vec<Output>, Refused> {
         self.live()?;
         self.step(now)?;
         if self.phase != Phase::Spotted {
@@ -759,11 +785,14 @@ impl Pursuit {
         }
         // activate() reports the cause's actions with no amount; the first
         // fine of each (IsNoSurrender) tops the total up ([`Self::amount`]).
-        // Charged without the racer's limiter: the IgnoredSurrender's slot
-        // and the Racing's slot are not moved (NOT MODELLED,
-        // [`Self::charge_and_publish`]).
+        // The escape state reports IgnoredSurrender through onActionDetected
+        // (0x14466a9e0 / 0x14466cd44); the world supplies the racer's limiter.
         for &action in cause.actions() {
-            self.charge_and_publish(action, 0, &mut out)?;
+            if action == Action::IgnoredSurrender {
+                mode_fine(self, action, &mut out)?;
+            } else {
+                self.charge_and_publish(action, 0, &mut out)?;
+            }
         }
         Ok(out)
     }
@@ -858,12 +887,12 @@ impl Pursuit {
 
     /// Re-spotted during cooldown: back to the chase.
     pub fn respotted(&mut self, now: f64) -> Result<Vec<Output>, Refused> {
-        self.atomically(|p| p.respotted_now(now, &mut |_, _| {}))
+        self.atomically(|p| p.respotted_now(now, &mut standalone_mode_fine))
     }
     fn respotted_now(
         &mut self,
         now: f64,
-        spotted_fine: &mut dyn FnMut(&mut Self, &mut Vec<Output>),
+        mode_fine: &mut ModeFine<'_>,
     ) -> Result<Vec<Output>, Refused> {
         self.live()?;
         self.step(now)?;
@@ -875,14 +904,14 @@ impl Pursuit {
         // The cooldown enables fines and reports Spotted before moving
         // the participants back to escape (0x14466d40a..0x14466d4c1).
         self.fines_enabled = true;
-        spotted_fine(self, &mut out);
+        mode_fine(self, Action::Spotted, &mut out)?;
         if self.activated.is_some() {
             self.start_active(now);
         } else {
             // Removing the pursued car from escape in prompt state 0 or 1
             // set state 3 (0x14466966d). Its return activates immediately.
             self.phase = Phase::Spotted;
-            out.extend(self.activate_now(now, Activation::IgnoredSurrender)?);
+            out.extend(self.activate_now(now, Activation::IgnoredSurrender, mode_fine)?);
         }
         Ok(out)
     }

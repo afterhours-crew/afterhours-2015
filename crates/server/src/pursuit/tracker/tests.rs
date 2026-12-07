@@ -148,14 +148,14 @@ fn offences_need_a_seeing_cop_and_only_triggers_start() {
 #[test]
 fn sightings_join_the_pursuit_and_a_new_series_follows_its_end() {
     let mut t = tracker();
-    t.sighting(1.0, 9);
+    t.sighting(11.0, 9);
     assert!(matches!(
-        t.offence(1.2, Action::Speeding, 0).as_slice(),
+        t.offence(11.2, Action::Speeding, 0).as_slice(),
         [Event::Start { .. }]
     ));
-    assert_eq!(t.sighting(1.5, 11), [Event::Join(11)]);
+    assert_eq!(t.sighting(11.5, 11), [Event::Join(11)]);
     assert_eq!(
-        t.offence(1.6, Action::CopSmash, 0),
+        t.offence(11.6, Action::CopSmash, 0),
         [Event::Fine {
             action: Action::CopSmash,
             passed: 0
@@ -318,6 +318,31 @@ fn cancelling_a_start_that_no_mode_accepted_preserves_the_offence_timer() {
     ));
 }
 
+#[test]
+fn replacing_the_police_scene_drops_the_old_manager_s_fine_slots() {
+    let mut racer = tracker();
+    racer.sighting(100.0, 9);
+    assert!(matches!(
+        racer.offence(100.0, Action::CopSmash, 0).as_slice(),
+        [Event::Start { .. }]
+    ));
+    racer.reset_fine_clock();
+    assert!(racer.offence(101.0, Action::CopSmash, 0).is_empty());
+
+    let mut scene = FineClock::default();
+    for _ in 0..151 {
+        scene.advance(WALK_SECONDS);
+    }
+    racer.sample_fine_clock(scene);
+    assert_eq!(
+        racer.offence(106.0, Action::CopSmash, 0),
+        [Event::Fine {
+            action: Action::CopSmash,
+            passed: 0
+        }]
+    );
+}
+
 /// The limiter subtracts two f32 clock times (TRACED: a Timer action's
 /// pass stores the f32 clock in the slot at 0x14462cac5, the check is
 /// 0x14462caa8-0x14462cab9 `subss` then `comiss`): the rounding of each absolute time decides, not the f64
@@ -327,7 +352,7 @@ fn cancelling_a_start_that_no_mode_accepted_preserves_the_offence_timer() {
 /// 100000.3 s (9.9995 s later) round to 99990.2969 and 100000.2969, 10.0
 /// s apart, so it passes. A comparison of the f64 difference, or of that
 /// difference cast to f32 (police-r8 cae2ee76), decides both the other way.
-// Spec: PUR-FIN-LIM-003 (partly: asserts the 32-bit difference of two clock readings; the clock here is the world clock converted at each call, not a running 32-bit sum of frame times, so the 320-frame case is not asserted)
+// Spec: PUR-FIN-LIM-003 (partly: checks subtraction of sampled readings at two rounding boundaries; the separate scenario runs the long-lived clock.)
 #[test]
 fn the_limiter_subtracts_two_f32_clock_times() {
     let mut t = tracker();
@@ -344,6 +369,62 @@ fn the_limiter_subtracts_two_f32_clock_times() {
     assert!(t.offence(65_540.003_5, Action::Racing, 0).is_empty());
     assert_eq!(t.offence(99_990.300_5, Action::Racing, 0), racing);
     assert_eq!(t.offence(100_000.3, Action::Racing, 0), racing);
+}
+
+// Spec: PUR-FIN-LIM-003
+#[test]
+fn a_long_running_police_clock_spaces_racing_fines() {
+    // At 30 updates per second the scene reaches this range after about
+    // 18 hours. Each further 1/30 s delivery advances its f32 timer by 1/32 s.
+    let mut scene = FineClock::default();
+    while scene.reading() < 65_536.0 {
+        scene.advance(WALK_SECONDS);
+    }
+    let start = scene.reading();
+    let mut racer = tracker();
+    racer.sample_fine_clock(scene);
+    racer.sighting(0.0, 9);
+    assert!(matches!(
+        racer.offence(0.0, Action::Speeding, 0).as_slice(),
+        [Event::Start { .. }]
+    ));
+    let racing_fine = [Event::Fine {
+        action: Action::Racing,
+        passed: 0,
+    }];
+    assert_eq!(racer.offence(0.0, Action::Racing, 0), racing_fine);
+    for walk in 1..=320 {
+        scene.advance(WALK_SECONDS);
+        racer.sample_fine_clock(scene);
+        let fine = racer.offence(f64::from(walk) / 30.0, Action::Racing, 0);
+        if walk < 320 {
+            assert!(fine.is_empty(), "update {walk}");
+        } else {
+            assert_eq!(scene.reading() - start, 10.0);
+            assert_eq!(fine, racing_fine);
+        }
+    }
+}
+
+// Executes: PUR-FIN-LIM-003
+// Spec: PUR-FIN-LIM-003
+#[test]
+fn executes_pur_fin_lim_003() {
+    crate::feature_steps::example(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/police/fine-limits.feature"
+        )),
+        "PUR-FIN-LIM-003",
+        &[
+            "Given a driver receives a racing fine after the world has been running for about eighteen hours",
+            "When the driver keeps racing for another ten and a half seconds",
+            "Then police have still issued only the first racing fine",
+            "When ten seconds have elapsed on the police clock since that fine",
+            "Then police can issue the next racing fine",
+        ],
+        a_long_running_police_clock_spaces_racing_fines,
+    );
 }
 
 /// The plb's deletion keeps the remembered fines (update 0x144636fa0
@@ -862,26 +943,26 @@ fn a_drift_fines_on_its_sixty_first_walk_and_every_sixty_after() {
 #[test]
 fn a_refusing_cop_starts_no_pursuit_but_cop_smash() {
     let mut t = tracker();
-    t.sighting(1.0, 9);
+    t.sighting(11.0, 9);
     t.set_refusing(BTreeSet::from([9]));
-    assert!(t.offence(1.1, Action::Speeding, 0).is_empty());
+    assert!(t.offence(11.1, Action::Speeding, 0).is_empty());
     assert!(!t.in_pursuit());
     assert!(matches!(
-        t.offence(1.2, Action::CopSmash, 0).as_slice(),
+        t.offence(11.2, Action::CopSmash, 0).as_slice(),
         [Event::Start {
             reason: Action::CopSmash,
             ..
         }]
     ));
     let mut t = tracker();
-    t.sighting(1.0, 9);
+    t.sighting(11.0, 9);
     t.set_refusing(BTreeSet::from([9]));
-    assert!(t.offence(1.1, Action::Racing, 0).is_empty());
+    assert!(t.offence(11.1, Action::Racing, 0).is_empty());
     t.set_refusing(BTreeSet::new());
     // Racing's 10 s Timer slot was set by the refused trigger.
-    assert!(t.offence(1.2, Action::Racing, 0).is_empty());
+    assert!(t.offence(11.2, Action::Racing, 0).is_empty());
     assert!(matches!(
-        t.offence(1.3, Action::Speeding, 0).as_slice(),
+        t.offence(11.3, Action::Speeding, 0).as_slice(),
         [Event::Start { .. }]
     ));
 }

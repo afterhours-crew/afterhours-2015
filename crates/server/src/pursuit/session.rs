@@ -520,6 +520,24 @@ pub(crate) struct WalkFine {
 
 type Fines<'a> = &'a [WalkFine];
 
+/// The mode raises an offence through the same racer tracker as reports
+/// from the road or the client. Remembered fines bypass this path.
+fn mode_fines<'a>(
+    at: f64,
+    limiter: &'a mut Option<Limiter<'_>>,
+) -> impl FnMut(&mut Pursuit, Action, &mut Vec<Output>) -> Result<(), Refused> + 'a {
+    move |pursuit, action, outputs| {
+        if let Some(admit) = limiter {
+            if admit(at, action) {
+                pursuit.charge_and_publish(action, 0, outputs)?;
+            }
+            Ok(())
+        } else {
+            super::standalone_mode_fine(pursuit, action, outputs)
+        }
+    }
+}
+
 impl Session {
     /// Create the pursuit: the creation carriers (and, for a mode created
     /// active, the activation's).
@@ -1044,7 +1062,13 @@ impl Session {
         frame.carriers.extend(carriers.into_iter().map(|c| (at, c)));
     }
 
-    fn take(&mut self, at: f64, input: ClientInput, frame: &mut Frame) -> Result<Taken, Refused> {
+    fn take(
+        &mut self,
+        at: f64,
+        input: ClientInput,
+        frame: &mut Frame,
+        limiter: &mut Option<Limiter<'_>>,
+    ) -> Result<Taken, Refused> {
         if input == ClientInput::SequenceCompleted {
             // The client's completion of the stopped busted sequence: the
             // end row (decision 6). Before the Stop, or a second time,
@@ -1128,7 +1152,9 @@ impl Session {
         if self.mode_deleted {
             return Err(Refused::Ended);
         }
-        let (outputs, effect) = self.host.report(at, report)?;
+        let (outputs, effect) = self
+            .host
+            .report_now(at, report, &mut mode_fines(at, limiter))?;
         self.mapped(at, outputs, frame);
         Ok(Taken::Report(effect))
     }
@@ -1280,16 +1306,19 @@ impl Session {
                 continue;
             }
             self.host.set_chasing(&self.chasing);
-            let outputs = self
-                .host
-                .walk_with_spotted_fine(w, &mut |pursuit, outputs| {
-                    if limiter.as_mut().is_some_and(|l| l(w, Action::Spotted)) {
-                        match pursuit.fine(w, Action::Spotted, 0) {
-                            Ok(fine) => outputs.extend(fine),
-                            Err(refused) => frame.refused.push((w, Action::Spotted, refused)),
+            let outputs = {
+                let mut charge = mode_fines(w, limiter);
+                self.host
+                    .walk_with_mode_fines(w, &mut |pursuit, action, outputs| match charge(
+                        pursuit, action, outputs,
+                    ) {
+                        Err(refused) if action == Action::Spotted => {
+                            frame.refused.push((w, action, refused));
+                            Ok(())
                         }
-                    }
-                })?;
+                        result => result,
+                    })?
+            };
             self.mapped(w, outputs, frame);
             self.walk_mode(w, frame, limiter)?;
         }
@@ -1350,6 +1379,7 @@ impl Session {
                         p.prompt_clock + super::tracker::WALK_SECONDS,
                         mph,
                         &prompt,
+                        &mut mode_fines(now, limiter),
                     )
                 })?;
                 merge(frame, shown);
@@ -1430,8 +1460,15 @@ impl Session {
                         frame.fines[start + i] = if t < self.host.pursuit().now {
                             Err(Refused::Time)
                         } else {
-                            self.decide(t, |q, now| q.fine(now, fine.action, fine.passed))
-                                .map(|fine| merge(frame, fine))
+                            self.decide(t, |q, now| {
+                                q.fine_now(
+                                    now,
+                                    fine.action,
+                                    fine.passed,
+                                    &mut mode_fines(now, limiter),
+                                )
+                            })
+                            .map(|fine| merge(frame, fine))
                         };
                     }
                 }
@@ -1471,7 +1508,7 @@ impl Session {
             } else {
                 let mut next = self.clone();
                 let mut partial = Frame::default();
-                let taken = next.take(at, input, &mut partial);
+                let taken = next.take(at, input, &mut partial, &mut limiter);
                 if taken.is_ok() {
                     *self = next;
                     frame.carriers.append(&mut partial.carriers);
@@ -1509,6 +1546,20 @@ impl Session {
                 .extend(carriers.into_iter().map(|c| (now, c)));
         }
         Ok(frame)
+    }
+
+    /// A fine which has already passed the racer's limiter. If it starts
+    /// the chase, the newly raised IgnoredSurrender has its own check.
+    pub(crate) fn passed_fine(
+        &mut self,
+        now: f64,
+        action: Action,
+        amount: i32,
+        limiter: Limiter<'_>,
+    ) -> Result<Frame, Refused> {
+        self.decide(now, |p, at| {
+            p.fine_now(at, action, amount, &mut mode_fines(at, &mut Some(limiter)))
+        })
     }
 
     /// A host decision taken through the machine (activation, a behaviour

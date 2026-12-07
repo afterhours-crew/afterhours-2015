@@ -228,6 +228,14 @@ fn hosted_with(
             .unwrap()
             .with_pursuit(hosting),
     ));
+    // These chases begin in an established world. Its shared police clock
+    // has already passed every initial offence timeout before the first sighting.
+    let mut clock = FineClock::default();
+    for _ in 0..900 {
+        clock.advance(pursuit::tracker::WALK_SECONDS);
+    }
+    let scene = world.objects().scene(COPS_SCENE).unwrap();
+    listener.pursuit.fine_clock = Some((scene, clock));
     listener.players = world;
     listener.traffic_population = Some(traffic);
     let cops = placed.iter().map(|ids| ids.participant).collect();
@@ -1640,6 +1648,178 @@ fn fine_calls(listener: &PlayerListener) -> usize {
         .count()
 }
 
+// Spec: PUR-FIN-LIM-010
+#[test]
+fn the_first_police_collision_observes_the_scenes_five_second_wait() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    // Construct a fresh police scene clock; the host and racer already exist.
+    listener.pursuit.fine_clock = None;
+    for walk in 0..90 {
+        publish_walk(&mut listener, walk);
+    }
+    trigger(&mut listener, 3_000, cops[0], pursued);
+    listener.advance_pursuit(3_000).unwrap();
+    assert!(listener.pursuit.session.is_none());
+    for walk in 91..150 {
+        publish_walk(&mut listener, walk);
+    }
+    // Before PostFrame on the 5.000 s update the clock is still just
+    // short of five. Afterwards it passes five for the first time.
+    trigger(&mut listener, 5_000, cops[0], pursued);
+    listener.advance_pursuit(5_000).unwrap();
+    assert!(listener.pursuit.session.is_none());
+    trigger(&mut listener, 5_001, cops[0], pursued);
+    listener.advance_pursuit(5_001).unwrap();
+    let chase = session(&listener);
+    assert_eq!(
+        chase.pursuit().total_fine(),
+        i64::from(crate::pursuit::tests::rules().fine(Action::CopSmash).amount)
+    );
+}
+
+// Executes: PUR-FIN-LIM-010
+// Spec: PUR-FIN-LIM-010
+#[test]
+fn executes_pur_fin_lim_010() {
+    crate::feature_steps::example(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/police/fine-limits.feature"
+        )),
+        "PUR-FIN-LIM-010",
+        &[
+            "Given police have just come on duty",
+            "When an officer sees a driver hit a police car three seconds later",
+            "Then the collision starts no pursuit",
+            "When the officer sees the driver hit a police car after five seconds on the police clock",
+            "Then the collision starts a pursuit and the driver owes the collision fine",
+        ],
+        the_first_police_collision_observes_the_scenes_five_second_wait,
+    );
+}
+
+// Spec: PUR-FIN-LIM-007
+#[test]
+fn ignoring_the_prompt_charges_and_spends_the_once_per_chase_slot() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    let (_, cop, _) = listener.traffic_population.as_ref().unwrap().cop_motions()[0];
+    listener.pursuit.focus = Some(vec![crate::traffic_content::population::Focus {
+        id: pursued,
+        position: [cop[0] + 60.0, cop[1], cop[2]],
+        velocity: [0.0; 3],
+        forward: [1.0, 0.0, 0.0],
+    }]);
+    trigger(&mut listener, 1_000, cops[0], pursued);
+    listener.advance_pursuit(1_000).unwrap();
+    let before = session(&listener).pursuit().total_fine();
+    assert_eq!(before, 150);
+    // The slow driver sees the prompt. Showing it pauses traffic fines.
+    assert!(!session(&listener).pursuit().fines_enabled());
+    listener.pursuit.focus.as_mut().unwrap()[0].velocity = [20.0, 0.0, 0.0];
+    for at in (1_050..=6_000).step_by(50) {
+        listener.outbound.entries.clear();
+        listener.advance_pursuit(at).unwrap();
+        if session(&listener).state() == pursuit::State::Active {
+            break;
+        }
+    }
+    let chase = session(&listener);
+    assert_eq!(chase.state(), pursuit::State::Active);
+    assert_eq!(chase.pursuit().total_fine(), 500);
+    let fines: Vec<_> = listener
+        .outbound
+        .entries
+        .iter()
+        .flat_map(|(_, calls)| calls)
+        .filter_map(|rpc| match rpc {
+            nfs_world::participants::HostRpc::GameMode(call) => match call.arguments {
+                nfs_world::game_mode::Arguments::Fine {
+                    action: 0, amount, ..
+                } => Some(i64::from(amount)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fines, [500 - before]);
+    let racer = listener.pursuit.racers.get_mut(&pursued).unwrap();
+    assert!(!racer.accepts_fine(6.001, Action::IgnoredSurrender));
+    assert_eq!(session(&listener).pursuit().total_fine(), 500);
+}
+
+// Executes: PUR-FIN-LIM-007
+// Spec: PUR-FIN-LIM-007
+#[test]
+fn executes_pur_fin_lim_007() {
+    crate::feature_steps::example(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/police/fine-limits.feature"
+        )),
+        "PUR-FIN-LIM-007",
+        &[
+            "Given police have asked a driver with a $150 collision fine to pull over",
+            "When the driver speeds away instead of pulling over",
+            "Then police add a $350 fine for ignoring the request and the driver owes $500",
+            "Then a second report of ignoring the request adds nothing to that chase",
+        ],
+        ignoring_the_prompt_charges_and_spends_the_once_per_chase_slot,
+    );
+}
+
+#[test]
+fn starting_a_chase_does_not_repeat_an_already_recorded_ignored_surrender() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    trigger(&mut listener, 1_000, cops[0], pursued);
+    listener.advance_pursuit(1_000).unwrap();
+    let racer = listener.pursuit.racers.get_mut(&pursued).unwrap();
+    assert!(racer.accepts_fine(1.001, Action::IgnoredSurrender));
+
+    for at in (1_050..=26_000).step_by(50) {
+        listener.outbound.entries.clear();
+        listener.advance_pursuit(at).unwrap();
+    }
+    let chase = session(&listener);
+    assert_eq!(chase.state(), pursuit::State::Active);
+    assert_eq!(chase.pursuit().total_fine(), 150);
+    assert_eq!(fine_calls(&listener), 0);
+}
+
+/// The mode charges a collision remembered before the pursuit by calling
+/// fineAdd directly. The five-second wait still runs from the collision.
+// Spec: PUR-FIN-LIM-005 (partly: checks the total and the two reports at 4.9 and 5.1 seconds; the exact equality is covered in the tracker.)
+#[test]
+fn charging_a_remembered_collision_does_not_restart_the_wait() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    let collision = Claim::Plb {
+        pursued,
+        selector: 8,
+    };
+    sighting(&mut listener, 1_000, cops[0], pursued);
+    listener.pursuit.inputs.push((1_000, collision));
+    listener.advance_pursuit(1_000).unwrap();
+    assert!(listener.pursuit.session.is_none());
+
+    for at in (1_050..=6_100).step_by(50) {
+        listener.outbound.entries.clear();
+        if at == 3_000 {
+            trigger(&mut listener, at, cops[0], pursued);
+        } else if at % 500 == 0 && at < 3_000 {
+            sighting(&mut listener, at, cops[0], pursued);
+        }
+        if matches!(at, 5_900 | 6_100) {
+            listener.pursuit.inputs.push((at, collision));
+        }
+        listener.advance_pursuit(at).unwrap();
+        if matches!(at, 3_000 | 5_900) {
+            assert_eq!(session(&listener).pursuit().total_fine(), 225);
+            assert_eq!(fine_calls(&listener), 0);
+        }
+    }
+    assert_eq!(session(&listener).pursuit().total_fine(), 300);
+    assert_eq!(fine_calls(&listener), 1);
+}
+
 /// police-r10 decision 3: drag ep4's CopSmash and VehicleCollision arrive
 /// in one client packet (row 74594), the CopSmash creates the mode, and the
 /// official creation snapshot holds both (`[(4, 1, 150), (7, 1, 75), (11,
@@ -1699,7 +1879,12 @@ fn the_plb_selector_2_call_is_a_near_miss() {
     listener.advance_pursuit(1_000).unwrap();
     let total = |l: &PlayerListener| l.pursuit.session.as_ref().unwrap().0.pursuit().total_fine();
     let created = total(&listener);
+    let mut previous = 1_000;
     for (at, expected) in [(1_500, 25), (3_000, 25), (6_600, 50)] {
+        for tick in (previous + 50..at).step_by(50) {
+            listener.advance_pursuit(tick).unwrap();
+        }
+        previous = at;
         listener.pursuit.inputs.push((
             at,
             Claim::Input(ClientInput::IllegalActivity { selector: 2 }),

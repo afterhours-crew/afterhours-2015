@@ -609,7 +609,7 @@ impl Host {
             return Ok(out);
         }
         let dt = (now - previous) as f32;
-        self.host_frame(now, dt, &mut out, &mut |_, _| {})?;
+        self.host_frame(now, dt, &mut out, &mut super::standalone_mode_fine)?;
         Ok(out)
     }
 
@@ -636,19 +636,19 @@ impl Host {
     /// VariableSimTickTimeEnable (0x145434492, 0x1454344be). A walk at
     /// or before the last frame runs the machine's clock only.
     pub fn walk(&mut self, at: f64) -> Result<Vec<Output>, Refused> {
-        self.walk_with_spotted_fine(at, &mut |_, _| {})
+        self.walk_with_mode_fines(at, &mut super::standalone_mode_fine)
     }
 
-    pub(super) fn walk_with_spotted_fine(
+    pub(super) fn walk_with_mode_fines(
         &mut self,
         at: f64,
-        spotted_fine: &mut dyn FnMut(&mut Pursuit, &mut Vec<Output>),
+        mode_fine: &mut super::ModeFine<'_>,
     ) -> Result<Vec<Output>, Refused> {
         let mut next = self.clone();
         let mut out = next.pursuit.advance(at)?;
         next.sync();
         if next.frame_clock.is_none_or(|last| at > last) {
-            next.host_frame(at, super::tracker::WALK_SECONDS, &mut out, spotted_fine)?;
+            next.host_frame(at, super::tracker::WALK_SECONDS, &mut out, mode_fine)?;
         }
         *self = next;
         Ok(out)
@@ -672,7 +672,7 @@ impl Host {
         now: f64,
         dt: f32,
         out: &mut Vec<Output>,
-        spotted_fine: &mut dyn FnMut(&mut Pursuit, &mut Vec<Output>),
+        mode_fine: &mut super::ModeFine<'_>,
     ) -> Result<(), Refused> {
         self.frame_clock = Some(now);
         // HeatEscalation reads the fine tracker's published heat during
@@ -680,10 +680,11 @@ impl Host {
         // A trigger raised by a PostSim road query waits for this pass.
         if self.pursuit.state() == State::Spotted && self.pursuit.heat() > self.pursuit.threshold()
         {
-            out.extend(
-                self.pursuit
-                    .activate(now, super::Activation::IgnoredSurrender)?,
-            );
+            out.extend(self.pursuit.activate_now(
+                now,
+                super::Activation::IgnoredSurrender,
+                mode_fine,
+            )?);
         }
 
         self.detect_crashes(dt);
@@ -710,7 +711,7 @@ impl Host {
             self.sync();
         }
         if already_cooling && self.cooling && self.spot(dt) {
-            out.extend(self.pursuit.respotted_now(now, spotted_fine)?);
+            out.extend(self.pursuit.respotted_now(now, mode_fine)?);
             self.sync();
         }
         Ok(())
@@ -722,11 +723,16 @@ impl Host {
     /// or use [`Self::frame`] (module docs).
     pub fn report(&mut self, now: f64, report: Report) -> Result<(Vec<Output>, Effect), Refused> {
         let mut next = self.clone();
-        let result = next.report_now(now, report)?;
+        let result = next.report_now(now, report, &mut super::standalone_mode_fine)?;
         *self = next;
         Ok(result)
     }
-    fn report_now(&mut self, now: f64, report: Report) -> Result<(Vec<Output>, Effect), Refused> {
+    pub(super) fn report_now(
+        &mut self,
+        now: f64,
+        report: Report,
+        mode_fine: &mut super::ModeFine<'_>,
+    ) -> Result<(Vec<Output>, Effect), Refused> {
         let mut out = self.pursuit.advance(now)?;
         self.sync();
         let effect = match report {
@@ -747,7 +753,7 @@ impl Host {
                 }
                 let action = offence.action();
                 let amount = self.pursuit.rules.fine(action).amount;
-                out.extend(self.pursuit.fine(now, action, amount)?);
+                out.extend(self.pursuit.fine_now(now, action, amount, mode_fine)?);
                 Effect::Applied
             }
             Report::SurrenderRequest => {

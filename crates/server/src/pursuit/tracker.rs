@@ -87,9 +87,8 @@
 //!   drives CompareBool #6's In directly, so the enable's evaluation would
 //!   fire); why the client's graph does not fire there is not traced. The
 //!   limiter's tie at exactly 10.000 s is decided by the f32 rounding of
-//!   the tracker clock, whose official origin and frame times are not
-//!   reproduced ([`Tracker::offence`]'s limiter; 10.0 and 10.5 s top-ups
-//!   both occur officially).
+//!   the scene's [`FineClock`]. The recordings do not establish its age
+//!   when capture began; both 10.0 and 10.5 s top-ups occur officially.
 //! - Hooning by donut and burnout ([`Tracker::hooning_walk`], lane-tt020,
 //!   research note "Pursuit specification" §11.44): the plb's own donut
 //!   query #30 and burnout query #29 (fresh with the plb, the authored
@@ -183,6 +182,18 @@ pub const WALK_SECONDS: f32 = 1.0 / 30.0;
 /// StopWatch #35's TriggerOnTime (EBX).
 pub const WRONG_WAY_REPEAT: f64 = 2.0;
 
+/// The illegal-activity scene's timer, shared by every racer's fine slots.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FineClock(f32);
+impl FineClock {
+    /// The updater accumulates the delivered f32 delta once (0x144636fc3–fcf).
+    pub fn advance(&mut self, dt: f32) {
+        self.0 += dt;
+    }
+    pub fn reading(self) -> f32 {
+        self.0
+    }
+}
 /// What the plb's queries read from the world in one frame
 /// ([`Tracker::drive`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -408,7 +419,7 @@ pub struct Tracker {
     remembered: Vec<(Action, i32, f64)>,
     /// The limiter's slots: the f32 clock of each action's last pass.
     last: BTreeMap<Action, f32>,
-    once: BTreeSet<Action>,
+    fine_clock: Option<FineClock>,
     /// The cops whose startPursuit refuses this racer now: the dispatch
     /// manager's soft-chasing cops that do not face it ([`Self::set_refusing`]).
     refusing: BTreeSet<u16>,
@@ -428,7 +439,7 @@ impl Tracker {
             pursuit: false,
             remembered: Vec::new(),
             last: BTreeMap::new(),
-            once: BTreeSet::new(),
+            fine_clock: None,
             refusing: BTreeSet::new(),
             now: f64::NEG_INFINITY,
         }
@@ -559,53 +570,35 @@ impl Tracker {
         out
     }
 
-    /// The limiter 0x14462ca20, per racer and action and shared by the plb
-    /// stage and the pursuit (TRACED): a Timer action passes `LimitTime`
-    /// after its last pass, a once-per-chase action once; a refused offence
-    /// does not move the slot. The arithmetic is the client's float32 one:
-    /// the elapsed time is the f32 difference of the clock and the slot
-    /// (`movss xmm1,[rsi+0x1e8]` 0x14462caa8, `subss` 0x14462cab3), it
-    /// passes at `>= LimitTime` (`comiss` 0x14462cab9, `jae`) and a pass
-    /// stores the f32 clock in the slot (`movss [rdx+rbp*4+0x70],xmm1`,
-    /// 0x14462cac5). A once-per-chase action (limit type 2) passes while
-    /// its slot is at or below 0 (`comiss 0,[slot]; jae` 0x14462ca8a/
-    /// 0x14462ca8f) and stores the clock the same way (`mov eax,[rsi+0x1e8];
-    /// mov [rdx+rbp*4+0x70],eax`, 0x14462ca99). Our clock is the world clock
-    /// in seconds converted to f32 at each call; the client's `[rsi+0x1e8]`
-    /// is an f32 sum of frame times from the tracker manager's construction
-    /// (zeroed at 0x144627da8, `addss` in the update 0x144636fc7). That
-    /// origin and the official frame times are NOT MODELLED, so a tie at
-    /// exactly `LimitTime` (the Racing poll's 10.000 s) is decided by our
-    /// clock's f32 rounding, not the client's (officially both outcomes
-    /// occur, module docs).
-    ///
-    /// Also NOT MODELLED, with the clock origin: the client zeroes a
-    /// racer's slots when it creates the racer's entry (0x14462df70 ->
-    /// 0x144634bc0 -> 0x144636030 writes 0 to `+0x68..+0xbf`), so a Timer
-    /// action's first offence passes only once the clock reaches
-    /// `LimitTime`, and a once-per-chase one passes while the slot is still
-    /// 0 (its first pass stores the clock, which is positive unless the
-    /// pass comes at clock 0). Here a missing slot always passes
-    /// (`is_some_and` on `None`, `once` empty). A zero slot against our world clock would refuse a first
-    /// offence in our clock's first `LimitTime` seconds, a reason the
-    /// client's clock (counting from the manager's construction) almost
-    /// never has.
+    /// Sample the scene clock. A standalone caller may supply the clock
+    /// reading directly as the offence timestamp when it has no separate
+    /// receive clock.
+    pub fn sample_fine_clock(&mut self, clock: FineClock) {
+        self.fine_clock = Some(clock);
+    }
+
+    /// Replacing the illegal-activity manager starts a new set of racer
+    /// records. Offences of the prior scene cannot occupy its slots.
+    pub fn reset_fine_clock(&mut self) {
+        self.last.clear();
+        self.sample_fine_clock(FineClock::default());
+    }
+
+    /// The per-racer slots start at zero (0x14462df70 / 0x144636030).
+    /// The timer subtracts two f32 clock readings; once-per-chase accepts
+    /// while the slot is nonpositive (0x14462ca8a / 0x14462cab9). Both
+    /// store the reading only on a pass.
     fn limited(&mut self, now: f64, action: Action) -> bool {
-        let fine = *self.rules.fine(action);
-        let clock = now as f32;
+        let fine = self.rules.fine(action);
+        let clock = self.fine_clock.map_or(now as f32, FineClock::reading);
+        let slot = self.last.get(&action).copied().unwrap_or(0.0);
         let refused = match fine.limit {
-            Limit::None => false,
-            Limit::OncePerChase => self.once.contains(&action),
-            Limit::Timer => self
-                .last
-                .get(&action)
-                .is_some_and(|&slot| clock - slot < fine.limit_time),
+            Limit::None => return false,
+            Limit::OncePerChase => slot > 0.0,
+            Limit::Timer => clock - slot < fine.limit_time,
         };
         if !refused {
             self.last.insert(action, clock);
-            if fine.limit == Limit::OncePerChase {
-                self.once.insert(action);
-            }
         }
         refused
     }
@@ -848,7 +841,6 @@ impl Tracker {
         self.cancel_start(now);
         self.seen.clear();
         self.last.clear();
-        self.once.clear();
     }
 
     /// The host declined to create a mode. No fine tracker acquired or

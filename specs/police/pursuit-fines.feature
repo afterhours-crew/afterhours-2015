@@ -378,22 +378,6 @@ Feature: Police pursuit - fine amounts and the running total
     When VehicleCollision is raised when the clock reads 15.0 s
     Then it is charged
 
-  # Evidence [TRACED]: the limiter's clock is a 32-bit float sum of the host's frame times, counted
-  #   from the building of the tracker's manager (zeroed at 0x144627da8, added in the update at
-  #   0x144636fc7); a pass stores the clock (0x14462cac5) and the elapsed time is the clock less the
-  #   stored value (0x14462caa8-0x14462cab3). Spec note 11.17, 11.18. The numbers are worked out
-  #   from that arithmetic: at 65,536 s a 32-bit float moves in steps of 1/128 s, so a frame of
-  #   1/30 s adds 0.03125 s.
-  @PUR-FIN-LIM-003
-  Scenario: The limit time is measured on the limiter's own 32-bit clock
-    Given fines are on
-    And the limiter's clock reads 65,536.0 s when Racing passes the racer's limiter
-    And the host runs frames of 1/30 s
-    And Racing is raised in every frame after that
-    When 320 frames have run
-    Then Racing passes again in the 320th frame, when the clock reads 65,546.0 s
-    And it was refused in each of the 319 frames before
-
   # Evidence [TRACED]: a refused offence does not store the clock (the store at 0x14462cac5 is on
   #   the passing branch only). Spec note 11.12.
   @PUR-FIN-LIM-004
@@ -415,18 +399,6 @@ Feature: Police pursuit - fine amounts and the running total
     When VehicleCollision is raised when the clock reads 14.9 s and again when it reads 15.0 s
     Then the first is not charged
     And the second is charged
-
-  # Evidence [TRACED]: IgnoredSurrender's limit is "once per chase" (EBX): the limiter passes it
-  #   while its slot is at or below 0 and then stores the clock (0x14462ca8a-0x14462ca99). Spec
-  #   note 11.18. The activation raises IgnoredSurrender through this limiter (0x14466a9e0,
-  #   0x14466cd44 -> 0x1446305c0 -> 0x144630613; spec note 11.14). Where the slot goes back to 0 is
-  #   not traced, so nothing is said here about the next pursuit.
-  @PUR-FIN-LIM-007
-  Scenario: IgnoredSurrender passes the limiter once in a pursuit
-    Given fines are on
-    And IgnoredSurrender passed the racer's limiter earlier in this pursuit
-    When IgnoredSurrender is raised again in this pursuit
-    Then it is not charged
 
   # Evidence [TRACED]: the limiter passes an offence whose descriptor has no limit (EBX FL_None:
   #   ResistedArrest, Spotted, CopJoin, CopTakedown, Speeding, ExcessiveSpeeding,
@@ -451,18 +423,6 @@ Feature: Police pursuit - fine amounts and the running total
     And the pursuit is activated at +7.2 s
     When a VehicleCollision is raised at +8.05 s
     Then it is not charged
-
-  # Evidence [TRACED]: the racer's slots are zeroed when the racer's entry is made (0x14462df70 ->
-  #   0x144636030 writes 0 to +0x68..+0xbf), and a Timer offence passes at clock - slot >=
-  #   LimitTime, so a first offence passes only once the limiter's clock itself has reached the
-  #   limit time. Spec note 11.18. No capture shows it (the clock is past every limit time long
-  #   before a first offence).
-  @PUR-FIN-LIM-010
-  Scenario: A first offence is refused while the limiter's clock is below the offence's limit time
-    Given the racer has never raised CopSmash
-    When CopSmash is raised when the limiter's clock reads 3.0 s
-    Then it is refused
-    And a CopSmash raised when the clock reads 5.0 s passes
 
   # ----------------------------------------------------------------------------------------------
   # Fines switched off and on
@@ -564,10 +524,7 @@ Feature: Police pursuit - fine amounts and the running total
 #     traced; the official rows are 4.699 to 5.301 s apart;
 #   - the last 5 bits sent with every fine (all 0 in 858 official fines, all 1 in Manu ep4 row
 #     38631): the client's reader is not traced;
-#   - where the "once per chase" slot of IgnoredSurrender goes back to 0 (inferred to be the
-#     pursuit's end, not traced);
-#   - when the limiter's clock starts (the building of the tracker's manager is traced, the moment
-#     it is built is not), so PUR-FIN-LIM-010 names clock readings only;
+#   - how long the police scene had been loaded before any particular recording began;
 #   - whether the Racing fine of 0 at an activation starts Racing's 10 s limit time (inferred from
 #     two 10.4 s gaps, its path in the client not traced);
 #   - which cops the uplift's list holds (inferred: the chasing cops) and the host's own cop
