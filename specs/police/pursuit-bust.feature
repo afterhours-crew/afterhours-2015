@@ -253,17 +253,6 @@ Feature: Police pursuit - getting busted
     Then no ResistedArrest fine is charged
     And the host sends the mode's second part's event 36 in that frame
 
-  # Evidence [TRACED]: TRACED - only a busting start clears the flag (the write of
-  #   word [+0x300] = 1 at 0x14466c251, in the membership test); nothing else does, not the
-  #   draining and not the "busting ended" event. Spec note 11.41. Removing the last cop clears +0x300 at
-  #   0x14466c2e7. Adding the first again takes the start path at 0x14466c284. No official episode has a start while the meter drains.
-  @PUR-BST-RES-004
-  Scenario: A new busting start forgets that the meter had passed half
-    Given the meter passed 0.5 while a cop was busting, and has drained to 0.20 with no cop busting
-    When a chasing cop starts busting, the meter rises to 0.30, the cop stops busting and the meter drains to 0
-    Then no ResistedArrest offence is put to the fine limiter
-    And the mode's second part's event 36 is not sent
-
   # ----------------------------------------------------------------------------------------------
   # The bust
   # ----------------------------------------------------------------------------------------------

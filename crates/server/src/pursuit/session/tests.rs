@@ -1276,6 +1276,7 @@ fn executes_pur_act_new_005() {
 mod delegated_cop;
 mod losing_sight;
 mod pull_over_clock;
+mod resisting_arrest;
 
 /// A pursuit created inactive activates through the traced surrender
 /// prompt: a racer that never slows below 20 mph at the 25 s cap (drag ep3:

@@ -117,6 +117,9 @@ impl Meter {
                 if v2 <= join2 && c2 <= join2 && d2 <= JOIN_DISTANCE * JOIN_DISTANCE {
                     self.busting.insert(cop.id);
                     if self.busting.len() == 1 {
+                        // The first cop starts a fresh attempt, even if the
+                        // previous attempt's meter is still draining.
+                        self.resisting = false;
                         out.push(Event::Started);
                     }
                 }
@@ -142,7 +145,6 @@ impl Meter {
             out.push(Event::Ended {
                 resisted: self.resisting,
             });
-            self.resisting = false;
         }
         if self.value >= 1.0 && n > 0 {
             out.push(Event::Busted);
