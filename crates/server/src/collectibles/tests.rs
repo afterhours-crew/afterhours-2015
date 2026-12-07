@@ -494,3 +494,20 @@ fn spots_outside_the_assigned_volumes_are_refused() {
     missing.pop_first();
     assert!(content.check_volumes(&missing).is_err());
 }
+
+// Executes: COL-DON-001
+// Spec: COL-DON-001
+#[test]
+fn executes_col_don_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/collectibles/donut-spots.feature"),
+        "COL-DON-001",
+        &[
+            "Given the server is scoring a driver inside a donut spot",
+            "When the car completes a sustained sliding turn",
+            "Then the server signals completion and stops that scoring query",
+            "Then straight driving at the same spot earns no completion",
+        ],
+        a_donut_completes_the_spot_once_inside_and_driving_straight_does_not,
+    );
+}

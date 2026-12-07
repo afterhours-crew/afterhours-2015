@@ -659,4 +659,40 @@ mod tests {
             }
         }
     }
+
+    // Executes: TRF-ORD-001
+    // Spec: TRF-ORD-001
+    #[test]
+    fn executes_trf_ord_001() {
+        crate::feature_steps::example(
+            include_str!("../../../../../specs/traffic/delivery-order-and-removal.feature"),
+            "TRF-ORD-001",
+            &[
+                "Given a traffic car has a queued creation and its controlling client has already sent motion",
+                "When the movement update cannot fit and the server retries after space becomes available",
+                "Then the refused update leaves the world unchanged and the queued creation still precedes that car’s movement",
+            ],
+            unpublished_traffic_backpressure_rolls_back_and_retry_keeps_creation_first,
+        );
+    }
+
+    // Executes: TRF-ORD-002
+    // Spec: TRF-ORD-002
+    #[test]
+    fn executes_trf_ord_002() {
+        crate::feature_steps::example(
+            include_str!("../../../../../specs/traffic/delivery-order-and-removal.feature"),
+            "TRF-ORD-002",
+            &[
+                "Given ordinary traffic is active when the server is asked to disable it",
+                "When the publication queue is busy and then becomes available",
+                "Then the server retains the car until it can send participant leave, detach and deletion in that order",
+                "Then a group of more than fifteen calls is split in order with at most fifteen in each group",
+            ],
+            || {
+                backpressure_retains_traffic_and_disable_orders_detach_before_deletion();
+                calls_past_one_frame_split_into_admitted_entries();
+            },
+        );
+    }
 }

@@ -2319,6 +2319,10 @@ fn a_donor_hud_revert_waits_for_room_in_the_section_queue() {
 /// cooldown presence; with `spot_logics`, also its speed-check and HUD logics
 /// (the HUD in the `collectibleshudlogic` field order).
 fn vista_content(spot_logics: bool) -> (crate::collectibles::Content, u32) {
+    cinematic_content(Family::Vista, spot_logics)
+}
+
+fn cinematic_content(family: Family, spot_logics: bool) -> (crate::collectibles::Content, u32) {
     use nfs_content::events::Field;
     use nfs_world::replication::entity::Kind;
     let mut source = donut_mode_content_source();
@@ -2393,8 +2397,20 @@ fn vista_content(spot_logics: bool) -> (crate::collectibles::Content, u32) {
             logic.layout.blueprint = "gameplay/collectibles/vistaparticipantlogic".into();
         }
     }
-    let vista = key("Vista_101");
-    let spot = source.spots.iter_mut().find(|s| s.key == vista).unwrap();
+    let spot = source
+        .spots
+        .iter_mut()
+        .find(|s| s.family == Family::Vista)
+        .unwrap();
+    let id = match family {
+        Family::Vista => "Vista_101",
+        Family::Urbex => "Urbex_101",
+        _ => panic!("expected a cinematic spot"),
+    };
+    spot.id = id.into();
+    spot.family = family;
+    let vista = key(id);
+    spot.key = vista;
     spot.mode = Some(mode);
     if spot_logics {
         spot.logics.speed_check = Some(spot_logic(2, 5, 31));
@@ -3573,4 +3589,199 @@ async fn collected_notifications_follow_the_lanes_own_output_under_unrelated_inf
         .resize_sections(MAX_PENDING - 1, unrelated());
     restarted.advance_collectibles(5_200).unwrap();
     assert_eq!(values(&mut restarted), [(11, 1), (14, 1)]);
+}
+
+// Executes: COL-DON-002
+// Spec: COL-DON-002
+#[test]
+fn executes_col_don_002() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../specs/collectibles/donut-spots.feature"),
+        "COL-DON-002",
+        &[
+            "Given a driver enters a donut spot with an active sound receiver",
+            "When the driver completes the spot and the account write commits",
+            "Then the server sends the success sound, collected notice, family count and HUD change for the same driver",
+            "Then a revisit repeats the result sound without another completion or family count",
+            "Then leaving an unfinished spot sends no success sound",
+        ],
+        a_donut_spot_runs_its_game_mode_in_the_official_order,
+    );
+}
+
+// Executes: COL-CAR-001
+// Spec: COL-CAR-001
+#[test]
+fn executes_col_car_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../specs/collectibles/donor-cars.feature"),
+        "COL-CAR-001",
+        &[
+            "Given a driver with an uncollected donor car is offered its reward",
+            "When the driver accepts the donor car and the server commits the collection",
+            "Then the inventory change identifies one unclaimed part and the account has one unread donor message",
+            "Then the server marks the car collected, withdraws its offer and announces the message",
+            "Then replaying the collection leaves the save unchanged",
+        ],
+        a_donor_completion_awards_a_claimable_part_and_its_message_once,
+    );
+}
+
+// Executes: COL-CIN-001
+// Spec: COL-CIN-001
+#[test]
+fn executes_col_cin_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../specs/collectibles/vista-and-urbex-spots.feature"),
+        "COL-CIN-001",
+        &[
+            "Given the driver is at a vista with an available cinematic",
+            "When the driver accepts the vista prompt",
+            "Then the server launches its sequence and assigns a handbrake goal to the car",
+            "Then after the sequence stops and is acknowledged the server releases the car and eventually offers the vista again",
+        ],
+        a_vista_runs_its_cinematic_game_mode,
+    );
+}
+
+// Executes: COL-CIN-002
+// Spec: COL-CIN-002
+#[test]
+fn executes_col_cin_002() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    crate::feature_steps::run(
+        include_str!("../../../../../../specs/collectibles/vista-and-urbex-spots.feature"),
+        "COL-CIN-002",
+        || {
+            let (repository, account, empty) = crate::progression::tests::local();
+            (
+                setup(&empty),
+                service(Arc::new(repository), account),
+                None,
+                None,
+            )
+        },
+        |((listener, participant), profile, active, request), keyword, step| {
+            let none = BTreeSet::new();
+            match (keyword, step) {
+                (
+                    "Given",
+                    "a driver slows down at an uncollected vista spot"
+                    | "a driver slows down at an uncollected urbex spot",
+                ) => {
+                    let family = if step.contains("urbex") {
+                        Family::Urbex
+                    } else {
+                        Family::Vista
+                    };
+                    let (content, key) = cinematic_content(family, false);
+                    install(listener, &content);
+                    let inside = [(*participant, site(15))];
+                    assert_eq!(
+                        offer_pass(listener, &inside, &none, Some(1.)),
+                        [(VISTA_OFFER, true)]
+                    );
+                    let prompt = prompt_call(
+                        listener.players.objects().scene(SCENE).unwrap(),
+                        selector_of(listener, PROMPT),
+                        *participant,
+                        0,
+                    );
+                    assert_eq!(
+                        listener
+                            .collectible_prompt(&listener.players, prompt.span())
+                            .unwrap(),
+                        Prompt::Accepted(*participant, key)
+                    );
+                    *active = Some((content, key));
+                }
+                (
+                    "When",
+                    "the driver accepts the offered cinematic and its two-second result delay expires",
+                ) => {
+                    let (content, key) = active.as_ref().unwrap();
+                    listener.world_ms = 1_000;
+                    listener.collectibles.accept(*participant, *key);
+                    for now in [1_000, 2_999] {
+                        listener.advance_cinematics(content, &none, now).unwrap();
+                        assert!(listener.story_pending.is_empty());
+                    }
+                    listener.advance_cinematics(content, &none, 3_000).unwrap();
+                    assert!(
+                        !entries(listener).is_empty(),
+                        "mode creation precedes the write"
+                    );
+                    *request = listener.take_story();
+                }
+                ("Then", "one completion is committed for that spot") => {
+                    let (_, key) = active.as_ref().unwrap();
+                    let req = request.as_ref().unwrap();
+                    assert!(
+                        matches!(req.action, crate::net::items::story::Action::Collect { key: k } if k == *key)
+                    );
+                    let committed = rt
+                        .block_on(profile.story_for_test(req, Timestamp(10)))
+                        .unwrap();
+                    assert!(stored(&committed.loaded).unwrap().contains(key));
+                    let before = committed.loaded.clone();
+                    listener.story_committed(req, committed).unwrap();
+                    let repeated = rt
+                        .block_on(profile.story_for_test(req, Timestamp(11)))
+                        .unwrap();
+                    assert_eq!(repeated.loaded.tables(), before.tables());
+                    assert!(repeated.notifications.is_empty());
+                }
+                ("Then", "the driver can accept the same scenic spot after its cinematic ends") => {
+                    let (content, key) = active.as_ref().unwrap();
+                    let collected = stored(listener.persistent.as_ref().unwrap()).unwrap();
+                    assert!(collected.contains(key));
+                    let sequence = listener.collectibles.runs[&(*participant, *key)]
+                        .sequence
+                        .unwrap();
+                    listener
+                        .advance_spot_modes(content, &collected, &[], 7_000)
+                        .unwrap();
+                    let answer = nfs_world::sequences::Completed {
+                        sequence,
+                        participant: *participant,
+                    }
+                    .encode()
+                    .unwrap();
+                    let ack = listener
+                        .spot_mode_input(&listener.players, answer.span())
+                        .unwrap();
+                    listener.world_ms = 7_020;
+                    listener.spot_modes_acked(vec![ack]);
+                    for now in [7_170, 8_320, 17_170] {
+                        listener
+                            .advance_spot_modes(content, &collected, &[], now)
+                            .unwrap();
+                    }
+                    assert!(listener.collectibles.runs.is_empty());
+                    let inside = [(*participant, site(15))];
+                    assert_eq!(
+                        offer_pass(listener, &inside, &collected, Some(1.)),
+                        [(VISTA_OFFER, true)]
+                    );
+                    let retry = prompt_call(
+                        listener.players.objects().scene(SCENE).unwrap(),
+                        selector_of(listener, PROMPT),
+                        *participant,
+                        0,
+                    );
+                    assert_eq!(
+                        listener
+                            .collectible_prompt(&listener.players, retry.span())
+                            .unwrap(),
+                        Prompt::Accepted(*participant, *key)
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
 }

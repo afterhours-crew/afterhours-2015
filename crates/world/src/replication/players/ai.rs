@@ -3068,4 +3068,38 @@ mod tests {
             record.encode().unwrap();
         }
     }
+
+    // Executes: AI-LIFE-001
+    // Spec: AI-LIFE-001
+    #[test]
+    fn executes_ai_life_001() {
+        crate::feature_steps::example(
+            include_str!("../../../../../specs/traffic/ai-participants.feature"),
+            "AI-LIFE-001",
+            &[
+                "Given a driver’s world connection is available to host an AI car",
+                "When the server creates an AI participant and its vehicle",
+                "Then the participant has no player identity and the car cannot be addressed as player inventory",
+                "Then repeating that spawn creates no second AI participant",
+            ],
+            ai_uses_null_player_identity_and_cannot_be_used_as_owned_inventory,
+        );
+    }
+
+    // Executes: AI-LIFE-002
+    // Spec: AI-LIFE-002
+    #[test]
+    fn executes_ai_life_002() {
+        crate::feature_steps::example(
+            include_str!("../../../../../specs/traffic/ai-participants.feature"),
+            "AI-LIFE-002",
+            &[
+                "Given two connections each have an AI car in the shared world",
+                "When the server assigns one a traffic goal and the other a wandering goal",
+                "Then both goals use the same allocation sequence across its wrap point",
+                "Then retiring the wandering connection removes only its goal and leaves the traffic goal active",
+            ],
+            wandering_and_traffic_share_serials_and_keep_owned_lifecycles_isolated,
+        );
+    }
 }

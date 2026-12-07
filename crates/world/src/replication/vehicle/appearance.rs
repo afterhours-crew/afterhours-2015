@@ -475,4 +475,21 @@ mod tests {
             Err(Error::TypeMismatch)
         );
     }
+
+    // Executes: VEH-LOOK-002
+    // Spec: VEH-LOOK-002
+    #[test]
+    fn executes_veh_look_002() {
+        crate::feature_steps::example(
+            include_str!("../../../../../specs/vehicle/car-looks.feature"),
+            "VEH-LOOK-002",
+            &[
+                "Given the car equips a dynamic wrap with an active data identifier",
+                "When the server prepares the vehicle appearance for its owner",
+                "Then the wrap state includes the data identifier, version, active flag and owner resource",
+                "Then a wrap without an assigned data identifier has no active wrap reference",
+            ],
+            dynamic_wrap_uses_definition_key_current_flag_and_per_player_resource,
+        );
+    }
 }

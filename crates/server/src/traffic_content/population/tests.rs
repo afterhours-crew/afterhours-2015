@@ -1799,6 +1799,39 @@ fn executes_ai_lim_001() {
     );
 }
 
+// Executes: TRF-GOAL-002
+// Spec: TRF-GOAL-002
+#[test]
+fn executes_trf_goal_002() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/traffic/traffic-goals-and-paths.feature"),
+        "TRF-GOAL-002",
+        &[
+            "Given a traffic car is assigned to its controlling connection",
+            "When its motion is reported by the controlling and a foreign connection",
+            "Then the server accepts the controlling connection’s motion and drops the foreign report",
+            "Then repeated movement produces no duplicate update and retirement ends the delegation",
+        ],
+        delegated_traffic_reports_are_isolated_retry_safe_and_retired,
+    );
+}
+
+// Executes: TRF-GOAL-001
+// Spec: TRF-GOAL-001
+#[test]
+fn executes_trf_goal_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/traffic/traffic-goals-and-paths.feature"),
+        "TRF-GOAL-001",
+        &[
+            "Given the car’s road spline is in a scene with its own catalog and spline index",
+            "When the server creates that traffic car",
+            "Then its outgoing goal decodes to the spline asset and index from that scene",
+        ],
+        road_goal_uses_its_own_scene_and_catalog_not_population_order,
+    );
+}
+
 // Executes: TRF-POP-001
 // Spec: TRF-POP-001
 #[test]

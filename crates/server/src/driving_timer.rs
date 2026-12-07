@@ -204,4 +204,24 @@ mod tests {
             None
         );
     }
+
+    // Executes: FRM-TMR-001
+    // Spec: FRM-TMR-001
+    #[test]
+    fn executes_frm_tmr_001() {
+        crate::feature_steps::example(
+            include_str!("../../../specs/freeroam/driving-and-customization-timers.feature"),
+            "FRM-TMR-001",
+            &[
+                "Given the driver has a running driving timer and an owned car",
+                "When the server receives successive stop signals and then starts the timer again",
+                "Then each stop samples elapsed driving time from the latest start and attributes it to the currently owned car",
+                "Then a borrowed car, stale timer or backwards clock cannot add a measurement",
+            ],
+            || {
+                initial_stop_open_gate_repeated_samples_and_start_reset_follow_authored_graph();
+                borrowed_cars_wrong_lifetimes_and_backwards_clocks_cannot_add_measurements();
+            },
+        );
+    }
 }

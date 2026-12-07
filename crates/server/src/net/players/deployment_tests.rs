@@ -2274,3 +2274,19 @@ fn debug_hides_fire_on_the_main_root_in_installed_order_or_not_at_all() {
     assert!(super::debug_hide_fires(0, &[(1, 4)]).is_err());
     assert!(super::debug_hide_fires(8192, &[(1, 4)]).is_err());
 }
+
+// Executes: FRM-TMR-002
+// Spec: FRM-TMR-002
+#[test]
+fn executes_frm_tmr_002() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/freeroam/driving-and-customization-timers.feature"),
+        "FRM-TMR-002",
+        &[
+            "Given a driver starts and stops the customization timer in the garage",
+            "When the driver leaves and returns to a newly created garage timer",
+            "Then stopping before starting gives no measurement and a new start and stop completes one measurement for the new lifetime",
+        ],
+        recreated_customization_timer_accepts_new_lifetime_without_reusing_old_measurement,
+    );
+}

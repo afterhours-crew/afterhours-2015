@@ -2,7 +2,29 @@
 
 The November 2 inventory describes server `dd364dc` and research `231a08dc`. Its first three appendices cite implementation and tests. Its fourth appendix records which flows also completed a game session and which later failed. The public server tag `v0.5.0` points to `752ea423`. These are distinct checkpoints. The December 1 post-Amy status explicitly identifies its new work as harness, fixture or decode evidence and records that no owner package was qualified.
 
-This snapshot compares all 163 entries of the [feature catalog](../FEATURES.md) to their named `.feature` paths on December 7, after adding the entitlement, group and migration contracts. The direct-file column records path presence; the scenario text and its executable binding define actual coverage. A row without its own file can already have a subset exercised by a neighboring feature. See the [baseline review](../REGRESSION-BASELINE.md) for the current queue.
+The [feature catalog](../FEATURES.md) contains 163 planned feature families. The tables under “Classification” and “Catalog rows” record the initial December 7 comparison, when 80 paths existed. The [baseline review](../REGRESSION-BASELINE.md) lists the current review queue.
+
+## Current disposition
+
+Of the original 163 catalog paths, 143 now contain non-police feature files and 17 belong to the separate police round. The remaining three paths are documented below. Every row of the initial catalog comparison retains its original ID, including families that share an executable rule. A feature file covers the outcomes actually checked by its scenarios. It does not certify every action originally proposed for that family.
+
+| Catalog entry | Where to verify its current status |
+| --- | --- |
+| MNU-KEY | The menu Back binding is a client profile override. A clean game exit rewrites it. The project ships [the override guide](../../docs/MENU-KEYBINDING.md). |
+| MUS-DIR | The audio prerequisite is the ordered registration of two Gameplay children. [WLD-LOAD-001](../world/level-loading.feature) exercises that order in the server. Song playback and the now-playing toast are [client observations](driving-client-observations.md). |
+| SES-SOLO | E911 and the official Play Alone session identify private group creation followed by a SINGLEPLAYER match. [GM-GRP-001/002](../session/startup-group.feature) cover private group creation and renewal. The local [generated admission and world policies](../../crates/server/src/local_setup/policy.rs) select PUBLIC. Moving an existing driver into a SINGLEPLAYER world remains an open product capability. |
+
+### Previously unclear server contracts
+
+| Area | Executable boundary |
+| --- | --- |
+| ITM-DSC | A saved timed discount crosses the real inventory load reply with its percentage, dates and applicability lists intact. [Discount records](../items/discounts.feature). Checkout currently [debits the catalog buy price](../../crates/services/src/purchase.rs). There is no verified dynamic discount charge. |
+| WLD-PEER | Two connections have independent map objects. One cannot replace or clear the other's markers. The server regression does not claim that remote drivers can join the same live city. [Participant map isolation](../world/other-players.feature). |
+| FRM-TMR | The driver timer samples the current owned car, and a fresh garage timer has a new measurement lifetime. [Driving and customization timers](../freeroam/driving-and-customization-timers.feature). |
+| World traffic | The server sends a road spline and accepts its delegated connection’s motion. It preserves creation and departure ordering while delivery is blocked. A closest-client handover between humans remains unverified. [Road goals](../traffic/traffic-goals-and-paths.feature), [delivery order](../traffic/delivery-order-and-removal.feature) and [AI identity and lifecycle](../traffic/ai-participants.feature). |
+| World vehicles | Garage exit and repeated returns exercise the owned model's full object lifetime. Road-car construction separately verifies the saved finishes, owner, audio state and installed part/tuning configuration. [Owned-car creation](../vehicle/world-car-creation.feature), [exit](../garage/garage-exit.feature), [return](../garage/return-to-garage.feature), [appearance](../vehicle/car-looks.feature), [audio](../vehicle/car-audio-state.feature) and [tuning](../garage/tuning-stance-dyno.feature). |
+| Activities | Standing start, facing, ordered checkpoints, qualifying time, SQLite best-time restoration, drift arming, banked score and disqualification are exercised through the activity runtime. [Speed runs](../activities/speed-runs.feature) and [drift corners](../activities/drift-corners.feature). |
+| Collectibles | Donut scoring and revisit, both cinematic spot families, repeated grants and the inbox claim have independent server outcomes. E1130's older game claim failed. E1285 records three official claim exchanges and the later server regression decodes the resulting owned item. [Donuts](../collectibles/donut-spots.feature), [vista and urbex](../collectibles/vista-and-urbex-spots.feature) and [donor cars](../collectibles/donor-cars.feature). |
 
 ## Product gaps with evidence
 

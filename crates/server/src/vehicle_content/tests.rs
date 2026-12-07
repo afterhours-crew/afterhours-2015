@@ -427,3 +427,105 @@ fn loader_rejects_dynamic_fields_wrong_catalogs_and_inconsistent_static_shapes()
         assert!(Content::from_json(&v, &catalog).is_err(), "case {index}");
     }
 }
+
+// Executes: VEH-AUD-001
+// Spec: VEH-AUD-001
+#[test]
+fn executes_veh_aud_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/vehicle/car-audio-state.feature"),
+        "VEH-AUD-001",
+        &[
+            "Given the same car and its inventory can be constructed for ordinary driving or the opening sequence",
+            "When the server constructs those two driving cars",
+            "Then the opening car uses its intro audio flags and the ordinary car keeps its normal audio flags",
+            "Then rebuilding the ordinary car leaves both its state and inventory unchanged",
+        ],
+        || {
+            assert_eq!(INTRO_AUDIO_TAIL, [0, 0, 0, 0, 0, 1]);
+            opening_car_uses_world_motion_with_separate_nitrous_and_audio_state();
+        },
+    );
+}
+
+// Executes: VEH-LOOK-001
+// Spec: VEH-LOOK-001
+#[test]
+fn executes_veh_look_001() {
+    crate::feature_steps::run(
+        include_str!("../../../../specs/vehicle/car-looks.feature"),
+        "VEH-LOOK-001",
+        || {
+            let (doc, classes, items) = fixture();
+            (Content::from_json(&doc, &classes).unwrap(), items, None)
+        },
+        |(content, items, appearance), keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the driver's car has a body finish, tinted windows, plate text and two different rim finishes",
+                ) => {
+                    let Derived::RaceVehicle {
+                        default_paint,
+                        material,
+                        window_tint,
+                        default_license_plate_text,
+                        ..
+                    } = &mut items.items.get_mut(&1).unwrap().derived
+                    else {
+                        panic!("car")
+                    };
+                    *default_paint = [0.25f32, 0.5, 1.0].map(f32::to_bits);
+                    *material = [1.0f32, 0.0, 0.5].map(f32::to_bits);
+                    *window_tint = 0.25f32.to_bits();
+                    *default_license_plate_text = *b"NIGHTRUN";
+                    for (id, color) in [(2, [1.0f32, 0.0, 0.0]), (3, [0.0, 1.0, 0.0])] {
+                        let Derived::Rims { primary_paint, .. } =
+                            &mut items.items.get_mut(&id).unwrap().derived
+                        else {
+                            panic!("rim")
+                        };
+                        *primary_paint = color.map(f32::to_bits);
+                    }
+                }
+                ("When", "the server constructs the road car from the saved inventory") => {
+                    let mut source = request(items);
+                    source.placement = Placement::PlayerWorld;
+                    let body = content
+                        .construct(source, &mut authority::Registry::default(), |_| Some(12))
+                        .unwrap();
+                    let profile = &content.definition(&[1; 16]).unwrap().profile;
+                    let encoded = body.encode(profile).unwrap();
+                    let decoded = Body::decode(encoded.span(), profile, true).unwrap();
+                    *appearance = decoded
+                        .body
+                        .updates
+                        .into_iter()
+                        .flatten()
+                        .find_map(|field| match field {
+                            Update::Appearance(value) => Some(value),
+                            _ => None,
+                        });
+                }
+                (
+                    "Then",
+                    "its encoded appearance carries the saved body color, material, tint and plate text",
+                ) => {
+                    let paint = appearance.as_ref().unwrap().paint.as_ref().unwrap();
+                    assert_eq!(paint.colors, [[64, 128, 255], [255, 0, 128]]);
+                    assert_eq!(
+                        (paint.value, paint.name.as_slice()),
+                        (64, b"NIGHTRUN".as_slice())
+                    );
+                }
+                ("Then", "the front and rear wheel palettes carry their respective colors") => {
+                    let state = appearance.as_ref().unwrap();
+                    assert_eq!(state.palette1.unwrap()[0], [255, 0, 0]);
+                    assert_eq!(state.palette2.unwrap()[0], [0, 255, 0]);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

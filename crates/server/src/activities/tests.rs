@@ -2141,3 +2141,51 @@ fn installed_activity_volumes_are_all_assigned() {
             .is_err()
     );
 }
+
+// Executes: ACT-SPD-003
+// Spec: ACT-SPD-003
+#[test]
+fn executes_act_spd_003() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/activities/speed-runs.feature"),
+        "ACT-SPD-003",
+        &[
+            "Given the speed-run start area is active",
+            "When the car rolls through, stops facing away, then turns toward the route",
+            "Then the server waits during the rolling approach, reports the wrong direction while stopped and launches when aligned",
+        ],
+        a_standing_start_facing_the_course_launches_and_a_wrong_way_start_warns,
+    );
+}
+
+// Executes: ACT-SPD-004
+// Spec: ACT-SPD-004
+#[test]
+fn executes_act_spd_004() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/activities/speed-runs.feature"),
+        "ACT-SPD-004",
+        &[
+            "Given a driver is starting a speed run with ordered checkpoints",
+            "When checkpoint crossings arrive during the countdown, out of order, repeated or from another driver",
+            "Then only the driver’s expected crossing during the timed run advances the checkpoint count",
+        ],
+        checkpoints_out_of_order_or_outside_the_main_state_are_ignored,
+    );
+}
+
+// Executes: ACT-DRF-003
+// Spec: ACT-DRF-003
+#[test]
+fn executes_act_drf_003() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/activities/drift-corners.feature"),
+        "ACT-DRF-003",
+        &[
+            "Given a driver approaches the drift corner’s directional gate",
+            "When the driver enters the corner after approaching through the gate",
+            "Then the server launches only for an eligible driver who faced the gate and entered before the arming period expired",
+        ],
+        a_drift_corner_launches_only_when_armed_by_a_gate_entered_facing_it,
+    );
+}

@@ -2833,3 +2833,70 @@ async fn leave_or_restart_during_the_finish_hold_records_nothing() {
     assert!(gone.listener.story_pending.is_empty());
     assert_eq!(gone.listener.activity_runs.running(gone.participant), None);
 }
+
+// Executes: ACT-SPD-001
+// Spec: ACT-SPD-001
+#[test]
+fn executes_act_spd_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../specs/activities/speed-runs.feature"),
+        "ACT-SPD-001",
+        &[
+            "Given the driver starts an uncollected speed run from its start area",
+            "When the driver completes the checkpoints before the target time",
+            "Then the server credits the event REP, records the time and announces the first completion once",
+            "Then a slower repeat earns nothing while a faster repeat improves the saved best",
+            "Then reopening the save restores one completed activity and its best time",
+        ],
+        a_speed_run_result_is_durable_once_and_restored_after_a_restart,
+    );
+}
+
+// Executes: ACT-SPD-002
+// Spec: ACT-SPD-002
+#[test]
+fn executes_act_spd_002() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../specs/activities/speed-runs.feature"),
+        "ACT-SPD-002",
+        &[
+            "Given the driver is in a speed run with a minimum speed and a deadline to reach it",
+            "When the countdown ends and the driver stays stopped past that deadline",
+            "Then the server disables the route, ends the run and records no result",
+        ],
+        blocked_participants_and_disqualified_runs_record_nothing,
+    );
+}
+
+// Executes: ACT-DRF-001
+// Spec: ACT-DRF-001
+#[test]
+fn executes_act_drf_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../specs/activities/drift-corners.feature"),
+        "ACT-DRF-001",
+        &[
+            "Given the driver enters a drift corner through its approach gate",
+            "When the drift scorer banks a chain above the corner target",
+            "Then the server awards event REP and saves the completed corner with the banked score",
+            "Then leaving with a score below target queues neither a result nor an award",
+        ],
+        a_drift_corner_records_a_banked_score_at_or_above_its_target,
+    );
+}
+
+// Executes: ACT-DRF-002
+// Spec: ACT-DRF-002
+#[test]
+fn executes_act_drf_002() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../specs/activities/drift-corners.feature"),
+        "ACT-DRF-002",
+        &[
+            "Given the driver is in a running drift corner with an active collision query",
+            "When the controlling client reports a disqualifying collision",
+            "Then the server sends the disqualification once and retires the mode without saving a result",
+        ],
+        a_drift_corner_collision_report_disqualifies_and_the_mode_is_removed,
+    );
+}

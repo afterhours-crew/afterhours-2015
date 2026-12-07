@@ -1095,3 +1095,118 @@ fn executes_itm_ops_002() {
         every_unmodeled_items_operation_gets_the_rejected_transaction,
     );
 }
+
+// Executes: COL-CAR-002
+// Spec: COL-CAR-002
+#[test]
+fn executes_col_car_002() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/collectibles/donor-cars.feature"),
+        "COL-CAR-002",
+        &[
+            "Given the driver has a claimable part in the inbox and an owned car",
+            "When the driver sends a claim for that part to the owned car",
+            "Then the server commits the part to the car and replies with that owned part alone",
+            "Then claiming the same part again receives a refusal and leaves the inventory unchanged",
+        ],
+        a_parts_inbox_claim_commits_then_replies_with_the_owned_part,
+    );
+}
+
+// Executes: ITM-DSC-001
+// Spec: ITM-DSC-001
+#[test]
+fn executes_itm_dsc_001() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let who = account(7);
+    let id = nfs_storage::ItemId::new(95).unwrap();
+    let discount = Derived::TimedDiscount {
+        discount_percent: 25,
+        start_time: [1; 24],
+        end_time: [2; 24],
+        applicable_item_ids: vec![7, 23],
+        applicable_item_tag_ids: vec![419],
+    };
+    crate::feature_steps::run(
+        include_str!("../../../../../specs/items/discounts.feature"),
+        "ITM-DSC-001",
+        || {
+            let repo = Arc::new(MemoryRepository::default());
+            let definition = Definition {
+                class: DefinitionClass::TimedDiscountItemData,
+                buy_price: 0,
+                sell_price: 0,
+                quantity: 1,
+                ownership_level: OwnershipLevel::Owned,
+                flags: DefinitionFlags::default(),
+                sub_items: vec![],
+                additional_items: vec![],
+                default_derived: None,
+            };
+            let catalog = Arc::new(InventoryCatalog::new([([9; 16], definition)], vec![]).unwrap());
+            let service = Service::new(repo.clone(), catalog);
+            (repo, service, None)
+        },
+        |(repo, service, received), keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "a saved timed discount has its own percentage, dates and applicable item and tag identifiers",
+                ) => {
+                    let profile = service.bind(who);
+                    rt.block_on(profile.answer(request(1), Timestamp(1)))
+                        .unwrap()
+                        .unwrap();
+                    let before = repo.snapshot(who).unwrap();
+                    let record = nfs_storage::ItemRecord {
+                        id,
+                        definition: nfs_storage::DefinitionGuid([9; 16]),
+                        owner: None,
+                        state: items::OWNED,
+                        buy_price: 0,
+                        sell_price: 0,
+                        default_items: vec![],
+                        sub_items: vec![],
+                        derived: discount.encode().unwrap(),
+                    };
+                    repo.apply(
+                        who,
+                        &Batch {
+                            id: 42,
+                            expected_generation: before.generation,
+                            ops: vec![Op::Insert(record)],
+                        },
+                        Timestamp(2),
+                    )
+                    .unwrap();
+                }
+                ("When", "the server answers the account's inventory load request") => {
+                    let answer = rt
+                        .block_on(service.bind(who).answer(request(3), Timestamp(3)))
+                        .unwrap()
+                        .unwrap();
+                    *received = Some(
+                        Envelope::decode(&answer.reply.bytes)
+                            .unwrap()
+                            .collection(service.catalog.bindings())
+                            .unwrap(),
+                    );
+                }
+                (
+                    "Then",
+                    "the returned discount has the same percentage, dates and eligible item and tag lists",
+                ) => {
+                    assert_eq!(
+                        received.as_ref().unwrap().items[&id.get()].derived,
+                        discount
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

@@ -1736,3 +1736,19 @@ fn exit_handoff_keeps_car_relations_through_teleport_rollout_and_completion() {
 }
 
 mod driving;
+
+// Executes: VEH-CRE-001
+// Spec: VEH-CRE-001
+#[test]
+fn executes_veh_cre_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/vehicle/world-car-creation.feature"),
+        "VEH-CRE-001",
+        &[
+            "Given the server has a world spawn configured for a local garage",
+            "When a world spawn is requested before a garage car exists or through another connection",
+            "Then the server refuses the request and its live object count stays unchanged",
+        ],
+        world_spawn_requires_configuration_a_garage_car_and_the_owner,
+    );
+}

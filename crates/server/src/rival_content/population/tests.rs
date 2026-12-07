@@ -1902,3 +1902,49 @@ fn executes_riv_del_001() {
         },
     );
 }
+
+// Executes: VEH-AUD-002
+// Spec: VEH-AUD-002
+#[test]
+fn executes_veh_aud_002() {
+    crate::feature_steps::run(
+        include_str!("../../../../../specs/vehicle/car-audio-state.feature"),
+        "VEH-AUD-002",
+        || (fixture(1), None),
+        |((population, world, registry, _), car), keyword, step| {
+            match (keyword, step) {
+                ("Given", "a roaming rival can be spawned in the world") => {
+                    assert_eq!(population.count(), 0);
+                }
+                ("When", "the server creates its vehicle") => {
+                    *car = Some(
+                        spawn(population, world, registry, 1)
+                            .spawned
+                            .unwrap()
+                            .vehicle,
+                    );
+                }
+                ("Then", "the car carries the rival audio flag in its initial component state") => {
+                    let object = world.objects().get(car.unwrap()).unwrap();
+                    let nfs_world::replication::Update::Vehicle { fields, .. } = &object.current
+                    else {
+                        panic!("expected vehicle")
+                    };
+                    let values: Vec<_> = fields
+                        .iter()
+                        .flatten()
+                        .filter_map(|field| match field {
+                            nfs_world::replication::vehicle::Update::NibblesGuid(Some(audio)) => {
+                                Some((audio.head, audio.guid, audio.tail))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(values, [([0; 3], [0; 4], [0, 2, 0, 0, 0, 0])]);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

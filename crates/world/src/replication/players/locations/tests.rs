@@ -929,3 +929,20 @@ fn rivals_have_their_own_first_slot_map_alongside_the_human_marker() {
         Err(Error::Shape)
     );
 }
+
+// Executes: WLD-PEER-001
+// Spec: WLD-PEER-001
+#[test]
+fn executes_wld_peer_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../specs/world/other-players.feature"),
+        "WLD-PEER-001",
+        &[
+            "Given two local connections have separate participants, cars and map service sites",
+            "When the second connection tries to update or clear the first driver’s map",
+            "Then the server refuses the change and keeps the first map unchanged",
+            "Then the second connection can update and clear its own map independently",
+        ],
+        service_rejects_foreign_binding_and_bad_sites_without_partial_map_mutation,
+    );
+}
