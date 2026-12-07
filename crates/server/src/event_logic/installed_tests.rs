@@ -12,8 +12,9 @@ use nfs_content::{Options, assets::AssetIndex, events::discovery::Entry};
 use nfs_world::scoring::interpreter::Category;
 use std::{
     collections::BTreeMap,
+    ops::{Deref, DerefMut},
     path::PathBuf,
-    sync::{Mutex, MutexGuard, OnceLock},
+    sync::{Condvar, Mutex, MutexGuard},
 };
 
 pub(crate) struct Installed {
@@ -28,7 +29,64 @@ pub(crate) struct Installed {
     pub roster: Vec<Entry>,
 }
 
-static INSTALLED: OnceLock<Mutex<Installed>> = OnceLock::new();
+/// How many loaded installations the test process keeps at most. Each test
+/// holds one for its whole body, as it held the single one before; with
+/// several, that many installed tests run side by side instead of queueing
+/// behind one lock. Every instance is loaded by the same [`load`].
+const INSTANCES: usize = 4;
+
+struct Pool {
+    free: Vec<Installed>,
+    loaded: usize,
+}
+
+static POOL: Mutex<Pool> = Mutex::new(Pool {
+    free: Vec::new(),
+    loaded: 0,
+});
+static RETURNED: Condvar = Condvar::new();
+
+fn pool() -> MutexGuard<'static, Pool> {
+    POOL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One loaded installation, held by one test; returned to the pool when the
+/// test ends, also when it fails.
+pub(crate) struct Lease(Option<Installed>);
+
+impl Deref for Lease {
+    type Target = Installed;
+    fn deref(&self) -> &Installed {
+        self.0.as_ref().expect("held until drop")
+    }
+}
+
+impl DerefMut for Lease {
+    fn deref_mut(&mut self) -> &mut Installed {
+        self.0.as_mut().expect("held until drop")
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(installed) = self.0.take() {
+            pool().free.push(installed);
+            RETURNED.notify_one();
+        }
+    }
+}
+
+/// Gives a reserved pool place back when its load fails.
+struct Reserved(bool);
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        if self.0 {
+            pool().loaded -= 1;
+            RETURNED.notify_one();
+        }
+    }
+}
 
 fn load(game: PathBuf) -> Installed {
     let cache = std::env::var_os("AFTERHOURS_CONTENT_CACHE")
@@ -68,14 +126,30 @@ fn load(game: PathBuf) -> Installed {
 
 /// The shared installation, or None (test skipped) without a game directory
 /// (`nfs_content::installed_fixture::game_dir` prints the skip text).
-pub(crate) fn installed() -> Option<MutexGuard<'static, Installed>> {
+pub(crate) fn installed() -> Option<Lease> {
     let game = nfs_content::installed_fixture::game_dir()?;
-    Some(
-        INSTALLED
-            .get_or_init(|| Mutex::new(load(game)))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()),
-    )
+    let mut pool = pool();
+    loop {
+        if let Some(installed) = pool.free.pop() {
+            return Some(Lease(Some(installed)));
+        }
+        if pool.loaded == 0 {
+            // The first load runs alone, as the single fixture's did: it may
+            // build the prepared-content cache the later loads only read.
+            let installed = load(game);
+            pool.loaded = 1;
+            return Some(Lease(Some(installed)));
+        }
+        if pool.loaded < INSTANCES {
+            pool.loaded += 1;
+            drop(pool);
+            let mut reserved = Reserved(true);
+            let installed = load(game);
+            reserved.0 = false;
+            return Some(Lease(Some(installed)));
+        }
+        pool = RETURNED.wait(pool).unwrap_or_else(|e| e.into_inner());
+    }
 }
 
 impl Installed {
