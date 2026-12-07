@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use crate::replication::{
-    Record, Update,
+    Record, Update, entity,
     section::{Section, Setup},
     vehicle,
 };
@@ -32,27 +32,98 @@ pub(super) fn snapshots_only(section: &Section) -> bool {
 /// Location snapshots can share the frame while their participant set is stable.
 /// Lifecycle/appearance changes, relative origins and RPCs remain barriers.
 pub(super) fn combine(previous: &Section, next: &Section) -> Option<Section> {
+    combine_with_progress(previous, next, false)
+}
+
+// Only the ordered host queue may merge HUD values. The listener also uses
+// motion snapshots to move notifications ahead of unsent car updates.
+pub(super) fn combine_with_progress(
+    previous: &Section,
+    next: &Section,
+    allow_progress: bool,
+) -> Option<Section> {
+    let raw = Some(Setup::RawEscape([0; 3]));
+    let packed = Some(Setup::Packed {
+        tag: None,
+        width: None,
+        axes: [None; 3],
+    });
     for section in [previous, next] {
         if !section.deleted.is_empty()
             || section.records.is_empty()
-            || section.setup != Some(Setup::RawEscape([0; 3]))
-            || !section.records.iter().all(snapshot)
+            || (section.setup != raw && section.setup != packed)
+            || !section.records.iter().all(|record| {
+                (section.setup == raw && snapshot(record))
+                    || (allow_progress && intermediate_progress(record))
+            })
         {
             return None;
         }
     }
     let mut combined = previous.clone();
+    if next.setup == raw {
+        // The meter bits are absolute. Keep the car or map's spatial setup.
+        combined.setup = raw;
+    }
     for new in &next.records {
         if let Some(old) = combined.records.iter_mut().find(|old| old.id == new.id) {
-            if !supersedes(old, new) {
+            if supersedes(old, new) {
+                *old = new.clone();
+            } else if let (
+                Update::Entity { binding: a, fields },
+                Update::Entity {
+                    binding: b,
+                    fields: changes,
+                },
+            ) = (&mut old.update, &new.update)
+                && a == b
+            {
+                // Both records passed the meter-only check. Retain the other
+                // meter if this publication only changes one of them.
+                for (field, change) in fields.iter_mut().zip(changes) {
+                    if change.is_some() {
+                        field.clone_from(change);
+                    }
+                }
+            } else {
                 return None;
             }
-            *old = new.clone();
         } else {
             combined.records.push(new.clone());
         }
     }
     Some(combined)
+}
+
+fn intermediate_progress(record: &Record) -> bool {
+    use crate::game_mode::pursuit::Gauge;
+    let Update::Entity { binding, fields } = &record.update else {
+        return false;
+    };
+    let Ok(profile) = binding.profile() else {
+        return false;
+    };
+    if record.initial.is_some()
+        || profile.kinds().first() != Some(&entity::Kind::GameModeRoot)
+        || !profile.kinds().contains(&entity::Kind::RpcCopFineTracker)
+    {
+        return false;
+    }
+    let mut found = false;
+    for (i, update) in fields.iter().enumerate() {
+        let Some(update) = update else { continue };
+        let entity::Update::FloatProperty(Some(bits)) = update else {
+            return false;
+        };
+        let value = f32::from_bits(*bits);
+        if (i != Gauge::Arrest as usize && i != Gauge::Cooldown as usize)
+            || !(value > 0. && value < 1.)
+        {
+            return false;
+        }
+        found = true;
+    }
+    found
 }
 
 fn supersedes(old: &Record, new: &Record) -> bool {

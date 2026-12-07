@@ -257,12 +257,7 @@ pub struct ModeCreation {
     pub snapshot: super::Snapshot,
 }
 
-/// The escape mode's HUD progress properties.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Gauge {
-    Arrest = 2,
-    Cooldown = 23,
-}
+pub use nfs_world::game_mode::pursuit::Gauge;
 
 /// One host carrier on the pursuit's ghosts, in send order.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -35,3 +35,12 @@ Feature: The arrest meter
     When the meter fills and the racer is busted
     Then the bust update shows the meter at exactly 100 percent
     And the racer receives no further meter readings before the pursuit closes
+
+  # Server: crates/world/src/session.rs::Host::queue_replication_output
+  # Evidence [OBSERVED]: All 41 arrest readings in MRO pursuit 2 share their update with car motion. Eight also carry the map.
+  @PUR-HUD-MTR-005
+  Scenario: Waiting for a world update keeps the pursuit meters current
+    Given the server has an update waiting for a racer in pursuit
+    When the car moves and the pursuit meters change before the update goes out
+    Then the same update carries the latest car position and the latest reading of each meter
+    And full and empty readings keep their place in the sequence of pursuit events

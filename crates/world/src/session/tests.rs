@@ -1829,6 +1829,126 @@ fn motion_fixture() -> (Host, impl Fn(u16, u32) -> Section) {
     (host, section)
 }
 
+// Executes: PUR-HUD-MTR-005
+// Spec: PUR-HUD-MTR-005
+#[test]
+fn executes_pur_hud_mtr_005() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/police/arrest-meter.feature"),
+        "PUR-HUD-MTR-005",
+        &[
+            "Given the server has an update waiting for a racer in pursuit",
+            "When the car moves and the pursuit meters change before the update goes out",
+            "Then the same update carries the latest car position and the latest reading of each meter",
+            "Then full and empty readings keep their place in the sequence of pursuit events",
+        ],
+        pursuit_progress_shares_the_motion_queue_until_a_boundary_or_callback,
+    );
+}
+
+fn pursuit_progress_shares_the_motion_queue_until_a_boundary_or_callback() {
+    use crate::{
+        logic::{EntityRef, Events, Fire},
+        participants::HostRpc,
+        replication::{
+            Record, Update,
+            entity::{
+                self, Kind, Profile,
+                creation::{Asset, Catalog, Content},
+            },
+            section::Setup,
+        },
+    };
+    let (mut host, motion) = motion_fixture();
+    let asset = Asset {
+        bundle: 7,
+        type_id: 4,
+        local_index: 0,
+    };
+    let mut kinds = vec![Kind::Rpc; 26];
+    kinds[0] = Kind::GameModeRoot;
+    kinds[14] = Kind::RpcChaseUpdate;
+    kinds[16] = Kind::RpcCopFineTracker;
+    for field in [2, 23, 25] {
+        kinds[field] = Kind::FloatProperty;
+    }
+    let content = Content::new(
+        vec![Catalog::new(7, &[(4, 1)]).unwrap()],
+        vec![(asset, Profile::new(&kinds).unwrap())],
+    )
+    .unwrap();
+    let binding = std::sync::Arc::new(content.binding(asset).unwrap());
+    host.replication_bindings = host.replication_bindings.with_entities(content);
+    host.replication_bindings.bind_entity(4, asset).unwrap();
+    let meter = |field: usize, progress: f32| {
+        let mut fields = vec![None; kinds.len()];
+        fields[field] = Some(entity::Update::FloatProperty(Some(progress.to_bits())));
+        Section {
+            records: vec![Record {
+                id: 4,
+                initial: None,
+                update: Update::Entity {
+                    binding: binding.clone(),
+                    fields,
+                },
+            }],
+            ..owned_section(0)
+        }
+    };
+    // Start with the Packed gauge; the car's encoded origin must win in either order.
+    host.queue_replication(meter(2, 0.1)).unwrap();
+    for revision in 1..=64 {
+        host.queue_replication(motion(1, revision)).unwrap();
+        host.queue_replication(meter(23, revision as f32 / 100.))
+            .unwrap();
+        assert_eq!(host.replication_progress(), (0, 1), "sample {revision}");
+    }
+    let tail = &host.replication_queue[0].0;
+    let mut receiver = host.replication_bindings.clone();
+    let received = receiver
+        .decode(tail.encode().unwrap().span())
+        .unwrap()
+        .section;
+    assert_eq!(&received, tail);
+    assert_eq!(tail.setup, Some(Setup::RawEscape([0; 3])));
+    assert_eq!(tail.records[1], motion(1, 64).records[0]);
+    let Update::Entity { fields, .. } = &tail.records[0].update else {
+        panic!()
+    };
+    assert_eq!(
+        fields[2],
+        Some(entity::Update::FloatProperty(Some(0.1f32.to_bits())))
+    );
+    assert_eq!(
+        fields[23],
+        Some(entity::Update::FloatProperty(Some(0.64f32.to_bits())))
+    );
+    let callback = HostRpc::Event(Fire {
+        target: EntityRef {
+            ghost: 4,
+            entity: 0,
+        },
+        events: Events::one(7),
+        player: None,
+    });
+    host.queue_rpc(callback).unwrap();
+    for (i, section) in [
+        meter(2, 0.3),
+        meter(2, 1.),
+        meter(2, 0.),
+        meter(2, 0.2),
+        meter(25, 0.5),
+        meter(2, 0.4),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        host.queue_replication(section.clone()).unwrap();
+        assert_eq!(host.replication_progress(), (0, i + 2));
+        assert_eq!(host.replication_queue[i + 1].0.records, section.records);
+    }
+}
+
 #[test]
 fn adjacent_car_motion_shares_one_bounded_frame_and_preserves_barriers() {
     use crate::replication::{Update, vehicle};

@@ -28,6 +28,13 @@ use crate::replication::{
 use nfs_protocol::world::rpc::Serial;
 use std::collections::BTreeMap;
 
+/// The escape mode's HUD progress properties.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Gauge {
+    Arrest = 2,
+    Cooldown = 23,
+}
+
 /// The installed composition of one pursuit ghost.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Layout {

@@ -756,7 +756,7 @@ impl Host {
             && self.motion_tail_open
             && let Some((tail, old_bits, calls, 0)) = self.replication_queue.back()
             && calls.is_empty()
-            && let Some(combined) = motion::combine(tail, &section)
+            && let Some(combined) = motion::combine_with_progress(tail, &section, true)
         {
             let combined_bits = replication_frame(&combined, &[], 0)?.len();
             let retained_bits = self.replication_bits - old_bits;
