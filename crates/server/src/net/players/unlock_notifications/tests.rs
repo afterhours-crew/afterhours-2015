@@ -520,6 +520,7 @@ async fn a_completion_announces_its_state_before_its_offer_and_the_part_message_
     );
 }
 
+// Spec: AMY-RACE-002 (partly: the server publishes the result-dependent message after objective completion using a constructed race; the Amy variants have replay evidence)
 #[tokio::test]
 async fn result_feedback_follows_completion_before_the_offer_waits_for_delivery() {
     let mut f = offer(30).await;

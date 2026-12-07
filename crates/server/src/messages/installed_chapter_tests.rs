@@ -20,6 +20,7 @@ const SPEED_HIGH: u32 = 982_875_836;
 const HOT_RODS: u32 = 478_333_702;
 const SPEED_LISTS: u32 = 731_330_297;
 
+// Spec: PHO-INV-001 (partly: checks the installed 480-second build01 objective delay; hearing the opening call requires the client)
 #[test]
 fn installed_chapter_senders_and_their_delay_objectives_resolve() {
     let Some(dir) = nfs_content::installed_fixture::game_dir() else {

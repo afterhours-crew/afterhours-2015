@@ -7,6 +7,7 @@ use nfs_world_core::items::{
 };
 const OBJECTIVE: u64 = 9007199254740993;
 
+// Spec: STY-EDIT-001 (partly: the skip commits the chosen car to the active slot and advances beyond the prologue; driving it requires the client)
 #[test]
 fn launcher_skip_grants_the_authored_tree_and_completion_atomically_once() {
     let repo = MemoryRepository::default();

@@ -512,6 +512,7 @@ fn drive_from_countdown(
     run
 }
 
+// Spec: AMY-RACE-001 (partly: drives installed sprint checkpoints through the server finish path; the client's position and waypoint display require the game)
 #[test]
 fn every_prepared_sprint_runs_start_to_finish_in_the_official_order() {
     let Some(mut installed) = installed() else {

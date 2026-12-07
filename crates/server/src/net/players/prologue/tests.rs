@@ -629,6 +629,7 @@ pub(in crate::net::players) fn setup() -> (PlayerListener, u16, Arc<nfs_world::i
     (listener, participant, items)
 }
 
+// Spec: PRO-FLOW-001 (partly: drives the server from the opening to starter selection with a constructed client, without rendering the club or driving the installed loaner)
 #[test]
 fn opening_runs_after_car_and_render_readiness_and_waits_for_native_completion() {
     crate::net::players::test_wire::with_native_padding(|| {
