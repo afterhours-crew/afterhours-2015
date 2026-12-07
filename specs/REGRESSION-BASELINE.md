@@ -82,12 +82,14 @@ These files cover the remaining released server operations and the underlying ru
 
 ### Freeroam
 
+- [Driving and customization time measured by the server](freeroam/driving-and-customization-timers.feature)
 - [Enable a bound start marker for its requesting driver](freeroam/launchers.feature)
 - [Remember the driver’s seen map locations](freeroam/map-markers.feature)
 - [Track world-area membership for each driver](freeroam/world-volumes.feature)
 
 ### Items
 
+- [Saved discount records in inventory](items/discounts.feature)
 - [Load the driver's committed inventory](items/inventory-load.feature)
 - [Acknowledge changes to an account's inventory](items/item-transactions.feature)
 
@@ -118,7 +120,9 @@ These files cover the remaining released server operations and the underlying ru
 
 ### Prologue
 
+- [Publish prologue world areas when the driver can use them](prologue/map-markers-and-zones.feature)
 - [Offer tutorial prompts to the eligible driver](prologue/tutorial-prompts.feature)
+- [Coordinate prologue movies and screen fades with the driver’s session](prologue/videos-fades-screens.feature)
 
 ### REP
 
@@ -151,8 +155,12 @@ These files cover the remaining released server operations and the underlying ru
 
 ### Story
 
+- [Play and complete an earned chapter-end garage sequence](story/chapter-end-garage-video.feature)
+- [Open Crew 01 after the Style Diner mission](story/crew-01-chapter-start.feature)
 - [Advance only eligible story objectives](story/objectives-and-timed-steps.feature)
 - [Keep earned story part offers available to the driver](story/reward-parts.feature)
+- [Publish story gates from the driver’s saved invitation and objective state](story/synced-switches.feature)
+- [Offer story videos at their unlocked locations](story/videos-at-map-locations.feature)
 
 ### Traffic
 
@@ -187,6 +195,7 @@ These files cover the remaining released server operations and the underlying ru
 - [Leaving, disconnecting and coming back](world/leaving-and-reconnecting.feature)
 - [Polling the active level](world/level-poll.feature)
 - [Starting an authenticated world link](world/link-cipher.feature)
+- [Isolation of participant location maps](world/other-players.feature)
 - [Player objects and runtime slots](world/players-and-slots.feature)
 - [Lifetimes of replicated world objects](world/replicated-objects.feature)
 - [Entering the world session](world/session-entry.feature)

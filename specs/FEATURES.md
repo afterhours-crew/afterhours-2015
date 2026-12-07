@@ -2,9 +2,7 @@
 
 # Planned feature files
 
-Every feature of the server gets one file. This is the plan: 163 files, by area. A row is not a spec;
-the checker shows which files exist and whether they are approved (`uv run --offline tools/specs/check_specs.py`).
-The [regression review](REGRESSION-BASELINE.md) lists the drafts for behaviour that already worked and identifies the records behind them.
+The original plan names 163 feature paths. Each row describes the planned scope. The executable `.feature` files define the rules for the implemented portion. The [release inventory](evidence/server-release-inventory.md) records the disposition of the catalog, including client-owned behavior and areas still in development. Use the [regression review](REGRESSION-BASELINE.md) to review settled behavior by file.
 
 ## wire
 
@@ -70,7 +68,7 @@ The [regression review](REGRESSION-BASELINE.md) lists the drafts for behaviour t
 | ITM-INV | `specs/items/inventory-load.feature` | Inventory load and item records | Opening the garage loads everything the account owns, each item with its definition, owner, state and prices |
 | ITM-OPS | `specs/items/item-transactions.feature` | Item transactions and change notices (ops 0x01 award, 0x02 purchase, 0x04 sell, 0x08 update, 0x10 load) | Every shop/garage action is answered with exactly the changed items; an action the server does not know is rejected instead of hanging the menu; awards announce the whole item tree |
 | ITM-CLM | `specs/items/parts-inbox-claim.feature` | Parts inbox claim (op 0x20) | A reward part waiting in the inbox is claimed once and becomes an owned part |
-| ITM-DSC | `specs/items/discounts.feature` | Discounts and derived prices | A discounted item shows and charges the discounted price |
+| ITM-DSC | `specs/items/discounts.feature` | Discount records in inventory | Inventory loads retain a saved timed discount’s percentage, date fields and eligible items and tags. Automatic checkout discounts remain unverified. |
 
 ## menu
 
@@ -80,7 +78,7 @@ The [regression review](REGRESSION-BASELINE.md) lists the drafts for behaviour t
 | MNU-AWD | `specs/menu/statistics-and-awards.feature` | Menu statistics and awards (2050/71, 7/4, 7/16 + 7/50) | The profile/stat screens show the account's activities, collectibles, events, times and level |
 | MNU-KBK | `specs/menu/snapshots.feature` | Snapshots (2053/2, 2053/8, 2053/9, 2053/17, 2053/22) | Snapshot counters, last week's winner tile, gallery tiles; a post-race screenshot gets a record and is committed once |
 | MNU-CHL | `specs/menu/daily-challenges.feature` | Daily challenges (2054/1) | The daily challenge list for the current period is shown |
-| MNU-KEY | `specs/menu/menu-back-key-guide.feature` | Menu Back key binding guide | Player changes the menu Back key in the game's own files |
+| MNU-KEY | `specs/menu/menu-back-key-guide.feature` | Client reference for the menu Back key | The local profile override and its reset on a clean game restart are documented in [the menu keybinding guide](../docs/MENU-KEYBINDING.md). |
 
 ## garage
 
@@ -119,20 +117,20 @@ The [regression review](REGRESSION-BASELINE.md) lists the drafts for behaviour t
 | WLD-FRM | `specs/world/frame-and-message-codec.feature` | Frame and message codec | Every message the game and server exchange in the world is read and written in the game's own layout; unknown messages never break the session |
 | WLD-LOAD | `specs/world/level-loading.feature` | Level and sub-level loading | The world loads: every sub-level is created in the right order with its parent, and play starts only after the game reports the levels loaded |
 | SES-END | `specs/world/leaving-and-reconnecting.feature` | Leaving, disconnecting and coming back | Quitting or losing the connection ends the session cleanly; the next session restores the player where the save says |
-| WLD-PEER | `specs/world/other-players.feature` | Other players in the same world and the minimap location map | Two players on one server see each other's cars and map dots, and one player's actions never change the other's state |
-| SES-SOLO | `specs/world/play-alone.feature` | Play Alone (go solo inside a session) | Choosing "Play Alone" moves the player to a private session |
+| WLD-PEER | `specs/world/other-players.feature` | Isolation of participant location maps | A map belongs to its connection. Each connection can change its own map and cannot replace another driver’s markers. A shared multi-driver session remains unverified. |
+| SES-SOLO | `specs/world/play-alone.feature` | Play Alone in the official client | The official Play Alone route selects a private group and SINGLEPLAYER matchmaking. The local server covers private group creation and renewal in [GM-GRP](session/startup-group.feature) and installs a PUBLIC world matchmaking policy. |
 
 ## vehicle
 
 | ID | File | Feature | What it covers |
 |---|---|---|---|
-| VEH-CRE | `specs/vehicle/world-car-creation.feature` | World car creation and lifetime | The car you drive out with is the car you own: built from your items and the installed profiles, created once, removed when you leave |
-| VEH-LOOK | `specs/vehicle/car-looks.feature` | Car looks in the world | Body parts, paint/wrap, wheels, stance and tuning show on the driven car as set in the garage |
+| VEH-CRE | `specs/vehicle/world-car-creation.feature` | World car ownership and lifetime | World creation requires the driver’s own garage car. Exit and return replace the selected car’s world object through [GAR-EXIT](garage/garage-exit.feature) and [GAR-RET](garage/return-to-garage.feature). |
+| VEH-LOOK | `specs/vehicle/car-looks.feature` | Driven-car appearance | Road-car creation sends the saved body, rims and plate finish. The selected wrap carries its owner and data key. Driven-car handling and performance use the saved [tuning and equipment](garage/tuning-stance-dyno.feature). |
 | VEH-MOVE | `specs/vehicle/driving-movement.feature` | Driving: movement authority, position and car callbacks | The game drives the car and the host accepts and echoes its motion; movement grants repeat every 100 ms; horn, wheels, glass and drift-exit reports are handled |
 | VEH-NOS | `specs/vehicle/nitrous.feature` | Nitrous in free roam | The nitrous tank empties while used and refills at the installed rates; taps are acknowledged |
 | VEH-DIST | `specs/vehicle/driving-distance.feature` | Driving distance (odometer) | Distance driven counts from the car's first report, is saved, only grows, and is not double-counted on retries or reconnects |
 | VEH-CRASH | `specs/vehicle/crash-and-reset.feature` | Crash, rollover and reset | After a wreck or rollover the crash camera plays and the car is put back on the road |
-| VEH-AUD | `specs/vehicle/car-audio-state.feature` | Car audio state | Rival and intro cars carry the official audio state so engines sound right |
+| VEH-AUD | `specs/vehicle/car-audio-state.feature` | Vehicle audio state | Opening, ordinary player and rival cars receive their respective recorded audio flags. |
 
 ## freeroam
 
@@ -143,8 +141,8 @@ The [regression review](REGRESSION-BASELINE.md) lists the drafts for behaviour t
 | FRM-LAUN | `specs/freeroam/launchers.feature` | Launchers (start markers) | Event and activity start markers are switched on for what the player has unlocked |
 | MAP-PNT | `specs/freeroam/map-markers.feature` | Map markers: new and seen | Map icons show as new until seen, and stay seen after a restart |
 | FRM-PRES | `specs/freeroam/rich-presence.feature` | Rich presence state and Discord Rich Presence | The game's status (free roam, racing, drifting) follows what the player is doing; the launcher shows it on Discord |
-| FRM-TMR | `specs/freeroam/driving-and-customization-timers.feature` | Driving and customization timers | Time spent driving and customizing is measured locally; nothing is sent outside |
-| MUS-DIR | `specs/freeroam/music.feature` | Free-roam and garage music | Music plays in the garage and in free roam (the Audio sub-level is registered after the participant state machine, in the parent root's object order) and the now-playing toast shows on a song change |
+| FRM-TMR | `specs/freeroam/driving-and-customization-timers.feature` | Driving and customization timers | The server measures elapsed local driving time for the currently owned car. New garage timer lifetimes start with a fresh customization measurement. |
+| MUS-DIR | `specs/freeroam/music.feature` | Garage and free-roam audio scene order | [WLD-LOAD-001](world/level-loading.feature) checks that the server registers the participant state machine before its Audio sibling. The game selects songs, plays them and draws the now-playing toast. |
 
 ## rep
 
@@ -163,7 +161,7 @@ The [regression review](REGRESSION-BASELINE.md) lists the drafts for behaviour t
 | ID | File | Feature | What it covers |
 |---|---|---|---|
 | TRF-POP | `specs/traffic/ambient-traffic.feature` | Ambient traffic population | Traffic appears on roads around the player (300 m inner, 450 m outer region), thins out behind, and follows the game's spawn interval at 100 % |
-| TRF-GOAL | `specs/traffic/traffic-goals-and-paths.feature` | Traffic cars on the wire: goals, paths and client driving | Traffic cars follow road splines and speed limits, driven by the game that is nearest |
+| TRF-GOAL | `specs/traffic/traffic-goals-and-paths.feature` | Traffic road goals and simulation authority | Each created car receives the spline from its road scene. Its controlling connection may report motion until retirement. The supported local world binds traffic to its session. |
 | TRF-ORD | `specs/traffic/delivery-order-and-removal.feature` | Traffic delivery order and removal | Traffic never pops in before it exists or lingers after removal: creation first, Leave before deletion, at most 15 calls per reliable group |
 | AI-LIM | `specs/traffic/amounts-and-car-limit.feature` | Traffic and rival amounts and the client's car limit | Traffic 0-300 % and rivals 0-15 are set in the launcher and applied by the running server without a restart; the game never gets more AI cars than it can hold |
 | AI-LIFE | `specs/traffic/ai-participants.feature` | AI participants in the shared world | AI cars are participants without a player or inventory; traffic and rivals share serials but keep separate lifecycles |
@@ -231,7 +229,7 @@ The [regression review](REGRESSION-BASELINE.md) lists the drafts for behaviour t
 |---|---|---|---|
 | EVT-MAP | `specs/events/availability-and-start-areas.feature` | Events on the map and at their start areas | The map and the road show exactly the events the player may start: story variants only while their objective is open and its invitation read, REP-gated events from their level, new/played icons, the start prompt when driving into a start area, and map travel to an event |
 | EVT-START | `specs/events/start-sequence.feature` | Event start: accept, intro, grid, countdown | Accepting an event removes free roam around the start, plays the intro, lines up the cars, runs the countdown and starts the race clock, in the official order and timing for every event type |
-| EVT-AI | `specs/events/opponents.feature` | Event opponents | The right opponents appear on the grid with their cars, race the route at their authored pace, and after the player leaves they drive off for 30.0 s before disappearing |
+| EVT-AI | `specs/events/opponents.feature` | Event opponents | The right opponents appear on the grid with their cars, race the route at their authored pace, and remain under post-race control for 30 seconds after departure. The roaming director may keep eligible cars in the world |
 | EVT-FIN | `specs/events/finish-results-outro.feature` | Event finish, results screen and outro | Crossing the line fixes the player's place, shows the results screen with the right standings and award, drives the car through the outro, and returns the player to free roam; an outro the game never confirms still ends after 30 s |
 | EVT-PAY | `specs/events/payouts.feature` | Event payouts: cash, REP and awards | Finishing an event pays the authored cash and REP for the finishing place plus the award shown; a repeat pays the same again; a failed trial pays the failed amount; a retried save never pays twice |
 | EVT-REC | `specs/events/records-and-speed-walls.feature` | Event records and speed walls | Each event keeps one record per player: attempts go up by one per finish (a lost story race counts), the best place and best time/score are kept and only replaced by a better one, story and normal variants share the row, and the speed wall shows it |
