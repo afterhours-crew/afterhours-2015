@@ -98,3 +98,53 @@ fn installed_cop_slots_match_the_trace_table() {
     let li7 = d1.patrols.iter().find(|p| p.local_index == 7).unwrap();
     assert_eq!(li7.required_heat, 8);
 }
+
+/// District links read independently from the installation. Keep the parked
+/// and patrol arrays in the dispatch manager's link order, not heat order.
+#[test]
+fn installed_parked_and_patrolling_cops_use_their_slots_vehicle_and_driver() {
+    let Some(dir) = crate::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index = AssetIndex::open(Path::new(&dir), &Options::default()).unwrap();
+    let slots = index.cop_slots().unwrap();
+    let empty = u16::MAX;
+    let expected: &[(&[u16], &[u16])] = &[
+        (&[0, 0, 0, 1, 2, 2, 2, 2, 3, 3], &[0, 0, 0, 0, 1, 3, 2]),
+        (&[0, 0, 3, 0, 2, 2, 2, 2, 2, 3], &[0, 0, 2, 2, 2, 2, 3]),
+        (&[0, 0, 1, 1, 2, 2, 2, 2, empty], &[0, 0, 1, 1, 2, 2]),
+        (&[1, 0, 1, 0, 0, 2, 2, empty], &[0, 0, 0, 1, 1, 2]),
+    ];
+    let crown = 0xe09d5124_cf5d3ce1_5966c96d_8c7eb661;
+    let charger = 0xb080f3bd_30466ce4_375b9148_c681ac4a;
+    let names = [
+        ("SlowCopCrownVic", crown),
+        ("SlowCopDodgeCharger", charger),
+        ("FastCopCrownVic", crown),
+        ("FastCopDodgeCharger", charger),
+    ];
+    let verify = |personas: Vec<&CopVehicle>, expected: &[u16]| {
+        assert_eq!(personas.len(), expected.len());
+        for (persona, &ordinal) in personas.into_iter().zip(expected) {
+            if ordinal == empty {
+                assert_eq!(persona, &CopVehicle::Unavailable);
+                continue;
+            }
+            let CopVehicle::Assigned(p) = persona else {
+                panic!("expected installed driver {ordinal}, found {persona:?}")
+            };
+            let (name, vehicle) = names[usize::from(ordinal)];
+            assert_eq!(p.name, name);
+            assert_eq!((p.provider_index, p.personality_index), (ordinal, 1));
+            assert_eq!(u128::from_be_bytes(p.preset.vehicle), vehicle);
+        }
+    };
+    assert_eq!(slots.districts.len(), expected.len());
+    for (district, &(points, patrols)) in slots.districts.iter().zip(expected) {
+        verify(district.points.iter().map(|p| &p.persona).collect(), points);
+        verify(
+            district.patrols.iter().map(|p| &p.persona).collect(),
+            patrols,
+        );
+    }
+}

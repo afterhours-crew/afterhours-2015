@@ -28,6 +28,8 @@
 use crate::{Error, assets::AssetIndex, graph::bad};
 use nfs_frostbite::ebx::{Object, Value};
 
+mod personas;
+
 /// The `D?_Cops` sub-levels, in district order.
 pub const DISTRICTS: [&str; 4] = [
     "levels/genesis01/d1_cops",
@@ -53,9 +55,21 @@ const MAX_POINTS: usize = 16_384;
 /// RequiredHeat is a heat level (1..10) or 0 for none.
 const MAX_HEAT: i32 = 10;
 
+/// The vehicle obtained from a cop slot's linked provider.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum CopVehicle {
+    /// An older prepared instance or a constructed slot without vehicle data.
+    #[default]
+    Unspecified,
+    /// The installed slot's vehicle link has no provider or no matching vehicle.
+    Unavailable,
+    Assigned(Box<crate::rivals::Persona>),
+}
+
 /// A linked CopSpawnPoint: a parked cop's place.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Point {
+    pub persona: CopVehicle,
     pub position: [f32; 3],
     /// `[right, up, forward]` of its transform.
     pub basis: [[f32; 3]; 3],
@@ -74,6 +88,8 @@ pub struct Sample {
 /// A linked CopSpawnPatrol: a patrol cop's route.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Patrol {
+    #[serde(default)]
+    pub persona: CopVehicle,
     /// Its position among the sub-level's registered CopSpawnPatrols (the
     /// route goal's local index).
     pub local_index: u16,
@@ -127,11 +143,12 @@ fn vector(value: Option<&Value>) -> Result<[f32; 3], Error> {
     Ok([c("x")?, c("y")?, c("z")?])
 }
 
-fn point(o: &Object) -> Result<Point, Error> {
+fn point(o: &Object, persona: CopVehicle) -> Result<Point, Error> {
     let t = field(o, "Transform")?
         .as_fields()
         .ok_or_else(|| bad("cop slot Transform"))?;
     Ok(Point {
+        persona,
         position: vector(t.get("trans"))?,
         basis: [
             vector(t.get("right"))?,
@@ -290,8 +307,9 @@ impl AssetIndex {
                 )?
                 .ok_or_else(|| bad("null cop district link target"))?;
             let object = self.assets.objects(&key.0)?[key.1].clone();
+            let persona = self.cop_slot_persona(name, &key)?;
             match (source, object.class.as_str()) {
-                (POINT_LINK, POINT_CLASS) => district.points.push(point(&object)?),
+                (POINT_LINK, POINT_CLASS) => district.points.push(point(&object, persona)?),
                 (PATROL_LINK, PATROL_ENTITY) => {
                     let local_index = registered
                         .iter()
@@ -307,6 +325,7 @@ impl AssetIndex {
                     }
                     let (required_heat, auto_spawn, samples) = self.cop_patrol(&key)?;
                     district.patrols.push(Patrol {
+                        persona,
                         local_index,
                         required_heat,
                         auto_spawn,

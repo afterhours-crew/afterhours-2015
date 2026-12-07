@@ -259,6 +259,7 @@ impl AssetIndex {
                 object: target.1,
                 serializer,
                 patrol: slots::Patrol {
+                    persona: self.cop_slot_persona(scene, target)?,
                     local_index,
                     required_heat,
                     auto_spawn,

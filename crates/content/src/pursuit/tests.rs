@@ -818,6 +818,11 @@ fn installed_tt020_start_areas_force_5_to_7_and_own_three_patrols() {
             .iter()
             .map(|p| {
                 assert_eq!(p.asset, layer);
+                let super::slots::CopVehicle::Assigned(driver) = &p.patrol.persona else {
+                    panic!("TT020 patrol driver")
+                };
+                assert_eq!(driver.name, "FastCopCrownVic");
+                assert_eq!((driver.provider_index, driver.personality_index), (2, 1));
                 assert!(!p.patrol.auto_spawn);
                 assert_eq!(p.patrol.required_heat, 0);
                 assert_eq!(p.patrol.samples.len(), super::slots::PATROL_SAMPLES);
