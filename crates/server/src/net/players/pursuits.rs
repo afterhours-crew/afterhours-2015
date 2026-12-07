@@ -95,8 +95,10 @@
 //! The client's LOGIC events reached on the live mode (the surrender
 //! request) are the session's logic inputs. A finished pursuit completes the story
 //! objectives its result satisfies, an escape credits its REP 3.5 s after
-//! the code 3 and a bust or surrender takes its fine from the bank; the
-//! feedback messages are not sent. Of the fines the
+//! the code 3 and a bust or surrender takes its fine from the bank.
+//! The active Outlaw objective selects the driver's escape or retry message.
+//! `PlayerListener::report_pursuit` queues it for the saved inbox and phone.
+//! Of the fines the
 //! session leaves to its caller (`pursuit::host`) the world loop supplies
 //! the plb road query's Speeding, ExcessiveSpeeding, ObeyingSpeedLimit and
 //! WrongWayDriving, the plb's Racing poll, its drift, donut and burnout

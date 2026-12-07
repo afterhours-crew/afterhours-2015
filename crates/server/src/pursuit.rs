@@ -33,13 +33,10 @@
 //!   below `SurrenderHeatLevelThreshold` (inferred: code 2 only follows the
 //!   client's event 3762967 and only in pursuits without activation).
 //!
-//! NOT MODELLED here, and not traced in the client: what detects an
-//! offence and its amount (the near/far cop uplift), what decides
-//! activation, losing sight, re-spotting and the busting meter, the police
-//! vehicles (host-simulated: drag ep2 police vehicle 2400 has 243 host
-//! updates and no client update), their goals, dispatch and roadblocks, and
-//! the escape REP credit. The caller supplies those decisions; this module
-//! only applies the rules that follow from them.
+//! [`Pursuit::set_cop_distances`] adjusts fines for nearby chasing officers.
+//! [`host::Host`] and [`session::Session`] drive sight, arrest and chase
+//! transitions. The world listener supplies vehicle motion, dispatch and
+//! roadblock reports, then applies the pursuit result to the driver's account.
 use nfs_content::progression::pursuits::ScoreTag;
 use nfs_content::pursuit::{Action, Activation, HeatRange, Limit, Rules};
 use std::collections::{BTreeMap, BTreeSet};

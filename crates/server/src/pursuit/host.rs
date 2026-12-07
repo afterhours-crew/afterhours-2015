@@ -20,9 +20,8 @@
 //!
 //! Grounding (research note "Pursuit specification — 2026-12-03", section
 //! 11; `tools/conformance/pursuit_rules.py` over the nine official
-//! fixtures and the grounding timelines of all decoded episodes). Every
-//! rule is INFERRED: it matches the official rows, the client and host code
-//! that decide it are not traced.
+//! fixtures and the grounding timelines of all decoded episodes). Native
+//! functions and capture observations are identified with each rule below.
 //!
 //! - Offences: every CopSmash, VehicleCollision, ObjectSmash and
 //!   VehicleNearMiss fine of the nine fixtures follows a client report on
@@ -43,27 +42,14 @@
 //!   exactly the 7 limited reports and passes the 141 fined ones (research
 //!   spec §11.15; test `the_fixtures_limited_reports_never_reach_the_host`
 //!   on the three fixtures with limited reports). The
-//!   cooldown and ended rule stays
-//!   INFERRED from the 7 reports: onActionDetected's pursuit path calls the
-//!   limiter and then fineAdd with no state test of its own
-//!   (0x1446301ec-0x144630248); fineAdd 0x144600e80 returns at once when
-//!   the pursuit object's (`rec+0x68`) byte `+0x1f0` is 0 or its handle
-//!   `+0x1f8` is null
-//!   (0x144600e94-0x144600ebd), which may be that rule, but what sets the
-//!   byte is NOT TRACED. A refused report has still moved the limiter's
-//!   slot (the limiter runs before fineAdd). Three reports while spotted are
-//!   not fined officially and are fined here (unexplained). The official
-//!   amount is sometimes uplifted by 10 % or 25 % rounded to 5 (CopSmash
-//!   165 and 190 for 150): the near/far cop influence, which needs the
-//!   cops' distance from the host's own cop simulation; NOT MODELLED, the
-//!   base amount is used. A fine charged while spotted only shrinks the
-//!   activation top-up to 500 ([`Pursuit::activate`]) until the total
-//!   passes 500, so the spotted fines count only above that. Together the
-//!   two choices put the total of drag ep2 20 above the official one (520
-//!   before the `[36]`, no top-up, against the official 500), drag ep4 185
-//!   below (uplifts) and MRO ep3 210 below (its 275 spotted total is
-//!   topped up to 500 as officially; the uplifts remain): those three
-//!   fixtures cannot match an exact `total_fine` with this host.
+//!   offence limiter runs before fineAdd (0x1446301ec–0x144630248).
+//!   fineAdd requires the fine tracker to be enabled and to have a target
+//!   (0x144600e94–0x144600ebd). A report can spend the driver's allowance
+//!   even when this second check prevents a charge.
+//!   [`Pursuit::set_cop_distances`] uses the current chasing cars to
+//!   calculate the surcharge. One additional car within 30 m can raise a
+//!   $150 collision fine to $165, or to $190 within 15 m. The amount
+//!   therefore depends on which cars are still chasing and where they are.
 //! - Lost sight (TRACED, lane-sight: the escape state's update 0x14466c3e0,
 //!   run every host frame from 0x14466af70 once the pursued racer entered
 //!   the escape state, `+0x338` set at 0x144667694; the racer is on the
@@ -153,12 +139,9 @@
 //!   state (and runs the machine's own timed outputs).
 //! - Surrender: the client's request (LOGIC entity 2 event 3762967).
 //!
-//! NOT decided here (no client report precedes them; they follow the host's
-//! cop simulation, which is not traced): creation, activation, the
-//! behaviour fines (Speeding, ExcessiveSpeeding, ObeyingSpeedLimit,
-//! WrongWayDriving, Hooning, Racing), Spotted, CopJoin, the roadblock
-//! fines, ResistedArrest and the busting meter. The caller supplies them
-//! through [`Host::pursuit_mut`].
+//! The world listener supplies road offences, pursuit triggers, cop joins
+//! and roadblock reports. [`super::session::Session`] advances the chase,
+//! arrest meter and results for the pursued driver.
 use super::{Output, Pursuit, Refused, State};
 use nfs_content::pursuit::{Action, EscapeTimings};
 use std::collections::{BTreeMap, BTreeSet};
