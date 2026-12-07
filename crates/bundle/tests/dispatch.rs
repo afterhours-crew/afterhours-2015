@@ -55,6 +55,41 @@ fn explicit_invalid_commands_never_wait_for_terminal_input() {
     assert!(!String::from_utf8_lossy(&output.stderr).contains("Press Enter"));
 }
 
+#[path = "../../../tools/specs/steps.rs"]
+mod steps;
+
+// Executes: LCH-BND-003
+// Spec: LCH-BND-003
+#[test]
+fn executes_lch_bnd_003() {
+    let feature = include_str!("../../../specs/launcher/single-file-bundle.feature");
+    steps::run(
+        feature,
+        "LCH-BND-003",
+        || None,
+        |result, keyword, step| {
+            match (keyword, step) {
+                (
+                    "When",
+                    "the player runs Afterhours.exe with an unknown command from a terminal",
+                ) => {
+                    *result = Some(output(
+                        Command::new(env!("CARGO_BIN_EXE_Afterhours")).arg("unknown-command"),
+                    ));
+                }
+                ("Then", "it exits with code 2 without asking the player to press Enter") => {
+                    let out = result.as_ref().unwrap();
+                    assert_eq!(out.status.code(), Some(2));
+                    assert!(!String::from_utf8_lossy(&out.stderr).contains("Press Enter"));
+                    assert!(!String::from_utf8_lossy(&out.stdout).contains("Press Enter"));
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
 #[test]
 fn a_renamed_sdk_copy_still_dispatches_the_server_explicitly() {
     let scratch =

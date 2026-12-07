@@ -233,14 +233,7 @@ fn version_reports_records_and_capabilities_and_schema_prints_each_one() {
     assert_eq!(run(&["schema", "nothing"]).status.code(), Some(2));
 }
 
-// Spec: LCH-PRF-003
-#[test]
-fn sessions_summarize_constructed_folders_without_writing() {
-    let data = scratch("sessions");
-    let dir = data.to_str().unwrap();
-    let list = json(&run(&["sessions", "--json", "--data-dir", dir]));
-    assert_eq!(list["sessions"], serde_json::json!([]));
-    assert_eq!(list["version"], 1);
+fn finished_serving_session(data: &std::path::Path) -> (String, PathBuf) {
     let id = "ab".repeat(16);
     let session = data.join("artifacts").join("launcher").join(&id);
     std::fs::create_dir_all(&session).unwrap();
@@ -263,6 +256,18 @@ fn sessions_summarize_constructed_folders_without_writing() {
         "2026-10-18T08:19:41Z  WARN nfs_server::diagnostics: unsupported operation received service=\"lsx\" route=Some(\"QueryFriends\") seen=1\n2026-10-18T08:19:42Z  INFO nfs_server: stopping\n",
     )
     .unwrap();
+    (id, session)
+}
+
+// Spec: LCH-PRF-003
+#[test]
+fn sessions_summarize_constructed_folders_without_writing() {
+    let data = scratch("sessions");
+    let dir = data.to_str().unwrap();
+    let list = json(&run(&["sessions", "--json", "--data-dir", dir]));
+    assert_eq!(list["sessions"], serde_json::json!([]));
+    assert_eq!(list["version"], 1);
+    let (id, session) = finished_serving_session(&data);
     let entries = |path: &std::path::Path| std::fs::read_dir(path).unwrap().count();
     let before = (entries(&data), entries(&session));
     let list = json(&run(&["sessions", "--json", "--data-dir", dir]));
@@ -385,7 +390,6 @@ fn check_refuses_a_missing_installation_without_writing() {
     std::fs::remove_dir_all(data).unwrap();
 }
 
-// Spec: LCH-SES-004 (partly: checks a single successful reselection; it does not repeat it or compare saved data)
 #[test]
 fn recover_restores_a_pointer_only_for_a_real_database() {
     let data = scratch("recover");
@@ -424,11 +428,12 @@ fn recover_restores_a_pointer_only_for_a_real_database() {
     std::fs::remove_dir_all(data).unwrap();
 }
 
+// Spec: LCH-RLY-001 (partly: the real relay routes each protocol to its selected network endpoint; the Windows game entering free roam is untested)
 #[test]
 fn the_relay_stands_in_for_a_server_until_its_stop_file_appears() {
     use std::io::{BufRead, Read, Write};
-    // Two stand-in services that echo what they receive.
-    let echo = || {
+    // Each service replies with its own identifier so swapped ports fail.
+    let echo = |label: &'static [u8]| {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
@@ -436,13 +441,14 @@ fn the_relay_stands_in_for_a_server_until_its_stop_file_appears() {
                 std::thread::spawn(move || {
                     let mut reader = stream.try_clone().unwrap();
                     let mut writer = stream;
+                    writer.write_all(label).unwrap();
                     let _ = std::io::copy(&mut reader, &mut writer);
                 });
             }
         });
         address
     };
-    let (redirector, services) = (echo(), echo());
+    let (redirector, services) = (echo(b"redirect:"), echo(b"services:"));
     let dir = scratch("relay");
     std::fs::create_dir_all(&dir).unwrap();
     let stop = dir.join("stop");
@@ -470,7 +476,7 @@ fn the_relay_stands_in_for_a_server_until_its_stop_file_appears() {
     assert_eq!(ready["ready"], true);
     assert_eq!(ready["pid"], relay.id());
     assert_eq!(ready["relays_to"]["redirector"], redirector.as_str());
-    for key in ["redirector", "lsx"] {
+    for (key, label) in [("redirector", "redirect:"), ("lsx", "services:")] {
         let address = ready[key].as_str().unwrap();
         assert!(address.starts_with("127.0.0.1:"), "{key}: {address}");
         let mut stream = std::net::TcpStream::connect(address).unwrap();
@@ -478,9 +484,10 @@ fn the_relay_stands_in_for_a_server_until_its_stop_file_appears() {
             .set_read_timeout(Some(std::time::Duration::from_secs(10)))
             .unwrap();
         stream.write_all(key.as_bytes()).unwrap();
-        let mut answer = vec![0u8; key.len()];
+        let expected = format!("{label}{key}");
+        let mut answer = vec![0u8; expected.len()];
         stream.read_exact(&mut answer).unwrap();
-        assert_eq!(answer, key.as_bytes());
+        assert_eq!(answer, expected.as_bytes());
     }
     std::fs::write(&stop, b"stop").unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -500,7 +507,7 @@ fn the_relay_stands_in_for_a_server_until_its_stop_file_appears() {
 
 /// A synthetic save of account `byte` repeated, for a driver called `name`,
 /// selected by `account.json`; no prepared content. Its path.
-fn save_driver(data: &std::path::Path, byte: u8, name: &str) -> PathBuf {
+fn save_driver(data: &std::path::Path, byte: u8, name: &str, balance: u32) -> PathBuf {
     use nfs_storage::{
         AccountId, Batch, GarageSlots, Op, Timestamp,
         account::{Document, Kind, Repository},
@@ -523,7 +530,10 @@ fn save_driver(data: &std::path::Path, byte: u8, name: &str) -> PathBuf {
     let batch = Batch {
         id: 1,
         expected_generation: 0,
-        ops: vec![Op::SetGarage(GarageSlots::default())],
+        ops: vec![
+            Op::SetGarage(GarageSlots::default()),
+            nfs_services::bank::Balance(balance).store(),
+        ],
     };
     let accounts = data.join("artifacts").join("account");
     std::fs::create_dir_all(&accounts).unwrap();
@@ -553,7 +563,7 @@ fn profile_reads_a_saved_driver_and_reports_missing_accounts() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let listing: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(listing["accounts"], serde_json::json!([]));
-    let save = save_driver(&data, 0x5a, "Cli Tester");
+    let save = save_driver(&data, 0x5a, "Cli Tester", 0);
     let before = std::fs::read(&save).unwrap();
     // An empty game directory: no test reads a registered installation.
     let no_game = scratch("profile-no-game");
@@ -1082,7 +1092,7 @@ fn a_serve_session_serves_its_api_until_it_stops() {
         400
     );
     // The selected save's profile, as `profile --json` reads it.
-    save_driver(&data, 0x5b, "Api Tester");
+    save_driver(&data, 0x5b, "Api Tester", 0);
     let (code, body) = api_request(&address, &token, "GET", "/v1/profile");
     assert_eq!(code, 200, "{body}");
     let profile: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -1164,60 +1174,126 @@ fn a_serve_session_serves_its_api_until_it_stops() {
 }
 
 #[cfg(unix)]
-// Spec: LCH-SES-003 (partly: observes interruption from another terminal on Unix with a stand-in server)
+struct SupervisedServer {
+    base: PathBuf,
+    data_arg: String,
+    run_dir: PathBuf,
+    worker: std::process::Child,
+}
+
+#[cfg(unix)]
+impl SupervisedServer {
+    fn ready() -> Self {
+        let base = scratch("interrupted");
+        let data = base.join("data");
+        let game = base.join("game");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        let server = fake_server(&base, &data);
+        let id = "e".repeat(32);
+        let run_dir = data.join("artifacts").join("launcher").join(&id);
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let request = serde_json::json!({
+            "version": 1, "id": id, "action": "serve",
+            "game_directory": game, "data_directory": data,
+            "server_path": server, "server_sha256": sha256(&server),
+            "player_name": "Tester", "record_protocol": false
+        });
+        std::fs::write(run_dir.join("request.json"), request.to_string()).unwrap();
+        let data_arg = data.to_str().unwrap().to_owned();
+        let supervisor = bin()
+            .args([
+                "supervise",
+                "--request",
+                run_dir.join("request.json").to_str().unwrap(),
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !text(&run(&["--data-dir", &data_arg, "--json", "status"]).stdout)
+            .contains("\"state\":\"ready\"")
+        {
+            assert!(std::time::Instant::now() < deadline, "never ready");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Self {
+            base,
+            data_arg,
+            run_dir,
+            worker: supervisor,
+        }
+    }
+
+    fn interrupt(&mut self) {
+        self.worker.kill().unwrap();
+        self.worker.wait().unwrap();
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SupervisedServer {
+    fn drop(&mut self) {
+        // Unix leaves the server running after the supervisor is killed.
+        let _ = std::fs::write(self.run_dir.join("stop-server"), b"stop");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = self.worker.kill();
+        let _ = self.worker.wait();
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+#[cfg(unix)]
+// Spec: LCH-SES-003
 #[test]
 fn a_session_whose_supervisor_dies_is_reported_interrupted() {
-    let base = scratch("interrupted");
-    let data = base.join("data");
-    let game = base.join("game");
-    std::fs::create_dir_all(&data).unwrap();
-    std::fs::create_dir_all(&game).unwrap();
-    let server = fake_server(&base, &data);
-    let id = "e".repeat(32);
-    let run_dir = data.join("artifacts").join("launcher").join(&id);
-    std::fs::create_dir_all(&run_dir).unwrap();
-    let request = serde_json::json!({
-        "version": 1, "id": id, "action": "serve",
-        "game_directory": game, "data_directory": data,
-        "server_path": server, "server_sha256": sha256(&server),
-        "player_name": "Tester", "record_protocol": false
-    });
-    std::fs::write(run_dir.join("request.json"), request.to_string()).unwrap();
-    let data_arg = data.to_str().unwrap().to_owned();
-    let mut supervisor = bin()
-        .args([
-            "supervise",
-            "--request",
-            run_dir.join("request.json").to_str().unwrap(),
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !text(&run(&["--data-dir", &data_arg, "--json", "status"]).stdout)
-        .contains("\"state\":\"ready\"")
-    {
-        assert!(std::time::Instant::now() < deadline, "never ready");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    supervisor.kill().unwrap();
-    supervisor.wait().unwrap();
-    let out = run(&["--data-dir", &data_arg, "status"]);
+    let mut session = SupervisedServer::ready();
+    session.interrupt();
+    let out = run(&["--data-dir", &session.data_arg, "status"]);
     assert!(
         text(&out.stdout).starts_with("interrupted :"),
         "{}",
         text(&out.stdout)
     );
     let stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(run_dir.join("status.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(session.run_dir.join("status.json")).unwrap())
+            .unwrap();
     assert!(text(&out.stdout).contains(&format!("server {}", stored["server_pid"])));
     assert!(text(&out.stdout).contains("Verify identity"));
-    // The orphaned fake server is still running; stop it by its stop file,
-    // which is exactly what the status message tells the user to look at.
-    std::fs::write(run_dir.join("stop-server"), b"stop").unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(unix)]
+// Executes: LCH-SES-003
+// Spec: LCH-SES-003
+#[test]
+fn executes_lch_ses_003() {
+    features::steps::run(
+        include_str!("../../../specs/launcher/session-supervision.feature"),
+        "LCH-SES-003",
+        || None,
+        |session, keyword, step| {
+            match (keyword, step) {
+                ("Given", "a local session is ready under its supervising launcher") => {
+                    *session = Some(SupervisedServer::ready());
+                }
+                ("When", "its supervising launcher process is stopped unexpectedly") => {
+                    session.as_mut().unwrap().interrupt();
+                }
+                ("Then", "a separate status command reports the session as interrupted") => {
+                    let out = run(&[
+                        "--data-dir",
+                        &session.as_ref().unwrap().data_arg,
+                        "--json",
+                        "status",
+                    ]);
+                    assert_eq!(json(&out)["session"]["state"], "interrupted");
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
 }
 
 #[test]
@@ -1239,3 +1315,6 @@ fn map_images_needs_prepared_content_first() {
     assert!(!data.join("artifacts").exists(), "nothing was written");
     std::fs::remove_dir_all(data).unwrap();
 }
+
+#[path = "features/launcher.rs"]
+mod features;

@@ -464,6 +464,62 @@ fn fleet_save(data: &Path, n: u8) {
         .unwrap();
 }
 
+#[path = "../../../../tools/specs/steps.rs"]
+mod steps;
+
+// Executes: LCH-PRF-002
+// Spec: LCH-PRF-002
+#[test]
+fn executes_lch_prf_002() {
+    let dir = crate::testing::scratch("spec-fleet");
+    let feature = include_str!("../../../../specs/launcher/profile-story-view-sessions.feature");
+    steps::run(
+        feature,
+        "LCH-PRF-002",
+        || None,
+        |cars, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the driver has an active car, another car in the garage and cars in the warehouse",
+                ) => {
+                    fleet_save(&dir, 3);
+                }
+                (
+                    "When",
+                    "the player reads the profile with the installed car information available",
+                ) => {
+                    install_content(&dir);
+                    *cars = read(&dir, 3).cars;
+                }
+                (
+                    "Then",
+                    "it identifies the active car, the other garage car and the warehouse cars by location",
+                ) => {
+                    let actual: Vec<_> = cars
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .map(|car| (car.id.as_str(), car.location))
+                        .collect();
+                    assert_eq!(
+                        actual,
+                        [
+                            ("10", CarLocation::Active),
+                            ("20", CarLocation::Garage),
+                            ("30", CarLocation::Warehouse),
+                            ("60", CarLocation::Warehouse),
+                        ]
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 // Spec: LCH-PRF-002
 #[test]
 fn cars_cover_the_garage_and_the_warehouse_with_parts_spares_and_prices() {

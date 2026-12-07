@@ -375,6 +375,7 @@ dependencies = [
  "embed-resource",
  "nfs-afterhours",
  "nfs-server",
+ "serde_json",
 ]
 
 [[package]]
