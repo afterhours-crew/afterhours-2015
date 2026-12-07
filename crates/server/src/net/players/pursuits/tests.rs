@@ -647,6 +647,7 @@ fn a_seeing_cop_the_traffic_retires_anyway_lets_the_pursuit_cool_down() {
 /// reports every gone cop of the seeing set and of the hidden map
 /// (`Session::remove_cop`); before it took the seeing set only, so this
 /// cop stayed hidden and came back on the re-spot's map.
+// Spec: PUR-SPOT-014
 #[test]
 fn a_hidden_cop_the_traffic_retires_in_the_cooldown_is_not_on_the_respots_map() {
     let (mut listener, content, pursued, cops) = hosted(2);
@@ -715,6 +716,7 @@ fn a_hidden_cop_the_traffic_retires_in_the_cooldown_is_not_on_the_respots_map() 
 /// it searches with the others, its reports count, and the re-spot it
 /// causes shows it (Manu row 41024 `[355, 671]`). Before, the cooldown
 /// refused the join and the cop's reports were ignored.
+// Spec: PUR-VIS-008
 #[test]
 fn a_sighting_in_the_cooldown_joins_the_cooldowns_list_and_the_respot() {
     let (mut listener, _, pursued, cops) = hosted(2);
@@ -804,6 +806,7 @@ fn a_despawned_held_cop_departs_and_its_participant_goes_once_released() {
 /// police-r10: a re-spot from cooldown charges the Spotted fine (100)
 /// through the racer's limiter, as every official re-spot does (drag ep2
 /// re-spot 52.202, Spotted 52.403; police-r10 run1 had none, 100 short).
+// Spec: PUR-SPOT-011
 #[test]
 fn a_respot_charges_the_spotted_fine() {
     let (mut listener, _, _, later) = pursuit_with_a_later_seeing_cop(1);
@@ -1361,6 +1364,7 @@ fn a_surrender_takes_its_fine_from_the_bank() {
 /// before code 3 + 3.5 s, one grant on the first tick at or after it, even
 /// though the end row (+3.6 s) has not deleted the mode yet. Before
 /// police-r9 the grant was queued in the outcome's frame.
+// Spec: PUR-END-003
 #[test]
 fn an_escape_rep_is_granted_three_and_a_half_seconds_after_the_code_3() {
     let (mut listener, _, pursued, cops) = hosted(1);

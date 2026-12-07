@@ -1,19 +1,15 @@
 # Status: DRAFT (not approved)
-# Area: police
-# Modules: server::pursuit::host
 #
 # Sources named in the evidence comments (all in the private research workspace):
 #   "spec note" = research note "Pursuit specification - 2026-12-03" (section numbers given);
 #   client addresses are in the game client image (RVA = file offset + 0x140000000);
-#   EBX = installed game content; captures are named as the server's test comments name them
+#   EBX = installed game content; captures are named by their research names
 #   (drag ep2/ep3/ep4, E1026 ep3, Manu, MRO ep2/ep3, TT020 ep4/ep5/ep6); times are seconds from
 #   the pursuit's creation unless a capture clock is given; rows are capture row numbers.
 # TRACED in this file means the spec note records the behaviour as traced in the client; the
 # draft's author read the note, not the disassembly.
 # Official row times are the client capture's times. They come 0.03 to 0.33 s after the host's
 # decision (spec note 11.42), so a row time is evidence for a host time, never the host time itself.
-# Tests are named crate-directory::module::...::test_fn. "0.1 s frames" in a test note means the
-# test steps the host on a constructed 100 ms grid, not on the official host's frames.
 
 Feature: Police pursuit - sight, escape and cooldown
   While a racer is pursued, the host keeps a "hidden time". It stays full while the police can
@@ -36,13 +32,7 @@ Feature: Police pursuit - sight, escape and cooldown
   # Evidence [TRACED]: the escape state's constructor 0x14465fd3d sets the hidden time (+0x348) to
   #   4.0 and the allowed time (+0x34c) to 5.0; EBX escapegamemodestateprefab #20
   #   TimeHiddenUntilCooldown 4.0, TimeBeforeCooldownAllowed 5.0. Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::tt020_ep6_cools_down_on_the_walk_the_hidden_time_runs_out
-  #       its last lines assert the hidden time reads 4.0 on a new pursuit whose clock ran 20 s
-  #       with no host frame. The allowed time's 5.0 is not read by any assertion.
-  #   - content::pursuit::tests::installed_escape_timings_match_the_content_dump [gated: AFTERHOURS_GAME_DIR]
-  #       asserts the values read from the installed game equal the compiled ones (4.0, 5.0 among them).
-  @PUR-ESC-001 @partial
+  @PUR-ESC-001
   Scenario: A new pursuit starts with a full hidden time and a full allowed time
     When a pursuit is created
     Then its hidden time is 4.0 s
@@ -53,11 +43,6 @@ Feature: Police pursuit - sight, escape and cooldown
   #   0x14466afdb), from the moment the racer entered the escape state (+0x338, set at 0x144667694,
   #   at creation). INFERRED - that this update runs on the host's 1/30 s update walks with
   #   dt = 1/30 s (the update pass and its dt are not traced). Spec note 11.42, 11.53 items 1-2.
-  # Tests:
-  #   - server::pursuit::host::tests::tt020_ep6_cools_down_on_the_walk_the_hidden_time_runs_out
-  #       TT020 ep6's reports on 1/30 s walks: asserts the cooldown starts on exactly the walk the
-  #       hidden time reaches 0 (walk 183 plus the number of 1/30 s steps from 4.0 to 0) and that
-  #       this walk lies in (10.099, 10.199], the official send at +10.199 (row 54227).
   @PUR-ESC-002
   Scenario: The hidden time is updated once per host frame
     Given the last cop lost the racer at +6.104 s and the allowed time has run out
@@ -67,15 +52,7 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: escape update 0x14466c3e0 step 1 (0x14466c57a): while the allowed time is
   #   above 0 it falls by dt and the hidden time is put back to 4.0. Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::an_unseen_pursuit_cools_down_nine_seconds_after_creation
-  #       no cop ever reports; asserts no cooldown before, and one cooldown at, 9.2 s on 0.1 s
-  #       frames (5.0 s allowed then 4.0 s hidden, each one frame longer in 32-bit floats).
-  #   - server::pursuit::host::tests::a_caller_cooldown_after_a_respot_counts_seeing_time_afresh
-  #       a cop loses the racer at 1.0 s; asserts the cooldown still comes at 9.2 s, not 5.0 s.
-  #   Missing: no assertion reads the allowed time ("falls by dt"); the 9.2 s is the server's own
-  #   arithmetic on a constructed 0.1 s grid.
-  @PUR-ESC-003 @partial
+  @PUR-ESC-003
   Scenario: While the allowed time is above zero the hidden time stays full
     Given the allowed time is above 0 s
     And no cop sees the racer
@@ -90,12 +67,7 @@ Feature: Police pursuit - sight, escape and cooldown
   #   comparison at exactly 40.0 m is not recorded in the spec note.
   #   State 2 is set when the entry is deployed, state 3 by the collision handler 0x144750ce0;
   #   OBSERVED - no capture shows state 3 (spec note 11.38).
-  # Tests:
-  #   - server::pursuit::host::tests::each_traced_condition_keeps_the_hidden_time_full
-  #       cop 300 m away, a roadblock distance of 40.0 m given to the host: asserts no cooldown in
-  #       20 s (0.1 s frames). The distance is handed in as a number: that a roadblock in state 2
-  #       produces it (server::pursuit::roadblocks::Manager::target_distance) is not tested.
-  @PUR-ESC-004 @partial
+  @PUR-ESC-004
   Scenario: A blocking roadblock within 40 m keeps the hidden time full
     Given the allowed time has run out
     And no cop sees the racer
@@ -104,11 +76,7 @@ Feature: Police pursuit - sight, escape and cooldown
     Then the hidden time is 4.0 s
 
   # Evidence [TRACED]: as PUR-ESC-004 (the 40 m test); FLT_MAX is used when no roadblock qualifies.
-  # Tests:
-  #   - server::pursuit::host::tests::each_traced_condition_keeps_the_hidden_time_full
-  #       same set-up with 40.5 m: asserts the cooldown comes at 9.2 s (the hidden time ran out).
-  #       As PUR-ESC-004, the distance is a number handed in; the roadblock's part is not tested.
-  @PUR-ESC-005 @partial
+  @PUR-ESC-005
   Scenario: A blocking roadblock farther than 40 m does not keep the hidden time full
     Given the allowed time has run out
     And no cop sees the racer
@@ -118,9 +86,7 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: 0x14474b800 skips entries of type Smashable (1) and Spikestrip (5)
   #   (dec eax; test eax, 0xfffffffb). Spec note 11.42.
-  # Tests: none
-  #   (server::pursuit::roadblocks::Manager::target_distance implements the filter; no test calls it.)
-  @PUR-ESC-006 @untested
+  @PUR-ESC-006
   Scenario Outline: A <type> roadblock within 40 m does not keep the hidden time full
     Given the allowed time has run out
     And no cop sees the racer
@@ -135,9 +101,7 @@ Feature: Police pursuit - sight, escape and cooldown
       | Spikestrip (type 5) |
 
   # Evidence [TRACED]: 0x14474b800 takes only entries in state 2 or 3. Spec note 11.42.
-  # Tests: none
-  #   (as PUR-ESC-006: Manager::target_distance has no test.)
-  @PUR-ESC-007 @untested
+  @PUR-ESC-007
   Scenario: A roadblock in a state other than 2 or 3 does not keep the hidden time full
     Given the allowed time has run out
     And no cop sees the racer
@@ -150,10 +114,6 @@ Feature: Police pursuit - sight, escape and cooldown
   #   visibility entity's +0x1c8 names a participant (the spotter, set by client method 4) that has
   #   not crashed. Spec note 11.42. OBSERVED: the only official method 4 calls are drag ep4's four
   #   (cop 33 at +425.604 and +426.004, each cleared 0.37 s and 0.07 s later) and two in E1026 mode 985.
-  # Tests:
-  #   - server::pursuit::host::tests::each_traced_condition_keeps_the_hidden_time_full
-  #       cop 300 m away, spotter 33 set at 0.5 s: asserts no cooldown up to 12.0 s; the spotter is
-  #       cleared at 12.0 s and the cooldown then comes at 16.1 s (4.0 s later on 0.1 s frames).
   @PUR-ESC-008
   Scenario: A spotter that has not crashed keeps the hidden time full
     Given the allowed time has run out
@@ -164,8 +124,7 @@ Feature: Police pursuit - sight, escape and cooldown
     Then the hidden time is 4.0 s
 
   # Evidence [TRACED]: escape update step 3 tests the spotter's crash flag. Spec note 11.42.
-  # Tests: none
-  @PUR-ESC-009 @untested
+  @PUR-ESC-009
   Scenario: A crashed spotter does not keep the hidden time full
     Given the allowed time has run out
     And no cop sees the racer and no chasing cop is within 250 m
@@ -178,9 +137,6 @@ Feature: Police pursuit - sight, escape and cooldown
   #   escape state's list (+0x1d0, the CopMap) other than the racer that has not crashed (lambda
   #   0x14465dae0); the hidden time is put back to 4.0 when it is nearer than 250 m (250^2 > d^2)
   #   while one cop that has not crashed is in state 2 (visible list 0x14462e320). Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::each_traced_condition_keeps_the_hidden_time_full
-  #       one chasing, seeing cop at 249.0 m: asserts no cooldown in 20 s (0.1 s frames).
   @PUR-ESC-010
   Scenario: A chasing cop within 250 m keeps the hidden time full while a cop sees the racer
     Given the allowed time has run out
@@ -190,9 +146,6 @@ Feature: Police pursuit - sight, escape and cooldown
     Then the hidden time is 4.0 s
 
   # Evidence [TRACED]: the comparison is strict (250^2 > d^2), 0x14466c3e0 step 4. Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::each_traced_condition_keeps_the_hidden_time_full
-  #       the seeing cop at exactly 250.0 m: asserts the cooldown comes at 9.2 s.
   @PUR-ESC-011
   Scenario: A cop at exactly 250 m is not near enough
     Given the allowed time has run out
@@ -203,12 +156,7 @@ Feature: Police pursuit - sight, escape and cooldown
   # Evidence [TRACED, OBSERVED]: TRACED as PUR-ESC-010. OBSERVED: drag ep4's last cooldown at
   #   +1350.108 - cop 1947 reports seeing (method 2) at +1349.606 but is farther than 250 m, and
   #   the hidden time is not put back. Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::sight_fixtures::the_traced_lost_sight_follows_every_official_cooldown_and_respot [gated: AFTERHOURS_POLICE_POSES, AFTERHOURS_POLICE_FIXTURES]
-  #       replays five official episodes; asserts all 23 official cooldowns and re-spots come 0 to
-  #       0.35 s after the host's, and that the host decides no others. Returns at once (passing)
-  #       when the two variables are not set.
-  @PUR-ESC-012 @gated
+  @PUR-ESC-012
   Scenario: A seeing cop farther than 250 m does not keep the hidden time full
     Given the allowed time has run out
     And the nearest cop on the CopMap is farther than 250 m from the racer
@@ -218,9 +166,6 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: escape update step 4 needs a cop in state 2; a cop in state 1 (lost) is
   #   not one. Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::each_traced_condition_keeps_the_hidden_time_full
-  #       cop at 10 m reported lost at 0.4 s: asserts the cooldown comes at 9.2 s.
   @PUR-ESC-013
   Scenario: A near cop that lost the racer does not keep the hidden time full
     Given the allowed time has run out
@@ -232,9 +177,6 @@ Feature: Police pursuit - sight, escape and cooldown
   # Evidence [TRACED]: escape update step 4: a near cop also keeps the hidden time full while the
   #   visibility entity has no reported cop at all (0x14462ef20: no entry with a state other than 0).
   #   Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::each_traced_condition_keeps_the_hidden_time_full
-  #       cop listed, 10 m away, never reported: asserts no cooldown in 20 s.
   @PUR-ESC-014
   Scenario: A near cop keeps the hidden time full while no cop has reported anything yet
     Given the allowed time has run out
@@ -245,10 +187,6 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: the nearest-cop search (lambda 0x14465dae0, flag argument 1) skips crashed
   #   cops, and the visible test needs a cop that has not crashed. Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::each_traced_condition_keeps_the_hidden_time_full
-  #       seeing cop at 10 m, upside down in every frame: asserts the cooldown comes at 9.2 s and
-  #       that the cop reads as crashed.
   @PUR-ESC-015
   Scenario: A crashed cop does not keep the hidden time full
     Given the allowed time has run out
@@ -259,14 +197,7 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: escape update step 5: with none of the four conditions the hidden time
   #   falls by dt, not below 0. Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::tt020_ep6_cools_down_on_the_walk_the_hidden_time_runs_out
-  #       asserts the cooldown comes on the walk the hidden time, less 1/30 s a walk and held at 0,
-  #       first reads 0.
-  #   Missing: "stops at zero" is not asserted. The expected walk is worked out in the test with
-  #   the same clamp as the code, and no assertion reads the hidden time: a hidden time that
-  #   went below zero would pass.
-  @PUR-ESC-016 @partial
+  @PUR-ESC-016
   Scenario: With no condition holding, the hidden time runs down and stops at zero
     Given the allowed time has run out
     And no blocking roadblock is within 40 m, no spotter is set and no chasing cop is within 250 m
@@ -282,13 +213,7 @@ Feature: Police pursuit - sight, escape and cooldown
   #   "the UpdateInfo's first float"; which pass runs the update and with what dt is not traced
   #   (spec note 11.53 item 2), and the note records catch-up rows 20 to 40 ms apart after the gap.
   #   If those are separate updates of 1/30 s each, this scenario is wrong and PUR-ESC-002 alone holds.
-  # Tests:
-  #   - server::pursuit::host::tests::sight_fixtures::the_traced_lost_sight_follows_every_official_cooldown_and_respot [gated: AFTERHOURS_POLICE_POSES, AFTERHOURS_POLICE_FIXTURES]
-  #       MRO ep3 is one of its five episodes, with one frame at the gap's end carrying the gap;
-  #       asserts only that the official +278.506 comes 0 to 0.35 s after the host's cooldown.
-  #       Returns at once (passing) when the two variables are not set.
-  #   Missing: the hidden time after the frame (2.999 s) is not asserted by any test.
-  @PUR-ESC-017 @partial @gated
+  @PUR-ESC-017
   Scenario: A frame after a host stall takes the whole stall off the hidden time
     Given the allowed time has run out and the hidden time is 4.0 s
     And the host ran no frame from +274.408 s to +275.409 s
@@ -298,10 +223,6 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: nothing but the escape update writes the hidden time (+0x348); a re-spot
   #   does not put it back, the next frame's update decides. Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::a_respot_with_no_cop_near_cools_down_again_at_the_next_frame
-  #       cooldown at 9.2 s, a re-spot forced at 9.6 s with no cop seeing: asserts a second
-  #       cooldown starts at 9.6 s (the next frame finds the hidden time still at 0).
   @PUR-ESC-018
   Scenario: A re-spot does not refill the hidden time
     Given the pursuit is in cooldown and its hidden time is 0 s
@@ -314,8 +235,7 @@ Feature: Police pursuit - sight, escape and cooldown
   #   escape state's list that has not crashed is nearer than 250 m (0x144663f10), and one cop
   #   that has not crashed is in state 2 on the visibility map (0x14462e320). Nothing ties the two
   #   to the same cop. Spec note 11.42.
-  # Tests: none
-  @PUR-ESC-019 @untested
+  @PUR-ESC-019
   Scenario: The near cop and the seeing cop may be two different cops
     Given the allowed time has run out
     And cop A on the CopMap has not crashed, is 100.0 m from the racer and last reported that it lost the racer
@@ -325,8 +245,7 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: the mode's update 0x14466af70 calls the escape update only while the racer
   #   is in the escape state (+0x338) and has a vehicle. Spec note 11.53 item 1.
-  # Tests: none
-  @PUR-ESC-020 @untested
+  @PUR-ESC-020
   Scenario: The hidden time and the allowed time stand still while the racer has no vehicle
     Given the racer is in the escape state and has no vehicle
     And the allowed time is 3.0 s and the hidden time is 4.0 s
@@ -338,8 +257,7 @@ Feature: Police pursuit - sight, escape and cooldown
   #   episode's times) and the official host starts no cooldown at the end of it; that fits only if the
   #   "sees" report that ends the gap is applied before the update of the frame it arrives in.
   #   The order is not traced. Spec note 11.42 (the 02-stage row of its results table).
-  # Tests: none
-  @PUR-ESC-021 @untested
+  @PUR-ESC-021
   Scenario: A frame's reports are applied before the frame's update
     Given the allowed time has run out and the hidden time is 0.02 s
     And a cop on the CopMap that has not crashed is 10.0 m from the racer and last reported that it lost the racer
@@ -354,13 +272,7 @@ Feature: Police pursuit - sight, escape and cooldown
   # Evidence [OBSERVED]: the host lists a cop with TargetVisibility method 0 at its join (drag ep4
   #   cop 4355, row 75591, together with GameModeRoot method 2 and RpcReferences method 0), and the
   #   creation cop with the mode (the mode's TargetVisibility field). Spec note 11.42, 11.47.
-  # Tests:
-  #   - server::pursuit::session::tests::a_sighting_in_the_pursuit_joins_its_cop_to_the_cop_map
-  #       drag ep4's cop 4355 joins at 18.9 s: asserts the join's frame is exactly the mode add
-  #       (`0 m2`), the escape-list add (`1 m0`), the visibility-map add (`46 m0`), the chase count,
-  #       the CopMap with 4355 and one [3].
-  #   Missing: the map's state after the add (state 0) is not asserted by any test.
-  @PUR-VIS-001 @partial
+  @PUR-VIS-001
   Scenario: The host puts a cop on the visibility map when it joins the pursuit
     When a cop joins the pursuit
     Then the host tells the client, in the frame of the join, that the cop is added to the visibility map
@@ -368,12 +280,7 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: client RPC method 2 (handler 0x144634230) looks the named participant up in
   #   the map (+0x1e0) and sets its state to 2. Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::frames_apply_reports_at_arrival_and_refuse_bad_ones_singly
-  #       asserts a "sees" report on listed cop 1 is accepted.
-  #   Missing: that cop 1 is then seeing is not asserted; the test reads the seeing cops only later,
-  #   for cop 2 after a different sequence of reports.
-  @PUR-VIS-002 @partial
+  @PUR-VIS-002
   Scenario: A "sees" report sets a listed cop to seeing
     Given cop 1 is on the visibility map
     When the client reports that cop 1 sees the racer (TargetVisibility method 2)
@@ -381,12 +288,7 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: client RPC method 3 (handler 0x144630e30) sets a listed participant's state
   #   to 1. Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::removed_cops_stop_seeing_and_spotting_time_accumulates
-  #       cop 7 sees, then a "lost" report at 5.0 s: asserts no cop is seeing afterwards.
-  #   Missing: the test cannot tell "lost" (state 1) from "added" (state 0) or from off the map,
-  #   and that difference decides PUR-ESC-014.
-  @PUR-VIS-003 @partial
+  @PUR-VIS-003
   Scenario: A "lost" report sets a listed cop to lost
     Given cop 7 is on the visibility map and seeing
     When the client reports that cop 7 lost the racer (TargetVisibility method 3)
@@ -394,11 +296,7 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: methods 2 and 3 change a state only if the participant is in the map; a
   #   report on any other cop changes nothing. Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::frames_apply_reports_at_arrival_and_refuse_bad_ones_singly
-  #       a "sees" report naming cop 77, never listed: asserts the report is answered "not listed".
-  #   Missing: that no cop's state changed and that cop 77 is still off the map is not asserted.
-  @PUR-VIS-004 @partial
+  @PUR-VIS-004
   Scenario: A report on a cop that is not on the visibility map changes nothing
     Given cop 77 is not on the visibility map
     When the client reports that cop 77 sees the racer (TargetVisibility method 2)
@@ -408,13 +306,6 @@ Feature: Police pursuit - sight, escape and cooldown
   # Evidence [OBSERVED, TRACED]: OBSERVED - the host removes a cop with TargetVisibility method 1
   #   at a ChaseInterface drop (17 rows, spec note 11.31; list calls `1 m1`, `14 m0`, `0 m3`,
   #   `46 m1`, row 140708). TRACED - after that the cop is not in the map, so PUR-VIS-004 applies.
-  # Tests:
-  #   - server::pursuit::host::tests::removed_cops_stop_seeing_and_spotting_time_accumulates
-  #       cop 8 sees, is removed at 5.0 s: asserts it is off the map, no longer seeing, and its
-  #       method 2 at 5.05 s has the effect "not listed".
-  #   - server::pursuit::session::tests::the_chase_interface_drops_the_excess_cop_and_the_hidden_time_starts
-  #       drag ep4's excess cop 4046 is dropped: asserts the drop's calls include the
-  #       visibility-map remove (`46 m1`) naming it and the CopMap goes out without it.
   @PUR-VIS-005
   Scenario: A cop the host dropped from the chase is taken off the visibility map
     Given cop 8 is on the visibility map and seeing
@@ -425,20 +316,12 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: client RPC method 4 (handler 0x144634140) sets the entity's +0x1c8 to the
   #   named participant. Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::each_traced_condition_keeps_the_hidden_time_full
-  #       names spotter 33 at 0.5 s with the cop 300 m away: asserts no cooldown up to 12.0 s (the
-  #       spotter's effect; the spotter itself is not read).
   @PUR-VIS-006
   Scenario: The client names the spotter
     When the client names participant 33 as the spotter (TargetVisibility method 4)
     Then participant 33 is the spotter
 
   # Evidence [TRACED]: method 4 with the null reference clears +0x1c8 (0x1446341c3). Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::each_traced_condition_keeps_the_hidden_time_full
-  #       spotter 33 set, the null reference sent at 12.0 s: asserts the hidden time then runs out
-  #       (cooldown at 16.1 s on 0.1 s frames).
   @PUR-VIS-009
   Scenario: The client clears the spotter
     Given participant 33 is the spotter
@@ -447,10 +330,6 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: the cooldown keeps the visibility map; the cooldown update reads its
   #   visible cops from it. Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::removed_cops_stop_seeing_and_spotting_time_accumulates
-  #       cop 9, listed before the cooldown, reports seeing during it: asserts its reports count
-  #       (the pursuit re-spots at 10.9 s).
   @PUR-VIS-007
   Scenario: The visibility map is kept through a cooldown
     Given cop 9 is on the visibility map
@@ -462,13 +341,6 @@ Feature: Police pursuit - sight, escape and cooldown
   #   (`0 m2`, `1 m0`, `46 m0`, then at once `1 m1`, `18 m0`, the CopMap empty again, entity 1 [3]);
   #   the re-spot 0.7 s later shows it (row 41024, CopMap [355, 671]). TRACED - the join path
   #   0x1446357d0 has no state test. Spec note 11.47.
-  # Tests:
-  #   - server::pursuit::session::tests::a_cop_joining_in_the_cooldown_is_on_the_respots_cop_map
-  #       a second cop joins during drag ep2's first cooldown and re-spots: asserts the join's list
-  #       calls and that the re-spot's CopMap names it.
-  #   - server::net::players::pursuits::tests::a_sighting_in_the_cooldown_joins_the_cooldowns_list_and_the_respot
-  #       the same through the world loop: a sighting in the cooldown joins the cop and the re-spot
-  #       it causes shows it.
   @PUR-VIS-008
   Scenario: A cop that joins during a cooldown is listed and joins the cooldown's list
     Given the pursuit is in cooldown
@@ -487,12 +359,7 @@ Feature: Police pursuit - sight, escape and cooldown
   #   (constant 0x4032b8c3 at 0x1422b9fd8), and at CrashDetectTime (EBX copslogic #8, 0.75 s) calls
   #   0x144607ee0, which sets the crashed flag. Spec note 11.42. OBSERVED: no official cop is
   #   upside down for 0.75 s in the 21 pose files (longest: drag ep4 cop 8146, 0.10 s at +574.0).
-  # Tests:
-  #   - server::pursuit::host::tests::each_traced_condition_keeps_the_hidden_time_full
-  #       a cop upside down in every frame reads as crashed after 20 s; a cop upside down 0.7 s in
-  #       every 0.8 s never does. Brackets the time between 0.7 s and "always"; 0.75 s itself and
-  #       the angle (the caller hands in "upside down" as a yes/no) are not asserted.
-  @PUR-CRASH-001 @partial
+  @PUR-CRASH-001
   Scenario: A cop upside down for 0.75 s is crashed
     Given a cop's up axis y is below -0.9397 (the cosine of 160 degrees)
     When that has been so in every host frame for 0.75 s
@@ -500,10 +367,6 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: 0x1446161a0 resets the entry's time in any frame the up axis y is not below
   #   the threshold. Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::each_traced_condition_keeps_the_hidden_time_full
-  #       upside down for seven 0.1 s frames, upright for one, 25 times over: asserts the cop never
-  #       reads as crashed.
   @PUR-CRASH-002
   Scenario: The crash time starts again when the cop is upright
     Given a cop has been upside down for 0.7 s
@@ -512,8 +375,7 @@ Feature: Police pursuit - sight, escape and cooldown
     And the cop is not marked crashed
 
   # Evidence [TRACED]: 0x144607ee0 sets the crashed flag and never clears it. Spec note 11.42.
-  # Tests: none
-  @PUR-CRASH-003 @untested
+  @PUR-CRASH-003
   Scenario: A crashed cop stays crashed
     Given a cop is marked crashed
     When the cop is upright again
@@ -521,8 +383,7 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: 0x144633f60 (the roadblock collision path) also sets the crashed flag. Its
   #   caller is not traced, so when it fires is unknown. Spec note 11.42, 11.38.
-  # Tests: none
-  @PUR-CRASH-004 @not-built
+  @PUR-CRASH-004
   Scenario: A cop that hits a roadblock is marked crashed
     When the roadblock collision handler reports a cop
     Then the cop is marked crashed
@@ -534,10 +395,6 @@ Feature: Police pursuit - sight, escape and cooldown
   # Evidence [TRACED]: after the escape update, a hidden time at or below 0 starts the cooldown in
   #   the same run of the mode's update (0x14466afe9 -> 0x14466b00f -> 0x14465d440), which moves
   #   the escape state's participants to the cooldown state. Spec note 11.42, 11.53 item 1.
-  # Tests:
-  #   - server::pursuit::host::tests::tt020_ep6_cools_down_on_the_walk_the_hidden_time_runs_out
-  #       asserts the cooldown is decided on the very walk the hidden time reaches 0 (in a pursuit
-  #       that is already active; for one that is not, see PUR-COOL-002).
   @PUR-COOL-001
   Scenario: The cooldown starts in the frame the hidden time reaches zero
     Given the racer is in the escape state with at least one cop on the CopMap
@@ -548,12 +405,7 @@ Feature: Police pursuit - sight, escape and cooldown
   #   of the mode's state (+0x37c at 0x14466b014, where 4 is active), so it does not depend on the
   #   activation. Spec note 11.53 item 1. No official episode has a hidden time run out before the
   #   activation, so no capture row shows it either way.
-  # Tests: none
-  #   (server::pursuit::host::tests::a_late_unseen_activation_cools_down_at_the_next_frame asserts
-  #   the opposite, constructed, behaviour: activation at 20.0 s, cooldown at 20.1 s.)
-  # Code differs: the server starts the cooldown only once the pursuit is active (a constructed
-  #   rule); a hidden time that ran out earlier waits for the activation.
-  @PUR-COOL-002 @untested @code-differs
+  @PUR-COOL-002
   Scenario: The cooldown start does not wait for the activation
     Given the pursuit is spotted but not yet active
     When a host frame leaves the hidden time at 0 s
@@ -566,16 +418,7 @@ Feature: Police pursuit - sight, escape and cooldown
   #   pursuits whose racer was unseen from before the allowed time ran out, not pursuits no cop
   #   was near: Manu 3973's only report before the cooldown is a "lost" (method 3) 0.026 s after
   #   the creation, and its cooldown row is at +9.098. Spec note 11.2, 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::tt020_cooldowns_follow_the_creation_bound_or_the_hidden_time
-  #       TT020 ep4's reports (the cop lost from +4.075): asserts the cooldown within 0.3 s of the
-  #       capture's row time +9.002.
-  #   - server::pursuit::host::tests::an_unseen_pursuit_cools_down_nine_seconds_after_creation
-  #       asserts 9.2 s on 0.1 s frames for a pursuit with no cop on the CopMap at all, which the
-  #       official host never has (its creation cop is on the map).
-  #   Missing: no test asserts 9.0 s; the first allows 0.3 s around a row time, the second asserts
-  #   the server's arithmetic on a constructed grid and a constructed situation.
-  @PUR-COOL-003 @partial
+  @PUR-COOL-003
   Scenario: A racer lost before the allowed time runs out cools down 9.0 s after the creation
     Given the only cop on the visibility map reported that it lost the racer 0.026 s after the creation
     And no cop reports seeing the racer after that
@@ -591,25 +434,7 @@ Feature: Police pursuit - sight, escape and cooldown
   #   last method 3 (one 4.58). INFERRED - host frames of 1/30 s: TT020 ep6's report is read on
   #   walk 184 and the hidden time takes 121 walks in 32-bit floats, a host cooldown at +10.133
   #   against the row at +10.199. Spec note 1.9, 11.2, 11.42, 11.53.
-  # Tests:
-  #   - server::pursuit::host::tests::tt020_ep6_cools_down_on_the_walk_the_hidden_time_runs_out
-  #       asserts the cooldown on exactly the walk the hidden time reaches 0 after the report at
-  #       +6.104, and that this walk lies in (10.099, 10.199].
-  #   - server::pursuit::host::tests::drag_ep2_visibility_decides_both_cooldowns_and_the_respot
-  #       replays drag ep2's 18 reports with the cop held at a constructed 10 m: asserts two
-  #       cooldowns within 0.3 s of the row times +50.7 and +154.399.
-  #   - server::pursuit::host::tests::e1026_ep3_short_gaps_do_not_start_a_cooldown
-  #       asserts one cooldown within 0.3 s of the row time +19.599.
-  #   - server::pursuit::host::tests::tt020_cooldowns_follow_the_creation_bound_or_the_hidden_time
-  #       asserts TT020 ep5's and ep6's cooldowns within 0.3 s of the row times.
-  #   - story: won-outlaw-01-chases / pursuit_order "cooldowns", "last cooldown"
-  #       the decoded episode against the drag ep2 fixture (the case fails at server dab0a0bd on
-  #       another row, the timer start; spec note 11.53).
-  #   - story: won-time-trial-020-nar / pursuit_order "cooldowns", "last cooldown"
-  #       the three TT020 fixtures (the case fails at server dab0a0bd; spec note 11.53).
-  #   Missing: only the first test asserts the host's frame; the others allow 0.3 s around the
-  #   capture's row times, which are not the host's times.
-  @PUR-COOL-004 @partial
+  @PUR-COOL-004
   Scenario: The cooldown starts 4.0 s after the last seeing cop loses the racer
     Given the allowed time has run out and the hidden time is 4.0 s
     And the only seeing cop's "lost" report is read by a host frame
@@ -621,11 +446,6 @@ Feature: Police pursuit - sight, escape and cooldown
   # Evidence [OBSERVED]: E1026 ep3 (mode 2386): the cop is lost from +10.823 to +13.552 (2.7 s)
   #   with no cooldown; the cooldown row is at +19.599 after the last method 3 at +15.452.
   #   MRO ep2 (mode 2926, busted): hidden stretches of 0.9 s and 0.5 s, no cooldown.
-  # Tests:
-  #   - server::pursuit::host::tests::e1026_ep3_short_gaps_do_not_start_a_cooldown
-  #       asserts one cooldown, within 0.3 s of +19.599, and no re-spot.
-  #   - server::pursuit::host::tests::mro_ep2_has_no_cooldown
-  #       asserts no cooldown in the episode's 29.4 s.
   @PUR-COOL-005
   Scenario: Losing the racer for less than 4.0 s starts no cooldown
     Given a cop loses the racer and sees it again 2.7 s later
@@ -636,10 +456,6 @@ Feature: Police pursuit - sight, escape and cooldown
   #   pursuitstatsplb entity 1 [8], the CopMap empty, and per participant the list calls
   #   `1 m1` (leave the escape list) and `18 m0` (enter the cooldown list); drag ep2 row 44062, drag
   #   ep4 row 116853. TRACED - the walk 0x14465d440 (event 0xe9a0568e). Spec note 1.9, 11.46, 11.47.
-  # Tests:
-  #   - server::pursuit::session::tests::cooldown_and_respot_send_the_official_rows
-  #       asserts the whole row for drag ep2: stats [8], mode [47, 48, 50], empty CopMap, the two
-  #       list calls for the racer (401), the 10.0 s timer start, the two list calls for cop 2257.
   @PUR-COOL-008
   Scenario: The cooldown's start is told to the client in one frame
     Given a pursuit of racer 401 chased by cop 2257
@@ -660,12 +476,6 @@ Feature: Police pursuit - sight, escape and cooldown
   #   client evaluates the curve is not traced, and the note does not say how heat maps to visual
   #   heat (the rows need visual heat 1, 2 and 3 for heat 2, 3 and 5 or 6). No official row is
   #   recorded for heat 4 or for any heat above 6, so the table stops at the observed rows.
-  # Tests:
-  #   - content::pursuit::tests::evade_time_follows_visual_heat
-  #       asserts 10.0 s at heat 2, 15.0 at 3, 20.0 at 5 and 6 (and, beyond the evidence, 10.0 at
-  #       heat 0 and 30.0 at 9).
-  #   - server::pursuit::tests::drag_ep2_escape_follows_the_official_order
-  #       asserts drag ep2's two cooldowns are 10.0 s and 15.0 s long.
   @PUR-COOL-009
   Scenario Outline: The cooldown lasts by the pursuit's heat
     Given the pursuit's heat is <heat>
@@ -683,12 +493,6 @@ Feature: Police pursuit - sight, escape and cooldown
   #   (0x14465d4a3). OBSERVED - three official offence calls that are not fined come in a cooldown
   #   or at the outcome: drag ep2 +172.921, drag ep4 +1362.534, E1026 ep3 +21.626. Spec note
   #   11.21, 11.24.
-  # Tests:
-  #   - server::pursuit::tests::a_cooldown_refuses_fines_until_the_respot
-  #       cooldown at 10.0 s, ObjectSmash at 12.0 s: asserts no fine and an unchanged total.
-  #   - server::pursuit::session::tests::a_fine_raised_on_a_walk_before_the_cooldown_in_the_same_tick_is_charged
-  #       asserts a fine raised on the walk before the cooldown's is charged and one on the walk
-  #       after is not.
   @PUR-COOL-010
   Scenario: No fine is charged during a cooldown
     Given the pursuit is in cooldown
@@ -698,8 +502,7 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: the cooldown start 0x14465d440 moves the escape state's participants out;
   #   with none it does nothing. Spec note 11.42.
-  # Tests: none
-  @PUR-COOL-011 @untested
+  @PUR-COOL-011
   Scenario: With nobody in the escape state the cooldown start does nothing
     Given the escape state's list has no participant
     When a host frame leaves the hidden time at 0 s
@@ -710,12 +513,7 @@ Feature: Police pursuit - sight, escape and cooldown
   #   again at +8.958, 0.042 s before the 9.0 s bound; the official host starts no cooldown there
   #   (its first cooldown row is at +14.709). Spec note 11.2. The cop's distance is not known (no
   #   pose of it), so that it was within 250 m is INFERRED from PUR-ESC-010.
-  # Tests:
-  #   - server::pursuit::host::tests::manu_4920_sees_the_racer_again_just_before_the_creation_bound
-  #       replays the reports with the cop held at a constructed 10 m: asserts no cooldown before
-  #       +14.709 (the server's comes at +17.6).
-  #   Missing: the cop's distance is constructed; see the end of this file for the official +14.709.
-  @PUR-COOL-012 @partial
+  @PUR-COOL-012
   Scenario: A cop that sees the racer again 0.042 s before the 9.0 s bound prevents the cooldown
     Given the only cop on the CopMap lost the racer 2.089 s after the creation
     And that cop is within 250 m of the racer and has not crashed
@@ -732,14 +530,7 @@ Feature: Police pursuit - sight, escape and cooldown
   #   value by k. EBX TargetSpot: LowSpeed 10, HighSpeed 50, MinDist 30 / 40, MaxDist 120 / 200.
   #   Spec note 11.41. INFERRED - the unit of the speed: the note gives none; metres per second is
   #   assumed from the world's unit (metres).
-  # Tests:
-  #   - server::pursuit::host::tests::respot_fixtures::the_traced_respot_follows_the_official_respots [gated: AFTERHOURS_POLICE_POSES, AFTERHOURS_POLICE_FIXTURES]
-  #       replays 13 official cooldowns with the official speeds and distances; asserts each of the
-  #       10 re-spots comes within -0.5 to +0.1 s of the official one and the 3 that end in an
-  #       outcome get none. Returns at once (passing) when the two variables are not set. The
-  #       re-spot times depend on the distances; no test asserts the distances themselves, and no
-  #       ungated test has a moving racer.
-  @PUR-SPOT-001 @partial @gated
+  @PUR-SPOT-001
   Scenario Outline: The spotting distances grow with the racer's speed
     Given the pursuit is in cooldown
     And the racer's speed is <speed> m/s
@@ -758,11 +549,7 @@ Feature: Police pursuit - sight, escape and cooldown
   # Evidence [TRACED]: per-cop record 0x14466d640 -> 0x14466d530: a cop sees when it has not
   #   crashed (0x14466d6ad), its last report is method 2, and its distance d <= the far distance.
   #   Spec note 11.41, 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::respot_fixtures::the_traced_respot_follows_the_official_respots [gated: AFTERHOURS_POLICE_POSES, AFTERHOURS_POLICE_FIXTURES]
-  #       as PUR-SPOT-001; a cop beyond the far distance appears only in these official episodes,
-  #       and only the re-spot times are asserted, not that such a cop's spotted time falls.
-  @PUR-SPOT-002 @partial @gated
+  @PUR-SPOT-002
   Scenario: A cop beyond the far distance does not see the racer
     Given the pursuit is in cooldown and the racer is stopped
     And a cop that has not crashed last reported seeing the racer (method 2)
@@ -772,12 +559,7 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: 0x14466d530 (rule step 5): the spotted time shrinks by dt in a frame the cop
   #   does not see the racer. Spec note 11.41.
-  # Tests:
-  #   - server::pursuit::host::tests::removed_cops_stop_seeing_and_spotting_time_accumulates
-  #       a cop at 10 m sees for 0.3 s, is lost for 0.2 s, sees again: asserts the re-spot 0.4 s
-  #       later (0.3 - 0.2 + 0.4 = 0.5 s), at 10.9 s.
-  #   Missing: the spotted time is not read; only the re-spot time that follows from it is asserted.
-  @PUR-SPOT-003 @partial
+  @PUR-SPOT-003
   Scenario: The spotted time shrinks while a cop does not see the racer
     Given the pursuit is in cooldown
     And a cop 10.0 m from the stopped racer has a spotted time of 0.3 s
@@ -787,13 +569,7 @@ Feature: Police pursuit - sight, escape and cooldown
   # Evidence [TRACED, OBSERVED]: TRACED - 0x14466d530 (rule step 5): the spotted time grows by dt
   #   in a frame the cop sees the racer. OBSERVED - drag ep2's re-spot at +52.202 comes before the
   #   second seeing stretch alone (from +51.985) reaches 0.5 s. Spec note 11.41.
-  # Tests:
-  #   - server::pursuit::host::tests::removed_cops_stop_seeing_and_spotting_time_accumulates
-  #       as PUR-SPOT-003: asserts the re-spot at 10.9 s, 0.4 s into the second seeing stretch.
-  #   - server::pursuit::host::tests::drag_ep2_visibility_decides_both_cooldowns_and_the_respot
-  #       asserts drag ep2's re-spot comes before +52.485 (the second stretch's start + 0.5 s).
-  #   Missing: the spotted time is not read; only the re-spot time that follows from it is asserted.
-  @PUR-SPOT-015 @partial
+  @PUR-SPOT-015
   Scenario: The spotted time grows while a cop sees the racer
     Given the pursuit is in cooldown
     And a cop 10.0 m from the stopped racer has a spotted time of 0.1 s
@@ -802,8 +578,7 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: rule step 5: the spotted time is kept within 0 and MaxSpottedTime (3.0 s).
   #   Spec note 11.41.
-  # Tests: none
-  @PUR-SPOT-016 @untested
+  @PUR-SPOT-016
   Scenario: The spotted time does not fall below zero
     Given the pursuit is in cooldown
     And a cop has a spotted time of 0.1 s
@@ -812,8 +587,7 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: the cooldown update runs one record per cop (the per-cop pass 0x14466d640);
   #   each cop's spotted time is its own. Spec note 11.41.
-  # Tests: none
-  @PUR-SPOT-017 @untested
+  @PUR-SPOT-017
   Scenario: Spotted times are kept per cop and are not added together
     Given the pursuit is in cooldown and the racer is stopped
     And cops A and B are each 10.0 m from the racer and have not crashed
@@ -825,13 +599,7 @@ Feature: Police pursuit - sight, escape and cooldown
   #   spotted once spotted time / required time >= 1, which re-spots the pursuit (rule steps 3, 6
   #   and 7). OBSERVED: the ten official re-spots (drag ep2 +52.202; drag ep3 +32.9, +44.002,
   #   +65.793, +90.402; drag ep4 +392.796, +591.701, +824.102, +939.303, +957.801). Spec note 11.41.
-  # Tests:
-  #   - server::pursuit::host::tests::removed_cops_stop_seeing_and_spotting_time_accumulates
-  #       a cop at 10 m (closer than the near distance): asserts the re-spot at 0.5 s of spotted time.
-  #   - server::pursuit::host::tests::respot_fixtures::the_traced_respot_follows_the_official_respots [gated: AFTERHOURS_POLICE_POSES, AFTERHOURS_POLICE_FIXTURES]
-  #       the official distances; see PUR-SPOT-001. No ungated test has a cop between the near and
-  #       far distances, so the 1.75 s and 3.0 s rows are proven only with the gated data.
-  @PUR-SPOT-004 @partial
+  @PUR-SPOT-004
   Scenario Outline: A nearer cop re-spots the racer sooner
     Given the pursuit is in cooldown and the racer is stopped
     And a cop that has not crashed is <distance> m from the racer
@@ -848,10 +616,6 @@ Feature: Police pursuit - sight, escape and cooldown
   # Evidence [TRACED]: cooldown update 0x14466d1d3-0x14466d304: when the visibility entity's +0x1c8
   #   names a participant with a vehicle, [state+0x343] is set at once, with no spotted time.
   #   Spec note 11.42. No official method 4 call falls in a cooldown.
-  # Tests:
-  #   - server::pursuit::host::tests::a_spotter_respots_at_once_and_a_roadblock_after_its_spotted_time
-  #       in cooldown, spotter 33 (with a position, 500 m away) named at 2.05 s: asserts the re-spot
-  #       in the next frame, 2.1 s.
   @PUR-SPOT-005
   Scenario: A spotter with a vehicle re-spots the racer at once
     Given the pursuit is in cooldown
@@ -860,9 +624,6 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED]: the immediate path needs the named participant to have a vehicle
   #   (0x14466d1d3-0x14466d304). Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::a_spotter_respots_at_once_and_a_roadblock_after_its_spotted_time
-  #       spotter 33 named with no position given for it: asserts no re-spot in the next 1.5 s.
   @PUR-SPOT-006
   Scenario: A spotter without a vehicle does not re-spot the racer
     Given the pursuit is in cooldown
@@ -873,12 +634,7 @@ Feature: Police pursuit - sight, escape and cooldown
   #   sees while the racer is within the cooldown state's VisibleRadiusToRoadblocks (40 m) of a
   #   blocking roadblock, at that distance's closeness, and re-spots when its spotted time reaches
   #   the required time (flag +0x2c0). Spec note 11.42.
-  # Tests:
-  #   - server::pursuit::host::tests::a_spotter_respots_at_once_and_a_roadblock_after_its_spotted_time
-  #       racer stopped, roadblock distance 20 m given from 2.0 s: asserts the re-spot at 2.5 s.
-  #       The distance is a number handed in; that a deployed Static roadblock produces it is not
-  #       tested, nor is a roadblock farther than 40 m.
-  @PUR-SPOT-007 @partial
+  @PUR-SPOT-007
   Scenario: Staying near a blocking roadblock re-spots the racer
     Given the pursuit is in cooldown and the racer is stopped
     And a deployed Static roadblock is 20.0 m from the racer
@@ -886,8 +642,7 @@ Feature: Police pursuit - sight, escape and cooldown
     Then the pursuit is re-spotted in that frame
 
   # Evidence [TRACED]: the cop records skip a crashed cop (0x14466d6ad). Spec note 11.42.
-  # Tests: none
-  @PUR-SPOT-008 @untested
+  @PUR-SPOT-008
   Scenario: A crashed cop cannot re-spot the racer
     Given the pursuit is in cooldown and the racer is stopped
     And a crashed cop 10.0 m from the racer last reported seeing it
@@ -897,10 +652,6 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [INFERRED]: the spotted times start at 0 at each cooldown (no difference in the fit to
   #   the ten official re-spots; the reset itself is not traced). Spec note 11.41.
-  # Tests:
-  #   - server::pursuit::host::tests::a_caller_cooldown_after_a_respot_counts_seeing_time_afresh
-  #       a cop keeps seeing through a re-spot; a second cooldown is started at 12.1 s: asserts the
-  #       next re-spot 0.5 s later (12.6 s), not at once.
   @PUR-SPOT-009
   Scenario: Each cooldown starts with empty spotted times
     Given a cop has seen the racer for 2.0 s
@@ -909,11 +660,9 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED, INFERRED]: TRACED - rule step 2: the EngineOff values apply below LowSpeed
   #   with the engine off; EBX TargetSpot: LowSpeed 10, EngineOff distances 15 / 90, EngineOff
-  #   spotted times 2.0 / 6.0. INFERRED - when the engine counts as off (the spec note records
-  #   only that the server treats it as always on), and the unit of the speed (as PUR-SPOT-001).
+  #   spotted times 2.0 / 6.0. INFERRED - when the engine counts as off (not traced), and the unit of the speed (as PUR-SPOT-001).
   #   Spec note 11.41.
-  # Tests: none
-  @PUR-SPOT-010 @not-built
+  @PUR-SPOT-010
   Scenario: With the engine off the racer is harder to spot
     Given the pursuit is in cooldown
     And the racer's speed is 5 m/s and its engine is off
@@ -925,14 +674,6 @@ Feature: Police pursuit - sight, escape and cooldown
   #   the racer's fine tracker (0x14466d40a) and charges Spotted (action 2) through the racer's
   #   limiter (0x1446305c0 at 0x14466d4b6). OBSERVED - drag ep2: re-spot at capture time 875.883; the
   #   Spotted action's fine is 100 (the spec note's fine table). Spec note 1.9, 11.24, 11.46.
-  # Tests:
-  #   - server::pursuit::tests::a_cooldown_refuses_fines_until_the_respot
-  #       asserts a Spotted fine of 100 is charged after the re-spot and the total grows by 100.
-  #   - server::net::players::pursuits::tests::a_respot_charges_the_spotted_fine
-  #       the same through the world loop: asserts one Spotted 100 follows the re-spot.
-  #   - server::pursuit::session::tests::a_fine_raised_in_the_cooldown_before_the_respot_in_the_same_tick_is_not_charged
-  #       asserts a fine raised on a walk before the re-spot's is not charged, one after it is, and
-  #       the re-spot's own Spotted goes through the limiter on its walk.
   @PUR-SPOT-011
   Scenario: A re-spot charges the Spotted fine
     Given the pursuit is in cooldown
@@ -946,10 +687,6 @@ Feature: Police pursuit - sight, escape and cooldown
   #   4 [8], the CopMap restored, per participant `18 m1` and `1 m0`, the timer stopped, and one
   #   mode entity 1 [3] per CopMap member in that row or the next (20 of 20 official re-spots).
   #   TRACED - the walk 0x14465d370 (event 0xeafec20f). Spec note 1.9, 11.46, 11.47.
-  # Tests:
-  #   - server::pursuit::session::tests::cooldown_and_respot_send_the_official_rows
-  #       asserts the whole re-spot frame for drag ep2: stats [10], mode [54, 56, 57], entity 4 [8],
-  #       CopMap [2257, 401], the list calls for 401 and 2257 with the timer stop, and two [3]s.
   @PUR-SPOT-012
   Scenario: The re-spot is told to the client in one frame
     Given a pursuit of racer 401 chased by cop 2257 is in cooldown
@@ -967,13 +704,6 @@ Feature: Police pursuit - sight, escape and cooldown
   #   seeing the racer at the re-spot play no part. OBSERVED - 10 of 10 official re-spots restore
   #   the map the cooldown hid; drag ep4's third re-spot (+824.102) shows [401, 1947, 1632] although
   #   1632 last reported lost (+818.469). Spec note 11.45, 11.46.
-  # Tests:
-  #   - server::pursuit::session::tests::the_respot_shows_the_cop_map_the_cooldown_hid
-  #       two cops chase, one lost the racer, the other re-spots: asserts the re-spot's CopMap
-  #       names both.
-  #   - server::pursuit::session::tests::a_seeing_cop_outside_the_cooldowns_list_is_not_on_the_respots_map
-  #       a cop on the visibility map that never joined re-spots the pursuit: asserts it is not on
-  #       the re-spot's CopMap.
   @PUR-SPOT-013
   Scenario: A re-spot shows the cops the cooldown hid, not the cops then seeing the racer
     Given cops 1947 and 1632 were on the CopMap when the cooldown started
@@ -985,15 +715,6 @@ Feature: Police pursuit - sight, escape and cooldown
   #   cooldown list (`18 m1`, `14 m0`, `0 m3`, `46 m1`: Manu row 40983, cop 15; E1026 ep3 row 24220,
   #   cop 1214, 2.9 s into the cooldown) and is not on the re-spot's map. TRACED - the re-spot sends
   #   only the list's members (0x14465d370). Spec note 11.46, 11.47, 11.51.
-  # Tests:
-  #   - server::pursuit::session::tests::a_cop_retired_in_the_cooldown_is_not_on_the_respots_cop_map
-  #       a hidden cop is retired during the cooldown: asserts the re-spot's CopMap leaves it out
-  #       and no drop of it follows.
-  #   - server::pursuit::session::tests::the_chase_interface_drops_a_hidden_cop_in_the_cooldown
-  #       a hidden cop past the keep radius is dropped in the cooldown: asserts its list calls and
-  #       that the re-spot leaves it off the CopMap.
-  #   - server::net::players::pursuits::tests::a_hidden_cop_the_traffic_retires_in_the_cooldown_is_not_on_the_respots_map
-  #       the same through the world loop with two cops: asserts the re-spot restores only the other.
   @PUR-SPOT-014
   Scenario: A cop that left during the cooldown is not on the re-spot's CopMap
     Given cops 7 and 11 were on the CopMap when the cooldown started
@@ -1010,16 +731,7 @@ Feature: Police pursuit - sight, escape and cooldown
   #   participants move from the cooldown list to the evaded list (`18 m1`, `21 m0`) and the timer
   #   stops. Drag ep2: last cooldown row at capture time 978.080, code 3 at 993.081 (15.0 s).
   #   Spec note 1.9, 11.51.
-  # Tests:
-  #   - server::pursuit::session::tests::escape_sends_code_3_the_end_row_and_deletes_on_the_client_call
-  #       TT020 ep4: asserts code 3 within 0.3 s of the capture's row time and the row's exact
-  #       content: entity 5 [3], the list moves for both participants with the timer stop, the
-  #       roadblockcollisionplb delete.
-  #   - server::pursuit::tests::drag_ep2_escape_follows_the_official_order
-  #       asserts the escape within 0.1 s of 993.081 and the result's outcome score 3.
-  #   Missing: no test asserts the escape exactly one timer length after the cooldown's start;
-  #   both allow 0.1 to 0.3 s around a capture row time, which is not the host's time.
-  @PUR-END-001 @partial
+  @PUR-END-001
   Scenario: When the cooldown timer runs out the racer has escaped
     Given the pursuit is in cooldown with a timer of 15.0 s
     And the pursuit is not re-spotted
@@ -1032,13 +744,7 @@ Feature: Police pursuit - sight, escape and cooldown
   # Evidence [OBSERVED]: Chase goes to value 0 and participant 0 about 3.6 s after code 3 (drag
   #   996.687 row 50533, 3.606 s after 993.081; MRO 2764.276); EBX evadedgamemodestateprefab runs a
   #   3.6 s Sequence. Spec note 1.6, 1.9.
-  # Tests:
-  #   - server::pursuit::session::tests::escape_sends_code_3_the_end_row_and_deletes_on_the_client_call
-  #       asserts the end row comes 3.6 s (within 0.11 s) after code 3 and starts with Chase (0, 0).
-  #       (It also asserts more of the row's content, which this draft could not ground in the
-  #       spec note; see the end of this file.)
-  #   Missing: 3.6 s exactly is not asserted (0.11 s allowed).
-  @PUR-END-002 @partial
+  @PUR-END-002
   Scenario: The chase is reported over 3.6 s after the escape
     Given the racer escaped (outcome code 3)
     When 3.6 s have passed
@@ -1047,10 +753,6 @@ Feature: Police pursuit - sight, escape and cooldown
   # Evidence [OBSERVED]: the escape's REP is granted 3.5 s after code 3: 18 of 18 official escapes
   #   at +3.498 to +3.799 s; EBX evadedgamemodestateprefab
   #   fires pursuitscoring_escaped at 3.5 s. Spec note 1.9, 11.19.
-  # Tests:
-  #   - server::net::players::pursuits::tests::an_escape_rep_is_granted_three_and_a_half_seconds_after_the_code_3
-  #       asserts nothing is granted in the outcome's frame or before code 3 + 3.5 s, and one
-  #       grant on the first tick at or after it.
   @PUR-END-003
   Scenario: The escape's REP is granted 3.5 s after the escape
     Given the racer escaped (outcome code 3)
@@ -1061,12 +763,6 @@ Feature: Police pursuit - sight, escape and cooldown
   # Evidence [OBSERVED]: the mode is deleted 3.7 to 4.4 s after code 3, on the client's GameModeRoot
   #   selector 0 method 0 call (TT020 ep4: call at +32.841, deleted at +33.002; drag ep2: code 3 at
   #   993.081, deleted 996.884). Spec note 1.9.
-  # Tests:
-  #   - server::pursuit::session::tests::escape_sends_code_3_the_end_row_and_deletes_on_the_client_call
-  #       asserts the mode, its vfx and stats ghosts are deleted in the frame of the client's call
-  #       at +32.841, the session is finished and one result (escaped, score 3) went out.
-  #   - server::pursuit::tests::drag_ep2_escape_follows_the_official_order
-  #       asserts the deletion within 0.3 s of 996.884.
   @PUR-END-004
   Scenario: The mode is deleted when the client asks, after the end row
     Given the racer escaped and the end row was sent
@@ -1075,18 +771,15 @@ Feature: Police pursuit - sight, escape and cooldown
     And the pursuit's result has gone out exactly once, with outcome 3
 
 # Not specified here, for want of exact evidence (spec note 11.42, 11.51, 11.53):
-#   - which cops the crash detector's map holds (the server keeps every cop with a pose: INFERRED);
+#   - which cops the crash detector's map holds: not traced;
 #   - the mode's per-frame floats during a cooldown (field 23 cooldown progress, field 25
 #     Spottedness, field 54 nearest cop distance): observed, not decoded to a rule, not sent;
 #   - CrashTimePenalty 15.0 (EBX): never observed in a capture;
-#   - a chasing cop for which the host has no position: the server counts it as near (CONSTRUCTED);
+#   - what the host does about a chasing cop for which it has no position: not traced;
 #   - the cops' search goals sent at the cooldown start: spec note 1.9 names them without their content;
 #   - Manu mode 4920's cooldown at +14.709, 2.8 s earlier than its last "lost" report allows, and two
 #     more early ones (MRO 5418, long 5436): unexplained (HYPOTHESIS in spec note 11.2), so no rule;
 #   - the rest of the end row 3.6 s after the escape (TargetVisibility cleared, the illegalactivityplb
-#     deleted, the participants' leave calls): asserted by the server's test from its fixture, not
-#     found in the spec note by this draft; to be grounded before it becomes a scenario;
+#     deleted, the participants' leave calls): not found in the spec note by this draft; to be
+#     grounded before it becomes a scenario;
 #   - the comparison at exactly 40.0 m (roadblock radius): not recorded in the spec note.
-#
-# Retired IDs (never reused): PUR-COOL-006 (the TT020 replays; their rows are now evidence of
-#   PUR-COOL-003 and PUR-COOL-004), PUR-COOL-007 (Manu 4920's +14.709; see the list above).

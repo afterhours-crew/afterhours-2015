@@ -171,6 +171,9 @@ fn free(rules: &Rules, completed: usize) -> HeatRange {
 /// IgnoredSurrender +80 after); 17 more fines; cops lose sight at 874.381
 /// and re-spot at 875.883; heat 3 at 933.981 (1525); cooldown 978.080 ->
 /// code 3 at 993.081 (15.0 s at heat 3); deleted 996.884.
+// Spec: PUR-COOL-009
+// Spec: PUR-END-001 (partly: no test asserts the escape exactly one timer length after the cooldown's start; both allow 0.1 to 0.3 s around a capture row time, which is not the host's time.)
+// Spec: PUR-END-004
 #[test]
 fn drag_ep2_escape_follows_the_official_order() {
     let rules = rules();
@@ -1106,6 +1109,8 @@ fn the_prompt_disables_fines_until_the_activation() {
 /// MRO 5418 +288.089 and 6892 +10.209, all in a cooldown and none fined
 /// (fit.txt 76/76); drag ep2's Spotted 100 at 876.084 after the re-spot at
 /// 875.883 is fined.
+// Spec: PUR-COOL-010
+// Spec: PUR-SPOT-011
 #[test]
 fn a_cooldown_refuses_fines_until_the_respot() {
     let rules = rules();

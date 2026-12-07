@@ -278,6 +278,8 @@ fn activation_sends_the_official_row_then_the_top_up() {
 
 /// Drag ep2's first cooldown and re-spot (official [47, 48, 50] at 50.700,
 /// [54, 56, 57] at 52.202) from the client's visibility reports.
+// Spec: PUR-COOL-008
+// Spec: PUR-SPOT-012
 #[test]
 fn cooldown_and_respot_send_the_official_rows() {
     let (mut s, _) = start(
@@ -369,6 +371,7 @@ fn two_cop_inputs(respotter: u16) -> Vec<(f64, ClientInput)> {
 /// (Manu row 41024 `[355, 671]`, two `[3]`s). On the old rule (no join
 /// outside spotted and active) the join sends nothing and 3000's reports
 /// are ignored.
+// Spec: PUR-VIS-008
 #[test]
 fn a_cop_joining_in_the_cooldown_is_on_the_respots_cop_map() {
     let (mut s, _) = start(
@@ -427,6 +430,7 @@ fn a_cop_joining_in_the_cooldown_is_on_the_respots_cop_map() {
 /// cop has joined) re-spots the pursuit but is not on its CopMap. Fails on
 /// police-r14 integ's rule, which added the seeing cops to the restored
 /// map.
+// Spec: PUR-SPOT-013
 #[test]
 fn a_seeing_cop_outside_the_cooldowns_list_is_not_on_the_respots_map() {
     let (mut s, _) = start(
@@ -460,6 +464,7 @@ fn a_seeing_cop_outside_the_cooldowns_list_is_not_on_the_respots_map() {
 /// the pursuit, and the re-spot's CopMap is the hidden one, both cops (the
 /// official [401, 1947, 1632], which keeps 1632 to +1038.905), not the
 /// seeing set. Here 2257 and 3000 at drag ep2's report times.
+// Spec: PUR-SPOT-013
 #[test]
 fn the_respot_shows_the_cop_map_the_cooldown_hid() {
     let (mut s, _) = start(
@@ -511,6 +516,7 @@ fn the_respot_shows_the_cop_map_the_cooldown_hid() {
 /// leaves it out, and no ChaseInterface drop of it follows (police-r14
 /// review: the hidden map used to keep it, the next chase frame then
 /// dropped it with an extra field 50 row).
+// Spec: PUR-SPOT-014
 #[test]
 fn a_cop_retired_in_the_cooldown_is_not_on_the_respots_cop_map() {
     let (mut s, _) = start(
@@ -647,6 +653,7 @@ fn walk_driven_frames_run_one_host_frame_per_walk() {
 /// row 24220, 1214 2.9 s into the cooldown: `18 m1`, `14 m0`, `0 m3`, `46
 /// m1`, field 14 `1`), and the re-spot leaves it off the CopMap. The old
 /// code chased nothing in a cooldown.
+// Spec: PUR-SPOT-014
 #[test]
 fn the_chase_interface_drops_a_hidden_cop_in_the_cooldown() {
     let (mut s, _) = start(
@@ -736,6 +743,9 @@ fn every_official_respot_shows_the_cop_map_its_cooldown_hid() {
 /// the mode, vfx and stats deleted on the client's GameModeRoot s0 m0
 /// (official 32.841, deleted 33.002). The result goes out once, in the
 /// outcome's frame.
+// Spec: PUR-END-001 (partly: no test asserts the escape exactly one timer length after the cooldown's start; both allow 0.1 to 0.3 s around a capture row time, which is not the host's time.)
+// Spec: PUR-END-002 (partly: 3.6 s exactly is not asserted (0.11 s allowed).)
+// Spec: PUR-END-004
 #[test]
 fn escape_sends_code_3_the_end_row_and_deletes_on_the_client_call() {
     let (mut s, created) = start(
@@ -1188,6 +1198,7 @@ fn the_traced_prompt_activates_a_racer_that_never_stops() {
 /// in the same row (row 75580), with no CopJoin fine at heat 2 (CopLimit
 /// 1, one cop chasing); a second report changes nothing. At heat 1 (the
 /// spotted pursuit) the join path refuses (TRACED 0x144635e6a).
+// Spec: PUR-VIS-001 (partly: the map's state after the add (state 0) is not asserted by any test.)
 #[test]
 fn a_sighting_in_the_pursuit_joins_its_cop_to_the_cop_map() {
     let (mut s, _) = start(401, 4046, range(0, 4), &[(Action::CopSmash, 150)], None);
@@ -1257,6 +1268,7 @@ fn a_join_below_the_cop_limit_owes_the_cop_join_fine() {
 /// lost the racer before the drop; a near cop that never reported would
 /// keep the hidden time full, `host` docs): the cooldown follows
 /// `TimeHiddenUntilCooldown` later (41 frames of 0.1 s in f32).
+// Spec: PUR-VIS-005
 #[test]
 fn the_chase_interface_drops_the_excess_cop_and_the_hidden_time_starts() {
     let (mut s, _) = start(401, 4046, range(0, 4), &[(Action::CopSmash, 150)], None);
@@ -1522,6 +1534,7 @@ fn cooled_on_walks(until: f64) -> (Session, Vec<(f64, ClientInput)>, u64) {
 /// charged (the old order, every walk first and the fines at the tick's
 /// time, lost it to the cooldown's disabled fines), one raised on the walk
 /// after is not.
+// Spec: PUR-COOL-010
 #[test]
 fn a_fine_raised_on_a_walk_before_the_cooldown_in_the_same_tick_is_charged() {
     let mut hidden = 4.0_f32;
@@ -1570,6 +1583,7 @@ fn a_fine_raised_on_a_walk_before_the_cooldown_in_the_same_tick_is_charged() {
 /// fine raised on a walk before the re-spot's is not charged and one
 /// raised after it is, in the same tick; the re-spot's own Spotted fine
 /// goes through the limiter on its walk (0x14466d4b6).
+// Spec: PUR-SPOT-011
 #[test]
 fn a_fine_raised_in_the_cooldown_before_the_respot_in_the_same_tick_is_not_charged() {
     let run = |fines: &dyn Fn(f64) -> Vec<(f64, Action, i32)>, respot_walk: Option<u64>| {
