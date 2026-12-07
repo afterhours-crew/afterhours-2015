@@ -249,6 +249,9 @@ pub struct ModeCreation {
     pub pursued: u16,
     pub cop: u16,
     pub chase_flag: bool,
+    pub prompt_shown: bool,
+    pub surrender_available: bool,
+    pub chase_active: bool,
     /// Field 16: `values [heat, minimum, maximum]`, then `(action, 1,
     /// amount)` entries.
     pub snapshot: super::Snapshot,
@@ -541,10 +544,14 @@ impl Session {
                     if !start.plb {
                         carriers.push(Carrier::Create(Ghost::IllegalActivity));
                     }
+                    let chase_active = session.pursuit().activated().is_some();
                     carriers.push(Carrier::CreateMode(ModeCreation {
                         pursued: start.pursued,
                         cop: start.cop,
                         chase_flag: start.chase_flag,
+                        prompt_shown: false,
+                        surrender_available: !chase_active,
+                        chase_active,
                         snapshot,
                     }));
                     carriers.extend(
@@ -1936,65 +1943,44 @@ pub fn fold_into_creation(carriers: &mut Vec<(f64, Carrier)>) -> Vec<Option<usiz
     else {
         return (0..carriers.len()).map(Some).collect();
     };
-    // Activation before the first send puts the top-up in the snapshot.
-    // In all four recorded creations with that top-up, the prompt and
-    // activation flag changes are absent from both creation and updates.
-    let initially_activated = carriers[at + 1..].iter().any(|(_, c)| {
-        matches!(c, Carrier::Logic { ghost: Ghost::Mode, entity: 2, events } if events.as_slice() == [36])
-    });
-    let mut folded: Vec<(Action, i32)> = Vec::new();
-    let mut heat = None;
-    let mut kept = Vec::with_capacity(carriers.len());
-    let mut index = Vec::with_capacity(carriers.len());
-    for (n, (t, carrier)) in std::mem::take(carriers).into_iter().enumerate() {
-        let fine = match (n > at, &carrier) {
-            (true, &Carrier::Fine { action, amount }) => Action::ALL
-                .get(usize::from(action))
-                .copied()
-                .zip(i32::try_from(amount).ok()),
-            _ => None,
-        };
-        match (fine, carrier) {
-            (Some(fine), _) => {
-                folded.push(fine);
-                index.push(None);
-            }
-            (
-                None,
-                Carrier::Bool {
-                    field: 10,
-                    value: false,
+    // A client joining an already active chase receives the current flags
+    // in the initial record. Later changes are ordinary property updates.
+    let (created, following) = carriers.split_at_mut(at + 1);
+    let Carrier::CreateMode(mode) = &mut created[at].1 else {
+        unreachable!();
+    };
+    let mut index: Vec<_> = (0..=at).map(Some).collect();
+    let mut next = index.len();
+    for (_, carrier) in following {
+        match *carrier {
+            Carrier::Bool { field: 9, value } => mode.prompt_shown = value,
+            Carrier::Bool { field: 10, value } => mode.surrender_available = value,
+            Carrier::Bool { field: 12, value } => mode.chase_active = value,
+            Carrier::Heat(h) => {
+                if let Ok(heat) = i8::try_from(h) {
+                    mode.snapshot.values[0] = heat;
                 }
-                | Carrier::Bool {
-                    field: 12,
-                    value: true,
-                },
-            ) if n > at && initially_activated => {
-                index.push(None);
             }
-            (None, Carrier::Heat(h)) if n > at => {
-                heat = Some(h);
-                index.push(None);
+            Carrier::Fine { action, amount }
+                if let Some(&action) = Action::ALL.get(usize::from(action))
+                    && let Ok(amount) = i32::try_from(amount) =>
+            {
+                match mode.snapshot.entries.iter_mut().find(|(a, _)| *a == action) {
+                    Some(entry) => entry.1 = entry.1.saturating_add(amount),
+                    None => mode.snapshot.entries.push((action, amount)),
+                }
             }
-            (None, other) => {
-                index.push(Some(kept.len()));
-                kept.push((t, other));
+            _ => {
+                index.push(Some(next));
+                next += 1;
+                continue;
             }
         }
+        index.push(None);
     }
-    *carriers = kept;
-    if let Some((_, Carrier::CreateMode(mode))) = carriers.get_mut(at) {
-        for (action, amount) in folded {
-            match mode.snapshot.entries.iter_mut().find(|(a, _)| *a == action) {
-                Some(entry) => entry.1 = entry.1.saturating_add(amount),
-                None => mode.snapshot.entries.push((action, amount)),
-            }
-        }
-        mode.snapshot.entries.sort_by_key(|(a, _)| *a);
-        if let Some(h) = heat.and_then(|h| i8::try_from(h).ok()) {
-            mode.snapshot.values[0] = h;
-        }
-    }
+    mode.snapshot.entries.sort_by_key(|(action, _)| *action);
+    let mut positions = index.iter();
+    carriers.retain(|_| positions.next().unwrap().is_some());
     index
 }
 

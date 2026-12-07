@@ -196,6 +196,46 @@ fn entity(record: &Record) -> &[Initial] {
     }
 }
 
+pub(crate) fn assert_opening_chase_state(carriers: &[(f64, Carrier)], expected: [bool; 3]) {
+    let (mut players, pursued, cop) = world();
+    let content = Content::new(ghosts()).unwrap();
+    let mut live = Live::default();
+    let mut out = Out::default();
+    let context = Context {
+        pursued,
+        cops: &[cop],
+        others: &[],
+        seconds: 0.0,
+    };
+    for (at, carrier) in carriers {
+        content
+            .apply_at(&mut players, &mut live, &context, carrier, *at, &mut out)
+            .unwrap();
+    }
+    let record = out
+        .records
+        .iter()
+        .find(|r| r.id == live.ids[&Ghost::Mode])
+        .unwrap();
+    let RecordUpdate::Entity {
+        fields: changes, ..
+    } = &record.update
+    else {
+        panic!()
+    };
+    for (field, value) in [9, 10, 12].into_iter().zip(expected) {
+        assert_eq!(
+            entity(record)[field],
+            Initial::BoolProperty(Some(value)),
+            "initial field {field}"
+        );
+        assert!(
+            !matches!(changes[field], Some(Update::BoolProperty(Some(_)))),
+            "redundant update to field {field}"
+        );
+    }
+}
+
 /// The creation, a heat change, a fine, the activation fire, the cooldown
 /// map and the end, as the official drag ep2 rows send them.
 // Spec: PUR-WIRE-NEW-002 (partly: the creation's visibility map is not asserted)
@@ -230,6 +270,9 @@ fn carriers_create_change_call_fire_and_delete_the_pursuit_ghosts() {
             pursued,
             cop,
             chase_flag: false,
+            prompt_shown: false,
+            surrender_available: true,
+            chase_active: false,
             snapshot: super::super::Snapshot {
                 values: [1, 0, 4],
                 entries: vec![(Action::from_wire(10).unwrap(), 195)],
@@ -434,6 +477,9 @@ fn list_calls_go_out_on_the_official_selectors() {
             pursued,
             cop,
             chase_flag: false,
+            prompt_shown: false,
+            surrender_available: true,
+            chase_active: false,
             snapshot: super::super::Snapshot {
                 values: [1, 0, 4],
                 entries: vec![],

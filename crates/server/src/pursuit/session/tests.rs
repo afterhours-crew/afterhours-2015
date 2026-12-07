@@ -209,6 +209,9 @@ fn creation_sends_the_plb_the_mode_and_its_three_plbs() {
                 pursued: 401,
                 cop: 2257,
                 chase_flag: false,
+                prompt_shown: false,
+                surrender_available: true,
+                chase_active: false,
                 snapshot: crate::pursuit::Snapshot {
                     values: [1, 0, 4],
                     entries: vec![(Action::ExcessiveSpeeding, 195)],
@@ -1170,13 +1173,16 @@ fn a_surrender_after_the_prompt_closes_it_and_hides_the_cop_map() {
 /// after heat escalation has already run for this walk (TT020 episode 5).
 #[test]
 fn a_new_pursuit_can_publish_its_trigger_before_heat_escalation() {
+    use crate::pursuit::wire::tests::{assert_opening_chase_state, world};
+    let (_, pursued, cop) = world();
     let (mut session, creation) = start(
-        377,
-        7067,
+        pursued,
+        cop,
         range(5, 7),
         &[(Action::ExcessiveSpeeding, 95)],
         None,
     );
+    assert_opening_chase_state(&creation, [false, true, false]);
     assert_eq!(session.state(), State::Spotted);
     assert_eq!(session.pursuit().total_fine(), 95);
     let initial = creation
@@ -1239,6 +1245,7 @@ fn a_new_pursuit_can_publish_its_trigger_before_heat_escalation() {
     let mut same_send = creation;
     same_send.extend(update.carriers);
     fold_into_creation(&mut same_send);
+    assert_opening_chase_state(&same_send, [false, false, true]);
     assert!(
         same_send
             .iter()
@@ -1268,6 +1275,7 @@ fn executes_pur_act_new_005() {
             "When police start the chase because of the driver's heat",
             "Then the driver owes $500 including a single $405 ignored-surrender fine",
             "Then if the driver already received the $95 fine, the $405 arrives with the chase notification",
+            "Then if the chase is already active at the first update, the driver immediately sees the chase and cannot surrender",
         ],
         a_new_pursuit_can_publish_its_trigger_before_heat_escalation,
     );

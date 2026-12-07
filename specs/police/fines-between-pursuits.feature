@@ -20,3 +20,4 @@ Feature: Fines when a new pursuit starts
     When police start the chase because of the driver's heat
     Then the driver owes $500 including a single $405 ignored-surrender fine
     And if the driver already received the $95 fine, the $405 arrives with the chase notification
+    And if the chase is already active at the first update, the driver immediately sees the chase and cannot surrender

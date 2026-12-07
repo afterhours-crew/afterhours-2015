@@ -338,9 +338,9 @@ impl Content {
         values.references.insert(1, pair.clone());
         for (field, value) in [
             (2, Property::Float(0)),
-            (9, Property::Bool(false)),
-            (10, Property::Bool(true)),
-            (12, Property::Bool(false)),
+            (9, Property::Bool(mode.prompt_shown)),
+            (10, Property::Bool(mode.surrender_available)),
+            (12, Property::Bool(mode.chase_active)),
             (23, Property::Float(0)),
             (25, Property::Float(0)),
             (49, Property::I32(0)),
