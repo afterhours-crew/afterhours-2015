@@ -1,0 +1,297 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use super::*;
+use crate::{traffic_content::population::tests::cop_fixture, vehicle_content::registrations};
+use nfs_world::{
+    content::{Message, bindings::name_key},
+    replication::{
+        Initial, Record, Update,
+        entity::creation::{Asset, Catalog, Content as EntityContent},
+        vehicle,
+    },
+};
+use std::sync::Arc;
+
+const FEATURE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../specs/police/dispatched-police-cars.feature"
+));
+
+const CROWN: &str = "Vehicles/player/Car_Ford_CrownVictoriaPoliceInterceptor_2008/Car_Ford_CrownVictoriaPoliceInterceptor_2008_Bundle";
+const CHARGER: &str =
+    "Vehicles/player/Car_Dodge_ChargerSRT8_2013/Car_Dodge_ChargerSRT8_2013_Bundle";
+
+fn district_world(
+    installed: &crate::event_logic::installed_tests::Installed,
+    original: &nfs_content::pursuit::slots::CopSlots,
+) -> (PlayerListener, Arc<nfs_content::traffic::Content>) {
+    let connection = HOST_SELECTOR as u8;
+    let (mut population, world, traffic) = cop_fixture(connection);
+    let mut slots = original.clone();
+    slots.districts.truncate(1);
+    let district = &mut slots.districts[0];
+    district.patrols.clear();
+    district.scene = traffic.managers.scene;
+    // Keep the installed drivers and equipment. Place these three test points
+    // within the test racer's view so the server publishes each new car.
+    district.points = [4, 8, 9]
+        .into_iter()
+        .enumerate()
+        .map(|(i, index)| {
+            let mut point = original.districts[0].points[index].clone();
+            point.auto_spawn = true;
+            point.required_heat = 0;
+            point.position = [515. + 25. * i as f32, 2., -80.];
+            point
+        })
+        .collect();
+    population.set_cop_slots(Arc::new(slots));
+    let ambient = traffic.vehicles.values().next().unwrap().bundle.clone();
+    let mut registry = registrations::Registry::default();
+    let initial = registry
+        .prepare(&[
+            "constructed/gameplay",
+            &ambient,
+            "constructed/cops",
+            "constructed/event",
+        ])
+        .unwrap();
+    let mut listener = PlayerListener::new(100);
+    listener.vehicles = Some(Arc::new(GarageContent {
+        vehicles: installed.vehicles.clone(),
+        layout: crate::vehicle_content::layout::Layout::load(&installed.generated.garage_layout)
+            .unwrap(),
+    }));
+    listener.population = Some(Population::new(&initial.messages).unwrap());
+    listener.players = world;
+    let human = listener.players.player_participants().next().unwrap();
+    let car = crate::net::players::crashing::tests::car(
+        &mut listener,
+        nfs_world::sequences::Owner {
+            connection,
+            persona: 100,
+            participant: human,
+        },
+    );
+    listener.world_cars.insert(car, (human, true));
+    crate::net::players::events::tests::enter_free_roam(&mut listener, human);
+    let traffic = Arc::new(traffic);
+    listener = listener.with_traffic(Some(traffic.clone()), None);
+    listener.traffic_population = Some(population);
+    let before = listener.players.objects().len();
+    assert!(matches!(
+        listener.advance_traffic(0),
+        Err(replication::Error::Unsupported)
+    ));
+    assert_eq!(listener.players.objects().len(), before);
+    let profile = crate::net::items::Service::new(
+        Arc::new(nfs_storage::MemoryRepository::default()),
+        Arc::new(installed.items.inventory().unwrap().clone()),
+    )
+    .with_purchase_offers(installed.items.purchase_offers().unwrap().clone())
+    .bind(nfs_storage::AccountId::from_owned_config([1; 16]).unwrap());
+    listener = listener.with_traffic(Some(traffic.clone()), Some(&profile));
+    (listener, traffic)
+}
+
+fn check_models() {
+    let mut installed = crate::event_logic::installed_tests::installed()
+        .expect("installed police vehicles are required");
+    let original = installed.index.cop_slots().unwrap();
+    let (mut listener, traffic) = district_world(&installed, &original);
+    let expected = [
+        ("FastCopCrownVic", 2, CROWN, 11),
+        ("FastCopDodgeCharger", 3, CHARGER, 10),
+        ("FastCopDodgeCharger", 3, CHARGER, 10),
+    ];
+    let mut old_scene = None;
+    let mut officers = std::collections::BTreeSet::new();
+    for (i, (name, ordinal, bundle, light_selector)) in expected.into_iter().enumerate() {
+        listener.advance_traffic(i as u64 * 50).unwrap();
+        let mut records = Vec::new();
+        while let Some((section, _)) = listener.outbound.entries.pop_front() {
+            records.extend(section.records);
+        }
+        let messages: Vec<_> = listener.pending_content.drain(..).collect();
+        let find = |kind| {
+            records
+                .iter()
+                .find(|r| r.initial.as_ref().is_some_and(|v| v.kind() == kind))
+                .unwrap()
+                .id
+        };
+        let participant_id = find(replication::Kind::Participant);
+        let actor_id = find(replication::Kind::Actor);
+        let car_id = records
+            .iter()
+            .find(|r| matches!(r.initial, Some(Initial::Vehicle { .. })))
+            .unwrap()
+            .id;
+        assert!(officers.insert(participant_id));
+        let key = name_key(bundle.as_bytes()).unwrap();
+        let scene = listener
+            .players
+            .objects()
+            .scene(key)
+            .expect("registered police model scene");
+        let scene_record = records.iter().position(|r| r.id == scene);
+        let at = |id| records.iter().position(|r| r.id == id).unwrap();
+        if i < 2 {
+            let at_scene = scene_record.unwrap();
+            assert!(at(actor_id) < at_scene && at_scene < at(car_id));
+            assert!(messages.iter().any(|m| matches!(m, Message::Names(batch)
+                if batch.entries.iter().any(|(_, n)| n.eq_ignore_ascii_case(bundle.as_bytes())))));
+        } else {
+            assert_eq!(old_scene, Some(scene));
+            assert!(scene_record.is_none() && messages.is_empty());
+        }
+        old_scene = Some(scene);
+        let record = |id| &records[at(id)];
+        let participant =
+            Record::decode(record(participant_id).encode().unwrap().span(), None).unwrap();
+        assert!(
+            matches!(participant.record.initial, Some(Initial::Participant(p)) if p.identity.name == name.as_bytes())
+        );
+        let actor = Record::decode(record(actor_id).encode().unwrap().span(), None).unwrap();
+        assert!(matches!(actor.record.initial, Some(Initial::Actor(a)) if
+            a.participant == participant_id && [a.word_a, a.word_b] == [ordinal, 1]));
+        let nfs_content::pursuit::slots::CopVehicle::Assigned(provider) =
+            &original.districts[0].points[[4, 8, 9][i]].persona
+        else {
+            panic!("assigned officer")
+        };
+        let definition = installed
+            .vehicles
+            .definition(&provider.preset.vehicle)
+            .unwrap();
+        let owner = listener.population.as_ref().unwrap();
+        let mut registry = owner.registrations().clone();
+        let resolved = registry.prepare(&[bundle]).unwrap();
+        assert!(resolved.messages.is_empty());
+        let binding = resolved.bindings[0];
+        let asset = Asset {
+            bundle: binding.asset_bundle,
+            type_id: 3410,
+            local_index: 0,
+        };
+        let catalog = EntityContent::new(
+            vec![Catalog::new(asset.bundle, &definition.catalog).unwrap()],
+            vec![],
+        )
+        .unwrap()
+        .with_vehicles(vec![(asset, definition.profile.clone())])
+        .unwrap();
+        let encoded = record(car_id).encode().unwrap();
+        let read =
+            Record::decode_context(encoded.span(), None, None, None, Some(&catalog), None).unwrap();
+        assert_eq!(read.bits, encoded.len());
+        let Some(Initial::Vehicle { prefix, creation }) = read.record.initial else {
+            panic!("police vehicle")
+        };
+        assert_eq!(
+            (prefix.asset, prefix.sub_id, prefix.owner),
+            (asset, 2, None)
+        );
+        assert_eq!(prefix.parent.unwrap().reference, Some(scene));
+        assert_eq!(
+            Some(prefix.blueprint),
+            listener.players.objects().scene(traffic.managers.scene)
+        );
+        let Update::Vehicle { fields, .. } = read.record.update else {
+            panic!("police components")
+        };
+        check_equipment(&creation, &fields, light_selector);
+        let Update::Vehicle { fields, .. } =
+            &listener.players.objects().get(car_id).unwrap().current
+        else {
+            panic!("retained police car")
+        };
+        assert!(fields.iter().flatten().any(|f| matches!(
+            f,
+            vehicle::Update::Siren {
+                flags: [Some(false), Some(false)],
+                trigger: false
+            }
+        )));
+
+        assert!(
+            records
+                .iter()
+                .any(|r| matches!(r.initial, Some(Initial::LookForLawbreakersGoal(_))))
+        );
+    }
+}
+
+fn check_equipment(
+    creation: &vehicle::Creation,
+    fields: &[Option<vehicle::Update>],
+    light_selector: u16,
+) {
+    let wheels: Vec<_> = creation
+        .fields
+        .iter()
+        .filter_map(|f| match f {
+            vehicle::Initial::Wheel { rpc, .. } => Some(rpc.selector),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wheels, [3, 4, 5, 6]);
+    assert!(creation.fields.iter().any(
+        |f| matches!(f, vehicle::Initial::Siren {rpc,flags:[false,false]} if rpc.selector == 9)
+    ));
+    assert!(creation.fields.iter().any(|f| matches!(f, vehicle::Initial::SearchLight {rpc,enabled:false} if rpc.selector == light_selector)));
+    for expected in [
+        vehicle::Update::SearchLight(Some(false)),
+        vehicle::Update::Siren {
+            flags: [Some(false); 2],
+            trigger: true,
+        },
+        vehicle::Update::Index {
+            index: Some(0),
+            value: Some(0),
+        },
+    ] {
+        assert!(
+            fields.contains(&Some(expected.clone())),
+            "missing {expected:?}"
+        );
+    }
+    assert!(
+        fields
+            .iter()
+            .flatten()
+            .any(|f| matches!(f,vehicle::Update::NibblesGuid(Some(audio)) if audio.tail == [0;6]))
+    );
+    assert!(
+        fields
+            .iter()
+            .flatten()
+            .any(|f| matches!(f, vehicle::Update::Appearance(_)))
+    );
+    assert!(
+        fields
+            .iter()
+            .flatten()
+            .any(|f| matches!(f,vehicle::Update::Mesh(Some(mesh)) if !mesh.meshes.is_empty()))
+    );
+}
+
+// Executes: PUR-CAR-MODEL-001
+// Spec: PUR-CAR-MODEL-001
+#[test]
+#[ignore = "requires installed vehicle profiles and dispatchers"]
+fn executes_pur_car_model_001() {
+    crate::feature_steps::example(
+        FEATURE,
+        "PUR-CAR-MODEL-001",
+        &[
+            "Given the district assigns a Crown Victoria to one officer and Chargers to two others",
+            "When those officers enter the racer's view",
+            "Then the racer sees each officer in the assigned police car with its siren and searchlight fitted",
+            "Then the second Charger uses the same model as the first and belongs to a different officer",
+        ],
+        check_models,
+    );
+}

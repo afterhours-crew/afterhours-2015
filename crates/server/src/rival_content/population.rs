@@ -939,10 +939,9 @@ impl Population {
             world,
             registrations,
             &mut self.authority,
+            (connection, persona),
+            active.slot,
             vehicle_content::ai::Spawn {
-                connection,
-                persona,
-                slot: active.slot,
                 key,
                 manager_scene: content.data.managers.scene,
                 provider,
@@ -950,6 +949,7 @@ impl Population {
                 locator,
                 basis,
                 speed: WANDER_SPEED,
+                placement: vehicle_content::Placement::Rival,
             },
         )?;
         changes.messages.extend(attached.messages);

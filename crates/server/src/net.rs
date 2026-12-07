@@ -1732,7 +1732,7 @@ pub async fn run_world<I: WorldIo>(
         .with_prologue(prologue)
         .with_vehicles(vehicles)
         .with_sequences(sequences)
-        .with_traffic(traffic)
+        .with_traffic(traffic, inventory.as_ref())
         .with_rivals(rivals)
         // Marks the current value seen, so only later saves are reported.
         .with_ai_settings(ai.changed().unwrap_or_else(|| ai.current()))

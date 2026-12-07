@@ -229,6 +229,10 @@ pub(super) struct PlayerListener {
     population: Option<Population>,
     traffic_content: Option<std::sync::Arc<nfs_content::traffic::Content>>,
     traffic_population: Option<crate::traffic_content::population::Population>,
+    police_items: Option<(
+        std::sync::Arc<nfs_world::items::InventoryCatalog>,
+        std::sync::Arc<nfs_services::purchase::Offers>,
+    )>,
     traffic_failed: bool,
     rival_content: Option<std::sync::Arc<crate::rival_content::Content>>,
     rival_population: Option<crate::rival_content::population::Population>,
@@ -1338,6 +1342,7 @@ impl PlayerListener {
             population: None,
             traffic_content: None,
             traffic_population: None,
+            police_items: None,
             traffic_failed: false,
             rival_content: None,
             rival_population: None,
@@ -1441,7 +1446,10 @@ impl PlayerListener {
     pub(super) fn with_traffic(
         mut self,
         content: Option<std::sync::Arc<nfs_content::traffic::Content>>,
+        inventory: Option<&super::InventoryProfile>,
     ) -> Self {
+        self.police_items =
+            inventory.and_then(|items| Some((items.item_catalog(), items.vehicle_parts()?)));
         self.traffic_content = content;
         self
     }

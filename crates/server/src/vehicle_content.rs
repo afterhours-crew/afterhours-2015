@@ -58,6 +58,8 @@ pub enum Placement {
     IntroWorld,
     /// Authored spawner transform, mean suspension offset and reset mode.
     Rival,
+    /// A dispatched officer starts with the authored police car’s own audio state.
+    Police,
 }
 pub struct Request<'a> {
     pub items: &'a Collection,
@@ -361,7 +363,7 @@ impl Content {
                 .resting
                 .position_at(request.locator)?
                 .map(|v| v.map_or(0., f32::from_bits)),
-            Placement::Rival => d
+            Placement::Rival | Placement::Police => d
                 .resting
                 .spawn_position(request.locator, request.basis[1])?,
         };
@@ -403,7 +405,7 @@ impl Content {
             controls.mode_time = WORLD_MODE_TIME;
             chassis.set_motion(chassis.motion().clone(), controls)?;
         }
-        if request.placement == Placement::Rival {
+        if matches!(request.placement, Placement::Rival | Placement::Police) {
             // The spawn speed is the car's initial velocity along its heading,
             // in both the creation vector and the current chassis state (E981).
             let mut motion = chassis.motion().clone();
@@ -435,7 +437,7 @@ impl Content {
         let mut nitrous = nos::Runtime::new(1.)?;
         if matches!(
             request.placement,
-            Placement::IntroWorld | Placement::IntroGarage
+            Placement::IntroWorld | Placement::IntroGarage | Placement::Police
         ) {
             nitrous.set_amount(0.)?;
         }
@@ -452,7 +454,7 @@ impl Content {
                 Kind::SearchLight => Some(Update::SearchLight(Some(false))),
                 Kind::Siren => Some(Update::Siren {
                     flags: [Some(false); 2],
-                    trigger: false,
+                    trigger: request.placement == Placement::Police,
                 }),
                 Kind::Index => Some(nitrous.update(3)?),
                 Kind::Tuning => Some(wheels.update(true)),

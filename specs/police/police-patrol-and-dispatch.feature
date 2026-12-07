@@ -682,8 +682,7 @@ Feature: Police cars on patrol and dispatch
 #     host motion was tried and withdrawn, spec note 11.49); which machine drives a police car
 #     near a player is not this feature's;
 #   - the cops' orders during a pursuit, a cooldown and after a drop: other police features;
-#   - the police car's model and its variants (Crown Victoria; EBX names a Charger bundle too) and
-#     which slot gets which: not read;
+#   - the district's assigned police car and its equipment are covered by PUR-CAR-MODEL-001;
 #   - six official cops of drag ep4 (4232, 4873, 5368, 5490, 5737, 5976) that never show a
 #     position: which slots they took is unknown;
 #   - the participant view's overlap and least-inclusion sets and its cohesion test.

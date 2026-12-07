@@ -220,7 +220,20 @@ impl PlayerListener {
         }
         population.set_heats(self.pursuit_heats(&focus));
         let mut players = self.players.clone();
-        let changes = population.advance(
+        let models = self
+            .vehicles
+            .as_ref()
+            .zip(self.police_items.as_ref())
+            .zip(self.population.as_ref())
+            .map(|((cars, (catalog, offers)), owner)| {
+                crate::traffic_content::population::PoliceVehicles {
+                    vehicles: &cars.vehicles,
+                    catalog,
+                    offers,
+                    registrations: owner.registrations(),
+                }
+            });
+        let changes = population.advance_with_models(
             &mut players,
             HOST_SELECTOR as u8,
             self.persona,
@@ -241,6 +254,7 @@ impl PlayerListener {
                     ),
                 ],
             },
+            models,
         )?;
         let entries = ai_entries(
             changes.records,
@@ -248,8 +262,16 @@ impl PlayerListener {
             changes.calls,
             changes.deleted,
         )?;
-        if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
+        if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len())
+            || changes.messages.len() > MAX_PENDING.saturating_sub(self.pending_content.len())
+        {
             return Ok(());
+        }
+        if let Some((before, after)) = changes.registrations {
+            self.population
+                .as_mut()
+                .ok_or(replication::Error::Shape)?
+                .update_registrations(&before, after)?;
         }
         if let Some(ids) = changes.spawned {
             tracing::info!(
@@ -262,6 +284,7 @@ impl PlayerListener {
         }
         self.players = players;
         self.traffic_population = Some(population);
+        self.pending_content.extend(changes.messages);
         self.queue_entries(entries);
         Ok(())
     }
@@ -276,6 +299,7 @@ impl PlayerListener {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod police_vehicles;
 
     /// A run of calls longer than one frame admits goes in consecutive
     /// entries of at most `CHUNKS_PER_FRAME` calls, in order, the deletions
@@ -574,7 +598,7 @@ mod tests {
             HOST_SELECTOR as u8,
         );
         let mut listener =
-            PlayerListener::new(100).with_traffic(Some(std::sync::Arc::new(content)));
+            PlayerListener::new(100).with_traffic(Some(std::sync::Arc::new(content)), None);
         listener.players = world;
         listener.traffic_population = Some(population);
         let delegated = listener.movement_objects();
@@ -620,7 +644,7 @@ mod tests {
                     crate::traffic_content::population::tests::fixture_with(player + 1);
                 let (rivals, ..) = crate::rival_content::population::tests::fixture(player + 1);
                 let mut listener =
-                    PlayerListener::new(100).with_traffic(Some(std::sync::Arc::new(content)));
+                    PlayerListener::new(100).with_traffic(Some(std::sync::Arc::new(content)), None);
                 listener.traffic_population = Some(traffic);
                 listener.rival_population = Some(rivals);
                 let mut live = live.clone();

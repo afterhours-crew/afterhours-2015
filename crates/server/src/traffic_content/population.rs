@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Session-owned ambient traffic with installed roads and native population rules.
-use nfs_content::pursuit::slots::{CopSlots, PATROL_CLASS};
+use nfs_content::pursuit::slots::{CopSlots, CopVehicle, PATROL_CLASS};
 use nfs_content::traffic::Content;
 use nfs_world::{
     content::bindings::{Bindings, Level, name_key},
@@ -40,10 +40,9 @@ pub(crate) const RIVAL_KEY_START: u64 = 1 << 40;
 /// `{target 0, flag true}`; the cop signature holds for every cop of the
 /// six captures, police-r4 trace `cop-rows`), then binds it like traffic
 /// plus the Cops sub-level's selector 12 method 0 `[Cops, cop]` (row
-/// 40648), method 1 at its removal. The persona names are the installed
-/// `layer14_ai_cop_personas_schematic` ones; that word_a 0 names
-/// `SlowCopCrownVic` (15 bytes, as 2257's name) is INFERRED from their
-/// order.
+/// 40648), method 1 at its removal. The slot's linked provider selects a
+/// driver and car from the installed police PersonaSet. The first actor word
+/// is that driver's set ordinal and the second is its personality ordinal.
 ///
 /// The cop pool (police-r8 trace 0, `population`; research note "Pursuit
 /// specification" §11.30). TRACED in the client's host code: the
@@ -169,17 +168,10 @@ pub(crate) const RIVAL_KEY_START: u64 = 1 << 40;
 /// car and its slot was refilled, so the bound cops grew past the slots
 /// (run-fix0 drag ep4: six live with three slots; review police-r11-1).
 ///
-/// DIVERGENCE (a stand-in, not the official cop): the pool's cops are cars
-/// of the traffic Crown Victoria bundle below, which the server already
-/// registers and delegates, with the cop signature. Officially every cop
-/// rides the player Crown Victoria bundle 340685177 or the player Charger
-/// SRT8 bundle on a sub-level the host creates for it (MRO row 152678,
-/// TT020 ep4: SubLevel content key 340685177, then the cop's vehicle on
-/// it). The traffic loop's own Crown Victorias are plain traffic, as
-/// officially (Actor word_b 65535, 7-9 byte names in MRO, Manu and E1026;
-/// police-r4 trace `cop-authority/summary-vehicle-bundles.txt`). NOT
-/// MODELLED: the player-bundle cops and the drivingdataacquisition (4) and
-/// drivingstylescoring (10) binds.
+/// Traffic-model Crown Victoria used for constructed placements and older
+/// prepared slots. Installed patrols use the provider's player-model car
+/// and its registered sub-level (MRO row 152678). The traffic population's
+/// own Crown Victorias remain ordinary traffic.
 pub const POLICE_BUNDLE: u32 = 1_665_430_855;
 pub const COPS_SCENE: u32 = 1_909_634_446;
 pub const COP_PERSONA: &str = "SlowCopCrownVic";
@@ -210,6 +202,14 @@ pub const CLIENT_VIEW_CARS: usize = VIEW_PARTICIPANTS - 1;
 /// pursuit within this many metres (3D; police-r12 trace item 2).
 pub const HEAT_RADIUS: f32 = 500.;
 pub const COPS_BIND_SELECTOR: u16 = 12;
+
+#[derive(Clone, Copy)]
+pub(crate) struct PoliceVehicles<'a> {
+    pub vehicles: &'a crate::vehicle_content::Content,
+    pub catalog: &'a nfs_world::items::InventoryCatalog,
+    pub offers: &'a nfs_services::purchase::Offers,
+    pub registrations: &'a crate::vehicle_content::registrations::Registry,
+}
 
 pub struct Input<'a> {
     pub now: u64,
@@ -311,7 +311,7 @@ pub struct Population {
     owner: Option<(u8, u64)>,
     /// Player-chosen amount, percent of the original traffic (100 default).
     traffic_percent: u16,
-    /// The vehicle bundle whose cars are cops ([`POLICE_BUNDLE`]).
+    /// Traffic-bundle stand-in for a placement with no authored slot data.
     police: u32,
     /// Cops a live pursuit names: a despawn takes only their car and actor
     /// ([`Self::hold_cops`]).
@@ -354,6 +354,11 @@ enum Member {
 
 #[derive(Clone, Debug, Default)]
 pub struct Changes {
+    pub messages: Vec<nfs_world::content::Message>,
+    pub(crate) registrations: Option<(
+        crate::vehicle_content::registrations::Registry,
+        crate::vehicle_content::registrations::Registry,
+    )>,
     pub leave: Vec<HostRpc>,
     pub records: Vec<Record>,
     pub calls: Vec<HostRpc>,
@@ -364,7 +369,8 @@ pub struct Changes {
 #[derive(Clone, Debug)]
 struct Placement {
     spline: usize,
-    persona: usize,
+    /// Traffic persona for ordinary traffic and constructed slots without a provider.
+    persona: Option<usize>,
     born: u64,
     pose: vehicle::initialize::Pose,
     /// A pool cop (the cop signature and the Cops bind) rather than traffic.
@@ -617,6 +623,58 @@ impl Population {
         self.traffic_percent
     }
 
+    fn cop_vehicle(&self, slot: Slot) -> Option<&CopVehicle> {
+        match slot {
+            Slot::Point { district, index } => Some(
+                &self
+                    .pool
+                    .as_ref()?
+                    .slots
+                    .districts
+                    .get(district)?
+                    .points
+                    .get(index)?
+                    .persona,
+            ),
+            Slot::Patrol { district, index } => Some(
+                &self
+                    .pool
+                    .as_ref()?
+                    .slots
+                    .districts
+                    .get(district)?
+                    .patrols
+                    .get(index)?
+                    .persona,
+            ),
+            Slot::Instance { index } => Some(
+                &self
+                    .instance
+                    .as_ref()?
+                    .instance
+                    .patrols
+                    .get(index)?
+                    .patrol
+                    .persona,
+            ),
+        }
+    }
+
+    fn cop_persona(&self, slot: Option<Slot>) -> Option<&nfs_content::rivals::Persona> {
+        match self.cop_vehicle(slot?)? {
+            CopVehicle::Assigned(driver) => Some(driver),
+            _ => None,
+        }
+    }
+
+    fn has_cop_vehicle(&self, slot: Slot, stand_in: Option<usize>) -> bool {
+        match self.cop_vehicle(slot) {
+            Some(CopVehicle::Assigned(_)) => true,
+            Some(CopVehicle::Unspecified) => stand_in.is_some(),
+            _ => false, // The native spawn loop skips a null slot vehicle (0x1446183a8).
+        }
+    }
+
     /// The cops a pursuit names (its ghosts reference their participants):
     /// a held cop [`Self::set_despawnable`] lists departs (its car and actor
     /// go, its participant stays) instead of leaving whole, and a departed
@@ -735,6 +793,18 @@ impl Population {
         content: &Content,
         input: Input<'_>,
     ) -> Result<Changes, Error> {
+        self.advance_with_models(players, connection, persona, content, input, None)
+    }
+
+    pub(crate) fn advance_with_models(
+        &mut self,
+        players: &mut Players,
+        connection: u8,
+        persona: u64,
+        content: &Content,
+        input: Input<'_>,
+        models: Option<PoliceVehicles<'_>>,
+    ) -> Result<Changes, Error> {
         let Input { now, focus, random } = input;
         if now < self.clock || focus.len() > 128 {
             return Err(Error::Bound);
@@ -844,7 +914,7 @@ impl Population {
             {
                 let placement = Placement {
                     spline: candidate.road,
-                    persona: selected,
+                    persona: Some(selected),
                     born: now,
                     pose: vehicle::initialize::Pose {
                         position: candidate.position,
@@ -861,6 +931,7 @@ impl Population {
                     persona,
                     content,
                     placement,
+                    models,
                     &mut changes,
                 )?;
                 next.persona_cursor = cursor;
@@ -878,8 +949,9 @@ impl Population {
         // entry that passes takes a cop in this advance, in list order; a
         // failing entry stays. The placed cop enters the client's world
         // only when a human's participant view takes it (below).
-        if cops_ready && police.is_some() && !focus.is_empty() && next.pool.is_some() {
-            let placed = next.slot_candidates(&world, focus, random[0]);
+        if cops_ready && !focus.is_empty() && next.pool.is_some() {
+            let mut placed = next.slot_candidates(&world, focus, random[0]);
+            placed.retain(|(_, slot, _)| next.has_cop_vehicle(*slot, police));
             let room = MAX_CARS.saturating_sub(next.cars.len() + next.stowed.len());
             let taken: BTreeSet<usize> = placed.iter().take(room).map(|p| p.0).collect();
             if let Some(pool) = next.pool.as_mut() {
@@ -899,8 +971,11 @@ impl Population {
         }
         // The event instance's own entries ([`InstancePool`]): a forced patrol
         // and an AutoSpawn one that passes place their cops here too.
-        if cops_ready && police.is_some() && !focus.is_empty() {
-            let forced = next.instance_candidates(&world, focus, random[0]);
+        if cops_ready && !focus.is_empty() {
+            let mut forced = next.instance_candidates(&world, focus, random[0]);
+            forced.retain(|(index, _)| {
+                next.has_cop_vehicle(Slot::Instance { index: *index }, police)
+            });
             let room = MAX_CARS.saturating_sub(next.cars.len() + next.stowed.len());
             for (index, pose) in forced.into_iter().take(room) {
                 if let Some(pool) = next.instance.as_mut() {
@@ -964,7 +1039,9 @@ impl Population {
                     d(a).total_cmp(&d(b))
                 });
             if let Some(i) = entering
-                && let Some(police) = police
+                && next.stowed[i]
+                    .slot
+                    .map_or(police.is_some(), |slot| next.has_cop_vehicle(slot, police))
                 && cops_ready
                 && changes.spawned.is_none()
                 && world.ai_count() < ai::MAX_AI
@@ -972,7 +1049,7 @@ impl Population {
                 let stowed = next.stowed.remove(i);
                 let placement = Placement {
                     spline: 0,
-                    persona: police,
+                    persona: police.filter(|_| next.cop_persona(stowed.slot).is_none()),
                     born: now,
                     pose: stowed.pose,
                     cop: true,
@@ -985,6 +1062,7 @@ impl Population {
                     persona,
                     content,
                     placement,
+                    models,
                     &mut changes,
                 )?;
             }
@@ -1006,7 +1084,7 @@ impl Population {
                 if let Some(candidate) = next.policy.outside_views(&query, focus, random[0]) {
                     let placement = Placement {
                         spline: candidate.road,
-                        persona: police,
+                        persona: Some(police),
                         born: now,
                         pose: vehicle::initialize::Pose {
                             position: candidate.position,
@@ -1023,6 +1101,7 @@ impl Population {
                         persona,
                         content,
                         placement,
+                        models,
                         &mut changes,
                     )?;
                 }
@@ -1243,38 +1322,25 @@ impl Population {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn spawn(
+    fn traffic_vehicle(
         &mut self,
-        world: &mut Players,
-        connection: u8,
-        persona: u64,
+        world: &Players,
         content: &Content,
-        placement: Placement,
-        changes: &mut Changes,
-    ) -> Result<(), Error> {
+        placement: &Placement,
+        key: u64,
+    ) -> Result<(ai::Request, vehicle::EntityCreation, EntityContent), Error> {
         let selected = content
             .personas
-            .get(placement.persona)
+            .get(placement.persona.ok_or(Error::Shape)?)
             .ok_or(Error::Shape)?;
         let definition = content
             .vehicles
             .get(&selected.vehicle)
             .ok_or(Error::Shape)?;
         let content_key = name_key(definition.bundle.as_bytes()).map_err(|_| Error::Shape)?;
-        let cops = if placement.cop {
-            if content_key != self.police {
-                return Err(Error::Shape);
-            }
-            Some(
-                world
-                    .objects()
-                    .scene(COPS_SCENE)
-                    .ok_or(Error::UnknownObject)?,
-            )
-        } else {
-            None
-        };
+        if placement.cop && content_key != self.police {
+            return Err(Error::Shape);
+        }
         let registration = self
             .bindings
             .root_child(content_key)
@@ -1287,10 +1353,6 @@ impl Population {
             .objects()
             .scene(content.managers.scene)
             .ok_or(Error::UnknownObject)?;
-        let key = self.next;
-        if key >= RIVAL_KEY_START {
-            return Err(Error::Bound);
-        }
         let components = definition
             .profile
             .kinds()
@@ -1323,41 +1385,114 @@ impl Population {
             vec![],
         )?
         .with_vehicles(vec![(asset, definition.profile.clone())])?;
-        let spawned = world
-            .spawn_ai_vehicle(
-                connection,
-                persona,
-                match cops {
-                    Some(_) => ai::Request {
+        let (name, index, personality, mode) = if placement.cop {
+            (COP_PERSONA, COP_PERSONA_INDEX, 1, 1)
+        } else {
+            (selected.name.as_str(), selected.index, u16::MAX, 0)
+        };
+        Ok((
+            ai::Request {
+                key,
+                name: name.as_bytes().to_vec(),
+                flags: [true, true],
+                words: [index, personality],
+                mode,
+            },
+            vehicle::EntityCreation {
+                prefix: Prefix {
+                    parent: Some(Parent {
+                        reference: Some(parent),
+                    }),
+                    blueprint,
+                    sub_id: 2,
+                    owner: None,
+                    asset,
+                },
+                body,
+            },
+            entity_content,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn(
+        &mut self,
+        world: &mut Players,
+        connection: u8,
+        persona: u64,
+        content: &Content,
+        placement: Placement,
+        models: Option<PoliceVehicles<'_>>,
+        changes: &mut Changes,
+    ) -> Result<(), Error> {
+        let key = self.next;
+        if key >= RIVAL_KEY_START {
+            return Err(Error::Bound);
+        }
+        let cops = placement
+            .cop
+            .then(|| {
+                world
+                    .objects()
+                    .scene(COPS_SCENE)
+                    .ok_or(Error::UnknownObject)
+            })
+            .transpose()?;
+        let mut scenes = Vec::new();
+        let (driver, car, entity_content) =
+            if let Some(provider) = self.cop_persona(placement.slot).cloned() {
+                let models = models.ok_or(Error::Unsupported)?;
+                let preset = models
+                    .vehicles
+                    .rival_preset(&provider.preset, models.catalog, models.offers)
+                    .map_err(|_| Error::Shape)?;
+                let mut registrations = models.registrations.clone();
+                let prepared = crate::vehicle_content::ai::prepare(
+                    models.vehicles,
+                    world,
+                    &mut registrations,
+                    &mut self.authority,
+                    crate::vehicle_content::ai::Spawn {
                         key,
-                        name: COP_PERSONA.as_bytes().to_vec(),
+                        manager_scene: content.managers.scene,
+                        provider: &provider,
+                        preset: &preset,
+                        locator: placement.pose.position,
+                        basis: placement.pose.basis,
+                        speed: 0.,
+                        placement: crate::vehicle_content::Placement::Police,
+                    },
+                )?;
+                if !prepared.messages.is_empty() {
+                    changes.registrations = Some((models.registrations.clone(), registrations));
+                    changes.messages.extend(prepared.messages);
+                }
+                scenes = prepared.records;
+                (
+                    ai::Request {
+                        key,
+                        name: provider.name.into_bytes(),
                         flags: [true, true],
-                        words: [COP_PERSONA_INDEX, 1],
+                        words: [provider.provider_index, provider.personality_index],
                         mode: 1,
                     },
-                    None => ai::Request {
-                        key,
-                        name: selected.name.as_bytes().to_vec(),
-                        flags: [true, true],
-                        words: [selected.index, u16::MAX],
-                        mode: 0,
-                    },
-                },
-                vehicle::EntityCreation {
-                    prefix: Prefix {
-                        parent: Some(Parent {
-                            reference: Some(parent),
-                        }),
-                        blueprint,
-                        sub_id: 2,
-                        owner: None,
-                        asset,
-                    },
-                    body,
-                },
-                &entity_content,
-            )?
+                    prepared.creation,
+                    prepared.content,
+                )
+            } else {
+                self.traffic_vehicle(world, content, &placement, key)?
+            };
+        let mut spawned = world
+            .spawn_ai_vehicle(connection, persona, driver, car, &entity_content)?
             .ok_or(Error::DuplicateObject)?;
+        if !scenes.is_empty() {
+            let index = spawned
+                .records
+                .iter()
+                .position(|r| r.id == spawned.ids.vehicle)
+                .ok_or(Error::Shape)?;
+            spawned.records.splice(index..index, scenes);
+        }
         changes.records.extend(spawned.records);
         let bound = world.bind_ai_managers(connection, persona, key, content.managers)?;
         changes.calls.extend(bound.add.map(HostRpc::Participant));

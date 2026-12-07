@@ -264,6 +264,7 @@ The original plan names 163 feature paths. Each row describes the planned scope.
 | PUR-BST | `specs/police/resisting-arrest.feature` | Resisting arrest | When a driver breaks free from successive arrest attempts. |
 | PUR-BST, PUR-WIRE | `specs/police/closing-a-pursuit.feature` | Closing a pursuit | When the last participant leaves and the driver can close the pursuit. |
 | PUR-CAR | `specs/police/police-car-searchlights.feature` | Police car searchlights | How each equipped police car switches its own searchlight on and off. |
+| PUR-CAR-MODEL | `specs/police/dispatched-police-cars.feature` | Cars assigned to police officers | Districts assign each officer a police model and keep parking spots empty when no car is assigned. |
 | PUR-BST | `specs/police/driver-control-after-an-arrest.feature` | Driver control after an arrest | How an arrest takes control of a driver’s car during a race. |
 | PUR-BST | `specs/police/patrol-after-an-arrest.feature` | Returning to patrol after an arrest | When the arresting officer releases the handbrake and resumes patrol. |
 | PUR-COP | `specs/police/pursuit-cops-joining-and-dropping.feature` | Cops joining and dropping out of a chase | How new cops join or leave a chase, how the heat limit affects those decisions and when a cop keeps its vehicle. |

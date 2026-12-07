@@ -616,6 +616,9 @@ impl Profile {
     pub fn item_catalog(&self) -> Arc<InventoryCatalog> {
         self.service.catalog.clone()
     }
+    pub(super) fn vehicle_parts(&self) -> Option<Arc<nfs_services::purchase::Offers>> {
+        self.service.offers.clone()
+    }
     pub async fn current_tables(
         &self,
         now: Timestamp,

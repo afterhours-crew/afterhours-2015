@@ -77,7 +77,7 @@ mod tests {
             HOST_SELECTOR as u8,
         );
         let mut listener =
-            PlayerListener::new(100).with_traffic(Some(std::sync::Arc::new(content)));
+            PlayerListener::new(100).with_traffic(Some(std::sync::Arc::new(content)), None);
         listener.players = world;
         listener.traffic_population = Some(traffic);
         let before = format!("{listener:?}");

@@ -17,9 +17,6 @@ use nfs_world::{
 };
 
 pub(crate) struct Spawn<'a> {
-    pub connection: u8,
-    pub persona: u64,
-    pub slot: u64,
     pub key: u64,
     pub manager_scene: u32,
     pub provider: &'a nfs_content::rivals::Persona,
@@ -27,6 +24,7 @@ pub(crate) struct Spawn<'a> {
     pub locator: [f32; 3],
     pub basis: [[f32; 3]; 3],
     pub speed: f32,
+    pub placement: Placement,
 }
 
 pub(crate) struct Attached {
@@ -36,13 +34,21 @@ pub(crate) struct Attached {
     pub ids: ai::Ids,
 }
 
-pub(crate) fn attach(
+pub(crate) struct Prepared {
+    pub messages: Vec<Message>,
+    pub records: Vec<Record>,
+    pub creation: vehicle::EntityCreation,
+    pub content: EntityContent,
+}
+
+/// Register the model and its meshes, and reuse its existing scene on later spawns.
+pub(crate) fn prepare(
     content: &Content,
     world: &mut Players,
     registrations: &mut registrations::Registry,
     authority: &mut vehicle::authority::Registry,
     request: Spawn<'_>,
-) -> Result<Attached, Error> {
+) -> Result<Prepared, Error> {
     let definition = content
         .definition(&request.provider.preset.vehicle)
         .ok_or(Error::Shape)?;
@@ -108,7 +114,7 @@ pub(crate) fn attach(
             },
             // A displayed customization car does not participate in world physics.
             customization_attached: false,
-            placement: Placement::Rival,
+            placement: request.placement,
             authority_group: request.key,
             authority_components: &components,
         },
@@ -126,12 +132,10 @@ pub(crate) fn attach(
         vec![],
     )?
     .with_vehicles(vec![(asset, definition.profile.clone())])?;
-    let attached = world.attach_ai_slot_vehicle(
-        request.connection,
-        request.persona,
-        request.slot,
-        request.key,
-        vehicle::EntityCreation {
+    Ok(Prepared {
+        messages,
+        records,
+        creation: vehicle::EntityCreation {
             prefix: Prefix {
                 parent: Some(Parent {
                     reference: Some(parent),
@@ -143,12 +147,27 @@ pub(crate) fn attach(
             },
             body,
         },
-        &entity_content,
-    )?;
-    records.extend(attached.records);
+        content: entity_content,
+    })
+}
+
+pub(crate) fn attach(
+    content: &Content,
+    world: &mut Players,
+    registrations: &mut registrations::Registry,
+    authority: &mut vehicle::authority::Registry,
+    owner: (u8, u64),
+    slot: u64,
+    request: Spawn<'_>,
+) -> Result<Attached, Error> {
+    let key = request.key;
+    let mut car = prepare(content, world, registrations, authority, request)?;
+    let attached =
+        world.attach_ai_slot_vehicle(owner.0, owner.1, slot, key, car.creation, &car.content)?;
+    car.records.extend(attached.records);
     Ok(Attached {
-        messages,
-        records,
+        messages: car.messages,
+        records: car.records,
         tracked: attached.tracked,
         ids: attached.ids,
     })

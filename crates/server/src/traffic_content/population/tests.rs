@@ -49,7 +49,7 @@ pub(crate) fn fill(
         let mut changes = Changes::default();
         let placement = Placement {
             spline: 0,
-            persona: 0,
+            persona: Some(0),
             born: 0,
             pose: vehicle::initialize::Pose {
                 position: [placed.len() as f32 * 9., 0., 0.],
@@ -59,7 +59,7 @@ pub(crate) fn fill(
             cop,
             slot: None,
         };
-        p.spawn(world, connection, persona, c, placement, &mut changes)
+        p.spawn(world, connection, persona, c, placement, None, &mut changes)
             .unwrap();
         placed.push(changes.spawned.unwrap());
     }
@@ -96,7 +96,7 @@ pub(crate) fn racer_car(
     let mut changes = Changes::default();
     let placement = Placement {
         spline: 0,
-        persona: 0,
+        persona: Some(0),
         born: 0,
         pose: vehicle::initialize::Pose {
             position: [0., 0., 50.],
@@ -107,7 +107,7 @@ pub(crate) fn racer_car(
         slot: None,
     };
     other
-        .spawn(world, connection, persona, c, placement, &mut changes)
+        .spawn(world, connection, persona, c, placement, None, &mut changes)
         .unwrap();
     (RACER_KEY, changes.spawned.unwrap())
 }
@@ -1053,6 +1053,7 @@ fn constructed_slots() -> Arc<CopSlots> {
     use nfs_content::pursuit::slots::{District, Patrol, Point, Sample};
     let basis = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
     let point = |x: f32, required_heat, auto_spawn| Point {
+        persona: CopVehicle::Unspecified,
         position: [x, 0., 0.],
         basis,
         required_heat,
@@ -1070,6 +1071,7 @@ fn constructed_slots() -> Arc<CopSlots> {
                 point(1200., 0, true),
             ],
             patrols: vec![Patrol {
+                persona: CopVehicle::Unspecified,
                 local_index: 4,
                 required_heat: 0,
                 auto_spawn: true,
@@ -1218,6 +1220,95 @@ fn the_pool_places_its_cops_at_the_spawn_slots_with_the_patrol_route_goal() {
     assert_eq!(p.stowed[0].slot, Some(point(2)));
 }
 
+// Executes: PUR-CAR-MODEL-002
+// Spec: PUR-CAR-MODEL-002
+#[test]
+fn executes_pur_car_model_002() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/police/dispatched-police-cars.feature"),
+        "PUR-CAR-MODEL-002",
+        &[
+            "Given a police parking spot has no car assigned",
+            "When the racer reaches the required heat and gives police enough room to park",
+            "Then the spot stays empty while a nearby patrol enters the racer's view",
+        ],
+        || {
+            let (mut population, mut world, traffic) = cop_fixture(1);
+            let human = focus();
+            let mut slots = constructed_slots();
+            let point = &mut Arc::make_mut(&mut slots).districts[0].points[3];
+            point.position = [
+                human.position[0] + 450.,
+                human.position[1],
+                human.position[2],
+            ];
+            point.required_heat = 3;
+            point.persona = CopVehicle::Unavailable;
+            population.set_cop_slots(slots);
+            population.set_traffic_percent(0);
+            population.set_heats(vec![(human.position, 3)]);
+            for now in [0, 50] {
+                population
+                    .advance(&mut world, 1, 100, &traffic, input(now, &[human]))
+                    .unwrap();
+            }
+            assert_eq!(placed(&population), 1);
+            assert!(free_slots(&population).contains(&Slot::Point {
+                district: 0,
+                index: 3
+            }));
+            assert_eq!(
+                population.cars.values().next().unwrap().slot,
+                Some(Slot::Patrol {
+                    district: 0,
+                    index: 0
+                })
+            );
+        },
+    );
+}
+
+/// D3 and D4 each have one parked slot whose district interface has no vehicle
+/// provider. Both pass their heat, distance and AutoSpawn checks here.
+#[test]
+fn an_unconnected_parked_slot_stays_vacant_even_when_heat_and_distance_allow_it() {
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut assets = nfs_content::assets::AssetIndex::open(&dir, &Default::default()).unwrap();
+    let installed = assets.cop_slots().unwrap();
+    for district in &installed.districts[2..4] {
+        let point = district.points.last().unwrap().clone();
+        assert!(point.auto_spawn);
+        let mut human = focus();
+        human.position = point.position;
+        human.position[0] += 450.;
+        let mut district = district.clone();
+        district.patrols.clear();
+        district.points = vec![point.clone()];
+        let (mut population, mut world, traffic) = cop_fixture(1);
+        population.set_traffic_percent(0);
+        population.set_cop_slots(Arc::new(CopSlots {
+            districts: vec![district],
+        }));
+        population.set_heats(vec![(point.position, 10)]);
+        for now in [0, 50] {
+            let frame = population
+                .advance(&mut world, 1, 100, &traffic, input(now, &[human]))
+                .unwrap();
+            assert!(frame.spawned.is_none());
+        }
+        assert_eq!(placed(&population), 0);
+        assert_eq!(
+            free_slots(&population),
+            [Slot::Point {
+                district: 0,
+                index: 0
+            }]
+        );
+    }
+}
+
 /// Police-r13 spawn trace: the spawn loop 0x144618160 has no count; one
 /// update places a cop at every linked slot that passes (official world
 /// start: drag 29, E1026 27 and MRO 25 cops created at 22.8-23.6 s). With
@@ -1233,12 +1324,14 @@ fn one_advance_places_every_open_slot() {
     use nfs_content::pursuit::slots::{District, Patrol, Point, Sample};
     let basis = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
     let point = |z: f32, required_heat| Point {
+        persona: CopVehicle::Unspecified,
         position: [600., 0., z],
         basis,
         required_heat,
         auto_spawn: true,
     };
     let patrol = |z: f32, required_heat| Patrol {
+        persona: CopVehicle::Unspecified,
         local_index: 0,
         required_heat,
         auto_spawn: true,
@@ -1316,6 +1409,7 @@ fn the_view_test_is_horizontal_and_a_patrol_inside_every_view_stays() {
     use nfs_content::pursuit::slots::{District, Patrol, Point, Sample};
     let basis = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
     let point = |position| Point {
+        persona: CopVehicle::Unspecified,
         position,
         basis,
         required_heat: 0,
@@ -1328,6 +1422,7 @@ fn the_view_test_is_horizontal_and_a_patrol_inside_every_view_stays() {
             patrol_count: 1,
             points: vec![point([600., 300., 300.]), point([600., 0., 401.])],
             patrols: vec![Patrol {
+                persona: CopVehicle::Unspecified,
                 local_index: 0,
                 required_heat: 0,
                 auto_spawn: true,
@@ -1383,6 +1478,7 @@ fn the_live_ai_cars_never_exceed_the_participant_view() {
             let angle = i as f32 * std::f32::consts::TAU / 30.;
             let r = 410. + 12. * i as f32;
             Point {
+                persona: CopVehicle::Unspecified,
                 position: [600. + r * angle.cos(), 0., r * angle.sin()],
                 basis,
                 required_heat: 0,
@@ -1437,6 +1533,7 @@ fn several_humans_share_the_clients_view_cap() {
                 let angle = i as f32 * std::f32::consts::TAU / 30.;
                 let r = 410. + 12. * i as f32;
                 Point {
+                    persona: CopVehicle::Unspecified,
                     position: [centre[0] + r * angle.cos(), 0., centre[2] + r * angle.sin()],
                     basis,
                     required_heat: 0,
@@ -1588,6 +1685,7 @@ fn a_patrol_request_places_the_instance_patrols_cop_at_its_start_without_a_cops_
             object: 53,
             serializer: 7,
             patrol: Patrol {
+                persona: CopVehicle::Unspecified,
                 local_index: 2,
                 required_heat: 0,
                 auto_spawn: false,
@@ -1705,6 +1803,7 @@ fn an_auto_spawn_instance_patrol_takes_its_first_sample_outside_every_view() {
         object: 1,
         serializer: 3,
         patrol: Patrol {
+            persona: CopVehicle::Unspecified,
             local_index: 0,
             required_heat: 0,
             auto_spawn: true,

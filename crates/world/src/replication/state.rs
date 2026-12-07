@@ -481,20 +481,18 @@ impl World {
         let known = |id| self.objects.contains_key(&id);
         creation.validate_references(known)?;
         let profile = content.vehicle_profile(creation.prefix.asset)?.clone();
-        let state = vehicle::state::State::new(profile, creation.body, known)?;
-        let record = Record::from_vehicle(
-            self.next as u16,
-            vehicle::EntityCreation {
-                prefix: creation.prefix,
-                body: state.snapshot(),
-            },
-            content,
-        )?;
+        let state = vehicle::state::State::new(profile, creation.body.clone(), known)?;
+        let record = Record::from_vehicle(self.next as u16, creation, content)?;
+        // A notification in the creation is sent once. A later snapshot of
+        // this object only contains the retained component state.
         self.objects.insert(
             record.id,
             Object {
                 initial: record.initial.clone().ok_or(Error::Shape)?,
-                current: record.update.clone(),
+                current: Update::Vehicle {
+                    binding: record.entity_binding().ok_or(Error::Shape)?.clone(),
+                    fields: state.snapshot().updates,
+                },
             },
         );
         self.next += 1;

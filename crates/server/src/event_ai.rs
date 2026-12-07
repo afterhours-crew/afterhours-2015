@@ -336,10 +336,9 @@ impl Content {
                 &mut world,
                 &mut registrations,
                 &mut authority,
+                (connection, persona),
+                selection.slot_key,
                 vehicle_content::ai::Spawn {
-                    connection,
-                    persona,
-                    slot: selection.slot_key,
                     key: selection.car_key,
                     manager_scene: managers.scene,
                     provider,
@@ -347,6 +346,7 @@ impl Content {
                     locator: spawn.position,
                     basis: spawn.basis,
                     speed: 0.,
+                    placement: vehicle_content::Placement::Rival,
                 },
             )?;
             out.records.extend(attached.records);
