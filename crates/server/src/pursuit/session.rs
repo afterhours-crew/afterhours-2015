@@ -108,24 +108,54 @@
 //! 2719.902 s, +1254.8), so they are not `[3]`s without a CopMap change,
 //! as police-r8 read them.
 //!
-//! NOT MODELLED (no rule; the carriers are not sent): the escapegamemode
-//! per-frame floats (fields 2, 23, 25, 54), field 49 and the 0/1/2 values of
-//! field 56, field 10 turning true before activation (field 9 is the
-//! prompt, sent since police-r10), the creation's two entity 1 `[3]`s
-//! (0.1-1.4 s after it: what moves the creation's participants into the
-//! escape state that late is not traced; the list walkers 0x14465d040 to
-//! 0x14465df50 are found, not read), the host's participant-list calls on
-//! the mode (GameModeRoot methods 2 and 3, RpcReferences selectors 1, 14
-//! and 18, selectors 19, 20 and 45, and the host's TargetVisibility
-//! methods 0 and 1), the busting meter's per-frame
-//! field, the Chase value 2 and the busted Chase changes before the end,
-//! the illegalactivityplb fields 17/18 and its selector 9/10 host calls,
-//! the PursuitInfo ghosts and the Cops sublevel PursuitMaps, and the CopMap
-//! drops that are not the ChaseInterface's (four of the 21 official drops
-//! fit no rule, [`super::chase`]). The police vehicles and their goals
-//! are the caller's (`net::players::pursuits`). The selector 46 method 4
-//! calls set the TargetVisibility's spotter ([`Report::Spotter`], TRACED
-//! 0x144634140, lane-sight); a null reference clears it.
+//! Modelled since lane-wire (research note §11.48): the mode's participant
+//! lists on the wire ([`List`]: the escape, final, busted, cooldown,
+//! evaded and surrendered states' `RpcReferences` fields 1, 18, 19, 22, 27
+//! and 35, official selectors 1, 14, 15, 18, 21 and 29; the field
+//! identities read from the installed composition), GameModeRoot methods
+//! 2 and 3 (a cop joining and leaving the mode), 1 (the end row) and 7
+//! (the answer to the client's call before the deletion), the host's
+//! TargetVisibility methods 0 and 1, the cooldown's SyncedTimer (field 26,
+//! selector 20: method 0 with the host clock's seconds and the cooldown's
+//! length, method 1 at its end), field 14's count of the cops in the
+//! mode's states (the Chase value 2, 1 and the busted 0), and at a
+//! surrender field 9 false and `CopMap []` with field 10. Transitions:
+//! a join `0 m2`, `1 m0`, `46 m0` (in a cooldown also `1 m1`, `18 m0`); a
+//! ChaseInterface drop `1 m1`, `14 m0`, `0 m3`, `46 m1`; a cop that goes
+//! the same from its list and then `14 m1` (a dropped cop only `14 m1`);
+//! the cooldown, re-spot and outcome walks one removal and one add per
+//! participant, the timer next to the pursued's own calls; the busted
+//! cops leave with the Stop; the end row takes every participant out of
+//! its outcome list (cops also out of the final list), then `0 m1`. The
+//! walk order is the host's heap order (an rb-tree keyed by the
+//! participant pointer, TRACED 0x14402a550), so the official order is
+//! INPUT-LIMITED; here ascending IDs (CONSTRUCTED). The calls of one
+//! transition spread over up to three host frames officially (the RPC
+//! queue's pacing, not traced); here all in its frame.
+//!
+//! NOT MODELLED (no rule; the carriers are not sent), research note
+//! §11.48's table: the escapegamemode per-frame floats (field 2 the
+//! escape state's busting meter, 23 the cooldown state's progress, 25
+//! its Spottedness, 54 the ChaseInterface's ClosestCopDistance; their
+//! host values run on the official host's 30 Hz ticks and the cops it
+//! simulated), field 56 (the CopAudioInterface's int, 0-3) and field 32's
+//! changes, the creation's two entity 1 `[3]`s (0.1-1.4 s after it; the
+//! trigger is not traced), the loudhailer RPCs (fields 3-8, 11, 13, 24
+//! and 52, selectors 2-9, 19 and 45: `LoudhailerEventEntityData`), field
+//! 14's flag-only updates, GameModeRoot method 3 for the pursued in the
+//! end rows that lack it officially (5 of 18), the illegalactivityplb
+//! fields 11-18 (the simpledriftscoringlogic SyncedFloats) and its
+//! selector 9/10 host calls, the PursuitInfo ghosts and the Cops
+//! sub-level PursuitMaps, the CopMap order, the plb-only stage before a
+//! mode, a created-active mode's one-frame delay and the CopMap drops that
+//! are not the ChaseInterface's (four of the 21 official drops fit no
+//! rule, [`super::chase`]). Field 49 (the CopFineTracker's int) never
+//! changes in the six official timelines, and field 10 only goes false (at
+//! the activation and the surrender): neither needs a carrier. The police
+//! vehicles and their goals are the caller's (`net::players::pursuits`).
+//! The selector 46 method 4 calls set the TargetVisibility's spotter
+//! ([`Report::Spotter`], TRACED 0x144634140, lane-sight); a null reference
+//! clears it.
 use super::bust::{self, Meter};
 use super::chase::{self, Chase};
 use super::host::{Effect, Host, Offence, Report};
@@ -165,6 +195,47 @@ pub enum Ghost {
     /// `gameplay/lockvehicleinputparticipantlogic` (the busted state's).
     Lock,
 }
+
+/// The escape game mode's participant lists: the `RpcReferences` field of
+/// each game-mode state in the mode's composition (installed layout,
+/// police lane-wire: field 1 `EscapeGameModeStateEntityData` of
+/// `escapegamemodestateprefab`, 18 the `SimpleGameModeStateEntityData` of
+/// `gamemodefinalstateprefab`, 19 the busted prefab's
+/// `ParticipantSequenceSpawnerGameModeStateEntityData`, 22
+/// `CooldownGameModeStateEntityData`, 27 the evaded and 35 the
+/// surrendered prefab's `SimpleGameModeStateEntityData`). The host adds a
+/// participant with method 0 and removes it with method 1, naming it
+/// (official selectors 1, 14, 15, 18, 21 and 29).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum List {
+    Escape,
+    Final,
+    Busted,
+    Cooldown,
+    Evaded,
+    Surrendered,
+}
+impl List {
+    /// The mode field that replicates the list.
+    pub const fn field(self) -> usize {
+        match self {
+            Self::Escape => 1,
+            Self::Final => 18,
+            Self::Busted => 19,
+            Self::Cooldown => 22,
+            Self::Evaded => 27,
+            Self::Surrendered => 35,
+        }
+    }
+}
+/// The mode's GameModeRoot (selector 0) host methods.
+pub const ROOT_END: u8 = 1;
+pub const ROOT_ADD: u8 = 2;
+pub const ROOT_REMOVE: u8 = 3;
+pub const ROOT_RELEASE: u8 = 7;
+/// The cooldown state's `SyncedTimerEntityData` (cooldown prefab #15),
+/// field 26 of the mode.
+pub const TIMER_FIELD: usize = 26;
 
 /// The values the official mode creation sets.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -229,6 +300,32 @@ pub enum Carrier {
     /// sequence.
     StopSequence,
     Delete(Ghost),
+    /// A participant list's add (method 0) or removal (method 1) naming
+    /// `participant` ([`List`]).
+    List {
+        list: List,
+        add: bool,
+        participant: u16,
+    },
+    /// GameModeRoot (selector 0): [`ROOT_ADD`] and [`ROOT_REMOVE`] name a
+    /// participant, [`ROOT_END`] and [`ROOT_RELEASE`] none.
+    Root {
+        method: u8,
+        participant: Option<u16>,
+    },
+    /// The host's TargetVisibility call (selector 46): method 0 lists a
+    /// cop (`add`), method 1 unlists it.
+    Listed {
+        add: bool,
+        participant: u16,
+    },
+    /// The cooldown's SyncedTimer ([`TIMER_FIELD`]): `Some(length)` starts
+    /// it (method 0 with the host clock's seconds and the length, both
+    /// f32; the length as its bits), `None` stops it (method 1).
+    Timer(Option<u32>),
+    /// Field 14 with its value alone: the number of cops in the mode's
+    /// states (the final state's left out).
+    ChaseCount(u8),
 }
 
 /// A decoded call of the pursued client on the pursuit's ghosts.
@@ -334,6 +431,11 @@ pub struct Session {
     left: BTreeSet<u16>,
     /// The busting meter over the chasing cops.
     meter: Meter,
+    /// Every participant in one of the mode's state lists ([`List`]) and
+    /// the list it is in: the pursued and the cops the mode took.
+    lists: BTreeMap<u16, List>,
+    /// Field 14's value as last sent ([`Carrier::ChaseCount`]).
+    chase_count: u8,
 }
 
 impl Session {
@@ -365,6 +467,10 @@ impl Session {
             chase: Chase::default(),
             left: BTreeSet::new(),
             meter: Meter::default(),
+            // The creation's field 1 names the cop and the pursued in the
+            // escape state (drag ep2 row 41422 `[2257, 401]`).
+            lists: BTreeMap::from([(start.cop, List::Escape), (start.pursued, List::Escape)]),
+            chase_count: 1,
         };
         let mut carriers = Vec::new();
         for output in outputs {
@@ -469,7 +575,7 @@ impl Session {
                 action: action as u8,
                 amount: u32::try_from(amount).unwrap_or(0),
             }),
-            Output::CooldownStarted { .. } => {
+            Output::CooldownStarted { seconds } => {
                 // The cooldown hides the CopMap (field 50 empty) and the
                 // re-spot shows it again ([`Output::CooldownAborted`]).
                 // TRACED: the escape state's update starts the cooldown
@@ -486,6 +592,12 @@ impl Session {
                     logic(Ghost::Mode, 1, &[47, 48, 50]),
                     Carrier::CopMap(Vec::new()),
                 ]);
+                // The walk's list calls (module docs): every escape
+                // participant leaves the escape list for the cooldown's;
+                // the pursued's entry starts the cooldown timer with the
+                // cooldown's length (drag ep2 row 44062: `1 m1`, `18 m0`,
+                // selector 20 method 0 `(12371.866, 10.0)`).
+                self.walk(List::Escape, List::Cooldown, seconds, out);
             }
             Output::CooldownAborted => {
                 // TRACED (police-r14 fix0): the cooldown update's re-spot
@@ -525,15 +637,42 @@ impl Session {
                     logic(Ghost::Mode, 4, &[8]),
                     Carrier::CopMap(map),
                 ]);
+                // Every cooldown participant back to the escape list, the
+                // timer stopped at the pursued's exit (drag ep2 row 44156:
+                // `18 m1`, selector 20 method 1, `1 m0`).
+                self.walk(List::Cooldown, List::Escape, 0.0, out);
                 out.extend((0..members).map(|_| logic(Ghost::Mode, 1, &[3])));
             }
             Output::Ended(outcome) => {
                 out.push(logic(Ghost::Mode, 5, &[outcome as u32]));
+                // The outcome state takes every participant of the state
+                // it ends: evaded from the cooldown (drag ep2 row 50340:
+                // `18 m1`, selector 20 method 1, `21 m0`), busted and
+                // surrendered from the escape state (MRO row 30927 `1 m1`,
+                // `15 m0`; E1026 row 15443 `1 m1`, `29 m0`).
+                match outcome {
+                    Outcome::Evaded => self.walk(List::Cooldown, List::Evaded, 0.0, out),
+                    Outcome::Busted => self.walk(List::Escape, List::Busted, 0.0, out),
+                    Outcome::Surrendered => self.walk(List::Escape, List::Surrendered, 0.0, out),
+                }
                 if outcome == Outcome::Surrendered {
-                    out.push(Carrier::Bool {
-                        field: 10,
-                        value: false,
-                    });
+                    // The surrender closes the prompt (field 9 false, as
+                    // at an activation after it) and hides the CopMap with
+                    // field 10 false (E1026 row 15443 and drag row 39829:
+                    // `CopMap []`, 9 false, 10 false; lane-wire).
+                    if std::mem::take(&mut self.prompted) {
+                        out.push(Carrier::Bool {
+                            field: 9,
+                            value: false,
+                        });
+                    }
+                    out.extend([
+                        Carrier::Bool {
+                            field: 10,
+                            value: false,
+                        },
+                        Carrier::CopMap(Vec::new()),
+                    ]);
                 }
                 if outcome == Outcome::Busted {
                     out.push(logic(Ghost::Mode, 2, &[22]));
@@ -577,6 +716,20 @@ impl Session {
                 if self.stopped.is_none() {
                     self.stopped = Some(at);
                     out.push(Carrier::StopSequence);
+                    // The busted cops leave with the Stop, the pursued at
+                    // the end row (MRO row 31558: field 14 `0`, `15 m1`,
+                    // `14 m0`, `0 m3`, `46 m1` for 1694; drag ep3 rows
+                    // 66264/66279).
+                    let cops: Vec<u16> = self
+                        .lists
+                        .iter()
+                        .filter(|&(&p, &l)| p != self.pursued && l == List::Busted)
+                        .map(|(&p, _)| p)
+                        .collect();
+                    for cop in cops {
+                        self.leave(cop, false, out);
+                    }
+                    self.count_cops(out);
                 }
             }
             Output::Deleted => self.end_row(out),
@@ -608,6 +761,158 @@ impl Session {
         if self.sequence {
             out.push(Carrier::Delete(Ghost::BustedSequence));
         }
+        // Every participant leaves the outcome state for the final one and
+        // the mode: each cop also leaves the TargetVisibility map and the
+        // final list; the pursued stays in the final list; then
+        // GameModeRoot method 1 (medium-long row 25508: `21 m1`, `14 m0`,
+        // `0 m3`, `46 m1` per cop, `21 m1`, `14 m0` for the pursued, `0
+        // m1`; MRO rows 28206/28212, the cop's `14 m1` one frame later).
+        let cops: Vec<u16> = self
+            .lists
+            .iter()
+            .filter(|&(&p, &l)| p != self.pursued && l != List::Final)
+            .map(|(&p, _)| p)
+            .collect();
+        for cop in cops {
+            self.leave(cop, true, out);
+        }
+        if let Some(list) = self.lists.get(&self.pursued).copied()
+            && list != List::Final
+        {
+            out.extend([
+                Carrier::List {
+                    list,
+                    add: false,
+                    participant: self.pursued,
+                },
+                Carrier::List {
+                    list: List::Final,
+                    add: true,
+                    participant: self.pursued,
+                },
+                Carrier::Root {
+                    method: ROOT_REMOVE,
+                    participant: Some(self.pursued),
+                },
+            ]);
+            self.lists.insert(self.pursued, List::Final);
+        }
+        out.push(Carrier::Root {
+            method: ROOT_END,
+            participant: None,
+        });
+        // The end row's Chase `{0, 0, false}` carries the count.
+        self.chase_count = 0;
+    }
+
+    /// Move every participant of the `from` list to `to`: one removal and
+    /// one add per participant, as the state's walk over its participant
+    /// set sends them (TRACED: 0x14465d440 and 0x14465d370 walk an rb-tree
+    /// set whose key is the participant object's pointer, `cmp [node +
+    /// 0x20], r8; jb` in its find 0x14402a550, so the official order is the
+    /// host's heap order, which no capture holds; here CONSTRUCTED,
+    /// ascending participant ID). The pursued entering the cooldown list
+    /// starts the cooldown timer (`length`) and leaving it stops it, each
+    /// right after the pursued's own call (OBSERVED in every walk of the
+    /// six official timelines; the cooldown prefab's SyncedTimer #15).
+    fn walk(&mut self, from: List, to: List, length: f32, out: &mut Vec<Carrier>) {
+        let members: Vec<u16> = self
+            .lists
+            .iter()
+            .filter(|&(_, &l)| l == from)
+            .map(|(&p, _)| p)
+            .collect();
+        for participant in members {
+            out.push(Carrier::List {
+                list: from,
+                add: false,
+                participant,
+            });
+            if participant == self.pursued && from == List::Cooldown {
+                out.push(Carrier::Timer(None));
+            }
+            out.push(Carrier::List {
+                list: to,
+                add: true,
+                participant,
+            });
+            if participant == self.pursued && to == List::Cooldown {
+                out.push(Carrier::Timer(Some(length.to_bits())));
+            }
+            self.lists.insert(participant, to);
+        }
+    }
+
+    /// A cop leaves its state for the final state's list, the mode's
+    /// participants and the TargetVisibility map (a ChaseInterface drop,
+    /// drag ep4 row 76509: `1 m1`, `14 m0`, `0 m3`, `46 m1`); `gone` when
+    /// the participant itself goes, which also takes it out of the final
+    /// list (`14 m1`: drag ep4 rows 77792, 144429; Manu rows 13939/13945
+    /// for a cop in the cooldown list). A cop already in the final list
+    /// only leaves it when gone.
+    fn leave(&mut self, cop: u16, gone: bool, out: &mut Vec<Carrier>) {
+        match self.lists.get(&cop).copied() {
+            None => return,
+            Some(List::Final) => {}
+            Some(list) => {
+                out.extend([
+                    Carrier::List {
+                        list,
+                        add: false,
+                        participant: cop,
+                    },
+                    Carrier::List {
+                        list: List::Final,
+                        add: true,
+                        participant: cop,
+                    },
+                    Carrier::Root {
+                        method: ROOT_REMOVE,
+                        participant: Some(cop),
+                    },
+                    Carrier::Listed {
+                        add: false,
+                        participant: cop,
+                    },
+                ]);
+                self.lists.insert(cop, List::Final);
+            }
+        }
+        if gone {
+            out.push(Carrier::List {
+                list: List::Final,
+                add: false,
+                participant: cop,
+            });
+            self.lists.remove(&cop);
+        }
+    }
+
+    /// Field 14's value when the number of cops in the mode's states (the
+    /// final state's left out) changed: OBSERVED in every value-only Chase
+    /// update of the six official timelines (Manu 235.095 `2` with the join
+    /// of 40, 239.389 `1` with the drop of 24; MRO 620.948 `0` as the busted
+    /// cop leaves; E1026 462.793 `2`), the creation's `1` naming one cop.
+    fn count_cops(&mut self, out: &mut Vec<Carrier>) {
+        let n = self
+            .lists
+            .iter()
+            .filter(|&(&p, &l)| p != self.pursued && l != List::Final)
+            .count();
+        let n = u8::try_from(n).unwrap_or(u8::MAX);
+        if n != self.chase_count && !self.ending_sent {
+            self.chase_count = n;
+            out.push(Carrier::ChaseCount(n));
+        }
+    }
+
+    /// The cops in the mode's state lists, the final state's included.
+    pub fn listed_cops(&self) -> BTreeSet<u16> {
+        self.lists
+            .keys()
+            .copied()
+            .filter(|&p| p != self.pursued)
+            .collect()
     }
     /// The pursuit ended busted (its lock lives until the end row).
     fn busted(&self) -> bool {
@@ -684,6 +989,17 @@ impl Session {
                     return Ok(Taken::Ignored);
                 }
                 self.mode_deleted = true;
+                // GameModeRoot method 7 answers the client's call before
+                // the deletion (MRO rows 28212/28217, Manu 15249/15255,
+                // E1026 9993/9998: one host frame before it; here in the
+                // deletion's frame, ahead of it).
+                frame.carriers.push((
+                    at,
+                    Carrier::Root {
+                        method: ROOT_RELEASE,
+                        participant: None,
+                    },
+                ));
                 frame.carriers.extend(
                     [Ghost::Mode, Ghost::Vfx, Ghost::Stats].map(|g| (at, Carrier::Delete(g))),
                 );
@@ -779,15 +1095,28 @@ impl Session {
     /// read. Call it after the frame at `now` (the clock
     /// never runs backwards). A cop neither seeing nor hidden changes
     /// nothing.
+    ///
+    /// A cop in one of the mode's state lists that goes also leaves them
+    /// ([`Self::leave`]): its list, the mode's participants and the
+    /// TargetVisibility map, then the final list (drag ep4 row 144429 for
+    /// 5981, Manu rows 13939/13945 for 37 in the cooldown, and a cop the
+    /// ChaseInterface dropped, already in the final list, leaves that list
+    /// alone: drag ep4 row 77792 for 4046), with field 14's count.
     pub fn remove_cop(&mut self, now: f64, cop: u16) -> Result<Frame, Refused> {
         if self.mode_deleted {
             return Err(Refused::Ended);
         }
         let mut next = self.clone();
+        let mut frame = Frame::default();
         next.hidden_map.remove(&cop);
         let (outputs, _) = next.host.report(now, Report::CopRemoved(cop))?;
-        let mut frame = Frame::default();
         next.mapped(now, outputs, &mut frame);
+        let mut carriers = Vec::new();
+        next.leave(cop, true, &mut carriers);
+        next.count_cops(&mut carriers);
+        frame
+            .carriers
+            .extend(carriers.into_iter().map(|c| (now, c)));
         *self = next;
         Ok(frame)
     }
@@ -863,8 +1192,8 @@ impl Session {
     /// and the same list calls and `[3]` at medium-long rows 22060, 114776,
     /// 139095 (two cops) and 140386. None of the six owes CopJoin (no
     /// action-3 fine in the join's frame or the next, OBSERVED; the
-    /// cooldown takes no fine, `host` docs). The Chase value change is NOT
-    /// MODELLED (the Chase value 2 above).
+    /// cooldown takes no fine, `host` docs). The join's list calls and field
+    /// 14's count go first (lane-wire, module docs).
     pub fn join_cop(&mut self, now: f64, cop: u16) -> Result<Frame, Refused> {
         if self.mode_deleted {
             return Err(Refused::Ended);
@@ -888,6 +1217,44 @@ impl Session {
         // The host's TargetVisibility method 0 at the join (drag ep4 4355,
         // row 75591): the map takes the cop (module docs of `host`).
         self.host.list(cop)?;
+        // The join's list calls (every one of the 36 official host joins):
+        // GameModeRoot method 2, the escape list's add and the host's
+        // TargetVisibility method 0 (drag ep4 row 75591); in a cooldown
+        // the escape list hands it on to the cooldown's at once (Manu row
+        // 40983, medium-long rows 22060, 114776, 139095, 140386).
+        let mut calls = vec![
+            Carrier::Root {
+                method: ROOT_ADD,
+                participant: Some(cop),
+            },
+            Carrier::List {
+                list: List::Escape,
+                add: true,
+                participant: cop,
+            },
+            Carrier::Listed {
+                add: true,
+                participant: cop,
+            },
+        ];
+        self.lists.insert(cop, List::Escape);
+        if cooling {
+            calls.extend([
+                Carrier::List {
+                    list: List::Escape,
+                    add: false,
+                    participant: cop,
+                },
+                Carrier::List {
+                    list: List::Cooldown,
+                    add: true,
+                    participant: cop,
+                },
+            ]);
+            self.lists.insert(cop, List::Cooldown);
+        }
+        self.count_cops(&mut calls);
+        frame.carriers.extend(calls.into_iter().map(|c| (now, c)));
         if cooling {
             self.hidden_map.insert(cop);
             frame.carriers.push((now, Carrier::CopMap(Vec::new())));
@@ -935,7 +1302,20 @@ impl Session {
     /// goes out without it. The remaining cops' distances set the next
     /// fines' near/far uplift ([`Pursuit::set_cop_distances`], TRACED
     /// 0x144605cf0 on the pursuit's own cop list, INFERRED to be the
-    /// CopMap's cops). Outside spotted and active nothing is chased.
+    /// CopMap's cops).
+    ///
+    /// The drop-off runs in a cooldown too, on the cops the cooldown hid
+    /// (lane-wire): its caller, the ChaseInterface update 0x14460e500,
+    /// runs 0x144617a50 for every chase entity with a target (`[rbx +
+    /// 0x328]`, 0x14460e651) and reads no game-mode state; the cooldown's
+    /// walk moves the mode's state lists, not the ChaseInterface's cops.
+    /// OBSERVED: drops in a cooldown with the drop's list calls from the
+    /// cooldown list (`18 m1`, `14 m0`, `0 m3`, `46 m1`, no `14 m1`) and
+    /// field 14's count: E1026 ep3 1214 at +22.498, MRO ep3 1106 at
+    /// +286.908, Manu 19 at 796.786, medium-long 941 at 219.287, 7883 at
+    /// 2493.415 and 14 at 2498.916; such a cop is not on the re-spot's map.
+    /// Before lane-wire the drop-off restarted at every cooldown. Outside
+    /// spotted, active and the cooldown nothing is chased.
     pub fn chase_frame(
         &mut self,
         now: f64,
@@ -945,15 +1325,24 @@ impl Session {
             return Err(Refused::Ended);
         }
         let mut frame = self.frame(now, &[])?;
-        if !matches!(self.state(), State::Spotted | State::Active) || self.chasing.is_empty() {
+        let cooling = self.state() == State::Cooldown;
+        let members = if cooling {
+            self.hidden_map.clone()
+        } else {
+            self.chasing.clone()
+        };
+        if !matches!(
+            self.state(),
+            State::Spotted | State::Active | State::Cooldown
+        ) || members.is_empty()
+        {
             self.chase = Chase::default();
             return Ok(frame);
         }
         let pursuit = self.host.pursuit();
         let heat = pursuit.heat();
         let limit = chase::cop_limit(&pursuit.rules, heat);
-        let cops: BTreeMap<u16, Option<f32>> = self
-            .chasing
+        let cops: BTreeMap<u16, Option<f32>> = members
             .iter()
             .map(|&c| (c, distances.get(&c).copied().filter(|d| d.is_finite())))
             .collect();
@@ -961,7 +1350,11 @@ impl Session {
         let dropped = next.chase.frame(now, heat, limit, &cops);
         for &cop in &dropped {
             let (outputs, _) = next.host.report(now, Report::CopRemoved(cop))?;
-            next.chasing.remove(&cop);
+            if cooling {
+                next.hidden_map.remove(&cop);
+            } else {
+                next.chasing.remove(&cop);
+            }
             next.left.insert(cop);
             frame.left.push(cop);
             next.mapped(now, outputs, &mut frame);
@@ -969,6 +1362,16 @@ impl Session {
         if !dropped.is_empty() && matches!(next.state(), State::Spotted | State::Active) {
             frame.carriers.push((now, Carrier::CopMap(next.cop_map())));
         }
+        // The drop's list calls: out of the escape list into the final
+        // state's, out of the mode and the TargetVisibility map (drag ep4
+        // rows 76509, 78254, 87847 two cops; Manu 239.389 with field 14's
+        // count).
+        let mut calls = Vec::new();
+        for &cop in &dropped {
+            next.leave(cop, false, &mut calls);
+        }
+        next.count_cops(&mut calls);
+        frame.carriers.extend(calls.into_iter().map(|c| (now, c)));
         let kept: Vec<f32> = next
             .chasing
             .iter()

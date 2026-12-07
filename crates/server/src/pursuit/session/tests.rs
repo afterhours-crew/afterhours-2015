@@ -104,6 +104,53 @@ fn logic(ghost: Ghost, entity: u8, events: &[u32]) -> Carrier {
     }
 }
 
+fn list(list: List, add: bool, participant: u16) -> Carrier {
+    Carrier::List {
+        list,
+        add,
+        participant,
+    }
+}
+fn root(method: u8, participant: Option<u16>) -> Carrier {
+    Carrier::Root {
+        method,
+        participant,
+    }
+}
+fn listed(add: bool, participant: u16) -> Carrier {
+    Carrier::Listed { add, participant }
+}
+/// A join's list calls (drag ep4 row 75591: `0 m2`, `1 m0`, `46 m0`).
+fn joined(cop: u16) -> Vec<Carrier> {
+    vec![
+        root(ROOT_ADD, Some(cop)),
+        list(List::Escape, true, cop),
+        listed(true, cop),
+    ]
+}
+/// A walk's pair for one participant.
+fn moved(from: List, to: List, participant: u16) -> Vec<Carrier> {
+    vec![list(from, false, participant), list(to, true, participant)]
+}
+/// The list calls among `carriers` (lists, root, the host's
+/// TargetVisibility calls, the timer and field 14's count).
+fn list_calls(carriers: &[Carrier]) -> Vec<Carrier> {
+    carriers
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                Carrier::List { .. }
+                    | Carrier::Root { .. }
+                    | Carrier::Listed { .. }
+                    | Carrier::Timer(_)
+                    | Carrier::ChaseCount(_)
+            )
+        })
+        .cloned()
+        .collect()
+}
+
 /// The carriers decided at `t` (within half a frame).
 fn at(carriers: &[(f64, Carrier)], t: f64) -> Vec<Carrier> {
     carriers
@@ -260,33 +307,43 @@ fn cooldown_and_respot_send_the_official_rows() {
     let t = first(&carriers, &cooling);
     assert!((t - 50.7).abs() <= 0.3, "{t}");
     let row = at(&carriers, t);
+    // Drag ep2 row 44062: `1 m1 [401]`, `18 m0 [401]`, selector 20 method
+    // 0 `(12371.866, 10.0)`, `1 m1 [2257]`, `18 m0 [2257]` (the walk's
+    // order is the host's heap order; here ascending IDs, which is the
+    // official order in this row).
+    let mut expected = vec![
+        logic(Ghost::Stats, 1, &[8]),
+        cooling,
+        Carrier::CopMap(vec![]),
+    ];
+    expected.extend(moved(List::Escape, List::Cooldown, 401));
+    expected.push(Carrier::Timer(Some(10.0f32.to_bits())));
+    expected.extend(moved(List::Escape, List::Cooldown, 2257));
     assert_eq!(
         row.iter()
             .filter(|c| !matches!(c, Carrier::Fine { .. }))
             .cloned()
             .collect::<Vec<_>>(),
-        vec![
-            logic(Ghost::Stats, 1, &[8]),
-            cooling,
-            Carrier::CopMap(vec![])
-        ]
+        expected
     );
     let respot = logic(Ghost::Mode, 1, &[54, 56, 57]);
     let t = first(&carriers, &respot);
     assert!(t < 51.985 + 0.5 && (t - 52.202).abs() <= 0.3, "{t}");
     // Drag ep2 rows 44145 and 44151 (+0.099): the escape state's `[3]`
-    // for each of the two members.
-    assert_eq!(
-        at(&carriers, t),
-        vec![
-            logic(Ghost::Stats, 1, &[10]),
-            respot,
-            logic(Ghost::Mode, 4, &[8]),
-            Carrier::CopMap(vec![2257, 401]),
-            logic(Ghost::Mode, 1, &[3]),
-            logic(Ghost::Mode, 1, &[3]),
-        ]
-    );
+    // for each of the two members; row 44156 (+0.201): `18 m1 [401]`,
+    // selector 20 method 1, `1 m0 [401]`, `18 m1 [2257]`, `1 m0 [2257]`.
+    let mut expected = vec![
+        logic(Ghost::Stats, 1, &[10]),
+        respot,
+        logic(Ghost::Mode, 4, &[8]),
+        Carrier::CopMap(vec![2257, 401]),
+        list(List::Cooldown, false, 401),
+        Carrier::Timer(None),
+        list(List::Escape, true, 401),
+    ];
+    expected.extend(moved(List::Cooldown, List::Escape, 2257));
+    expected.extend([logic(Ghost::Mode, 1, &[3]), logic(Ghost::Mode, 1, &[3])]);
+    assert_eq!(at(&carriers, t), expected);
 }
 
 /// The re-spot's inputs of drag ep2 with a second cop: 2257 is the
@@ -331,12 +388,18 @@ fn a_cop_joining_in_the_cooldown_is_on_the_respots_cop_map() {
     let t = first(&carriers, &logic(Ghost::Mode, 1, &[47, 48, 50]));
     assert!((t - 50.7).abs() <= 0.3, "{t}");
     let frame = s.join_cop(51.1, 3000).unwrap();
+    // Manu row 40983: `0 m2`, `1 m0`, `46 m0`, `1 m1`, `18 m0`, field 14's
+    // count, field 50 `[]`, `[3]` (medium-long row 22060 the same calls).
+    let mut expected = joined(3000);
+    expected.extend(moved(List::Escape, List::Cooldown, 3000));
+    expected.extend([
+        Carrier::ChaseCount(2),
+        Carrier::CopMap(vec![]),
+        logic(Ghost::Mode, 1, &[3]),
+    ]);
     assert_eq!(
         frame.carriers,
-        vec![
-            (51.1, Carrier::CopMap(vec![])),
-            (51.1, logic(Ghost::Mode, 1, &[3])),
-        ]
+        expected.into_iter().map(|c| (51.1, c)).collect::<Vec<_>>()
     );
     assert!(!frame.cop_join);
     assert_eq!(s.hidden_map(), &BTreeSet::from([2257, 3000]));
@@ -482,7 +545,20 @@ fn a_cop_retired_in_the_cooldown_is_not_on_the_respots_cop_map() {
     assert!((t - 50.7).abs() <= 0.3, "{t}");
     assert_eq!(s.hidden_map(), &BTreeSet::from([2257, 3000]));
     let removed = s.remove_cop(51.05, 3000).unwrap();
-    assert!(removed.carriers.is_empty(), "{:?}", removed.carriers);
+    // Manu rows 13939/13945 (cop 37 in the cooldown list): `18 m1`, `14
+    // m0`, then `0 m3`, `46 m1`, `14 m1` (one frame later there, here in
+    // one), and field 14's count.
+    let mut expected = moved(List::Cooldown, List::Final, 3000);
+    expected.extend([
+        root(ROOT_REMOVE, Some(3000)),
+        listed(false, 3000),
+        list(List::Final, false, 3000),
+        Carrier::ChaseCount(1),
+    ]);
+    assert_eq!(
+        removed.carriers,
+        expected.into_iter().map(|c| (51.05, c)).collect::<Vec<_>>()
+    );
     assert_eq!(s.hidden_map(), &BTreeSet::from([2257]));
     let (carriers, ..) = run(&mut s, 51.1, 53.0, &inputs[6..]);
     let respot = logic(Ghost::Mode, 1, &[54, 56, 57]);
@@ -498,6 +574,52 @@ fn a_cop_retired_in_the_cooldown_is_not_on_the_respots_cop_map() {
         .collect();
     assert_eq!(maps.len(), 1, "{maps:?}");
     assert_eq!(s.chasing(), &BTreeSet::from([2257]));
+}
+
+/// lane-wire: the ChaseInterface drop-off runs in the cooldown on the
+/// cops the cooldown hid (its caller 0x14460e500 reads no game-mode
+/// state): a hidden cop past the keep radius while another remains leaves
+/// the cooldown list, the mode and the TargetVisibility map (E1026 ep3
+/// row 24220, 1214 2.9 s into the cooldown: `18 m1`, `14 m0`, `0 m3`, `46
+/// m1`, field 14 `1`), and the re-spot leaves it off the CopMap. The old
+/// code chased nothing in a cooldown.
+#[test]
+fn the_chase_interface_drops_a_hidden_cop_in_the_cooldown() {
+    let (mut s, _) = start(
+        401,
+        2257,
+        range(0, 4),
+        &[(Action::ExcessiveSpeeding, 195)],
+        None,
+    );
+    let inputs = two_cop_inputs(2257);
+    run(&mut s, 0.1, 8.9, &inputs[..1]);
+    s.decide(8.902, |p, now| {
+        p.activate(now, Activation::IgnoredSurrender)
+    })
+    .unwrap();
+    run(&mut s, 9.0, 9.9, &[]);
+    s.join_cop(10.0, 3000).unwrap();
+    let (carriers, ..) = run(&mut s, 10.1, 51.0, &inputs[1..4]);
+    first(&carriers, &logic(Ghost::Mode, 1, &[47, 48, 50]));
+    assert_eq!(s.hidden_map(), &BTreeSet::from([2257, 3000]));
+    let frame = s
+        .chase_frame(51.05, &BTreeMap::from([(2257, 50.0), (3000, 900.0)]))
+        .unwrap();
+    assert_eq!(frame.left, [3000]);
+    let mut expected = moved(List::Cooldown, List::Final, 3000);
+    expected.extend([
+        root(ROOT_REMOVE, Some(3000)),
+        listed(false, 3000),
+        Carrier::ChaseCount(1),
+    ]);
+    let calls: Vec<Carrier> = frame.carriers.into_iter().map(|(_, c)| c).collect();
+    assert_eq!(list_calls(&calls), expected);
+    assert!(!calls.iter().any(|c| matches!(c, Carrier::CopMap(_))));
+    assert_eq!(s.hidden_map(), &BTreeSet::from([2257]));
+    let (carriers, ..) = run(&mut s, 51.1, 53.0, &inputs[4..]);
+    let t = first(&carriers, &logic(Ghost::Mode, 1, &[54, 56, 57]));
+    assert!(at(&carriers, t).contains(&Carrier::CopMap(vec![2257, 401])));
 }
 
 /// The official evidence of the rule above: in every pursuit-sight
@@ -587,12 +709,37 @@ fn escape_sends_code_3_the_end_row_and_deletes_on_the_client_call() {
     let code = logic(Ghost::Mode, 5, &[3]);
     let t = first(&carriers, &code);
     assert!((t - 29.004).abs() <= 0.3, "{t}");
-    assert_eq!(
-        at(&carriers, t),
-        vec![code, Carrier::Delete(Ghost::RoadblockCollision)]
-    );
+    // Row 154408: code 3 and the walk into the evaded list, the timer
+    // stopped at the pursued's exit (`18 m1 [6866]`, `21 m0 [6866]`, `18 m1
+    // [377]`, selector 20 method 1, `21 m0 [377]`; here ascending IDs).
+    let mut expected = vec![code];
+    expected.extend([
+        list(List::Cooldown, false, 377),
+        Carrier::Timer(None),
+        list(List::Evaded, true, 377),
+    ]);
+    expected.extend(moved(List::Cooldown, List::Evaded, 6866));
+    expected.push(Carrier::Delete(Ghost::RoadblockCollision));
+    assert_eq!(at(&carriers, t), expected);
     let end = first(&carriers, &Carrier::Delete(Ghost::IllegalActivity));
     assert!((end - t - 3.6).abs() <= 0.11, "{end}");
+    // The end row's list calls (row 154615): the cop leaves the evaded
+    // list, the mode and the TargetVisibility map (`21 m1`, `14 m0`, `0
+    // m3`, `46 m1`; its `14 m1` one frame later there), the pursued the
+    // evaded list and the mode (`21 m1`, `14 m0`, `0 m3`), then `0 m1`.
+    let mut calls = moved(List::Evaded, List::Final, 6866);
+    calls.extend([
+        root(ROOT_REMOVE, Some(6866)),
+        listed(false, 6866),
+        list(List::Final, false, 6866),
+    ]);
+    calls.extend(moved(List::Evaded, List::Final, 377));
+    calls.extend([
+        root(ROOT_REMOVE, Some(377)),
+        root(ROOT_END, None),
+        root(ROOT_RELEASE, None),
+    ]);
+    assert_eq!(list_calls(&at(&carriers, end)), calls);
     // The cooldown at 9.2 (0.1 s frames, `host` docs) puts the end row due
     // at 32.8, so it goes with the client's call at 32.841, before its
     // deletions.
@@ -611,9 +758,15 @@ fn escape_sends_code_3_the_end_row_and_deletes_on_the_client_call() {
             Carrier::Delete(Ghost::IllegalActivity),
         ]
     );
+    let last = at(&carriers, 32.841);
     assert_eq!(
-        at(&carriers, 32.841)[3..],
-        [Ghost::Mode, Ghost::Vfx, Ghost::Stats].map(Carrier::Delete)
+        last[last.len() - 4..],
+        [
+            root(ROOT_RELEASE, None),
+            Carrier::Delete(Ghost::Mode),
+            Carrier::Delete(Ghost::Vfx),
+            Carrier::Delete(Ghost::Stats)
+        ]
     );
     assert!(s.finished());
     assert_eq!(results.len(), 1);
@@ -654,17 +807,20 @@ fn surrender_request_sends_code_2_and_deletes_on_the_client_call() {
     let code = logic(Ghost::Mode, 5, &[2]);
     let t = first(&carriers, &code);
     assert!((t - 2.297).abs() <= 0.3, "{t}");
-    assert_eq!(
-        at(&carriers, t),
-        vec![
-            code,
-            Carrier::Bool {
-                field: 10,
-                value: false
-            },
-            Carrier::Delete(Ghost::RoadblockCollision)
-        ]
-    );
+    // E1026 row 15443: code 2 and the walk into the surrendered list (`1
+    // m1`, `29 m0` per participant).
+    let mut expected = vec![code];
+    expected.extend(moved(List::Escape, List::Surrendered, 1650));
+    expected.extend(moved(List::Escape, List::Surrendered, 2240));
+    expected.extend([
+        Carrier::Bool {
+            field: 10,
+            value: false,
+        },
+        Carrier::CopMap(vec![]),
+        Carrier::Delete(Ghost::RoadblockCollision),
+    ]);
+    assert_eq!(at(&carriers, t), expected);
     let end = first(&carriers, &Carrier::Delete(Ghost::IllegalActivity));
     assert!((end - t - 1.0).abs() <= 0.11, "{end}");
     assert_eq!(first(&carriers, &Carrier::Delete(Ghost::Mode)), 3.318);
@@ -700,6 +856,11 @@ fn bust_sends_the_result_sequence_and_the_withdrawal() {
             .collect::<Vec<_>>(),
         vec![
             logic(Ghost::Mode, 5, &[1]),
+            // Row 30927: `1 m1`, `15 m0` per participant.
+            list(List::Escape, false, 377),
+            list(List::Busted, true, 377),
+            list(List::Escape, false, 1694),
+            list(List::Busted, true, 1694),
             logic(Ghost::Mode, 2, &[22]),
             Carrier::CopMap(vec![]),
             // The busted state's input lock (police-r11; MRO ghost 3091).
@@ -730,10 +891,16 @@ fn bust_sends_the_result_sequence_and_the_withdrawal() {
     let t2 = first(&carriers, &Carrier::ResultTag { words, tag: 2 });
     let t4 = first(&carriers, &Carrier::ResultTag { words, tag: 4 });
     assert!((t2 - 35.502).abs() <= 0.11 && (t4 - 41.497).abs() <= 0.11);
-    assert_eq!(
-        exactly(t4),
-        [Carrier::ResultTag { words, tag: 4 }, Carrier::StopSequence]
-    );
+    // Row 31558: tag 4, the Stop, and the busted cop leaving (field 14
+    // `0`, `15 m1`, `14 m0`, `0 m3`, `46 m1`).
+    let mut expected = vec![Carrier::ResultTag { words, tag: 4 }, Carrier::StopSequence];
+    expected.extend(moved(List::Busted, List::Final, 1694));
+    expected.extend([
+        root(ROOT_REMOVE, Some(1694)),
+        listed(false, 1694),
+        Carrier::ChaseCount(0),
+    ]);
+    assert_eq!(exactly(t4), expected);
     let end = first(&carriers, &Carrier::Delete(Ghost::IllegalActivity));
     assert_eq!(end, 41.539);
     assert_eq!(
@@ -752,6 +919,12 @@ fn bust_sends_the_result_sequence_and_the_withdrawal() {
             // MRO row 31569: `[2921 plb, 3090 goal, 3091 lock, 3092 seq]`.
             Carrier::Delete(Ghost::Lock),
             Carrier::Delete(Ghost::BustedSequence),
+            // `15 m1 [377]`, `14 m0 [377]`, `0 m1`; `0 m7` in that row
+            // too (here with the deletion on the client's call).
+            list(List::Busted, false, 377),
+            list(List::Final, true, 377),
+            root(ROOT_REMOVE, Some(377)),
+            root(ROOT_END, None),
         ]
     );
     assert_eq!(first(&carriers, &Carrier::Delete(Ghost::Mode)), 41.744);
@@ -813,6 +986,67 @@ fn inputs_map_to_reports_or_are_refused_singly() {
     // is charged.
     assert_eq!(fines, vec![(4, 150), (7, 75), (8, 25), (15, 100), (8, 25)]);
     assert_eq!(s.frame(0.9, &[]).unwrap_err(), Refused::Time);
+}
+
+/// lane-wire: a surrender after the prompt closes it (field 9 false) and
+/// hides the CopMap with field 10 false in the code-2 row (E1026 ep4 row
+/// 15443 +2.297: `CopMap []`, 9 false, 10 false; drag 2091 row 39829),
+/// and the walk moves both participants into the surrendered list (`1
+/// m1`, `29 m0`). The old code sent field 10 alone.
+#[test]
+fn a_surrender_after_the_prompt_closes_it_and_hides_the_cop_map() {
+    let prompt = crate::pursuit::tests::prompt_rules();
+    let (mut s, _) = start(2240, 1650, range(0, 4), &[], None);
+    let mut shown = None;
+    for tick in 1..=100 {
+        let now = f64::from(tick) / 10.0;
+        s.frame(now, &[]).unwrap();
+        let frame = s.prompt(now, Some(10.0), &prompt).unwrap();
+        if frame.carriers.iter().any(|(_, c)| {
+            *c == Carrier::Bool {
+                field: 9,
+                value: true,
+            }
+        }) {
+            shown = Some(now);
+            break;
+        }
+    }
+    let shown = shown.expect("the prompt shows");
+    let at_t = shown + 0.5;
+    let frame = s
+        .frame(
+            at_t,
+            &[(
+                at_t,
+                ClientInput::Logic {
+                    entity: SURRENDER_ENTITY,
+                    event: SURRENDER_EVENT,
+                },
+            )],
+        )
+        .unwrap();
+    let carriers: Vec<Carrier> = frame.carriers.into_iter().map(|(_, c)| c).collect();
+    let code = carriers
+        .iter()
+        .position(|c| *c == logic(Ghost::Mode, 5, &[2]))
+        .expect("code 2");
+    let mut expected = vec![logic(Ghost::Mode, 5, &[2])];
+    expected.extend(moved(List::Escape, List::Surrendered, 1650));
+    expected.extend(moved(List::Escape, List::Surrendered, 2240));
+    expected.extend([
+        Carrier::Bool {
+            field: 9,
+            value: false,
+        },
+        Carrier::Bool {
+            field: 10,
+            value: false,
+        },
+        Carrier::CopMap(vec![]),
+        Carrier::Delete(Ghost::RoadblockCollision),
+    ]);
+    assert_eq!(carriers[code..code + expected.len()], expected[..]);
 }
 
 /// A pursuit created inactive activates through the traced surrender
@@ -903,12 +1137,17 @@ fn a_sighting_in_the_pursuit_joins_its_cop_to_the_cop_map() {
     assert_eq!(s.pursuit().heat(), 2);
     run(&mut s, 8.4, 18.8, &[]);
     let frame = s.join_cop(18.9, 4355).unwrap();
+    // Row 75591 +19.091: `0 m2`, `1 m0`, `46 m0` naming 4355; field 14's
+    // count 2 (Manu 235.095, E1026 462.793 with their second cop).
+    let mut expected = joined(4355);
+    expected.extend([
+        Carrier::ChaseCount(2),
+        Carrier::CopMap(vec![4046, 4355, 401]),
+        logic(Ghost::Mode, 1, &[3]),
+    ]);
     assert_eq!(
         frame.carriers,
-        vec![
-            (18.9, Carrier::CopMap(vec![4046, 4355, 401])),
-            (18.9, logic(Ghost::Mode, 1, &[3])),
-        ]
+        expected.into_iter().map(|c| (18.9, c)).collect::<Vec<_>>()
     );
     assert!(!frame.cop_join);
     assert_eq!(s.chasing(), &BTreeSet::from([4046, 4355]));
@@ -932,12 +1171,15 @@ fn a_join_below_the_cop_limit_owes_the_cop_join_fine() {
     assert_eq!(s.pursuit().heat(), 4);
     let frame = s.join_cop(8.5, 5698).unwrap();
     assert!(frame.cop_join);
+    let mut expected = joined(5698);
+    expected.extend([
+        Carrier::ChaseCount(2),
+        Carrier::CopMap(vec![4046, 5698, 401]),
+        logic(Ghost::Mode, 1, &[3]),
+    ]);
     assert_eq!(
         frame.carriers,
-        vec![
-            (8.5, Carrier::CopMap(vec![4046, 5698, 401])),
-            (8.5, logic(Ghost::Mode, 1, &[3])),
-        ]
+        expected.into_iter().map(|c| (8.5, c)).collect::<Vec<_>>()
     );
     let frame = s.join_cop(8.6, 6586).unwrap();
     assert!(!frame.cop_join);
@@ -999,11 +1241,35 @@ fn the_chase_interface_drops_the_excess_cop_and_the_hidden_time_starts() {
     let map = Carrier::CopMap(vec![4355, 401]);
     let t = first(&carriers, &map);
     assert!((t - 20.9).abs() < 1e-6, "{t}");
+    // The drop's list calls (drag ep4 row 76509 for 4046: `1 m1`, `14 m0`,
+    // `0 m3`, `46 m1`) and field 14's count (Manu 239.389 `1`).
+    let mut expected = moved(List::Escape, List::Final, 4046);
+    expected.extend([
+        root(ROOT_REMOVE, Some(4046)),
+        listed(false, 4046),
+        Carrier::ChaseCount(1),
+    ]);
+    assert_eq!(list_calls(&at(&carriers, t)), expected);
     assert!(!s.host().seeing().contains(&4046));
     let cooling = logic(Ghost::Mode, 1, &[47, 48, 50]);
     let t = first(&carriers, &cooling);
     assert!((t - 25.0).abs() < 1e-6, "{t}");
     assert!(s.chasing().is_empty());
+    // The dropped cop's vehicle goes later: it leaves the final list
+    // only (drag ep4 row 77792, `14 m1` for 4046 24.4 s after its drop),
+    // and field 14's count is unchanged.
+    let gone = s.remove_cop(30.1, 4046).unwrap();
+    assert_eq!(
+        list_calls(
+            &gone
+                .carriers
+                .into_iter()
+                .map(|(_, c)| c)
+                .collect::<Vec<_>>()
+        ),
+        [list(List::Final, false, 4046)]
+    );
+    assert!(!s.listed_cops().contains(&4046));
 }
 
 /// The chasing cops' distances set the uplift of the next fines (TRACED
@@ -1019,7 +1285,8 @@ fn the_chasing_cops_distances_uplift_the_fines() {
         Some(Activation::NoSurrender),
     );
     run(&mut s, 0.1, 1.0, &vis(&[(0.043, true, 4046)]));
-    assert_eq!(s.join_cop(1.1, 4355).unwrap().carriers.len(), 2);
+    // The join's three list calls, field 14's count, field 50 and `[3]`.
+    assert_eq!(s.join_cop(1.1, 4355).unwrap().carriers.len(), 6);
     s.chase_frame(1.2, &BTreeMap::from([(4046, 3.0), (4355, 12.0)]))
         .unwrap();
     let smash = |s: &mut Session, t: f64| {

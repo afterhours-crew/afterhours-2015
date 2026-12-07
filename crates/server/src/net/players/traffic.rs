@@ -48,10 +48,28 @@ pub(super) fn ai_entries(
     // Manager RPCs reference newly created ghosts. queue_replication_after
     // orders them after all preceding creation sections; deletions likewise
     // follow the relation-clearing updates instead of preceding them on wire.
+    // A frame carries at most `CHUNKS_PER_FRAME` calls (the session refuses
+    // more and closes the world), so a longer run of calls goes in
+    // consecutive entries, in order, the deletions with the last (a
+    // pursuit re-spot with three cops sends 17: lane-wire run-w1; the
+    // official host spreads such a walk over two or three frames, drag ep2
+    // rows 44145-44156).
     if !calls.is_empty() || !deleted.is_empty() {
-        let mut section = returning::empty_section();
-        section.deleted = deleted;
-        entries.push((section, calls));
+        let mut groups: Vec<Vec<nfs_world::participants::HostRpc>> = calls
+            .chunks(nfs_world::frame::CHUNKS_PER_FRAME)
+            .map(<[_]>::to_vec)
+            .collect();
+        if groups.is_empty() {
+            groups.push(Vec::new());
+        }
+        let last = groups.len() - 1;
+        for (n, group) in groups.into_iter().enumerate() {
+            let mut section = returning::empty_section();
+            if n == last {
+                section.deleted = deleted.clone();
+            }
+            entries.push((section, group));
+        }
     }
     Ok(entries)
 }
@@ -258,6 +276,44 @@ impl PlayerListener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run of calls longer than one frame admits goes in consecutive
+    /// entries of at most `CHUNKS_PER_FRAME` calls, in order, the deletions
+    /// with the last one, and every entry is admitted by the session (the
+    /// lane-wire run-w1 re-spot: 17 calls in one entry closed the world).
+    #[test]
+    fn calls_past_one_frame_split_into_admitted_entries() {
+        use nfs_world::logic::{EntityRef, Events, Fire};
+        let fire = |n: u32| {
+            nfs_world::participants::HostRpc::Event(Fire {
+                target: EntityRef {
+                    ghost: 373,
+                    entity: n,
+                },
+                events: Events::new(&[3]).unwrap(),
+                player: None,
+            })
+        };
+        let calls: Vec<_> = (0..17).map(fire).collect();
+        let entries = ai_entries(Vec::new(), &[], calls.clone(), vec![9]).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].1, calls[..15]);
+        assert_eq!(entries[1].1, calls[15..]);
+        assert!(entries[0].0.deleted.is_empty());
+        assert_eq!(entries[1].0.deleted, [9]);
+        for (section, calls) in &entries {
+            assert!(entry_admitted(section, calls));
+        }
+        // One frame's worth stays one entry; deletions alone, one entry.
+        assert_eq!(
+            ai_entries(Vec::new(), &[], calls[..15].to_vec(), vec![])
+                .unwrap()
+                .len(),
+            1
+        );
+        let only = ai_entries(Vec::new(), &[], vec![], vec![9]).unwrap();
+        assert_eq!((only.len(), only[0].0.deleted.clone()), (1, vec![9]));
+    }
 
     /// The steps depend only on input times: live ticks every 50 ms and a
     /// replay that only sees the inputs with sends run the same steps.

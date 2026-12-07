@@ -390,6 +390,184 @@ fn the_installed_pursuit_hosting_prepares() {
 /// this wire layer: every carrier of every frame applies, from the
 /// creation to the mode's deletion on the client call, and a second
 /// pursuit can then be created on a fresh `Live`.
+/// lane-wire: the participant-list calls on the wire as the official
+/// outlaw-drag rows 44062/44156 send them: RpcReferences selectors 1
+/// (escape) and 18 (cooldown) naming a participant, 163 bits each with
+/// their five alignment bits; the cooldown timer's start on selector 20 at
+/// 214 bits, its two f32 words the host clock's seconds and the length
+/// (official `0x46414f77` 12371.866, `0x41200000` 10.0), its stop with no
+/// argument; GameModeRoot methods 2/3/1/7 on selector 0, the host's
+/// TargetVisibility methods 0/1 on selector 46; and field 14's count
+/// alone. A participant the world no longer has is not named: the call is
+/// dropped.
+#[test]
+fn list_calls_go_out_on_the_official_selectors() {
+    use super::super::session::{List, ROOT_ADD, ROOT_END, ROOT_RELEASE, ROOT_REMOVE};
+    let content = Content::new(ghosts()).unwrap();
+    let (mut players, pursued, cop) = world();
+    let mut live = Live::default();
+    let context = Context {
+        pursued,
+        cops: &[cop],
+        others: &[pursued],
+        seconds: f64::from(f32::from_bits(0x4641_4f77)),
+    };
+    let mut out = Out::default();
+    let send = |players: &mut Players, live: &mut Live, carrier: Carrier, out: &mut Out| {
+        content
+            .apply(players, live, &context, &carrier, out)
+            .unwrap_or_else(|e| panic!("{carrier:?}: {e:?}"));
+    };
+    send(
+        &mut players,
+        &mut live,
+        Carrier::Create(Ghost::IllegalActivity),
+        &mut out,
+    );
+    send(
+        &mut players,
+        &mut live,
+        Carrier::CreateMode(ModeCreation {
+            pursued,
+            cop,
+            chase_flag: false,
+            snapshot: super::super::Snapshot {
+                values: [1, 0, 4],
+                entries: vec![],
+            },
+        }),
+        &mut out,
+    );
+    let records = out.records.len();
+    let mut out = Out::default();
+    for carrier in [
+        Carrier::List {
+            list: List::Escape,
+            add: false,
+            participant: pursued,
+        },
+        Carrier::List {
+            list: List::Cooldown,
+            add: true,
+            participant: pursued,
+        },
+        Carrier::Timer(Some(10.0f32.to_bits())),
+        Carrier::Timer(None),
+        Carrier::Root {
+            method: ROOT_ADD,
+            participant: Some(cop),
+        },
+        Carrier::Listed {
+            add: true,
+            participant: cop,
+        },
+        Carrier::Root {
+            method: ROOT_REMOVE,
+            participant: Some(cop),
+        },
+        Carrier::Listed {
+            add: false,
+            participant: cop,
+        },
+        Carrier::List {
+            list: List::Final,
+            add: true,
+            participant: cop,
+        },
+        Carrier::List {
+            list: List::Busted,
+            add: true,
+            participant: cop,
+        },
+        Carrier::List {
+            list: List::Evaded,
+            add: true,
+            participant: cop,
+        },
+        Carrier::List {
+            list: List::Surrendered,
+            add: true,
+            participant: cop,
+        },
+        Carrier::Root {
+            method: ROOT_END,
+            participant: None,
+        },
+        Carrier::Root {
+            method: ROOT_RELEASE,
+            participant: None,
+        },
+        // Not in this world: dropped.
+        Carrier::List {
+            list: List::Final,
+            add: false,
+            participant: 4000,
+        },
+    ] {
+        send(&mut players, &mut live, carrier, &mut out);
+    }
+    assert_eq!(out.dropped, 1);
+    let mode = live.ids[&Ghost::Mode];
+    let shapes: Vec<(u16, u16, u32, Option<u16>, usize)> = out
+        .calls
+        .iter()
+        .map(|c| match c {
+            HostRpc::GameMode(c) => (
+                c.target,
+                c.selector,
+                c.method,
+                c.reference,
+                c.encode().unwrap().len(),
+            ),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            (mode, 1, 1, Some(pursued), 163),
+            (mode, 18, 0, Some(pursued), 163),
+            (mode, 20, 0, None, 214),
+            (mode, 20, 1, None, 150),
+            (mode, 0, 2, Some(cop), 163),
+            (mode, 46, 0, Some(cop), 163),
+            (mode, 0, 3, Some(cop), 163),
+            (mode, 46, 1, Some(cop), 163),
+            (mode, 14, 0, Some(cop), 163),
+            (mode, 15, 0, Some(cop), 163),
+            (mode, 21, 0, Some(cop), 163),
+            (mode, 29, 0, Some(cop), 163),
+            (mode, 0, 1, None, 150),
+            (mode, 0, 7, None, 150),
+        ]
+    );
+    let HostRpc::GameMode(timer) = &out.calls[2] else {
+        panic!()
+    };
+    assert_eq!(
+        timer.arguments,
+        nfs_world::game_mode::Arguments::TimerStart {
+            start: 0x4641_4f77,
+            length: 0x4120_0000
+        }
+    );
+    // Field 14's value alone.
+    let mut out = Out::default();
+    send(&mut players, &mut live, Carrier::ChaseCount(2), &mut out);
+    let RecordUpdate::Entity { fields, .. } = &out.records[0].update else {
+        panic!()
+    };
+    assert_eq!(
+        fields[14],
+        Some(Update::Chase(ChaseUpdate {
+            value: Some(2),
+            participant: None,
+            flag: None
+        }))
+    );
+    assert!(records > 0);
+}
+
 #[test]
 fn a_surrendered_session_applies_from_creation_to_deletion() {
     use super::super::session::{ClientInput, SURRENDER_ENTITY, SURRENDER_EVENT, Session, Start};

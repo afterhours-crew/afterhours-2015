@@ -1676,12 +1676,17 @@ impl PlayerListener {
             // the hold does not cover, or reported after it went) is
             // removed from the host's seeing set (module docs), and a cop
             // a cooldown hid that is gone leaves the CopMap the re-spot
-            // restores.
+            // restores. Any cop of the mode's state lists that is gone
+            // leaves them (`Session::remove_cop`: the final list's `14 m1`
+            // for a dropped cop, drag ep4 row 77792).
             let gone: Vec<u16> = session
                 .host()
                 .seeing()
                 .union(session.hidden_map())
                 .copied()
+                .chain(session.listed_cops())
+                .collect::<BTreeSet<u16>>()
+                .into_iter()
                 .filter(|cop| !cops.contains(cop))
                 .collect();
             for cop in gone {

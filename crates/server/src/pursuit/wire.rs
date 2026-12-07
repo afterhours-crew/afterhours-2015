@@ -39,7 +39,7 @@
 //! tags and Stop are dropped (counted in [`Out::dropped`]): the pursuit
 //! goes on without its result screen rather than failing the session's
 //! pursuits (police-r10 fix0).
-use super::session::{Carrier, Ghost, ModeCreation};
+use super::session::{Carrier, Ghost, ModeCreation, TIMER_FIELD};
 use nfs_content::pursuit::ghosts::{Ghost as Layout, Ghosts, Target};
 use nfs_world::{
     game_mode::{
@@ -61,6 +61,8 @@ use nfs_world::{
 use std::collections::BTreeMap;
 
 pub const GAMEPLAY_SCENE: u32 = 1_286_940_107;
+/// The mode's TargetVisibility field (53, selector 46).
+const VISIBILITY_FIELD: usize = 53;
 /// The mode's selector of the fine call (field 16).
 const FINE_FIELD: usize = 16;
 
@@ -279,6 +281,38 @@ impl Content {
         )? {
             out.records.push(record);
         }
+        Ok(())
+    }
+
+    /// A host call on the mode's `field` naming `participant`, without
+    /// arguments (its five alignment bits zero). A participant the world no
+    /// longer has is not named (the official host names the null reference
+    /// then, MRO row 28206 `21 m1 [2517, 0]`, which this world's calls
+    /// cannot carry): the call is dropped ([`Out::dropped`]).
+    fn mode_call(
+        &self,
+        players: &Players,
+        live: &Live,
+        field: usize,
+        method: u32,
+        participant: Option<u16>,
+        out: &mut Out,
+    ) -> Result<(), Error> {
+        let mode = *live.ids.get(&Ghost::Mode).ok_or(Error::UnknownObject)?;
+        if participant.is_some_and(|p| players.objects().get(p).is_none()) {
+            out.dropped += 1;
+            return Ok(());
+        }
+        let call = crate::event_logic::call(
+            players.objects(),
+            mode,
+            selector(&self.ghosts.mode.kinds, field)?,
+            method,
+            participant,
+            Arguments::None,
+        )
+        .map_err(|_| Error::Shape)?;
+        out.calls.push(HostRpc::GameMode(call));
         Ok(())
     }
 
@@ -638,6 +672,77 @@ impl Content {
                 }));
                 Ok(())
             }
+            Carrier::List {
+                list,
+                add,
+                participant,
+            } => {
+                let field = list.field();
+                if self.ghosts.mode.kinds.get(field) != Some(&Kind::RpcReferences) {
+                    return Err(Error::Shape);
+                }
+                self.mode_call(
+                    players,
+                    live,
+                    field,
+                    u32::from(!add),
+                    Some(*participant),
+                    out,
+                )
+            }
+            Carrier::Root {
+                method,
+                participant,
+            } => self.mode_call(players, live, 0, u32::from(*method), *participant, out),
+            Carrier::Listed { add, participant } => self.mode_call(
+                players,
+                live,
+                VISIBILITY_FIELD,
+                u32::from(!add),
+                Some(*participant),
+                out,
+            ),
+            Carrier::Timer(length) => {
+                if self.ghosts.mode.kinds.get(TIMER_FIELD) != Some(&Kind::Rpc) {
+                    return Err(Error::Shape);
+                }
+                let mode = *live.ids.get(&Ghost::Mode).ok_or(Error::UnknownObject)?;
+                let (method, arguments) = match length {
+                    Some(length) => (
+                        0,
+                        Arguments::TimerStart {
+                            start: (context.seconds as f32).to_bits(),
+                            length: *length,
+                        },
+                    ),
+                    None => (1, Arguments::None),
+                };
+                let call = crate::event_logic::call(
+                    players.objects(),
+                    mode,
+                    selector(&self.ghosts.mode.kinds, TIMER_FIELD)?,
+                    method,
+                    None,
+                    arguments,
+                )
+                .map_err(|_| Error::Shape)?;
+                out.calls.push(HostRpc::GameMode(call));
+                Ok(())
+            }
+            Carrier::ChaseCount(value) => self.change(
+                players,
+                live,
+                Ghost::Mode,
+                BTreeMap::from([(
+                    14,
+                    Update::Chase(ChaseUpdate {
+                        value: Some(*value),
+                        participant: None,
+                        flag: None,
+                    }),
+                )]),
+                out,
+            ),
             // The mode, pursuitvfx and pursuitstats go in one row (drag
             // 996.687), mode first; the plbs are bound to the mode, so the
             // state drops them together with it, and the deletions keep the
