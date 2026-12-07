@@ -31,9 +31,10 @@ TEST_ATTR = re.compile(r"^\s*#\[(\w+::)*test\b")
 FN = re.compile(r"^\s*(pub(\(\w+\))? )?(async )?fn (\w+)")
 
 
-def body_hash(text):
-    """Hash of everything after the status line."""
-    return hashlib.sha256(text.split("\n", 1)[1].encode() if "\n" in text else b"").hexdigest()[:16]
+def fingerprint(date, text):
+    """Fingerprint of the approval date and everything after the status line."""
+    body = text.split("\n", 1)[1] if "\n" in text else ""
+    return hashlib.sha256((date + "\n" + body).encode()).hexdigest()[:16]
 
 
 def read_spec(path, rel, errors):
@@ -43,7 +44,7 @@ def read_spec(path, rel, errors):
     status = STATUS.match(lines[0])
     if not status:
         errors.append(f"{rel}:1 first line must be '# Status: DRAFT (not approved)' or '# Status: APPROVED <date> <hash>'")
-    elif status.group(2) and status.group(3) != body_hash(text):
+    elif status.group(2) and status.group(3) != fingerprint(status.group(2), text):
         errors.append(f"{rel} changed after it was approved: ask the owner (do not re-stamp it yourself)")
     scenarios = {}
     for i, line in enumerate(lines):
@@ -152,7 +153,7 @@ def stamp(path, date):
     text = path.read_text()
     if not STATUS.match(text.split("\n", 1)[0]):
         sys.exit(f"{path}: no status line")
-    path.write_text(f"# Status: APPROVED {date} {body_hash(text)}\n" + text.split("\n", 1)[1])
+    path.write_text(f"# Status: APPROVED {date} {fingerprint(date, text)}\n" + text.split("\n", 1)[1])
     print(f"{path}: stamped APPROVED {date}. This is only valid if the owner approved this exact file.")
 
 

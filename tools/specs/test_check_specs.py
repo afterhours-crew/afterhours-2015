@@ -129,6 +129,11 @@ class Case(unittest.TestCase):
             lines = []
             self.assertEqual(check_specs.check(root, out=lines.append), 1, lines)
             self.assertIn("changed after it was approved", "\n".join(lines))
+            f.write_text(SPEC)
+            check_specs.stamp(f, "2026-12-07")
+            f.write_text(f.read_text().replace("APPROVED 2026-12-07", "APPROVED 2027-01-01"))
+            lines = []
+            self.assertEqual(check_specs.check(root, out=lines.append), 1, lines)
 
 
 if __name__ == "__main__":

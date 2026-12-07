@@ -91,7 +91,9 @@ It fails on a malformed file, a duplicate ID, a test citing an ID that does
 not exist, and an approved file that changed after approval. It prints, per
 feature, how many scenarios are proven, partly proven and unproven. Run it
 before you hand work over: `errors: 0`. It cannot judge whether a scenario is
-true or whether a test really asserts it; that is review.
+true or whether a test really asserts it; that is review. It also cannot tell
+who stamped a file: `git log -p -- specs/` shows every stamp, and each one must
+be one the owner gave.
 
 ## Proposing and approving
 
