@@ -154,12 +154,21 @@ fn executes_pur_hud_lhe_005() {
 
 #[test]
 fn the_nearest_officer_wins_before_membership_order_breaks_an_exact_tie() {
-    for (height, nearer_second) in [(0., false), (0.0014, true)] {
+    for height in [0., 0.0014] {
         let (mut listener, cops, mode) = arrest();
         let population = listener.traffic_population.as_mut().unwrap();
+        let input: Vec<_> = population
+            .cop_motions()
+            .into_iter()
+            .map(|(cop, ..)| cop)
+            .filter(|cop| cops[..2].contains(cop))
+            .collect();
+        let [first, second] = input.as_slice() else {
+            panic!("two pursuing cars")
+        };
         // Both distances round to 5 m as f32. Only zero height is an exact tie.
-        place_cop(population, cops[0], [3., 4., height]);
-        place_cop(population, cops[1], [5., 0., 0.]);
+        place_cop(population, *first, [5., 0., 0.]);
+        place_cop(population, *second, [3., 4., height]);
         assert_eq!((25.0_f32 + height * height).sqrt(), 5.);
         listener
             .pursuit
@@ -167,12 +176,13 @@ fn the_nearest_officer_wins_before_membership_order_breaks_an_exact_tie() {
             .as_mut()
             .unwrap()
             .0
-            .set_walk_order(&[cops[0], cops[1]]);
+            .set_walk_order(&[*second, *first]);
         let mut heard = Vec::new();
         for walk in 33..=165 {
             publish_walk(&mut listener, walk);
             heard.extend(speakers(&listener, mode, 2));
         }
-        assert_eq!(heard, [if nearer_second { cops[1] } else { cops[0] }]);
+        let expected = if height == 0. { *second } else { *first };
+        assert_eq!(heard, [expected]);
     }
 }

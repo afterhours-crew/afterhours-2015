@@ -596,6 +596,18 @@ fn crash_detector() -> Object {
 }
 
 #[test]
+fn an_arrest_warning_threshold_above_the_full_meter_is_valid_content() {
+    let mut escape = escape_state();
+    put_field(
+        &mut escape,
+        "LoudhailerBustingThreshold",
+        Value::Float32(1.25),
+    );
+    let timings = escape_timings(&escape, &spotting_cooldown(), &crash_detector()).unwrap();
+    assert_eq!(timings.loudhailer_busting_threshold, 1.25);
+}
+
+#[test]
 fn escape_timings_read_the_escape_and_cooldown_states() {
     assert_eq!(
         escape_timings(&escape_state(), &spotting_cooldown(), &crash_detector()).unwrap(),

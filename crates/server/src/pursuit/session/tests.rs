@@ -1578,22 +1578,25 @@ fn the_chasing_cops_distances_uplift_the_fines() {
 
 #[test]
 fn the_arrest_warning_requires_the_meter_to_exceed_the_authored_threshold() {
-    let (mut session, _) = Session::start(Start {
-        rules: rules(),
-        timings: EscapeTimings {
-            loudhailer_busting_threshold: 0.625,
-            ..timings()
-        },
-        now: 0.,
-        pursued: 1,
-        cop: 2,
-        chase_flag: false,
-        range: range(0, 8),
-        remembered: &[(Action::Racing, 450)],
-        active: Some(Activation::NoSurrender),
-        plb: false,
-    })
-    .unwrap();
+    let start_arrest = |threshold| {
+        Session::start(Start {
+            rules: rules(),
+            timings: EscapeTimings {
+                loudhailer_busting_threshold: threshold,
+                ..timings()
+            },
+            now: 0.,
+            pursued: 1,
+            cop: 2,
+            chase_flag: false,
+            range: range(0, 8),
+            remembered: &[(Action::Racing, 450)],
+            active: Some(Activation::NoSurrender),
+            plb: false,
+        })
+        .unwrap()
+    };
+    let (mut session, _) = start_arrest(0.625);
     let cop = [bust::Cop {
         id: 2,
         distance_squared: 9.,
@@ -1616,6 +1619,18 @@ fn the_arrest_warning_requires_the_meter_to_exceed_the_authored_threshold() {
             officer: 2
         }
     )));
+    let (mut silent, _) = start_arrest(1.25);
+    silent.bust_frame(0., 0., &cop, 1000).unwrap();
+    let full = silent.bust_frame(4., 0., &cop, 1000).unwrap();
+    let lines: Vec<_> = full
+        .carriers
+        .iter()
+        .filter_map(|(_, carrier)| match carrier {
+            Carrier::ArrestAnnouncement { line, .. } => Some(*line),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines, [ArrestLine::Busted]);
 }
 
 /// MRO ep2 (mode 2926, created active): the racer stops next to chasing
