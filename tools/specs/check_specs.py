@@ -218,21 +218,34 @@ def check_approved_paths(root, base, errors, amendments=()):
         errors.append(f"could not compare approvals against {base}: {e}")
 
 
-def check(root, verbose=False, out=print, base=None, amendments=()):
-    errors, owner = [], {}
-    specs = root / "specs"
-    features = sorted(specs.rglob("*.feature")) if specs.is_dir() else []
-    if not features:
+def feature_sources(root, errors):
+    """Read the checkout's feature files and verify every ID has a single owner."""
+    root = root.resolve()
+    sources, owners = {}, {}
+    for path in sorted((root / "specs").rglob("*.feature")):
+        rel = path.relative_to(root).as_posix()
+        if path.resolve() != path.absolute():
+            errors.append(f"{rel}: expected a feature file inside this checkout, not a symlink")
+            continue
+        source = path.read_text(encoding="utf-8")
+        sources[rel] = source
+        for line in source.splitlines():
+            tag = line.strip()
+            if tag.startswith("@") and ID.fullmatch(tag[1:]):
+                sid = tag[1:]
+                if sid in owners:
+                    errors.append(f"{rel} {sid} is also in {owners[sid]}")
+                else:
+                    owners[sid] = rel
+    if not sources:
         errors.append("no feature file under specs/")
-    report = []
-    for path in features:
-        rel = path.relative_to(root)
-        status, scenarios = parse_spec(path.read_text(), rel, errors)
-        for sid in scenarios:
-            if sid in owner:
-                errors.append(f"{rel} {sid} is also in {owner[sid]}")
-            owner[sid] = rel
-        report.append((rel, status, scenarios))
+    return sources, owners
+
+
+def check(root, verbose=False, out=print, base=None, amendments=()):
+    errors = []
+    sources, owner = feature_sources(root, errors)
+    report = [(rel, *parse_spec(source, rel, errors)) for rel, source in sources.items()]
     cites, total, citing = read_tests(root, errors)
     if base is not None:
         check_approved_paths(root, base, errors, amendments)

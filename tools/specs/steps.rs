@@ -83,11 +83,63 @@ pub fn run<W>(
 ) {
     let tag = format!("@{id}");
     let mut lines = feature.lines().enumerate().map(|(i, s)| (i + 1, s.trim()));
-    assert_eq!(
-        lines.clone().filter(|(_, s)| *s == tag).count(),
-        1,
-        "expected exactly one {tag}"
-    );
+    // A selected tag must not discard shared setup or a surrounding rule.
+    let mut previous_tag = false;
+    let mut in_scenario = false;
+    let mut matches = 0;
+    for (number, line) in lines.clone() {
+        let title = line
+            .strip_prefix("Scenario:")
+            .or_else(|| line.strip_prefix("Scenario Outline:"));
+        assert_eq!(
+            previous_tag,
+            title.is_some(),
+            "{id}:{number}: each tag must immediately precede its scenario"
+        );
+        previous_tag = line.starts_with('@');
+        if previous_tag {
+            assert!(
+                line.len() > 1 && line.split_whitespace().count() == 1,
+                "{id}:{number}: expected one scenario ID"
+            );
+            matches += usize::from(line == tag);
+        }
+        if let Some(title) = title {
+            assert!(
+                !title.trim().is_empty(),
+                "{id}:{number}: empty scenario title"
+            );
+            in_scenario = true;
+        }
+        let section = line.split_once(':').map(|(name, _)| name);
+        assert!(
+            !matches!(
+                section,
+                Some(
+                    "Background"
+                        | "Rule"
+                        | "Example"
+                        | "Scenario Template"
+                        | "Scenarios"
+                        | "Business Need"
+                        | "Ability"
+                )
+            ),
+            "{id}:{number}: unsupported section {line}"
+        );
+        if !in_scenario {
+            let keyword = line.split_whitespace().next().unwrap_or("");
+            assert!(
+                !matches!(keyword, "Given" | "When" | "Then" | "And" | "But" | "*")
+                    && !["Examples:", "|", "\"\"\"", "```"]
+                        .iter()
+                        .any(|prefix| line.starts_with(prefix)),
+                "{id}:{number}: instruction outside a tagged scenario: {line}"
+            );
+        }
+    }
+    assert!(!previous_tag, "{id}: tag without a scenario at end of file");
+    assert_eq!(matches, 1, "expected exactly one {tag}");
     lines.by_ref().find(|(_, s)| *s == tag).unwrap();
     let (_, title) = lines.next().expect("scenario title after its ID");
     let outline = title.starts_with("Scenario Outline:");

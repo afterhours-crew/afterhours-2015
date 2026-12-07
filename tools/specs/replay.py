@@ -24,44 +24,74 @@ IDS = frozenset({
 
 
 def examples(source, sid):
-    """Expand the selected, structurally validated scenario, preserving its step order."""
-    lines = iter(line.strip() for line in source.splitlines())
-    for line in lines:
-        if line == "@" + sid:
-            break
-    else:
+    """Expand a tagged scenario. Reject unsupported setup before running any example."""
+    lines = [line.strip() for line in source.splitlines()]
+    before_scenarios = True
+    start = None
+    for i, line in enumerate(lines):
+        if line.startswith("@"):
+            if (not check_specs.ID.fullmatch(line[1:]) or i + 1 == len(lines)
+                    or not check_specs.SCENARIO.match(lines[i + 1])):
+                raise ValueError(f"{sid}:{i + 1}: tag must immediately precede a scenario")
+            if line == "@" + sid:
+                if start is not None:
+                    raise ValueError(f"{sid}:{i + 1}: duplicate scenario ID")
+                start = i + 1
+        elif check_specs.SCENARIO.match(line):
+            if not i or not lines[i - 1].startswith("@"):
+                raise ValueError(f"{sid}:{i + 1}: scenario needs a tag")
+            before_scenarios = False
+        elif line.startswith(("Background:", "Rule:", "Example:", "Scenario Template:", "Scenarios:",
+                              "Business Need:", "Ability:")):
+            raise ValueError(f"{sid}:{i + 1}: unsupported for execution: {line}")
+        elif before_scenarios and (line.startswith(("Examples:", "|", '"""', "```"))
+                                   or re.match(r"^(Given|When|Then|And|But|\*)(\s|$)", line)):
+            raise ValueError(f"{sid}:{i + 1}: instruction outside a scenario: {line}")
+    if start is None:
         raise ValueError(f"Unknown scenario {sid}")
-    title = next(lines)
-    steps, rows = [], []
-    columns = None
-    kind = None
-    for line in lines:
+    body = []
+    for line in lines[start + 1:]:
         if line.startswith("@"):
             break
-        if not line or line.startswith("#"):
-            continue
+        if line and not line.startswith("#"):
+            body.append(line)
+    outline = lines[start].startswith("Scenario Outline:")
+    errors = []
+    step_lines = check_specs.check_examples(body, outline, lines[start], sid, errors)
+    if errors:
+        raise ValueError("\n".join(errors))
+    steps = []
+    kind = None
+    for line in step_lines:
+        parts = line.split(maxsplit=1)
+        if len(parts) != 2 or parts[0] not in ("Given", "When", "Then", "And", "But"):
+            raise ValueError(f"{sid}: unsupported step {line}")
+        word, text = parts
+        if word in ("Given", "When", "Then"):
+            kind = word
+        elif kind is None:
+            raise ValueError(f"{sid}: {word} has no preceding step")
+        steps.append([kind, text])
+    for required in ("When", "Then"):
+        if not any(kind == required for kind, _ in steps):
+            raise ValueError(f"{sid}: missing {required}")
+    if not outline:
+        return [steps]
+    cases = []
+    columns = None
+    for line in body[len(step_lines):]:
         if line.startswith("Examples:"):
-            columns = []
-        elif columns is not None:
-            cells = [re.sub(r"\\([\\|n])", lambda m: "\n" if m[1] == "n" else m[1], cell.strip())
-                     for cell in check_specs.TABLE_CELL.findall(line[1:])]
-            if not columns:
-                columns = cells
-            else:
-                if len(columns) != len(cells):
-                    raise ValueError(f"{sid}: incorrect Examples row width")
-                rows.append(dict(zip(columns, cells)))
+            columns = None
+            continue
+        cells = [re.sub(r"\\([\\|n])", lambda m: "\n" if m[1] == "n" else m[1], cell.strip())
+                 for cell in check_specs.TABLE_CELL.findall(line[1:])]
+        if columns is None:
+            columns = cells
         else:
-            word, text = line.split(maxsplit=1)
-            if word in ("Given", "When", "Then"):
-                kind = word
-            elif word not in ("And", "But") or kind is None:
-                raise ValueError(f"{sid}: unsupported step {line}")
-            steps.append((kind, text))
-    if title.startswith("Scenario Outline:") and not rows:
-        raise ValueError(f"{sid}: no Examples")
-    return [[[kind, check_specs.PLACEHOLDER.sub(lambda m: values[m[1]], text)]
-             for kind, text in steps] for values in rows or [{}]]
+            values = dict(zip(columns, cells))
+            cases.append([[kind, check_specs.PLACEHOLDER.sub(lambda m: values[m[1]], text)]
+                          for kind, text in steps])
+    return cases
 
 
 def execute(root, by_file, adapter, supported=IDS):

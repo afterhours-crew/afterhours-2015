@@ -26,18 +26,27 @@ def selected_scenarios(root, files, file_list, ids):
     by_file = {}
     seen = set()
     errors = []
+    sources, _ = check_specs.feature_sources(root, errors)
+    if errors:
+        raise ValueError("\n".join(errors))
     for path, group in groups.items():
-        source = (root / path).read_text(encoding="utf-8")
+        source = sources[path]
         if (selection is None and not ids and group != "baseline" and path.startswith("specs/police/")
                 and not source.startswith("# Status: APPROVED ")):
             continue
-        _, scenarios = check_specs.parse_spec(source, path, errors)
+        current_errors = []
+        _, scenarios = check_specs.parse_spec(source, path, current_errors)
+        if current_errors:
+            errors.extend(current_errors)
+            continue
         selected = [sid for sid in scenarios if not ids or sid in ids]
-        for sid in selected:
-            if sid in seen:
-                errors.append(f"{sid} appears in several features")
-            seen.add(sid)
         if selected:
+            try:
+                for sid in selected:
+                    replay.examples(source, sid)
+            except ValueError as error:
+                errors.append(f"{path}: {error}")
+            seen.update(selected)
             by_file[path] = selected
     if missing := set(ids) - seen:
         errors.append("Unknown or excluded scenario: " + ", ".join(sorted(missing)))

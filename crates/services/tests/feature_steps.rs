@@ -54,3 +54,59 @@ fn a_missing_example_value_fails() {
         |_, _, _| true,
     );
 }
+
+const SCENARIO: &str = "@TST-GRD-001\nScenario: Act\nWhen I act\nThen it works";
+
+fn exercise(source: &str) {
+    steps::example(
+        source,
+        "TST-GRD-001",
+        &["When I act", "Then it works"],
+        || {},
+    );
+}
+
+#[test]
+fn descriptions_and_comments_do_not_add_steps() {
+    exercise(&format!(
+        "Feature: Actions\nDescribe ordinary use.\n# Background: historical note\n{SCENARIO}"
+    ));
+}
+
+#[test]
+fn unowned_instructions_and_unsupported_sections_fail_even_outside_the_selected_body() {
+    for preamble in [
+        "Background:\nGiven another account",
+        "Given another account",
+        "Rule: a special case",
+        "Scenario Template: hidden",
+        "Example: hidden",
+        "Business Need: hidden",
+        "Ability: hidden",
+        "Scenarios:",
+        "* prerequisite",
+        "| setup |",
+        "\"\"\"",
+        "```",
+        "Scenario: untagged",
+        "@LOST-001\n# skipped",
+    ] {
+        let changed = format!("Feature: Actions\n{preamble}\n{SCENARIO}");
+        assert!(
+            std::panic::catch_unwind(|| exercise(&changed)).is_err(),
+            "{preamble} passed"
+        );
+    }
+    for ending in [
+        "@ORPHAN-001",
+        "@ORPHAN-001\nThen added guarantee",
+        "Expect an unbound outcome",
+        "@OTHER-001\nScenario: A second rule\nRule: changed",
+    ] {
+        let changed = format!("{SCENARIO}\n{ending}");
+        assert!(
+            std::panic::catch_unwind(|| exercise(&changed)).is_err(),
+            "{ending} passed"
+        );
+    }
+}

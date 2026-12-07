@@ -7,6 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -87,6 +88,76 @@ class RunSpecsTest(unittest.TestCase):
         self.assertEqual(ids, {"specs/garage/buying-parts.feature": ["GAR-PRT-006"]})
         with self.assertRaisesRegex(ValueError, "Unknown or excluded scenario"):
             run_specs.selected_scenarios(root, [], None, ["TST-NON-999"])
+
+
+class SelectionSafetyTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory(dir=Path(__file__).parent)
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.specs = self.root / "specs"
+        self.specs.mkdir()
+        (self.specs / "REGRESSION-BASELINE.md").write_text("")
+
+    def feature(self, name, sid, preamble=""):
+        path = self.specs / (name + ".feature")
+        path.write_text(f"# Status: DRAFT (not approved)\nFeature: {name}\n{preamble}\n"
+                        f"# Evidence [CONSTRUCTED]: fixture.\n@{sid}\nScenario: Select\n"
+                        "When I select the offer\nThen I receive the offer\n")
+        return path
+
+    def rejected(self, args):
+        errors = StringIO()
+        with (patch.object(run_specs.review, "ROOT", self.root),
+              patch("run_specs.subprocess.run") as launch, redirect_stderr(errors),
+              self.assertRaises(SystemExit) as result):
+            run_specs.main([str(arg) for arg in args])
+        self.assertEqual(result.exception.code, 2)
+        launch.assert_not_called()
+        return errors.getvalue()
+
+    def test_selecting_a_copy_cannot_pass_the_owners_test(self):
+        sid = "TST-SEL-001"
+        self.feature("original", sid)
+        copy = self.feature("selected", sid)
+        other = self.feature("other", "TST-SEL-002")
+        listing = self.root / "review.txt"
+        listing.write_text("specs/selected.feature\n")
+        for args in ([copy], [other], ["--id", sid], ["--file-list", listing],
+                     ["--portable", copy], ["--check-bindings", copy]):
+            with self.subTest(args=args):
+                error = self.rejected(args)
+                for detail in (sid, "specs/original.feature", "specs/selected.feature"):
+                    self.assertIn(detail, error)
+
+    def test_id_filter_must_belong_to_selected_path(self):
+        sid = "TST-SEL-001"
+        self.feature("original", sid)
+        other = self.feature("other", "TST-SEL-002")
+        self.assertIn(f"Unknown or excluded scenario: {sid}", self.rejected([other, "--id", sid]))
+
+    def test_full_portable_and_binding_audit_reject_unexecuted_setup(self):
+        # This is an external ID: --portable would discard it without preflight.
+        sid = "AMY-RACE-001"
+        for preamble in ("Background:\nGiven a prior win\n  | wins |\n  | 1 |",
+                         "Rule: Already won", "Given a prior win", "And a prior win"):
+            path = self.feature("setup", sid, preamble)
+            structural = []
+            _, cases = run_specs.check_specs.parse_spec(path.read_text(), path.name, structural)
+            self.assertIn(sid, cases)
+            self.assertEqual(structural, [])
+            with self.assertRaisesRegex(ValueError, preamble.splitlines()[0]):
+                run_specs.replay.examples(path.read_text(), sid)
+            for mode in ([], ["--check-bindings"], ["--portable"]):
+                with self.subTest(mode=mode, preamble=preamble):
+                    self.assertIn(preamble.splitlines()[0], self.rejected([*mode, path]))
+
+    def test_binding_audit_rejects_an_unsupported_step_or_step_argument(self):
+        sid = "TST-SEL-002"
+        for added in ("Expect a visible offer", "| cost |", '"""', "Rule: nested"):
+            path = self.feature("step", sid)
+            path.write_text(path.read_text() + added + "\n")
+            self.assertIn(added, self.rejected(["--check-bindings", path]))
 
 
 if __name__ == "__main__":
