@@ -355,7 +355,13 @@ fn tt020_ep6_cools_down_on_the_walk_the_hidden_time_runs_out() {
     }
     let cooled = at(&out, |o| matches!(o, Output::CooldownStarted { .. }));
     assert_eq!(cooled, [f64::from(183 + n) / 30.0], "{n} walks");
-    close(&cooled, &[10.199], 0.11);
+    // Official: the row of the host's send at +10.199; the decision came
+    // on one of the walks since its previous send 100 ms before (three
+    // walks per send, research note §11.48), so in (+10.099, +10.199].
+    assert!(
+        cooled[0] > 10.199 - 0.1 && cooled[0] <= 10.199,
+        "{cooled:?}: not a walk of the send at +10.199"
+    );
     // The machine's clock alone runs no frame.
     let mut h = host(tt020(), &[(Action::Speeding, 50)]);
     h.clock(20.0).unwrap();

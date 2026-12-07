@@ -2073,3 +2073,61 @@ fn the_plbs_road_query_runs_on_the_update_walks() {
     listener.advance_pursuit(20_250).unwrap();
     assert!(listener.pursuit.session.is_some(), "created at 20,250");
 }
+
+/// police-r15 fix0: a tick's field changes and its first calls go in one
+/// frame (TT020 ep4's end row: ai_entries put field 14 `{0, 0}` and the
+/// list calls a send apart), unless the section creates an object a call
+/// names, or the call entry deletes an object the section changes.
+#[test]
+fn a_ticks_calls_go_in_the_frame_of_its_field_changes() {
+    use nfs_world::logic::{EntityRef, Events, Fire};
+    let fire = |ghost: u16| {
+        nfs_world::participants::HostRpc::Event(Fire {
+            target: EntityRef { ghost, entity: 1 },
+            events: Events::new(&[3]).unwrap(),
+            player: None,
+        })
+    };
+    let record = |id: u16, create: bool| replication::Record {
+        id,
+        initial: create.then_some(replication::Initial::Actor(replication::ActorInit {
+            participant: 7,
+            flag_a: true,
+            flag_b: true,
+            word_a: 4,
+            word_b: 65535,
+        })),
+        update: replication::Update::Actor(replication::ActorUpdate::default()),
+    };
+    let entries =
+        |records, calls, deleted| traffic::ai_entries(records, &[], calls, deleted).unwrap();
+    // Updates of the mode, two calls on it and a deletion of another ghost:
+    // one entry.
+    let merged = calls_beside_records(entries(
+        vec![record(50, false)],
+        vec![fire(50), fire(50)],
+        vec![60],
+    ));
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].0.records.len(), 1);
+    assert_eq!(merged[0].1, vec![fire(50), fire(50)]);
+    assert_eq!(merged[0].0.deleted, vec![60]);
+    // A creation a call names stays a frame ahead of the call.
+    let created = calls_beside_records(entries(vec![record(50, true)], vec![fire(50)], vec![]));
+    assert_eq!(created.len(), 2);
+    assert!(created[0].1.is_empty());
+    // A deletion of a changed ghost does not join its section.
+    let deleting = calls_beside_records(entries(vec![record(50, false)], vec![fire(51)], vec![50]));
+    assert_eq!(deleting.len(), 2);
+    // Past one frame's calls, only the first group joins.
+    let many: Vec<_> = (0..17).map(|_| fire(50)).collect();
+    let spilled = calls_beside_records(entries(vec![record(50, false)], many.clone(), vec![]));
+    assert_eq!(spilled.len(), 2);
+    assert_eq!(spilled[0].1, many[..15]);
+    assert_eq!(spilled[1].1, many[15..]);
+    // Calls alone are left as they are.
+    assert_eq!(
+        calls_beside_records(entries(vec![], vec![fire(50)], vec![])),
+        entries(vec![], vec![fire(50)], vec![])
+    );
+}

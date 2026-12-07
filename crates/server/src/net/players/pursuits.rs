@@ -488,6 +488,51 @@ fn busted_halt() -> nfs_world::replication::Initial {
     )
 }
 
+/// The pursuit tick's entries ([`traffic::ai_entries`]: its record
+/// sections, then its calls in entries of at most `CHUNKS_PER_FRAME`, the
+/// deletions with the last) with the first calls in the frame of the last
+/// record section (police-r15 fix0, CONSTRUCTED): the official host sends a
+/// tick's field changes and calls in that tick's frame when its RPC queue
+/// lets it (`outbound` module docs, E1026; the calls are in the row of
+/// their milestone or end row in 19 of the 36 such official rows of the
+/// ten wire fixtures, in a later send in the other 17: the queue's pacing
+/// is NOT TRACED). ai_entries' separate call entry put a transition's field
+/// changes and its calls a send or more apart every time (TT020 ep4's end
+/// row: field 14 `{0, 0}` and its list calls in two frames).
+/// Not when that section creates an object a call names (the client applies
+/// a frame's calls on receipt, before its stamped records, E922), nor when
+/// the call entry deletes an object the section changes (a section's
+/// deletions go before its records).
+fn calls_beside_records(
+    mut entries: Vec<(Section, Vec<nfs_world::participants::HostRpc>)>,
+) -> Vec<(Section, Vec<nfs_world::participants::HostRpc>)> {
+    let Some(first_calls) = entries
+        .iter()
+        .position(|(section, calls)| !calls.is_empty() && section.records.is_empty())
+    else {
+        return entries;
+    };
+    if first_calls == 0 {
+        return entries;
+    }
+    let (section, calls) = &entries[first_calls - 1];
+    let (next, next_calls) = &entries[first_calls];
+    let named: BTreeSet<u16> = next_calls.iter().flat_map(|c| c.objects()).collect();
+    let creates = section
+        .records
+        .iter()
+        .any(|r| r.initial.is_some() && named.contains(&r.id));
+    let deletes_changed = section.records.iter().any(|r| next.deleted.contains(&r.id));
+    if !calls.is_empty() || section.records.is_empty() || creates || deletes_changed {
+        return entries;
+    }
+    let (next, next_calls) = entries.remove(first_calls);
+    let (section, calls) = &mut entries[first_calls - 1];
+    *calls = next_calls;
+    section.deleted.extend(next.deleted);
+    entries
+}
+
 fn route(body: BitSpan<'_>) -> Option<(Vec<u16>, u16, u32)> {
     let e = Envelope::decode(
         body,
@@ -1426,13 +1471,71 @@ impl PlayerListener {
                 .tracker
                 .set_refusing(refusing(&lane.dispatch, pursued));
         }
-        let mut tracked: Vec<(u16, Tracked)> = Vec::new();
+        let mut tracked: Vec<(u16, f64, Tracked)> = Vec::new();
         let mut client: Vec<(f64, ClientInput)> = Vec::new();
+        // The live pursuit's inputs of this tick, before its walks: the
+        // re-spot's geometry and the lost-sight inputs (`pursuit::host`,
+        // TRACED), the surrender prompt's racer speed and the busting
+        // meter's cops (`Session::set_walk_inputs`), all from the racer's
+        // focus pose and the cops' poses (the stand-in cops' own, not the
+        // official host's cop simulation: module docs).
+        if let Some((session, _, pursued)) = &mut lane.session {
+            let racer = positions.get(pursued).copied();
+            if let Some(racer) = racer {
+                session.set_spot_geometry(
+                    speeds.get(pursued).copied().unwrap_or(0.0),
+                    cop_motions
+                        .iter()
+                        .map(|&(cop, at, _)| (cop, distance(at, racer)))
+                        .collect(),
+                );
+                // The cops whose up axis points below cosf(160 degrees) (the
+                // crash detector 0x1446161a0) and the racer's distance to
+                // the nearest blocking roadblock (0x14474b800, the
+                // manager's state after its last frame).
+                let below = nfs_world::crt_math::cosf(f32::from_bits(pursuit::host::CRASH_ANGLE));
+                session.set_lost_sight_inputs(
+                    cop_ups
+                        .iter()
+                        .filter(|(_, up)| up[1] < below)
+                        .map(|&(cop, _)| cop)
+                        .collect(),
+                    lane.roadblocks
+                        .as_ref()
+                        .and_then(|m| m.target_distance(racer)),
+                );
+            }
+            let mph = speeds
+                .get(pursued)
+                .map(|v| v * nfs_world::scoring::road::METRES_PER_SECOND_TO_MPH);
+            session.set_walk_inputs(pursuit::session::WalkInputs {
+                prompt: Some((mph, hosting.prompt)),
+                // Nothing is busted without the racer's pose.
+                bust: racer.map(|racer| {
+                    let cops = cop_motions
+                        .iter()
+                        .map(|&(id, at, velocity)| pursuit::bust::Cop {
+                            id,
+                            distance: distance(at, racer),
+                            speed: length(velocity),
+                        })
+                        .collect();
+                    (speeds.get(pursued).copied().unwrap_or(0.0), cops, balance)
+                }),
+            });
+        }
+        // The live pursuit's walk-driven tick (`Session::tick_walks`): its
+        // frames, the client inputs given to it and the fines it decided.
+        let mut session_carriers: Vec<(f64, Carrier)> = Vec::new();
+        let mut session_result: Option<pursuit::PursuitResult> = None;
+        let mut given = 0;
         // The host's update walks due by now (1/30 s, `scoring::walks_after`):
         // the client's inputs of each walk first (the host reads the
         // network before it updates its entities), then every racer's plb
         // queries and the tracker's update on that walk (lane-frame,
-        // module docs). The inputs after the last walk follow it.
+        // module docs), then the live pursuit's mode updates on the walk
+        // with the fines those raised (police-r15 fix0). The inputs after
+        // the last walk follow it.
         let walks = super::scoring::walks_after(lane.walk, now_ms);
         lane.walk = Some(*walks.end());
         let network = self.scoring.as_deref().and_then(|c| c.road());
@@ -1466,7 +1569,7 @@ impl PlayerListener {
                         });
                         let at = at.max(racer.tracker.now());
                         let events = racer.tracker.sighting(at, cop);
-                        tracked.extend(events.into_iter().map(|e| (pursued, e)));
+                        tracked.extend(events.into_iter().map(|e| (pursued, at, e)));
                     }
                     Claim::SoftChase { cop, vehicle } if cops.contains(&cop) => {
                         let racer = ai_racers.get(&vehicle).map(|&(racer, _)| racer);
@@ -1485,7 +1588,7 @@ impl PlayerListener {
                         };
                         let at = at.max(racer.tracker.now());
                         let events = racer.tracker.offence(at, action, 0);
-                        tracked.extend(events.into_iter().map(|e| (pursued, e)));
+                        tracked.extend(events.into_iter().map(|e| (pursued, at, e)));
                     }
                     Claim::Input(input) => {
                         // A plb offence during the pursuit passes the racer's
@@ -1532,153 +1635,143 @@ impl PlayerListener {
                     _ => {}
                 }
             }
-            let Some(walk) = step else {
-                break;
-            };
-            let at = super::scoring::walk_ms(walk) / 1000.0;
-            for (&pursued, racer) in lane.racers.iter_mut() {
-                if racer.tracker.plb() {
-                    let car = self
-                        .world_cars
-                        .iter()
-                        .find(|(_, (owner, ready))| *owner == pursued && *ready)
-                        .map(|(&car, _)| car);
-                    // The plb's road query (its StopWatch #35 and the Racing
-                    // poll with it) on the walk's measurement: the newest
-                    // report's velocity and the keyframed pose a walk behind
-                    // (`scoring::walk_road`, TRACED), one walk's f32 1/30 s.
-                    // No report of the car by then: nothing runs.
-                    let racing = racing.get(&pursued).copied().unwrap_or(false);
-                    let world = match network {
-                        Some(network) => car.and_then(|car| {
-                            let (speed, road) =
-                                super::scoring::walk_road(&players, car, walk, network)?;
-                            Some(pursuit::tracker::World {
-                                speed_mps: speed,
-                                road,
+            if let Some(walk) = step {
+                let at = super::scoring::walk_ms(walk) / 1000.0;
+                for (&pursued, racer) in lane.racers.iter_mut() {
+                    if racer.tracker.plb() {
+                        let car = self
+                            .world_cars
+                            .iter()
+                            .find(|(_, (owner, ready))| *owner == pursued && *ready)
+                            .map(|(&car, _)| car);
+                        // The plb's road query (its StopWatch #35 and the Racing
+                        // poll with it) on the walk's measurement: the newest
+                        // report's velocity and the keyframed pose a walk behind
+                        // (`scoring::walk_road`, TRACED), one walk's f32 1/30 s.
+                        // No report of the car by then: nothing runs.
+                        let racing = racing.get(&pursued).copied().unwrap_or(false);
+                        let world = match network {
+                            Some(network) => car.and_then(|car| {
+                                let (speed, road) =
+                                    super::scoring::walk_road(&players, car, walk, network)?;
+                                Some(pursuit::tracker::World {
+                                    speed_mps: speed,
+                                    road,
+                                    racing,
+                                })
+                            }),
+                            // No installed network: the racer on a road going
+                            // its way at its focus speed (CONSTRUCTED fallback).
+                            None => speeds.get(&pursued).map(|&speed| pursuit::tracker::World {
                                 racing,
+                                ..pursuit::tracker::World::on_road(speed)
+                            }),
+                        };
+                        if let Some(world) = world {
+                            let events =
+                                racer
+                                    .tracker
+                                    .drive(at, pursuit::tracker::WALK_SECONDS, &world);
+                            tracked.extend(events.into_iter().map(|e| (pursued, at, e)));
+                        }
+                        // The plb drift chain (`Tracker::drift_walk`) on the
+                        // racer's IsDrifting of the walk; no ready car: the
+                        // query keeps its value, the delay runs.
+                        let drifting = car.and_then(|car| {
+                            super::scoring::walk_drifting(
+                                &self.scoring_state,
+                                &players,
+                                pursued,
+                                car,
+                                walk,
+                            )
+                        });
+                        let events = racer.tracker.drift_walk(at, drifting);
+                        tracked.extend(events.into_iter().map(|e| (pursued, at, e)));
+                        // The plb's donut and burnout queries on the same walk.
+                        let sample = car
+                            .map(|car| {
+                                super::scoring::walk_hooning(
+                                    &players,
+                                    car,
+                                    walk,
+                                    &mut racer.burnout,
+                                )
                             })
-                        }),
-                        // No installed network: the racer on a road going
-                        // its way at its focus speed (CONSTRUCTED fallback).
-                        None => speeds.get(&pursued).map(|&speed| pursuit::tracker::World {
-                            racing,
-                            ..pursuit::tracker::World::on_road(speed)
-                        }),
-                    };
-                    if let Some(world) = world {
-                        let events =
-                            racer
-                                .tracker
-                                .drive(at, pursuit::tracker::WALK_SECONDS, &world);
-                        tracked.extend(events.into_iter().map(|e| (pursued, e)));
+                            .unwrap_or_default();
+                        let events = racer.tracker.hooning_walk(at, sample);
+                        tracked.extend(events.into_iter().map(|e| (pursued, at, e)));
                     }
-                    // The plb drift chain (`Tracker::drift_walk`) on the
-                    // racer's IsDrifting of the walk; no ready car: the
-                    // query keeps its value, the delay runs.
-                    let drifting = car.and_then(|car| {
-                        super::scoring::walk_drifting(
-                            &self.scoring_state,
-                            &players,
-                            pursued,
-                            car,
-                            walk,
-                        )
-                    });
-                    let events = racer.tracker.drift_walk(at, drifting);
-                    tracked.extend(events.into_iter().map(|e| (pursued, e)));
-                    // The plb's donut and burnout queries on the same walk.
-                    let sample = car
-                        .map(|car| {
-                            super::scoring::walk_hooning(&players, car, walk, &mut racer.burnout)
-                        })
-                        .unwrap_or_default();
-                    let events = racer.tracker.hooning_walk(at, sample);
-                    tracked.extend(events.into_iter().map(|e| (pursued, e)));
+                    // The tracker manager's update on the walk (seen list decay,
+                    // plb deletion, remembered fines).
+                    let events = racer.tracker.update(at);
+                    tracked.extend(events.into_iter().map(|e| (pursued, at, e)));
                 }
-                // The tracker manager's update on the walk (seen list decay,
-                // plb deletion, remembered fines).
-                let events = racer.tracker.update(at);
-                tracked.extend(events.into_iter().map(|e| (pursued, e)));
+            }
+            // The live pursuit's mode updates on this walk (or, after the
+            // last walk, its clock to `now`): the client inputs read by
+            // then and the fines its racer's plb raised by then, each at
+            // its time (`Session::tick_walks`; the escape and cooldown
+            // updates, the re-spot's Spotted fine, the prompt and the
+            // busting meter on the walk, police-r15 fix0). The fines leave
+            // the tracked events.
+            if let Some((session, _, pursued)) = &mut lane.session {
+                let pursued = *pursued;
+                let time = step.map_or(now, |w| super::scoring::walk_ms(w) / 1000.0);
+                let mut fines = Vec::new();
+                tracked.retain(|(p, t, event)| match *event {
+                    Tracked::Fine { action, passed } if *p == pursued => {
+                        fines.push((*t, action, passed));
+                        false
+                    }
+                    _ => true,
+                });
+                fines.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let racers = &mut lane.racers;
+                let mut limiter = |at: f64, action: Action| {
+                    racers.get_mut(&pursued).is_some_and(|racer| {
+                        let at = at.max(racer.tracker.now());
+                        racer
+                            .tracker
+                            .offence(at, action, 0)
+                            .iter()
+                            .any(|e| matches!(e, Tracked::Fine { .. }))
+                    })
+                };
+                let walk_times: Vec<f64> = step.map(|_| time).into_iter().collect();
+                let frame = session
+                    .tick_walks(time, &walk_times, &client[given..], &fines, &mut limiter)
+                    .map_err(|_| replication::Error::Shape)?;
+                for (n, taken) in frame.inputs.iter().enumerate() {
+                    if let Err(refused) = taken {
+                        tracing::info!(?refused, input = ?client[given + n].1, "pursuit input refused");
+                    }
+                }
+                for ((at, action, _), decided) in fines.iter().zip(&frame.fines) {
+                    tracing::info!(at, ?action, ?decided, "pursuit fine raised on its walk");
+                }
+                for (at, carrier) in &frame.carriers {
+                    if let Carrier::Logic {
+                        ghost: Ghost::Mode,
+                        entity: 1,
+                        events,
+                    } = carrier
+                        && matches!(events.as_slice(), [47, 48, 50] | [54, 56, 57])
+                    {
+                        tracing::info!(at, ?events, "pursuit cooldown or re-spot on its walk");
+                    }
+                }
+                given = client.len();
+                session_carriers.extend(frame.carriers);
+                session_result = session_result.or(frame.result);
             }
         }
 
-        // The live pursuit's frame: the client's inputs, its removed cops
-        // and the surrender prompt.
+        // The live pursuit's tick after its walks: its removed cops, the
+        // ChaseInterface drop-off and the uplift.
+        carriers.extend(session_carriers);
         if let Some((session, _, pursued)) = &mut lane.session {
-            // The re-spot's geometry (`pursuit::host`, TRACED): the
-            // racer's speed and the cops' distances from its focus pose.
-            if let Some(&racer) = positions.get(pursued) {
-                session.set_spot_geometry(
-                    speeds.get(pursued).copied().unwrap_or(0.0),
-                    cop_motions
-                        .iter()
-                        .map(|&(cop, at, _)| (cop, distance(at, racer)))
-                        .collect(),
-                );
-                // The lost-sight inputs (`pursuit::host`, TRACED): the cops
-                // whose up axis points below cosf(160 degrees) (the crash
-                // detector 0x1446161a0) and the racer's distance to the
-                // nearest blocking roadblock (0x14474b800, the manager's
-                // state after its last frame).
-                let below = nfs_world::crt_math::cosf(f32::from_bits(pursuit::host::CRASH_ANGLE));
-                session.set_lost_sight_inputs(
-                    cop_ups
-                        .iter()
-                        .filter(|(_, up)| up[1] < below)
-                        .map(|&(cop, _)| cop)
-                        .collect(),
-                    lane.roadblocks
-                        .as_ref()
-                        .and_then(|m| m.target_distance(racer)),
-                );
-            }
-            // The mode's escape and cooldown updates on the same walks as
-            // the plb (police-r15, `Host::walk`, TRACED vtable slot): each
-            // client input before the walks after it, f32(1/30) s each.
-            let walk_times: Vec<f64> = walks
-                .clone()
-                .map(|w| super::scoring::walk_ms(w) / 1000.0)
-                .collect();
-            let frame = session
-                .frame_walks(now, &walk_times, &client)
-                .map_err(|_| replication::Error::Shape)?;
-            for (n, taken) in frame.inputs.iter().enumerate() {
-                if let Err(refused) = taken {
-                    tracing::info!(?refused, input = ?client[n].1, "pursuit input refused");
-                }
-            }
-            let respotted = frame.carriers.iter().any(|(_, c)| {
-                matches!(c, Carrier::Logic { ghost: Ghost::Mode, entity: 1, events }
-                    if events.as_slice() == [54, 56, 57])
-            });
-            carriers.extend(frame.carriers);
-            let mut result = frame.result;
-            // The re-spot's Spotted fine (police-r10): the re-spot from
-            // cooldown enables the tracker (0x14466d40a) and then reports
-            // Spotted (2, 0x14466d4b6) through the racer's one limiter
-            // (0x1446305c0). Every official re-spot carries one (6 of 6:
-            // drag ep2 re-spot 52.202, fine 52.403, +0.201 s; drag ep4
-            // 392.796, 591.701, 824.102, 939.303, 957.801, each fine -0.1
-            // to 0 s from its re-spot; each 100: -0.1 to +0.2 s in all).
-            if respotted && !session.finished() {
-                let passed = lane.racers.get_mut(pursued).is_some_and(|racer| {
-                    racer
-                        .tracker
-                        .offence(now, Action::Spotted, 0)
-                        .iter()
-                        .any(|e| matches!(e, Tracked::Fine { .. }))
-                });
-                if passed {
-                    match session.decide(now, |q, now| q.fine(now, Action::Spotted, 0)) {
-                        Ok(fine) => {
-                            result = result.or(fine.result);
-                            carriers.extend(fine.carriers);
-                        }
-                        Err(refused) => tracing::debug!(?refused, "Spotted fine refused"),
-                    }
-                }
-            }
+            let mut result = session_result;
             // A seeing cop the session no longer has (retired by a path
             // the hold does not cover, or reported after it went) is
             // removed from the host's seeing set (module docs), and a cop
@@ -1710,24 +1803,13 @@ impl PlayerListener {
                 carriers.extend(removed.carriers);
                 result = result.or(removed.result);
             }
-            if !session.finished() {
-                let mph = speeds
-                    .get(pursued)
-                    .map(|v| v * nfs_world::scoring::road::METRES_PER_SECOND_TO_MPH);
-                let frame = session
-                    .prompt(now, mph, &hosting.prompt)
-                    .map_err(|_| replication::Error::Shape)?;
-                if !frame.carriers.is_empty() {
-                    tracing::info!(?mph, "surrender prompt step");
-                }
-                carriers.extend(frame.carriers);
-                result = result.or(frame.result);
-            }
             // The ChaseInterface drop-off and the uplift on the chasing
-            // cops' distances, then the busting meter (`pursuit::chase`,
-            // `pursuit::bust`, TRACED), on the racer's focus pose and the
+            // cops' distances (`pursuit::chase`, TRACED; its update
+            // 0x14460e500 is not the mode's, and its walks are not traced,
+            // so it runs once per tick), on the racer's focus pose and the
             // cops' poses (the stand-in cops' own, not the official host's
-            // cop simulation: module docs).
+            // cop simulation: module docs). The surrender prompt and the
+            // busting meter run on the walks above.
             if let (false, Some(&racer)) = (session.finished(), positions.get(pursued)) {
                 let distances: BTreeMap<u16, f32> = cop_motions
                     .iter()
@@ -1748,43 +1830,6 @@ impl PlayerListener {
                     }
                     if let Some(n) = carriers.len().checked_sub(1) {
                         chase_steps.push((n, Chasers::Leave(cop), PoliceGoals::Resume));
-                    }
-                }
-                let busting: Vec<pursuit::bust::Cop> = cop_motions
-                    .iter()
-                    .map(|&(id, at, velocity)| pursuit::bust::Cop {
-                        id,
-                        distance: distance(at, racer),
-                        speed: length(velocity),
-                    })
-                    .collect();
-                let speed = speeds.get(pursued).copied().unwrap_or(0.0);
-                let frame = session
-                    .bust_frame(now, speed, &busting, balance)
-                    .map_err(|_| replication::Error::Shape)?;
-                if let Some(amount) = frame.withdrawal {
-                    // Written durably from the result (`queue_pursuit_fine`).
-                    tracing::info!(amount, balance, "busted: withdrawal due");
-                }
-                carriers.extend(frame.carriers);
-                result = result.or(frame.result);
-                // ResistedArrest (police-r13 fix, TRACED 0x14466bd5a): the
-                // emptied meter's fine through the racer's limiter, then the
-                // event that follows it whether or not the fine passed.
-                if frame.resisted && !session.finished() {
-                    let passed = lane.racers.get_mut(pursued).is_some_and(|racer| {
-                        racer
-                            .tracker
-                            .offence(now, Action::ResistedArrest, 0)
-                            .iter()
-                            .any(|e| matches!(e, Tracked::Fine { .. }))
-                    });
-                    match session.resisted_arrest(now, passed) {
-                        Ok(fine) => {
-                            result = result.or(fine.result);
-                            carriers.extend(fine.carriers);
-                        }
-                        Err(refused) => tracing::debug!(?refused, "ResistedArrest refused"),
                     }
                 }
             }
@@ -1900,7 +1945,7 @@ impl PlayerListener {
 
         // The trackers' events: the plbs, the trigger and the fines of a
         // live pursuit.
-        for (pursued, event) in tracked {
+        for (pursued, _, event) in tracked {
             let Some(racer) = lane.racers.get_mut(&pursued) else {
                 continue;
             };
@@ -2252,16 +2297,26 @@ impl PlayerListener {
                 let late_records = out.records.split_off(records);
                 let late_calls = out.calls.split_off(calls);
                 let late_deleted = out.deleted.split_off(deleted);
-                let mut entries = traffic::ai_entries(out.records, &[], out.calls, out.deleted)?;
-                entries.extend(traffic::ai_entries(
+                let mut entries = calls_beside_records(traffic::ai_entries(
+                    out.records,
+                    &[],
+                    out.calls,
+                    out.deleted,
+                )?);
+                entries.extend(calls_beside_records(traffic::ai_entries(
                     late_records,
                     &[],
                     late_calls,
                     late_deleted,
-                )?);
+                )?));
                 entries
             }
-            None => traffic::ai_entries(out.records, &[], out.calls, out.deleted)?,
+            None => calls_beside_records(traffic::ai_entries(
+                out.records,
+                &[],
+                out.calls,
+                out.deleted,
+            )?),
         };
         if entries.len() > MAX_PENDING.saturating_sub(self.outbound.entries.len()) {
             return Ok(());

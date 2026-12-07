@@ -8,11 +8,13 @@
 //! ExcessiveSpeeding, ObeyingSpeedLimit, WrongWayDriving and Hooning fine
 //! outside the cooldowns.
 //!
-//! RECORDED INPUT from the capture (§11.48): the official host frames,
-//! three per interval between two of the host's send rows (`src=host`),
-//! evenly spaced, the last the later send's own, and on at 1/30 s past the
-//! first and last send row; L, the racer's uplink and downlink together,
-//! from the host's relays of the racer's samples (lane-chases §11.43). A
+//! CONSTRUCTED from the capture's rows (§11.48; derived, not recorded: the
+//! rows hold the sends and relays, not the frames or L): the official host
+//! frames, three per interval between two of the host's send rows
+//! (`src=host`), evenly spaced, the last the later send's own, and on at
+//! 1/30 s past the first and last send row; L, the racer's uplink and
+//! downlink together, a percentile fit to the host's relays of the racer's
+//! samples (lane-chases §11.43). A
 //! racer sample is first read by the first frame at or after its capture
 //! time + L (the refplay's delivery rule, `Poses::racer_frames`).
 //!

@@ -1422,3 +1422,224 @@ fn the_busting_meter_starts_with_16_and_busts_a_stopped_racer() {
     assert_eq!(withdrawal, Some(s.pursuit().total_fine()));
     assert_eq!(s.state(), State::Ended);
 }
+
+/// The host's 1/30 s walks in `(from_ms, to_ms]`.
+fn walks_of(from_ms: u64, to_ms: u64) -> Vec<f64> {
+    (from_ms * 30 / 1000 + 1..=to_ms * 30 / 1000)
+        .map(|k| k as f64 / 30.0)
+        .collect()
+}
+
+/// police-r15 fix0 (review defect 1): the busting meter 0x14466bb10 is
+/// called from the mode's update 0x14466af70 (0x14466b151) with the
+/// UpdateInfo's dt (`movss xmm1, [r12]` at 0x14466b148), as the escape
+/// update is, so on a walk-driven session it runs on the walks with the
+/// walk's dt: `[16]` on the first walk after the tick that gave the
+/// busting cop, the bust on the walk the f32 sum of `0.25 * (1/30)` per
+/// walk reaches 1. The old code ran it per 50 ms tick at the tick's time
+/// (`[16]` at 3.0, a tick time, not a walk's).
+#[test]
+fn the_busting_meter_runs_on_the_walks_with_the_walks_dt() {
+    let (mut s, _) = start(
+        377,
+        2811,
+        range(0, 8),
+        &[(Action::Speeding, 50), (Action::Racing, 450)],
+        Some(Activation::NoSurrender),
+    );
+    s.drive_on_walks();
+    let inputs = vis(&[(0.1, true, 2811)]);
+    let cop = [bust::Cop {
+        id: 2811,
+        distance: 2.5,
+        speed: 0.0,
+    }];
+    let mut carriers = Vec::new();
+    for tick in 1..=200_u64 {
+        let (from, to) = ((tick - 1) * 50, tick * 50);
+        let now = to as f64 / 1000.0;
+        let batch: Vec<_> = inputs
+            .iter()
+            .copied()
+            .filter(|(t, _)| *t > from as f64 / 1000.0 && *t <= now)
+            .collect();
+        if s.finished() {
+            break;
+        }
+        carriers.extend(
+            s.frame_walks(now, &walks_of(from, to), &batch)
+                .unwrap()
+                .carriers,
+        );
+        if now >= 3.0 && !s.finished() {
+            carriers.extend(s.bust_frame(now, 0.0, &cop, 104_732).unwrap().carriers);
+        }
+    }
+    let started = first(&carriers, &logic(Ghost::Mode, 1, &[16]));
+    let busted = first(&carriers, &logic(Ghost::Mode, 5, &[1]));
+    assert_eq!(started, 91.0 / 30.0, "the first walk after the 3.0 tick");
+    let (mut value, mut n) = (0.0_f32, 0);
+    while value < 1.0 {
+        value = (value + bust::RATE * crate::pursuit::tracker::WALK_SECONDS).clamp(0.0, 1.0);
+        n += 1;
+    }
+    assert_eq!(busted, f64::from(91 + n - 1) / 30.0, "{n} walks");
+}
+
+/// The walk on which the escape update of [`walk_driven_frames_run_one_host_frame_per_walk`]'s
+/// pursuit cools down, and the session driven by 50 ms ticks to just before `until`.
+fn cooled_on_walks(until: f64) -> (Session, Vec<(f64, ClientInput)>, u64) {
+    let (mut s, _) = start(
+        401,
+        2257,
+        range(0, 4),
+        &[(Action::ExcessiveSpeeding, 195)],
+        Some(Activation::Instance),
+    );
+    s.drive_on_walks();
+    let inputs = vis(&[(0.2, true, 2257), (6.5, false, 2257)]);
+    let mut never = |_: f64, _: Action| false;
+    let mut tick = 0_u64;
+    while (tick + 1) as f64 * 0.05 < until {
+        tick += 1;
+        let (from, to) = ((tick - 1) * 50, tick * 50);
+        let now = to as f64 / 1000.0;
+        let batch: Vec<_> = inputs
+            .iter()
+            .copied()
+            .filter(|(t, _)| *t > from as f64 / 1000.0 && *t <= now)
+            .collect();
+        s.tick_walks(now, &walks_of(from, to), &batch, &[], &mut never)
+            .unwrap();
+    }
+    (s, inputs, tick * 50)
+}
+
+/// police-r15 fix0 (review defect 2): the plb's fines raised on a tick's
+/// walks are decided on those walks, between the mode's updates, not at
+/// the tick's end after all of them. In one tick over the walks around
+/// the cooldown's: a fine raised on the walk before the cooldown starts is
+/// charged (the old order, every walk first and the fines at the tick's
+/// time, lost it to the cooldown's disabled fines), one raised on the walk
+/// after is not.
+#[test]
+fn a_fine_raised_on_a_walk_before_the_cooldown_in_the_same_tick_is_charged() {
+    let mut hidden = 4.0_f32;
+    let mut n = 0;
+    while hidden > 0.0 {
+        let left = hidden - crate::pursuit::tracker::WALK_SECONDS;
+        hidden = if left > 0.0 { left } else { 0.0 };
+        n += 1;
+    }
+    let cooldown_walk = 194_u32 + n;
+    let (mut s, _, from_ms) = cooled_on_walks(f64::from(cooldown_walk - 2) / 30.0);
+    let to_ms = u64::from(cooldown_walk + 3) * 1000 / 30;
+    let walks = walks_of(from_ms, to_ms);
+    assert!(walks.contains(&(f64::from(cooldown_walk - 1) / 30.0)));
+    let (before, after) = (
+        f64::from(cooldown_walk - 1) / 30.0,
+        f64::from(cooldown_walk + 1) / 30.0,
+    );
+    let fines = [
+        (before, Action::ExcessiveSpeeding, 0),
+        (after, Action::Speeding, 0),
+    ];
+    let mut never = |_: f64, _: Action| false;
+    let frame = s
+        .tick_walks(to_ms as f64 / 1000.0, &walks, &[], &fines, &mut never)
+        .unwrap();
+    let cooled = first(&frame.carriers, &logic(Ghost::Mode, 1, &[47, 48, 50]));
+    assert_eq!(cooled, f64::from(cooldown_walk) / 30.0);
+    let charged: Vec<(f64, u8)> = frame
+        .carriers
+        .iter()
+        .filter_map(|(t, c)| match c {
+            Carrier::Fine { action, .. } => Some((*t, *action)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        charged,
+        vec![(before, Action::ExcessiveSpeeding as u8)],
+        "{frame:?}"
+    );
+    assert_eq!(frame.fines, vec![Ok(()), Ok(())]);
+}
+
+/// police-r15 fix0 (review defect 2, the reverse): in the cooldown, a
+/// fine raised on a walk before the re-spot's is not charged and one
+/// raised after it is, in the same tick; the re-spot's own Spotted fine
+/// goes through the limiter on its walk (0x14466d4b6).
+#[test]
+fn a_fine_raised_in_the_cooldown_before_the_respot_in_the_same_tick_is_not_charged() {
+    let run = |fines: &dyn Fn(f64) -> Vec<(f64, Action, i32)>, respot_walk: Option<u64>| {
+        let (mut s, _) = start(
+            401,
+            2257,
+            range(0, 4),
+            &[(Action::ExcessiveSpeeding, 195)],
+            Some(Activation::Instance),
+        );
+        s.drive_on_walks();
+        let inputs = two_cop_inputs(2257);
+        let mut always = |_: f64, _: Action| true;
+        let mut carriers = Vec::new();
+        for tick in 1..=1400_u64 {
+            let (from, mut to) = ((tick - 1) * 50, tick * 50);
+            let mut batch_fines = Vec::new();
+            if let Some(r) = respot_walk
+                && to * 30 / 1000 >= r - 1
+            {
+                // One tick over the walks around the re-spot's.
+                to = (r + 2) * 1000 / 30 + 1;
+                batch_fines = fines(r as f64 / 30.0);
+            }
+            let now = to as f64 / 1000.0;
+            let batch: Vec<_> = inputs
+                .iter()
+                .copied()
+                .filter(|(t, _)| *t > from as f64 / 1000.0 && *t <= now)
+                .collect();
+            let frame = s
+                .tick_walks(now, &walks_of(from, to), &batch, &batch_fines, &mut always)
+                .unwrap();
+            carriers.extend(frame.carriers);
+            if !batch_fines.is_empty() {
+                break;
+            }
+        }
+        carriers
+    };
+    let reference = run(&|_| Vec::new(), None);
+    let respot = first(&reference, &logic(Ghost::Mode, 1, &[54, 56, 57]));
+    let r = (respot * 30.0).round() as u64;
+    assert_eq!(respot, r as f64 / 30.0, "the re-spot is on a walk");
+    let carriers = run(
+        &|t| {
+            vec![
+                (t - 1.0 / 30.0, Action::ExcessiveSpeeding, 0),
+                (t + 1.0 / 30.0, Action::Speeding, 0),
+            ]
+        },
+        Some(r),
+    );
+    assert_eq!(
+        first(&carriers, &logic(Ghost::Mode, 1, &[54, 56, 57])),
+        respot
+    );
+    let charged: Vec<(f64, u8)> = carriers
+        .iter()
+        .filter(|(t, _)| *t >= respot - 0.1)
+        .filter_map(|(t, c)| match c {
+            Carrier::Fine { action, .. } => Some((*t, *action)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        charged,
+        vec![
+            (respot, Action::Spotted as u8),
+            (respot + 1.0 / 30.0, Action::Speeding as u8)
+        ]
+    );
+}

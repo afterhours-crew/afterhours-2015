@@ -89,6 +89,21 @@ impl Meter {
     pub fn frame(&mut self, now: f64, racer_speed: f32, cops: &[Cop]) -> Vec<Event> {
         let dt = self.last.map_or(0.0, |t| (now - t).max(0.0)) as f32;
         self.last = Some(now);
+        self.step(dt, racer_speed, cops)
+    }
+
+    /// One host update walk at `at` with the walk's own `dt` (police-r15
+    /// fix0): the mode's update 0x14466af70 calls the membership
+    /// 0x14466be90 and the meter 0x14466bb10 with the UpdateInfo's dt
+    /// (`movss xmm1, [r12]` at 0x14466b148) while the mode is active
+    /// (`+0x37c == 4`, 0x14466b014), after the escape update and the
+    /// cooldown start of the same walk.
+    pub fn walk(&mut self, at: f64, dt: f32, racer_speed: f32, cops: &[Cop]) -> Vec<Event> {
+        self.last = Some(at);
+        self.step(dt, racer_speed, cops)
+    }
+
+    fn step(&mut self, dt: f32, racer_speed: f32, cops: &[Cop]) -> Vec<Event> {
         let mut out = Vec::new();
         let (v2, join2, leave2) = (
             racer_speed * racer_speed,

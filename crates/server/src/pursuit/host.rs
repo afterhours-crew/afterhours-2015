@@ -96,9 +96,11 @@
 //!   The cooldown starts when the hidden time is 0 after the frame
 //!   (0x14466afe9 -> 0x14466b00f). The frame is the host's update walk
 //!   since police-r15 ([`Host::walk`]: the mode's update 0x14466af70 sits
-//!   in the query manager's vtable slot, so it runs on the same walks,
-//!   TRACED; `dt` = f32(1/30), INFERRED); the world loop drives the
-//!   session's frames on its walks ([`super::session::Session::frame_walks`]),
+//!   in the same vtable slot as the query manager's, which the world loop
+//!   runs on its walks; that both run on the same walks is INFERRED, the
+//!   update schedule is not traced, and `dt` = f32(1/30) is INFERRED); the
+//!   world loop drives the session's frames on its walks
+//!   ([`super::session::Session::tick_walks`]),
 //!   before on its 50 ms ticks with the tick's time as `dt`. "Crashed" is the CopCrashDetector's
 //!   flag (map `+0x68`, byte `+0x2c`, set at 0x144607f1b): its update
 //!   0x1446161a0 counts the time a cop's up axis points below
@@ -575,18 +577,32 @@ impl Host {
 
     /// One host update walk at `at` (police-r15): the machine's clock to
     /// `at`, then the frame with the walk's fixed `dt` of f32(1/30) s
-    /// ([`super::tracker::WALK_SECONDS`]). The escape and cooldown updates
-    /// (0x14466c3e0, 0x14466cb40) take `dt` from the UpdateInfo the game
-    /// mode's update 0x14466af70 is called with (`movss xmm1, [r12]`,
-    /// 0x14466afdb and 0x14466b032); that update sits in the same vtable
-    /// slot (+0x50 past the shared base entries 0x1437a1600, 0x1437a6f20,
-    /// 0x144206620, 0x143c34190: vtables 0x1422c8180 and 0x1422d2bb0) as
-    /// the query manager's update 0x14469fb90, which the world loop runs on
-    /// the host's walks (lane-frame, `scoring::walks_after`), so the mode
-    /// updates once per walk (TRACED). The delta value: INFERRED as the
-    /// walk's 1/30 s (the query manager computes its own, `interval *
-    /// f32(1/30)`, so the UpdateInfo's is not read there; the official
-    /// host's frames are three per 100 ms send, §11.48). A walk at or
+    /// ([`super::tracker::WALK_SECONDS`]). The escape update 0x14466c3e0
+    /// takes `dt` from the UpdateInfo the game mode's update 0x14466af70 is
+    /// called with (`movss xmm1, [r12]`, 0x14466afdb), as do, in the same
+    /// update, `updatePrompt` 0x14466cb40 (0x14466b032, while not active)
+    /// and the busting meter 0x14466bb10 (0x14466b148, while active;
+    /// [`super::session::Session::tick_walks`]). The cooldown update
+    /// 0x14466cfa0 (the re-spot) is not called from 0x14466af70 but from
+    /// 0x14466ae20 (at 0x14466aead, with its own UpdateInfo's dt, `movss
+    /// xmm1, [rbp]`), the +0x50 entry of a third vtable, 0x1422c7580
+    /// (police-r15 fix0; police-r15 had named 0x14466cb40 the cooldown
+    /// update). 0x14466af70 and 0x14466ae20 sit in the same vtable slot
+    /// (+0x50 past the shared base entries 0x1437a1600, 0x1437a6f20,
+    /// 0x144206620, 0x143c34190: vtables 0x1422c8180, 0x1422c7580) as the
+    /// query manager's update 0x14469fb90 (vtable 0x1422d2bb0), which the
+    /// world loop runs on the host's walks (lane-frame,
+    /// `scoring::walks_after`). A shared slot shows that they override the
+    /// same virtual update, not which pass runs them: that the mode updates
+    /// once per walk is INFERRED. The three vtables belong to statics
+    /// registered by the same type registration (0x14379dff0 with kind 1,
+    /// at 0x1432166f8, 0x143216458 and 0x14321a908), which 2347 other types
+    /// share, so it does not settle the pass either. The delta value:
+    /// INFERRED as the walk's 1/30 s: the query manager counts one call of
+    /// its update as one 1/30 s frame (`interval * f32(1/30)`, the constant
+    /// 0x3d088889 at 0x14469fbd3), which holds only on a 30 Hz pass; the
+    /// UpdateInfo's own first float is not read there, and the official
+    /// host's frames are three per 100 ms send (§11.48). A walk at or
     /// before the last frame runs the machine's clock only.
     pub fn walk(&mut self, at: f64) -> Result<Vec<Output>, Refused> {
         let mut next = self.clone();

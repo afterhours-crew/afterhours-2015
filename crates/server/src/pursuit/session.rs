@@ -129,9 +129,12 @@
 //! its outcome list (cops also out of the final list), then `0 m1`. The
 //! walk order is the host's heap order (an rb-tree keyed by the
 //! participant pointer, TRACED 0x14402a550), so the official order is
-//! INPUT-LIMITED; here ascending IDs (CONSTRUCTED). The calls of one
-//! transition spread over up to three host frames officially (the RPC
-//! queue's pacing, not traced); here all in its frame.
+//! INPUT-LIMITED (named per fixture in the story cases, police-r15 fix0:
+//! every official episode's walks fit one pointer order); here ascending
+//! IDs (CONSTRUCTED). The calls of one transition spread over up to three
+//! host frames officially, also below the frame's cap of 15 calls (the
+//! host RPC queue's pacing: NOT TRACED, host code that can be traced);
+//! here all in its frame, the rest after a full frame in the next.
 //!
 //! NOT MODELLED (no rule; the carriers are not sent), research note
 //! §11.51's table: the escapegamemode per-frame floats (field 2 the
@@ -379,6 +382,10 @@ pub struct Frame {
     /// the caller passes ResistedArrest through the racer's limiter and
     /// calls [`Session::resisted_arrest`].
     pub resisted: bool,
+    /// Per host fine handed to [`Session::tick_walks`], in order: whether
+    /// the machine took it (a fine while fines are disabled is taken and
+    /// charges nothing, [`Pursuit::fine`]).
+    pub fines: Vec<Result<(), Refused>>,
 }
 
 /// The creation inputs, all host decisions.
@@ -440,7 +447,36 @@ pub struct Session {
     lists: BTreeMap<u16, List>,
     /// Field 14's value as last sent ([`Carrier::ChaseCount`]).
     chase_count: u8,
+    /// What the mode's update reads on each walk of a walk-driven tick
+    /// beyond the escape and cooldown inputs ([`Self::set_walk_inputs`]).
+    walk_inputs: WalkInputs,
 }
+
+/// The tick's inputs of the mode's per-walk updates other than the escape
+/// update's (police-r15 fix0): the surrender prompt's (`updatePrompt`
+/// 0x14466cb40, called with the walk's dt at 0x14466b03b while the mode
+/// is not active) and the busting meter's (0x14466be90 and 0x14466bb10,
+/// called at 0x14466b143/0x14466b151 while it is active). Both come from
+/// the world loop's tick (the racer's focus and the stand-in cops' poses),
+/// the same on every walk of the tick.
+#[derive(Clone, Debug, Default)]
+pub struct WalkInputs {
+    /// The racer's speed in mph (None: no motion known) and the prompt's
+    /// content.
+    pub prompt: Option<(Option<f32>, nfs_content::pursuit::Prompt)>,
+    /// The racer's speed (m/s), the cops as the meter sees them and the
+    /// racer's bank balance for a bust.
+    pub bust: Option<(f32, Vec<bust::Cop>, i64)>,
+}
+
+/// The racer's one limiter (0x1446305c0) as the walk-driven tick asks it:
+/// whether a fine the mode's own update reports at a walk's time passes
+/// (the re-spot's Spotted, 0x14466d4b6; the emptied meter's
+/// ResistedArrest, 0x14466bd8a).
+pub type Limiter<'a> = &'a mut dyn FnMut(f64, Action) -> bool;
+/// The host fines of a walk-driven tick still to decide (time, action and
+/// the limiter's amount), in time order.
+type Fines<'a> = std::iter::Peekable<std::iter::Copied<std::slice::Iter<'a, (f64, Action, i32)>>>;
 
 impl Session {
     /// Create the pursuit: the creation carriers (and, for a mode created
@@ -476,6 +512,7 @@ impl Session {
             // escape state (drag ep2 row 41422 `[2257, 401]`).
             lists: BTreeMap::from([(start.cop, List::Escape), (start.pursued, List::Escape)]),
             chase_count: 1,
+            walk_inputs: WalkInputs::default(),
         };
         let mut carriers = Vec::new();
         for output in outputs {
@@ -1026,7 +1063,49 @@ impl Session {
     /// one (out of order, after `now`, unknown, or a report the rules
     /// refuse) changes nothing. Only a frame before the clock refuses all.
     pub fn frame(&mut self, now: f64, inputs: &[(f64, ClientInput)]) -> Result<Frame, Refused> {
-        self.frame_on(now, None, inputs)
+        self.frame_on(now, None, inputs, &[], None)
+    }
+
+    /// The tick's inputs of the mode's per-walk prompt and busting-meter
+    /// updates ([`WalkInputs`]); kept until replaced.
+    pub fn set_walk_inputs(&mut self, inputs: WalkInputs) {
+        self.walk_inputs = inputs;
+    }
+
+    /// One tick of the world loop on the host's update walks with the host
+    /// fines raised on them (police-r15 fix0): as [`Self::frame_walks`],
+    /// and each fine in `fines` (its time, action and the limiter's
+    /// `passed` amount, [`Pursuit::fine`]) is decided at its time, after
+    /// the client inputs up to it and before the walk at that time; so a
+    /// fine raised on a walk before the one the cooldown starts on is
+    /// charged, and one raised in the cooldown before the walk that
+    /// re-spots is not (the plb's queries and the mode's updates run per
+    /// walk, module docs). Fines raised on the same walk as the mode's
+    /// update go before it (INFERRED: the query manager's and the mode's
+    /// order within one update pass is not traced). On each walk, after
+    /// the escape and cooldown updates ([`Host::walk`]): a re-spot's
+    /// Spotted fine through `limiter`, then, while not active, the
+    /// surrender prompt and, while active, the busting meter with its
+    /// ResistedArrest through `limiter` ([`WalkInputs`]; the order of
+    /// 0x14466af70: escape 0x14466afe4, cooldown start 0x14466b00f, then
+    /// `updatePrompt` 0x14466b03b or the meter 0x14466b151).
+    pub fn tick_walks(
+        &mut self,
+        now: f64,
+        walks: &[f64],
+        inputs: &[(f64, ClientInput)],
+        fines: &[(f64, Action, i32)],
+        limiter: Limiter<'_>,
+    ) -> Result<Frame, Refused> {
+        if walks.iter().any(|w| !w.is_finite() || *w > now)
+            || !walks.is_sorted()
+            || fines.iter().any(|(t, ..)| !t.is_finite() || *t > now)
+            || !fines.is_sorted_by(|a, b| a.0 <= b.0)
+        {
+            return Err(Refused::Time);
+        }
+        self.on_walks = true;
+        self.frame_on(now, Some(walks), inputs, fines, Some(limiter))
     }
 
     /// One tick of the world loop on the host's update walks (police-r15,
@@ -1045,7 +1124,7 @@ impl Session {
             return Err(Refused::Time);
         }
         self.on_walks = true;
-        self.frame_on(now, Some(walks), inputs)
+        self.frame_on(now, Some(walks), inputs, &[], None)
     }
 
     /// The world loop drives this session's host frames on its walks
@@ -1058,19 +1137,24 @@ impl Session {
     /// alone on the walks ([`Self::on_walks`]), else a host frame.
     fn own_frame(&mut self, now: f64) -> Result<Frame, Refused> {
         if self.on_walks {
-            self.frame_on(now, Some(&[]), &[])
+            self.frame_on(now, Some(&[]), &[], &[], None)
         } else {
             self.frame(now, &[])
         }
     }
 
-    /// The host's walks before `until` not yet run, each a host frame.
+    /// The host's walks before `until` not yet run, each a host frame:
+    /// the escape and cooldown updates ([`Host::walk`]), then the rest of
+    /// the mode's update ([`Self::walk_mode`]): with a `limiter` (the
+    /// walk-driven tick, [`Self::tick_walks`]) a re-spot's Spotted fine,
+    /// and the prompt or the busting meter on their [`WalkInputs`].
     fn run_walks(
         &mut self,
         walks: &mut std::iter::Peekable<std::slice::Iter<'_, f64>>,
         until: f64,
         inclusive: bool,
         frame: &mut Frame,
+        limiter: &mut Option<Limiter<'_>>,
     ) -> Result<(), Refused> {
         while let Some(&&w) = walks.peek() {
             if w > until || (!inclusive && w >= until) {
@@ -1082,7 +1166,113 @@ impl Session {
             }
             self.host.set_chasing(&self.chasing);
             let outputs = self.host.walk(w)?;
+            let respotted = outputs.contains(&Output::CooldownAborted);
             self.mapped(w, outputs, frame);
+            self.walk_mode(w, respotted, frame, limiter)?;
+        }
+        Ok(())
+    }
+
+    /// The rest of the mode's update on the walk at `at` (police-r15
+    /// fix0), after [`Host::walk`]: the re-spot's Spotted fine (the
+    /// cooldown update enables the tracker at 0x14466d40a and reports
+    /// Spotted, 2, at 0x14466d4b6 through the racer's one limiter
+    /// 0x1446305c0; every official re-spot carries one, 6 of 6, police-r10),
+    /// then the mode's state branch of 0x14466af70 (`+0x37c`, 0x14466b014):
+    /// not active, `updatePrompt` with the walk's dt (0x14466b03b; the
+    /// machine's prompt runs on the elapsed time, [`Pursuit::prompt`]);
+    /// active, the busting membership and meter with the walk's dt
+    /// (0x14466b143, 0x14466b151, [`Meter::walk`]), its `[16]`/`[17]`, the
+    /// ResistedArrest of an emptied meter through the limiter and the bust.
+    /// Outside active the meter resets ([`Self::bust_frame`]).
+    fn walk_mode(
+        &mut self,
+        at: f64,
+        respotted: bool,
+        frame: &mut Frame,
+        limiter: &mut Option<Limiter<'_>>,
+    ) -> Result<(), Refused> {
+        if respotted && !self.finished() && limiter.as_mut().is_some_and(|l| l(at, Action::Spotted))
+        {
+            let fine = self.decide(at, |q, now| q.fine(now, Action::Spotted, 0))?;
+            merge(frame, fine);
+        }
+        if self.mode_deleted || self.finished() {
+            return Ok(());
+        }
+        if self.state() != State::Active {
+            self.meter = Meter::default();
+            if let Some((mph, prompt)) = self.walk_inputs.prompt
+                && self.state() == State::Spotted
+            {
+                let shown = self.decide(at, |p, now| p.prompt(now, mph, &prompt))?;
+                merge(frame, shown);
+            }
+            return Ok(());
+        }
+        let Some((speed, cops, balance)) = self.walk_inputs.bust.clone() else {
+            return Ok(());
+        };
+        let chasing: Vec<bust::Cop> = cops
+            .iter()
+            .filter(|c| self.chasing.contains(&c.id))
+            .copied()
+            .collect();
+        let logic = |events: &[u32]| Carrier::Logic {
+            ghost: Ghost::Mode,
+            entity: 1,
+            events: events.to_vec(),
+        };
+        let events = self
+            .meter
+            .walk(at, super::tracker::WALK_SECONDS, speed, &chasing);
+        for event in events {
+            match event {
+                bust::Event::Started => frame.carriers.push((at, logic(&[16]))),
+                bust::Event::Ended { resisted } => {
+                    frame.carriers.push((at, logic(&[17])));
+                    // Without a limiter ([`Self::frame_walks`]) the caller
+                    // takes it from [`Frame::resisted`].
+                    match limiter.as_mut() {
+                        Some(limiter) if resisted => {
+                            let passed = limiter(at, Action::ResistedArrest);
+                            let fine = self.resisted_arrest(at, passed)?;
+                            merge(frame, fine);
+                        }
+                        _ => frame.resisted |= resisted,
+                    }
+                }
+                bust::Event::Busted => {
+                    let outputs = self.host.pursuit_mut().busted(at, balance.max(0))?;
+                    self.mapped(at, outputs, frame);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The host fines of a walk-driven tick up to `until` (all with
+    /// `None`), each after the walks before it ([`Self::tick_walks`]).
+    fn decide_fines(
+        &mut self,
+        until: Option<f64>,
+        fines: &mut Fines<'_>,
+        walks: &mut Option<std::iter::Peekable<std::slice::Iter<'_, f64>>>,
+        frame: &mut Frame,
+        limiter: &mut Option<Limiter<'_>>,
+    ) -> Result<(), Refused> {
+        while let Some((t, action, passed)) = fines.next_if(|(t, ..)| until.is_none_or(|u| *t < u))
+        {
+            if let Some(walks) = walks.as_mut() {
+                self.run_walks(walks, t, false, frame, limiter)?;
+            }
+            let decided = if t < self.host.pursuit().now {
+                Err(Refused::Time)
+            } else {
+                self.decide(t, |q, now| q.fine(now, action, passed))
+                    .map(|fine| merge(frame, fine))
+            };
+            frame.fines.push(decided);
         }
         Ok(())
     }
@@ -1092,18 +1282,26 @@ impl Session {
         now: f64,
         walks: Option<&[f64]>,
         inputs: &[(f64, ClientInput)],
+        fines: &[(f64, Action, i32)],
+        mut limiter: Option<Limiter<'_>>,
     ) -> Result<Frame, Refused> {
         if !now.is_finite() || now < self.host.pursuit().now {
             return Err(Refused::Time);
         }
         let mut frame = Frame::default();
         let mut walks = walks.map(|w| w.iter().peekable());
+        let mut fines = fines.iter().copied().peekable();
         for &(at, input) in inputs {
+            // A host fine at an input's time goes after it (the host reads
+            // the network before the walk that raised the fine).
+            if at.is_finite() && at <= now {
+                self.decide_fines(Some(at), &mut fines, &mut walks, &mut frame, &mut limiter)?;
+            }
             if let Some(walks) = walks.as_mut()
                 && at.is_finite()
                 && at <= now
             {
-                self.run_walks(walks, at, false, &mut frame)?;
+                self.run_walks(walks, at, false, &mut frame, &mut limiter)?;
             }
             let taken = if at > now || !at.is_finite() {
                 Err(Refused::Time)
@@ -1121,8 +1319,9 @@ impl Session {
             };
             frame.inputs.push(taken);
         }
+        self.decide_fines(None, &mut fines, &mut walks, &mut frame, &mut limiter)?;
         if let Some(walks) = walks.as_mut() {
-            self.run_walks(walks, now, true, &mut frame)?;
+            self.run_walks(walks, now, true, &mut frame, &mut limiter)?;
             if !self.mode_deleted {
                 let outputs = self.host.clock(now)?;
                 self.mapped(now, outputs, &mut frame);
@@ -1488,6 +1687,12 @@ impl Session {
             return Err(Refused::Ended);
         }
         let mut frame = self.own_frame(now)?;
+        if self.on_walks {
+            // The meter runs on the walks with the walk's dt (police-r15
+            // fix0, [`Self::walk_mode`]): these inputs are the next walks'.
+            self.walk_inputs.bust = Some((racer_speed, cops.to_vec(), balance));
+            return Ok(frame);
+        }
         if self.state() != State::Active {
             self.meter = Meter::default();
             return Ok(frame);
@@ -1575,6 +1780,16 @@ impl Session {
     pub fn state(&self) -> State {
         self.host.pursuit().state()
     }
+}
+
+/// `other`'s carriers after `frame`'s, and its flags and results.
+fn merge(frame: &mut Frame, other: Frame) {
+    frame.carriers.extend(other.carriers);
+    frame.withdrawal = frame.withdrawal.or(other.withdrawal);
+    frame.result = frame.result.or(other.result);
+    frame.left.extend(other.left);
+    frame.cop_join |= other.cop_join;
+    frame.resisted |= other.resisted;
 }
 
 /// The creation snapshot is the CopFineTracker's fine map when the new
