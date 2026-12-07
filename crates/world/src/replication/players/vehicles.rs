@@ -5,6 +5,35 @@
 use super::*;
 
 impl Players {
+    /// One pulse on a live officer's siren. The native mask 4 carries no
+    /// value and changes neither persistent siren flag.
+    pub fn ai_siren_blip(&self, connection: u8, persona: u64, key: u64) -> Option<Record> {
+        let id = self.ai_ids(connection, persona, key)?.vehicle;
+        let object = self.objects.get(id)?;
+        let (Initial::Vehicle { creation, .. }, Update::Vehicle { binding, .. }) =
+            (&object.initial, &object.current)
+        else {
+            return None;
+        };
+        let index = creation
+            .fields
+            .iter()
+            .position(|f| matches!(f, vehicle::Initial::Siren { .. }))?;
+        let mut fields = vec![None; creation.fields.len()];
+        fields[index] = Some(vehicle::Update::Siren {
+            flags: [None; 2],
+            trigger: true,
+        });
+        Some(Record {
+            id,
+            initial: None,
+            update: Update::Vehicle {
+                binding: binding.clone(),
+                fields,
+            },
+        })
+    }
+
     /// Set or clear only the owned car's burnout tendency override. None resets
     /// the native mask-8 pair to (0, false); finite values are not clamped.
     pub fn set_vehicle_burnout_tendency(

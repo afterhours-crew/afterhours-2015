@@ -111,8 +111,8 @@ fn offences_need_a_seeing_cop_and_only_triggers_start() {
     assert_eq!(t.sighting(2.0, 9), [Event::PlbCreated]);
     // ObeyingSpeedLimit is no trigger; WrongWayDriving neither.
     assert!(t.offence(2.1, Action::ObeyingSpeedLimit, 0).is_empty());
+    // The scene is younger than CopGrind's five-second allowance.
     assert!(t.offence(2.2, Action::CopGrind, 0).is_empty());
-    // CopGrind again inside its 5 s Timer: refused, not remembered.
     assert!(t.offence(2.3, Action::CopGrind, 0).is_empty());
     t.update(2.5);
     // 4 s later the first two have left the 3 s memory.
@@ -121,7 +121,10 @@ fn offences_need_a_seeing_cop_and_only_triggers_start() {
     t.sighting(4.4, 9);
     t.sighting(5.2, 9);
     assert!(t.update(5.25).is_empty());
-    assert!(t.offence(5.25, Action::VehicleCollision, 0).is_empty());
+    assert_eq!(
+        t.offence(5.25, Action::VehicleCollision, 0),
+        [Event::SirenBlip(9)]
+    );
     assert_eq!(
         t.offence(5.3, Action::ExcessiveSpeeding, 195),
         [Event::Start {
@@ -134,6 +137,28 @@ fn offences_need_a_seeing_cop_and_only_triggers_start() {
         }]
     );
     assert!(t.in_pursuit());
+}
+
+// Spec: PUR-TRG-SIR-001 (partly: checks which driving offences warn the racer)
+#[test]
+fn the_first_watching_officer_warns_for_each_non_triggering_driving_offence() {
+    for action in [
+        Action::CopGrind,
+        Action::VehicleCollision,
+        Action::VehicleNearMiss,
+        Action::WrongWayDriving,
+        Action::ObjectSmash,
+    ] {
+        let mut t = tracker();
+        t.sighting(11.0, 9);
+        t.sighting(11.0, 8);
+        assert_eq!(
+            t.offence(11.1, action, 0),
+            [Event::SirenBlip(9)],
+            "{action:?}"
+        );
+        assert!(!t.in_pursuit());
+    }
 }
 
 /// In a pursuit, sightings go to the join path and leave the seen list
@@ -234,7 +259,10 @@ fn the_road_query_raises_speeding_triggers_from_the_racers_speed() {
 fn the_limiter_survives_creation_and_resets_when_the_racer_is_released() {
     let mut t = tracker();
     t.sighting(10.0, 9);
-    assert!(t.offence(10.0, Action::VehicleCollision, 0).is_empty());
+    assert_eq!(
+        t.offence(10.0, Action::VehicleCollision, 0),
+        [Event::SirenBlip(9)]
+    );
     assert!(matches!(
         t.offence(12.0, Action::Speeding, 0).as_slice(),
         [Event::Start { .. }]
@@ -438,7 +466,10 @@ fn executes_pur_fin_lim_003() {
 fn the_plb_deletion_keeps_the_remembered_fines() {
     let mut t = tracker();
     t.sighting(10.0, 9);
-    assert!(t.offence(10.1, Action::VehicleCollision, 0).is_empty());
+    assert_eq!(
+        t.offence(10.1, Action::VehicleCollision, 0),
+        [Event::SirenBlip(9)]
+    );
     assert_eq!(t.update(11.05), [Event::PlbDeleted]);
     assert_eq!(t.sighting(11.5, 9), [Event::PlbCreated]);
     assert_eq!(
@@ -531,7 +562,10 @@ fn a_null_first_entry_skips_the_offence_and_the_limiter() {
     assert!(t.update(10.4).is_empty());
     assert_eq!(t.seen().collect::<Vec<_>>(), [Some(8)]);
     // The VehicleCollision slot did not move at 10.2: it passes now.
-    assert!(t.offence(10.5, Action::VehicleCollision, 0).is_empty());
+    assert_eq!(
+        t.offence(10.5, Action::VehicleCollision, 0),
+        [Event::SirenBlip(8)]
+    );
     assert_eq!(
         t.offence(10.6, Action::Speeding, 0),
         [Event::Start {
@@ -945,7 +979,7 @@ fn a_refusing_cop_starts_no_pursuit_but_cop_smash() {
     let mut t = tracker();
     t.sighting(11.0, 9);
     t.set_refusing(BTreeSet::from([9]));
-    assert!(t.offence(11.1, Action::Speeding, 0).is_empty());
+    assert_eq!(t.offence(11.1, Action::Speeding, 0), [Event::SirenBlip(9)]);
     assert!(!t.in_pursuit());
     assert!(matches!(
         t.offence(11.2, Action::CopSmash, 0).as_slice(),
@@ -957,7 +991,7 @@ fn a_refusing_cop_starts_no_pursuit_but_cop_smash() {
     let mut t = tracker();
     t.sighting(11.0, 9);
     t.set_refusing(BTreeSet::from([9]));
-    assert!(t.offence(11.1, Action::Racing, 0).is_empty());
+    assert_eq!(t.offence(11.1, Action::Racing, 0), [Event::SirenBlip(9)]);
     t.set_refusing(BTreeSet::new());
     // Racing's 10 s Timer slot was set by the refused trigger.
     assert!(t.offence(11.2, Action::Racing, 0).is_empty());

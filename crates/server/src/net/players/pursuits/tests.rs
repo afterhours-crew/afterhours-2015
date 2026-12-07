@@ -2691,5 +2691,6 @@ mod patrol_after_arrest;
 mod race_arrest;
 mod road_sighting;
 mod searchlight;
+mod siren;
 
 mod opening_publication;

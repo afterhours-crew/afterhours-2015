@@ -247,6 +247,7 @@ The original plan names 163 feature paths. Each row describes the planned scope.
 | ID | File | Feature | What it covers |
 |---|---|---|---|
 | PUR-TRG | `specs/police/pursuit-start.feature` | How a pursuit starts | A cop that sees the player starts watching; an offence committed while watched (or a refusing cop being rammed) turns it into a pursuit; if every watching cop loses the player for 1.0 s first, nothing happens |
+| PUR-TRG-SIR | `specs/police/police-siren-warnings.feature` | Siren warnings | When a watching officer warns a driver before a pursuit. |
 | PUR-TRG / PUR-OFF | `specs/police/watching-for-a-driving-offence.feature` | When police can act on a driving offence | Which officers can start watching a driver and how a missing lane affects a speeding check. |
 | PUR-HEAT | `specs/police/pursuit-heat.feature` | Heat level | Starting and active heat, the allowed range, its relationship to fines and the number of chasing cops. |
 | PUR-HEAT | `specs/police/heat-after-outlaw-chapters.feature` | Police heat after Outlaw chapters | The heat available to a driver in free roam as the Outlaw story progresses. |

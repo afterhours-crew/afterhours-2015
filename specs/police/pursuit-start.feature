@@ -529,35 +529,6 @@ Feature: Police pursuit - how a pursuit starts
     Then no pursuit is created
     And the Speeding offence is remembered
 
-  # Evidence [TRACED]: onActionDetected 0x144630170, the path of a racer not in a pursuit: when
-  #   tryStart starts nothing and the action's fine descriptor is not marked NoSirenBlip (desc+0x12),
-  #   the first cop blips its siren (its virtual call +0x108, 0x1447329f0). tryStart starts nothing
-  #   for an action that is not an IsPursuitTrigger. EBX copslogic #11: NoSirenBlip is set on
-  #   ObeyingSpeedLimit (11) only. Trigger trace. No capture row of a blip is cited in the records.
-  @PUR-TRG-SIR-001
-  Scenario Outline: The first cop blips its siren at a <offence> offence that starts no pursuit
-    Given cop 9 is the first cop on the racer's seen list
-    When the racer commits a <offence> offence that its fine limit allows
-    Then no pursuit is created
-    And cop 9 blips its siren once
-
-    Examples:
-      | offence          |
-      | CopGrind         |
-      | VehicleCollision |
-      | VehicleNearMiss  |
-      | WrongWayDriving  |
-      | ObjectSmash      |
-
-  # Evidence [TRACED]: as PUR-TRG-SIR-001: the blip is skipped for an action marked NoSirenBlip;
-  #   EBX copslogic #11 marks ObeyingSpeedLimit (11). Trigger trace.
-  @PUR-TRG-SIR-002
-  Scenario: No siren blip for obeying the speed limit
-    Given cop 9 is the first cop on the racer's seen list
-    When the racer commits an ObeyingSpeedLimit offence that its fine limit allows
-    Then no pursuit is created
-    And cop 9 does not blip its siren
-
   # ----------------------------------------------------------------------------------------------
   # After a pursuit
   # ----------------------------------------------------------------------------------------------
@@ -606,9 +577,6 @@ Feature: Police pursuit - how a pursuit starts
 #   - the order of the cop and the racer in the creation's list of chasing cops (pursued first in 7
 #     of 9 fixtures);
 #   - the client's other cop reports that no official host row answers;
-#   - how a siren blip reaches the client, and whether a trigger refused for the cop's facing
-#     (PUR-TRG-REF-002) blips: the trace says "when tryStart starts nothing", and whether a facing
-#     refusal counts as that is not recorded;
 #   - the "cop hits" the host remembers for CopSmash and CopGrind (CopHitRememberTime) and what
 #     they are used for;
 #   - when the pursuit-start call (method 9) is sent after the creation;

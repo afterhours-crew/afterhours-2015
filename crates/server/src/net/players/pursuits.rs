@@ -2130,6 +2130,9 @@ impl PlayerListener {
             .clone()
             .map(|w| super::scoring::walk_ms(w) / 1000.0)
             .collect();
+        // The siren pulse is a dirty bit. Repeated warnings on one car in
+        // the same publication produce one pulse.
+        let mut warned = BTreeSet::new();
         for (pursued, raised, pass, event) in tracked {
             let Some(racer) = lane.racers.get_mut(&pursued) else {
                 continue;
@@ -2168,6 +2171,20 @@ impl PlayerListener {
                     )?;
                     racer.driven = None;
                     tracing::info!(pursued, "illegalactivityplb deleted: no cop sees");
+                }
+                Tracked::SirenBlip(cop) => {
+                    if warned.insert(cop)
+                        && let Some(key) = self
+                            .traffic_population
+                            .as_ref()
+                            .and_then(|p| p.cop_key(cop))
+                    {
+                        out.records.extend(players.ai_siren_blip(
+                            HOST_SELECTOR as u8,
+                            self.persona,
+                            key,
+                        ));
+                    }
                 }
                 Tracked::Start {
                     cop,

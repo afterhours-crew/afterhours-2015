@@ -40,7 +40,10 @@
 //!   IsPursuitTrigger (CopSmash, Speeding, ExcessiveSpeeding, Racing,
 //!   Hooning), naming `seen[0]` ([`Event::Start`], method 9's reason = the
 //!   trigger action); onPursuitCreated 0x144634d70 replays the list in
-//!   list order and clears it.
+//!   list order and clears it. When tryStart returns false, a warning
+//!   looks up the first officer's car's ServerSirenComponent and sets its
+//!   one-shot update bit (0x1446303b9–3dc, 0x1447329f0), unless the
+//!   descriptor suppresses the warning.
 //! - The plb's offences reach onActionDetected as its
 //!   IllegalActivityInterface's events: the illegalactivityplb blueprint
 //!   connects its queries' output events to the interface's input events
@@ -156,7 +159,7 @@
 //! (E1026 r8760, plb 1686); tryStart's exclusion vector `[this+0x1c8]`
 //! (member hash 0x9e1c6488, a ParticipantSet published on
 //! escapegamemodechannel: who adds to it is not traced); the join path's effect
-//! (CopJoin); the siren blip after a refused trigger. INFERRED: the handle turns null when the
+//! (CopJoin). INFERRED: the handle turns null when the
 //! host's traffic retires the cop, which the world loop applies at the
 //! start of its tick, before the client's reports of that tick (the
 //! client's own frame order between a cop's deletion and the reports is
@@ -380,6 +383,8 @@ pub enum Event {
     PlbCreated,
     /// Delete it (the seen list emptied while no pursuit lives).
     PlbDeleted,
+    /// The first watching officer warns the driver without starting a chase.
+    SirenBlip(u16),
     /// tryStart succeeded: create the escape game mode naming `cop`, with
     /// the remembered fines (passed amounts, report order) for its snapshot
     /// and `reason` for method 9.
@@ -624,17 +629,20 @@ impl Tracker {
             return Vec::new();
         }
         self.remembered.push((action, passed, now));
-        if !self.rules.fine(action).pursuit_trigger {
-            return Vec::new();
-        }
+        let fine = self.rules.fine(action);
         // startPursuit's facing check (TRACED, police-r7 dispatch): a
         // soft-chasing cop that does not face the racer refuses every
         // trigger but CopSmash and CopTakedown; the limiter slot stays set,
         // the remembered fines stay, and nothing starts (E1026 cop 1115:
         // refused from 436.579 s until 447.294 s).
-        if self.refusing.contains(&cop) && !matches!(action, Action::CopSmash | Action::CopTakedown)
-        {
-            return Vec::new();
+        let refused = self.refusing.contains(&cop)
+            && !matches!(action, Action::CopSmash | Action::CopTakedown);
+        if !fine.pursuit_trigger || refused {
+            return if fine.no_siren_blip {
+                Vec::new()
+            } else {
+                vec![Event::SirenBlip(cop)]
+            };
         }
         self.pursuit = true;
         let remembered = std::mem::take(&mut self.remembered)
