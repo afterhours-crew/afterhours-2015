@@ -244,8 +244,46 @@ struct Car {
 /// (`CopSlots`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Slot {
-    Point { district: usize, index: usize },
-    Patrol { district: usize, index: usize },
+    Point {
+        district: usize,
+        index: usize,
+    },
+    Patrol {
+        district: usize,
+        index: usize,
+    },
+    /// A patrol of the event instance's own dispatch manager
+    /// ([`InstancePool`]), by its position there.
+    Instance {
+        index: usize,
+    },
+}
+
+/// An event instance's own CopDispatchManager (lane-tt020b, research note
+/// "Pursuit specification" §11.48): the instance game mode's
+/// `copsinstanceprefab` takes the instance launcher's CopSpawnPatrols
+/// (`nfs_content::pursuit::instance`), each a free-list entry `{index, type
+/// 1}`. TT020's three have AutoSpawn false, so the spawn loop never places
+/// them by itself; a client's patrol request forces one (TRACED: the
+/// patrol's handler 0x14460dc60 calls 0x1446056e0 per `{dispatch manager,
+/// index}`, which sets the force byte `+8` of the free-list entry
+/// `{index, 1}` (0x1446057a1-0x1446057c5) when the requester is in one of
+/// the manager's WorldInstancing instances; the spawn loop 0x144618160
+/// skips the AutoSpawn, view and RequiredHeat tests for a forced entry
+/// (0x14461826a, 0x144618332, 0x144618351), places it at the patrol's
+/// start sample unless EnableRandomPatrolPositions (0x14461821e) and clears
+/// the byte (0x14461839d)). An entry whose cop lives is off the free list,
+/// so its request forces nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstancePool {
+    /// The event scene's content key.
+    pub scene: u32,
+    pub instance: Arc<nfs_content::pursuit::instance::EventInstance>,
+    level: Option<Level>,
+    /// Patrol positions on the free list, in list order.
+    free: VecDeque<usize>,
+    /// Forced free-list entries.
+    forced: BTreeSet<usize>,
 }
 
 /// The cop pool's spawn slots (module docs): the installed slots, each
@@ -293,6 +331,8 @@ pub struct Population {
     /// Cops placed at a slot whose car is outside every human's view
     /// (module docs), in placement order.
     stowed: Vec<Stowed>,
+    /// The event instance's own dispatch manager ([`Self::set_instance`]).
+    instance: Option<InstancePool>,
 }
 
 /// A placed cop outside every human's participant view (module docs): its
@@ -382,6 +422,7 @@ impl Population {
             pool: None,
             heats: Vec::new(),
             stowed: Vec::new(),
+            instance: None,
         })
     }
 
@@ -424,6 +465,134 @@ impl Population {
     /// Whether the spawn slots are set ([`Self::set_cop_slots`]).
     pub fn has_cop_slots(&self) -> bool {
         self.pool.is_some()
+    }
+    /// The event instance a human is in (`(scene key, instance)`, the
+    /// event's game mode holding it), or None. A new instance's manager
+    /// starts with every patrol on its free list (its init, as 0x14460aed0
+    /// for the `D?_Cops` slots); the same instance keeps its list; None
+    /// drops the manager (a live instance cop keeps its car, and its slot
+    /// is not returned).
+    pub fn set_instance(
+        &mut self,
+        instance: Option<(u32, Arc<nfs_content::pursuit::instance::EventInstance>)>,
+    ) {
+        let Some((scene, instance)) = instance else {
+            self.instance = None;
+            return;
+        };
+        if self
+            .instance
+            .as_ref()
+            .is_some_and(|i| i.scene == scene && i.instance == instance)
+        {
+            return;
+        }
+        let levels = self.bindings.hierarchy();
+        let mut found = levels.iter().filter(|l| l.content_key == scene);
+        let level = match (found.next(), found.next()) {
+            (Some(level), None) if level.id < 2048 => Some(*level),
+            _ => None,
+        };
+        self.instance = Some(InstancePool {
+            scene,
+            free: (0..instance.patrols.len()).collect(),
+            instance,
+            level,
+            forced: BTreeSet::new(),
+        });
+    }
+    /// A client's patrol request on the instance patrol at `serializer` of
+    /// the instance's scene, from a participant in the instance
+    /// ([`InstancePool`]): forces its free-list entry. False when no
+    /// instance has that patrol or its entry is not on the free list (its
+    /// cop lives).
+    pub fn force_patrol(&mut self, scene: u32, serializer: usize) -> bool {
+        let Some(pool) = self.instance.as_mut().filter(|i| i.scene == scene) else {
+            return false;
+        };
+        let Some(index) = pool
+            .instance
+            .patrols
+            .iter()
+            .position(|p| p.serializer == serializer)
+        else {
+            return false;
+        };
+        if !pool.free.contains(&index) {
+            return false;
+        }
+        pool.forced.insert(index);
+        true
+    }
+    /// The instance entries this advance places, in free-list order (the
+    /// instance manager runs the same spawn loop 0x144618160 over its own
+    /// list): a forced entry at its patrol's start sample, with no view,
+    /// AutoSpawn or RequiredHeat test (TRACED, [`InstancePool`]); an
+    /// unforced AutoSpawn patrol as a `D?_Cops` patrol is placed
+    /// ([`Self::slot_candidates`]): from its start, the first sample
+    /// [`COP_VIEW_RADIUS`] or more from every human in 2D, then its
+    /// RequiredHeat gate. The start is sample 0 with
+    /// EnableRandomPatrolPositions off, else drawn as the `D?_Cops` patrols
+    /// draw theirs ([`draw`], CONSTRUCTED draw). The instance's sub-level
+    /// must be in the client's world (its route goal names it).
+    fn instance_candidates(
+        &self,
+        world: &Players,
+        humans: &[Focus],
+        random: u32,
+    ) -> Vec<(usize, vehicle::initialize::Pose)> {
+        let Some(pool) = self.instance.as_ref() else {
+            return Vec::new();
+        };
+        if pool.level.is_none() || world.objects().scene(pool.scene).is_none() {
+            return Vec::new();
+        }
+        let radius2 = COP_VIEW_RADIUS * COP_VIEW_RADIUS;
+        let outside = |at: [f32; 3]| {
+            humans
+                .iter()
+                .all(|h| horizontal_distance_squared(h.position, at) >= radius2)
+        };
+        pool.free
+            .iter()
+            .enumerate()
+            .filter_map(|(n, &index)| {
+                let patrol = &pool.instance.patrols.get(index)?.patrol;
+                let forced = pool.forced.contains(&index);
+                if !forced && !patrol.auto_spawn {
+                    return None;
+                }
+                let count = patrol.samples.len();
+                let start = if pool.instance.random_positions {
+                    draw(random, n) as usize % count.max(1)
+                } else {
+                    0
+                };
+                let sample = if forced {
+                    *patrol.samples.get(start)?
+                } else {
+                    let sample = (0..count)
+                        .map(|i| patrol.samples[(start + i) % count])
+                        .find(|s| outside(s.position))?;
+                    let required = patrol.required_heat;
+                    if required > 0
+                        && usize::try_from(required)
+                            .is_ok_and(|r| r > self.heat_near(sample.position))
+                    {
+                        return None;
+                    }
+                    sample
+                };
+                Some((
+                    index,
+                    vehicle::initialize::Pose {
+                        position: sample.position,
+                        basis: road_basis([0.; 3], sample.forward)?,
+                        origin: [0.; 3],
+                    },
+                ))
+            })
+            .collect()
     }
     /// The live pursuits' racers' positions and heats, for the RequiredHeat
     /// gate of the next advance.
@@ -728,6 +897,23 @@ impl Population {
                 });
             }
         }
+        // The event instance's own entries ([`InstancePool`]): a forced patrol
+        // and an AutoSpawn one that passes place their cops here too.
+        if cops_ready && police.is_some() && !focus.is_empty() {
+            let forced = next.instance_candidates(&world, focus, random[0]);
+            let room = MAX_CARS.saturating_sub(next.cars.len() + next.stowed.len());
+            for (index, pose) in forced.into_iter().take(room) {
+                if let Some(pool) = next.instance.as_mut() {
+                    pool.free.retain(|&i| i != index);
+                    pool.forced.remove(&index);
+                }
+                tracing::info!(index, at = ?pose.position, "instance patrol placed");
+                next.stowed.push(Stowed {
+                    slot: Some(Slot::Instance { index }),
+                    pose,
+                });
+            }
+        }
         // The participant view (module docs): a cop no view takes is
         // stowed, a traffic car no view takes retires, and one stowed cop a
         // view takes enters per advance.
@@ -911,7 +1097,11 @@ impl Population {
         changes: &mut Changes,
         free_slot: bool,
     ) -> Result<(), Error> {
-        if let Some(cop) = self.cars.get(&key).and_then(|car| car.cop)
+        if let Some(cop) = self
+            .cars
+            .get(&key)
+            .filter(|car| !matches!(car.slot, Some(Slot::Instance { .. })))
+            .and_then(|car| car.cop)
             && let Some(scene) = world.objects().scene(COPS_SCENE)
         {
             changes.leave.push(HostRpc::GameMode(
@@ -946,8 +1136,15 @@ impl Population {
     /// the despawn 0x144618920 pushes it back at 0x144618c79-0x144618cbf,
     /// police-r13 spawn trace).
     fn free_slot(&mut self, slot: Option<Slot>) {
-        if let (Some(slot), Some(pool)) = (slot, self.pool.as_mut()) {
-            pool.free.push_back(slot);
+        match (slot, self.pool.as_mut(), self.instance.as_mut()) {
+            (Some(Slot::Instance { index }), _, Some(instance)) => {
+                if !instance.free.contains(&index) {
+                    instance.free.push_back(index);
+                }
+            }
+            (Some(Slot::Instance { .. }), _, None) => {}
+            (Some(slot), Some(pool), _) => pool.free.push_back(slot),
+            _ => {}
         }
     }
 
@@ -989,21 +1186,27 @@ impl Population {
             .get(&key)
             .and_then(|car| car.cop)
             .ok_or(Error::UnknownObject)?;
-        let scene = world
-            .objects()
-            .scene(COPS_SCENE)
-            .ok_or(Error::UnknownObject)?;
-        changes.leave.push(HostRpc::GameMode(
-            crate::event_logic::call(
-                world.objects(),
-                scene,
-                COPS_BIND_SELECTOR,
-                1,
-                Some(cop),
-                nfs_world::game_mode::Arguments::None,
-            )
-            .map_err(|_| Error::Shape)?,
-        ));
+        let bound = !matches!(
+            self.cars.get(&key).and_then(|car| car.slot),
+            Some(Slot::Instance { .. })
+        );
+        if bound {
+            let scene = world
+                .objects()
+                .scene(COPS_SCENE)
+                .ok_or(Error::UnknownObject)?;
+            changes.leave.push(HostRpc::GameMode(
+                crate::event_logic::call(
+                    world.objects(),
+                    scene,
+                    COPS_BIND_SELECTOR,
+                    1,
+                    Some(cop),
+                    nfs_world::game_mode::Arguments::None,
+                )
+                .map_err(|_| Error::Shape)?,
+            ));
+        }
         let removed = world.depart_ai_vehicle(connection, persona, key)?;
         changes.records.extend(removed.records);
         changes
@@ -1159,7 +1362,11 @@ impl Population {
         let bound = world.bind_ai_managers(connection, persona, key, content.managers)?;
         changes.calls.extend(bound.add.map(HostRpc::Participant));
         changes.calls.extend(bound.bind.map(HostRpc::Actor));
-        if let Some(scene) = cops {
+        // An instance patrol cop is its instance manager's: no Cops bind
+        // (official TT020 cops 6866, 7067 and 7287: no `s12 m0` on Cops
+        // ghost 233, MRO 2937-3020 s; their sightings still go there).
+        let cops_bind = cops.filter(|_| !matches!(placement.slot, Some(Slot::Instance { .. })));
+        if let Some(scene) = cops_bind {
             changes.calls.push(HostRpc::GameMode(
                 crate::event_logic::call(
                     world.objects(),
@@ -1183,6 +1390,7 @@ impl Population {
         // 40637). A cop placed on a CONSTRUCTED road candidate (no slots)
         // takes the LookForLawbreakersGoal alone, as before.
         let route = match (cops, placement.slot) {
+            (Some(_), Some(Slot::Instance { index })) => Some(self.instance_route(world, index)?),
             (Some(_), Some(Slot::Patrol { district, index })) => {
                 Some(self.patrol_route(world, district, index)?)
             }
@@ -1283,6 +1491,35 @@ impl Population {
         })
     }
 
+    /// An instance patrol's route goal: `TrafficGoal(event scene, 5373,
+    /// local index)` in the scene's catalog of its registered patrols
+    /// (official TT020 cop 6866: `TrafficGoal(68, 5373, 2)`, catalog count
+    /// 3, MRO row 152657).
+    fn instance_route(&self, world: &Players, index: usize) -> Result<traffic::Initial, Error> {
+        let pool = self.instance.as_ref().ok_or(Error::UnknownObject)?;
+        let patrol = &pool
+            .instance
+            .patrols
+            .get(index)
+            .ok_or(Error::UnknownObject)?
+            .patrol;
+        let level = pool.level.ok_or(Error::UnknownObject)?;
+        world
+            .objects()
+            .scene(pool.scene)
+            .ok_or(Error::UnknownObject)?;
+        Ok(traffic::Initial {
+            asset: Asset {
+                bundle: level.id,
+                type_id: PATROL_CLASS,
+                local_index: patrol.local_index,
+            },
+            catalog: Catalog::new(level.id, &[(PATROL_CLASS, pool.instance.patrol_count)])?,
+            allocation_serial: 0,
+            asset_mode: 2,
+        })
+    }
+
     /// The highest heat of a live pursuit whose racer is within 500 m (3D)
     /// of `at` (0 with none): the slots' RequiredHeat gate (police-r12 trace
     /// item 2).
@@ -1350,6 +1587,8 @@ impl Population {
                             origin: [0.; 3],
                         }
                     }
+                    // The instance's entries are on its own manager's list.
+                    Slot::Instance { .. } => return None,
                     Slot::Patrol { district, index } => {
                         let d = pool.slots.districts.get(district)?;
                         let patrol = d.patrols.get(index)?;

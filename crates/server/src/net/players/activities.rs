@@ -25,10 +25,17 @@ const MAX_INSIDE: usize = 4096;
 pub(super) type Inside = BTreeMap<(u16, Site), bool>;
 
 impl PlayerListener {
-    /// A client patrol request on an installed `CopSpawnPatrolEntityData`:
-    /// consumed with no answer.
+    /// A client patrol request on an installed `CopSpawnPatrolEntityData`
+    /// (`[scene, player]` method 0, no arguments). A request on a patrol of
+    /// the event instance a human of this player is in forces that patrol's
+    /// spawn at the next traffic advance (lane-tt020b, TRACED 0x14460dc60 ->
+    /// 0x1446056e0: the force byte is set only for a requester in one of the
+    /// instance manager's WorldInstancing instances; `traffic_content::
+    /// population::InstancePool`). Any other request is consumed with no
+    /// answer (official E1026, E912: free-roam patrols, no reply and no cop
+    /// goal in the following 3 s).
     pub(super) fn cop_patrol_request(
-        &self,
+        &mut self,
         players: &Players,
         body: BitSpan<'_>,
     ) -> Result<bool, replication::Error> {
@@ -41,24 +48,31 @@ impl PlayerListener {
         if !content.volumes.cop_patrols.contains(&site) {
             return Ok(false);
         }
-        // Nothing answers a patrol request, so an unexpected one is only
-        // logged: refusing the frame would drop the client's other input.
+        // An unexpected call is only logged: refusing the frame would drop
+        // the client's other input.
         let expected = method == 0
             && matches!(envelope.as_slice(), &[_, player]
                 if players.owns(HOST_SELECTOR as u8, self.persona, player));
-        if expected {
-            tracing::debug!(
-                scene_key = site.scene_key,
-                serializer = site.serializer,
-                "cop patrol request; no answer"
-            );
-        } else {
+        if !expected {
             tracing::warn!(
                 scene_key = site.scene_key,
                 serializer = site.serializer,
                 method,
                 references = ?envelope,
                 "unexpected cop patrol call; dropped"
+            );
+        } else if self.instance_patrol(players, site) {
+            tracing::info!(
+                scene_key = site.scene_key,
+                serializer = site.serializer,
+                "cop patrol request in an event instance; forced at the next advance"
+            );
+            self.queue_patrol(site);
+        } else {
+            tracing::debug!(
+                scene_key = site.scene_key,
+                serializer = site.serializer,
+                "cop patrol request; no answer"
             );
         }
         Ok(true)

@@ -1272,6 +1272,7 @@ fn one_advance_places_every_open_slot() {
             Slot::Patrol { district, index } => {
                 pool.slots.districts[district].patrols[index].required_heat
             }
+            Slot::Instance { .. } => panic!("an instance entry on the D?_Cops list"),
         };
         assert!(heat >= 7, "{slot:?}");
     }
@@ -1516,4 +1517,193 @@ fn a_gone_cops_slot_goes_to_the_end_of_the_free_list() {
         .unwrap();
     assert!(!gone.deleted.is_empty() && gone.spawned.is_none());
     assert_eq!(free_slots(&p), [point(0), point(1), point(2), point(3)]);
+}
+
+/// Lane-tt020b (TRACED 0x14460dc60 -> 0x1446056e0, spawn loop 0x144618160;
+/// research note §11.48): an event instance's own dispatch manager holds
+/// its patrols on a free list of its own. A patrol with AutoSpawn false
+/// (TT020's three) is never placed by itself; a patrol request forces its
+/// entry, and the next advance places its cop at the patrol's first sample
+/// (EnableRandomPatrolPositions off), inside the human's 400 m view, with
+/// the patrol's route goal `(instance scene, 5373, local index)` in a
+/// catalog of the scene's registered patrols, a LookForLawbreakersGoal `{0,
+/// true}` and no Cops sub-level bind (official TT020 cop 6866: participant
+/// with `TrafficGoal(68, 5373, 2)` count 3 at 2,937.585, 0.163 s after the
+/// request `s6` at 2,937.422, spawned at #53's start (1653.2, 281.2,
+/// -2698.8), and never bound on Cops 233). A request on an entry whose cop
+/// lives forces nothing, and the entry returns when the cop goes.
+#[test]
+fn a_patrol_request_places_the_instance_patrols_cop_at_its_start_without_a_cops_bind() {
+    use nfs_content::pursuit::{
+        HeatRange,
+        instance::{EventInstance, InstancePatrol},
+        slots::{Patrol, Sample},
+    };
+    use nfs_world::replication::{Initial, target_goal::LookForLawbreakers};
+    let (mut p, mut world, c) = cop_fixture(1);
+    p.set_traffic_percent(0);
+    p.set_cop_slots(Arc::new(CopSlots::default()));
+    let scene = name_key(b"constructed/gameplay").unwrap();
+    let instance = Arc::new(EventInstance {
+        range: HeatRange::new(5, 7),
+        patrols: vec![InstancePatrol {
+            asset: "constructed/layer".into(),
+            object: 53,
+            serializer: 7,
+            patrol: Patrol {
+                local_index: 2,
+                required_heat: 0,
+                auto_spawn: false,
+                samples: (0..8)
+                    .map(|i| Sample {
+                        position: [300. + 100. * i as f32, 0., 0.],
+                        forward: [1., 0., 0.],
+                    })
+                    .collect(),
+            },
+        }],
+        random_positions: false,
+        patrol_count: 3,
+    });
+    p.set_instance(Some((scene, instance.clone())));
+    let level = p.instance.as_ref().unwrap().level.unwrap();
+    // AutoSpawn false: nothing is placed without a request.
+    let idle = p
+        .advance(&mut world, 1, 100, &c, input(0, &[focus()]))
+        .unwrap();
+    assert!(idle.spawned.is_none());
+    assert_eq!(placed(&p), 0);
+    // Another serializer or scene names no instance patrol.
+    assert!(!p.force_patrol(scene, 8));
+    assert!(!p.force_patrol(scene + 1, 7));
+    assert!(p.force_patrol(scene, 7));
+    let forced = p
+        .advance(&mut world, 1, 100, &c, input(50, &[focus()]))
+        .unwrap();
+    assert!(forced.spawned.is_some());
+    let at: Vec<[f32; 3]> = p.cop_motions().iter().map(|m| m.1).collect();
+    assert_eq!(at, [[300., 0., 0.]]);
+    let goals: Vec<Initial> = forced
+        .records
+        .iter()
+        .filter_map(|r| r.initial.clone())
+        .filter_map(|i| match i {
+            Initial::TrafficGoal(mut g) => {
+                g.allocation_serial = 0;
+                Some(Initial::TrafficGoal(g))
+            }
+            Initial::LookForLawbreakersGoal(mut g) => {
+                g.allocation_serial = 0;
+                Some(Initial::LookForLawbreakersGoal(g))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        goals,
+        [
+            Initial::TrafficGoal(traffic::Initial {
+                asset: Asset {
+                    bundle: level.id,
+                    type_id: PATROL_CLASS,
+                    local_index: 2,
+                },
+                catalog: Catalog::new(level.id, &[(PATROL_CLASS, 3)]).unwrap(),
+                allocation_serial: 0,
+                asset_mode: 2,
+            }),
+            Initial::LookForLawbreakersGoal(LookForLawbreakers {
+                allocation_serial: 0,
+                target: 0,
+                flag: true,
+            }),
+        ]
+    );
+    assert!(
+        !forced
+            .calls
+            .iter()
+            .any(|call| matches!(call, HostRpc::GameMode(_))),
+        "an instance patrol cop is not bound on the Cops sub-level"
+    );
+    // Its cop lives: a second request forces nothing.
+    assert!(!p.force_patrol(scene, 7));
+    // The same instance keeps its list; the cop's despawn returns the entry.
+    p.set_instance(Some((scene, instance)));
+    let cop = p.cops()[0];
+    p.set_despawnable([cop].into());
+    let gone = p
+        .advance(&mut world, 1, 100, &c, input(100, &[focus()]))
+        .unwrap();
+    assert!(
+        !gone
+            .leave
+            .iter()
+            .any(|call| matches!(call, HostRpc::GameMode(_))),
+        "no Cops release for an instance patrol cop"
+    );
+    assert!(p.cops().is_empty());
+    assert!(p.force_patrol(scene, 7));
+}
+
+/// Lane-tt020b: the instance manager runs the spawn loop over its own
+/// list, so an AutoSpawn instance patrol is placed as a `D?_Cops`
+/// patrol is: from its start sample (random positions off: sample 0), the
+/// first sample 400 m or more from every human in 2D, and not while
+/// every sample is inside the view.
+/// (No installed instance patrol has AutoSpawn: TT020's 3, sprint 016's 7
+/// and 024's 19 are all false; the rule is the loop's.)
+#[test]
+fn an_auto_spawn_instance_patrol_takes_its_first_sample_outside_every_view() {
+    use nfs_content::pursuit::{
+        instance::{EventInstance, InstancePatrol},
+        slots::{Patrol, Sample},
+    };
+    let (mut p, mut world, c) = cop_fixture(1);
+    p.set_traffic_percent(0);
+    p.set_cop_slots(Arc::new(CopSlots::default()));
+    let scene = name_key(b"constructed/gameplay").unwrap();
+    let patrol = |x0: f32| InstancePatrol {
+        asset: "constructed/layer".into(),
+        object: 1,
+        serializer: 3,
+        patrol: Patrol {
+            local_index: 0,
+            required_heat: 0,
+            auto_spawn: true,
+            samples: (0..8)
+                .map(|i| Sample {
+                    position: [x0 + 100. * i as f32, 0., 0.],
+                    forward: [1., 0., 0.],
+                })
+                .collect(),
+        },
+    };
+    let instance = |x0| {
+        Some((
+            scene,
+            Arc::new(EventInstance {
+                range: None,
+                patrols: vec![patrol(x0)],
+                random_positions: false,
+                patrol_count: 1,
+            }),
+        ))
+    };
+    // Every sample within 400 m of the focus (x 600): nothing is placed.
+    p.set_instance(instance(250.));
+    p.advance(&mut world, 1, 100, &c, input(0, &[focus()]))
+        .unwrap();
+    assert_eq!(placed(&p), 0);
+    // Samples 1000-1700: the first outside the view, sample 0 at x 1000.
+    p.set_instance(instance(1000.));
+    p.advance(&mut world, 1, 100, &c, input(50, &[focus()]))
+        .unwrap();
+    assert_eq!(placed(&p), 1);
+    let at = p
+        .stowed
+        .first()
+        .map(|s| s.pose.position)
+        .or_else(|| p.cop_motions().first().map(|m| m.1));
+    assert_eq!(at, Some([1000., 0., 0.]));
 }

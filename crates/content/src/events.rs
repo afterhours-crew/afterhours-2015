@@ -306,6 +306,11 @@ pub struct Event {
     /// other families.
     #[serde(default)]
     pub drag: Option<drag::DragRace>,
+    /// The start area's pursuit instance (its PursuitHeatInstance range and
+    /// the instance's own CopSpawnPatrols, `pursuit::instance`); None when
+    /// neither links the start area.
+    #[serde(default)]
+    pub pursuit_instance: Option<crate::pursuit::instance::EventInstance>,
 }
 
 /// The Events scene's invitation-availability output. Its threshold is authored
@@ -1605,6 +1610,9 @@ impl AssetIndex {
         let drag = (gm_name == drag::MODE)
             .then(|| drag::extract(&mut graph, &gm_fields, &gm_index, &gm_binding, &gm_spawners))
             .transpose()?;
+        drop(graph);
+        let pursuit_instance = self.pursuit_event_instance(&scene, &instance)?;
+        phase("pursuit_instance");
         Ok(Event {
             award_values,
             ai,
@@ -1631,6 +1639,7 @@ impl AssetIndex {
             game_mode_notifications,
             dnf_timeout,
             drag,
+            pursuit_instance,
         })
     }
     /// The SpeedWall category of a game-mode ID: the `CategoryName` of the SpeedWall

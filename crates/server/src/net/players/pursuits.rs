@@ -38,7 +38,9 @@
 //! one of the outlaw threads the player's committed story has completed
 //! ([`crate::pursuit::free_roam_range`] indexed by
 //! [`crate::pursuit::completed_outlaw_threads`]: 4, then 8 once
-//! `OutlawFMV01` completes; Manu Easy 316.4 s / 772.4 s). The surrender prompt is TRACED `updatePrompt` on the
+//! `OutlawFMV01` completes; Manu Easy 316.4 s / 772.4 s), or inside an
+//! event instance with a PursuitHeatInstance its range (TT020: `[5, 7]`,
+//! lane-tt020b, `instance_range`). The surrender prompt is TRACED `updatePrompt` on the
 //! racer's speed ([`Session::prompt`]). A sighting during the pursuit is
 //! the join path ([`Session::join_cop`], TRACED 0x1446357d0): the cop
 //! joins the CopMap above heat 1 and a join below the CopLimit owes the
@@ -234,6 +236,10 @@ pub(super) struct Lane {
     /// The last host update walk the racers' plb drift chains ran
     /// ([`Tracker::drift_walk`]).
     walk: Option<u64>,
+    /// Patrol requests on an event instance's patrols, `(scene key,
+    /// serializer)`, for the next traffic advance (bounded;
+    /// [`PlayerListener::queue_patrol`]).
+    patrols: Vec<(u32, usize)>,
     failed: bool,
     /// Tests: the racers' poses in place of the world cars' (the hosted
     /// fixture has no world car).
@@ -673,6 +679,87 @@ impl PlayerListener {
         pursuit::completed_outlaw_threads(&hosting.outlaw_threads, |id| {
             main.get(&id).is_some_and(|o| o.completed)
         })
+    }
+    /// The pursuit instance of the event whose game mode holds `pursued`
+    /// (`nfs_content::pursuit::instance`), None outside one.
+    fn pursuit_instance(
+        &self,
+        pursued: u16,
+    ) -> Option<&nfs_content::pursuit::instance::EventInstance> {
+        let event = self.event_state.game_mode_event(pursued)?;
+        self.events
+            .as_deref()?
+            .get(event)?
+            .event()
+            .pursuit_instance
+            .as_ref()
+    }
+    /// The creation's heat range inside an event instance (lane-tt020b,
+    /// research note §11.48): the mode's heat set-up 0x144601af0 asks the
+    /// PursuitHeatManager's range getter 0x14462dd20 for the pursued
+    /// participant, which returns the entry a PursuitHeatInstance added for
+    /// it (0x14462de21-0x14462de69) and the free-roam range otherwise
+    /// (§11.46). A PursuitHeatInstance adds the participants of the groups
+    /// its start area's launcher hands it (0x144630640, the `+0x30`
+    /// interface registered with that launcher under 0x192280e2) and
+    /// erases them when the group goes (0x144630c10); here the event's
+    /// game mode's participant from the mode's creation to its teardown
+    /// (`events::State::game_mode_event`).
+    fn instance_range(&self, pursued: u16) -> Option<nfs_content::pursuit::HeatRange> {
+        self.pursuit_instance(pursued)?.range
+    }
+    /// The event instance with patrols that a human of this session is in
+    /// (`(event scene key, instance)`, the traffic population's
+    /// `InstancePool`), the first such human's.
+    pub(super) fn pursuit_patrol_instance(
+        &self,
+    ) -> Option<(
+        u32,
+        std::sync::Arc<nfs_content::pursuit::instance::EventInstance>,
+    )> {
+        let events = self.events.as_deref()?;
+        self.players.player_participants().find_map(|p| {
+            let event = events.get(self.event_state.game_mode_event(p)?)?.event();
+            let instance = event.pursuit_instance.as_ref()?;
+            (!instance.patrols.is_empty()).then(|| {
+                (
+                    event.scene_content_key,
+                    std::sync::Arc::new(instance.clone()),
+                )
+            })
+        })
+    }
+    /// Whether `site` is a patrol of the event instance a human of
+    /// `players` is in (the WorldInstancing test of 0x1446056e0).
+    pub(super) fn instance_patrol(
+        &self,
+        players: &Players,
+        site: nfs_content::events::discovery::Endpoint,
+    ) -> bool {
+        let Some(events) = self.events.as_deref() else {
+            return false;
+        };
+        players.player_participants().any(|p| {
+            self.event_state
+                .game_mode_event(p)
+                .and_then(|event| events.get(event))
+                .map(|c| c.event())
+                .filter(|e| e.scene_content_key == site.scene_key)
+                .and_then(|e| e.pursuit_instance.as_ref())
+                .is_some_and(|i| i.patrols.iter().any(|p| p.serializer == site.serializer))
+        })
+    }
+    /// Queue a patrol request for the next traffic advance (bounded: the
+    /// oldest goes).
+    pub(super) fn queue_patrol(&mut self, site: nfs_content::events::discovery::Endpoint) {
+        if self.pursuit.patrols.len() >= 16 {
+            self.pursuit.patrols.remove(0);
+        }
+        self.pursuit.patrols.push((site.scene_key, site.serializer));
+    }
+    /// The queued patrol requests ([`Self::queue_patrol`]).
+    pub(super) fn take_patrols(&mut self) -> Vec<(u32, usize)> {
+        std::mem::take(&mut self.pursuit.patrols)
     }
     fn pursuit_hosting(&self) -> Option<std::sync::Arc<pursuit::Hosting>> {
         self.progression
@@ -1871,11 +1958,14 @@ impl PlayerListener {
                         tracing::info!(pursued, "trigger dropped: a pursuit lives");
                         continue;
                     }
-                    let range = pursuit::free_roam_range(
-                        &hosting.rules,
-                        self.completed_outlaw_threads(&hosting),
-                    )
-                    .ok_or(replication::Error::Shape)?;
+                    let range = match self.instance_range(pursued) {
+                        Some(range) => range,
+                        None => pursuit::free_roam_range(
+                            &hosting.rules,
+                            self.completed_outlaw_threads(&hosting),
+                        )
+                        .ok_or(replication::Error::Shape)?,
+                    };
                     let (session, created) = Session::start(Start {
                         rules: hosting.rules.clone(),
                         timings: hosting.timings.clone(),

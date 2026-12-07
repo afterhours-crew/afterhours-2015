@@ -78,8 +78,10 @@ pub struct WorldVolumes {
     /// Driving subscriptions in activation-family and scene declaration order.
     pub driving_order: Vec<Endpoint>,
     /// `CopSpawnPatrolEntityData` serializers: the client's patrol requests
-    /// (m0 `[scene, player]`, no arguments) get no host answer (official
-    /// E1026, E912: no reply and no cop goal in the following 3 s).
+    /// (m0 `[scene, player]`, no arguments). A free-roam one gets no host
+    /// answer (official E1026, E912: no reply and no cop goal in the following
+    /// 3 s); one on an event instance's patrol forces its spawn (lane-tt020b,
+    /// `net::players::activities::cop_patrol_request`).
     pub cop_patrols: BTreeSet<Endpoint>,
 }
 
