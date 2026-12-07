@@ -2,7 +2,7 @@
 #
 # Sources named in the evidence comments (all in the private research workspace):
 #   "spec note" = research note "Pursuit specification - 2026-12-03" (section numbers given);
-#   client addresses are in the game client image (RVA = file offset + 0x140000000);
+#   client addresses are virtual addresses in the game client image;
 #   EBX = installed game content; captures are named by their research names. The three official
 #   surrenders are E1026 ep2 (mode 1692, created at capture time 299.093), E1026 ep4 (mode 3059,
 #   created 580.398) and drag ep1 (mode 2091, created 789.482); times are capture clock seconds
@@ -63,17 +63,6 @@ Feature: Police pursuit - surrendering
     And the pursuit is still live
     And nothing is sent to the client for the request
 
-  # Evidence [INFERRED]: from two traced facts - a pursuit above the surrender heat threshold is
-  #   live at once (BustingEnabled = heat > SurrenderHeatLevelThreshold, 0x14466b42c; spec note
-  #   11.12), and a live pursuit takes no surrender (PUR-SUR-REQ-002). The handler itself reads no
-  #   heat. No official request comes above heat 1.
-  @PUR-SUR-REQ-003
-  Scenario: A pursuit above heat 1 cannot be surrendered
-    Given the pursuit's fine total has reached 500, which is heat 2, so the pursuit is live
-    When the client sends the surrender request
-    Then the pursuit does not end
-    And the pursuit is still live
-
   # Evidence [TRACED]: read for this draft - the handler 0x1446638a0 tests only the event and
   #   "state is not 4"; it does not test that the prompt is open (state 1) and reads no speed.
   #   Never observed: in all three official surrenders the prompt was open (it opened at +1.096 in
@@ -89,7 +78,7 @@ Feature: Police pursuit - surrendering
   #   (0x1446638d9, read for this draft) and the mode's update fires the surrender output
   #   whenever it finds state 2 (0x14466b040; spec note 11.53 item 8); no timer or other test
   #   lies between them. OBSERVED - the official surrender rows come 0.139 s (E1026 ep2), 0.179 s
-  #   (E1026 ep4) and 0.182 s (drag ep1, row 39829 at 792.881) after the client's request. When
+  #   (E1026 ep4) and 0.280 s (drag ep1, code at 792.979; the prompt closes 0.182 s after the request) after the client's request. When
   #   in a frame the host handles a client's request is not traced.
   @PUR-SUR-REQ-005
   Scenario: The surrender takes effect in the first host frame after the request is handled
@@ -104,22 +93,21 @@ Feature: Police pursuit - surrendering
   #   of its own: the saved disassembly read for this draft holds one instruction that sets the
   #   surrendered state (0x1446638d9, in the request handler), but not all of the client was read.
   @PUR-SUR-REQ-006
-  Scenario: The host never ends a pursuit as surrendered on its own
+  Scenario: An open pull-over prompt does not by itself surrender the racer
     Given the pursuit is not live and the pull-over prompt is open
-    And the racer stands still
-    And the client sends no surrender request
-    When the host runs its frames for 4.0 s
+    When the host updates the pursuit without receiving a surrender request
     Then the pursuit has not ended as surrendered
 
   # ----------------------------------------------------------------------------------------------
   # What the client is told at the surrender
   # ----------------------------------------------------------------------------------------------
 
-  # Evidence [OBSERVED, TRACED]: OBSERVED - E1026 ep4 (+2.297, one row): the prompt (mode field 9)
+  # Evidence [OBSERVED, TRACED, INFERRED]: OBSERVED - E1026 ep4 (+2.297, one row): the prompt (mode field 9)
   #   false, CanSurrender (field 10) false, the cop 1731 and then the racer 362 each leave the
   #   escape list and enter the surrendered list (`1 m1`, `29 m0`), outcome code 2. E1026 ep2 row
-  #   15443: field 9 false and the CopMap (field 50) empty. Drag ep1 row 39829 (792.881): fields 9
-  #   and 10 false and the CopMap empty; its code is one row later (792.979 row 39836). Spec note
+  #   15443: both bools false, the CopMap empty, both moves and code 2. Drag ep1 row 39829 (792.881): fields 9
+  #   and 10 false and the CopMap empty; its code is one row later (792.979 row 39836). List moves
+  #   arrive later still in rows 39842 and 39846. Spec note
   #   11.51.
   #   TRACED, read for this draft - the handler 0x1446638a0 writes false to two of the state's
   #   bool outputs (+0x310, +0x318); the update's walk fires 0xac531004 for every participant of
@@ -128,14 +116,14 @@ Feature: Police pursuit - surrendering
   Scenario: The surrender is told to the client
     Given a pursuit of racer 362 chased by cop 1731 that is not live
     And the pull-over prompt is open
-    When the pursuit ends as surrendered
+    When the host handles the surrender request
     Then the host tells the client that the pursuit ended as surrendered (outcome code 2)
     And that the pull-over prompt is closed
     And that surrendering is no longer possible (CanSurrender false)
     And that the list of chasing cops (CopMap) is now empty
     And that cop 1731 and racer 362 each left the escape list and entered the surrendered list
 
-  # Evidence [TRACED, OBSERVED]: TRACED - EBX escapegamemode: the surrender output 943182379
+  # Evidence [TRACED]: TRACED - EBX escapegamemode: the surrender output 943182379
   #   fires the fine tracker's Disable (#4b57e81e, server); the mode fires it at a surrender
   #   (0x14466b08b); while disabled, adding a fine returns at once with no fine and no heat (spec
   #   note 11.24). OBSERVED - no fine call follows the code 2 in the three official surrenders
@@ -152,20 +140,27 @@ Feature: Police pursuit - surrendering
   #   in states 0 and 1 (0x14466cba7-0x14466cbb1); the surrendered state is 2. OBSERVED - none of
   #   the three official surrenders has an activation (E1026 ep4: none in the 1.199 s to its deletion).
   @PUR-SUR-ROW-003
-  Scenario: A surrendered pursuit does not go live
-    Given the pursuit ended as surrendered 2.0 s after its creation
-    When the racer drives off at 60 mph
-    And 25.0 s have passed since the pursuit's creation
-    Then the pursuit has not gone live
+  Scenario: The pull-over timer cannot activate a surrendered pursuit
+    Given the racer has surrendered and the host has not yet closed the pursuit
+    When the host updates the pull-over prompt
+    Then the pursuit stays surrendered and the chase does not go live
 
   # Evidence [TRACED]: read for this draft - EBX escapegamemode: the surrender output 943182379
   #   fires Stop on the mode's three stopwatches (#36, #37, #38; #37 feeds the pursuit's Time,
-  #   #38 its TimeBeingChased). What the stopwatches started from is not traced (spec note 7).
+  #   #38 its TimeBeingChased). The same graph starts #36 at mode start. It need not start #37 or #38 before surrender.
   @PUR-SUR-ROW-004
-  Scenario: The pursuit's clocks stop at the surrender
-    Given the pursuit is not live
+  Scenario: The pursuit time used for cop audio stops at surrender
+    Given the pursuit has started its cop-audio stopwatch at creation
     When the pursuit ends as surrendered
-    Then the pursuit's time and its time being chased stop growing
+    Then the cop-audio stopwatch stops
+
+  # Evidence [OBSERVED]: drag ep1 row 39829 deletes roadblockcollisionplb in the same
+  #   update as the closed prompt and empty CopMap. Code 2 is in row 39836.
+  @PUR-SUR-ROW-005
+  Scenario: Closing the prompt on surrender removes the roadblock collision object
+    Given the pull-over prompt is open and the pursuit's roadblock collision object exists
+    When surrender closes the prompt and clears the chasing-cop map
+    Then the roadblock collision object is removed in that update
 
   # ----------------------------------------------------------------------------------------------
   # The fine leaves the bank
@@ -220,48 +215,59 @@ Feature: Police pursuit - surrendering
 
   # Evidence [OBSERVED]: E1026 ep4 row 30173, the row of the code 2: the chasing cop is given a
   #   WanderGoal `[false, false, true]` and a LookForLawbreakersGoal `{0, true}`, the goals of a
-  #   patrolling cop. One surrender decoded for goals. Spec note 11.10.
+  #   patrolling cop. Drag ep1 row 39829: the chase goal and old search goal are removed, and a new
+  #   LookForLawbreakers goal is installed with the prompt-close row, before code 2 (row 39836).
+  #   The Wander goal is confirmed for E1026 ep4. Spec note 11.10.
   @PUR-SUR-COP-001
   Scenario: The chasing cops go back to patrol at the surrender
     Given cop 1731 is chasing the racer
     When the pursuit ends as surrendered
     Then cop 1731 is given its patrol goals again: to wander and to look for lawbreakers
-    And it gets them together with the outcome
+    And its chase goal is removed
 
   # ----------------------------------------------------------------------------------------------
   # The pursuit is closed and deleted
   # ----------------------------------------------------------------------------------------------
 
-  # Evidence [TRACED, OBSERVED, INFERRED]: TRACED (content) - the surrender output starts
-  #   surrenderedgamemodestateprefab, whose Delay of 1.0 s ends the mode (spec note 1.2).
-  #   OBSERVED - the end row (Chase value 0 with no participant, TargetVisibility cleared): E1026
-  #   ep4 +3.200, drag ep1 793.784 row 39877; both 0.903 s after the surrender's row and 1.082 s
-  #   and 1.085 s after the client's request. INFERRED - that the 1.0 s runs from the host frame
-  #   that took the request, which the surrender's row trails by about 0.1 s.
+  # Evidence [TRACED, OBSERVED]: surrenderedgamemodestateprefab has a 1.0 s delay
+  #   before ending the mode (spec note 1.2). The capture intervals below start at
+  #   the outcome-code row, not the unobserved host timer start. Spec note 11.51:
+  #   E1026 ep2 rows 15443/15497; ep4 30173/30221; drag ep1 39836/39877.
   @PUR-SUR-END-001
-  Scenario: The chase is reported over 1.0 s after the surrender
-    Given the pursuit ended as surrendered
-    When 1.0 s have passed since the host frame in which it ended
-    Then the host tells the client the chase is over: Chase with value 0 and no participant
-    And that nobody is watched any more (TargetVisibility cleared)
+  Scenario Outline: The chase ends and the target disappears after the surrender
+    Given the racer's recorded surrender in <episode>
+    When the chase-end row arrives <interval> s after its outcome-code row
+    Then the chase value is 0 with no participant and the visibility target is cleared
+
+    Examples:
+      | episode   | interval |
+      | E1026 ep2 | 1.001    |
+      | E1026 ep4 | 0.903    |
+      | drag ep1  | 0.805    |
 
   # Evidence [OBSERVED]: E1026 ep4 +3.298, the row after the end row (0.098 s later): the cop 1731
   #   leaves the surrendered list for the final list (`29 m1`, `14 m0`), leaves the mode
   #   (GameModeRoot method 3) and is taken off the visibility map (`46 m1`); the racer 362 leaves
   #   the surrendered list for the final list and leaves the mode; then the mode is told it ended
-  #   (GameModeRoot method 1). Spec note 11.51. One surrender decoded for list calls.
+  #   (GameModeRoot method 1). Spec note 11.51. E1026 ep2 row 15497 has both list moves in
+  #   the end row without a racer leave; drag ep1 row 39881 has only the racer's move and leave
+  #   after the cop's vehicle was deleted. The three observations have different delivery order.
   @PUR-SUR-END-002
-  Scenario: After the end row every participant leaves the pursuit
-    Given a pursuit of racer 362 chased by cop 1731 ended as surrendered
-    When the end row has been sent
-    Then the host tells the client that cop 1731 and racer 362 each left the surrendered list and entered the final list
-    And that each of them left the pursuit
-    And that cop 1731 is taken off the visibility map
-    And that the pursuit has ended
+  Scenario Outline: Surrender moves the remaining participants into the final list
+    Given the surrendered pursuit in <episode>
+    When the client receives its final-list moves
+    Then <members> leave the surrendered list and enter the final list
+    And the mode sends a leave for <leaves>
+
+    Examples:
+      | episode   | members           | leaves            |
+      | E1026 ep2 | cop and racer     | the cop only      |
+      | E1026 ep4 | cop and racer     | the cop and racer |
+      | drag ep1  | racer only        | the racer only    |
 
   # Evidence [OBSERVED, INFERRED]: OBSERVED - E1026 ep4: the client's GameModeRoot call 0 method 0
   #   on the mode at +3.318, the mode deleted at +3.496. The three official deletions come 1.199 s
-  #   (E1026 ep4), 1.200 s (E1026 ep2, 301.793 -> 302.993) and 1.199 s (drag ep1, 792.881 ->
+  #   (E1026 ep4), 1.200 s (E1026 ep2, 301.793 -> 302.993) and 1.199 s from prompt close (drag ep1, 792.881 ->
   #   794.080) after the surrender's row. INFERRED - that the deletion answers the client's call:
   #   that call precedes the deletion in 9 of 9 decoded episodes of every outcome (spec note 11.2).
   #   What is deleted with the mode is specified with the escape's end (PUR-END-004).
@@ -271,7 +277,6 @@ Feature: Police pursuit - surrendering
     When the client asks the host to delete the mode (GameModeRoot call 0, method 0)
     Then the host deletes the mode
     And the mode was not deleted before that call
-    And the pursuit's result has gone out exactly once, as surrendered (2)
 
 # Not specified here, for want of exact evidence (spec note 1.2, 7, 11.19, 11.51):
 #   - what makes the client send the surrender request (the client's rule is not traced; in E1026
@@ -284,17 +289,17 @@ Feature: Police pursuit - surrendering
 #   - the "FINE PAID" notification (content: shown 5 s, the fine as signed cash): whether the host
 #     sends anything for it is not recorded;
 #   - whether the outcome code shares a frame with the prompt and CopMap changes: it does in E1026
-#     ep2 and ep4 and comes one row later in drag ep1;
+#     ep2 and ep4; drag ep1 spreads the prompt, code and list moves across four rows;
 #   - the order of the participants in the surrender's row: it follows the host's memory layout,
 #     which no capture holds (spec note 11.51 section 2);
-#   - the roadblock collision object's deletion at a surrender: the spec note records its lifetime
-#     only up to the code-1 and code-3 rows;
-#   - the cop loudhailer line the request handler fires (0x55f51eb4) and its last call (0x144752a30
-#     on the racer): read as addresses only, their effect and wire form are not traced;
+#   - how precisely the host delay lines up with a captured surrender request or code;
+#   - which loudhailer line is sent: the handler fires 0x55f51eb4, linked to LoudhailerEvent #28;
+#     drag ep1 row 39842 has a selector-8 call naming a participant, but that link is unproven;
+#     the separate 0x144752a30 call removes the participant’s roadblock record (11.49 item 2);
 #   - a second surrender request, and a request after the racer has left the escape state (mode
 #     state 3): the handler takes both, what follows is not traced;
 #   - a request during a cooldown before any activation: no official pursuit cools down unactivated;
-#   - the rest of the end row (the illegalactivityplb's deletion) and the cop's own leave when its
-#     car goes: not recorded for a surrender;
+#   - the exact order of an end-row cleanup across captures: drag ep1 row 39877 deletes the
+#     illegalactivityplb together with the cleared chase and visibility target;
 #   - the sighting report that follows a surrender (E1026: 0.11 s before the deletion; only a plb
 #     follows, no new pursuit): belongs to the pursuit trigger.

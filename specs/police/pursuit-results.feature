@@ -4,7 +4,7 @@
 #   "spec note" = research note "Pursuit specification - 2026-12-03" (section numbers given);
 #   "police-r5 record" and "police-r6 record" = the round results of the police lane's fifth and
 #   sixth trace rounds (the fine tracker's traces and the official episode table);
-#   client addresses are in the game client image (RVA = file offset + 0x140000000);
+#   client addresses are virtual addresses in the game client image;
 #   EBX = installed game content; captures are named by their research names
 #   (drag ep1/ep2/ep3/ep4, E1026 ep1/ep2/ep3/ep4, Manu ep1-ep8, MRO ep1/ep2/ep3, TT020 = MRO
 #   ep4/ep5/ep6); times are the capture's clock in seconds; rows are capture row numbers.
@@ -14,9 +14,8 @@
 # never the host time itself.
 
 Feature: Pursuit results - outcome, REP and score rows
-  Every pursuit ends in one of three ways: the racer is busted, surrenders or escapes. The host
-  tells the game which, and hands the story's objectives a result: how the pursuit ended, the
-  total fine and the number of roadblocks smashed. An escape pays REP that grows with the heat
+  The recorded pursuits ended in a bust, surrender or escape. The story checks the result
+  and fine total against its objectives; the roadblock objective also reads a live count. An escape pays REP that grows with the heat
   and the total fine; a bust or a surrender pays none.
 
   Background:
@@ -37,29 +36,7 @@ Feature: Pursuit results - outcome, REP and score rows
       | 10   | 25,000    | 1,000,000 | 70,000   | 100,000 |
 
   # ----------------------------------------------------------------------------------------------
-  # The outcome
-  # ----------------------------------------------------------------------------------------------
-
-  # Evidence [OBSERVED, INFERRED]: OBSERVED - the mode's LOGIC entity 5 carries the outcome and
-  #   takes only the values 1, 2 and 3 in the 34 official episodes: 1 in the two busts (MRO ep2
-  #   608.949 row 30927; drag ep3 1285.486 row 65648), 3 in every escape (drag ep2 993.081 row
-  #   50340), 2 in the three 3.5 to 4.6 s pursuits that had no activation and no fine call (drag
-  #   ep1 792.979 row 39836; E1026 301.793 and 582.695). INFERRED - that 2 means surrendered: a
-  #   client event on the mode (entity 2, event 3762967) comes 0.14 to 0.28 s before each code 2
-  #   and before no code 1 or 3. Spec note 1.2, 1.11.
-  @PUR-RES-OUT-001
-  Scenario Outline: The host tells the game how the pursuit ended
-    When the pursuit ends because the racer <ending>
-    Then the host tells the client the outcome with code <code>
-
-    Examples:
-      | ending      | code |
-      | is busted   | 1    |
-      | surrenders  | 2    |
-      | has escaped | 3    |
-
-  # ----------------------------------------------------------------------------------------------
-  # The result handed to the story's objectives
+  # The result scores and live roadblock count used by the story
   # ----------------------------------------------------------------------------------------------
 
   # Evidence [INFERRED]: from EBX and three official rows. The installed mission filters compare
@@ -67,26 +44,26 @@ Feature: Pursuit results - outcome, REP and score rows
   #   "<= 2" on the lost branch (outlawprogressionhelper #4/#5, bustedinevent #9, outlaw01
   #   #65/#68, outlaw02 #72/#74). Escapes took the ">= 3" branch (drag ep2 completed "2 min chase
   #   and escape", row 50340); the busts and one surrender took the "<= 2" branch (drag ep3 row
-  #   65648, MRO ep2 row 30927, E1026 ep4 row 30173). That the score is the outcome code itself is
-  #   inferred: the rows cannot tell 1 from 2, and the result controller that reports the score
-  #   is not traced. Spec note 1.2, 1.11.
+  #   65648, MRO ep2 row 30927, E1026 ep4 row 30173). Those comparisons do not reveal an exact score: the
+  #   rows cannot tell 1 from 2, and the result controller that reports the score is not traced. Spec note 1.2, 1.11.
   @PUR-RES-SCO-001
-  Scenario Outline: The result score is the outcome code
+  Scenario Outline: Story result scores distinguish a lost pursuit from an escape
     Given the pursuit ended because the racer <ending>
     When the result is handed to the story's objectives
-    Then its result score is <score>
+    Then its result score satisfies <comparison>
 
     Examples:
-      | ending      | score |
-      | was busted  | 1     |
-      | surrendered | 2     |
-      | escaped     | 3     |
+      | ending      | comparison |
+      | was busted  | at most 2  |
+      | surrendered | at most 2  |
+      | escaped     | at least 3 |
 
   # Evidence [OBSERVED, INFERRED]: OBSERVED - E1026 ep3 was created with 500 already fined (creation
   #   snapshot entries 0 and 500) and fined 310 more; it escaped and completed outlaw01's "1000
   #   fines" objective (completion row 24599 at 476.894), whose installed filter is fine >= 750.
   #   INFERRED - that the result's fine is the whole total: 310 alone would not pass 750.
-  #   Spec note 5.
+  #   Spec note 5. MRO ep2 independently reports 1200 in its busted result, from 500 carried
+  #   into creation plus 700 in fine calls (spec note 1.10).
   @PUR-RES-SCO-002
   Scenario: The result's fine is the total fine, with what was fined before the pursuit was created
     Given 500 was fined before the pursuit was created
@@ -94,16 +71,17 @@ Feature: Pursuit results - outcome, REP and score rows
     When the pursuit ends
     Then the fine in the result handed to the story's objectives is 810
 
-  # Evidence [TRACED, OBSERVED]: TRACED - the fine tracker's field 585783473, which the content
+  # Evidence [TRACED, OBSERVED, INFERRED]: TRACED - the fine tracker's field 585783473, which the content
   #   wires to outlaw02's "2 Roadblocks" gate, is the tracker's per-action field of fine action 14
   #   (RoadblockSmash): the per-action field table built at 0x1445fb0df-0x1445fb11a maps key 14 to
   #   0x22ea58b1, and to no other key. OBSERVED - MRO ep3 escaped with exactly two RoadblockSmash
-  #   fines and completed "2 Roadblocks escape" (row 143214). Spec note 1.8, 11.38.
+  #   fines and completed "2 Roadblocks escape" (row 143214). INFERRED - the live field counts smash fines; its table reader is
+  #   untraced. The graph routes changes to the chapter while the pursuit runs. Spec note 1.8, 11.38.
   @PUR-RES-SCO-003
-  Scenario: The result's roadblock count is the number of roadblock-smash fines
-    Given the racer was fined 2 times for smashing through a roadblock (RoadblockSmash)
-    When the pursuit ends
-    Then the number of smashed roadblocks in the result handed to the story's objectives is 2
+  Scenario: The roadblock objective sees a count of two when the pursuit has two smash fines
+    Given one RoadblockSmash fine has been charged during the pursuit
+    When the second RoadblockSmash fine is charged
+    Then the chapter's smashed-roadblock count is 2
 
   # ----------------------------------------------------------------------------------------------
   # The escape's REP
@@ -129,8 +107,8 @@ Feature: Pursuit results - outcome, REP and score rows
 
   # Evidence [OBSERVED, TRACED]: OBSERVED - the REP rows of the official escapes carry these
   #   amounts (police-r6 record; heat and total fine from the police-r5 record's episode table).
-  #   The records count 18 official escape grants; these 17 are the ones whose heat, total and
-  #   amount they list. TRACED - every row is what the rule of PUR-RES-REP-001 gives.
+  #   The records count 18 escape grants and give 17 triples. Five are the individual cases
+  #   REP-001 and REP-003 through REP-006; the other twelve are below. TRACED - every row is what the rule of PUR-RES-REP-001 gives.
   @PUR-RES-REP-002
   Scenario Outline: An escape's REP follows the heat and the total fine (<episode>)
     Given the pursuit's heat is <heat>
@@ -141,9 +119,7 @@ Feature: Pursuit results - outcome, REP and score rows
     Examples:
       | episode   | heat | total fine | REP    |
       | E1026 ep1 | 2    | 500        | 100    |
-      | E1026 ep3 | 2    | 810        | 379    |
       | drag ep2  | 3    | 2,340      | 1,840  |
-      | drag ep4  | 4    | 23,040     | 5,000  |
       | Manu ep1  | 2    | 740        | 316    |
       | Manu ep2  | 2    | 1,055      | 599    |
       | Manu ep3  | 2    | 605        | 194    |
@@ -151,10 +127,7 @@ Feature: Pursuit results - outcome, REP and score rows
       | Manu ep5  | 2    | 730        | 307    |
       | Manu ep6  | 2    | 1,300      | 820    |
       | Manu ep7  | 2    | 975        | 527    |
-      | Manu ep8  | 2    | 630        | 216    |
       | MRO ep1   | 2    | 500        | 100    |
-      | MRO ep3   | 6    | 8,470      | 11,566 |
-      | TT020 ep4 | 5    | 505        | 5,000  |
       | TT020 ep5 | 5    | 695        | 5,000  |
       | TT020 ep6 | 5    | 655        | 5,000  |
 
@@ -214,14 +187,13 @@ Feature: Pursuit results - outcome, REP and score rows
     Then the escape's REP is 0
 
   # Evidence [TRACED]: 0x144569600 reads the tables at e = min(heat, number of RepPerHeat entries
-  #   - 1), which is 10 with the installed tables (police-r5 record). Heat 11 is the count of
-  #   HeatLevels thresholds a total of 1,000,000 has reached; no capture shows it.
+  #   - 1), which is 10 with the installed tables (police-r5 record). A heat of 11 is a hypothetical input to the REP formula.
+  #   No capture establishes that a pursuit can reach it.
   @PUR-RES-REP-008
-  Scenario: A heat above 10 is paid as heat 10
-    Given the pursuit's heat is 11
-    And its total fine is 1,000,000
-    When the racer escapes
-    Then the escape's REP is 100,000
+  Scenario: The REP calculation uses the heat-10 span for any heat input above 10
+    Given heat 11 and a total fine of 1,000,000 as inputs to the escape REP calculation
+    When the award is calculated
+    Then the calculated amount is 100,000
 
   # Evidence [OBSERVED]: each official escape is followed by one REP award (gameplay selector 58,
   #   method 0, a ScoreAward naming the gameplay object and the racer) on the Total keeper only,
@@ -234,21 +206,21 @@ Feature: Pursuit results - outcome, REP and score rows
     And the racer's total REP was T
     When the escape's REP is granted
     Then the host sends one REP award of 100 that names the racer and the new total T + 100
-    And no REP is added to the Speed, Style, Build, Crew or Outlaw category
+    And the host sends no category REP row for the escape
 
-  # Evidence [OBSERVED]: no REP row follows the outcome of a busted or a surrendered pursuit in
-  #   E1026 (the surrenders at 301.793 and 582.695) or MRO (the bust at 608.949). Spec note 11.16;
-  #   police-r6 record.
+  # Evidence [OBSERVED]: no positive REP award follows E1026 surrenders at 301.793 and 582.695 or
+  #   MRO’s bust at 608.949. MRO row 31594 has a zero award at 621.551 after the return to
+  #   the garage; its origin is unresolved. Spec note 11.16; police-r6 record.
   @PUR-RES-REP-010
-  Scenario Outline: A pursuit that is not escaped pays no REP
-    Given the pursuit's total fine is <total fine>
+  Scenario Outline: A pursuit that is not escaped adds no REP
+    Given the pursuit's final heat is <heat> and its fine total is <fine>
     When the pursuit ends because the racer <ending>
-    Then no REP is granted for the pursuit
+    Then the racer's total REP does not increase for that pursuit
 
     Examples:
-      | ending     | total fine |
-      | is busted  | 1,200      |
-      | surrenders | 115        |
+      | ending     | heat | fine  |
+      | is busted  | 2    | 1,200 |
+      | surrenders | 1    | 115   |
 
 # Not specified here, for want of exact evidence (spec note 1.9-1.11, 5, 7, 11.16, 11.38):
 #   - the time in the result: whether it counts from the pursuit's creation or from the chase going

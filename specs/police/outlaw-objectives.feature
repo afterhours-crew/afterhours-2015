@@ -31,9 +31,9 @@ Feature: Outlaw objectives completed by pursuits
     And "the 2-minute objective" is Outlaw 01's "Obj02 2 min chase and escape"
     And "the 2,500 objective" is Outlaw 01's "Obj03 2500 fine chase and escape"
     And "the roadblock objective" is Outlaw 02's "Obj01 2 Roadblocks escape"
-    And "a pursuit's result" is what a finished pursuit reports to the story: how it ended (escaped, busted or surrendered), its fine total, its time and its smashed roadblocks
+    And "a pursuit's result" is what a finished pursuit reports to the story: how it ended (escaped, busted or surrendered), its fine total and its time
     And "the fine total" is every fine of the pursuit, the fines it was created with included
-    And "smashed roadblocks" is the pursuit's own count of roadblocks the racer smashed through (its RoadblockSmash count)
+    And "smashed roadblocks" is the count of smashed roadblocks the chapter sees (RoadblockSmash count)
     And "the invitation is read" means the client has reported that the player opened the objective's invitation message on the phone
 
   # ----------------------------------------------------------------------------------------------
@@ -63,11 +63,9 @@ Feature: Outlaw objectives completed by pursuits
   #   the total of 810: neither 500 nor 310 alone reaches 750, the fine score itself is not
   #   traced. Spec note 5, 8 (result scores).
   @PUR-OBJ-FIN-003
-  Scenario: The fines a pursuit was created with count towards the fines objective
+  Scenario: An escape with a fine total of 810 completes the active fines objective
     Given the fines objective is active
-    And a pursuit was created with fines of 500 already counted
-    And 310 more in fines are charged during it
-    When that pursuit ends escaped
+    When a pursuit with a fine total of 810 ends escaped
     Then the fines objective is completed
 
   # Evidence [INFERRED]: from the outlaw01 graph: no filter on the pursuit's outcome lies between
@@ -81,7 +79,7 @@ Feature: Outlaw objectives completed by pursuits
     Then the fines objective is completed
 
   # Evidence [INFERRED]: from the outlaw01 graph: reporter #53's Enabled input and gate #11's
-  #   Bool are the objective's IsActive alone; no message sender names this objective. The
+  #   Bool are the objective's IsActive alone; no MessageRead output feeds reporter #53 or gate #11. The
   #   other three objectives' reporters wait for an invitation's read (PUR-OBJ-GATE-002).
   @PUR-OBJ-FIN-005
   Scenario: The fines objective needs no invitation
@@ -127,7 +125,7 @@ Feature: Outlaw objectives completed by pursuits
   @PUR-OBJ-TIME-003
   Scenario: Getting busted after 2 minutes does not complete the 2-minute objective
     Given the 2-minute objective is active and its invitation is read
-    And a pursuit has lasted 169.4 s since its creation
+    And a pursuit has lasted 169.4 s since its creation and 160.5 s since the chase went live
     When that pursuit ends busted
     Then the 2-minute objective is not completed
     And it stays active
@@ -249,12 +247,12 @@ Feature: Outlaw objectives completed by pursuits
   # Active, and the invitation read
   # ----------------------------------------------------------------------------------------------
 
-  # Evidence [INFERRED]: from the graphs: every reporter reports only while its Enabled input
+  # Evidence [INFERRED, OBSERVED]: from the graphs: every reporter reports only while its Enabled input
   #   holds, and that input needs the objective's IsActive: outlaw01 #53 (IsActive of the fines
   #   objective, and gate #11's Bool), helpers #13 and #7 (syncedand #2 and #3, input In2 =
   #   IsActive; gate #10's Bool = syncedand #3), outlaw02 #60 (syncedand #3, In2 = IsActive).
-  #   Spec note 5. No official pursuit is recorded that would have completed an objective that
-  #   was not active.
+  #   Spec note 5. Drag ep4 escaped with four RoadblockSmash fines before Outlaw 02's objective
+  #   became active; that objective completed only in MRO ep3 (sections 11.34–11.35).
   @PUR-OBJ-GATE-001
   Scenario Outline: A pursuit completes nothing while the <objective> is not active
     Given the <objective> is not active and not completed
@@ -263,11 +261,11 @@ Feature: Outlaw objectives completed by pursuits
     And it is still not active
 
     Examples:
-      | objective           | result                                    |
-      | fines objective     | a fine total of 810                       |
-      | 2-minute objective  | 169.4 s since its creation                |
-      | 2,500 objective     | a fine total of 23,040                    |
-      | roadblock objective | 2 smashed roadblocks                      |
+      | objective           | result                                                       |
+      | fines objective     | a fine total of 810                                          |
+      | 2-minute objective  | 169.4 s since creation and 160.5 s since the chase went live |
+      | 2,500 objective     | a fine total of 23,040                                       |
+      | roadblock objective | 2 smashed roadblocks                                         |
 
   # Evidence [INFERRED, OBSERVED]: INFERRED - from the graphs: the reporters of these three
   #   objectives are enabled by a syncedand of the objective's IsActive (In2) and the MessageRead
@@ -287,10 +285,10 @@ Feature: Outlaw objectives completed by pursuits
     And it stays active
 
     Examples:
-      | objective           | result                      |
-      | 2-minute objective  | 169.4 s since its creation  |
-      | 2,500 objective     | a fine total of 23,040      |
-      | roadblock objective | 2 smashed roadblocks        |
+      | objective           | result                                                       |
+      | 2-minute objective  | 169.4 s since creation and 160.5 s since the chase went live |
+      | 2,500 objective     | a fine total of 23,040                                       |
+      | roadblock objective | 2 smashed roadblocks                                         |
 
   # ----------------------------------------------------------------------------------------------
   # When the completion is told
@@ -302,11 +300,17 @@ Feature: Outlaw objectives completed by pursuits
   #   at 2760.676 (0.099 s before); drag ep4 code 3 at 2830.203, completion row 145830 at
   #   2830.403 (0.200 s after). What decides the order is not traced. Spec note 5.
   @PUR-OBJ-ORD-001
-  Scenario: The completion is told to the client within 0.2 s of the escape
-    Given an objective that a pursuit's escape completes
-    When that pursuit ends escaped
-    Then the objective's completion is told to the client no earlier than 0.101 s before the escape is told
-    And no later than 0.200 s after the escape is told
+  Scenario Outline: An objective completion can be reported before, with or after its escape
+    Given the recorded pursuit <episode> with an active objective that its escape completes
+    When the client receives that pursuit's outcome
+    Then the completion occurs <order> the outcome in the recording
+
+    Examples:
+      | episode   | order               |
+      | E1026 ep3 | before              |
+      | drag ep2  | in the same row as  |
+      | MRO ep3   | before              |
+      | drag ep4  | after               |
 
   # ----------------------------------------------------------------------------------------------
   # Messages that answer a pursuit's result
@@ -321,10 +325,10 @@ Feature: Outlaw objectives completed by pursuits
   #   sender #84.
   @PUR-OBJ-MSG-001
   Scenario: An escape that completes the fines objective is answered with the "escaped" message
-    Given the fines objective is active
+    Given the fines objective is active and its escaped message has not already been sent
     When a pursuit ends escaped with a fine total of 810
     Then the message "outlaw_01_obj01_msg_feedback_escaped_01" is added to the player's phone
-    And it is added in the frame that tells the objective's completion
+    And its recorded time is the time of the objective's completion
 
   # Evidence [OBSERVED, INFERRED]: OBSERVED - the "lost" message is in the outcome's row:
   #   E1026 ep4, surrendered (code 2) at 582.695, row 30173 (also phone census 4.1); drag ep3,
@@ -336,6 +340,7 @@ Feature: Outlaw objectives completed by pursuits
   @PUR-OBJ-MSG-002
   Scenario Outline: A lost pursuit is answered with the objective's "lost" message
     Given the <objective> is active and its invitation is read
+    And the objective's lost message has not already been sent
     When a pursuit ends <outcome>
     Then the message "<message>" is added to the player's phone
     And it is added in the frame that tells the pursuit's outcome
@@ -346,14 +351,14 @@ Feature: Outlaw objectives completed by pursuits
       | 2,500 objective     | busted      | outlaw_01_obj03_msg_invite_retry_lost_busted_01   |
       | roadblock objective | busted      | outlaw_02_obj01_msg_feedback_lost_busted_01       |
 
-  # Evidence [OBSERVED]: E1026 ep4: a surrendered pursuit of a few seconds; the row of its
+  # Evidence [OBSERVED]: E1026 ep4: pursuit created at 580.398, surrendered at 582.695; the row of its
   #   outcome (30173, 582.695) carries the "lost, busted" message and not
   #   outlaw_01_obj02_msg_invite_retry_lost_tooshort_01, which the outlaw01 graph hangs on the
   #   escaped branch (filter #67, time below 120). Spec note 1.2, 1.11.
   @PUR-OBJ-MSG-003
   Scenario: A surrendered pursuit is not answered with the "too short" message
     Given the 2-minute objective is active and its invitation is read
-    When a pursuit ends surrendered a few seconds after its creation
+    When a pursuit ends surrendered 2.297 s after its creation
     Then the message "outlaw_01_obj02_msg_invite_retry_lost_tooshort_01" is not added to the player's phone
 
 # Not specified here, for want of exact evidence (spec note 1.11, 5, 7, 8, 11.38):
@@ -369,6 +374,8 @@ Feature: Outlaw objectives completed by pursuits
 #     roadblocks smashed in an earlier pursuit count;
 #   - whether a result reported while the invitation was unread is remembered once it is read:
 #     the graph has no node that keeps it, the reporter's code is not traced;
+#   - Outlaw 02 sender #96, outlaw_02_obj02_msg_feedback_lost_busted_01, is wired through
+#     the bustedinevent prefab; the triggering event behaviour is open (spec note 11.27);
 #   - the other authored result messages: the "too short" message after an escape of less than
 #     120 s, the "busted" answer of the fines objective, and the messages after the completing
 #     escapes of the 2-minute, 2,500 and roadblock objectives: authored in the graphs, no

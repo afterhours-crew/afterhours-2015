@@ -59,6 +59,11 @@ fn loaded_with(active: bool) -> Loaded {
 /// escape, a bust, or the same escape while the objective is inactive do
 /// not (outlaw01 Obj02: escaped and time >= 120, reporter enabled while
 /// active).
+// Spec: PUR-OBJ-GATE-001 (partly: only a constructed contract of the 2-minute shape is tried with its objective inactive; the fines, 2,500 and roadblock objectives are not.)
+// Spec: PUR-OBJ-TIME-001 (partly: the contract is built in the test (objective 30, no invitation condition), not the installed 2-minute objective; asserts the objective is returned for completion, not that the story completes it.)
+// Spec: PUR-OBJ-TIME-002 (partly: a constructed contract, tried with 119.9 s; 'stays active' is not asserted.)
+// Spec: PUR-OBJ-TIME-003 (partly: a constructed contract, not the installed 2-minute objective; 'stays active' is not asserted.)
+// Spec: PUR-OBJ-TIME-004 (partly: a constructed contract, not the installed 2-minute objective; the surrendered result is tried at 169.4 s and 'stays active' is not asserted.)
 #[test]
 fn an_escape_completes_the_chase_only_when_every_filter_passes() {
     let content = Content::from_json(&combined())
@@ -82,6 +87,9 @@ fn an_escape_completes_the_chase_only_when_every_filter_passes() {
 
 /// MRO ep3: outlaw02's roadblock gate opens at two smashed roadblocks; a
 /// gate condition that does not hold blocks the completion.
+// Spec: PUR-OBJ-RBL-001 (partly: the contract is built in the test (objective 30, minimum 2, no invitation condition), not the installed roadblock objective; asserts the objective is returned for completion, not that the story completes it.)
+// Spec: PUR-OBJ-RBL-002 (partly: a constructed contract; 'stays active' is not asserted.)
+// Spec: PUR-OBJ-RBL-003 (partly: a constructed contract, not the installed roadblock objective.)
 #[test]
 fn roadblocks_and_gates_hold_back_a_passing_result() {
     let loaded = loaded_with(true);

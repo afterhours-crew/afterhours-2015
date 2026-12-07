@@ -1207,6 +1207,7 @@ fn an_event_hold_keeps_the_participant_out_driving_and_a_reset_does_not() {
 /// dispatch manager left every event opponent out (`ai_racers` NOT
 /// MODELLED), and E1026 ep3's official pre-creation soft chase was never
 /// granted (police-r12 fix1, first run-fix1 attempt).
+// Spec: PUR-DSP-TAIL-002 (partly: asserts that a running event's opponents are in the racer set and leave it at the event's end; no tail request is made)
 #[test]
 fn a_running_events_opponents_are_soft_chase_racers_until_it_ends() {
     let mut h = harness();

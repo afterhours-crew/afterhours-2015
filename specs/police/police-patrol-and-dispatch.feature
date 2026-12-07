@@ -15,14 +15,15 @@
 
 Feature: Police cars on patrol and dispatch
   The open world has a fixed set of authored places where a police car can appear: parking
-  points and patrol routes. The host fills every such place that no player is near, so the
-  police are already in the world before anything happens. A police car patrols until it sees
+  points and patrol routes. The host fills slots that meet their heat, spawn and player-view conditions, so the
+  police can already be in the world before a pursuit starts. A police car patrols until it sees
   something. On the game's request it may tail a racing rival, up to 800 m. A police car that
   has left its patrol, that nothing holds any more and that is 400 m or more from every player
   is taken out of the world, and its place can be filled again.
 
   Background:
-    Given the open world's four police districts (D1 to D4) with their installed slots
+    Given dispatch placing and removal are enabled for the running world
+    And the open world's four police districts (D1 to D4) with their installed slots
     And "a slot" is an authored place for one police car: a point (CopSpawnPoint, one parking position) or a patrol (CopSpawnPatrol, a route with eight start positions)
     And "the dispatch" is the host's manager of the open world's police cars (CopDispatchManager), and "a dispatch update" is one run of its update
     And "the free list" is the dispatch's ordered list of the slots that have no police car
@@ -64,7 +65,7 @@ Feature: Police cars on patrol and dispatch
   #   about 30 cops stand in the first 30 s sample of each (spawn trace 3, corrected in spec note
   #   11.37). The heat limit of chasing cops (1, 1, 2, 2, 2, 3, 3, 4, 4, 4) does not limit this.
   @PUR-DSP-SLOT-003
-  Scenario: One dispatch update fills every slot that passes, with no limit on their number
+  Scenario: One dispatch update fills the 30 eligible slots in the four installed districts
     Given the free list holds 63 slots, 30 of which need no heat
     And no player's view covers any slot and no pursuit is running
     When one dispatch update runs
@@ -250,12 +251,13 @@ Feature: Police cars on patrol and dispatch
   #   0x1433ca9f0(ctx, 0x142f69748) is true and n > 1, else 0; it is drawn for each entry on each
   #   pass (0x14461821e-0x14461824c). Spawn trace 1. INFERRED - that the flag is
   #   EnableRandomPatrolPositions (EBX CopsInstancePrefab: true); the generator itself is not
-  #   read, so "equally likely" is the traced call's range, not a measured distribution.
+  #   read; the distribution of its draws is unknown.
   @PUR-DSP-PAT-002
   Scenario: A patrol's first start position is drawn at random each time it is tried
     Given a patrol that needs no heat is on the free list
+    And random patrol starts are enabled
     When a dispatch update tries the patrol
-    Then the start position it tries first is one of the eight, drawn at random with each equally likely
+    Then the start position it tries first is drawn from positions 0 through 7
     And a new draw is made the next time the patrol is tried
 
   # Evidence [TRACED]: each start position is tested against every view on the ground,
@@ -585,11 +587,10 @@ Feature: Police cars on patrol and dispatch
   #   distance rule alone (PUR-DSP-GONE-001), with no timer. Dispatch trace (traced 10, inferred
   #   2). One counter-case is unexplained: MRO cop 1106, kept at 412 to 483 m for about 5 s.
   @PUR-DSP-GONE-009
-  Scenario: A cop let go near a player stays until it has driven 400 m away
+  Scenario: A released cop stays while its car is within the player's view
     Given a pursuit lets its last hold on a cop go while the cop's car is 50.0 m from the only player's car
     When the cop drives away
     Then the cop's car is not removed while it is nearer than 400 m to the player's car on the ground
-    And it is removed by the first dispatch update that finds it 400 m or more away
 
   # ----------------------------------------------------------------------------------------------
   # Which police cars a player's game is given (the participant view)
@@ -646,6 +647,7 @@ Feature: Police cars on patrol and dispatch
   @PUR-DSP-VIEW-004
   Scenario Outline: The view prefers what it already holds, and players (<candidate>)
     Given a candidate for a player's participant view: <candidate>, 500.0 m from the player's car
+    And the cohesion bias does not apply to the candidate
     When the candidate's score is worked out
     Then the score is <score>
 

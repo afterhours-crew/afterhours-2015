@@ -4,7 +4,7 @@
 #   "spec note" = research note "Pursuit specification - 2026-12-03" (section numbers given);
 #   "pursuit timeline" = the police lane's row timeline of the drag capture (every creation and
 #   deletion of a pursuit object, by capture row);
-#   client addresses are in the game client image (RVA = file offset + 0x140000000);
+#   addresses are virtual addresses in the game client image;
 #   EBX = installed game content; captures are named by their research names (drag ep2, drag ep4,
 #   E1026 ep3, MRO ep1/ep2/ep3, TT020 ep4/ep5/ep6); times are the capture's clock in seconds unless
 #   given as "+" seconds from the pursuit's creation; rows are capture row numbers.
@@ -18,13 +18,13 @@
 Feature: Police pursuit - pursuits cut short
   A pursuit ends by a bust, a surrender or an escape. This file is for a running pursuit that
   meets something else: the racer enters the garage, travels by the map, starts or restarts an
-  event or leaves the session, or another racer is pursued at the same time. Every racer's
-  pursuit is its own: it is not ended by another racer's pursuit starting or ending. A call from
-  the game that names a pursuit object the host has already deleted is dropped.
+  event or leaves the session, or another racer is pursued at the same time. Overlapping
+  pursuit information objects in the recordings support separate pursuits for different racers.
+  A call from the game that names a pursuit object the host has already deleted is dropped.
 
   Background:
     Given "a racer's pursuit" is the pursuit of one racer, from its creation to its deletion
-    And "the outcome" of a pursuit is busted (code 1), surrendered (code 2) or escaped (code 3)
+    And the recorded pursuit outcomes are busted (code 1), surrendered (code 2) and escaped (code 3)
     And "the watching object" is the object the host keeps for a racer while a cop watches it (illegalactivityplb)
 
   # ----------------------------------------------------------------------------------------------
@@ -60,7 +60,7 @@ Feature: Police pursuit - pursuits cut short
   #   leaving) is not in the capture.
   @PUR-INT-OTH-002
   Scenario: Another racer's pursuit ending does not end a running pursuit
-    Given racer A and racer B are each in a pursuit that has no outcome yet
+    Given racer A and racer B have overlapping pursuits and racer A has no outcome yet
     When racer B's pursuit ends and is deleted
     Then racer A's pursuit gets no outcome in that frame
     And racer A's pursuit is not deleted
@@ -100,8 +100,8 @@ Feature: Police pursuit - pursuits cut short
 #     a state named BlockIfInPursuitGameModeState and the client has a host-side class of that
 #     name (spec note 3; trigger trace listing at 0x14465f6ea), which reads as "an event cannot
 #     start while in a pursuit"; what the state does, and to whom, is not traced, and no
-#     capture shows a start tried during a pursuit. Every official pursuit seen inside an event began after the event did (E1026 ep3
-#     in a sprint race, MRO ep2 in a time trial, TT020 ep4 to ep6);
+#     capture shows a start tried during a pursuit. The pursuits recorded inside events began after
+#     those events started (E1026 ep3 in a sprint race, MRO ep2 in a time trial, TT020 ep4 to ep6);
 #   - a racer restarting an event during a pursuit: never observed, not traced;
 #   - a racer leaving the session (a disconnect) during its own pursuit: what becomes of the
 #     pursuit, its cops, its fine total and the racer's bank is not observed and not traced.

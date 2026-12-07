@@ -4,15 +4,15 @@
 #   "spec note" = research note "Pursuit specification - 2026-12-03" (section numbers given);
 #   "trigger trace" = the police-r5 trigger trace, "racing trace" = the police-r6 racing and
 #   hooning trace, "dispatch trace" = the police-r7 dispatch trace (trace records of the police lane);
-#   client addresses are in the game client image (RVA = file offset + 0x140000000);
+#   addresses are virtual addresses in the game client image;
 #   EBX = installed game content; captures are named by their research names
 #   (drag ep1/ep2/ep3/ep4, E1026 ep1/ep2/ep3/ep4, Manu ep1-ep8, MRO ep1/ep2/ep3, TT020 ep4/ep5/ep6);
 #   times are capture seconds unless a "+" offset from the pursuit's creation is given; rows are
 #   capture row numbers.
 # TRACED in this file means the spec note or a trace record names the behaviour as traced in the
 # client; the draft's author read those records, not the disassembly.
-# Official row times are the client capture's times. They come 0.03 to 0.33 s after the host's
-# decision (spec note 11.42), so a row time is evidence for a host time, never the host time itself.
+# Official row times are the client capture's times. They show when a change reached the client;
+# its exact host decision time is generally unknown (spec note 11.42).
 
 Feature: Police pursuit - how a pursuit starts
   A pursuit starts in two stages. First a cop sees a racer: the host starts watching that racer
@@ -22,7 +22,7 @@ Feature: Police pursuit - how a pursuit starts
   first, the watching ends and no pursuit starts.
 
   Background:
-    Given a racer who is not in a pursuit
+    Given a racer outside a pursuit unless the scenario begins with an existing pursuit
     And these installed values: sighting decay time 1.0 s (ServerVisDecayTime), offence memory 3.0 s (FineRememberTime)
     And "a sighting" is the client's report that names a cop and the racer that cop sees
     And "the seen list" is the racer's own list of the cops that reported seeing it, in order, each with the host time of its last sighting
@@ -436,11 +436,11 @@ Feature: Police pursuit - how a pursuit starts
     Then the racer's watching object becomes the pursuit's
     And no second watching object is created
 
-  # Evidence [TRACED]: every racer has its own record (seen list, remembered offences, pursuit
+  # Evidence [TRACED, OBSERVED, INFERRED]: each racer has its own traced record (seen list, remembered offences, pursuit
   #   handle); the sighting callback and onActionDetected ask "is this racer in a pursuit"
-  #   (0x14462f580) for the racer they were given. Spec note 11.12, 11.43. No capture row of two
-  #   racers pursued at once is cited in the spec note; drag ep4's other humans have their own
-  #   sightings (82 rows).
+  #   (0x14462f580) for the racer they were given (spec note 11.12, 11.43). In drag ep2,
+  #   other PursuitInfo objects appear while this racer remains in pursuit (see PUR-INT-OTH-001;
+  #   spec note 1.6, 11.49 item 2). Their assignment to other racers is inferred.
   @PUR-TRG-TRG-009
   Scenario: A second racer is watched and pursued while another racer's pursuit lives
     Given racer A is in a pursuit
@@ -448,7 +448,7 @@ Feature: Police pursuit - how a pursuit starts
     And cop 7 is not tailing another racer
     When racer B commits a triggering offence that its fine limit allows
     Then a pursuit of racer B is created
-    And racer A's pursuit goes on unchanged
+    And racer A's pursuit continues without a new outcome from racer B's trigger
 
   # Evidence [TRACED, OBSERVED]: TRACED - a new pursuit sends the PursuitManager's method 9 through
   #   0x144629ea0 with the racer, the cop and the action; the action is the last remembered offence
@@ -605,7 +605,7 @@ Feature: Police pursuit - how a pursuit starts
   #   with no pursuit; spec note 11.9). TRACED - once the racer is no longer in a pursuit the
   #   sighting callback takes the seen-list path again (PUR-TRG-SEE-001).
   @PUR-TRG-END-002
-  Scenario: A sighting right after a pursuit starts a new watching
+  Scenario: A sighting after a pursuit ends starts a new watching period
     Given the racer's pursuit was removed 0.76 s ago and its watching object was deleted
     And the racer's seen list is empty
     When a sighting of the racer by cop 11 arrives

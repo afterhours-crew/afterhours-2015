@@ -171,9 +171,23 @@ fn free(rules: &Rules, completed: usize) -> HeatRange {
 /// IgnoredSurrender +80 after); 17 more fines; cops lose sight at 874.381
 /// and re-spot at 875.883; heat 3 at 933.981 (1525); cooldown 978.080 ->
 /// code 3 at 993.081 (15.0 s at heat 3); deleted 996.884.
-// Spec: PUR-COOL-009
+// Spec: PUR-FIN-PER-001 (partly: compares the zero-fine output times with the recorded rows using a 0.5 s tolerance; client arrival times are not asserted)
+// Spec: PUR-FIN-PER-002 (partly: compares all 28 zero-fine output times with the reference using a 0.5 s tolerance; the exact first client row after the re-spot is not asserted)
+// Spec: PUR-FIN-TOP-001 (partly: only the 420 -> 80 row)
+// Spec: PUR-FIN-TOT-003
+// Spec: PUR-HEAT-LVL-001 (partly: only the 195 row (creation values [1, 0, 4]).)
+// Spec: PUR-HEAT-LVL-002 (partly: only drag ep2's change to heat 3 on the 1375 -> 1600 fines; the other listed totals are not asserted.)
+// Spec: PUR-HEAT-LVL-005 (partly: asserts the heat change within 0.1 s of the fine's time on the pursuit machine's outputs, not the same frame told to the client, and with drag ep2's totals.)
+// Spec: PUR-HEAT-LVL-006 (partly: asserts the pursuit machine's output order (heat 2, then the 80 top-up), not what the client is told.)
+// Spec: PUR-HEAT-LVL-007 (partly: asserts only that the heat changes are exactly 2 then 3 over a run with a cooldown and a re-spot; no assertion reads the heat during the cooldown or after the re-spot.)
+// Spec: PUR-OBJ-FIN-003 (partly: asserts only that drag ep2's fine score (2,340) includes the 195 it was created with; not E1026 ep3's 500 + 310 and no objective.)
+// Spec: PUR-OBJ-TIME-001 (partly: asserts only drag ep2's reported scores (outcome 3, time 169, fine 2,340); no objective is involved.)
+// Spec: PUR-RES-REP-002 (partly: only the drag ep2 row (heat 3, 2,340, REP 1,840) is asserted.)
+// Spec: PUR-RES-SCO-001 (partly: only the escaped row (score 3) is asserted here.)
+// Spec: PUR-RES-SCO-002 (partly: asserts that the result's fine includes the creation snapshot with drag ep2's values (195 + 2,145 = 2,340), not the scenario's 500 + 310 = 810.)
+// Spec: PUR-COOL-009 (partly: covers heats 2 and 3 only)
 // Spec: PUR-END-001 (partly: no test asserts the escape exactly one timer length after the cooldown's start; both allow 0.1 to 0.3 s around a capture row time, which is not the host's time.)
-// Spec: PUR-END-004
+// Spec: PUR-END-004 (partly: checks the state-machine deletion time and result code without checking the client request or individual objects)
 #[test]
 fn drag_ep2_escape_follows_the_official_order() {
     let rules = rules();
@@ -306,6 +320,12 @@ fn drag_ep2_escape_follows_the_official_order() {
 /// active with snapshot (0, 0), (11, 50), (16, 450) at heat 2; nine fines
 /// (two Racing 10.4 s apart); busted at 608.949 with total 1200 and the
 /// result tags 1, 2 (614.953) and 4 (620.948); five periodic fines.
+// Spec: PUR-BST-BNK-001 (partly: asserts the withdrawal request of 1200 (first example); the bank balance after it is not read.)
+// Spec: PUR-BST-BNK-002 (partly: asserts that 120 is withdrawn; the balance of 0 afterwards is not read.)
+// Spec: PUR-BST-END-002 (partly: asserts the deletion within 0.5 s of the official time, not that it follows the client's request.)
+// Spec: PUR-BST-SEQ-001 (partly: the first example only, as the pursuit machine's outputs in order; the bust is put in by hand.)
+// Spec: PUR-BST-SEQ-002 (partly: allows 0.5 s around the official row times.)
+// Spec: PUR-RES-SCO-001 (partly: only the busted row (score 1) is asserted here.)
 #[test]
 fn mro_ep2_bust_follows_the_official_order() {
     let rules = rules();
@@ -389,6 +409,11 @@ fn mro_ep2_bust_follows_the_official_order() {
 /// ref-mro ep1 (2517): ExcessiveSpeeding 155 at creation, a racing
 /// activation 0.3 s later (Racing +345 then IgnoredSurrender +0, row 26970),
 /// cooldown at 544.950 for 10 s (heat 2), code 3 at 554.949, deleted 558.950.
+// Spec: PUR-ACT-ROW-003 (partly: the go-live is fed in with a Racing cause, so the IgnoredSurrender fine follows a Racing top-up and is 0, from a total of 155, not the scenario's 420 -> 80)
+// Spec: PUR-FIN-AMT-003 (partly: asserted on the pursuit's own output, not on what is sent to the client; the total is not read)
+// Spec: PUR-FIN-TOP-002 (partly: only the 155 -> 345 row)
+// Spec: PUR-FIN-TOP-003 (partly: only the IgnoredSurrender row at 500)
+// Spec: PUR-HEAT-LVL-009
 #[test]
 fn mro_ep1_racing_activation_follows_the_official_order() {
     let rules = rules();
@@ -446,6 +471,8 @@ fn mro_ep1_racing_activation_follows_the_official_order() {
 /// official order stays pinned in the ignored
 /// `tt020_7108_official_creation_order`. 6892 was created already active:
 /// snapshot (0, 450), (9, 50), then Racing +0 as a fine.
+// Spec: PUR-EVT-RNG-001 (partly: the range 5..7 is handed to the pursuit as a value; nothing asserts that a racer inside the event gets it)
+// Spec: PUR-EVT-RNG-004 (partly: asserts no heat change on a total of 645 with the range handed in, not on the official totals 505, 695 and 655)
 #[test]
 fn tt020_instance_pursuits_follow_the_official_order() {
     let rules = rules();
@@ -528,6 +555,8 @@ fn tt020_instance_pursuits_follow_the_official_order() {
 /// ref-e1026 ep2 (1692): created at heat 1 with (10, 115); the client's
 /// surrender LOGIC (event 3762967) at 301.654, code 2 at 301.793, deleted
 /// 302.993 (the surrendered state's 1.0 s delay plus frames).
+// Spec: PUR-RES-SCO-001 (partly: only the surrendered row (score 2) is asserted here.)
+// Spec: PUR-SUR-REQ-001 (partly: only the fine 115 / heat 1 row; the outcome is asserted as the state machine's output and result score, not as what the client is told.)
 #[test]
 fn e1026_surrender_follows_the_official_order() {
     let rules = rules();
@@ -556,6 +585,7 @@ fn e1026_surrender_follows_the_official_order() {
 
 /// Surrender only before activation and at or below heat 1; inputs out of
 /// phase, out of bounds or backwards in time refuse.
+// Spec: PUR-SUR-REQ-002 (partly: the request's refusal on a live pursuit is asserted; that the pursuit is still live afterwards and that nothing is sent is not.)
 #[test]
 fn out_of_phase_and_out_of_bound_inputs_refuse() {
     let rules = rules();
@@ -608,6 +638,7 @@ fn out_of_phase_and_out_of_bound_inputs_refuse() {
 /// and the pursuit's clock, total and result are as before the refusal
 /// (step-2 review: lost_sight, respotted and busted ran the clock, then
 /// refused and dropped what it had produced).
+// Spec: PUR-FIN-PER-001 (partly: asserts one periodic fine of 0 within 6 s of the activation; neither its exact time nor the repeats)
 #[test]
 fn refused_inputs_keep_the_outputs_that_fell_due() {
     let rules = rules();
@@ -656,6 +687,9 @@ fn refused_inputs_keep_the_outputs_that_fell_due() {
 /// its action's limit time is charged when the caller passes it, the
 /// caller having applied the racer's limiter; RoadblockSmash fines count
 /// the pursuit's roadblocks; heat never falls.
+// Spec: PUR-HEAT-LVL-005 (partly: asserts the pursuit machine's outputs of one fine call (the fine, then heat 1 at a total of 200), not the frame told to the client, and with other totals.)
+// Spec: PUR-OBJ-RBL-001 (partly: asserts only that two RoadblockSmash fines give an escaped result with a roadblock count of 2; no objective is involved.)
+// Spec: PUR-RES-SCO-003 (partly: asserts a count of 2 in the pursuit result, without reading the chapter field during the pursuit)
 #[test]
 fn the_pursuit_has_no_limiter_and_roadblocks_are_counted() {
     let rules = rules();
@@ -695,6 +729,9 @@ fn the_pursuit_has_no_limiter_and_roadblocks_are_counted() {
 
 /// The constructed rules match the installation on every field the
 /// machine reads (gated on `AFTERHOURS_GAME_DIR`).
+// Spec: PUR-HEAT-CAP-002 (partly: asserts the installed list of highest heats equals the tests' list, not a created pursuit's range; returns without asserting when the game is not installed.)
+// Spec: PUR-HEAT-VIS-001 (partly: asserts the installed visual-heat list equals the tests' list, not the visual heat at a heat; returns without asserting when the game is not installed.)
+// Spec: PUR-HEAT-VIS-002 (partly: asserts the installed visual-heat list equals the tests' list, not the visual heat at a heat; returns without asserting when the game is not installed.)
 #[test]
 fn installed_rules_match_the_constructed_rules() {
     let Some(dir) = nfs_content::installed_fixture::game_dir() else {
@@ -765,6 +802,12 @@ fn installed_rules_match_the_constructed_rules() {
 /// 5)` with the near/far uplift `m` (0x144605cf0). Official uplifts: drag
 /// ep4 CopSmash 165 and 190 for 150 (m 1.10 and 1.25); ExcessiveSpeeding
 /// passes 75 + 20k (E1026 ep3 95 at k 1, drag ep2 195 at k 6).
+// Spec: PUR-FIN-AMT-002 (partly: only the amounts for steps 1 and 6 (95, 195) are asserted; the step is handed in, not worked out from a speed)
+// Spec: PUR-FIN-TOP-002 (partly: only the 0 -> 500 row)
+// Spec: PUR-FIN-UPL-001
+// Spec: PUR-FIN-UPL-002 (partly: only the two CopSmash rows (165 and 190))
+// Spec: PUR-FIN-UPL-003
+// Spec: PUR-FIN-UPL-007 (partly: the 40 m cop is asserted only together with two nearer cops (205), not alone)
 #[test]
 fn fines_follow_the_traced_fine_add() {
     let rules = rules();
@@ -812,6 +855,13 @@ fn fines_follow_the_traced_fine_add() {
 /// E1026 ep3 (Racing trigger: snapshot (0, 0), (16, 500), `[2, 0, 4]`), MRO
 /// ep2 (snapshot (0, 0), (11, 50), (16, 450)), against drag ep2 (195, heat
 /// 1, not active).
+// Spec: PUR-ACT-NEW-001 (partly: heat 1 only (not heat 0); the state after the creation is asserted, the prompt clock and the messages to the client are not)
+// Spec: PUR-ACT-NEW-002 (partly: asserts live at creation and the IgnoredSurrender entry for a heat-2 case; no full episode or later absence of the prompt is checked)
+// Spec: PUR-FIN-TOP-002 (partly: only the 0 -> 500 row, inside a creation)
+// Spec: PUR-FIN-TOT-001
+// Spec: PUR-HEAT-CAP-001 (partly: asserts the created range 0 to 4 and 0 to 8, with the number of completed chapters handed in as a number.)
+// Spec: PUR-HEAT-LVL-001 (partly: only the two 500 rows (creation values [2, 0, 4] and [2, 0, 8]).)
+// Spec: PUR-TRG-TRG-006 (partly: the remembered list is handed in; asserts the order through the amounts it gives; that nothing stays remembered is not asserted)
 #[test]
 fn a_mode_above_heat_one_is_created_active_with_its_replayed_snapshot() {
     let rules = rules();
@@ -897,6 +947,13 @@ pub(crate) fn prompt_rules() -> nfs_content::pursuit::Prompt {
 /// activated at exactly 25.000 s; a racer that slows below 20 mph gets the
 /// prompt and activates once 4 s have passed and it is above 30 mph (drag
 /// ep2 and ep4); a stopped racer activates at the 30 s total.
+// Spec: PUR-ACT-CAP-001
+// Spec: PUR-ACT-CAP-002
+// Spec: PUR-ACT-CAP-005 (partly: the racer's missing car is stood for by an unknown speed; frames are 50 ms steps of the time since the creation)
+// Spec: PUR-ACT-GO-001
+// Spec: PUR-ACT-GO-002
+// Spec: PUR-ACT-GO-004
+// Spec: PUR-ACT-PRM-004 (partly: only implied: with an unknown speed the pursuit goes live at 25.0 s, not 30.0 s; that no prompt message is sent is not asserted)
 #[test]
 fn the_surrender_prompt_activates_on_the_traced_speed_rule() {
     let rules = rules();
@@ -940,6 +997,10 @@ fn the_surrender_prompt_activates_on_the_traced_speed_rule() {
 /// at the 25 s state-0 cap activates there instead of getting the prompt;
 /// in state 1 only the 30 s total caps. State 0 -> 1 waits for
 /// SurrenderPromptDelayTime (`+0x30`, 0x14466cd64-0x14466cd74).
+// Spec: PUR-ACT-CAP-003 (partly: that no prompt is shown in the frame that goes live is not asserted (the output is only searched for the activation))
+// Spec: PUR-ACT-CAP-004
+// Spec: PUR-ACT-PRM-001 (partly: asserts the machine's prompt output, not the message to the client; before the earliest go-live time only one frame (1.0 s after the prompt) is checked)
+// Spec: PUR-ACT-PRM-003
 #[test]
 fn the_prompt_checks_its_cap_first_and_waits_for_its_delay() {
     let rules = rules();
@@ -1060,6 +1121,11 @@ fn tt020_7108_official_creation_order() {
 /// activates at +8.902 on the prompt's speed rule, IgnoredSurrender
 /// topping 420 up to 500. Without the gate the ObjectSmash's 100 lifts the
 /// total to 520 (heat 2) and activates the mode at +3.081.
+// Spec: PUR-ACT-ROW-003 (partly: the IgnoredSurrender fine of 80 in the go-live frame is asserted; that it is charged only once is not (the output is only searched for it))
+// Spec: PUR-FIN-GATE-001
+// Spec: PUR-FIN-GATE-002
+// Spec: PUR-FIN-GATE-003
+// Spec: PUR-FIN-TOP-001 (partly: only the 420 -> 80 row)
 #[test]
 fn the_prompt_disables_fines_until_the_activation() {
     let rules = rules();
@@ -1110,7 +1176,7 @@ fn the_prompt_disables_fines_until_the_activation() {
 /// (fit.txt 76/76); drag ep2's Spotted 100 at 876.084 after the re-spot at
 /// 875.883 is fined.
 // Spec: PUR-COOL-010
-// Spec: PUR-SPOT-011
+// Spec: PUR-SPOT-011 (partly: explicitly submits the 100 fine after the re-spot; automatic submission on its frame is unchecked)
 #[test]
 fn a_cooldown_refuses_fines_until_the_respot() {
     let rules = rules();
@@ -1149,6 +1215,7 @@ fn a_cooldown_refuses_fines_until_the_respot() {
 /// activation (inside the 5 s FL_Timer) is refused by the limiter, so it
 /// is not fined either. Without the gate the first VehicleCollision is
 /// charged.
+// Spec: PUR-FIN-LIM-009
 #[test]
 fn a_refused_report_still_holds_its_limiter_slot() {
     let rules = rules();

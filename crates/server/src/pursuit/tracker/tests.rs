@@ -52,6 +52,10 @@ fn run(t: &mut Tracker, from: f64, to: f64, reports: &[(f64, u16)]) -> Vec<(f64,
 /// (plb 2352), 1115 joins at 442.514; 1214's next report comes 1.345 s
 /// later, so it decays (swap-with-last puts 1115 first) and is re-appended
 /// behind it. The trigger at 447.294 names 1115, not the last reporter.
+// Spec: PUR-TRG-DEC-005
+// Spec: PUR-TRG-SEE-001 (partly: asserts the watching object's creation and that nothing else happens; the seen list is not read at that moment)
+// Spec: PUR-TRG-TRG-001 (partly: only the Racing row)
+// Spec: PUR-TRG-TRG-003
 #[test]
 fn a_decayed_cop_is_re_appended_behind_the_one_still_seeing() {
     let mut t = tracker();
@@ -76,6 +80,10 @@ fn a_decayed_cop_is_re_appended_behind_the_one_still_seeing() {
 /// Non-pursuit plbs are deleted at the last report + ServerVisDecayTime +
 /// one update (official +0.114 to +0.232 s with 0.1 s frames); the plb
 /// creation follows the series start's report.
+// Spec: PUR-TRG-DEC-001 (partly: asserted through the watching object's deletion on a 50 ms grid; the seen list is not read)
+// Spec: PUR-TRG-DEC-003
+// Spec: PUR-TRG-SEE-001 (partly: asserts the watching object's creation and that no pursuit starts; the seen list is not read)
+// Spec: PUR-TRG-SEE-002 (partly: the renewed time is asserted through the later deletion time; that the cop is still the only entry is not asserted)
 #[test]
 fn the_plb_lives_from_the_series_start_until_its_cops_decay() {
     let mut t = tracker();
@@ -90,6 +98,12 @@ fn the_plb_lives_from_the_series_start_until_its_cops_decay() {
 /// Offences count only while a cop sees the racer; a non-trigger offence
 /// is remembered for FineRememberTime and travels with the trigger; the
 /// limiter refuses a Timer action inside its time without moving its slot.
+// Spec: PUR-TRG-MEM-001 (partly: asserts only that nothing starts; that the offence is not remembered and that the fine limit is untouched is not asserted)
+// Spec: PUR-TRG-MEM-003 (partly: asserts the offence and its amount travel with the later start; the remembered time is not read)
+// Spec: PUR-TRG-MEM-004
+// Spec: PUR-TRG-TRG-001 (partly: only the ExcessiveSpeeding row)
+// Spec: PUR-TRG-TRG-002 (partly: ObeyingSpeedLimit, CopGrind and VehicleCollision rows only; 'is remembered' is asserted for VehicleCollision only)
+// Spec: PUR-TRG-TRG-006 (partly: asserts the ordered list handed to the new pursuit, not the charging; that nothing stays remembered is not asserted)
 #[test]
 fn offences_need_a_seeing_cop_and_only_triggers_start() {
     let mut t = tracker();
@@ -125,6 +139,12 @@ fn offences_need_a_seeing_cop_and_only_triggers_start() {
 /// In a pursuit, sightings go to the join path and leave the seen list
 /// alone, and offences go to the pursuit. There is no cool-off after it:
 /// Manu ep4 -> ep5 has a new series 0.76 s after the pursuit end.
+// Spec: PUR-TRG-DEC-007
+// Spec: PUR-TRG-END-001 (partly: asserts the tracker's own state after the end, not the deletion sent to the client nor its frame)
+// Spec: PUR-TRG-END-002 (partly: the seen list is not read)
+// Spec: PUR-TRG-REF-001 (partly: the tracker returns one fine and no second start; the charge to the live pursuit is not asserted)
+// Spec: PUR-TRG-SEE-008 (partly: asserts the sighting is taken as a join and creates no watching object; the seen list is not read)
+// Spec: PUR-TRG-TRG-001 (partly: only the Speeding row)
 #[test]
 fn sightings_join_the_pursuit_and_a_new_series_follows_its_end() {
     let mut t = tracker();
@@ -154,6 +174,9 @@ fn sightings_join_the_pursuit_and_a_new_series_follows_its_end() {
 /// passes 70 mph, at the first update past it (official plb -> mode 0.20 to
 /// 0.30 s); ExcessiveSpeeding above 100 mph with k = trunc((mph - 100) *
 /// 0.1), passed as 75 + 20k (drag ep2: 195 at k 6).
+// Spec: PUR-OFF-SPD-002 (partly: runs on steps of 50 ms (Speeding after 0.30 s), not on host updates of 1/30 s: the eighth update is not asserted.)
+// Spec: PUR-OFF-SPD-004 (partly: one row only (165.5 mph, handed on as 195, which is step 6), on steps of 50 ms.)
+// Spec: PUR-OFF-SPD-005 (partly: asserts ExcessiveSpeeding alone at 165.5 mph on steps of 50 ms; the eighth update is not asserted.)
 #[test]
 fn the_road_query_raises_speeding_triggers_from_the_racers_speed() {
     let mph = |v: f32| v / 2.236_94;
@@ -203,6 +226,14 @@ fn the_road_query_raises_speeding_triggers_from_the_racers_speed() {
 /// after it was charged, not 5 s after the creation; a CopSmash fined 2 s
 /// before the pursuit ends refuses another 2 s after the end, so it starts
 /// no new pursuit.
+// Spec: PUR-FIN-LIM-001 (partly: only VehicleCollision (4.9 s) and CopSmash (4 s); asserted as the limiter's refusal, the total is not read)
+// Spec: PUR-FIN-LIM-002 (partly: asserts that the tracker passes VehicleCollision at exactly 5.0 s; the resulting charge is not read)
+// Spec: PUR-FIN-LIM-004 (partly: asserts a refused VehicleCollision at 14.9 s still passes at 15.0 s; no CopSmash charge after the 20/23/25 s sequence is checked)
+// Spec: PUR-FIN-LIM-005 (partly: asserts the tracker rejects at 14.9 s and emits a fine at 15.0 s; the amounts charged to the pursuit are not read)
+// Spec: PUR-FIN-LIM-006
+// Spec: PUR-TRG-END-002 (partly: the seen list is not read)
+// Spec: PUR-TRG-MEM-007 (partly: asserts a limit-refused CopSmash starts nothing; that it is not remembered is not asserted)
+// Spec: PUR-TRG-TRG-001 (partly: only the Speeding and CopSmash rows)
 #[test]
 fn one_limiter_spans_the_plb_stage_the_pursuit_and_after() {
     let mut t = tracker();
@@ -253,6 +284,7 @@ fn one_limiter_spans_the_plb_stage_the_pursuit_and_after() {
 /// 100000.3 s (9.9995 s later) round to 99990.2969 and 100000.2969, 10.0
 /// s apart, so it passes. A comparison of the f64 difference, or of that
 /// difference cast to f32 (police-r8 cae2ee76), decides both the other way.
+// Spec: PUR-FIN-LIM-003 (partly: asserts the 32-bit difference of two clock readings; the clock here is the world clock converted at each call, not a running 32-bit sum of frame times, so the 320-frame case is not asserted)
 #[test]
 fn the_limiter_subtracts_two_f32_clock_times() {
     let mut t = tracker();
@@ -274,6 +306,10 @@ fn the_limiter_subtracts_two_f32_clock_times() {
 /// The plb's deletion keeps the remembered fines (update 0x144636fa0
 /// deletes only the plb); they leave by FineRememberTime alone. A new
 /// sighting and a trigger inside the 3 s carry the earlier offence.
+// Spec: PUR-TRG-DEC-003
+// Spec: PUR-TRG-DEC-008 (partly: the list is read only through the cop the later pursuit names)
+// Spec: PUR-TRG-MEM-006
+// Spec: PUR-TRG-TRG-006 (partly: asserts the ordered list handed to the new pursuit, not the charging; that nothing stays remembered is not asserted)
 #[test]
 fn the_plb_deletion_keeps_the_remembered_fines() {
     let mut t = tracker();
@@ -294,6 +330,10 @@ fn the_plb_deletion_keeps_the_remembered_fines() {
 /// Expiry and a deleted cop's entry use the client's swap-with-last
 /// removal (0x14463719d, 0x14463704a), so the list order changes: the
 /// replay follows that order (onPursuitCreated walks the list).
+// Spec: PUR-TRG-DEC-004 (partly: the entry removed in the test is a deleted cop's, not a timed-out cop's)
+// Spec: PUR-TRG-MEM-004
+// Spec: PUR-TRG-MEM-008
+// Spec: PUR-TRG-SEE-003 (partly: asserts the order of the list; nothing is asserted about the watching object)
 #[test]
 fn removals_swap_the_last_entry_into_place() {
     let mut t = tracker();
@@ -332,6 +372,8 @@ fn removals_swap_the_last_entry_into_place() {
 /// swap-with-last pass (0x14463701f-0x14463709e): `[A decayed, B deleted,
 /// C, D]` becomes `[D, C]`, so the trigger names D. Two passes (the deleted
 /// cop first, then the decay) would give `[C, D]` and name C.
+// Spec: PUR-TRG-DEC-006
+// Spec: PUR-TRG-TRG-003 (partly: the first cop on the list is also the last to report)
 #[test]
 fn deleted_and_decayed_entries_leave_in_one_pass() {
     let mut t = tracker();
@@ -351,6 +393,8 @@ fn deleted_and_decayed_entries_leave_in_one_pass() {
 /// An offence while `seen[0]` is a deleted cop the update has not removed
 /// yet does nothing, and skips the limiter (0x14463027a-0x14463028b): the
 /// same offence passes once the update removed the null entry.
+// Spec: PUR-TRG-MEM-002 (partly: the untouched fine limit is shown for a VehicleCollision, not for the Speeding offence of the scenario)
+// Spec: PUR-TRG-SEE-003 (partly: asserts no second watching object; the list is read only after the first cop's removal)
 #[test]
 fn a_null_first_entry_skips_the_offence_and_the_limiter() {
     let mut t = tracker();
@@ -412,6 +456,11 @@ fn fines(events: &[(f64, Event)], action: Action) -> Vec<f64> {
 /// it starts the pursuit; while racing the top-ups follow the 10 s FL_Timer
 /// on the 0.5 s grid (the tie at exactly 10.0 passes, module docs). Not
 /// racing, nothing is polled into an offence.
+// Spec: PUR-FIN-LIM-001 (partly: only the Racing row, on a 0.5 s poll grid (fines 10 s apart, times rounded to 0.1 s); the total is not read)
+// Spec: PUR-OFF-RACE-001 (partly: the racing state is handed in as a flag; when a racer counts as in a race is not exercised.)
+// Spec: PUR-OFF-RACE-002
+// Spec: PUR-OFF-RACE-003
+// Spec: PUR-OFF-RACE-004 (partly: reads only the Racing fines the 10 s limit time passes (186.2, 196.2); that every poll between raises is not asserted.)
 #[test]
 fn racing_is_polled_every_half_second_from_the_plb_enable() {
     let racing = |_speed: f32| World {
@@ -464,6 +513,10 @@ fn racing_is_polled_every_half_second_from_the_plb_enable() {
 /// other tick, so continuous wrong-way driving is fined every 4 s (E1026
 /// ep3: 462.092, 466.094 after a re-BEGIN). Off the network the query raises
 /// nothing, however fast.
+// Spec: PUR-FIN-LIM-001 (partly: only the WrongWayDriving row, raised 2 s after a pass (fines 4 s apart); the total is not read)
+// Spec: PUR-OFF-ROAD-003 (partly: the racer has no lane at all (not a lane 10 m away), and only pursuit starts are read.)
+// Spec: PUR-OFF-WW-004 (partly: steps of 50 ms with the direction handed in: asserts the first fine after 75 m at 25 m/s, not the 94th update at 24 m/s.)
+// Spec: PUR-OFF-WW-009 (partly: reads only the raisings the 3 s limit time passes (4 s apart on steps of 50 ms); the raising on every 61st update is not asserted.)
 #[test]
 fn wrong_way_driving_follows_the_road_direction_and_its_stopwatch() {
     let wrong = |on: bool| World {
@@ -600,6 +653,9 @@ fn hoon_walks(
 /// crossing walk) then gives four more every 60 walks; the turn's end
 /// (TimeInDonut back to 0, `A<=B`) resets it. Old code: the 50 ms world
 /// loop's one fine per crossing and per 2 s (`old-donut.log`).
+// Spec: PUR-OFF-HOON-001 (partly: the donut row only.)
+// Spec: PUR-OFF-HOON-003
+// Spec: PUR-OFF-HOON-004 (partly: the donut row only.)
 #[test]
 fn a_donut_fines_four_hooning_at_the_crossing_and_every_two_seconds() {
     let mut t = tracker().with_hooning(plb_hooning());
@@ -638,6 +694,9 @@ fn a_donut_fines_four_hooning_at_the_crossing_and_every_two_seconds() {
 /// (walk 75), and each `A>B` or Delay #10 Out impulses two splitters; the
 /// burnout's end resets the time and the delay. Without the chains
 /// (`with_hooning` not called) no query runs.
+// Spec: PUR-OFF-HOON-001 (partly: the burnout row only.)
+// Spec: PUR-OFF-HOON-004 (partly: the burnout row only.)
+// Spec: PUR-OFF-HOON-005 (partly: the burnout row only: asserts no Hooning after the burnout's end, where the next repeat would fall; a new crossing afterwards is not run.)
 #[test]
 fn a_burnout_fines_two_hooning_at_the_crossing_and_every_two_seconds() {
     let mut t = tracker().with_hooning(plb_hooning());
@@ -655,6 +714,9 @@ fn a_burnout_fines_two_hooning_at_the_crossing_and_every_two_seconds() {
 /// value that falls from above B to exactly B fires `A<=B` (reset); a
 /// later rise above B is a new `A>B`. An unchanged value (the query holds
 /// its output) fires nothing.
+// Spec: PUR-OFF-HOON-002 (partly: the time reaches exactly 6.0 s from above (nothing raised), not from below, and the burnout row is not covered.)
+// Spec: PUR-OFF-HOON-003 (partly: asserts that another value above the threshold emits no new event; the 59 intervening host updates are not run)
+// Spec: PUR-OFF-HOON-005 (partly: the donut row only, at the compare's level: the repeat is cleared when the time falls to 6.0 s and a new crossing raises four again; no host updates are run.)
 #[test]
 fn the_compare_fires_only_newly_true_predicates_on_a_change() {
     let h = plb_hooning();
@@ -677,6 +739,11 @@ fn the_compare_fires_only_newly_true_predicates_on_a_change() {
 /// runs first, so a drift that ends on the walk its delay comes due fines
 /// nothing (official drag ep2 868.441..870.408, 59 walks, no fine; drag
 /// ep4 2441.908..2443.941, 61 walks, fined at 2443.997).
+// Spec: PUR-OFF-DRIFT-002
+// Spec: PUR-OFF-DRIFT-003
+// Spec: PUR-OFF-DRIFT-004
+// Spec: PUR-OFF-DRIFT-005
+// Spec: PUR-OFF-DRIFT-006 (partly: asserts only that an update before the offence logic's creation raises nothing; a drift already under way at the creation is not run.)
 #[test]
 fn a_drift_fines_on_its_sixty_first_walk_and_every_sixty_after() {
     let walks = |t: &mut Tracker, from: u64, to: u64, on: &dyn Fn(u64) -> bool| {
@@ -746,6 +813,9 @@ fn a_drift_fines_on_its_sixty_first_walk_and_every_sixty_after() {
 /// repeat inside its Timer is refused even once the cop no longer
 /// refuses) and starts nothing; CopSmash is exempt (E1026 cop 1115:
 /// refused from 436.579 s, the pursuit at 447.294 s).
+// Spec: PUR-TRG-REF-002 (partly: the cop's tailing and facing are handed in as a ready-made refusal, not worked out from positions; only the 'no pursuit' rows)
+// Spec: PUR-TRG-REF-003 (partly: the cop's tailing and facing are handed in as a ready-made refusal, not worked out from positions)
+// Spec: PUR-TRG-REF-005 (partly: the cop's tailing and facing are handed in as a ready-made refusal, not worked out from positions; asserts a Racing 0.1 s after the refused one is refused, not the start once the 10.0 s have passed)
 #[test]
 fn a_refusing_cop_starts_no_pursuit_but_cop_smash() {
     let mut t = tracker();
@@ -791,6 +861,12 @@ fn a_refusing_cop_starts_no_pursuit_but_cop_smash() {
 /// of the six plb-to-first-Racing gaps. The racer stays below the 70 mph
 /// override here, as the official racer's host-frame speed until after the
 /// creation (official Speeding fine at +0.201).
+// Spec: PUR-OFF-RACE-003 (partly: pins the rule only through the tenth poll of a second offence logic (a Racing at the creation would start the pursuit 0.5 s earlier), on steps of 50 ms.)
+// Spec: PUR-TRG-DEC-003
+// Spec: PUR-TRG-DEC-008 (partly: the seen list is not read)
+// Spec: PUR-TRG-REF-005 (partly: the cop's facing is handed in as a refusal until 440.193 s; on a 50 ms grid the start is asserted at 447.2 s)
+// Spec: PUR-TRG-TRG-001 (partly: only the Racing row)
+// Spec: PUR-TRG-TRG-003
 #[test]
 fn e1026_ep3_starts_on_racing_once_the_refused_first_plbs_limiter_slot_runs_out() {
     let reports: [(f64, u16); 19] = [
@@ -867,6 +943,7 @@ fn e1026_ep3_starts_on_racing_once_the_refused_first_plbs_limiter_slot_runs_out(
 /// begin (2.033 s), and the 3 s FL_Timer passes every other one (122
 /// walks). A clock-based repeat on the walks' own times (k/30 s) fired
 /// after 60.
+// Spec: PUR-OFF-WW-009 (partly: reads only the fines the 3 s limit time passes (every 122 updates); the raising on the 61st update between them is not asserted, only the sum of 61 deltas.)
 #[test]
 fn the_wrong_way_stopwatch_counts_the_walks_deltas() {
     let period = (1..200)

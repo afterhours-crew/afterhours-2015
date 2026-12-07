@@ -929,6 +929,9 @@ async fn calls_after_a_held_credit_wait_behind_its_held_calls() {
 /// award queue: the bank drops by the fine, the adopted view follows, the
 /// presentation is two updateBalance calls with the new balance and no
 /// keeper call, and a retried batch takes the fine once.
+// Spec: PUR-BST-BNK-001 (partly: starts from a queued withdrawal of 1200, not from a bust; the first example only.)
+// Spec: PUR-BST-BNK-003 (partly: asserts two updates with 103532; when they go out relative to the bust's frame is not asserted.)
+// Spec: PUR-SUR-BANK-002 (partly: a withdrawal with a bust's values (104732, 1200) is put in directly; no surrender is run and the balance 33054 is not used.)
 #[tokio::test]
 async fn a_pursuit_fine_leaves_the_bank_with_two_balance_updates() {
     let mut c = case();

@@ -60,6 +60,7 @@ fn manager() -> Object {
 
 /// The manager's arrays are read by kind (the constructor's cache order is
 /// the data's, not the enum's) and each must hold one value per heat.
+// Spec: PUR-RBL-CFG-003 (partly: asserts seven of the 55 values, read from an object the test builds; the installed table is asserted only by the gated installed test.)
 #[test]
 fn the_manager_settings_read_each_kinds_array() {
     let s = settings(&manager()).unwrap();
@@ -91,6 +92,7 @@ fn the_manager_settings_read_each_kinds_array() {
 /// The geometry of 0x14453d630: the OBB's centre placed in its layer, the
 /// entity's world forward as the plane normal, and the squared radius
 /// `max(hx, hz)`, ten times for a Spikestrip.
+// Spec: PUR-RBL-CFG-004
 #[test]
 fn a_roadblocks_geometry_is_its_obb_and_its_forward() {
     let entity = |kind: i32| {
@@ -151,6 +153,9 @@ fn near(a: [f32; 3], b: [f32; 3], eps: f32) -> bool {
 /// SuperStatic, 13 Staggered, 68 Spikestrip; 146 with UseFacingAngle; and
 /// the rows of the official smashes and deploys (wire selector = serializer
 /// - 1). Gated on `AFTERHOURS_GAME_DIR`.
+// Spec: PUR-RBL-CFG-001 (partly: gated: returns without asserting unless the installed game (AFTERHOURS_GAME_DIR) is present.)
+// Spec: PUR-RBL-CFG-002 (partly: gated: returns without asserting unless the installed game (AFTERHOURS_GAME_DIR) is present.)
+// Spec: PUR-RBL-CFG-003 (partly: gated: returns without asserting unless the installed game (AFTERHOURS_GAME_DIR) is present.)
 #[test]
 fn installed_roadblocks_match_the_trace_table() {
     let Some(dir) = crate::installed_fixture::game_dir() else {

@@ -766,6 +766,9 @@ fn retire_all_retires_young_retained_cars_at_once() {
 /// police-bundle car is plain traffic, with its road goal and no Cops
 /// bind, as the official traffic Crown Victorias (police-r8 trace 0;
 /// police-r4 `cop-authority`). Without the Cops sub-level there is no cop.
+// Spec: PUR-DSP-GONE-006 (partly: asserts the police-list remove call and the car's deletion; the orders, driver and participant are not asserted)
+// Spec: PUR-DSP-PAT-006 (partly: the cop is a road stand-in, not a cop placed at a point)
+// Spec: PUR-DSP-SLOT-015 (partly: the cop is a road stand-in (no slots set), not a cop placed at a slot)
 #[test]
 fn the_pool_places_the_cop_and_a_traffic_crown_victoria_stays_traffic() {
     use nfs_world::replication::{Initial, Update, target_goal::LookForLawbreakers};
@@ -915,6 +918,7 @@ fn the_road_stand_in_cops_fill_outside_every_view_and_never_exceed_them() {
 /// slot (before, police-r11 fix0, it kept its car and the pool placed a
 /// fourth). A slot whose every candidate lies inside a human's view stays
 /// empty.
+// Spec: PUR-DSP-GONE-006 (partly: the removed cop is one a pursuit still lists: asserts the remove call, the driver's and car's deletion and the participant's deletion once nothing lists it; the orders are not asserted)
 #[test]
 fn a_despawned_cop_is_replaced_and_a_slot_with_no_candidate_stays_empty() {
     let (mut p, mut world, c) = cop_fixture(1);
@@ -1091,6 +1095,16 @@ fn placed(p: &Population) -> usize {
 /// `{0, true}`. A placed cop enters the client's world when the human's
 /// participant view takes it, one per advance, nearest first. A
 /// RequiredHeat slot waits for a pursuit of that heat within 500 m.
+// Spec: PUR-DSP-PAT-003 (partly: the draw selects position 7 outside the view; the scan from position 2 past blocked positions to position 4 is not exercised)
+// Spec: PUR-DSP-PAT-005 (partly: the route and look orders are asserted only when the drawn start makes the patrol cop the nearer of the two placed; run with one constructed district (route 4 of 6), not the four districts' counts)
+// Spec: PUR-DSP-PAT-006 (partly: the look-for-lawbreakers order alone is asserted only when the point cop is the nearer of the two placed)
+// Spec: PUR-DSP-SLOT-005 (partly: runs a point 300 m away (kept empty) and one 600 m away (filled); the 399.9 and 400.0 m rows are not run)
+// Spec: PUR-DSP-SLOT-008
+// Spec: PUR-DSP-SLOT-009 (partly: run with a slot that needs heat 3: heat 2 near, heat 3 at 501 m and at 499 m; no row with a heat above the needed one)
+// Spec: PUR-DSP-SLOT-010
+// Spec: PUR-DSP-SLOT-012 (partly: asserts the failing slots keep their order on the free list; the later fill is shown for a slot waiting for heat, not for one leaving a player's view)
+// Spec: PUR-DSP-VIEW-001 (partly: asserts that a cop placed 900 m away has nothing on the client and that a placed cop enters when the view takes it; that the participant and driver are sent while the car is not is not asserted)
+// Spec: PUR-DSP-VIEW-002 (partly: one cop 900 m away is not held; the 700, 799 and 800 m rows are not run)
 #[test]
 fn the_pool_places_its_cops_at_the_spawn_slots_with_the_patrol_route_goal() {
     use nfs_world::replication::{Initial, target_goal::LookForLawbreakers};
@@ -1205,6 +1219,8 @@ fn the_pool_places_its_cops_at_the_spawn_slots_with_the_patrol_route_goal() {
 /// traffic spawn in the same advance does not hold any back. Before
 /// (police-r12 fix1) a CONSTRUCTED pool of 3 was filled one cop per
 /// advance.
+// Spec: PUR-DSP-SLOT-003
+// Spec: PUR-DSP-SLOT-010
 #[test]
 fn one_advance_places_every_open_slot() {
     use nfs_content::pursuit::slots::{District, Patrol, Point, Sample};
@@ -1284,6 +1300,10 @@ fn one_advance_places_every_open_slot() {
 /// empty, one 401 m away horizontally is placed; a patrol whose every
 /// sample lies inside a view stays on the free list. Before (police-r12)
 /// the point was measured in 3D and placed.
+// Spec: PUR-DSP-PAT-004
+// Spec: PUR-DSP-SLOT-005 (partly: runs 401 m (filled) and 300 m (kept empty); the 399.9 and 400.0 m rows are not run)
+// Spec: PUR-DSP-SLOT-006
+// Spec: PUR-DSP-SLOT-013 (partly: asserts the car's position is the point's position for a constructed point, not D1 point 3)
 #[test]
 fn the_view_test_is_horizontal_and_a_patrol_inside_every_view_stays() {
     use nfs_content::pursuit::slots::{District, Patrol, Point, Sample};
@@ -1346,6 +1366,7 @@ fn the_view_test_is_horizontal_and_a_patrol_inside_every_view_stays() {
 /// are stowed, and a cop the view takes enters. Before (police-r12) every
 /// placed cop and traffic car stayed on the client, up to the client's
 /// fixed AI pool (memory note ai-amounts-client-car-limit: about 45-50).
+// Spec: PUR-DSP-VIEW-003 (partly: asserts at most 11 computer-driven cars on one player's client, counting only the host's own cars; that the 12 lowest scores are the ones held is not asserted)
 #[test]
 fn the_live_ai_cars_never_exceed_the_participant_view() {
     use nfs_content::pursuit::slots::{District, Point};
@@ -1464,6 +1485,7 @@ fn several_humans_share_the_clients_view_cap() {
 /// places (before, the held cop scored minus infinity in every human's
 /// view whatever its distance). The cop still counts against the client
 /// cap, as every client holds its car.
+// Spec: PUR-DSP-VIEW-002 (partly: one cop 5,000 m from a player is not held by that player's view; the 700, 799 and 800 m rows are not run)
 #[test]
 fn a_held_cop_takes_no_place_in_a_far_humans_view() {
     let (mut p, mut world, c) = cop_fixture(1);
@@ -1487,6 +1509,8 @@ fn a_held_cop_takes_no_place_in_a_far_humans_view() {
 /// a gone cop's slot goes to the end of the free list (the despawn pushes
 /// it back), not back to its first place; with a human covering it nothing
 /// refills it.
+// Spec: PUR-DSP-GONE-007
+// Spec: PUR-DSP-SLOT-007 (partly: a second player 100 m from the freed point keeps it empty while the first is 600 m away; shown for one update only)
 #[test]
 fn a_gone_cops_slot_goes_to_the_end_of_the_free_list() {
     let (mut p, mut world, c) = cop_fixture(1);
@@ -1532,6 +1556,12 @@ fn a_gone_cops_slot_goes_to_the_end_of_the_free_list() {
 /// request `s6` at 2,937.422, spawned at #53's start (1653.2, 281.2,
 /// -2698.8), and never bound on Cops 233). A request on an entry whose cop
 /// lives forces nothing, and the entry returns when the cop goes.
+// Spec: PUR-EVT-COP-001 (partly: checks one idle advance for one constructed patrol; the three installed patrols are not exercised)
+// Spec: PUR-EVT-COP-002 (partly: one constructed patrol at a constructed first sample; the three official start positions and the other two patrols staying empty are not asserted)
+// Spec: PUR-EVT-COP-003
+// Spec: PUR-EVT-COP-004
+// Spec: PUR-EVT-COP-006
+// Spec: PUR-EVT-COP-007
 #[test]
 fn a_patrol_request_places_the_instance_patrols_cop_at_its_start_without_a_cops_bind() {
     use nfs_content::pursuit::{

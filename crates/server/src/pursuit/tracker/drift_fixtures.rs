@@ -162,6 +162,8 @@ fn compare(predicted: &[f64], official: &Official) -> (usize, Vec<f64>, Vec<f64>
 /// with no other chargeable Hooning and none before the mode; the other
 /// fixture episodes are printed (drag ep4's 2443.997 and MRO ep3's last two
 /// hang on one walk of the grid alignment, verifier `tracker-sweep.txt`).
+// Spec: PUR-OFF-DRIFT-002 (partly: runs only with the grounding poses and the research fixtures present (it returns at once without them); matches the official rows within -0.1 to +0.5 s, not the update count.)
+// Spec: PUR-OFF-DRIFT-004 (partly: runs only with the grounding poses and the research fixtures present (it returns at once without them); matches the official rows within -0.1 to +0.5 s, not the update count.)
 #[test]
 fn official_drift_hooning_comes_from_the_walk_chain() {
     let (Some(poses), Some(fixtures)) = (

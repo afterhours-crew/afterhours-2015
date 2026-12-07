@@ -4,7 +4,7 @@
 #   "spec note" = research note "Pursuit specification - 2026-12-03" (section numbers given);
 #   "timelines" = the decoded pursuit timelines of the official captures that the spec note's
 #   sections 11.47 and 11.51 work from (drag, MRO and Manu), read row by row for this draft;
-#   client addresses are in the game client image (RVA = file offset + 0x140000000);
+#   client addresses are virtual addresses in the game client image;
 #   EBX = installed game content (#n is a node of the named prefab); captures are named by their
 #   research names (drag ep1/ep2/ep3/ep4, MRO ep2/ep3, MRO and Manu modes by their mode number);
 #   times are capture clock seconds, or "+" seconds from the pursuit's creation; rows are capture
@@ -20,9 +20,10 @@
 # cops' joining and dropping, the cooldown and the heat; the busting meter's own rule with the bust.
 
 Feature: Pursuit HUD and map feeds
-  While a racer is pursued the host keeps the game's pursuit display fed: the busting meter, the
+  In the recorded pursuits the host keeps the game's pursuit display fed: the busting meter, the
   cooldown's progress bar, the distance to the closest cop, the number of cops that are far away,
-  and the lines the cops shout over their loudhailers.
+  and the lines the cops shout over their loudhailers. Recorded update times below refer to the
+  named captures. The game client can receive several host decisions together.
 
   Background:
     Given a pursuit of one racer
@@ -30,7 +31,7 @@ Feature: Pursuit HUD and map feeds
     And "the host frame" is one run of the game mode's update with its frame time of 1/30 s
     And "an update" is one batch of changes the host sends to the client
     And "live" means the chase is on for real (the pursuit is active), "waiting" means it is not live yet
-    And "a loudhailer line" is one call from the host that names the pursuit and one of its cops
+    And "a loudhailer line" is a call on one of the pursuit mode's loudhailer entities
 
   # ----------------------------------------------------------------------------------------------
   # A new pursuit
@@ -51,13 +52,15 @@ Feature: Pursuit HUD and map feeds
   # The busting meter (the mode's field 2)
   # ----------------------------------------------------------------------------------------------
 
-  # Evidence [OBSERVED]: MRO ep2 rows 30713 to 30927: 41 values of field 2, one per row, from
-  #   0.0167 at 604.951 to 1.0 at 608.949, each 0.025 above the last (0.25 per second, one cop).
+  # Evidence [OBSERVED, INFERRED]: MRO ep2 rows 30713 to 30927: 41 values of field 2, one per row, from
+  #   0.0167 at 604.951 to 0.9917 at 608.851 in steps of 0.025 (one cop). The final update
+  #   at 608.949 reaches the cap of 1.0. The whole-frame timing is inferred as in PUR-HUD-MTR-002.
   #   MRO ep3 rows 138344 on: 0.025, 0.05, 0.075 ... from the row of the busting start (mode
   #   entity 1 event 16) at 2668.668. Spec note 9, 11.16, 11.51.
   @PUR-HUD-MTR-001
   Scenario: The busting meter's value is told in every update while it fills
     Given the chase is live and the busting meter fills at 0.25 per second
+    And the meter was below 0.975 in the last update
     When three host frames (0.1 s) have run since the last update
     Then the next update tells the client the meter's value
     And that value is 0.025 above the value of the last update
@@ -71,7 +74,7 @@ Feature: Pursuit HUD and map feeds
     Given the chase is live and the busting meter is 0
     And one cop starts busting a stopped racer
     When two host frames have run and the host sends an update
-    Then the update tells the client a meter value of 0.0167
+    Then the update tells the client a meter value of 0.0167 rounded to four decimal places
 
   # Evidence [OBSERVED]: MRO ep3 rows 138528 to 138555: 0.2414, 0.1914, 0.1414, 0.0914, 0.0414, 0
   #   (0.05 a row, 0.5 per second), the 0 at 2672.668, the time of the busting-ended event (mode
@@ -108,7 +111,7 @@ Feature: Pursuit HUD and map feeds
   Scenario Outline: The cooldown progress grows by one frame's share of the cooldown in each host frame
     Given the pursuit is in a cooldown whose timer is <seconds> s
     When a host frame of 1/30 s runs
-    Then the cooldown progress grows by <share>
+    Then the cooldown progress grows by <share> rounded to six decimal places
 
     Examples:
       | seconds | share    |
@@ -122,7 +125,7 @@ Feature: Pursuit HUD and map feeds
   @PUR-HUD-CDP-002
   Scenario: The first progress value goes out with the cooldown's start
     Given a cooldown of 10.0 s starts
-    When the host sends the update that tells the client the cooldown started
+    When the host sends the update in which the participants enter the cooldown list and the timer starts
     Then that update carries a cooldown progress above 0
     And that progress is at most 0.01 (three host frames' share)
 
@@ -130,10 +133,10 @@ Feature: Pursuit HUD and map feeds
   #   every row from 978.080 to 992.980; MRO 5418: 200 values in 20.0 s.
   @PUR-HUD-CDP-003
   Scenario: The progress is told in every update of the cooldown
-    Given the pursuit is in a cooldown whose timer is 15.0 s
+    Given the pursuit stays in a cooldown whose timer is 15.0 s throughout the next update
     When three host frames (0.1 s) have run since the last update
     Then the next update tells the client the cooldown progress
-    And that progress is 0.00667 above the value of the last update
+    And the increase since the last update is 0.00667 rounded to five decimal places
 
   # Evidence [OBSERVED]: the 14 cooldowns that end in an escape: the last value before the end is
   #   0.990 to 0.998 (drag ep2 0.9978 at 992.980), and the row of the escape (outcome code 3)
@@ -171,14 +174,13 @@ Feature: Pursuit HUD and map feeds
     When the host sends its next update
     Then the update tells the client a closest-cop distance of 35.4 m
 
-  # Evidence [OBSERVED]: drag ep2's second cooldown (978.080 to 993.081): field 54 is in every one
-  #   of its 150 rows.
+  # Evidence [OBSERVED]: drag ep2's second cooldown (978.080 to 993.081): field 54 keeps changing
+  #   in its 150 progress updates; these rows identify the transmitted value, not its source position.
   @PUR-HUD-DST-002
   Scenario: The distance to the closest cop is still told during a cooldown
-    Given the pursuit is in cooldown
-    And the nearest of the pursuit's cops moves from 80.0 m to 82.0 m from the racer
-    When the host sends its next update
-    Then the update tells the client a closest-cop distance of 82.0 m
+    Given the second cooldown in the recorded drag episode 2
+    When the client receives its 150 cooldown progress updates
+    Then each also reports a closest-cop distance
 
   # ----------------------------------------------------------------------------------------------
   # The number of cops that are far away (the mode's field 56)
@@ -194,7 +196,7 @@ Feature: Pursuit HUD and map feeds
   #   closest cop's distance, so the other cops' distances in the table are not observed. The
   #   CopAudioInterface code is not read (spec note 11.51).
   @PUR-HUD-FAR-001
-  Scenario Outline: The far-cop count is the number of the pursuit's cops at 40 m or more
+  Scenario Outline: The far-cop count changes as chasing cops cross the 40 m radius
     Given the pursuit's cops are at these distances from the racer: <distances>
     When the host sends its next update
     Then the update tells the client a far-cop count of <count>
@@ -210,7 +212,7 @@ Feature: Pursuit HUD and map feeds
   #   field 56 = 2 in one row (closest 58.71 m); row 142592 (2748.777, in the cooldown): the cop
   #   count back to 1 and field 56 = 1 in one row. Manu 1222 row 11571: count 2 and field 56 = 2.
   @PUR-HUD-FAR-002
-  Scenario: The far-cop count follows a cop that joins or is dropped, in the same update
+  Scenario: A joining cop outside the radius raises the far-cop count
     Given the pursuit's only cop is 58.7 m from the racer and the far-cop count is 1
     When a second cop joins the pursuit, farther than 40 m from the racer
     Then the update that tells the client of the join carries a far-cop count of 2
@@ -229,14 +231,15 @@ Feature: Pursuit HUD and map feeds
   # The timed loudhailer lines
   # ----------------------------------------------------------------------------------------------
 
-  # Evidence [TRACED]: 0x14466ca60, called last in every run of the mode's update 0x14466af70 with
+  # Evidence [TRACED, INFERRED]: the update and guard are traced; the emitted event is identified
+  #   as a loudhailer line from the composition and captures below. 0x14466ca60, called last in every run of the mode's update 0x14466af70 with
   #   the frame time: the wait (+0x350) falls by it; at or below 0 an event is fired through
   #   0x144664050 and the wait is drawn anew. The trace has one more condition (a number behind
   #   the +0x328 property at most the state data's +0x84), taken here as holding; see the closing
   #   list. Spec note 11.54 item 8.
   @PUR-HUD-LHT-001
   Scenario: The loudhailer wait runs down in every host frame and a line is sent when it runs out
-    Given the loudhailer wait is 0.02 s
+    Given a live pursuit with the loudhailer condition satisfied and 0.02 s left on its wait
     When a host frame of 1/30 s runs
     Then one timed loudhailer line is sent
     And a new loudhailer wait is drawn in that frame
@@ -248,9 +251,10 @@ Feature: Pursuit HUD and map feeds
   #   SurrenderRequestMaxTime 7.0, ThreatenMinTime 5.0 and ThreatenMaxTime 15.0 (EBX
   #   escapegamemodestateprefab #20), from the order of the data's fields and from the rows.
   #   OBSERVED - drag ep3, waiting until +25.0: lines 6.2, 6.0 and 5.8 s apart; live: drag ep2's
-  #   13 intervals are 6.3 to 14.1 s but for the one across its cooldown, MRO ep3's 27 are 5.2 to
-  #   14.3 s; of all 185 intervals of the timelines 177 are 5.1 to 15.1 s (the 8 longer ones, up
-  #   to 34.2 s, are not examined).
+  #   13 intervals include one of 18.899 s across its cooldown; MRO ep3's 27 are 5.203 to
+  #   14.301 s. In the three timelines, 177 of the 185 intervals between consecutive timed calls
+  #   on a mode are 5.102 to 14.908 s; the other eight are 15.102 to 34.198 s. These are arrival
+  #   intervals, including state transitions, not measurements of individual timer draws.
   @PUR-HUD-LHT-002
   Scenario Outline: The new wait is drawn from the range of the pursuit's state
     Given the pursuit is <state>
@@ -268,11 +272,13 @@ Feature: Pursuit HUD and map feeds
   #   #27. INFERRED - that #26 and #27 are the mode's call selectors 3 and 4: spec note 11.51
   #   section 1 gives the eight loudhailers #25 to #32 as selectors 2 to 9, taken here in that
   #   order. OBSERVED - selector 3 only before a pursuit is live (drag ep2 +5.8; drag ep3 +5.9,
-  #   +12.1, +18.1, +23.9; drag ep4 +5.9; MRO ep3 +5.9), selector 4 only once it is live (181
-  #   calls), in 16 modes.
+  #   +12.1, +18.1, +23.9; drag ep4 +5.9; MRO ep3 +5.9): 7 calls before the first activation.
+  #   All 195 selector-4 calls follow the mode's first activation. Together these timed calls
+  #   appear in 17 of the 18 modes.
   @PUR-HUD-LHT-003
   Scenario Outline: The timed line of a <state> pursuit is the <line>
     Given the pursuit is <state>
+    And the loudhailer condition is satisfied
     When the loudhailer wait runs out
     Then the host sends the <line> (<call>), naming the pursuit and one of its cops
 
@@ -281,59 +287,54 @@ Feature: Pursuit HUD and map feeds
       | waiting | pull-over request | mode selector 3 |
       | live    | threat            | mode selector 4 |
 
-  # Evidence [TRACED, OBSERVED]: TRACED - the wait is also drawn where the racer enters the escape
+  # Evidence [TRACED, OBSERVED, INFERRED]: the waiting-range interpretation uses the evidence
+  #   in PUR-HUD-LHT-002. TRACED - the wait is also drawn where the racer enters the escape
   #   state (0x144667694-0x144667726), which is at the creation, when no pursuit is live yet. Spec
   #   note 11.54 item 8. OBSERVED - the first timed line's row is +5.79 to +6.20 s after the
-  #   creation in 15 of 15 modes that live that long, those that are live from the start included
-  #   (MRO 2517, 2926, 6892, 7108, 7315; Manu 1222, 1457, 1897, 3734, 3973, 4666, 4920, 5814),
-  #   whose first line is the threat.
+  #   creation in 17 modes; drag ep1 was deleted at +4.598 s without a timed line. In the
+  #   13 modes whose activation arrived within 0.3 s of creation (five MRO, eight Manu),
+  #   the first timed line was the threat.
   @PUR-HUD-LHT-004
   Scenario: The first wait is drawn at the creation from the waiting range
     When a pursuit is created, whether or not it is live from the start
     Then its first loudhailer wait is at least 5.0 s and at most 7.0 s
-    And its first timed line is sent when that wait has run out
 
-  # Evidence [OBSERVED, INFERRED]: OBSERVED - the timed lines' rows, in seconds after the creation:
-  #   drag ep4 (live at +8.1) 5.9, 12.1, 21.5, 30.4, 40.5, 52.6, 59.7; MRO ep3 (live at +7.2) 5.9,
-  #   12.1, 21.5, 30.3, 40.4, 52.6, 59.6, and the two stay within 0.3 s of each other for their
-  #   first 30 lines; drag ep2 (live at +8.9) 5.8, 12.1, 21.5, 30.4, 40.5. Live from the start:
-  #   Manu 4666 5.9, 17.0, 26.6, 35.3, 45.5; MRO ep2 5.9, 17.1, 26.5; Manu 3734 5.8, 17.0. Waiting
-  #   until +25.0: drag ep3 5.9, 12.1, 18.1, 23.9, 30.1. INFERRED - that every pursuit's random
-  #   stream gives the same draws (about 0.45, 0.61, 0.44, 0.39, 0.51, 0.71, 0.21 of the range,
-  #   which fit all three kinds); what seeds the stream is not traced (spec note 11.54 item 8).
+  # Evidence [OBSERVED]: timed calls in the three timelines, measured from mode creation to
+  #   the client receiving each call and rounded to 0.1 s. The shared early pattern is
+  #   observable; the random seed and a universal timing schedule have not been established.
   @PUR-HUD-LHT-005
-  Scenario Outline: The timed lines come at the same times in every pursuit
-    Given a pursuit that <goes live>
-    And the pursuit has no cooldown in its first 60 s
-    When the host has run its frames for 60 s since the creation
-    Then timed lines were sent at these times after the creation, to 0.3 s: <times>
+  Scenario Outline: Early timed lines follow the recorded sequence for each pursuit
+    Given the recorded pursuit <episode>
+    When the client receives its first five timed lines
+    Then their arrival times after creation round to <seconds> s, respectively
 
     Examples:
-      | goes live                         | times                                          |
-      | goes live 7.2 s after it is made  | 5.9, 12.1, 21.5, 30.4, 40.5, 52.6 and 59.7 s   |
-      | is live from the start            | 5.9, 17.0, 26.6, 35.3 and 45.5 s               |
-      | goes live 25.0 s after it is made | 5.9, 12.1, 18.1, 23.9 and 30.1 s               |
+      | episode  | seconds                        |
+      | drag ep4 | 5.9, 12.1, 21.5, 30.4, 40.5   |
+      | MRO ep3  | 5.9, 12.1, 21.5, 30.3, 40.4   |
+      | Manu 4666 | 5.9, 17.0, 26.6, 35.3, 45.5   |
+      | drag ep3 | 5.9, 12.1, 18.1, 23.9, 30.1   |
 
   # Evidence [TRACED, OBSERVED, INFERRED]: TRACED - the wait is drawn where the racer enters the
   #   escape state (0x144667694-0x144667726; spec note 11.54 item 8). OBSERVED - drag ep2: a
   #   threat at +40.5, the cooldown from +50.6, the re-spot at +52.2 with its list moves at +52.4,
   #   no threat at +52.6 where drag ep4 and MRO ep3 have theirs, the next threat at +59.4 and the
-  #   later ones 0.3 to 0.4 s before drag ep4's. INFERRED - that the re-spot, which puts the racer
-  #   back into the escape state, is such an entry: +52.3 plus the next draw's 7.1 s is +59.4.
+  #   later ones 0.3 to 0.4 s before drag ep4's. INFERRED - that the re-spot, which returns the
+  #   racer to the escape state, reloads the wait. The capture does not expose a draw or the
+  #   frame of the reload.
   @PUR-HUD-LHT-006
   Scenario: A re-spot draws a new loudhailer wait
-    Given a live pursuit whose loudhailer wait would run out 52.6 s after the creation
-    And the pursuit went into cooldown 50.6 s after the creation
-    When the pursuit is re-spotted 52.3 s after the creation
-    Then a new loudhailer wait is drawn at the re-spot, from the live range
-    And no timed line is sent 52.6 s after the creation
+    Given the pursuit is in cooldown
+    When the racer is re-spotted and returns to a live chase
+    Then a new loudhailer wait of 5.0 to 15.0 s is drawn
 
   # ----------------------------------------------------------------------------------------------
   # The loudhailer lines of the pursuit's events
   # ----------------------------------------------------------------------------------------------
 
   # Evidence [OBSERVED]: all 231 host loudhailer calls of the timelines (mode selectors 2 to 8, 19
-  #   and 45) carry two references: the mode and one police participant of the pursuit.
+  #   and 45) carry two references: the mode and one police participant. Each speaker ID is
+  #   present in that pursuit's creation map or subsequent participant additions.
   @PUR-HUD-LHE-001
   Scenario: Every loudhailer line names the pursuit and one of its cops
     When the host sends a loudhailer line
@@ -342,26 +343,31 @@ Feature: Pursuit HUD and map feeds
 
   # Evidence [OBSERVED]: mode selector 19 (the cooldown state's loudhailer, cooldown prefab #9,
   #   spec note 11.51 section 1) is called once at each of the 13 re-spots of the timelines and at
-  #   no other time: in the re-spot's row (Manu 1457 rows 13972 and 14308, Manu 3973 row 41024) or
-  #   in the row of its list moves up to 0.2 s later (drag ep2 row 44156; drag ep3 +32.9, +44.2,
-  #   +65.8, +90.4; drag ep4 +392.7, +591.7, +824.1 row 116900, +939.3, +957.7).
+  #   no other time. Relative to the mode's [54, 56, 57] event row, nine calls are in that row,
+  #   two arrive earlier (drag ep4 rows 94764 and 123979, by 0.100 and 0.099 s), and two later
+  #   (drag ep2 row 44156 by 0.201 s; drag ep3 row 61614 by 0.200 s).
   @PUR-HUD-LHE-002
-  Scenario: A re-spot sends the re-spot line once
-    Given the pursuit is in cooldown
-    When the pursuit is re-spotted
-    Then the host sends the re-spot line (mode selector 19) once, in the re-spot's update or within 0.2 s of it
-    And that line is sent at no other time
+  Scenario: Each recorded re-spot has one re-spot line
+    Given one of the recorded re-spots in the drag or Manu timeline
+    When the chase resumes
+    Then the client receives one re-spot line (mode selector 19) between 0.100 s before and 0.201 s after that re-spot's event row
 
   # Evidence [OBSERVED]: mode selector 7 is called once in each of the three pursuits that went
-  #   live from the pull-over prompt, in the go-live's row or the next: drag ep2 row 41891 (+9.0,
-  #   the row of the "ignored the pull-over" fine, 0.1 s after the go-live row 41887), drag ep4 row
-  #   75023 (+8.1), MRO ep3 row 127600 (+7.2, the go-live row). It is in no pursuit that is live
-  #   from the start and not in drag ep3, which went live at the 25.0 s limit without a prompt.
+  #   live from the pull-over prompt. Relative to the activation event [36], the line arrives
+  #   0.101 s later in drag ep2 (rows 41891 and 41887), 0.193 s earlier in drag ep4 (rows 75023
+  #   and 75033), and in the same row for MRO ep3 (127600). It is absent from the pursuits live
+  #   from the start and from drag ep3, which went live at the 25.0 s limit without a prompt.
   @PUR-HUD-LHE-003
-  Scenario: Going live from the pull-over prompt sends the "ignored the pull-over" line once
-    Given a waiting pursuit whose pull-over prompt is shown
+  Scenario Outline: The client receives one "ignored the pull-over" line around activation
+    Given the pull-over prompt is shown in <episode>
     When the racer drives off and the pursuit goes live
-    Then the host sends one loudhailer line (mode selector 7) in the go-live's update or the next
+    Then one loudhailer line (mode selector 7) arrives <arrival> the activation event
+
+    Examples:
+      | episode  | arrival        |
+      | drag ep2 | 0.101 s after  |
+      | drag ep4 | 0.193 s before |
+      | MRO ep3  | together with  |
 
   # Evidence [INFERRED, OBSERVED]: OBSERVED - mode selector 6 is called once in each of the three
   #   official busting runs that pass 0.6: MRO ep2 row 30851 (607.452), one row after the meter is

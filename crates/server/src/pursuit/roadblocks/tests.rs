@@ -77,6 +77,7 @@ fn states(events: &[Event]) -> Vec<(usize, u32)> {
 
 /// The generator is the minimal standard `s * 630360016 mod (2^31 - 1)`
 /// (24112 * 26143), its draw the state's top 24 bits plus one over 2^24.
+// Spec: PUR-RBL-ROLL-003 (partly: asserts the step and the draw formula from the code's own SEED constant; the seed's value 0x759dc150, the three draw values and that the manager starts from it are not asserted.)
 #[test]
 fn the_generator_is_the_traced_lehmer_step_and_draw() {
     const M: u64 = 0x7fff_ffff;
@@ -98,6 +99,9 @@ fn the_generator_is_the_traced_lehmer_step_and_draw() {
 
 /// The smash test crosses the plane either way within the radius; a
 /// segment on one side, along the plane or outside the radius does not.
+// Spec: PUR-RBL-SMASH-002 (partly: asserts the crossing test both ways; that the offence is put to the limiter is not asserted.)
+// Spec: PUR-RBL-SMASH-003 (partly: asserts the crossing test is false 11 m from the centre of a 10 m reach; the manager's frame (no offence) is not run.)
+// Spec: PUR-RBL-SMASH-004 (partly: asserts the crossing test is false for a path on one side and along the line; the manager's frame (no offence) is not run.)
 #[test]
 fn a_crossing_is_a_side_change_within_the_radius() {
     let rb = block(1, Kind::Smashable, [0., 0., 0.], AHEAD);
@@ -113,6 +117,11 @@ fn a_crossing_is_a_side_change_within_the_radius() {
 /// The deploy check: facing (when used), MaxDistanceToPlayer and the cone
 /// `cosf(4.18879)` (-0.5, the racer heading within 120 degrees of the
 /// roadblock).
+// Spec: PUR-RBL-DEP-001 (partly: asserts the check function at 600 m (passes) and 601 m (fails); that a scan rolls or does not roll is not asserted, and the 300 m row is only implied.)
+// Spec: PUR-RBL-DEP-002 (partly: asserts the cone's cosine (-0.5) and the check function at 0, 90 and 180 degrees; 119 and 121 degrees and the scan's roll are not asserted.)
+// Spec: PUR-RBL-DEP-003 (partly: asserts the check function refuses a racer behind a facing roadblock; the scan's roll is not asserted.)
+// Spec: PUR-RBL-DEP-004 (partly: asserts the check function passes a racer in front of a facing roadblock; the scan's roll is not asserted.)
+// Spec: PUR-RBL-DEP-005 (partly: asserts the check function passes from behind when the facing test is not used; the scan's roll is not asserted.)
 #[test]
 fn a_roadblock_deploys_ahead_within_max_distance() {
     assert!((cosf(f32::from_bits(CONE_ANGLE)) + 0.5).abs() < 1e-5);
@@ -141,6 +150,7 @@ fn a_roadblock_deploys_ahead_within_max_distance() {
 
 /// `1 - (1 - p)^0.1` for Smashable, Static and Spikestrip, `p` for the
 /// others.
+// Spec: PUR-RBL-ROLL-001 (partly: asserts five values (Smashable 0.4, Static 0.0, Spikestrip 1.0, SuperStatic 0.9, Staggered 0.9) of the chance function; the rows Smashable 0.5 and 1.0, Static 0.2, Spikestrip 0.3 and SuperStatic 1.0 are not asserted.)
 #[test]
 fn the_roll_probability_follows_the_kind() {
     let smash = deploy_probability(Kind::Smashable, 0.4);
@@ -179,6 +189,10 @@ fn quarters(from: f64, to: f64) -> impl Iterator<Item = f64> {
 /// A scan runs every `UpdatePeriod * 0.1` s of frame time; an entry with a
 /// player within MinDistanceToPlayer is not offered; each candidate carries
 /// the probability of its kind at the record's heat.
+// Spec: PUR-RBL-ROLL-001 (partly: asserts only that a Smashable at heat index 4 is offered at the chance of an installed 0.4.)
+// Spec: PUR-RBL-SCAN-001
+// Spec: PUR-RBL-SCAN-003 (partly: the near player is the pursued racer itself at 99 m; another player and the 101.0 m row are not asserted.)
+// Spec: PUR-RBL-SCAN-005
 #[test]
 fn the_scan_runs_every_half_second_and_skips_near_players() {
     let mut m = Manager::new(content(vec![block(
@@ -219,6 +233,9 @@ fn the_scan_runs_every_half_second_and_skips_near_players() {
 
 /// The traced roll: no deploy where the heat's probability is zero, a
 /// deploy at the first scan where it is one.
+// Spec: PUR-RBL-DPL-001 (partly: asserts the manager's state-2 event at the first scan; the call to the clients is not asserted here.)
+// Spec: PUR-RBL-FINE-001 (partly: asserts one RoadblockDeploy event from the manager; the fine limiter, the amount and the record's count are not asserted here.)
+// Spec: PUR-RBL-ROLL-002
 #[test]
 fn the_traced_roll_reads_the_heat_index() {
     let rb = block(7, Kind::Smashable, [0., 0., 300.], AHEAD);
@@ -240,6 +257,8 @@ fn the_traced_roll_reads_the_heat_index() {
 
 /// The first successful roll ends the record loop for the entry; a failed
 /// roll goes on to the next record.
+// Spec: PUR-RBL-ROLL-006 (partly: counts the rolls (one); that the roadblock is deployed is not asserted.)
+// Spec: PUR-RBL-ROLL-007 (partly: asserts two calls to a substitute roll; it does not identify the second record or consume the real generator)
 #[test]
 fn the_first_successful_roll_ends_the_record_loop() {
     let players = || vec![racer(1, [0.; 3], AHEAD), racer(2, [5., 0., 0.], AHEAD)];
@@ -270,6 +289,13 @@ fn the_first_successful_roll_ends_the_record_loop() {
 /// entry (rec+0x40): a later re-deploy of the same entry is not charged.
 /// A racer beyond MaxDistanceToPlayer loses the entry (removal queued at
 /// the scan, state 1 at the next frame with no player within Min).
+// Spec: PUR-RBL-DEP-001 (partly: only the 600.0 m row: the roadblock is offered again at the first scan at 600 m.)
+// Spec: PUR-RBL-FINE-001 (partly: asserts the manager's RoadblockDeploy event in the deploy's frame and the record's count of 1; the fine limiter and the amount are not asserted here.)
+// Spec: PUR-RBL-FINE-002
+// Spec: PUR-RBL-REM-001 (partly: only the 600.0 m row, seen through the removal one frame later; 599.0 m and 601.0 m are not asserted.)
+// Spec: PUR-RBL-REM-003 (partly: asserts the manager's state-1 event in the frame after the scan; the call to the clients is not asserted.)
+// Spec: PUR-RBL-REM-005
+// Spec: PUR-RBL-SCAN-002
 #[test]
 fn a_deploy_is_fined_once_per_record_and_entry() {
     let mut m = Manager::new(content(vec![block(
@@ -330,6 +356,10 @@ fn a_deploy_is_fined_once_per_record_and_entry() {
 /// crosses within its radius, once per record and entry (rec+0x78, filled
 /// whatever the tracker then decides); a roadblock not deployed, or not
 /// Smashable, charges nothing.
+// Spec: PUR-RBL-SMASH-001 (partly: asserts the manager's RoadblockSmash event in the crossing's frame; the fine limiter and the amount 300 are not asserted here.)
+// Spec: PUR-RBL-SMASH-005 (partly: only a Static is driven through; SuperStatic, Staggered and Spikestrip are not.)
+// Spec: PUR-RBL-SMASH-006
+// Spec: PUR-RBL-SMASH-007
 #[test]
 fn a_smash_is_fined_once_per_record_and_deployed_smashable() {
     let roadblocks = vec![
@@ -374,6 +404,9 @@ fn a_smash_is_fined_once_per_record_and_deployed_smashable() {
 /// A move of more than 100 m in one frame starts the 3 s teleport timer:
 /// the record keeps no entry until it runs out, so the scan queues the
 /// removal of a deployed entry no player is within Min of.
+// Spec: PUR-RBL-REC-004 (partly: the 3.0 s is not read: the test only sees that the roadblock is no longer kept at the next scan after a 150 m jump.)
+// Spec: PUR-RBL-REM-001 (partly: asserts a roadblock stays for a record within 600 m (at 250 m) with no jump; the 599.0, 600.0 and 601.0 m rows are not asserted.)
+// Spec: PUR-RBL-REM-002
 #[test]
 fn a_teleport_drops_the_deployed_entries_for_three_seconds() {
     let mut m = Manager::new(content(vec![block(
@@ -424,6 +457,9 @@ fn a_teleport_drops_the_deployed_entries_for_three_seconds() {
 /// A queued removal waits while any player is within Min of the roadblock;
 /// the collision handler's removal goes at its DespawnTimeout deadline
 /// regardless.
+// Spec: PUR-RBL-COL-001 (partly: the roadblock was put away, not deployed, before the report.)
+// Spec: PUR-RBL-COL-002
+// Spec: PUR-RBL-REM-004
 #[test]
 fn a_removal_waits_for_players_within_min_distance() {
     let rb = block(7, Kind::Smashable, [0., 0., 300.], AHEAD);
@@ -474,6 +510,8 @@ fn a_removal_waits_for_players_within_min_distance() {
 
 /// With no player the update does nothing (INFERRED) and its records go
 /// with their pursuit.
+// Spec: PUR-RBL-REC-006 (partly: asserts no event with no player; no removal is queued in the test and the time counted towards the next scan is not read.)
+// Spec: PUR-RBL-REC-007 (partly: asserts only that the manager's record can be dropped; the pursuit's creation and outcome are not exercised.)
 #[test]
 fn no_player_no_update() {
     let mut m = Manager::new(content(vec![block(
@@ -540,6 +578,12 @@ fn racer_poses(path: &std::path::Path, participant: &str) -> Vec<(f64, [f32; 3],
 /// 2728.770) and none for D2 87's crossing at 2608.96 before its deploy,
 /// heat 4 -> 5 -> 6 at 2593.268, 2655.267 and 2728.770, and the official
 /// removals.
+// Spec: PUR-RBL-FINE-001 (partly: gated: returns without asserting unless the installed game (AFTERHOURS_GAME_DIR) and the pose files (NFS_POLICE_POSES) are present; asserts eleven deploy events within 0.6 s of the official rows on the official schedule; the limiter is not run.)
+// Spec: PUR-RBL-REC-002 (partly: gated: returns without asserting unless the installed game (AFTERHOURS_GAME_DIR) and the pose files (NFS_POLICE_POSES) are present; the heat index is fed by the test from its own fine total; asserts the heat steps 4, 5 and 6 within 0.25 s.)
+// Spec: PUR-RBL-REM-001 (partly: gated: returns without asserting unless the installed game (AFTERHOURS_GAME_DIR) and the pose files (NFS_POLICE_POSES) are present; asserts the official removals within 0.6 s, not the 600 m comparison.)
+// Spec: PUR-RBL-REM-006 (partly: gated: returns without asserting unless the installed game (AFTERHOURS_GAME_DIR) and the pose files (NFS_POLICE_POSES) are present; asserts the last two removals within 0.6 s of the official row, with the record dropped by the test at the outcome time.)
+// Spec: PUR-RBL-SMASH-001 (partly: gated: returns without asserting unless the installed game (AFTERHOURS_GAME_DIR) and the pose files (NFS_POLICE_POSES) are present; asserts MRO ep3's two smashes within 0.2 s before their official fine rows; the limiter and the amount are the test's own arithmetic.)
+// Spec: PUR-RBL-SMASH-006 (partly: gated: returns without asserting unless the installed game (AFTERHOURS_GAME_DIR) and the pose files (NFS_POLICE_POSES) are present; asserts exactly two smashes, so none at the crossing before the deploy; the roll is the official schedule.)
 #[test]
 fn mro_ep3_roadblocks_from_the_replayed_poses() {
     use mro_ep3::*;
@@ -718,6 +762,10 @@ fn host_view(path: &std::path::Path, participant: &str) -> Vec<(u32, [f32; 3], [
 /// prefab whose last serializer is the selector) 25 of the 49 fail
 /// (`lane-rblock/old-own-map.log`; that trace counted 28 passing on the
 /// client's own samples at the row time).
+// Spec: PUR-RBL-DEP-001 (partly: gated: returns without asserting unless the installed game (AFTERHOURS_GAME_DIR) and the pose files (NFS_POLICE_POSES) are present; asserts the 49 official deploys pass the check function and the 100 m skip; no scan is run.)
+// Spec: PUR-RBL-DEP-002 (partly: gated: returns without asserting unless the installed game (AFTERHOURS_GAME_DIR) and the pose files (NFS_POLICE_POSES) are present; asserts the 49 official deploys pass the check function; no scan is run.)
+// Spec: PUR-RBL-DEP-004 (partly: gated: returns without asserting unless the installed game (AFTERHOURS_GAME_DIR) and the pose files (NFS_POLICE_POSES) are present; asserts the official facing deploys pass the check function; no scan is run.)
+// Spec: PUR-RBL-DPL-002 (partly: gated: returns without asserting unless the installed game (AFTERHOURS_GAME_DIR) and the pose files (NFS_POLICE_POSES) are present; shows the selector map (serializer less 1) fits the official deploys; what the server sends is not asserted.)
 #[test]
 fn every_own_official_deploy_passes_the_traced_deploy_check() {
     use own_deploys::*;

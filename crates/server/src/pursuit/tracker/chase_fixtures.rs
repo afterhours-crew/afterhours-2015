@@ -125,6 +125,11 @@ fn road_sample(network: &Network, r: &Report) -> Option<road::Sample> {
 /// cooldown (+19.599, where the host refuses road fines) is reproduced
 /// within the window, with nothing extra; the creation comes at the tenth
 /// poll of our plb 2352 on our 50 ms ticks (447.2).
+// Spec: PUR-OFF-RACE-004 (partly: runs only with the installed game, the grounding poses and the research fixtures present (it returns at once without them); the second Racing is matched within 1.0 s only.)
+// Spec: PUR-OFF-SPD-004 (partly: runs only with the installed game, the grounding poses and the research fixtures present (it returns at once without them); asserts that the official amount 95 (step 1) appears, on steps of 50 ms.)
+// Spec: PUR-TRG-REF-002 (partly: returns without asserting when the installation and the private fixtures are absent; asserts only the one official episode's start)
+// Spec: PUR-TRG-REF-005 (partly: returns without asserting when the installation and the private fixtures are absent; allows 0.15 s around the official creation)
+// Spec: PUR-TRG-TRG-003 (partly: returns without asserting when the installation and the private fixtures are absent)
 #[test]
 fn e1026_ep3_creation_and_road_fines_follow_the_official_client_inputs() {
     let (Some(game), Some(poses), Some(fixtures)) = (
@@ -383,6 +388,7 @@ pub(super) fn racer_revisions(dir: &std::path::Path, name: &str) -> (Revisions, 
 /// samples: with L at 82-85 ms (and 118 ms) none, at 70-80 or 88-100 ms a
 /// begin. Our 50 ms world ticks raise the extra begin (868.25), which is
 /// the story run's +44.6 (spec section 11.43).
+// Spec: PUR-OFF-WW-004 (partly: runs only with the installed game, the grounding poses and the research fixtures present (it returns at once without them); asserts one begin within -0.1 to +0.5 s of the official row and that the earlier stretch stays under 75 m.)
 #[test]
 fn drag_ep2_wrong_way_follows_the_official_host_frames() {
     let (Some(game), Some(poses)) = (nfs_content::installed_fixture::game_dir(), poses_dir())

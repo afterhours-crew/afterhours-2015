@@ -4,7 +4,7 @@
 #   "spec note" = research note "Pursuit specification - 2026-12-03" (section numbers given);
 #   "bust trace" = the recorded result of the police-r6 trace "bust-outlaw02" (busting membership,
 #   meter, bust rows, bank), which spec note 11.16 builds on;
-#   client addresses are in the game client image (RVA = file offset + 0x140000000);
+#   client addresses are virtual addresses in the game client image;
 #   EBX = installed game content; captures are named by their research names (MRO ep2, MRO ep3,
 #   drag ep3, drag ep4); times are capture clock seconds unless given as "+" seconds from the bust;
 #   rows are capture row numbers.
@@ -23,7 +23,7 @@ Feature: Police pursuit - getting busted
   most what the bank holds.
 
   Background:
-    Given a pursuit of one racer that is active (the chase is live)
+    Given a pursuit of one racer
     And these installed values: bust time 4.0 s (BustTime), bust escape time 2.0 s (BustEscapeTime), slow-down speeds 10 mph and 20 mph (BustMinTargetSpeed, BustMaxTargetSpeed), bonus per extra cop 0.2 (BustingMultipleCopBonus), resisting threshold 0.5 (BustingResistingArrestThreshold), result phases 6.0 s and 6.0 s (TimeInSummary, TimeInFine)
     And "the host frame" is one run of the game mode's update with its frame time dt
     And "a chasing cop" is a cop on the pursuit's list of chasing cops (CopMap)
@@ -35,13 +35,16 @@ Feature: Police pursuit - getting busted
   # Which cops are busting (the membership test)
   # ----------------------------------------------------------------------------------------------
 
-  # Evidence [TRACED]: membership test 0x14466c030, per chasing cop: a cop is added when the
+  # Evidence [TRACED]: membership test 0x14466c030, normal path with 0x144607120 returning false: a cop
+  #   is added when the
   #   racer's speed is at most 5 mph, the cop's speed is at most 5 mph and the distance is at most
   #   15 m (squared comparisons, "<="). Bust trace (busting meter item); spec note 11.16.
   @PUR-BST-MBR-001
   Scenario Outline: A stopped chasing cop within 15 m of a stopped racer starts busting
     Given a chasing cop that is not busting
     And the racer's speed is <racer> mph, the cop's speed is <cop> mph and the cop is <distance> m away
+    And the pursuit is active and the roadblock alternative does not apply
+    And the host's additional cop eligibility check permits this cop
     When a host frame runs
     Then the cop is a busting cop
 
@@ -51,12 +54,14 @@ Feature: Police pursuit - getting busted
       | 1.6   | 3.0 | 2.5      |
       | 5.0   | 5.0 | 15.0     |
 
-  # Evidence [TRACED]: as PUR-BST-MBR-001: each of the three conditions is needed. Bust trace;
+  # Evidence [TRACED]: as PUR-BST-MBR-001: with the additional cop check permitting and no roadblock override, each condition is needed. Bust trace;
   #   spec note 11.16.
   @PUR-BST-MBR-002
   Scenario Outline: A cop does not start busting when <what>
     Given a chasing cop that is not busting
     And the racer's speed is <racer> mph, the cop's speed is <cop> mph and the cop is <distance> m away
+    And the pursuit is active and the roadblock alternative does not apply
+    And the host's additional cop eligibility check permits this cop
     When a host frame runs
     Then the cop is not a busting cop
 
@@ -66,13 +71,15 @@ Feature: Police pursuit - getting busted
       | the cop is above 5 mph    | 0.0   | 5.1 | 3.0      |
       | the cop is beyond 15 m    | 0.0   | 0.0 | 15.1     |
 
-  # Evidence [TRACED]: 0x14466c030 removes a busting cop only when the racer's speed or the cop's
+  # Evidence [TRACED]: on the normal path with the cop still eligible, 0x14466c030 removes a busting cop when the racer's speed or the cop's
   #   speed is at least 20 mph or the distance is at least 20 m (">="); between the two sets of
   #   limits a busting cop stays one. Bust trace; spec note 11.16.
   @PUR-BST-MBR-003
   Scenario: A busting cop keeps busting between the starting and the stopping limits
     Given a busting cop
     And the racer's speed is 12.0 mph, the cop's speed is 10.0 mph and the cop is 18.0 m away
+    And the pursuit is active and the roadblock alternative does not apply
+    And the host's additional cop eligibility check permits this cop
     When a host frame runs
     Then the cop is still a busting cop
 
@@ -84,6 +91,8 @@ Feature: Police pursuit - getting busted
   Scenario Outline: A busting cop stops busting when <what>
     Given a busting cop
     And the racer's speed is <racer> mph, the cop's speed is <cop> mph and the cop is <distance> m away
+    And the pursuit is active and the roadblock alternative does not apply
+    And the host's additional cop eligibility check permits this cop
     When a host frame runs
     Then the cop is not a busting cop
 
@@ -148,11 +157,15 @@ Feature: Police pursuit - getting busted
   #   0.5 per second (the bust trace's check of the mode's meter value in MRO ep3 and drag ep3).
   #   Bust trace; spec note 11.16.
   @PUR-BST-MTR-002
-  Scenario: With no busting cop the meter drains at 0.5 per second and stops at zero
-    Given no cop is busting
-    And the meter is 0.01
-    When a host frame of 1/30 s runs
-    Then the meter is 0
+  Scenario Outline: With no busting cop the meter drains by 0.5 per second down to zero
+    Given no cop is busting and the meter is <before>
+    When one update of 0.1 s runs
+    Then the meter is <after>
+
+    Examples:
+      | before | after |
+      | 0.50   | 0.45  |
+      | 0.01   | 0.00  |
 
   # Evidence [TRACED, INFERRED]: TRACED - the mode's update 0x14466af70 calls the meter update once
   #   per run with the UpdateInfo's first float as dt (movss xmm1,[r12] at 0x14466b148), the same dt
@@ -161,11 +174,10 @@ Feature: Police pursuit - getting busted
   #   that runs it is not traced; the official meter steps at 30 Hz, first row 0.0167). Spec note
   #   11.51, 11.53 items 1-3.
   @PUR-BST-MTR-003
-  Scenario: The meter is updated once per host frame
-    Given one busting cop and the racer's speed is 0.0 mph
-    When the host runs its frames of 1/30 s
-    Then the meter rises by 0.25 x 1/30 in each frame
-    And no change is made to the meter between frames
+  Scenario: The meter accumulates the duration supplied to each mode update
+    Given one busting cop, a stopped racer and an empty meter
+    When the mode receives two successive updates with durations a and b seconds, with a + b below 4.0 s
+    Then the meter after the second update is 0.25 times (a + b)
 
   # Evidence [TRACED, OBSERVED]: TRACED - the first cop added by the membership test starts the
   #   busting (0x14466c251) and the host fires the "busting started" event. OBSERVED - mode entity 1
@@ -206,21 +218,17 @@ Feature: Police pursuit - getting busted
   #   falls from above 0 to 0 with the flag set it reports ResistedArrest (action 1) through the
   #   racer's fine limiter (0x1446305c0 at 0x14466bd8a) and then fires event 0x606620cc (0x14466bda0).
   #   OBSERVED - MRO ep3 row 138555 (2672.668) carries the meter's 0, entity 1 [17], the fine
-  #   (action 1, +550: the base 500 with the near-cop uplift) and entity 2 [36]; the meter's peak
-  #   before it is 0.7023. The order of the report and the event is the traced one; the place of
-  #   [17] among them is not recorded. Spec note 1.3, 1.5, 11.41; bust trace.
+  #   (action 1, +550: observed amount; the base is 500) and entity 2 [36]; the meter's peak
+  #   before it is 0.7023. The handler emits the end event at 0x14466bd4a before the offence
+  #   report at 0x14466bd8a and the subsequent event at 0x14466bda0. Spec note 1.3, 1.5, 11.41; bust trace.
   @PUR-BST-RES-001
-  Scenario: A racer who gets away after the meter passed half is fined for resisting arrest
-    Given one busting cop and the meter has risen to 0.70
-    And the busting cop stops busting and no other cop is busting
-    When a host frame brings the meter back to 0
-    Then the host tells the client, in that frame, that busting ended (the mode's event 17)
-    And the ResistedArrest offence (base fine 500) is put to the racer's fine limiter in that frame
-    And it is charged unless the limiter refuses it, as for any other fine
-    And after that the host sends the mode's second part's event 36, in the same frame
+  Scenario: Emptying a bust meter that passed half reports ResistedArrest
+    Given the meter exceeded 0.5 with a cop busting and every cop has since stopped busting
+    When the meter drains to 0
+    Then the host reports the racer's ResistedArrest offence after the busting-ended event and before the subsequent mode event 36
 
   # Evidence [TRACED, OBSERVED]: TRACED - the flag of PUR-BST-RES-001 is set only while busting
-  #   with the meter above 0.5. OBSERVED - no ResistedArrest fine and no second event [36] in the
+  #   with the meter above 0.5 (strict comparison at 0x14466bcfd). OBSERVED - no ResistedArrest fine and no second event [36] in the
   #   other busting stretches that ended without a bust, each too short for the meter to pass 0.5:
   #   drag ep3 1273.284 to 1274.384 (1.1 s) and MRO ep3's other four (1.5 to 2.0 s from start to
   #   end); replaying the traced rule on the official motion gives MRO ep3's one fine and none in
@@ -245,11 +253,10 @@ Feature: Police pursuit - getting busted
     Then no ResistedArrest fine is charged
     And the host sends the mode's second part's event 36 in that frame
 
-  # Evidence [TRACED, INFERRED]: TRACED - only a busting start clears the flag (the write of
+  # Evidence [TRACED]: TRACED - only a busting start clears the flag (the write of
   #   word [+0x300] = 1 at 0x14466c251, in the membership test); nothing else does, not the
-  #   draining and not the "busting ended" event. Spec note 11.41. INFERRED - that a cop counted
-  #   in while no cop is busting is such a start (the note does not say whether a second cop's
-  #   start also clears it). No official episode has a start while the meter drains.
+  #   draining and not the "busting ended" event. Spec note 11.41. Removing the last cop clears +0x300 at
+  #   0x14466c2e7. Adding the first again takes the start path at 0x14466c284. No official episode has a start while the meter drains.
   @PUR-BST-RES-004
   Scenario: A new busting start forgets that the meter had passed half
     Given the meter passed 0.5 while a cop was busting, and has drained to 0.20 with no cop busting
@@ -261,7 +268,7 @@ Feature: Police pursuit - getting busted
   # The bust
   # ----------------------------------------------------------------------------------------------
 
-  # Evidence [TRACED, OBSERVED]: TRACED - 0x14466bb10: a meter of 1.0 is the bust. OBSERVED - the
+  # Evidence [TRACED, OBSERVED]: TRACED - 0x14466bb10: 0x14466bc9c–0x14466bcb0 clamps the meter to [0,1] before the full-meter bust test. OBSERVED - the
   #   mode's meter value is exactly 1.0 in the row of outcome code 1 (LOGIC entity 5 [1]): MRO ep2
   #   row 30927 (608.949); drag ep3's bust is row 65648 (1285.486). Bust trace; spec note 1.10, 9.
   @PUR-BST-OUT-001
@@ -284,16 +291,21 @@ Feature: Police pursuit - getting busted
   # Evidence [OBSERVED]: the bust's rows. MRO ep2 row 30927: LOGIC entity 5 [1], each participant's
   #   list calls `1 m1` (leave the escape list) and `15 m0` (enter the busted state's list), and
   #   entity 2 [22]; drag ep3 row 65648 the same with the roadblockcollisionplb (4606) deleted in
-  #   that row, and entity 2 [22] in row 65652 (0.099 s later). What event 22 means is not traced.
+  #   that row (spec note 1.10 records the collision object lifetime); entity 2 [22] in row 65652 (0.099 s later). What event 22 means is not traced.
   #   Bust trace (bust row recipes); spec note 1.10, 11.51.
   @PUR-BST-OUT-003
-  Scenario: The bust is told to the client in one frame
+  Scenario: A bust moves the racer and cop into the busted list
     Given a pursuit of racer 377 chased by cop 1694
     When the racer is busted
-    Then the host tells the client, in that one frame, that the pursuit ended as busted (outcome code 1)
-    And that racer 377 and cop 1694 each left the escape list and entered the busted list
-    And the roadblock collision object is deleted in that frame
-    And the mode's second part's event 22 is sent in that frame or at most 0.1 s later
+    Then the client receives outcome code 1 and both participants leave the escape list and enter the busted list in its row
+
+  # Evidence [OBSERVED]: drag ep3 row 65648 deletes roadblockcollisionplb 4606 in the code-1 update.
+  #   Spec note 1.10 records the collision object's lifetime ending in the bust row.
+  @PUR-BST-OUT-006
+  Scenario: The bust update removes the pursuit's roadblock collision object
+    Given the pursuit's roadblock collision object exists
+    When the client receives the busted outcome
+    Then the collision object is deleted in that update
 
   # Evidence [OBSERVED]: MRO ep2 row 30927 creates the racer's ScriptedInputGoal 3090 (handbrake
   #   1.0, every other input 0), sets the racer's Actor 402 to name it (flag_a true, refs [3090]),
@@ -361,17 +373,15 @@ Feature: Police pursuit - getting busted
   #   the sequence (its call `0 m0`), the cop's handbrake goal 3093 deleted (Actor 1695 refs []),
   #   and the cop's list calls `15 m1`, `14 m0`, `0 m3`, `46 m1` with the cop count 0. Drag ep3:
   #   tag 4 and the goal's deletion (5260) in row 66253 (+11.999 s); the cop's list calls come with
-  #   the Stop in row 66264, before the end row 66269 (+12.302 s). TRACED (content) - the
+  #   the Stop in row 66264 before the end row 66269. The time of row 66264 is unresolved. TRACED (content) - the
   #   controller's event after TimeInFine goes to the sequence's Stop, which is the host's to send
   #   (EBX bustedtestsequence #20 -> #1). Bust trace; spec note 11.24, 11.51.
   @PUR-BST-SEQ-003
-  Scenario: After 12.0 s the host stops the busted result and lets the cop go
-    Given racer 377 was busted by cop 1694
-    When 12.0 s have passed since the bust
-    Then the cop's handbrake order is removed in the frame that sets phase 4
-    And the host stops the busted result in that frame or at most 0.3 s later
-    And in the frame of the stop cop 1694 leaves the busted list and the pursuit, and is taken off the visibility map
-    And the number of cops in the pursuit is sent as 0
+  Scenario: The cop leaves the chase when the busted result sequence stops
+    Given racer 377 was busted by cop 1694 in MRO ep2
+    When the result reaches phase 4 and its stop is sent in row 31558
+    Then the cop moves from the busted list to the final list
+    And the cop leaves the pursuit and its visibility target is removed, with zero chasing cops reported
 
   # Evidence [OBSERVED]: the released cop takes Wander and LookForLawbreakers goals: MRO ep2 row
   #   31563 (+12.098 s, goals 3161 and 3162, 0.099 s after its handbrake goal went); drag ep3 row
@@ -382,6 +392,14 @@ Feature: Police pursuit - getting busted
     Given the cop's handbrake order was removed 12.0 s after the bust
     When at most 0.1 s have passed
     Then the cop has the two patrol orders: wander, and look for lawbreakers
+
+  # Evidence [OBSERVED]: MRO ep2 row 31558 and drag ep3 row 66253 both delete the cop's
+  #   scripted handbrake goal in phase 4's row. Spec note 11.24 and 11.51.
+  @PUR-BST-SEQ-005
+  Scenario: Phase 4 releases the busting cop's handbrake
+    Given the busting cop is held by the busted result sequence
+    When the result switches to phase 4
+    Then the cop's handbrake order is removed in the same captured update
 
   # Evidence [TRACED, OBSERVED]: TRACED (content) - gameplay/cops/pursuitscoring_busted: the bank
   #   balance query, a compare and an int hub feed one Withdraw of min(Fine, Balance). OBSERVED -
@@ -427,7 +445,7 @@ Feature: Police pursuit - getting busted
   #   stopped sequence complete (its call `0 m1`): MRO ep2 completion +12.041 s, row 31569 at
   #   +12.198 s; drag ep3 row 66269 at +12.302 s. The row clears the racer's Actor (flag_a false),
   #   deletes the illegalactivityplb, the racer's handbrake goal, the input lock and the sequence
-  #   (MRO [2921, 3090, 3091, 3092]; drag [4594, 4603, 5257, 5258, 5259]) and moves the racer out
+  #   (MRO 2921, 3090, 3091, 3092; drag lists five deletions, not all identified) and moves the racer out
   #   of the busted list (`15 m1`, `14 m0`, `0 m1`). INFERRED - that the completion is what brings
   #   the end row (2 of 2 busts; the sequence manager reaps a sequence at its end state, 0x1445db890,
   #   but the step from the client's completion to that state is not traced). Bust trace; spec note
@@ -438,30 +456,39 @@ Feature: Police pursuit - getting busted
     When the client reports that the busted result is complete
     Then the host removes the racer's handbrake order and the input lock
     And it deletes the busted result and the racer's offence tracker (illegalactivityplb)
-    And it tells the client that the racer left the busted list and the pursuit
+    And it tells the client that the racer moved from the busted list to the final list
+
+  # Evidence [OBSERVED]: MRO ep2 row 31569: Chase 0 with no visibility target,
+  #   mode call 0 m7, and 0 m1 closing the mode. No racer 0 m3 occurs here (11.24, 11.51).
+  @PUR-BST-END-003
+  Scenario: Releasing the MRO racer clears the chase and its target
+    Given the host has received the result-sequence completion for the MRO ep2 bust
+    When it releases the racer in the chase-end update
+    Then the chase value is zero and there is no visibility target
+    And the mode sends its method 7 in that update
 
   # Evidence [OBSERVED]: the mode is deleted after the end row, 12.4 s (MRO ep2 row 31583, +12.399 s)
-  #   and 12.6 s (drag ep3 row 66286, +12.613 s) after the bust; the end row's `0 m7` answers the
-  #   client's GameModeRoot call 0, method 0, one frame before the deletion (spec note 11.51).
+  #   and 12.6 s (drag ep3 row 66286, +12.613 s) after the bust; MRO ep2’s end-row method 7 precedes the client’s method 0 call.
+  #   In nine decoded pursuits the deletion follows the client call by 0.15 to 0.18 s (11.2).
   #   Spec note 1.10; bust trace.
   @PUR-BST-END-002
-  Scenario: The mode is deleted when the client asks, after the racer's release
-    Given the racer was busted and released
-    When the client asks the host to delete the mode (GameModeRoot call 0, method 0)
-    Then the host deletes the mode
-    And the pursuit's result has gone out exactly once, with outcome 1
+  Scenario: The captured busted mode disappears after the client asks for its deletion
+    Given the racer has been released after the MRO ep2 bust
+    When the client sends its leave call at 41.744 s after pursuit creation
+    Then the next mode deletion is recorded at 41.897 s, 0.153 s after that call
 
 # Not specified here, for want of exact evidence (spec note 1.10, 7, 11.16, 11.41, 11.51, 11.53;
 # bust trace, open items):
+#   - what condition causes the extra cop eligibility check 0x144607120 to refuse the cop:
+#     the add and keep paths both read its result (0x14466c1cc, 0x14466c2c9);
 #   - busting next to a roadblock: the membership test has a "near a roadblock" alternative to the
 #     stopped cop within 15 m (a traced branch); what counts as near is not traced and no official
 #     busting window exercises it;
 #   - whether the meter runs during a cooldown, and what becomes of a busting cop that the host
 #     drops from the chase or that loses its car: not traced, not observed;
-#   - a busting start while the meter is still draining (a second "busting started" before a
-#     "busting ended"): no official episode has one;
-#   - the comparison at exactly 0.5 (the resisting threshold) and whether the meter's last step is
-#     cut at exactly 1.0 before the bust is decided: not recorded in the spec note;
+#   - the meaning of the additional event at 0x14466bcf0 when the meter crosses above the
+#     threshold at data +0x88: the call is traced; the visible effect is unknown;
+#   - what the loudhailer 2 m0 and vehicle 9 m3 in the two bust rows do for the player;
 #   - which cops are halted and released when more than one cop chases at the bust: each official
 #     bust has one;
 #   - the result's debt phase (PursuitResult tag 3, TimeInDebt 6.0) and the result's values when the

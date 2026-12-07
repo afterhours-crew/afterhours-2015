@@ -182,6 +182,8 @@ fn rules() -> Rules {
 /// escapegamemode field 16 changes: drag 195 (row 41422, 1), 1525 (row
 /// 47197, 3); MRO ep3 3000/5000/8000 (rows 134321, 137627,
 /// 141537: 4, 5, 6); MRO ep3 creation 50 (0); E1026 ep3 creation 500 (2).
+// Spec: PUR-HEAT-LVL-001 (partly: asserts the content's counting function at 50, 195 and 500, not the heat a created pursuit carries; 275 is not asserted.)
+// Spec: PUR-HEAT-LVL-002 (partly: asserts the content's counting function at 100 and 1510 and at other totals around the thresholds (1525, 2999, 3000, 5000, 8000), not a pursuit's heat at the other listed totals.)
 #[test]
 fn heat_counts_the_thresholds_the_total_fine_has_reached() {
     let r = rules();
@@ -213,6 +215,9 @@ fn heat_counts_the_thresholds_the_total_fine_has_reached() {
 }
 
 /// Every official activation, as (total before, cause, fines in order).
+// Spec: PUR-FIN-TOP-001 (partly: asserts the rules' list of activation fines, not a fine charged by a pursuit)
+// Spec: PUR-FIN-TOP-002 (partly: asserts the rules' list of activation fines, not a fine charged by a pursuit)
+// Spec: PUR-FIN-TOP-003 (partly: asserts the rules' list of activation fines (totals 500 and 900), not a fine charged by a pursuit)
 #[test]
 fn activation_tops_the_total_up_to_500_in_the_cause_order() {
     use Action::{IgnoredSurrender as Ignored, Racing};
@@ -261,6 +266,11 @@ fn activation_tops_the_total_up_to_500_in_the_cause_order() {
 /// TT020_nar creation `values [5, 5, 7]` with 500 total fine (MRO rows
 /// 152846, 157051); a thread cap of 4 before outlaw01 completes and 8 after
 /// (Manu `values [.., .., 4]` to 316.4 s, `8` from 772.4 s).
+// Spec: PUR-COOL-009 (partly: checks the 15 s duration lookup for heat 4 without starting a cooldown)
+// Spec: PUR-EVT-RNG-004 (partly: asserts the clamp to 5 on a total of 500 only, from the rules function with the range handed in)
+// Spec: PUR-HEAT-CAP-001 (partly: asserts the installed list read at 0 and 1 (4, 8), not a created pursuit's range for a player's completed chapters.)
+// Spec: PUR-HEAT-MAX-001 (partly: asserts the content's clamp of a 23040 total to heat 4, not a running pursuit's heat after each fine, and not that the fines are still charged.)
+// Spec: PUR-HEAT-VIS-001 (partly: asserts only heat 4 -> visual heat 2.)
 #[test]
 fn ranges_and_caps_bound_the_heat() {
     let r = rules();
@@ -287,7 +297,9 @@ fn ranges_and_caps_bound_the_heat() {
 
 /// Official cooldowns from the last [47,48,50] to code 3: 10.0 s at heat 2,
 /// 15.0 s at 3, 20.0-20.1 s at 5 and 6.
-// Spec: PUR-COOL-009
+// Spec: PUR-HEAT-VIS-001 (partly: asserts the cooldown length the visual heat gives at heat 2, 3, 5 and 6, not the visual heat; heat 4 is not asserted.)
+// Spec: PUR-HEAT-VIS-002 (partly: asserts the cooldown length at heat 0 and 9 only, not the visual heat; heat 1, 7, 8 and 10 are not asserted.)
+// Spec: PUR-COOL-009 (partly: checks duration lookups at heats 2, 3, 5 and 6; heat 4 and starting the cooldown are not exercised)
 #[test]
 fn evade_time_follows_visual_heat() {
     let r = rules();
@@ -389,6 +401,10 @@ fn malformed_tables_refuse() {
 }
 
 /// Installed content (gated on `AFTERHOURS_GAME_DIR`; skipped without it).
+// Spec: PUR-FIN-AMT-001 (partly: compares the installed fine table with the expected amounts (needs the installed game); no fine is charged)
+// Spec: PUR-FIN-LIM-001 (partly: asserts the installed limit times only (needs the installed game); no offence is raised)
+// Spec: PUR-HEAT-COP-001 (partly: asserts the installed list of ten cop limits, not the limit at a heat; returns without asserting when the game is not installed.)
+// Spec: PUR-HEAT-COP-002 (partly: asserts the installed list of ten cop limits, not the limit at a heat; returns without asserting when the game is not installed.)
 #[test]
 fn installed_pursuit_rules_match_the_official_wire() {
     let Some(dir) = crate::installed_fixture::game_dir() else {
@@ -604,7 +620,7 @@ fn escape_timings_read_the_escape_and_cooldown_states() {
 }
 
 /// Installed content (gated on `AFTERHOURS_GAME_DIR`; skipped without it).
-// Spec: PUR-ESC-001 (partly)
+// Spec: PUR-ESC-001 (partly: asserts installed timing constants without creating a pursuit)
 #[test]
 fn installed_escape_timings_match_the_content_dump() {
     let Some(dir) = crate::installed_fixture::game_dir() else {
@@ -627,6 +643,12 @@ fn put_field(o: &mut Object, name: &str, value: Value) {
 /// The traced Rep (0x144569600) against the official episodes' totals
 /// (police-r5-trace `fines/out/episodes.tsv`, `rep_traced`, all from the
 /// installed RepPerHeat and HeatLevels).
+// Spec: PUR-RES-REP-001 (partly: checks the REP formula with heat and fine supplied; no pursuit escapes or grants REP)
+// Spec: PUR-RES-REP-002 (partly: checks some official triples with final heat and total supplied, including drag ep2 and Manu ep1/ep2; no pursuit escapes)
+// Spec: PUR-RES-REP-003 (partly: checks the REP formula with heat and fine supplied; no pursuit escapes or grants REP)
+// Spec: PUR-RES-REP-005 (partly: checks the REP formula with heat and fine supplied; no pursuit escapes or grants REP)
+// Spec: PUR-RES-REP-006 (partly: checks the REP formula with heat and fine supplied; no pursuit escapes or grants REP)
+// Spec: PUR-RES-REP-007 (partly: checks the REP formula with heat and fine supplied; no pursuit escapes or grants REP)
 #[test]
 fn escape_rep_follows_the_traced_formula() {
     let mut r = rules();
@@ -670,6 +692,8 @@ fn escape_rep_converts_the_integer_difference() {
 /// Installed prompt thresholds and the plb's road query (gated on
 /// `AFTERHOURS_GAME_DIR`): EscapeGameModeState #20 and illegalactivityplb
 /// #34 with Float #20 = 70.0 on its speed override.
+// Spec: PUR-OFF-SPD-002 (partly: asserts only the installed speeding time of 0.25 s; runs only with the game installed.)
+// Spec: PUR-OFF-SPD-010 (partly: asserts only the installed override of 70 mph; runs only with the game installed.)
 #[test]
 fn installed_prompt_and_plb_road_match_the_content_dump() {
     let Some(dir) = crate::installed_fixture::game_dir() else {
@@ -713,6 +737,8 @@ fn installed_prompt_and_plb_road_match_the_content_dump() {
 /// #9 (2.0 s) and four splitters (#14, #16, #17, #19); burnout query #29
 /// (20 mph, 1.0 rad/s, throttle 0.7, 0.5 s, slips 1.0) into #8 (B 2.5) with
 /// Delay #10 and two splitters (#15, #18).
+// Spec: PUR-OFF-HOON-001 (partly: asserts only the installed values (6.0 s and four, 2.5 s and two); runs only with the game installed.)
+// Spec: PUR-OFF-HOON-004 (partly: asserts only the installed delay of 2.0 s and the counts; runs only with the game installed.)
 #[test]
 fn installed_plb_hooning_chains_match_the_content_dump() {
     let Some(dir) = crate::installed_fixture::game_dir() else {
@@ -759,6 +785,8 @@ fn installed_plb_hooning_chains_match_the_content_dump() {
 /// three CopSpawnPatrols are #13, #34 and #53, registered in that order
 /// (local indexes 0, 1, 2; the official cops 7287, 7067 and 6866 took
 /// route goals 0, 1 and 2), with random positions off (layer1 #49 false).
+// Spec: PUR-EVT-COP-001 (partly: asserts that the three patrols are AutoSpawn false in the content, not that none is placed; the test returns early without the installed game)
+// Spec: PUR-EVT-RNG-001 (partly: asserts the installed range 5..7 on both start areas; no pursuit is created; the test returns early without the installed game)
 #[test]
 fn installed_tt020_start_areas_force_5_to_7_and_own_three_patrols() {
     let Some(dir) = crate::installed_fixture::game_dir() else {

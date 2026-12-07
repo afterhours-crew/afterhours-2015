@@ -115,6 +115,7 @@ fn installed_events() -> Vec<Value> {
     ]
 }
 
+// Spec: PUR-OBJ-RBL-001 (partly: a constructed graph in the installed gate's shape; asserts only that the reader returns the minimum 2, not a completion.)
 #[test]
 fn the_roadblock_gate_opens_at_its_authored_minimum() {
     let (mut m, site) = roadblocks(installed_events(), 2, ROADBLOCKS_FIELD);
@@ -219,6 +220,24 @@ fn filter(tag: ScoreTag, op: Compare, value: i32) -> ScoreFilter {
 /// (row 50340); drag ep4 escaped with about 23,040 completes the 2500 chase
 /// (row 145830) after ep3's bust at 2,590 did not; MRO ep3 escaped with two
 /// RoadblockSmash fines completes the roadblock objective (row 143214).
+// Spec: PUR-OBJ-BIG-001 (partly: asserts only that a score triple (escaped, 23,040) passes the installed contract's filters; the invitation's read and the completion are not exercised.)
+// Spec: PUR-OBJ-BIG-002 (partly: asserts only that the installed contract's filter is 'fine >= 2500'; a total of exactly 2,500 is not tried and no completion is asserted.)
+// Spec: PUR-OBJ-BIG-003 (partly: asserts only that the installed contract's filter is 'fine >= 2500'; a total of 2,499 is not tried.)
+// Spec: PUR-OBJ-BIG-004 (partly: asserts only that a busted result with 2,590 fails the installed contract's filters; no objective state is asserted.)
+// Spec: PUR-OBJ-FIN-001 (partly: asserts only that the installed contract's filter is 'fine >= 750'; a total of exactly 750 is not tried and no objective completion is asserted; the test returns early without the installed game.)
+// Spec: PUR-OBJ-FIN-002 (partly: the contract is tried with a fine score of 310, not 749, and only 'does not pass the filter' is asserted, not that the objective stays active.)
+// Spec: PUR-OBJ-FIN-003 (partly: 810 and 310 are handed to the contract as numbers; that the compared score is the total with the creation fines is not asserted, nor a completion.)
+// Spec: PUR-OBJ-FIN-004 (partly: asserts only that a busted result with 1,200 passes the installed contract's filters; no objective completion is asserted.)
+// Spec: PUR-OBJ-FIN-005 (partly: asserts only that the fines contract's enable condition has one fact (its own objective active); no completion with an unread phone is run.)
+// Spec: PUR-OBJ-GATE-001 (partly: asserts only that each installed contract's enable condition and gates name their own objective's active state; no result is evaluated with the objective inactive.)
+// Spec: PUR-OBJ-GATE-002 (partly: asserts only that the three contracts' enable conditions hold some message-read fact; which message is not asserted and no result is evaluated with the invitation unread.)
+// Spec: PUR-OBJ-RBL-001 (partly: asserts only the contract's escaped filter and its minimum of 2 roadblocks; no result with a roadblock count is run through to a completion.)
+// Spec: PUR-OBJ-RBL-002 (partly: asserts only that the installed contract's roadblock minimum is 2; a count of 1 is not tried.)
+// Spec: PUR-OBJ-RBL-003 (partly: asserts only that the installed contract's roadblock minimum is 2; a count of 3 is not tried.)
+// Spec: PUR-OBJ-RBL-004 (partly: asserts only that the contract's one filter is 'pursuit result >= 3'; a busted result with 2 roadblocks is not tried.)
+// Spec: PUR-OBJ-TIME-001 (partly: asserts only that a score triple (escaped, 2,340, 169 s) passes the installed contract's filters; the invitation's read and the completion are not exercised.)
+// Spec: PUR-OBJ-TIME-002 (partly: asserts only that a time score of 119 fails the installed contract's filters; no objective state is asserted.)
+// Spec: PUR-OBJ-TIME-003 (partly: asserts only that the contract's filters are 'pursuit result >= 3' and 'time >= 120'; a busted result is not tried on this objective.)
 #[test]
 fn installed_outlaw_pursuit_objectives() {
     let Some(dir) = crate::installed_fixture::game_dir() else {

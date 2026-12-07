@@ -4,7 +4,7 @@
 #   "spec note" = research note "Pursuit specification - 2026-12-03" (section numbers given);
 #   "roadblocks trace" = the police-r13 roadblocks trace notes, and "its verification" = the
 #   second pass that re-read the same code and corrected the trace (both summarised in spec note 11.38);
-#   client addresses are in the game client image (RVA = file offset + 0x140000000);
+#   client addresses are virtual addresses in the game client image;
 #   EBX = installed game content; captures are named by their research names (MRO ep3, drag ep4);
 #   MRO ep3 times are seconds from the pursuit's creation (capture clock 2462.069) unless a capture
 #   clock is given; rows are capture row numbers.
@@ -114,10 +114,18 @@ Feature: Police pursuit - roadblocks
   #   frame and the next row (143220, +298.607) carries the last two removals, which is what a record
   #   gone at the outcome gives. Spec note 11.38, 11.49.
   @PUR-RBL-REC-001
-  Scenario: A pursued racer has a record from the pursuit's creation to its outcome
+  Scenario: A pursued racer has a record at the pursuit's creation
     When a pursuit of a racer is created
     Then the host keeps a record for that racer
-    And the record is dropped when the pursuit reaches its outcome
+
+  # Evidence [TRACED, INFERRED]: the escape mode's outcome paths call the roadblock
+  #   manager's record removal (0x144752a30); the last two removals in MRO ep3 are consistent
+  #   with the record gone at the outcome (spec note 11.38, 11.49).
+  @PUR-RBL-REC-007
+  Scenario: A racer's record ends with the pursuit
+    Given the host has a roadblock record for the pursued racer
+    When that pursuit reaches its outcome
+    Then the manager drops the racer's record
 
   # Evidence [TRACED, INFERRED]: TRACED - the record's heat index (rec+8) is written only by
   #   0x144752e70 (callers 0x1446676ef and 0x14460ebd2), which changes records that already exist.
@@ -190,11 +198,10 @@ Feature: Police pursuit - roadblocks
     Given a deployed Smashable roadblock with a reach of 10.0 m
     And a pursued racer's car was 2.0 m before the roadblock's line in the last frame
     When a host frame finds the car 2.0 m beyond the line, having crossed it 3.0 m from the roadblock's centre
-    Then the RoadblockSmash offence (fine 300) is put to that racer's fine limiter in that frame
-    And it is charged unless the limiter refuses it, as for any other fine
+    Then the RoadblockSmash offence is put to that racer's fine limiter in that frame
 
   # Evidence [TRACED]: crossing test 0x14470ea30 compares the signs of the two positions against
-  #   the plane; the direction does not matter (verification, upheld item 5). Spec note 11.38.
+  #   the plane; the direction does not matter (verification, upheld, crossing direction). Spec note 11.38.
   @PUR-RBL-SMASH-002
   Scenario: The direction of the crossing does not matter
     Given a deployed Smashable roadblock with a reach of 10.0 m
@@ -260,12 +267,12 @@ Feature: Police pursuit - roadblocks
     Then no RoadblockSmash offence is put to the fine limiter
 
   # Evidence [TRACED]: 0x144746361 onward: the record's smashed set takes the entry after the fine
-  #   call whatever the fine limiter decided (verification, weak item 8). Spec note 11.38.
+  #   call whatever the fine limiter decided (verification, weak, record lifetime). Spec note 11.38.
   @PUR-RBL-SMASH-008
   Scenario: A smash whose fine was refused still counts as that roadblock's smash
     Given a pursued racer drove through a deployed Smashable roadblock
-    And the fine limiter refused the RoadblockSmash fine
-    When the racer's car crosses that roadblock's line within its reach again
+    And fines were off at that crossing, so no RoadblockSmash fine was charged
+    When fines are on again and the racer's car crosses that roadblock's line within its reach again
     Then no RoadblockSmash offence is put to the fine limiter
 
   # Evidence [TRACED]: the smash check runs from the record update 0x1447538d0, once per record; a
@@ -299,11 +306,20 @@ Feature: Police pursuit - roadblocks
   #   (0x1447538d0, 0x144746240), then the queued removals (0x144753780), then the accumulator and
   #   the scan. Spec note 11.38.
   @PUR-RBL-SCAN-002
-  Scenario: A frame handles smashes first, then queued removals, then the scan
+  Scenario: A scan can queue a removal only for a later frame
     Given a deployed roadblock whose removal a scan queues in this frame
     When that host frame ends
     Then the roadblock is still deployed
     And it is removed in the next host frame at the earliest
+
+  # Evidence [TRACED]: the manager updates each racer's crossing before handling pending
+  #   removals or scanning for deploys (0x144753340, spec note 11.38).
+  @PUR-RBL-SCAN-004
+  Scenario: A crossing is checked before a pending hit roadblock is put away
+    Given a hit Smashable roadblock has passed its removal deadline
+    And fines are on and the nearby racer's record has no smash for that roadblock
+    When the racer's car crosses its line through its centre in the next update
+    Then the manager reports the racer's RoadblockSmash offence before removing the roadblock
 
   # Evidence [TRACED]: the scan's first test for an entry that is not deployed, 0x14474d5f0, rejects
   #   it while any player is within MinDistanceToPlayer (100 m) of its centre. Spec note 11.38. The
@@ -319,6 +335,14 @@ Feature: Police pursuit - roadblocks
       | distance | outcome                             |
       | 99.0     | is not rolled for and stays put away |
       | 101.0    | is rolled for                        |
+
+  # Evidence [TRACED, OBSERVED]: 0x14474d5f0 excludes any player's car inside 100 m,
+  #   including the record's racer; all 49 official own deploys are beyond it (11.49 item 1).
+  @PUR-RBL-SCAN-005
+  Scenario: The pursued racer's own car near the roadblock prevents a roll
+    Given a roadblock is put away 99 m directly ahead of the only pursued racer
+    When a scan runs
+    Then the roadblock stays put away without taking a random draw
 
   # ----------------------------------------------------------------------------------------------
   # Which roadblocks a scan may deploy for a racer (the deploy check)
@@ -403,15 +427,16 @@ Feature: Police pursuit - roadblocks
 
   # Evidence [TRACED]: roll 0x144752450: for types 1, 2 and 5 the chance compared with the draw is
   #   1 - powf(1 - p, 0.1) (powf thunk 0x1448540dc), for types 3 and 4 it is p itself, p being the
-  #   installed chance of the kind at the record's heat index (verification, upheld item 7). Ten
+  #   installed chance of the kind at the record's heat index (verification, upheld, roll comparison). Ten
   #   scans at 1 - (1 - p)^0.1 give the chance p over UpdatePeriod, 5.0 s. Spec note 11.38. The
-  #   chances below are rounded to four decimal places.
+  #   thresholds below are rounded to four decimal places. A draw of exactly 1 fails even at a
+  #   threshold of 1 because deployment requires a strictly smaller draw.
   @PUR-RBL-ROLL-001
   Scenario Outline: The chance of one roll for a <kind> with an installed chance of <installed>
     Given a <kind> roadblock passes the deploy check for a record
     And the installed chance of a <kind> at the record's heat index is <installed>
     When the scan rolls for that roadblock and record
-    Then the roll succeeds with a chance of <chance>
+    Then the threshold compared strictly against the random draw is <chance> (rounded to four decimal places)
 
     Examples:
       | kind        | installed | chance |
@@ -425,7 +450,7 @@ Feature: Police pursuit - roadblocks
       | SuperStatic | 1.0       | 1.0    |
 
   # Evidence [TRACED]: roll 0x144752450 deploys when the chance is greater than the draw (p > u,
-  #   verification, upheld item 7); a draw is above 0 and at most 1 (PUR-RBL-ROLL-003). Spec note 11.38.
+  #   verification, upheld, roll comparison); the draw conversion in PUR-RBL-ROLL-003 gives 0 < u <= 1. Spec note 11.38.
   @PUR-RBL-ROLL-002
   Scenario: A roll with a chance of zero never succeeds
     Given a Smashable roadblock passes the deploy check for a record whose heat index is 3
@@ -433,7 +458,7 @@ Feature: Police pursuit - roadblocks
     When scans run for 60 s
     Then the roadblock is never deployed
 
-  # Evidence [TRACED]: the manager's constructor 0x1447471a0 seeds its generator (+0x174) through
+  # Evidence [TRACED, INFERRED]: the manager's constructor 0x1447471a0 seeds its generator (+0x174) through
   #   0x1433f5330 in mode 0 with the constant 0x759dc150 (0x1447472f5); the generator 0x143400140
   #   steps s = s * 630360016 mod (2^31 - 1), in two 16-bit-split multiplications (24112, 26143),
   #   and the draw is (((s | 0x80) >> 7) + 1) * 2^-24. Spec note 11.38 item 5, 11.42 item 2. The
@@ -446,7 +471,6 @@ Feature: Police pursuit - roadblocks
     Then the first draw of its random sequence is 0.4005280 (to seven decimal places)
     And the second draw is 0.6135855
     And the third draw is 0.4335971
-    And every draw is above 0 and at most 1
 
   # Evidence [TRACED, OBSERVED]: TRACED - the only seeding is in the constructor; the manager is
   #   instanced with the Cops sub-level at the session's level load (drag capture: created at 24.171
@@ -473,7 +497,7 @@ Feature: Police pursuit - roadblocks
 
   # Evidence [TRACED]: scan loop 0x1447535c1 to 0x1447535cf, then jmp 0x144753741: after the first
   #   successful roll for an entry the loop over the records ends, so later records take no draw for
-  #   that entry in that scan (verification, weak item 3). Spec note 11.38.
+  #   that entry in that scan (verification, weak, first-success break). Spec note 11.38.
   @PUR-RBL-ROLL-006
   Scenario: The first successful roll ends the scan's rolls for that roadblock
     Given a roadblock that is put away passes the deploy check for the records of two pursued racers, A before B
@@ -504,9 +528,8 @@ Feature: Police pursuit - roadblocks
   # Evidence [OBSERVED, TRACED]: OBSERVED - MRO ep3 (heat 4 from +131.199, heat 5 from +193.198):
   #   the three deploys at heat 4 (+134.499, +144.501, +162.099) are Smashables; the first Static is
   #   deployed at +200.999, after heat 5. TRACED - the installed chances at heat index 4 are 0.4
-  #   for a Smashable and 0.0 for every other kind (PUR-RBL-CFG-003). Fitted on MRO ep3's eleven
-  #   deploys only: drag ep4's mode sends no heat rows. Roadblocks trace and its verification (weak
-  #   item 2). Spec note 11.38.
+  #   for a Smashable and 0.0 for every other kind (PUR-RBL-CFG-003). The fit here uses only the eleven
+  #   MRO ep3 deploys; it does not identify the generator's position in drag ep4. Roadblocks trace and its verification (weak, types by heat). Spec note 11.38.
   @PUR-RBL-ROLL-009
   Scenario: At heat 4 only Smashable roadblocks are deployed
     Given a pursued racer whose record's heat index is 4
@@ -531,7 +554,7 @@ Feature: Police pursuit - roadblocks
     And the host tells the clients, in that frame, that the roadblock's state is 2
 
   # Evidence [OBSERVED, INFERRED]: OBSERVED - the state calls go to the SubLevel object of the
-  #   roadblock's district (levels/Genesis01/D?_Cops), method 0, with the state as a 32-bit word.
+  #   roadblock's district (levels/Genesis01/D?_Cops), with the state as a 32-bit word.
   #   INFERRED - the call's selector is the RoadblockEntity's serializer less 1 (the generic
   #   sub-level rule): fitted, not traced - with it all 49 own deploys pass the deploy check, all
   #   six facing flags pass, and the six official smash fines follow crossings of deployed
@@ -557,8 +580,7 @@ Feature: Police pursuit - roadblocks
   Scenario: The racer a roadblock is deployed for is fined in the same frame
     Given a roadblock that is put away and has not been deployed for a pursued racer's record before
     When a scan's roll for that record deploys the roadblock
-    Then the RoadblockDeploy offence (fine 50) is put to that racer's fine limiter in that frame
-    And it is charged unless the limiter refuses it, as for any other fine
+    Then the RoadblockDeploy offence is put to that racer's fine limiter in that frame
     And the record's count of deployed roadblocks grows by 1
 
   # Evidence [TRACED]: the deploy fine is charged only if the entry is not yet in the record's
@@ -570,8 +592,8 @@ Feature: Police pursuit - roadblocks
     Then the roadblock is deployed (state 2)
     And no RoadblockDeploy offence is put to the fine limiter
 
-  # Evidence [TRACED, OBSERVED]: TRACED - the fine at 0x144753668 goes to the tracker of the record
-  #   whose roll succeeded. OBSERVED - drag ep4: 64 of the window's 102 state-2 calls are deploys
+  # Evidence [OBSERVED, INFERRED]: the manager calls its fine tracker at 0x144753668; the
+  #   identity for that call is inferred from which racer gets the fine, not traced. OBSERVED - drag ep4: 64 of the window's 102 state-2 calls are deploys
   #   for other racers and bring no fine to the captured racer. Spec note 11.49.
   @PUR-RBL-FINE-003
   Scenario: A roadblock deployed for another racer brings no fine
@@ -586,8 +608,8 @@ Feature: Police pursuit - roadblocks
 
   # Evidence [TRACED, OBSERVED]: TRACED - at a scan a deployed entry stays while the keep check
   #   0x14474d2c0 finds a record whose teleport time is at or below 0 and whose car is nearer than
-  #   MaxDistanceToPlayer (d^2 < 600^2; verification, upheld item 3); otherwise 0x14474a520 queues
-  #   its removal with no deadline. OBSERVED - nine of MRO ep3's eleven removals come 0.25 to 0.55
+  #   MaxDistanceToPlayer (d^2 < 600^2; verification, upheld, update and keep check); otherwise 0x14474a520 queues
+  #   its removal with no deadline. OBSERVED - nine of MRO ep3's eleven removals come 0.22 to 0.55
   #   s after the racer first passes 600 m from the roadblock (verification, refuted item 5); the
   #   other two are PUR-RBL-REM-006. Spec note 11.38.
   @PUR-RBL-REM-001
@@ -650,7 +672,7 @@ Feature: Police pursuit - roadblocks
   # Evidence [OBSERVED, INFERRED]: OBSERVED - MRO ep3: the outcome frame is row 143214 (+298.508);
   #   the next row, 143220 (+298.607), carries the escape (outcome code 3) and the removals of the
   #   last two deployed roadblocks, which were 598 m and 577 m from the racer, inside the 600 m that
-  #   would keep them. INFERRED - the racer's record goes at the outcome (PUR-RBL-REC-001), so the
+  #   would keep them. INFERRED - the racer's record goes at the outcome (PUR-RBL-REC-007), so the
   #   outcome frame's scan finds no record to keep them and the next frame removes them. Spec note
   #   11.38; roadblocks trace verification (refuted item 5).
   @PUR-RBL-REM-006
@@ -687,7 +709,28 @@ Feature: Police pursuit - roadblocks
     Then the roadblock is put away (state 1) in the first host frame later than that
     And it was not put away before
 
+  # Evidence [TRACED]: the pending-removal pass 0x144753780 tests for no player within
+  #   the minimum distance OR expiry of the deadline (11.38, roadblocks trace, Pending removal).
+  @PUR-RBL-COL-003
+  Scenario: A hit roadblock can be put away before its 15-second deadline
+    Given a hit roadblock is pending removal with 10 s remaining on its deadline
+    And every player's car is more than 100 m away
+    When the manager next handles pending removals
+    Then the roadblock is put away in that update
+
+  # Evidence [TRACED]: the smash check 0x144746240 accepts both deployed states 2 and 3;
+  #   the crossing check precedes the pending-removal pass (11.38).
+  @PUR-RBL-SMASH-010
+  Scenario: A hit Smashable roadblock can still register the racer's first crossing
+    Given a Smashable roadblock is in state 3 and the racer's record has no smash for it
+    When the racer first crosses its line through its centre before it is put away
+    Then the manager reports a RoadblockSmash offence for the racer
+
 # Not specified here, for want of exact evidence (spec note 11.38, 11.42, 11.49):
+#   - the traversal order of the roadblock entries, the racer's validity check at 0x14474cf20,
+#     and how a new record's first position is initialised;
+#   - the scheduler supplies accumulated frame time every configured number of frames
+#     (11.49 item 2); the interval and phase in each recording are unknown;
 #   - which roadblocks the official host deploys and when: the random sequence's position at a
 #     pursuit is the session's history (other racers' records draw from it), no position of the
 #     sequence fits MRO ep3's eleven deploys, and Smashables are offered about three times as often

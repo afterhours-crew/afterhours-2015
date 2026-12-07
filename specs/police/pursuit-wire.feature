@@ -4,7 +4,7 @@
 #   "spec note" = research note "Pursuit specification - 2026-12-03" (section numbers given);
 #   "wire fixtures" = the ten official episodes extracted for the wire check (spec note 11.51):
 #   drag ep2, drag ep3, drag ep4, E1026 ep3, E1026 ep4, MRO ep2, MRO ep3, TT020 ep4, ep5 and ep6;
-#   client addresses are in the game client image (RVA = file offset + 0x140000000);
+#   addresses are virtual addresses in the game client image;
 #   EBX = installed game content; captures are named by their research names; times written
 #   "+n s" are seconds from the pursuit's creation; "row" is a capture row number and "fixture
 #   row" the row number in a wire fixture's own decode (the two number differently).
@@ -62,12 +62,13 @@ Feature: The pursuit as the game receives it
     And the creation's list of chasing cops (CopMap) names cop 2257 and racer 401
     And the creation's visibility map names racer 401 as the target and cop 2257 as its only cop
 
-  # Evidence [OBSERVED, INFERRED]: OBSERVED - the creation's FineSnapshot values are [heat,
+  # Evidence [OBSERVED, INFERRED]: OBSERVED - the creation's three FineSnapshot values match [heat,
   #   minimum, maximum]: the first equals the creation's heat field in every decoded creation;
   #   the other two are [0, 4] before Outlaw 01 completes, [0, 8] after and [5, 7] in the
   #   TT020 story run (drag ep2 [1, 0, 4]; E1026 ep3 [2, 0, 4]; MRO ep3, created at heat 0 after
   #   Outlaw 01; TT020 ep4, created at heat 5). INFERRED - the meaning of each slot, from these
-  #   matches. Spec note 1.1, 1.4, 3, 11.9.
+  #   matches; the instance range for TT020 is also traced in spec note 11.46.
+  #   Spec note 1.1, 1.4, 3, 11.9, 11.50.
   @PUR-WIRE-NEW-003
   Scenario Outline: The creation carries the heat and the allowed heat range
     Given the allowed heat range of the pursuit is <lowest> to <highest>
@@ -327,7 +328,7 @@ Feature: The pursuit as the game receives it
   #   drag ep2 +173.006, E1026 ep4 +3.298, drag ep3 +133.000, MRO ep2 +41.696, TT020 ep4
   #   +32.805. Spec note 11.51 section 2 ("then `0 m1`").
   @PUR-WIRE-END-002
-  Scenario: The pursuit is told ended once, after the participants' last moves
+  Scenario: The pursuit-ended message follows the racer entering the final list
     Given racer 362 escaped and cop 1115 and racer 362 are on the escaped list
     When the end of the pursuit is sent
     Then the "pursuit ended" message (GameModeRoot method 1) comes after racer 362's "entered the final list" message
@@ -363,12 +364,17 @@ Feature: The pursuit as the game receives it
   #   (deleted +33.002), TT020 ep5. Spec note 11.51 section 2. The other six wire fixtures hold
   #   no method 7.
   @PUR-WIRE-END-005
-  Scenario: The host answers the client's request to end the mode once, after the pursuit was told ended
-    Given the "pursuit ended" message was sent
+  Scenario Outline: The recorded reply to the end request comes after the pursuit ends
+    Given the recorded pursuit <episode>
     When the client asks the host to delete the mode (GameModeRoot call 0, method 0)
-    Then the host sends its answer (GameModeRoot method 7) at most once
-    And the answer does not come before the "pursuit ended" message
-    And the answer does not come after the mode's deletion
+    Then exactly one reply (GameModeRoot method 7) appears after the pursuit-ended message and before the deletion
+
+    Examples:
+      | episode   |
+      | E1026 ep3 |
+      | MRO ep2   |
+      | TT020 ep4 |
+      | TT020 ep5 |
 
   # Evidence [OBSERVED]: spec note 11.9 records the official order of the last deletions as the
   #   mode, then the vfx object, then the stats object; the note names no row for it. That the
@@ -385,8 +391,8 @@ Feature: The pursuit as the game receives it
 
   # Evidence [OBSERVED, INFERRED]: OBSERVED - every official end row holds 13 to 15 host
   #   calls and none holds more; drag ep2's end row (row 50533) holds 15 and none of cop 2257's
-  #   leaving calls. INFERRED - that the calls beyond the 15th follow
-  #   in the next frames in unchanged order, from walks whose calls continue in the following
+  #   leaving calls. INFERRED - that fifteen is an upper bound; calls can span several
+  #   frames even below the bound. Examples of walks continuing in the following
   #   row (E1026 ep3 +29.600 and +29.701: the cop's pair and the racer's "left", then the timer
   #   stop and the racer's "entered"; MRO ep3 +298.508 and +298.607). Spec note 11.51 section 2,
   #   11.53 item 5. The host's queue itself is not traced.
@@ -394,8 +400,8 @@ Feature: The pursuit as the game receives it
   Scenario: No more than 15 host calls go to the client in one frame
     Given 17 calls of the pursuit are due in the same frame
     When the host sends that frame
-    Then the frame carries the first 15 of them
-    And the remaining 2 follow in the next frame, in the same order
+    Then the frame carries at most 15 calls
+    And at least 2 of those calls are absent from this frame
 
 # Not specified here, for want of exact evidence (spec note 7, 11.51 "What remains", 11.53):
 #   - in which frame the calls of one walk go when the frame is not full: the official host

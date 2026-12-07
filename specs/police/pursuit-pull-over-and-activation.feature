@@ -4,7 +4,7 @@
 #   "spec note" = research note "Pursuit specification - 2026-12-03" (section numbers given);
 #   "prompt listing" = the trace listings of the client's prompt update 0x14466cb40 and of its
 #   go-live routine 0x14466a8d0, kept with the police trace notes (rounds r5 and r8);
-#   client addresses are in the game client image (RVA = file offset + 0x140000000);
+#   addresses are virtual addresses in the game client image;
 #   EBX = installed game content; captures are named by their research names (drag ep1-ep4,
 #   E1026 ep1-ep4, Manu, MRO ep1-ep3, TT020 ep4-ep6), with the mode's number where two names could
 #   be confused; times are seconds from the pursuit's creation unless a capture clock is given;
@@ -19,8 +19,9 @@ Feature: Police pursuit - pull-over prompt and the chase going live
   A pursuit that starts at heat 0 or 1 is not live at first: the racer may still pull over. When
   the racer slows down the host shows the pull-over prompt. The chase goes live when the racer
   drives off after the prompt's least time, when a time limit runs out, or when a fine lifts the
-  heat above 1. A pursuit that starts above heat 1 is live from the start. Going live closes the
-  prompt and charges the "ignored the pull-over" offence.
+  heat above 1. Some recorded high-heat pursuits already carry the activation fine in their
+  creation snapshot. TT020 episode 5 receives it later. Going live closes the prompt and charges
+  the "ignored the pull-over" offence.
 
   Background:
     Given a pursuit of one racer
@@ -54,8 +55,9 @@ Feature: Police pursuit - pull-over prompt and the chase going live
       | 0    |
       | 1    |
 
-  # Evidence [TRACED, OBSERVED]: TRACED - a heat above SurrenderHeatLevelThreshold makes the mode live at
-  #   once, at its creation (BustingEnabled, read at 0x14466b42c). OBSERVED - E1026 ep3 (values
+  # Evidence [TRACED, OBSERVED]: TRACED - the mode tests the BustingEnabled property on the
+  #   activation path (0x14466b415 to 0x14466b42c). Its timing relative to creation serialization
+  #   is unresolved for TT020 ep5 (spec note 11.50). OBSERVED - E1026 ep3 (values
   #   [2, 0, 4], entries (0, 0), (16, 500), row 23014), MRO ep2 ([2, 0, 8], entries (0, 0),
   #   (11, 50), (16, 450), row 29293), TT020 ep4 ([5, 5, 7], (0, 450), (9, 50), row 152846) and
   #   TT020 ep6 ([5, 5, 7], (0, 385), (10, 115), row 157051): the creation snapshot already holds
@@ -63,21 +65,36 @@ Feature: Police pursuit - pull-over prompt and the chase going live
   #   Spec note 1.1, 1.3, 11.12. One official pursuit, TT020 ep5, does not follow this at the
   #   creation instant; it is in the list that closes this file.
   @PUR-ACT-NEW-002
-  Scenario: A pursuit created above heat 1 is live from the start
-    When a pursuit is created at heat 2
+  Scenario Outline: The recorded <episode> pursuit is live from the start
+    Given the recorded <episode> starting conditions
+    When the pursuit is created at heat <heat>
     Then the pursuit is live from its creation
     And the creation's list of fines already holds the "ignored the pull-over" entry (IgnoredSurrender)
     And the pull-over prompt is never shown in that pursuit
+
+    Examples:
+      | episode   | heat |
+      | E1026 ep3 | 2    |
+      | MRO ep2   | 2    |
+      | TT020 ep4 | 5    |
+      | TT020 ep6 | 5    |
 
   # Evidence [OBSERVED]: the go-live events of a pursuit created live are in a later row than its
   #   creation: E1026 ep3 +0.201; MRO ep2 +0.099 (row 29299, creation row 29293); TT020 ep4
   #   +0.101; TT020 ep6 +0.098. What sets the delay is not traced (spec note 11.47 "a
   #   created-active mode's one-frame delay"; 11.50 "[36] one send later").
   @PUR-ACT-NEW-003
-  Scenario: A pursuit created live sends its go-live events after the creation, not with it
-    When a pursuit is created at heat 2
-    Then the go-live events are not in the creation's row
-    And they are sent in a later row, at most 0.201 s after the creation
+  Scenario Outline: A pursuit created live receives its go-live events in a later row
+    Given the recorded pursuit <episode>
+    When that pursuit is created live
+    Then its go-live events appear in a later row
+
+    Examples:
+      | episode   |
+      | E1026 ep3 |
+      | MRO ep2   |
+      | TT020 ep4 |
+      | TT020 ep6 |
 
   # Evidence [TRACED, OBSERVED]: TRACED - the same test (BustingEnabled, 0x14466b42c) holds at any later
   #   fine: a total above the threshold's heat makes the mode live at once. OBSERVED - MRO ep1
@@ -368,8 +385,7 @@ Feature: Police pursuit - pull-over prompt and the chase going live
 # Not specified here, for want of exact evidence (spec note 1.3, 11.13, 11.47, 11.50, 11.53):
 #   - TT020 ep5 (mode 7108): created at heat 5 not live, with only (10, 95) in its snapshot; live at
 #     +0.197 with IgnoredSurrender +405 as a call and fields 10 false, 12 true. TT020 ep4 and ep6,
-#     also heat 5, are created live. What separates them is not traced, so PUR-ACT-NEW-002 has
-#     this one official exception and no rule for it;
+#     also heat 5, are created live. The condition that distinguishes them is not traced;
 #   - what sets the 0.098 to 0.201 s between a live creation and its go-live events (PUR-ACT-NEW-003
 #     states only what the four rows show);
 #   - which row carries what at going live: drag ep2 and MRO ep3 have the flags, the heat and the
@@ -392,6 +408,6 @@ Feature: Police pursuit - pull-over prompt and the chase going live
 #     of the IgnoredSurrender fine: the heat and fines features' (spec note 1.3, 1.4);
 #   - where the two squared speeds (+0x380, +0x384) are worked out from the installed mph values;
 #   - the timer that runs while waiting or prompting and fires an unresolved event (0x14466ca60,
-#     spec note 11.53 item 8);
+#     spec note 11.54 item 8);
 #   - whether the prompt clock is exactly the 32-bit sum of 1/30 s frame times (750 frames for
 #     25.0 s): the frame time is INFERRED, as in the sight feature.

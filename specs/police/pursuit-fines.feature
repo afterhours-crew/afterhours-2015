@@ -4,7 +4,7 @@
 #   "spec note" = research note "Pursuit specification - 2026-12-03" (section numbers given);
 #   "fines trace" = the police-r5 fines trace: the client listing of the fine tracker and its audit,
 #   which runs the traced arithmetic over every official fine (34 episodes, 1,198 fines, all fit);
-#   client addresses are in the game client image (RVA = file offset + 0x140000000);
+#   addresses are virtual addresses in the game client image;
 #   EBX = installed game content; captures are named by their research names (drag ep2/ep3/ep4,
 #   E1026 ep1/ep2/ep3, Manu ep2/ep3/ep4/ep6, MRO ep1/ep2/ep3, TT020 ep4/ep5, long ep2); "+" times are seconds from
 #   the pursuit's creation, other times are the capture's clock; rows are capture row numbers.
@@ -548,15 +548,14 @@ Feature: Police pursuit - fine amounts and the running total
   #   832.583, then 837.882, 842.884, 847.783, 852.682, 857.582, 862.682, 867.582, 872.583 (rows
   #   4.699 to 5.301 s apart in drag ep2, MRO ep2 and MRO ep3); TT020 ep4 +4.902. TRACED - the
   #   periodic time counter is set to 0 whenever fines are switched off (spec note 11.24).
-  #   INFERRED - the exact 5.0 s (EBX PeriodicFineTime) counted from the switch-on; the code that
-  #   sends the periodic fine is not traced. Spec note 1.5, 8, 9.
+  #   INFERRED - the zero-value fines follow the configured 5.0 s host interval. The official
+  #   send times below are observations; the trigger frame is not traced. Spec note 1.5, 8, 9.
   @PUR-FIN-PER-001
-  Scenario: A live chase is charged a periodic fine of 0 every 5.0 s
-    Given the pursuit is activated and stays out of cooldown
-    When 5.0 s have passed since the activation
-    Then a Periodic fine of 0 is told to the client
-    And another follows every 5.0 s
-    And the total does not change
+  Scenario: The active chase reports periodic zero fines
+    Given the recorded drag episode 2 chase activates at 832.583 s
+    When the pursuit stays active through 847.783 s
+    Then the client receives periodic fines of 0 at 837.882, 842.884 and 847.783 s
+    And these periodic fines add nothing to the total
 
   # Evidence [OBSERVED, TRACED]: OBSERVED - drag ep2: 8 periodic fines up to the cooldown at
   #   capture time 874.381, none in the cooldown, the re-spot at 875.883 and the next periodic fine
@@ -565,11 +564,10 @@ Feature: Police pursuit - fine amounts and the running total
   #   and the re-spot switches them on (spec note 11.24). Spec note 8.
   @PUR-FIN-PER-002
   Scenario: The periodic fine stops in a cooldown and starts over at the re-spot
-    Given the pursuit is active and its last periodic fine was 1.8 s ago
-    And the cooldown starts and a cop re-spots the racer 1.5 s later
-    When the chase goes on after the re-spot
-    Then no periodic fine is charged during the cooldown
-    And the next periodic fine is charged 5.0 s after the re-spot
+    Given the recorded drag episode 2 chase enters cooldown at 874.381 s
+    When a cop re-spots the racer at 875.883 s
+    Then the client has received no periodic fine during the cooldown
+    And the first periodic fine after the re-spot is recorded at 881.183 s
 
 # Not specified here, for want of exact evidence (spec note 1.5, 7, 11.13-11.18, 11.49, 11.53):
 #   - the code that raises the periodic fine, and whether its counter fires at or after 5.0 s: not

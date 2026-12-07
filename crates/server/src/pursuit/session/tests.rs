@@ -187,6 +187,11 @@ fn activation() -> Vec<Carrier> {
 /// Drag ep2 creation (row 41422): the illegalactivityplb, the mode with
 /// Chase {1, 401, false}, the snapshot `[1, 0, 4]` with (10, 1, 195) and
 /// the cop map [2257, 401], then the three plbs.
+// Spec: PUR-TRG-TRG-004 (partly: the cop is handed in; asserts the creation names cop 2257 and racer 401, not the content of the two lists nor the absence of other seen cops)
+// Spec: PUR-TRG-TRG-007 (partly: the fines are handed in and asserted as sent; one entry only)
+// Spec: PUR-WIRE-NEW-001 (partly: the four creations are asserted as one list of messages; that they reach the client in one frame is not asserted (the message times are dropped))
+// Spec: PUR-WIRE-NEW-002 (partly: the racer, the cop, the chase flag and the heat are asserted; the Chase value 1, the CopMap and the visibility map are not)
+// Spec: PUR-WIRE-NEW-003 (partly: only the row heat 1, range 0 to 4)
 #[test]
 fn creation_sends_the_plb_the_mode_and_its_three_plbs() {
     let (session, carriers) = start(
@@ -221,6 +226,9 @@ fn creation_sends_the_plb_the_mode_and_its_three_plbs() {
 /// 12 true, `[60, 61, 63, 64]`, field 16 = 2, then the IgnoredSurrender
 /// top-up (row 41891). The ObjectSmash at +3.081 is fined here (the
 /// official host did not: research §11.2, unexplained).
+// Spec: PUR-ACT-ROW-002
+// Spec: PUR-ACT-ROW-003 (partly: one IgnoredSurrender fine in the go-live frame is asserted exactly, but from a total of 295 (205), not the scenario's 420 -> 80, and the go-live is fed in, not reached from a prompt)
+// Spec: PUR-HEAT-LVL-006 (partly: checks the order but starts the top-up at 295 with a fine of 205, not 420 and 80)
 #[test]
 fn activation_sends_the_official_row_then_the_top_up() {
     let (mut s, _) = start(
@@ -278,6 +286,10 @@ fn activation_sends_the_official_row_then_the_top_up() {
 
 /// Drag ep2's first cooldown and re-spot (official [47, 48, 50] at 50.700,
 /// [54, 56, 57] at 52.202) from the client's visibility reports.
+// Spec: PUR-WIRE-LST-001 (partly: only the cooldown and the re-spot rows of the table)
+// Spec: PUR-WIRE-LST-002 (partly: one cop and the racer, not two cops)
+// Spec: PUR-WIRE-TMR-001
+// Spec: PUR-WIRE-TMR-003 (partly: only the re-spot row of the table)
 // Spec: PUR-COOL-008
 // Spec: PUR-SPOT-012
 #[test]
@@ -371,6 +383,7 @@ fn two_cop_inputs(respotter: u16) -> Vec<(f64, ClientInput)> {
 /// (Manu row 41024 `[355, 671]`, two `[3]`s). On the old rule (no join
 /// outside spotted and active) the join sends nothing and 3000's reports
 /// are ignored.
+// Spec: PUR-WIRE-JOIN-002
 // Spec: PUR-VIS-008
 #[test]
 fn a_cop_joining_in_the_cooldown_is_on_the_respots_cop_map() {
@@ -653,6 +666,9 @@ fn walk_driven_frames_run_one_host_frame_per_walk() {
 /// row 24220, 1214 2.9 s into the cooldown: `18 m1`, `14 m0`, `0 m3`, `46
 /// m1`, field 14 `1`), and the re-spot leaves it off the CopMap. The old
 /// code chased nothing in a cooldown.
+// Spec: PUR-COP-DROP-015
+// Spec: PUR-COP-OUT-002 (partly: the count of 1 is asserted for a drop during a cooldown, not during the live chase.)
+// Spec: PUR-WIRE-DROP-001 (partly: only the cooldown list row of the table)
 // Spec: PUR-SPOT-014
 #[test]
 fn the_chase_interface_drops_a_hidden_cop_in_the_cooldown() {
@@ -743,6 +759,13 @@ fn every_official_respot_shows_the_cop_map_its_cooldown_hid() {
 /// the mode, vfx and stats deleted on the client's GameModeRoot s0 m0
 /// (official 32.841, deleted 33.002). The result goes out once, in the
 /// outcome's frame.
+// Spec: PUR-RES-SCO-001 (partly: only the escaped row (score 3) is asserted here.)
+// Spec: PUR-WIRE-END-001
+// Spec: PUR-WIRE-END-002 (partly: that no second 'pursuit ended' message is sent in another frame of the pursuit is not asserted)
+// Spec: PUR-WIRE-END-005 (partly: asserts the reply and deletion in the constructed TT020 ep4 escape; the other recorded episodes and absence of an earlier reply are not checked)
+// Spec: PUR-WIRE-END-006
+// Spec: PUR-WIRE-LST-001 (partly: only the escape row of the table)
+// Spec: PUR-WIRE-TMR-003 (partly: only the escape row of the table)
 // Spec: PUR-END-001 (partly: no test asserts the escape exactly one timer length after the cooldown's start; both allow 0.1 to 0.3 s around a capture row time, which is not the host's time.)
 // Spec: PUR-END-002 (partly: 3.6 s exactly is not asserted (0.11 s allowed).)
 // Spec: PUR-END-004
@@ -848,9 +871,15 @@ fn escape_sends_code_3_the_end_row_and_deletes_on_the_client_call() {
     assert_eq!(results[0].score(ScoreTag::PursuitResult), Some(3));
 }
 
-/// E1026 ep4 (mode 1692): the client's surrender event (+2.118) ends the
+/// E1026 ep4 (mode 3059): the client's surrender event (+2.118) ends the
 /// pursuit with code 2 (official +2.297), the end row 1.0 s later, the
 /// mode deleted on the client call (+3.318).
+// Spec: PUR-RES-SCO-001 (partly: only the surrendered row (score 2) is asserted here.)
+// Spec: PUR-SUR-END-003
+// Spec: PUR-SUR-REQ-001 (partly: only a heat 1 pursuit (fine 115); the heat 0 row is not run.)
+// Spec: PUR-SUR-REQ-005 (partly: the code 2 is allowed anywhere within 0.3 s of the capture's row time, not pinned to the frame that takes the request.)
+// Spec: PUR-SUR-ROW-001 (partly: the prompt's closing is not asserted: the prompt was never open in this test.)
+// Spec: PUR-WIRE-LST-001 (partly: only the surrender row of the table)
 #[test]
 fn surrender_request_sends_code_2_and_deletes_on_the_client_call() {
     let (mut s, _) = start(
@@ -908,6 +937,15 @@ fn surrender_request_sends_code_2_and_deletes_on_the_client_call() {
 /// the end row on the client's completion of the sequence (official 41.539;
 /// the plb deleted at 41.696, police-r10 decision 6), the withdrawal
 /// `min(total, balance)`, the mode deleted on the client call (+41.744).
+// Spec: PUR-BST-END-001 (partly: asserts the deletions (offence tracker, lock, result) and the racer's list moves on the completion; the removal of the racer's handbrake order is not asserted.)
+// Spec: PUR-BST-END-002 (partly: checks removal on client request, without asserting a 0.153 s interval between recorded rows)
+// Spec: PUR-BST-OUT-003
+// Spec: PUR-BST-SEQ-001 (partly: the bust is put to the session directly with balance 104732 and the pursuit's own total; neither example row's pair is asserted as such.)
+// Spec: PUR-BST-SEQ-002 (partly: allows 0.11 s around the official row times (35.502, 41.497) instead of 6.0 s and 12.0 s after the bust.)
+// Spec: PUR-BST-SEQ-003 (partly: checks the stop, list moves and count on the session carriers, without inspecting the delivered state on the client)
+// Spec: PUR-WIRE-CNT-001 (partly: only the number 0 at the cop's release; that the update carries neither a participant nor a flag is not asserted here)
+// Spec: PUR-WIRE-END-004
+// Spec: PUR-WIRE-LST-001 (partly: only the bust row of the table)
 #[test]
 fn bust_sends_the_result_sequence_and_the_withdrawal() {
     let (mut s, _) = start(
@@ -1063,10 +1101,15 @@ fn inputs_map_to_reports_or_are_refused_singly() {
 }
 
 /// lane-wire: a surrender after the prompt closes it (field 9 false) and
-/// hides the CopMap with field 10 false in the code-2 row (E1026 ep4 row
-/// 15443 +2.297: `CopMap []`, 9 false, 10 false; drag 2091 row 39829),
+/// hides the CopMap with field 10 false (E1026 ep4 row 30173, +2.297,
+/// with code 2; drag 2091 row 39829, one update before code 2),
 /// and the walk moves both participants into the surrendered list (`1
 /// m1`, `29 m0`). The old code sent field 10 alone.
+// Spec: PUR-ACT-PRM-001 (partly: the prompt message (flag true) at 10 mph is asserted; the frame it is shown in and the earliest go-live time are not)
+// Spec: PUR-SUR-REQ-001 (partly: only a heat 0 pursuit, with a fine total of 0 rather than 50; the heat 1 row is not run.)
+// Spec: PUR-SUR-REQ-005 (partly: the frame taking the request emits code 2; it does not separate handling from the first subsequent update)
+// Spec: PUR-SUR-ROW-001
+// Spec: PUR-SUR-ROW-005
 #[test]
 fn a_surrender_after_the_prompt_closes_it_and_hides_the_cop_map() {
     let prompt = crate::pursuit::tests::prompt_rules();
@@ -1127,6 +1170,8 @@ fn a_surrender_after_the_prompt_closes_it_and_hides_the_cop_map() {
 /// prompt: a racer that never slows below 20 mph at the 25 s cap (drag ep3:
 /// exactly 25.000 s), with `[36]`, the heat and the IgnoredSurrender top-up;
 /// an active, surrendered or deleted pursuit takes nothing from it.
+// Spec: PUR-ACT-CAP-001
+// Spec: PUR-ACT-CLK-002 (partly: asserts no prompt message after slowing to 0 mph; the pursuit state is read before slowing only)
 #[test]
 fn the_traced_prompt_activates_a_racer_that_never_stops() {
     let prompt = crate::pursuit::tests::prompt_rules();
@@ -1198,6 +1243,14 @@ fn the_traced_prompt_activates_a_racer_that_never_stops() {
 /// in the same row (row 75580), with no CopJoin fine at heat 2 (CopLimit
 /// 1, one cop chasing); a second report changes nothing. At heat 1 (the
 /// spotted pursuit) the join path refuses (TRACED 0x144635e6a).
+// Spec: PUR-COP-FINE-001 (partly: only the heat 2 row, and only that the fine is not marked due (a flag); no charge is read.)
+// Spec: PUR-COP-JOIN-001 (partly: asserts the chase membership and emitted CopMap after a direct session join; the client sighting is not processed)
+// Spec: PUR-COP-JOIN-002 (partly: asserts heat 1 rejects a direct session join and sends no CopMap; the client sighting is not processed)
+// Spec: PUR-COP-JOIN-004 (partly: asserts that the second report sends nothing; the chasing cops are not read again after it.)
+// Spec: PUR-COP-JOIN-005
+// Spec: PUR-COP-JOIN-006
+// Spec: PUR-WIRE-CNT-001 (partly: only the number 2 at the join; that the update carries neither a participant nor a flag is not asserted here)
+// Spec: PUR-WIRE-JOIN-001
 // Spec: PUR-VIS-001 (partly: the map's state after the add (state 0) is not asserted by any test.)
 #[test]
 fn a_sighting_in_the_pursuit_joins_its_cop_to_the_cop_map() {
@@ -1235,6 +1288,9 @@ fn a_sighting_in_the_pursuit_joins_its_cop_to_the_cop_map() {
 /// (CopLimit 2) a join with one cop chasing owes it (5698 at +171.193 row
 /// 83387, `CopJoin+50` in the join's row), a join with two does not (6586
 /// at +210.697 row 85406).
+// Spec: PUR-COP-FINE-001 (partly: only the two heat 4 rows, and only that the fine is marked due or not (a flag); the charge of 50 is not read.)
+// Spec: PUR-COP-JOIN-005 (partly: asserts the join messages and chase event at heat 4; the heat 2 setup is covered by a different test)
+// Spec: PUR-COP-JOIN-006 (partly: asserts the count of two at heat 4; the heat 2 setup is covered by a different test)
 #[test]
 fn a_join_below_the_cop_limit_owes_the_cop_join_fine() {
     let (mut s, _) = start(401, 4046, range(0, 4), &[(Action::CopSmash, 150)], None);
@@ -1268,6 +1324,15 @@ fn a_join_below_the_cop_limit_owes_the_cop_join_fine() {
 /// lost the racer before the drop; a near cop that never reported would
 /// keep the hidden time full, `host` docs): the cooldown follows
 /// `TimeHiddenUntilCooldown` later (41 frames of 0.1 s in f32).
+// Spec: PUR-COP-DROP-003
+// Spec: PUR-COP-EXC-002 (partly: the working-out is seen only through the drop 2.0 s after the join on a 0.1 s grid; the excess list is not read before or at it.)
+// Spec: PUR-COP-EXC-006 (partly: asserts the first changed CopMap at two seconds; the excess list is not read)
+// Spec: PUR-COP-OUT-001
+// Spec: PUR-COP-OUT-002
+// Spec: PUR-COP-OUT-003 (partly: asserts the dropped cop cannot rejoin through a direct session join and sends nothing; no client sighting is dispatched)
+// Spec: PUR-WIRE-CNT-001 (partly: only the number 1 at the drop; that the update carries neither a participant nor a flag is not asserted here)
+// Spec: PUR-WIRE-DROP-001 (partly: only the chase list row of the table)
+// Spec: PUR-WIRE-DROP-002 (partly: asserts the final-list removal at the car removal and checks the drop frame; it does not search for an earlier removal in the intervening frames)
 // Spec: PUR-VIS-005
 #[test]
 fn the_chase_interface_drops_the_excess_cop_and_the_hidden_time_starts() {
@@ -1351,6 +1416,8 @@ fn the_chase_interface_drops_the_excess_cop_and_the_hidden_time_starts() {
 /// The chasing cops' distances set the uplift of the next fines (TRACED
 /// 0x144605cf0): with 4046 at 3 m and 4355 at 12 m, a CopSmash of 150 is
 /// charged 190 (m = 1.25); out of reach again, 150.
+// Spec: PUR-FIN-UPL-002 (partly: only the CopSmash row with a cop at 12 m (190))
+// Spec: PUR-FIN-UPL-007 (partly: the far cop is at 120 m, not 40 m)
 #[test]
 fn the_chasing_cops_distances_uplift_the_fines() {
     let (mut s, _) = start(
@@ -1389,6 +1456,10 @@ fn the_chasing_cops_distances_uplift_the_fines() {
 /// (code 1, `[22]`, the result sequence) with the withdrawal of the total
 /// from the balance. A cop that is not chasing never busts, and a spotted
 /// pursuit has no meter.
+// Spec: PUR-BST-MBR-005 (partly: asserts that no busting-started and no outcome event goes out in 6 s; the meter's value is not read.)
+// Spec: PUR-BST-MTR-004
+// Spec: PUR-BST-OUT-001 (partly: asserts the outcome within 0.06 s of 3.95 s after the start, not in the frame that fills the meter.)
+// Spec: PUR-BST-OUT-002 (partly: 0.1 s frames and a window of 0.06 s around 3.95 s, not 4.0 s.)
 #[test]
 fn the_busting_meter_starts_with_16_and_busts_a_stopped_racer() {
     let (mut s, _) = start(
@@ -1450,6 +1521,10 @@ fn walks_of(from_ms: u64, to_ms: u64) -> Vec<f64> {
 /// busting cop, the bust on the walk the f32 sum of `0.25 * (1/30)` per
 /// walk reaches 1. The old code ran it per 50 ms tick at the tick's time
 /// (`[16]` at 3.0, a tick time, not a walk's).
+// Spec: PUR-BST-MTR-003 (partly: checks the update of the final bust on uniform walks; does not inspect the intermediate meter or vary the supplied duration)
+// Spec: PUR-BST-MTR-004
+// Spec: PUR-BST-OUT-001 (partly: checks the time of the code-1 event against a calculated meter; the actual meter is not read)
+// Spec: PUR-BST-OUT-002 (partly: the expected walk is worked out in the test with the code's own sum; 4.0 s is not asserted.)
 #[test]
 fn the_busting_meter_runs_on_the_walks_with_the_walks_dt() {
     let (mut s, _) = start(
@@ -1534,7 +1609,8 @@ fn cooled_on_walks(until: f64) -> (Session, Vec<(f64, ClientInput)>, u64) {
 /// charged (the old order, every walk first and the fines at the tick's
 /// time, lost it to the cooldown's disabled fines), one raised on the walk
 /// after is not.
-// Spec: PUR-COOL-010
+// Spec: PUR-FIN-GATE-005
+// Spec: PUR-COOL-010 (partly: checks the fine messages at the changeover, without reading the total)
 #[test]
 fn a_fine_raised_on_a_walk_before_the_cooldown_in_the_same_tick_is_charged() {
     let mut hidden = 4.0_f32;
@@ -1583,7 +1659,7 @@ fn a_fine_raised_on_a_walk_before_the_cooldown_in_the_same_tick_is_charged() {
 /// fine raised on a walk before the re-spot's is not charged and one
 /// raised after it is, in the same tick; the re-spot's own Spotted fine
 /// goes through the limiter on its walk (0x14466d4b6).
-// Spec: PUR-SPOT-011
+// Spec: PUR-SPOT-011 (partly: checks the fine kind and the re-spot frame without asserting the amount charged)
 #[test]
 fn a_fine_raised_in_the_cooldown_before_the_respot_in_the_same_tick_is_not_charged() {
     let run = |fines: &dyn Fn(f64) -> Vec<(f64, Action, i32)>, respot_walk: Option<u64>| {
@@ -1667,6 +1743,8 @@ fn a_fine_raised_in_the_cooldown_before_the_respot_in_the_same_tick_is_not_charg
 /// official order, the pursued at its official place. Without the order
 /// (ascending ID, CONSTRUCTED) only drag ep2's and MRO ep2's walks come
 /// out in the official order.
+// Spec: PUR-WIRE-LST-003 (partly: asserts nothing when AFTERHOURS_POLICE_FIXTURES is not set; each official walk is run on a fresh session, not three walks of one pursuit)
+// Spec: PUR-WIRE-LST-004 (partly: asserts nothing when AFTERHOURS_POLICE_FIXTURES is not set)
 #[test]
 fn the_walk_reproduces_every_official_milestone_walk_on_its_fitted_order() {
     let Some(dir) = std::env::var_os("AFTERHOURS_POLICE_FIXTURES").map(std::path::PathBuf::from)

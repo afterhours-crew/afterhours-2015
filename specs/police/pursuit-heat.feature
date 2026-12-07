@@ -2,15 +2,14 @@
 #
 # Sources named in the evidence comments (all in the private research workspace):
 #   "spec note" = research note "Pursuit specification - 2026-12-03" (section numbers given);
-#   client addresses are in the game client image (RVA = file offset + 0x140000000);
+#   client addresses are virtual addresses in the game client image;
 #   EBX = installed game content; captures are named by their research names
 #   (drag ep2/ep3/ep4, E1026 ep3/ep4, Manu, MRO ep2/ep3, medium-long); times are seconds from
 #   the pursuit's creation unless a capture clock is given; rows are capture row numbers.
 # TRACED in this file means the spec note records the behaviour as traced in the client; the
 # draft's author read the note and its trace scripts, not the disassembly.
 # "Total" is the pursuit's fine total: the fines carried into its creation plus every fine charged
-# since. The totals named with a row are the official fines added up to and including that row
-# (the conformance fixtures of the same episodes hold every fine).
+# since. The totals named with a row are the official fines added up to and including that row.
 # The heat is the number the pursuit mode carries as its CopFineTracker value (field 16) and as the
 # first of the creation's three values [heat, minimum, maximum].
 
@@ -109,19 +108,16 @@ Feature: Police pursuit - heat level
       | 14000   | 8    |
       | 17000   | 9    |
       | 25000   | 10   |
-      | 1000000 | 11   |
 
   # Evidence [OBSERVED]: MRO ep3 (range 0 to 8): created at heat 0 with a total of 50 (row
   #   127205); field 16 goes to 2 at +7.200 (row 127600) and the one fine that takes the total
   #   from 50 to 500 (IgnoredSurrender, 450) is at +7.299; the episode's field 16 values are
   #   0, 2, 3, 4, 5, 6, with no 1. Spec note 1.3, 1.4.
   @PUR-HEAT-LVL-004
-  Scenario: A fine that passes two thresholds raises the heat by two
-    Given the heat range is 0 to 8
-    And the pursuit's total is 50 and its heat is 0
-    When one fine of 450 brings the total to 500
-    Then the heat is 2
-    And the client is never told a heat of 1
+  Scenario: Going live at a total of 50 can take the heat from 0 to 2 without reporting heat 1
+    Given the heat range is 0 to 8 and the pursuit starts at heat 0 with fines of 50
+    When the pursuit goes live after the ignored pull-over
+    Then the next heat reported is 2 with no intervening heat of 1
 
   # Evidence [OBSERVED]: each of the nine official heat changes of PUR-HEAT-LVL-002 is in the
   #   capture row of the fine that takes the total past the threshold (drag ep2 row 47197: field
@@ -133,35 +129,35 @@ Feature: Police pursuit - heat level
     Given the heat range is 0 to 8
     And the pursuit's total is 7870 and its heat is 5
     When a fine of 300 brings the total to 8170
-    Then the client is told the heat 6 in the same frame as that fine
+    Then the client is told the heat 6 in the same capture row as that fine
 
-  # Evidence [TRACED, OBSERVED]: TRACED - the fine tracker's add gives a pursuit's first
-  #   IgnoredSurrender or Racing fine the amount max(0, 500 - total), 500 being the second
-  #   threshold (0x14460100d-0x144601031; spec note 11.12), so that fine leaves the total at 500,
-  #   which is heat 2. OBSERVED - the four official chases that went live after an ignored
+  # Evidence [TRACED, OBSERVED, INFERRED]: TRACED - the fine tracker's add gives the first fine of each
+  #   of the actions IgnoredSurrender and Racing the amount max(0, 500 - total), 500 being the second
+  #   threshold (fines trace, fineAdd 0x14460100d-0x144601031; spec note 11.12).
+  #   INFERRED - the total and heat correspond at 500. The rows do not establish that the fine
+  #   triggers the heat change: spec note 1.3 describes activation raising the heat first. OBSERVED - the four official chases that went live after an ignored
   #   pull-over: drag ep2 420 + 80 (field 16 = 2 at +8.902, row 41887; the fine's call at +9.003,
   #   row 41891); MRO ep3 50 + 450 (+7.200, row 127600; the fine at +7.299); drag ep3 215 + 285
   #   (both at +25.000); drag ep4 375 + 125 (both at +8.103, 0.193 s before the row that makes the
   #   chase live). The heat 2 is never later than the fine; in two of the four it is one capture
   #   row (0.099 and 0.101 s) earlier. Spec note 1.3, 1.4.
   @PUR-HEAT-LVL-006
-  Scenario: The top-up fine of a chase going live brings the heat to 2
+  Scenario: An ignored pull-over at a total of 420 reports heat 2 by the top-up to 500
     Given the heat range is 0 to 4
     And the pursuit's total is 420 and its heat is 1
-    When the pursuit's first IgnoredSurrender fine is charged, the top-up of 80 that brings the total to 500
-    Then the heat is 2
-    And the client is told the heat 2 no later than it is told that fine
+    When activation charges the first IgnoredSurrender fine of 80
+    Then the client has been told heat 2 by the time it receives the fine
 
   # Evidence [OBSERVED]: no decoded episode has a field 16 value lower than the one before it.
-  #   Drag ep2: heat 2 from +8.902; cooldown row at +50.700 (row 44062) and re-spot at +52.202
+  #   Drag ep2: heat 2 from +8.902; cooldown row at +50.700 (row 44066) and re-spot at +52.202
   #   (rows 44145, 44151) with no field 16 change; the next change is 3 at +110.300. Drag ep4:
   #   heat 4 from +162.792 to its end at +1365, through five re-spots and six cooldowns.
   #   Spec note 1.9, 11.1.
   @PUR-HEAT-LVL-007
   Scenario: The heat is kept through a cooldown and a re-spot
     Given the heat range is 0 to 4
-    And the pursuit's heat is 2
-    When the cooldown starts and the pursuit is re-spotted 1.5 s later
+    And its heat is 2 and its total is 750
+    When the cooldown starts and the pursuit is re-spotted with a Spotted fine of 100, below the next threshold of 1500
     Then the heat is still 2
     And the client is told no heat change at the cooldown's start or at the re-spot
 
@@ -177,12 +173,20 @@ Feature: Police pursuit - heat level
     Then the new pursuit's heat at creation is 0
     And its total is 50
 
+  # Evidence [OBSERVED]: spec note 1.3, MRO ep1, row 26970. The Racing fine adds
+  #   345 to 155 when the chase goes live; the activation reports heat 2.
+  @PUR-HEAT-LVL-009
+  Scenario: A Racing activation with 155 in fines reports heat 2
+    Given a free-roam pursuit with a fine total of 155
+    When the chase goes live with a Racing fine of 345
+    Then the reported heat is 2
+
   # ----------------------------------------------------------------------------------------------
   # The highest heat
   # ----------------------------------------------------------------------------------------------
 
   # Evidence [OBSERVED, TRACED]: OBSERVED - drag ep4 (creation values [1, 0, 4]): field 16 goes
-  #   1, 2, 3, 4 (4 at +162.792, total 3020) and never changes again, while 662 fine calls take
+  #   1, 2, 3, 4 (4 at +162.792, total 3020) and never changes again, while 581 further fine calls take
   #   the total to 23040, which is nine thresholds; its last cooldown lasts 15.0 s, the length
   #   of heat 4's visual heat 2. TRACED - the mode takes its range once, at its heat set-up
   #   (0x144601af0, range getter 0x14462dd20 at 0x144601bab), and keeps a cap from the heat table
@@ -264,8 +268,8 @@ Feature: Police pursuit - heat level
   @PUR-HEAT-COP-001
   Scenario Outline: The heat sets how many cops may chase
     Given the pursuit's heat is <heat>
-    When the host reads the pursuit's cop limit
-    Then the cop limit is <limit>
+    When the pursuit decides whether a chasing cop is in excess
+    Then it uses a limit of <limit> chasing cops
 
     Examples:
       | heat | limit |
@@ -282,8 +286,8 @@ Feature: Police pursuit - heat level
   @PUR-HEAT-COP-002
   Scenario Outline: The cop limit at the other heats follows the installed list
     Given the pursuit's heat is <heat>
-    When the host reads the pursuit's cop limit
-    Then the cop limit is <limit>
+    When the pursuit decides whether a chasing cop is in excess
+    Then it uses a limit of <limit> chasing cops
 
     Examples:
       | heat | limit |
@@ -304,10 +308,10 @@ Feature: Police pursuit - heat level
   #   5000 "heat 3", and the era of the highest heat 4 "ceiling heat level 2". How the client
   #   reads the list is not traced. Spec note 1.4, 1.9, 3.
   @PUR-HEAT-VIS-001
-  Scenario Outline: The level the player is shown is the heat's visual heat
+  Scenario Outline: The cooldown uses the visual heat associated with the pursuit's heat
     Given the pursuit's heat is <heat>
-    When the host reads the pursuit's visual heat
-    Then the visual heat is <visual>
+    When the cooldown length is determined for that heat
+    Then the visual heat used to choose the cooldown length is <visual>
 
     Examples:
       | heat | visual |
@@ -323,8 +327,8 @@ Feature: Police pursuit - heat level
   @PUR-HEAT-VIS-002
   Scenario Outline: The visual heat at the other heats follows the installed list
     Given the pursuit's heat is <heat>
-    When the host reads the pursuit's visual heat
-    Then the visual heat is <visual>
+    When looking up the installed visual heat for that heat
+    Then the installed visual heat is <visual>
 
     Examples:
       | heat | visual |

@@ -281,6 +281,7 @@ mod tests {
     /// entries of at most `CHUNKS_PER_FRAME` calls, in order, the deletions
     /// with the last one, and every entry is admitted by the session (the
     /// lane-wire run-w1 re-spot: 17 calls in one entry closed the world).
+    // Spec: PUR-WIRE-CAP-001 (partly: asserts 15 calls in the first admitted entry and the remaining two in the second; the test does not send the frames to a client)
     #[test]
     fn calls_past_one_frame_split_into_admitted_entries() {
         use nfs_world::logic::{EntityRef, Events, Fire};

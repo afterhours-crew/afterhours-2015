@@ -7,7 +7,7 @@
 #   Racing and Hooning inputs;
 #   "speed fit" = the police-r5 fines trace's replay of the traced speed rule on the official
 #   racer's speeds (its results list); "E904" = the research record of the road query's branches;
-#   client addresses are in the game client image (RVA = file offset + 0x140000000);
+#   addresses are virtual addresses in the game client image;
 #   EBX = installed game content; "#34" and the like are object numbers in the EBX of
 #   gameplay/cops/illegalactivityplb; captures are named by their research names (drag ep1 to
 #   ep4, E1026 ep1/ep3, Manu, MRO ep1/ep2/ep3, TT020 ep4/ep5/ep6); capture times are the
@@ -27,7 +27,7 @@ Feature: Police pursuit - offences the police fine
   Background:
     Given a racer with its offence logic (illegalactivityplb), which exists from the first sighting by a cop and through the pursuit
     And "raised" means: the offence is handed to the racer's fine limiter, once per raising
-    And "a host update" is one update of the offence logic's queries, which advances their times by exactly 1/30 s
+    And the offence queries in these scenarios run at an interval of one host update, using the fixed 32-bit delta of 1/30 s
     And "a rested road query" is a road query with no speed offence in the last 10.0 s, its counted times at 0 and its immediate check off
     And these installed values of the road query: speed limit 70 mph (SpeedLimitOverride), speeding time 0.25 s (SpeedingMinTime), speeding margin 0 mph (SpeedingOverLimit), excessive margin 30 mph (ExcessiveSpeedingOverLimit), speed pause 10.0 s (SpeedingDebounceTime), road distance 10 m (MaxDistToSegment), wrong-way begin 75 m (WrongWayBeginDistance), wrong-way end 30 m (WrongWayEndDistance), wrong-way speed 20 mph (WrongWayMinSpeed)
     And these installed values of the other chains: wrong-way stopwatch 2.0 s, racing poll 0.5 s, drift, donut and burnout delays 2.0 s, donut time 6.0 s, burnout time 2.5 s
@@ -69,9 +69,10 @@ Feature: Police pursuit - offences the police fine
   #   update pass is not traced, spec note 11.53).
   @PUR-OFF-GEN-002
   Scenario: A query's times advance by 1/30 s per update, whatever the frame took
-    Given the racer has been above the speed limit for 0.100 s of counted time
+    Given the road query runs at an interval of one update
+    And the racer has been above the speed limit for 0.100 s of counted time
     When one host update runs in a frame that took 0.050 s
-    Then the counted time above the limit is 0.133 s
+    Then the counted time advances by 1/30 s (approximately 0.133 s in total)
 
   # ----------------------------------------------------------------------------------------------
   # Speed: Speeding, ExcessiveSpeeding and ObeyingSpeedLimit (road query #34)
@@ -420,11 +421,11 @@ Feature: Police pursuit - offences the police fine
   #   reading of the EBX (the logic's enable drives CompareBool #6 directly) and why the client
   #   does not raise there is not traced. Spec note 11.16, 11.17.
   @PUR-OFF-RACE-003
-  Scenario: The first Racing comes 0.5 s after the offence logic is created, not at its creation
+  Scenario: The first Racing offence is raised on the first poll after creation
     Given the racer is racing in an event
     When a cop's first sighting creates the racer's offence logic
     Then Racing is not raised at the creation
-    And Racing is raised 0.5 s after it
+    And Racing is raised when the 0.5 s delay first polls the racing state
 
   # Evidence [TRACED, OBSERVED]: TRACED - EBX: Delay #11's Out goes to CompareBool #6's In, and
   #   both of its results go to the Delay's In, so the poll repeats for as long as the logic
@@ -595,14 +596,13 @@ Feature: Police pursuit - offences the police fine
   #   (0.08 to 0.54 s, median 0.16), call 8 before 36 of 36 VehicleCollision fines, call 1 before
   #   60 of 60 ObjectSmash fines (spec note 11.2); call 2 (ten of ten read as selector 2, method
   #   0) before drag ep4's five VehicleNearMiss fines, by 0.158, 0.130, 0.300, 0.099 and 0.129 s
-  #   (spec note 11.24, 11.25). INFERRED - that the call is what raises the offence, and in the
-  #   host frame after it: the step from the client's call to the query's server event is not
-  #   traced (spec note 11.15).
+  #   (spec note 11.24, 11.25). INFERRED - that the call raises the corresponding offence. The host's
+  #   receipt time and the step from that call to the server event are not traced (spec note 11.15).
   @PUR-OFF-RPT-001
   Scenario Outline: A <report> report from the racer's game is raised as <offence>
     Given the racer is pursued and the chase is on
     When the racer's game reports a <report> on the offence logic (call <call>)
-    Then <offence> is raised in the next host frame
+    Then the host raises <offence> for that racer
 
     Examples:
       | report                         | call | offence          |
@@ -611,14 +611,14 @@ Feature: Police pursuit - offences the police fine
       | smashed object                 | 1    | ObjectSmash      |
       | near miss                      | 2    | VehicleNearMiss  |
 
-  # Evidence [OBSERVED]: over the nine official fixtures 141 reports are fined and no CopSmash,
-  #   VehicleCollision, ObjectSmash or VehicleNearMiss fine comes without a report before it
-  #   (spec note 11.2).
+  # Evidence [OBSERVED]: in the nine official fixtures the collision and near-miss fines have a
+  #   corresponding report before them (spec note 11.2; near-miss selector in 11.24 and 11.25).
+  #   The recordings show charged fines, not internal offences that were refused.
   @PUR-OFF-RPT-002
-  Scenario: Without a report the host raises no collision or near-miss offence
-    Given the racer is pursued and its game sends no report on the offence logic
-    When the racer drives among cops and traffic for 60 s
-    Then no CopSmash, VehicleCollision, ObjectSmash or VehicleNearMiss is raised
+  Scenario: Each recorded collision or near-miss fine follows a matching report
+    Given the nine recorded pursuit fixtures used for the fine comparison
+    When a CopSmash, VehicleCollision, ObjectSmash or VehicleNearMiss fine is charged
+    Then a matching client report precedes the fine
 
 # Not specified here, for want of exact evidence (spec note 11.15, 11.39, 11.43, 11.48, 11.53):
 #   - which of the racer's reported positions and speeds the host holds on each update (the

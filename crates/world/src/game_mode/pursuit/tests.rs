@@ -90,6 +90,9 @@ fn initial(creation: &Creation) -> &[Initial] {
     creation.body.initial.as_deref().unwrap()
 }
 
+// Spec: PUR-WIRE-NEW-002 (partly: the values are handed in by the test and shown to encode to the official creation; that the server's creation carries them is not asserted)
+// Spec: PUR-WIRE-NEW-003 (partly: only the row heat 1, range 0 to 4, handed in by the test)
+// Spec: PUR-WIRE-NEW-004 (partly: the chase list's first value is handed in by the test; that the server sends no list message at the creation is not asserted)
 #[test]
 fn the_escape_mode_creation_is_the_official_one_bit_for_bit() {
     let asset = asset(3399, 0);

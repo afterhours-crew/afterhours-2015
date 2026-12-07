@@ -15,9 +15,8 @@
 
 Feature: Police pursuit - cops joining and dropping out of a chase
   A cop that sights a racer who is already being pursued joins the chase. While the chase has
-  fewer cops than its heat allows, each extra cop costs the racer a fine. The host keeps the
-  chase from growing past what the heat allows: every 2.0 s it marks the farthest surplus cops as
-  "excess", and every frame it drops cops that have fallen too far behind. A cop the chase holds
+  fewer cops than its heat allows, each extra cop costs the racer a fine. The number of cops may exceed that limit. The host periodically marks
+  the farthest surplus cops as "excess", and every frame it checks which cops to drop. A cop the chase holds
   keeps its car however far away it is, until the chase drops it.
 
   Background:
@@ -32,6 +31,7 @@ Feature: Police pursuit - cops joining and dropping out of a chase
     And "the keep radius" is the distance beyond which a kept cop is dropped
     And "a hold" is the pursuit's claim on a cop, which keeps that cop's car in the world
     And every distance is the cop's distance from the racer
+    And the mode permits joins and distance-based drops unless the scenario states otherwise
 
   # ----------------------------------------------------------------------------------------------
   # Joining
@@ -62,11 +62,11 @@ Feature: Police pursuit - cops joining and dropping out of a chase
     And no CopMap is sent
 
   # Evidence [TRACED]: the join function tests the heat (0x144635e6a) and one flag (0x144635e78),
-  #   not the pursuit's state. Spec note 11.18 (correcting 11.17). E1026 ep3 was created at heat 2
-  #   and stayed spotted until +0.201.
+  #   not the pursuit's state. Spec note 11.18 (correcting 11.17). Waiting at heat 5 is
+  #   observed in TT020 ep5 (spec note 11.50); E1026 ep3 was already live at creation.
   @PUR-COP-JOIN-003
   Scenario: A pursuit that is not yet live takes a join when its heat is above 1
-    Given the pursuit was created at heat 2 and has not gone live yet
+    Given the pursuit is waiting at heat 5 and has not gone live yet
     And cop A is the only chasing cop
     When the client reports that cop B sights the racer
     Then cop B is a chasing cop
@@ -94,7 +94,7 @@ Feature: Police pursuit - cops joining and dropping out of a chase
     When cop B joins the chase
     Then the client is told that cop B is added to the pursuit's participants
     And the client is told that cop B is added to the list of the pursuit's chase state (the escape state's list)
-    And the chase state reports that it took a participant (mode entity 1, event 3) within 0.21 s
+    And the chase state reports that it took a participant (mode entity 1, event 3)
 
   # Evidence [OBSERVED]: the mode's Chase field (field 14), sent with its value only, carries the
   #   number of cops in the pursuit's states whenever it changes: Manu 235.095 "2" and E1026
@@ -185,7 +185,7 @@ Feature: Police pursuit - cops joining and dropping out of a chase
     Given the pursuit's heat is 2
     And cop A is the only chasing cop and no cop is excess
     When cop B joins the chase
-    Then the excess list is not worked out during the next 2.0 s of frame time
+    Then the excess list is not worked out before the timer expires
     And it is worked out in the host frame in which those 2.0 s have run out
 
   # Evidence [TRACED]: every add sets the timer to 2.0 again (0x1446099a0). Chase trace.
@@ -222,7 +222,7 @@ Feature: Police pursuit - cops joining and dropping out of a chase
     Given the pursuit's heat is 2, so the cop limit is 1 and the excess distance is 300 m
     And cop A is the only chasing cop, 310.0 m away, and no cop is excess
     When cop B joins the chase 80.0 m away
-    Then cop A is not dropped during the next 2.0 s of frame time
+    Then cop A stays in the chase while the 2.0 s recomputation timer is still positive
     And cop A is dropped once the excess list has been worked out and names it
 
   # Evidence [TRACED]: the chase list's update (0x14460e500) calls the drop-off first (0x14460e6b2)
@@ -435,7 +435,7 @@ Feature: Police pursuit - cops joining and dropping out of a chase
     Given cop A and cop B are the chasing cops and the pursuit is live
     When cop A is dropped from the chase
     Then the CopMap sent to the client names cop B and no longer names cop A
-    And within 0.2 s the client is told that cop A has left the chase state's list and the pursuit's participants
+    And the client is told that cop A has left the chase state's list and the pursuit's participants
 
   # Evidence [OBSERVED]: the mode's Chase field (field 14), sent with its value only, carries the
   #   number of cops whenever it changes: Manu 239.389 "1" at cop 24's drop, MRO 620.948 "0". Spec
@@ -459,18 +459,17 @@ Feature: Police pursuit - cops joining and dropping out of a chase
     Then cop A is not a chasing cop
     And no CopMap is sent
 
-  # Evidence [INFERRED, OBSERVED]: OBSERVED - drag ep4's 11 drops: six cops have their chase orders
+  # Evidence [OBSERVED]: drag ep4's 11 drops: six cops have their chase orders
   #   (ChaseTargetGoal and its LookForLawbreakers goal) replaced by patrol orders (WanderGoal and
   #   LookForLawbreakers) in the drop's row (4046 row 76498, 5391 78247, 5386 78450, 5698 92515,
   #   6586 95119, 5354 110238), one a frame later (4355); four get an empty list of orders instead.
-  #   INFERRED - that the replacement is the rule, from the majority; the cause of the empty lists
-  #   is not traced. Spec note 11.17.
+  #   The reason some cops receive empty orders instead is unknown. Spec note 11.17.
   @PUR-COP-OUT-004
-  Scenario: A dropped cop stops chasing and goes back to patrolling
-    Given cop A is chasing the racer
-    When cop A is dropped from the chase
-    Then cop A's orders to chase the racer are removed in the frame of the drop
-    And cop A is given orders to wander and look for lawbreakers
+  Scenario: Cop 4046 resumes patrolling when dropped in drag episode 4
+    Given cop 4046 is chasing the racer in the recorded drag episode 4 pursuit
+    When cop 4046 is dropped at row 76498
+    Then its orders to chase the racer are removed in that row
+    And it is given orders to wander and look for lawbreakers
 
   # Evidence [OBSERVED]: drag ep4 - cop 4046, dropped at +36.993, lost its driver and its vehicle
   #   at +61.597 and +61.697 (rows 77792, 77796), and its participant stayed until the mode ended

@@ -1875,6 +1875,8 @@ mod tests {
     /// (serials 5 and 6 after 4), the search triple at the cooldown and the
     /// wander `[false, false, true]` plus targetless LFL after the pursuit;
     /// each list deletes the last and the actor names the new one.
+    // Spec: PUR-BST-OUT-005 (partly: asserts what the halted order is (handbrake 1.0, the rest 0, the earlier orders deleted) when it is asked for; not that a bust asks for it.)
+    // Spec: PUR-BST-SEQ-004 (partly: asserts the patrol orders that replace the handbrake order when asked for; not when the host asks.)
     #[test]
     fn a_cop_takes_the_official_pursuit_goal_lists_in_turn() {
         use crate::replication::target_goal::{Chase, LookForLawbreakers, SearchFindTarget};

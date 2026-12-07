@@ -2,7 +2,7 @@
 #
 # Sources named in the evidence comments (all in the private research workspace):
 #   "spec note" = research note "Pursuit specification - 2026-12-03" (section numbers given);
-#   client addresses are in the game client image (RVA = file offset + 0x140000000);
+#   client addresses are virtual addresses in the game client image;
 #   EBX = installed game content (objects are named by their number in their layer, "#53");
 #   "MRO" = the official capture of the Outlaw 02 story run; its three pursuits inside Time Trial 020
 #   are named TT020 ep4, ep5 and ep6 (modes 6892, 7108, 7315); rows are capture row numbers and
@@ -18,13 +18,12 @@ Feature: Pursuits inside an event (Time Trial 020 story run)
   The Outlaw time trial (Time Trial 020, story variant) brings its own police. The event has three
   patrol cars of its own, which appear only when the racer's game asks for them along the route,
   and its own heat range: a pursuit that starts during the run begins at heat 5 (shown to the
-  player as heat level 3) and cannot go above heat 7. Such a pursuit is live within 0.2 s and its fine
-  total is brought to 500. The official story run had three pursuits in one run, each escaped.
+  player as heat level 3) with an installed maximum of 7. The official story run had three pursuits in one run, each escaped.
 
   Background:
-    Given a racer who has started Time Trial 020 (story variant) from its start area
+    Given the time trial in these scenarios is Time Trial 020 (story variant)
     And the event's installed heat range: minimum 5, maximum 7 (PursuitHeatInstance MinHeatLevel, MaxHeatLevel)
-    And the event's three installed patrols, each not spawning by itself (AutoSpawn false) and needing no heat (RequiredHeat 0), with fixed start positions (EnableRandomPatrolPositions false)
+    And the event's three installed patrols, each not spawning by itself (AutoSpawn false), with fixed start positions (EnableRandomPatrolPositions false)
     And "the race clock" counts from the creation of the event's countdown
     And "a patrol request" is the message the racer's game sends when the racer drives through one of the event's three patrol triggers
 
@@ -47,14 +46,14 @@ Feature: Pursuits inside an event (Time Trial 020 story run)
     And the pursuit's lowest heat is 5
     And the pursuit's highest heat is 7
 
-  # Evidence [TRACED, OBSERVED]: TRACED - the range getter 0x14462dd20 returns the free-roam range
+  # Evidence [TRACED]: TRACED - the range getter 0x14462dd20 returns the free-roam range
   #   from the manager's own data when the participant has no instance entry (0x14462de72 on); the
   #   entries are kept per participant (0x14462be60: map[participant] = (min, max)). Spec note
-  #   11.46 item 3. OBSERVED - every MRO creation outside TT020 carries the free-roam maximum 8
-  #   (MRO ep3, created 2462.069: values [0, 0, 8]). Spec note 3.
+  #   11.46 item 3. Section 3 records the free-roam range for one completed chapter; concurrent
+  #   racers with different ranges have not been observed.
   @PUR-EVT-RNG-002
   Scenario: A racer the event gave no heat range gets the free-roam range
-    Given a second racer in free roam who has completed Outlaw 01 only
+    Given a second racer in free roam whose free-roam heat range is 0 to 8
     When a pursuit of the second racer is created while the first racer is in the time trial
     Then the second racer's pursuit has lowest heat 0 and highest heat 8
     And its heat is not raised to 5
@@ -66,7 +65,7 @@ Feature: Pursuits inside an event (Time Trial 020 story run)
   @PUR-EVT-RNG-003
   Scenario: After the event has taken the racer out of its heat range, a new pursuit gets the free-roam range
     Given the event has removed the racer from its heat range
-    And the racer has completed Outlaw 01 only
+    And the racer's free-roam heat range is 0 to 8
     When a pursuit of the racer is created
     Then the pursuit has lowest heat 0 and highest heat 8
 
@@ -86,74 +85,33 @@ Feature: Pursuits inside an event (Time Trial 020 story run)
       | ep5     | 695   |
       | ep6     | 655   |
 
-  # Evidence [TRACED, INFERRED]: TRACED - the mode's cap (+0x1ec) is taken from the heat table at
-  #   the range's maximum, 7 inside the event (0x144601af0; spec note 11.46 item 3). INFERRED -
-  #   that the cap holds the heat at 7: the same cap field holds a free-roam pursuit at its
-  #   maximum (drag ep4 stays at heat 4 under the cap of 4 with a total of 23,040; spec note 3);
-  #   no capture shows a heat above 5 inside the event. Heat 8 needs a total of 14,000 (EBX
-  #   CopFineTracker HeatLevels; spec note 1.4).
-  @PUR-EVT-RNG-005
-  Scenario: The heat inside the event does not go above 7
-    Given a pursuit created during the run
-    When its fine total reaches 14,000
-    Then its heat is 7
+  # Evidence [TRACED]: spec note 11.50 item 1, the drag start areas contain an instance
+  #   launcher without a heat instance. Section 11.46 item 3 traces the default at
+  #   0x14462de72 when the participant has no heat entry.
+  @PUR-EVT-RNG-006
+  Scenario: An event without a heat instance leaves the racer's free-roam range in effect
+    Given a racer in a drag event whose start area has no heat instance
+    And no other instance has assigned the racer a heat range
+    When a pursuit of the racer is created
+    Then the pursuit uses that racer's free-roam heat range
 
   # ----------------------------------------------------------------------------------------------
   # The pursuit is live at once
   # ----------------------------------------------------------------------------------------------
 
-  # Evidence [OBSERVED]: MRO TT020. ep4 (row 152846): created with entries (IgnoredSurrender 450),
+  # Evidence [OBSERVED, INFERRED]: MRO TT020. ep4 (row 152846): created with entries (IgnoredSurrender 450),
   #   (Speeding 50), activation row [36] at +0.101. ep6 (row 157051): created with
   #   (IgnoredSurrender 385), (ExcessiveSpeeding 115), activation at +0.098. ep5 (row 154829):
   #   created with (ExcessiveSpeeding 95) only; IgnoredSurrender +405 as a fine together with the
   #   activation at +0.197 (row 154839). In all three the total is 500 once the pursuit is live.
+  #   The heat-1 cut-off is traced in section 11.13 (0x14466b42c).
   #   What makes ep5's top-up travel after the creation instead of in it is not traced (spec note
   #   11.13, 11.50); this scenario states only what holds for all three. Spec note 1.3, 3.
   @PUR-EVT-ACT-001
-  Scenario Outline: A pursuit inside the event is live within 0.2 s and its total is brought to 500 (<episode>)
-    Given a pursuit is created during the run for the offence <offence> with a fine of <fine>
-    When 0.2 s have passed since its creation
-    Then the pursuit is live (the chase has started)
-    And one fine for ignoring the police (IgnoredSurrender) of <top-up> has been charged
-    And the fine total is 500
-
-    Examples:
-      | episode | offence           | fine | top-up |
-      | ep4     | Speeding          | 50   | 450    |
-      | ep5     | ExcessiveSpeeding | 95   | 405    |
-      | ep6     | ExcessiveSpeeding | 115  | 385    |
-
-  # Evidence [OBSERVED, INFERRED]: OBSERVED - MRO TT020: a Racing fine of 0 (action 16) as a fine
-  #   message at +0.402 (ep4, capture time 2941.480), +0.398 (ep5, 2978.282, row 154851) and
-  #   +0.398 (ep6), each after the IgnoredSurrender top-up. INFERRED - it is the pursuit's
-  #   street-racing offence report passing its repeat limit for the first time, its amount being
-  #   the top-up to 500, which is already reached: no caller of the activation's fine routine
-  #   passes action 16 (spec note 11.15). Spec note 1.3.
-  @PUR-EVT-ACT-002
-  Scenario Outline: A Racing fine of 0 follows the creation by about 0.4 s (<episode>)
-    Given a pursuit created during the run that is live with a total of 500
-    When <seconds> s have passed since its creation (official row time)
-    Then a fine for street racing (Racing) of 0 is charged
-    And the fine total is still 500
-
-    Examples:
-      | episode | seconds |
-      | ep4     | 0.402   |
-      | ep5     | 0.398   |
-      | ep6     | 0.398   |
-
-  # Evidence [OBSERVED, INFERRED]: OBSERVED - MRO TT020 ep5: Racing +0 at +0.398 (2978.282), the
-  #   next Racing fine, +50, at +10.798 (2988.682), 10.4 s later; none between. INFERRED - the
-  #   zero Racing fine counts for Racing's repeat limit of 10 s, the next offence report after the
-  #   limit coming at 10.4 s (spec note 8, 11.15); ep4 and ep6 went into cooldown before 10.4 s
-  #   had passed (+9.002, +10.199) and show no second Racing fine.
-  @PUR-EVT-ACT-003
-  Scenario: The zero Racing fine starts Racing's repeat limit
-    Given a pursuit created during the run was charged a Racing fine of 0 at +0.398 s
-    And the racer keeps racing and the pursuit stays in the chase
-    When 10.798 s have passed since the creation
-    Then a Racing fine of 50 is charged at +10.798 s
-    And no Racing fine was charged between +0.398 s and +10.798 s
+  Scenario: The time trial's starting heat precludes the ordinary pull-over window
+    Given a pursuit created at the time trial's heat floor of 5
+    When the event patrol starts chasing the racer
+    Then the racer is not offered a pull-over window
 
   # ----------------------------------------------------------------------------------------------
   # The event's own patrol cars
@@ -168,7 +126,7 @@ Feature: Pursuits inside an event (Time Trial 020 story run)
   @PUR-EVT-COP-001
   Scenario: The event's patrol cars do not appear by themselves
     Given the racer's game has sent no patrol request
-    When the run goes on
+    When the event's dispatch manager checks for patrols to place
     Then no police car is placed on any of the event's three patrols
 
   # Evidence [TRACED, OBSERVED]: TRACED - the patrol's message handler 0x14460dc60 walks the
@@ -197,7 +155,7 @@ Feature: Pursuits inside an event (Time Trial 020 story run)
   # Evidence [TRACED]: the spawn loop 0x144618160 skips its view test for a forced entry
   #   (0x144618332), as it skips the AutoSpawn test (0x14461826a) and the RequiredHeat test
   #   (0x144618351). Spec note 11.44. (An unrequested patrol is placed only at a sample 400 m or
-  #   more from every player; that rule is the patrol-and-dispatch feature's.)
+  #   more from every player; 300 m is a chosen point inside this distance.)
   @PUR-EVT-COP-003
   Scenario: A requested patrol car is placed even where the racer can see its start
     Given the patrol's first position is 300 m from the racer
@@ -247,18 +205,10 @@ Feature: Pursuits inside an event (Time Trial 020 story run)
   #   each pursuit's sight reports name that cop. Spec note 11.7, 11.50 item 3. That a sighting
   #   and an offence make a pursuit is the pursuit-start feature's rule.
   @PUR-EVT-COP-008
-  Scenario Outline: A sighting by the event's patrol car starts the pursuit with that car as its cop (<episode>)
-    Given the patrol request at race clock <request> s placed <cop>
-    And the racer is committing an offence
-    When the racer's game reports that <cop> sees the racer (sighting on the Cops list), <before> s before race clock <created> s
-    Then a pursuit of the racer is created at race clock <created> s
-    And <cop> is the pursuit's chasing cop
-
-    Examples:
-      | episode | request | cop      | before | created |
-      | ep4     | 25.039  | cop 6866 | 0.258  | 28.695  |
-      | ep5     | 60.269  | cop 7067 | 0.331  | 65.501  |
-      | ep6     | 103.738 | cop 7287 | 0.359  | 107.100 |
+  Scenario: A sighting by an event patrol identifies that patrol as the pursuing cop
+    Given a requested event patrol car was not announced on the district's police list
+    When the racer reports a sighting by that car through the district's police list and a pursuit starts
+    Then the pursuit's sight reports name that event patrol car
 
   # ----------------------------------------------------------------------------------------------
   # Several pursuits in one run, and the end of the run
@@ -305,11 +255,14 @@ Feature: Pursuits inside an event (Time Trial 020 story run)
 #   - whether a patrol can be requested again after its car has gone, and when a patrol car of the
 #     event is removed: the free-list return is traced for the main world's dispatch manager only;
 #   - an event patrol that spawns by itself (AutoSpawn true) or needs a heat: no event read has
-#     one (Time Trial 020: 3, Sprint 016: 7, Sprint 024: 19, all AutoSpawn false, RequiredHeat 0);
+#     one (Time Trial 020: 3, Sprint 016: 7, Sprint 024: 19, all AutoSpawn false);
 #   - the delay between a patrol request and its car (0.163 s for cop 6866) as a rule;
 #   - the rest of the event's private world (its own traffic, which main-world cars the racer in
 #     the event still sees): not traced;
 #   - the heat ranges of other story events (the drift trial starts at heat 5, the touge at 4 in
 #     the long capture): their content is not read; Sprints 016, 024 and 032 have event patrols
 #     whose use is not read;
-#   - ep4's cooldown timer start (9.128 s after the creation's clock): not explained.
+#   - the timing of the first Racing fine of zero after activation (0.398 to 0.402 s in
+#     TT020), and whether it starts the Racing repeat limit: the path is untraced (11.15);
+#   - the cause of the cop audio flag changes at 3032.180 s and 3041.280 s in ep6, the latter
+#     coinciding with the event result (11.51).
