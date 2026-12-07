@@ -12,6 +12,8 @@ use nfs_world::{race_pacing, race_progress, road_distance::Location};
 use std::path::Path;
 
 const STEP: f32 = 10.;
+/// The most installation indexes the every-sprint-route test loads with.
+const LOADERS: usize = 8;
 
 fn index() -> Option<AssetIndex> {
     let dir = nfs_content::installed_fixture::game_dir()?;
@@ -28,6 +30,17 @@ struct Course {
 
 fn sprint(index: &mut AssetIndex, id: &str) -> Course {
     let availability = index.event_availability().unwrap();
+    sprint_of(index, &availability, id)
+}
+
+/// [`sprint`] with the index's availability already discovered (the
+/// discovery walks the whole level; a test that loads many courses from one
+/// index runs it once for that index).
+fn sprint_of(
+    index: &mut AssetIndex,
+    availability: &nfs_content::events::discovery::Availability,
+    id: &str,
+) -> Course {
     let entry = availability
         .entries
         .iter()
@@ -273,10 +286,35 @@ fn installed_every_sprint_route_locates_every_sample_and_measures_monotonically(
         .map(|e| e.id)
         .collect();
     assert_eq!(ids.len(), 65);
+    // Every id is loaded, as before; the loads are shared between worker
+    // threads, each with an installation index of its own (the first uses
+    // the one opened above), and put back in authored order.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let loaded = std::sync::Mutex::new(Vec::new());
+    let load = |index: &mut AssetIndex| {
+        let availability = index.event_availability().unwrap();
+        loop {
+            let at = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let Some(id) = ids.get(at) else { break };
+            let course = sprint_of(index, &availability, id);
+            loaded.lock().unwrap().push((at, course));
+        }
+    };
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(LOADERS);
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(|| load(&mut self::index().expect("the game directory is set")));
+        }
+        load(&mut index);
+    });
+    let mut loaded = loaded.into_inner().unwrap();
+    loaded.sort_unstable_by_key(|(at, _)| *at);
+    assert_eq!(loaded.len(), ids.len(), "every sprint id is loaded");
     let mut routes = Vec::new();
-    let mut failures = Vec::new();
-    for id in ids {
-        let course = sprint(&mut index, &id);
+    let mut courses = Vec::new();
+    for (_, course) in loaded {
         let route: Vec<_> = course
             .mode
             .checkpoint_points
@@ -287,12 +325,45 @@ fn installed_every_sprint_route_locates_every_sample_and_measures_monotonically(
             continue;
         }
         routes.push(route);
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cover(&network, &course)))
-            .is_err()
-        {
-            failures.push(id);
-        }
+        courses.push(course);
     }
+    // The distinct routes are covered on worker threads (the network is
+    // shared read-only); each worker takes the next course in authored order.
+    // Every course is covered exactly once, and a failing course is reported
+    // by name in authored order, as when they ran one after another.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed = std::sync::Mutex::new(Vec::new());
+    let network = &network;
+    let covered = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(courses.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let Some(course) = courses.get(at) else { break };
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        cover(network, course)
+                    }))
+                    .is_err()
+                    {
+                        failed.lock().unwrap().push(at);
+                    }
+                    covered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    assert_eq!(
+        covered.into_inner(),
+        routes.len(),
+        "every distinct sprint route is covered"
+    );
+    let mut failed = failed.into_inner().unwrap();
+    failed.sort_unstable();
+    let failures: Vec<_> = failed.iter().map(|&at| courses[at].id.clone()).collect();
     eprintln!(
         "{} distinct sprint routes; failing: {failures:?}",
         routes.len()
