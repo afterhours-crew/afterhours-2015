@@ -6,7 +6,7 @@
 use serde_json::Value;
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -81,6 +81,51 @@ impl World {
             cmd.arg("--game-dir").arg(&self.game);
         }
         cmd.output().unwrap()
+    }
+
+    /// Reuse only extracted game files and compiled policy. Private setup still
+    /// fingerprints the game and validates its copies before serving.
+    fn seed_content(&self) -> PathBuf {
+        use nfs_afterhours::digest::{is_sha256_hex, sha256_file};
+
+        // A changed binary can change extraction semantics even for the same
+        // game. Cargo owns this disposable cache and removes it on cargo clean.
+        let cache = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("installed-bundle-spec-content")
+            .join(sha256_file(&self.executable).unwrap());
+        let prepared = record(
+            &Command::new(&self.executable)
+                .args(["--afterhours-server", "prepare-local", "--root"])
+                .arg(&cache)
+                .arg("--game-dir")
+                .arg(&self.game)
+                .output()
+                .unwrap(),
+        );
+        let fingerprint = prepared["install_content"]["fingerprint"].as_str().unwrap();
+        assert!(is_sha256_hex(fingerprint));
+        let content = Path::new("artifacts/content").join(fingerprint);
+        let private = self.data.join(&content);
+        fs::create_dir_all(&private).unwrap();
+        for entry in fs::read_dir(cache.join(content)).unwrap() {
+            let entry = entry.unwrap();
+            assert!(entry.file_type().unwrap().is_file());
+            fs::copy(entry.path(), private.join(entry.file_name())).unwrap();
+        }
+        let policy = Path::new("artifacts/prepared-content");
+        copy_prepared_bins(&cache.join(policy), &self.data.join(policy));
+        cache
+    }
+
+    fn start_api_server(&mut self) {
+        let runtime = Path::new("artifacts/prepared-runtime");
+        let shared = self.seed_content().join(runtime);
+        let private = self.data.join(runtime);
+        copy_prepared_bins(&shared, &private);
+        self.start_server(true);
+        // Only a real server that reached Ready can supply the next host's
+        // static compiler products. Each private server validates its copies.
+        copy_prepared_bins(&private, &shared);
     }
 
     fn start_server(&mut self, serve_api: bool) {
@@ -186,6 +231,33 @@ impl World {
     }
 }
 
+/// Copy only digest-named compiler products, excluding locks and staging files.
+fn copy_prepared_bins(from: &Path, to: &Path) {
+    if !from.exists() {
+        return;
+    }
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "bin")
+            || !path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(nfs_afterhours::digest::is_sha256_hex)
+        {
+            continue;
+        }
+        assert!(entry.file_type().unwrap().is_file());
+        let target = to.join(entry.file_name());
+        // A concurrent test invocation or an interruption cannot expose a
+        // partly written product. Sources and destinations have separate files.
+        let staged = target.with_extension(format!("pending-{}", std::process::id()));
+        fs::copy(path, &staged).unwrap();
+        fs::rename(staged, target).unwrap();
+    }
+}
+
 impl Drop for World {
     fn drop(&mut self) {
         if let Some(mut child) = self.server.take() {
@@ -234,6 +306,9 @@ fn run(feature: &str, id: &str) {
                     "the player already has a local driver and a saved game in this data folder",
                 )
                 | ("Given", "an existing local driver has a saved bank balance") => {
+                    if id == "SAV-ACC-001" {
+                        w.seed_content();
+                    }
                     record(&w.call("setup"));
                     w.account = w.selected();
                     let bank = record(&w.bank().output().unwrap());
@@ -302,7 +377,7 @@ fn run(feature: &str, id: &str) {
                 ("Given", "a server is serving and no game is running on it")
                 | ("Given", "the server is running in the selected data folder")
                 | ("Given", "the running server has a selected saved driver") => {
-                    w.start_server(true)
+                    w.start_api_server()
                 }
                 ("When", "a connected front end asks for session status") => {
                     w.response = w.request("GET", "/v1/status", "");
