@@ -29,3 +29,12 @@ Feature: When police can act on a driving offence
     Then the driver remains unwatched
     When another officer spots the same driver
     Then that officer starts watching the driver
+
+  # Server: crates/server/src/net/players/pursuits.rs::PlayerListener::advance_pursuit
+  # Evidence [TRACED, OBSERVED]: the police manager reports the first watching officer and the triggering offence.
+  @PUR-TRG-TRG-010
+  Scenario: Police announce who started a pursuit and why
+    Given two officers have spotted the same driver
+    When the driver commits an offence that starts a pursuit
+    Then the pursuit announcement names the driver, the first officer who spotted them and the offence
+    And further sightings and offences in that pursuit leave it as the only start announcement

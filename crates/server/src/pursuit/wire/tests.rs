@@ -284,6 +284,24 @@ fn carriers_create_change_call_fire_and_delete_the_pursuit_ghosts() {
     }
     assert_eq!(out.records.len(), 5);
     let mode = live.ids[&Ghost::Mode];
+    // Both scene notifications require live objects. A missing officer
+    // cannot leave just the first (mode attachment) queued.
+    let missing_officer = Carrier::Started {
+        officer: 8191,
+        reason: Action::Racing,
+    };
+    assert!(
+        content
+            .apply(
+                &mut players,
+                &mut live,
+                &context,
+                &missing_officer,
+                &mut out
+            )
+            .is_err()
+    );
+    assert!(out.calls.is_empty());
     // The plb: Cops sub-level, the lists and Booleans of the official one.
     let plb = entity(&out.records[0]);
     assert!(matches!(plb[0], Initial::Root { reference, .. } if reference == pursued));
@@ -403,6 +421,15 @@ fn a_mode_carrier_without_the_mode_refuses_and_selectors_skip_properties() {
         ),
         Err(Error::UnknownObject)
     );
+    let started = Carrier::Started {
+        officer: cop,
+        reason: Action::Racing,
+    };
+    assert_eq!(
+        content.apply(&mut players, &mut live, &context, &started, &mut out),
+        Err(Error::UnknownObject)
+    );
+    assert!(out.calls.is_empty());
     let mode = &content.ghosts.mode.kinds;
     assert_eq!(selector(mode, 16), Ok(12));
     assert_eq!(selector(mode, 42), Ok(36));

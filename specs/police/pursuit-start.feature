@@ -437,21 +437,6 @@ Feature: Police pursuit - how a pursuit starts
     Then a pursuit of racer B is created
     And racer A's pursuit continues without a new outcome from racer B's trigger
 
-  # Evidence [TRACED, OBSERVED]: TRACED - a new pursuit sends the PursuitManager's method 9 through
-  #   0x144629ea0 with the racer, the cop and the action; the action is the last remembered offence
-  #   that is a triggering offence (found by the replay 0x144634d70), which is the offence that
-  #   started the pursuit. OBSERVED - E1026 row 8760 (175.890, the creation at 175.690: reason 10
-  #   ExcessiveSpeeding), row 15347 (299.991: reason 10) and row 23028 (447.495, the creation at
-  #   447.294: cop 1115, reason 16 Racing); 34 such starts are decoded. Trigger trace; spec note
-  #   11.12. When the call is sent after the creation is not specified (0.2 s later in two of these
-  #   rows, 0.9 s in the third).
-  @PUR-TRG-TRG-010
-  Scenario: The host announces the pursuit with its racer, its cop and the offence that started it
-    Given the racer 362's seen list is cop 1115, then cop 1214
-    When the racer commits a Racing offence that its fine limit allows
-    Then the host tells the client that a pursuit of racer 362 by cop 1115 started (pursuit-start call, method 9)
-    And the reason given in that call is Racing
-
   # ----------------------------------------------------------------------------------------------
   # Triggers that start nothing
   # ----------------------------------------------------------------------------------------------

@@ -32,6 +32,12 @@ pub enum Arguments {
     None,
     /// One 32-bit value: a car ID, a local position notification, a racer count.
     Word(u32),
+    /// Police scene method 9 names the racer and officer in the envelope,
+    /// then carries the offence that started the pursuit.
+    PursuitStarted {
+        officer: u16,
+        offence: u32,
+    },
     /// Volume-participant-set method 0: a full word followed by one boolean.
     /// Preserve both fields without assigning them unverified meanings.
     VolumeEntry {
@@ -125,11 +131,21 @@ pub struct Call {
     pub arguments: Arguments,
 }
 impl Call {
+    /// The envelope's ordered references, including the target.
+    pub fn references(&self) -> impl Iterator<Item = u16> {
+        let officer = match self.arguments {
+            Arguments::PursuitStarted { officer, .. } => Some(officer),
+            _ => None,
+        };
+        std::iter::once(self.target)
+            .chain(self.reference)
+            .chain(officer)
+    }
     pub fn objects(&self) -> Vec<u16> {
-        std::iter::once(self.target).chain(self.reference).collect()
+        self.references().collect()
     }
     pub fn encode(&self) -> Result<BitWriter, Error> {
-        if self.objects().iter().any(|id| *id == 0 || *id > 8191) || self.selector > 511 {
+        if self.references().any(|id| id == 0 || id > 8191) || self.selector > 511 {
             return Err(Error::Bound);
         }
         let mut payload = BitWriter::new();
@@ -141,6 +157,12 @@ impl Call {
             Arguments::None => (),
             Arguments::Word(v) => {
                 payload.put(v.into(), 32);
+            }
+            Arguments::PursuitStarted { offence, .. } => {
+                if self.method != 9 || self.reference.is_none() {
+                    return Err(Error::Shape);
+                }
+                payload.put(offence.into(), 32);
             }
             Arguments::VolumeEntry { value, flag } => {
                 if self.method != 0 || self.reference.is_none() {
@@ -228,8 +250,8 @@ impl Call {
         let mut body = BitWriter::new();
         body.put(0, 32)
             .put(0, 32)
-            .put(self.objects().len() as u64, 8);
-        for id in self.objects() {
+            .put(self.references().count() as u64, 8);
+        for id in self.references() {
             body.put(id.into(), 13);
         }
         body.put(payload.bytes().len() as u64, 9)

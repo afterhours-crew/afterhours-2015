@@ -2198,6 +2198,13 @@ impl PlayerListener {
                         "pursuit created on a trigger"
                     );
                     carriers.extend(created);
+                    carriers.push((
+                        created_at,
+                        Carrier::Started {
+                            officer: cop,
+                            reason,
+                        },
+                    ));
                     // Received offences are read before PreSim. Its dispatcher
                     // drains pending registrations (0x1437b22b6) and each
                     // updater takes new members before walking its entities

@@ -266,6 +266,11 @@ pub enum Carrier {
     /// The mode with its creation fields; the three plbs follow as
     /// [`Carrier::Create`].
     CreateMode(ModeCreation),
+    /// Announce the created mode, its first officer and the triggering offence.
+    Started {
+        officer: u16,
+        reason: Action,
+    },
     /// Changing HUD FloatProperty and its f32 bits.
     Gauge(Gauge, u32),
     /// Mode fields 9, 10 and 12 (`BoolProperty`).

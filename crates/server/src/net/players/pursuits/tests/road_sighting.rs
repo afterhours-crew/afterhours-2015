@@ -247,3 +247,92 @@ fn executes_pur_trg_see_006() {
         },
     );
 }
+
+// Executes: PUR-TRG-TRG-010
+// Spec: PUR-TRG-TRG-010
+#[test]
+fn executes_pur_trg_trg_010() {
+    crate::feature_steps::example(
+        FEATURE,
+        "PUR-TRG-TRG-010",
+        &[
+            "Given two officers have spotted the same driver",
+            "When the driver commits an offence that starts a pursuit",
+            "Then the pursuit announcement names the driver, the first officer who spotted them and the offence",
+            "Then further sightings and offences in that pursuit leave it as the only start announcement",
+        ],
+        || {
+            for offence in [Action::CopSmash, Action::Speeding] {
+                let (mut listener, _, pursued, cops) = hosted(2);
+                let scene = listener.players.objects().scene(COPS_SCENE).unwrap();
+                if offence == Action::Speeding {
+                    driver_on_lane(&mut listener, pursued, 80.0);
+                }
+                sighting(&mut listener, 20_000, cops[1], pursued);
+                sighting(&mut listener, 20_000, cops[0], pursued);
+                listener.advance_pursuit(20_000).unwrap();
+                if offence == Action::CopSmash {
+                    trigger(&mut listener, 20_050, cops[1], pursued);
+                }
+                for ms in (20_050..=20_400).step_by(50) {
+                    listener.advance_pursuit(ms).unwrap();
+                }
+                let mode = listener.pursuit.session.as_ref().unwrap().1.ids[&Ghost::Mode];
+                // A later offence and sighting never reannounce the pursuit.
+                trigger(&mut listener, 20_450, cops[0], pursued);
+                listener.advance_pursuit(20_450).unwrap();
+
+                let mut created = false;
+                let mut notifications = Vec::new();
+                for (section, calls) in &listener.outbound.entries {
+                    created |= section
+                        .records
+                        .iter()
+                        .any(|r| r.id == mode && r.initial.is_some());
+                    for call in calls.iter().filter(|c| c.scene() == scene) {
+                        let wire = call.encode().unwrap();
+                        let e = Envelope::decode(
+                            wire.span(),
+                            Limits {
+                                max_input_bits: 4096,
+                                max_references: 32,
+                                max_payload_bytes: 256,
+                            },
+                        )
+                        .unwrap();
+                        let route = e.route(RouteProfile::ClientReceive).unwrap();
+                        if route.selector() != 0 || !matches!(route.method_index(), 4 | 9) {
+                            continue;
+                        }
+                        assert!(created);
+                        assert_eq!(call.objects(), e.references());
+                        let args = route.arguments();
+                        let offence = match route.method_index() {
+                            4 => {
+                                assert_eq!(args.len(), 5);
+                                None
+                            }
+                            _ => {
+                                assert_eq!(args.len(), 37);
+                                Some(args.read_u32(0, 32).unwrap())
+                            }
+                        };
+                        assert_eq!(args.read_u32(args.len() - 5, 5).unwrap(), 0);
+                        notifications.push((
+                            route.method_index(),
+                            e.references().to_vec(),
+                            offence,
+                        ));
+                    }
+                }
+                assert_eq!(
+                    notifications,
+                    [
+                        (4, vec![scene, mode], None),
+                        (9, vec![scene, pursued, cops[1]], Some(offence as u32)),
+                    ]
+                );
+            }
+        },
+    );
+}

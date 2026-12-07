@@ -2592,9 +2592,6 @@ pub fn call(
         _ => None,
     }
     .ok_or(Error::TypeMismatch)?;
-    if reference.is_some_and(|id| world.get(id).is_none()) {
-        return Err(Error::UnknownObject);
-    }
     let call = Call {
         target,
         selector,
@@ -2603,6 +2600,9 @@ pub fn call(
         reference,
         arguments,
     };
+    if call.references().skip(1).any(|id| world.get(id).is_none()) {
+        return Err(Error::UnknownObject);
+    }
     call.encode().map_err(|_| Error::Bound)?;
     Ok(call)
 }

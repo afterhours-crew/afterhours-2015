@@ -594,6 +594,28 @@ impl Content {
             Carrier::CreateMode(mode) => {
                 self.mode_creation(players, live, context, mode, sampled_at, out)
             }
+            Carrier::Started { officer, reason } => {
+                let mode = *live.ids.get(&Ghost::Mode).ok_or(Error::UnknownObject)?;
+                let scene = cops_scene()?;
+                let world = players.objects();
+                let attach =
+                    crate::event_logic::call(world, scene, 0, 4, Some(mode), Arguments::None)
+                        .map_err(|_| Error::Shape)?;
+                let started = crate::event_logic::call(
+                    world,
+                    scene,
+                    0,
+                    9,
+                    Some(context.pursued),
+                    Arguments::PursuitStarted {
+                        officer: *officer,
+                        offence: *reason as u32,
+                    },
+                )
+                .map_err(|_| Error::Shape)?;
+                out.calls.extend([attach, started].map(HostRpc::GameMode));
+                Ok(())
+            }
             Carrier::Gauge(gauge, bits) => self.change(
                 players,
                 live,
