@@ -4,10 +4,10 @@ Feature: Traffic road goals
 
   # Evidence [OBSERVED]: E945–E947 traffic goal reference and November 2 world inventory.
   @TRF-GOAL-001
-  Scenario: A traffic car receives the spline from its own road scene
-    Given the car’s road spline is in a scene with its own catalog and spline index
+  Scenario: A traffic car follows the road path assigned in its own scene
+    Given the traffic car’s scene defines a road path with a spline asset and an index
     When the server creates that traffic car
-    Then its outgoing goal decodes to the spline asset and index from that scene
+    Then its road-following instruction identifies the spline asset and index from that scene
 
   # Evidence [OBSERVED]: E946–E947 traffic authority and E962 owner drive. November 2 world inventory lists delegated report and lifetime tests.
   @TRF-GOAL-002

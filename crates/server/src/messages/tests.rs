@@ -286,9 +286,10 @@ fn executes_pho_box_001() {
         include_str!("../../../../specs/phone/inbox.feature"),
         "PHO-BOX-001",
         &[
-            "Given the driver has normal and underground messages in the save",
-            "When the server restores the phone on session entry",
-            "Then each manager receives its own messages before its initialization completes",
+            "Given the driver has saved messages in both the normal and Underground inboxes",
+            "When the driver starts a new session",
+            "Then the game receives the normal inbox messages followed by its ready signal",
+            "Then it receives the Underground inbox messages followed by that inbox’s ready signal",
         ],
         each_manager_restores_its_rows_before_its_initiation,
     );

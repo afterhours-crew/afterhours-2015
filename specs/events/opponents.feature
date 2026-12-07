@@ -11,7 +11,7 @@ Feature: Populate the event grid with the event’s opponents
 
   # Evidence [OBSERVED]: Official Amy race 1 and the installed wanderoutro delay. The server hands adopted cars to its roaming population after the outro.
   @EVT-AI-002
-  Scenario: Each finishing opponent completes its own thirty-second outro before joining roaming rivals
+  Scenario: Opponents return to roaming rivals thirty seconds after their own finish or, if still racing, after the player leaves
     Given an event is running with two opponents
     When one opponent finishes first and the player later departs while the other opponent is still racing
     Then the finished opponent joins the roaming population thirty seconds after its own finish and the other joins thirty seconds after departure

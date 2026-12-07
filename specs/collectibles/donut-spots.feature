@@ -7,14 +7,16 @@ Feature: Collecting donut spots
   Scenario: A sustained donut in a donut spot qualifies the driver
     Given the server is scoring a driver inside a donut spot
     When the car completes a sustained sliding turn
-    Then the server signals completion and stops that scoring query
+    Then the server signals completion and stops scoring that attempt
     And straight driving at the same spot earns no completion
 
   # Evidence [OBSERVED]: E1285 official donut completion and revisit sequences; E1288 appendix 33.
   @COL-DON-002
-  Scenario: The result follows the committed spot and a revisit adds no credit
-    Given a driver enters a donut spot with an active sound receiver
-    When the driver completes the spot and the account write commits
-    Then the server sends the success sound, collected notice, family count and HUD change for the same driver
-    And a revisit repeats the result sound without another completion or family count
-    And leaving an unfinished spot sends no success sound
+  Scenario: A donut spot counts once and a revisit repeats its success sound
+    Given the driver's game is ready to play sounds at an uncollected donut spot
+    When the driver completes the spot for the first time
+    Then once the completion is saved, the server sends that driver's game the success sound, collection notice, updated donut count and HUD change
+    When the driver revisits the collected spot
+    Then the server sends the success sound again without a new completion or another donut-count update
+    When the driver leaves an attempt unfinished
+    Then the server sends no success sound

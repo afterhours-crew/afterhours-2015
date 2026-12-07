@@ -87,27 +87,27 @@ fn assert_wrap(w: &Installed, recipe: u32, color: [u32; 3]) {
 fn executes_gar_liv_001() {
     feature_steps::run(WRAPS, "GAR-LIV-001", funded, |w, keyword, step| {
         match (keyword, step) {
-            ("Given", "the account has saved two distinct wrap recipe records") => {
+            ("Given", "the player has saved two different wrap designs under different names") => {
                 store_recipe(w, FIRST, BASE, 1);
                 store_recipe(w, SECOND, STRIPED, 2);
             }
-            ("When", "the server reloads the account") => {
+            ("When", "the player reopens the saved garage") => {
                 w.reopen();
             }
-            ("Then", "the account can retrieve both recipes by their original names") => {
+            ("Then", "opening each name returns the exact design saved under it") => {
                 assert_eq!(recipe(w, FIRST).bytes, BASE);
                 assert_eq!(recipe(w, SECOND).bytes, STRIPED);
             }
             (
                 "When",
-                "the server commits the second wrap selection and its body paint and reloads the account",
+                "the player equips the second wrap, saves its body paint and reopens the garage",
             ) => {
                 apply_wrap(w, 3, YELLOW);
                 w.reopen();
             }
             (
                 "Then",
-                "the car retains the selected library item, recipe identifier and body paint",
+                "the car still has that same wrap equipped, with the second design selected and the body paint the player saved",
             ) => {
                 assert_wrap(w, 3, YELLOW);
                 assert_eq!(recipe(w, SECOND).bytes, STRIPED);
@@ -125,13 +125,16 @@ fn executes_gar_liv_001() {
 fn executes_gar_liv_002() {
     feature_steps::run(WRAPS, "GAR-LIV-002", funded, |w, keyword, step| {
         match (keyword, step) {
-            ("Given", "the car has a saved wrap selection, recipe and body paint") => {
+            (
+                "Given",
+                "the player's car has a saved wrap design equipped and a saved body paint",
+            ) => {
                 store_recipe(w, SECOND, STRIPED, 1);
                 apply_wrap(w, 3, YELLOW);
             }
             (
                 "When",
-                "the server prepares a different wrap selection and body paint without committing them",
+                "the player previews a different wrap selection and body paint and leaves without saving",
             ) => {
                 let items = w.items();
                 let base = equipment::prepare_vehicle(
@@ -160,12 +163,12 @@ fn executes_gar_liv_002() {
                     }
                 ));
             }
-            ("Then", "the saved car still has the original paint and selected recipe") => {
+            ("Then", "the car keeps its original paint and selected wrap") => {
                 assert_wrap(w, 3, YELLOW);
             }
             (
                 "Then",
-                "the same recipe bytes and appearance are returned after the account reloads",
+                "reopening the garage returns the same saved design data, wrap selection and paint",
             ) => {
                 w.reopen();
                 assert_wrap(w, 3, YELLOW);
@@ -184,20 +187,20 @@ fn executes_gar_liv_002() {
 fn executes_gar_liv_003() {
     feature_steps::run(WRAPS, "GAR-LIV-003", funded, |w, keyword, step| {
         match (keyword, step) {
-            ("Given", "the account has saved a wrap recipe and equipped it on a car") => {
+            ("Given", "the player has saved a named wrap and equipped it on the car") => {
                 store_recipe(w, SECOND, STRIPED, 10);
                 apply_wrap(w, 3, YELLOW);
             }
             (
                 "When",
-                "the account replaces that recipe under the same name and commits a new body paint",
+                "the player overwrites the design under that name and saves a new body paint",
             ) => {
                 store_recipe(w, SECOND, MOVED, 20);
                 w.paint(w.active(), 0, GREEN);
             }
             (
                 "Then",
-                "after reload that name returns the replacement bytes with its original creation time",
+                "after reopening the garage, that name returns the exact replacement design with the wrap's original creation time",
             ) => {
                 w.reopen();
                 let record = recipe(w, SECOND);
@@ -205,7 +208,7 @@ fn executes_gar_liv_003() {
                 assert_eq!(record.created, UnixMicros(10));
                 assert_eq!(record.updated, UnixMicros(20));
             }
-            ("Then", "the same wrap is equipped and the car has its updated body paint") => {
+            ("Then", "the car still has the same wrap equipped and the newly saved paint") => {
                 assert_wrap(w, 3, GREEN);
             }
             _ => return false,
@@ -242,7 +245,7 @@ fn executes_gar_liv_004() {
             }
             (
                 "When",
-                "the server commits removal of the equipped wrap and restoration of factory paint",
+                "the player removes the equipped wrap, restores factory body paint and saves the car",
             ) => {
                 w.edit(w.active(), |e, c| {
                     e.without_part(
@@ -258,7 +261,7 @@ fn executes_gar_liv_004() {
             }
             (
                 "Then",
-                "the reloaded car has its own factory paint and material and no longer equips that wrap",
+                "reopening the garage returns the car’s own factory paint and material with the wrap unequipped",
             ) => {
                 w.reopen();
                 let items = w.items();

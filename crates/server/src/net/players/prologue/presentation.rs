@@ -511,8 +511,7 @@ mod tests {
         assert!(players.objects().get(transfer).is_none());
     }
 
-    #[test]
-    fn intro_states_carry_the_official_presentation_events() {
+    fn check_intro_presentation(mut check: impl FnMut(&'static str, &[String], &[&str])) {
         let (mut listener, participant, _) = super::super::tests::setup();
         let key = listener.vehicles.as_ref().unwrap().layout.item_scene_key;
         let json = crate::garage_logic::tests::intro_json()
@@ -543,6 +542,15 @@ mod tests {
             selector: 85,
             ..life.customization
         };
+        let state_changes = |calls: &[HostRpc]| {
+            calls
+                .iter()
+                .filter_map(|call| match call {
+                    HostRpc::Participant(note) => Some(*note),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
         let note = |endpoint, participant, call| {
             HostRpc::Participant(Notification {
                 endpoint,
@@ -551,6 +559,7 @@ mod tests {
             })
         };
         let run = |listener: &PlayerListener, calls: Vec<HostRpc>| {
+            let expected_changes = state_changes(&calls);
             let mut deferred = Vec::new();
             let mut output = present(
                 &Context {
@@ -565,6 +574,7 @@ mod tests {
             )
             .unwrap();
             output.extend(deferred);
+            assert_eq!(state_changes(&output), expected_changes);
             output
                 .iter()
                 .map(|c| label(fade, hud, c))
@@ -572,26 +582,32 @@ mod tests {
         };
         let cases = [
             (
+                "the opening wait for rendering ends",
                 vec![(intro.render_wait, Call::Leave)],
                 vec!["fade:3", "Leave"],
             ),
             (
+                "the driver enters the first drive",
                 vec![(intro.alive, Call::Enter)],
                 vec!["Enter", "hud:19", "hud:17", "hud:12", "fade:0"],
             ),
             (
+                "the driver finishes relocating",
                 vec![(intro.relocating, Call::Leave)],
                 vec!["Leave", "fade:0", "fade:1", "fade:2"],
             ),
             (
+                "the garage starts loading",
                 vec![(life.loading_garage, Call::Enter)],
                 vec!["Enter", "fade:2", "fade:3", "fade:2"],
             ),
             (
+                "the garage finishes loading",
                 vec![(life.loading_garage, Call::Leave)],
                 vec!["Leave", "fade:3", "fade:0"],
             ),
             (
+                "the movie hands the driver directly to a race teleport",
                 vec![
                     (life.composite, Call::Leave),
                     (life.initial_teleport, Call::Enter),
@@ -599,6 +615,7 @@ mod tests {
                 vec!["fade:1", "fade:2", "fade:3", "fade:2", "Leave", "Enter"],
             ),
             (
+                "the movie hands the driver directly to garage customization",
                 vec![
                     (life.composite, Call::Leave),
                     (life.customization, Call::Enter),
@@ -609,6 +626,7 @@ mod tests {
             // E1026 562.221 s and 1247.625 s; E1255 showed a black garage when
             // this chose the race fades).
             (
+                "the movie passes through an intermediate state before a race teleport",
                 vec![
                     (life.composite, Call::Leave),
                     (transient, Call::Enter),
@@ -620,6 +638,7 @@ mod tests {
                 ],
             ),
             (
+                "the movie passes through an intermediate state before garage customization",
                 vec![
                     (life.composite, Call::Leave),
                     (transient, Call::Enter),
@@ -628,14 +647,18 @@ mod tests {
                 ],
                 vec!["fade:1", "fade:0", "Leave", "Enter", "Leave", "Enter"],
             ),
-            (vec![(intro.teleport, Call::Enter)], vec!["Enter", "fade:2"]),
+            (
+                "the driver enters the first-drive teleport",
+                vec![(intro.teleport, Call::Enter)],
+                vec!["Enter", "fade:2"],
+            ),
         ];
-        for (calls, expected) in cases {
+        for (transition, calls, expected) in cases {
             let calls = calls
                 .into_iter()
                 .map(|(endpoint, call)| note(endpoint, participant, call))
                 .collect();
-            assert_eq!(run(&listener, calls), expected);
+            check(transition, &run(&listener, calls), &expected);
         }
         let handoff = vec![
             note(intro.alive, participant, Call::Enter),
@@ -698,6 +721,11 @@ mod tests {
             ),
             vec!["Enter"]
         );
+    }
+
+    #[test]
+    fn intro_states_carry_the_official_presentation_events() {
+        check_intro_presentation(|_, actual, expected| assert_eq!(actual, expected));
     }
 
     const HELD: &str = "prologue gate held its step";
@@ -778,18 +806,66 @@ mod tests {
     // Spec: PRO-MOV-003
     #[test]
     fn executes_pro_mov_003() {
-        crate::feature_steps::example(
+        let mut cases = BTreeMap::new();
+        check_intro_presentation(|transition, actual, _| {
+            assert!(cases.insert(transition, actual.to_vec()).is_none());
+        });
+        let mut seen = BTreeSet::new();
+        crate::feature_steps::run(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../specs/prologue/videos-fades-screens.feature"
             )),
             "PRO-MOV-003",
-            &[
-                "Given the prologue session has its driving HUD and screen-fade logic",
-                "When the driver transitions through opening, first drive, relocation and the movie",
-                "Then the server sends the first-drive HUD and the fade events in the order defined for those transitions",
-            ],
-            intro_states_carry_the_official_presentation_events,
+            || None,
+            |actual, kind, step| match kind {
+                "Given" => {
+                    step == "the driver’s prologue session has its driving HUD and screen-fade controls"
+                }
+                "When" => {
+                    let Some((&name, sent)) = cases.get_key_value(step) else {
+                        return false;
+                    };
+                    assert!(seen.insert(name), "repeated prologue transition: {name}");
+                    *actual = Some(sent);
+                    true
+                }
+                "Then" => {
+                    let Some(order) = step
+                        .strip_prefix("the server sends instructions to ")
+                        .and_then(|text| text.strip_suffix(", in that order"))
+                    else {
+                        return false;
+                    };
+                    let mut expected = Vec::new();
+                    for instruction in order.split(", ") {
+                        let messages: &[&str] = match instruction {
+                            "announce entry" => &["Enter"],
+                            "announce exit" => &["Leave"],
+                            "show the world" => &["fade:0"],
+                            "hide the world" => &["fade:1"],
+                            "set the screen to black" => &["fade:2"],
+                            "clear the black screen" => &["fade:3"],
+                            "send the three driving HUD instructions" => {
+                                &["hud:19", "hud:17", "hud:12"]
+                            }
+                            _ => return false,
+                        };
+                        expected.extend_from_slice(messages);
+                    }
+                    assert_eq!(
+                        actual.expect("transition before its instructions"),
+                        &expected
+                    );
+                    true
+                }
+                _ => false,
+            },
+        );
+        assert_eq!(
+            seen.len(),
+            cases.len(),
+            "a prologue transition is missing from Examples"
         );
     }
 }

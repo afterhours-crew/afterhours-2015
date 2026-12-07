@@ -727,7 +727,7 @@ fn executes_gar_scn_001() {
         &[
             "Given the driver's garage has a saved active car with a custom finish",
             "When the server loads that driver's garage",
-            "Then it sends the owned car with the saved finish and offers that car for loading once",
+            "Then the server sends the driver’s game the active car with its saved finish and offers to load that car exactly once",
         ],
         current_inventory_creates_owned_scene_vehicle_and_matching_offer_once,
     );
@@ -1745,9 +1745,9 @@ fn executes_veh_cre_001() {
         include_str!("../../../../../specs/vehicle/world-car-creation.feature"),
         "VEH-CRE-001",
         &[
-            "Given the server has a world spawn configured for a local garage",
-            "When a world spawn is requested before a garage car exists or through another connection",
-            "Then the server refuses the request and its live object count stays unchanged",
+            "Given the local garage is set up to place the driver’s car on the road",
+            "When the game requests a road car before a garage car exists, or another connection asks to replace the driver’s garage car",
+            "Then the server refuses each request and creates no additional world object",
         ],
         world_spawn_requires_configuration_a_garage_car_and_the_owner,
     );

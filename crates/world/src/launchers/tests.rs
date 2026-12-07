@@ -243,11 +243,11 @@ fn executes_frm_laun_001() {
             match (keyword, step) {
                 (
                     "Given",
-                    "the server has a bound launcher that has not been enabled for this driver",
+                    "the server knows the event start marker and has not enabled it for this driver",
                 ) => {
                     assert_eq!(launchers.enabled_count(), 0);
                 }
-                ("When", "the driver requests that launcher") => {
+                ("When", "the driver's game asks to enable that marker for its driver") => {
                     let Outcome::Enabled(reply) = launchers.receive(request(), |p| p == 9).unwrap()
                     else {
                         panic!("no launcher response")
@@ -256,7 +256,7 @@ fn executes_frm_laun_001() {
                 }
                 (
                     "Then",
-                    "the server sends the enable reply for that launcher and repeats the reply when asked again",
+                    "the server tells the requesting game to enable that marker and repeats the same reply if asked again",
                 ) => {
                     let reply = enabled.unwrap();
                     assert_eq!(reply.encode().unwrap().bytes(), REPLY);
@@ -268,7 +268,7 @@ fn executes_frm_laun_001() {
                 }
                 (
                     "Then",
-                    "a request from a connection that does not own the driver cannot enable the launcher",
+                    "a different connection cannot enable the marker on this driver's behalf",
                 ) => {
                     let mut other = bound();
                     assert_eq!(

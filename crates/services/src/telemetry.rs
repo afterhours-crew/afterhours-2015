@@ -619,7 +619,7 @@ mod tests {
                     }
                     (
                         "Then",
-                        "the server sends an empty acknowledgement and retains that sample under the reporting identities",
+                        "the server sends an empty acknowledgement and keeps the sample for that game and its local and remote connections",
                     ) => {
                         let f = nfs_fire2::decode(&output, nfs_fire2::Limits::default())
                             .unwrap()

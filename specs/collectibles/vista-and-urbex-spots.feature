@@ -7,8 +7,10 @@ Feature: Vista and urbex cinematics
   Scenario: A vista sequence holds the car until the cinematic finishes
     Given the driver is at a vista with an available cinematic
     When the driver accepts the vista prompt
-    Then the server launches its sequence and assigns a handbrake goal to the car
-    And after the sequence stops and is acknowledged the server releases the car and eventually offers the vista again
+    Then the server starts the cinematic and instructs the car to hold its handbrake
+    When the cinematic stops and the game acknowledges its end
+    Then the server releases the car from the handbrake hold
+    And once the cinematic is cleared, a driver still at the vista at low speed can receive the prompt again
 
   # Evidence [OBSERVED]: E1285 vista and urbex offers, two-second result delay, and repeat visits.
   @COL-CIN-002

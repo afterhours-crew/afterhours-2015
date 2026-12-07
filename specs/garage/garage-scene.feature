@@ -8,4 +8,4 @@ Feature: Returning to a saved garage from the main menu
   Scenario: Returning to the garage restores the driver's active car
     Given the driver's garage has a saved active car with a custom finish
     When the server loads that driver's garage
-    Then it sends the owned car with the saved finish and offers that car for loading once
+    Then the server sends the driver’s game the active car with its saved finish and offers to load that car exactly once

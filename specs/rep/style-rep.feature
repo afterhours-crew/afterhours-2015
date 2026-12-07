@@ -14,5 +14,6 @@ Feature: Earning Style REP during a drive
   @REP-STY-002
   Scenario: A sustained low-speed doughnut earns Style REP
     Given the car is in free roam with no other active Style award
-    When the driver sustains qualifying low-speed turns within a single doughnut scoring window
-    Then banking the doughnut credits its Style REP award once for that window
+    When the car slides sideways at walking pace through four full turns within one 15-second scoring window
+    And the driver banks the score
+    Then the driver receives one doughnut Style award for that 15-second window

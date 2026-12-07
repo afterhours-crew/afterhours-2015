@@ -6,6 +6,8 @@ Start with the [regression review](REGRESSION-BASELINE.md) for behaviour already
 
 From the server checkout, run `uv run --offline tools/specs/review.py` and open the local address it prints. The reviewer starts with the regression review order. Select a file to read its scenarios and evidence, or jump to a scenario by title. **Skip for now** leaves the file in draft. **Approve this file** stamps the displayed version and moves to the next draft. If the file changed on disk, read the updated version before approving it. The stamp is saved in the `.feature` file and can be committed with the usual Git workflow.
 
+Open a scenario’s sources to inspect the implementation, the test that exercises it and its historical evidence. The full file view includes the original comments and the exact text submitted for approval.
+
 To review a particular batch, pass the files in the order you want to read them.
 
 ```sh
@@ -45,22 +47,22 @@ specs/proposals/<name>.md          proposed changes to approved files
 ```gherkin
 # Status: DRAFT (not approved)
 
-Feature: Police pursuit - sight, escape and cooldown
+Feature: Buying garage parts
 
-  # Evidence [TRACED]: client 0x14466c3e0 step 4 (250^2 > d^2). Research note
-  #   "Pursuit specification" 11.42.
-  @PUR-ESC-011
-  Scenario: A cop at exactly 250 m is not near enough
-    Given the allowed time has run out
-    And the only cop chasing is 250.0 m from the racer and is seeing the racer
-    When a host frame of dt runs
-    Then the hidden time falls by dt
+  # Evidence [OBSERVED]: The v0.3.0 Garage Upgrades guide records the purchase rule.
+  # E882 records a fuel-pump purchase during a network interruption.
+  @GAR-PRT-006
+  Scenario: Retrying the same part purchase gives the player one part for one payment
+    Given the player owns a car and can afford a compatible part on offer
+    When the server receives the purchase and the game retries that same purchase
+    Then the player owns one new instance of the selected part for that car
+    And the player's balance falls by the listed price once
+    And the car's fitted equipment stays the same until the player equips the part
 ```
 
 - State the rule the game or local feature is intended to follow. Use exact values and units for defined thresholds, prices fixed by a contract, and other quantities that are part of the rule. Use the listed price when each offer sets its own price. Put the particular car, test balance or interruption duration in the evidence or an example unless the rule depends on it. Check the intended scope against game data, traced behaviour, the release contract or an owner decision. Keep unresolved design questions open.
 - Write one behaviour per scenario. Every *Then* must be able to fail.
-- **Plain words.** Someone who does not program can read the steps. Wire and
-  code terms belong in the evidence comment.
+- **Plain words.** Name who acts, what they do and which result the player, game or operator receives. For ordering rules, give the order. Include technical terms when the rule concerns that interface and its reader needs them.
 - **ID**: one tag, `@AREA-GROUP-number`, directly above its scenario, never
   changed and never reused.
 - A **Scenario Outline** uses an `Examples:` table. Name each column once.
@@ -72,7 +74,7 @@ Feature: Police pursuit - sight, escape and cooldown
   (recorded outcome), `INFERRED` (deduced from named evidence), `CONSTRUCTED`
   (a project-defined rule or a constructed fixture, with its source identified). For `OBSERVED`, identify the source: an official capture,
   an owner playtest, a server recording, a release check or a replay with constructed inputs.
-  Give the release or evidence ID and say which part of the outcome it verified.
+  Give the release or evidence ID and say which part of the outcome it verified. For a numbered passage, link the named document at the cited release. Use [scenario sources](evidence/scenario-sources.md) to link local production and test files by function name. The reviewer resolves those functions in the current checkout.
 - Keep fixture and implementation details in the evidence comments. The research
   workspace is private: name its notes, never copy capture bytes, login codes,
   account names or private paths.

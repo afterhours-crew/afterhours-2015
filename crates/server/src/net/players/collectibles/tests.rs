@@ -3599,11 +3599,13 @@ fn executes_col_don_002() {
         include_str!("../../../../../../specs/collectibles/donut-spots.feature"),
         "COL-DON-002",
         &[
-            "Given a driver enters a donut spot with an active sound receiver",
-            "When the driver completes the spot and the account write commits",
-            "Then the server sends the success sound, collected notice, family count and HUD change for the same driver",
-            "Then a revisit repeats the result sound without another completion or family count",
-            "Then leaving an unfinished spot sends no success sound",
+            "Given the driver's game is ready to play sounds at an uncollected donut spot",
+            "When the driver completes the spot for the first time",
+            "Then once the completion is saved, the server sends that driver's game the success sound, collection notice, updated donut count and HUD change",
+            "When the driver revisits the collected spot",
+            "Then the server sends the success sound again without a new completion or another donut-count update",
+            "When the driver leaves an attempt unfinished",
+            "Then the server sends no success sound",
         ],
         a_donut_spot_runs_its_game_mode_in_the_official_order,
     );
@@ -3637,8 +3639,10 @@ fn executes_col_cin_001() {
         &[
             "Given the driver is at a vista with an available cinematic",
             "When the driver accepts the vista prompt",
-            "Then the server launches its sequence and assigns a handbrake goal to the car",
-            "Then after the sequence stops and is acknowledged the server releases the car and eventually offers the vista again",
+            "Then the server starts the cinematic and instructs the car to hold its handbrake",
+            "When the cinematic stops and the game acknowledges its end",
+            "Then the server releases the car from the handbrake hold",
+            "Then once the cinematic is cleared, a driver still at the vista at low speed can receive the prompt again",
         ],
         a_vista_runs_its_cinematic_game_mode,
     );

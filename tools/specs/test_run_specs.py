@@ -66,8 +66,8 @@ class RunSpecsTest(unittest.TestCase):
         spec = "specs/story/amy-opening-races.feature"
         rows = run_specs.replay.examples((root / spec).read_text(), "AMY-RACE-002")
         self.assertEqual([r[-1][1] for r in rows], [
-            "the driver receives the good-result story invitation",
-            "the driver receives the bad-result story invitation"])
+            "Amy sends the driver her follow-up invitation for winning the race",
+            "Amy sends the driver her follow-up invitation for losing the race"])
         with patch("run_specs.subprocess.run") as run, redirect_stdout(StringIO()):
             self.assertEqual(run_specs.execute(root, {spec: ["AMY-RACE-002"]}, []), 1)
         run.assert_not_called()

@@ -896,13 +896,16 @@ fn executes_veh_dist_001() {
                 ("When", "that car sends its first position report") => {
                     c.report(2000, [400., 0., 0.]);
                 }
-                ("Then", "the jump from the creation pose adds no distance") => {
+                (
+                    "Then",
+                    "the distance between where the car appeared and its first reported position adds nothing to the odometer",
+                ) => {
                     assert_eq!((c.metres(), c.listener.distance.cumulative), (0, 0));
                     assert!(c.listener.take_story().is_none());
                 }
                 (
                     "When",
-                    "the car drives between reported positions and the distance is committed",
+                    "that car drives between reported positions and the server saves the distance",
                 ) => {
                     c.report(3000, [2010., 0., 0.]);
                     assert_eq!(c.metres(), 0);
@@ -915,7 +918,7 @@ fn executes_veh_dist_001() {
                 }
                 (
                     "Then",
-                    "the account gains the driven metres and receives its whole kilometres and miles",
+                    "the server adds the driven metres to the account and reports the total to the game in both whole kilometres and whole miles",
                 ) => {
                     assert_eq!(c.metres(), 1610);
                     assert_eq!(c.publications(), [(1, 1), (2, 1)]);

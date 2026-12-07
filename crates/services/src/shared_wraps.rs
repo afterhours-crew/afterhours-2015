@@ -477,7 +477,7 @@ mod tests {
                     }
                     (
                         "Then",
-                        "the response identifies the request, reports zero wraps and is repeatable",
+                        "the reply identifies the request and reports zero shared designs",
                     ) => {
                         let f = nfs_fire2::decode(&answer, nfs_fire2::Limits::default())
                             .unwrap()
@@ -491,6 +491,8 @@ mod tests {
                             }
                         );
                         assert_eq!(f.body, [0xd2, 0x3b, 0xb4, 0, 0]);
+                    }
+                    ("Then", "asking again returns the same empty list") => {
                         assert_eq!(
                             world
                                 .reply(&query(175, &request(PERSONA)), PERSONA)

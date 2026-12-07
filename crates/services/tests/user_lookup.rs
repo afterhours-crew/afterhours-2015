@@ -561,7 +561,7 @@ fn executes_log_usr_001() {
                 }
                 (
                     "When",
-                    "the driver updates hardware flags and looks up the current persona and an absent external user",
+                    "the driver updates their hardware flags and looks up their own profile",
                 ) => {
                     let update = wire(8, 0, 66, &[], &[0xa3, 0x79, 0xa7, 0, 1]);
                     assert_eq!(
@@ -571,19 +571,18 @@ fn executes_log_usr_001() {
                     own = world
                         .reply(&request(42, 0, 17), ExternalResolution::Unsupported)
                         .unwrap();
-                    missing = world
-                        .reply(&request(0, 999, 18), ExternalResolution::Absent)
-                        .unwrap();
                 }
-                ("Then", "the self lookup includes the driver’s updated hardware flags") => {
+                ("Then", "the profile includes the updated hardware flags") => {
                     let data =
                         UserData::decode(frame(own.as_ref().unwrap()).body, body_limits()).unwrap();
                     assert_eq!(data.extended_data.unwrap().hardware_flags, Some(1));
                 }
-                (
-                    "Then",
-                    "the absent lookup returns user-not-found without returning an identity",
-                ) => {
+                ("When", "the driver looks up an external user who does not exist") => {
+                    missing = world
+                        .reply(&request(0, 999, 18), ExternalResolution::Absent)
+                        .unwrap();
+                }
+                ("Then", "the server reports user not found and returns no identity") => {
                     let f = frame(missing.as_ref().unwrap());
                     assert!(f.body.is_empty());
                     assert_eq!(

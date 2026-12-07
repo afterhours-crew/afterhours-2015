@@ -15,4 +15,4 @@ Feature: Leaving, disconnecting and coming back
   Scenario: Reconnecting the local driver reloads the previously active vehicle and fittings
     Given the driver has saved an active vehicle with custom equipment
     When a fresh session for the same account requests its garage
-    Then the reported active slot and the returned owned item graph match the saved garage
+    Then the server reports the same active garage slot and returns the same car with its saved equipment fitted

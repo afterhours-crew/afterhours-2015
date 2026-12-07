@@ -13,7 +13,9 @@ Feature: Recovering from a crash in free roam
 
   # Evidence [OBSERVED]: E1019 October 20 owner roof reset, with return to driving also recorded in the October 21 follow-up. The corrected visual fade and heading were never separately retested on a rollover.
   @VEH-CRASH-002
-  Scenario: An overturned car recovers at its last safe road position
+  Scenario: An overturned car returns upright to an earlier road position
     Given the driver has reported upright road positions followed by a crash with the car at rest on its roof
-    When the client completes the crash sequence and acknowledges the teleport for the owned car
-    Then the server sends an upright road pose from before the crash and returns the same participant to free roam
+    When the game finishes the crash sequence
+    Then the server sends the driver’s car an upright road position from before the crash
+    When the game acknowledges that teleport for the car
+    Then the server returns the same driver to free roam

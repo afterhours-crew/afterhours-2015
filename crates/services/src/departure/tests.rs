@@ -453,16 +453,14 @@ fn executes_gm_dep_001() {
 #[test]
 fn executes_gm_dep_002() {
     let mut replies = Vec::new();
+    let mut refused = false;
     crate::feature_steps::run(
         include_str!("../../../../specs/session/leaving-the-world.feature"),
         "GM-DEP-002",
         departure,
         |world, keyword, step| {
             match (keyword, step) {
-                (
-                    "Given",
-                    "the driver has left the world and the server has committed the departure",
-                ) => {
+                ("Given", "the server has finished removing the driver from the world") => {
                     world.reply(&leave(89)).unwrap();
                     world.committed().unwrap();
                     assert!(world.left());
@@ -485,17 +483,22 @@ fn executes_gm_dep_002() {
                     assert_eq!(duplicate.len(), 1);
                     world.committed().unwrap();
                 }
-                (
-                    "Then",
-                    "a disconnect report for the departing mesh is acknowledged and another group cannot clear this association",
-                ) => {
-                    assert!(matches!(
+                ("When", "another group asks to clear that association") => {
+                    refused = matches!(
                         world.reply(&clear_group(101, b"0", 92)),
                         Err(Error::Ineligible)
-                    ));
-                    let out = world.reply(&mesh(93, 300, 29, DISCONNECTED, 0)).unwrap();
-                    assert_eq!(out.len(), 1);
-                    assert_ack(&out[0], UPDATE_MESH_CONNECTION, 93);
+                    );
+                }
+                ("Then", "the server refuses the other group's request") => assert!(refused),
+                ("When", "the driver reports disconnecting from the departed world") => {
+                    replies = world.reply(&mesh(93, 300, 29, DISCONNECTED, 0)).unwrap();
+                }
+                (
+                    "Then",
+                    "the server acknowledges the disconnection without sending a second notification",
+                ) => {
+                    assert_eq!(replies.len(), 1);
+                    assert_ack(&replies[0], UPDATE_MESH_CONNECTION, 93);
                 }
                 _ => return false,
             }

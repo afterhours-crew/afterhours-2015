@@ -438,8 +438,8 @@ fn executes_veh_aud_001() {
         &[
             "Given the same car and its inventory can be constructed for ordinary driving or the opening sequence",
             "When the server constructs those two driving cars",
-            "Then the opening car uses its intro audio flags and the ordinary car keeps its normal audio flags",
-            "Then rebuilding the ordinary car leaves both its state and inventory unchanged",
+            "Then the opening car uses the intro audio settings and the ordinary driving car keeps its normal audio settings",
+            "Then rebuilding the ordinary car preserves its normal audio settings, the rest of its driving state and its saved inventory",
         ],
         || {
             assert_eq!(INTRO_AUDIO_TAIL, [0, 0, 0, 0, 0, 1]);

@@ -18,7 +18,7 @@ Feature: Prepare the server from the installed game
 
   # Evidence [CONSTRUCTED]: November 2 release inventory, control routes and local deployment. The prepared-event cache compares inputs across instances.
   @SRV-CNT-003
-  Scenario: A change to installation, executable or event inputs invalidates the prepared event
+  Scenario: A prepared event is rebuilt when its source data changes
     Given the server has a prepared event
-    When the installation, executable or input categories change
+    When the installation fingerprint, the game executable fingerprint or the event’s scoring categories change
     Then the event is rebuilt from the new inputs

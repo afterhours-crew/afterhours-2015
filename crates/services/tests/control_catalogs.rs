@@ -354,18 +354,18 @@ fn executes_log_cat_001() {
             match (keyword, step) {
                 (
                     "Given",
-                    "the server has configured key scopes, disabled features and speed-list types",
+                    "the server has configured stat groups, disabled features and SpeedList types",
                 ) => {
                     assert_eq!(queries(17).len(), 4);
                 }
-                ("When", "a local persona requests the four startup catalogs") => {
+                ("When", "a signed-in driver requests the startup catalogs") => {
                     for query in queries(17) {
                         answers.push(world.reply(&query, 17).unwrap());
                     }
                 }
                 (
                     "Then",
-                    "the server returns its key scopes, disabled feature list and empty time-limited feature reply",
+                    "the stats catalog lists the configured key scopes used to group statistics",
                 ) => {
                     let s = stats::KeyScopes::decode(
                         response_body(&answers[0], (7, 15)),
@@ -375,6 +375,11 @@ fn executes_log_cat_001() {
                     .key_scopes_map
                     .unwrap();
                     assert_eq!(s.0[0].0, b"ExampleScope");
+                }
+                (
+                    "Then",
+                    "the disabled-features catalog lists the features the server has switched off",
+                ) => {
                     let off = autolog::KillSwitchResponse::decode(
                         response_body(&answers[1], (2050, 75)),
                         catalogs::body_limits(),
@@ -383,11 +388,13 @@ fn executes_log_cat_001() {
                     .kill_switch_list
                     .unwrap();
                     assert_eq!(off.0, [b"example.disabled".as_slice()]);
+                }
+                ("Then", "the time-limited features request receives an empty reply") => {
                     assert!(response_body(&answers[2], (2050, 78)).is_empty());
                 }
                 (
                     "Then",
-                    "the speed-list reply contains the configured type and the requesting persona",
+                    "the SpeedList catalog returns the configured type for the driver who requested it",
                 ) => {
                     let data = speedlist::SpeedListTypeResponse::decode(
                         response_body(&answers[3], (2055, 1)),

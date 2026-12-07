@@ -129,9 +129,22 @@ fn executes_rep_spd_001() {
         Drive::new,
         |drive, keyword, step| {
             match (keyword, step) {
-                ("Given", "the driver is in free roam on a road with a posted speed limit") => {
+                ("Given", step)
+                    if step.starts_with(
+                        "the driver is in free roam on a road with a posted limit of ",
+                    ) =>
+                {
+                    let Some(limit) = step
+                        .strip_prefix(
+                            "the driver is in free roam on a road with a posted limit of ",
+                        )
+                        .and_then(|value| value.strip_suffix(" mph"))
+                        .and_then(|value| value.parse::<f32>().ok())
+                    else {
+                        return false;
+                    };
                     drive.inputs.road = Some(Sample {
-                        speed_limit: 35.,
+                        speed_limit: limit,
                         speed_limit_override: None,
                         distance_to_segment: 1.,
                         speed_metres_per_second: 0.,
@@ -141,14 +154,27 @@ fn executes_rep_spd_001() {
                     drive.straight(210, 0.);
                     assert!(drive.bank().is_none_or(|scores| scores.speed == 0));
                 }
-                (
-                    "When",
-                    "the driver maintains a qualifying speed above the posted limit and banks the driving award",
-                ) => {
-                    drive.straight(300, 30.);
+                ("When", step) if step.starts_with("the driver holds ") => {
+                    let Some((speed, seconds)) = step
+                        .strip_prefix("the driver holds ")
+                        .and_then(|value| {
+                            value.strip_suffix(" seconds and then banks the driving score")
+                        })
+                        .and_then(|value| value.split_once(" mph for "))
+                    else {
+                        return false;
+                    };
+                    let (Ok(speed), Ok(seconds)) = (speed.parse::<f32>(), seconds.parse::<usize>())
+                    else {
+                        return false;
+                    };
+                    drive.straight(seconds * 30, speed * 0.44704);
                     drive.straight(210, 0.);
                 }
-                ("Then", "the driver's Speed REP increases") => {
+                ("Then", "the driver's saved Speed REP stays the same") => {
+                    assert!(drive.bank().is_none_or(|scores| scores.speed == 0));
+                }
+                ("Then", "the driver's saved Speed REP increases") => {
                     let bank = driver::saved_scores(
                         drive.bank().expect("driving program did not emit a bank"),
                     );
@@ -181,7 +207,7 @@ fn executes_rep_sty_002() {
                 }
                 (
                     "When",
-                    "the driver sustains qualifying low-speed turns within a single doughnut scoring window",
+                    "the car slides sideways at walking pace through four full turns within one 15-second scoring window",
                 ) => {
                     // E919: ~115 degrees/sec, 2–3.5 m/s, more than 70% lateral.
                     let yaw = -std::f32::consts::TAU / 3.2;
@@ -202,6 +228,8 @@ fn executes_rep_sty_002() {
                         });
                         drive.tick();
                     }
+                }
+                ("When", "the driver banks the score") => {
                     let car = drive.inputs.vehicle.as_mut().unwrap();
                     car.driver = Some(Controls::default());
                     car.angular_velocity = [0.; 3];
@@ -209,7 +237,7 @@ fn executes_rep_sty_002() {
                 }
                 (
                     "Then",
-                    "banking the doughnut credits its Style REP award once for that window",
+                    "the driver receives one doughnut Style award for that 15-second window",
                 ) => {
                     let style = drive
                         .awards
@@ -245,7 +273,7 @@ fn executes_rep_spd_002() {
             match (keyword, step) {
                 (
                     "Given",
-                    "the player is in free roam on a road with a defined traffic direction and speed limit",
+                    "the driver is in free roam on a road with a defined traffic direction and a posted limit of 55 mph",
                 ) => {
                     d.inputs.road = Some(Sample {
                         speed_limit: 55.,
@@ -264,15 +292,34 @@ fn executes_rep_spd_002() {
                 }
                 (
                     "When",
-                    "the driver travels far and fast enough against the traffic direction to earn a wrong-way award, then banks it",
+                    "the driver banks a run of more than 75 metres against traffic above 20 mph",
                 ) => {
                     d.inputs.road.as_mut().unwrap().wrong_direction = true;
                     d.straight(300, 45.);
                     d.inputs.road.as_mut().unwrap().wrong_direction = false;
                     d.straight(210, 0.);
                 }
-                ("Then", "the driver's Outlaw REP increases") => {
+                (
+                    "Then",
+                    "the driver earns Outlaw REP when their speed also meets the award threshold of 1.5 times the posted limit",
+                ) => {
                     assert!(driver::saved_scores(d.bank().unwrap()).outlaw > 0)
+                }
+                (
+                    "Then",
+                    "a shorter run or a run below that award speed earns no wrong-way REP",
+                ) => {
+                    // At 30 Hz these runs cover 73.5 metres at about 101 mph
+                    // and 300 metres at about 67 mph on the same 55 mph road.
+                    for (frames, speed) in [(49, 45.), (300, 30.)] {
+                        let mut other = Drive::new();
+                        other.inputs.road = d.inputs.road;
+                        other.inputs.road.as_mut().unwrap().wrong_direction = true;
+                        other.straight(frames, speed);
+                        other.inputs.road.as_mut().unwrap().wrong_direction = false;
+                        other.straight(210, 0.);
+                        assert!(other.bank().is_none_or(|scores| scores.outlaw == 0));
+                    }
                 }
                 _ => return false,
             }

@@ -9,4 +9,4 @@ Feature: Driving an owned car on the road
     Given the driver has left the garage in their active car
     When the client reports forward movement for that car
     Then the server updates the owned car’s position along the road
-    And the car’s replicated velocity reflects the reported movement
+    And the speed and direction the server shares for that car match the reported movement

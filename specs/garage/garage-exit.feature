@@ -8,4 +8,4 @@ Feature: Driving the selected garage car into the world
   Scenario: Garage exit hands the active car to the driver
     Given the garage has spawned the driver’s selected car
     When the server handles the garage exit for that driver
-    Then the driver owns the same model on the road and the server accepts its movement
+    Then the driver takes control of that same car model on the road and the server accepts its movement

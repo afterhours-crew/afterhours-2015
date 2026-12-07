@@ -213,10 +213,12 @@ mod tests {
             include_str!("../../../specs/freeroam/driving-and-customization-timers.feature"),
             "FRM-TMR-001",
             &[
-                "Given the driver has a running driving timer and an owned car",
-                "When the server receives successive stop signals and then starts the timer again",
-                "Then each stop samples elapsed driving time from the latest start and attributes it to the currently owned car",
-                "Then a borrowed car, stale timer or backwards clock cannot add a measurement",
+                "Given the driver starts the driving timer in an owned car",
+                "When the timer receives two stop signals without a new start",
+                "Then each stop records the time since that same start against the car the driver owns and is using at the stop",
+                "When the timer receives a new start and another stop",
+                "Then it records only the time since the new start against the currently owned car",
+                "Then a borrowed car, a stop from an old timer or a clock that goes backwards cannot add a measurement",
             ],
             || {
                 initial_stop_open_gate_repeated_samples_and_start_reset_follow_authored_graph();

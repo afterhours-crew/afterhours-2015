@@ -15,8 +15,8 @@ Feature: Changing traffic and rival amounts during a drive
   # Evidence [OBSERVED]: E1000 owner map observation on the v0.4.0 ancestor; the server counted five rivals after lowering and eight to thirteen as the count rose.
   @AI-LIM-002
   Scenario: Changing the rival limit changes the current driver’s map updates
-    Given the driver’s replicated rival map has reached the configured limit
+    Given the server is sending this driver as many rival positions as the current limit allows
     When the rival limit is lowered and the driver moves clear of the existing racers
-    Then the replicated rival map contains only the new allowed number of racers
+    Then the number of rival positions the server sends this driver falls to the new limit
     When the limit is raised again while the same driver stays in free roam
-    Then the server publishes additional racer entries up to the raised limit
+    Then the server sends this driver more rival positions up to the raised limit

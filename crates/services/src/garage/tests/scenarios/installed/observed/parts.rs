@@ -123,7 +123,10 @@ fn executes_gar_eqp_004() {
                 w.paint(car, 0, GREEN);
                 cash = w.cash();
             }
-            ("When", "the server receives a stock performance reset and updated dyno figures") => {
+            (
+                "When",
+                "the player restores stock performance and the game supplies the dyno figures for that setup",
+            ) => {
                 w.edit(w.active(), |e, c| {
                     e.with_stock_performance(c, w.catalog())
                         .unwrap()
@@ -133,7 +136,7 @@ fn executes_gar_eqp_004() {
             }
             (
                 "Then",
-                "the purchases become spares and the reset leaves cash and appearance unchanged",
+                "the paid upgrades and nitrous kit stay in the garage as spares, and the player's cash and the car's finish stay the same",
             ) => {
                 let snap = w.snapshot();
                 for p in &fitted {
@@ -150,10 +153,13 @@ fn executes_gar_eqp_004() {
                     }
                 ));
             }
-            ("When", "the server reloads the account") => {
+            ("When", "the player reopens the saved garage") => {
                 w.reopen();
             }
-            ("Then", "the garage retains the stock performance parts and the owned spares") => {
+            (
+                "Then",
+                "the car has its stock performance parts fitted and the player still owns the spares",
+            ) => {
                 let snap = w.snapshot();
                 for p in original.iter().filter(|p| {
                     purchase::performance_class(
@@ -169,7 +175,10 @@ fn executes_gar_eqp_004() {
                     assert_eq!(snap.items[p].state, items::OWNED);
                 }
             }
-            ("Then", "the car retains the supplied dyno figures for the restored stock setup") => {
+            (
+                "Then",
+                "the saved horsepower, top speed and 0–60 time match the figures the game supplied for the stock setup",
+            ) => {
                 let d = w.items().items[&w.active().get()].derived.clone();
                 assert!(
                     matches!(d, Derived::RaceVehicle { max_hp: 257, top_speed_mph: 144, zero_to_sixty, .. } if zero_to_sixty == dyno.times()[0].to_bits())
@@ -312,19 +321,22 @@ fn executes_gar_eqp_009() {
                     parts.push(w.buy_offer(car, class, loc));
                 }
             }
-            ("When", "the server commits both parts to the car and reloads the account") => {
+            ("When", "the player fits both parts, saves the car and reopens the garage") => {
                 let car = w.active();
                 for p in &parts {
                     w.equip(car, *p);
                 }
                 w.reopen();
             }
-            ("Then", "the car owns both items and lists both as equipped") => {
+            ("Then", "the car still owns both parts") => {
                 for p in &parts {
                     w.assert_equipped(w.active(), *p);
                 }
             }
-            ("Then", "the reloaded fittings occupy the selected canard and rear caliper slots") => {
+            (
+                "Then",
+                "the canards and rear caliper remain fitted in the slots the player selected",
+            ) => {
                 assert_eq!(
                     w.installed_part(w.active(), CanardItemData, Some(0)),
                     Some(parts[0])

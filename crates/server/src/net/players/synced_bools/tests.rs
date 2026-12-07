@@ -926,9 +926,16 @@ async fn a_selected_garage_composite_holds_composite_state_and_completes_once() 
     assert!(listener.story_pending.is_empty());
     // The client's completion EventSync on the main root: one completion.
     drain(listener);
-    let completion = reached(root, 64, 21_758_796, slot);
-    assert!(send(listener, 4, 82, completion.span()));
     let world_ms = listener.world_ms;
+    let wrong_driver = reached(root, 64, 21_758_796, slot ^ 1);
+    let (_, warnings) = crate::net::players::test_wire::warnings(|| {
+        send(listener, 4, 82, wrong_driver.span());
+        listener.advance_garage_composites(world_ms).unwrap();
+    });
+    assert!(warnings.contains("garage composite completion signal refused"));
+    assert!(listener.story_pending.is_empty());
+    let completion = reached(root, 64, 21_758_796, slot);
+    assert!(send(listener, 5, 82, completion.span()));
     listener.advance_garage_composites(world_ms).unwrap();
     let queued: Vec<_> = listener
         .story_pending
@@ -944,7 +951,7 @@ async fn a_selected_garage_composite_holds_composite_state_and_completes_once() 
     assert!(listener.garage_composites.is_empty());
     // A second EventSync finds no composite: refused, nothing queued.
     let (_, warnings) = crate::net::players::test_wire::warnings(|| {
-        send(listener, 5, 82, completion.span());
+        send(listener, 6, 82, completion.span());
         listener.advance_garage_composites(world_ms).unwrap();
     });
     assert!(
@@ -965,11 +972,11 @@ fn executes_sty_syn_001() {
         )),
         "STY-SYN-001",
         &[
-            "Given the driver has an active objective and an unread invitation that gates a story switch",
-            "When the account commits the invitation read",
-            "Then the server sends one update opening the switch and repeating the commit does not send another",
-            "When the account commits completion of that objective",
-            "Then the completion update closes the switch",
+            "Given a story condition requires a read invitation and an active objective, and the driver has the objective but has not read the invitation",
+            "When the driver reads the invitation and the server saves that change",
+            "Then the server tells the game once that the condition is now true, even if it processes the same saved change again",
+            "When the driver completes the objective and the server saves that change",
+            "Then the server tells the game that the condition is now false",
         ],
         || {
             a_read_commit_sends_true_once_in_one_bool_only_update();
@@ -989,9 +996,10 @@ fn executes_sty_syn_002() {
         )),
         "STY-SYN-002",
         &[
-            "Given the driver has saved an open invitation-and-objective gate",
-            "When a new session creates that driver’s story object",
-            "Then its first replicated state already contains the open gate and the next update does not resend it",
+            "Given the driver’s save records the invitation as read and the required objective as active",
+            "When the server starts a new world session for that driver",
+            "Then the initial story state sent to the game already shows that condition as true",
+            "Then the next update does not announce it again",
         ],
         a_restart_restores_an_open_gate_in_the_creation,
     );
@@ -1008,10 +1016,12 @@ fn executes_sty_cmp_001() {
         )),
         "STY-CMP-001",
         &[
-            "Given the driver’s saved chapter-end invitation and objective open the garage video gate",
-            "When the driver loads the garage and completes the selected composite sequence",
-            "Then the server holds the garage in its composite state through playback",
-            "Then the owned completion queues one objective completion and repeating that report cannot queue a second",
+            "Given the driver’s save shows the chapter-end invitation has been read and its objective is active",
+            "When the driver enters the garage",
+            "Then the server starts the chapter-end video and keeps the driver in the video until their game reports that playback has finished",
+            "When that driver’s game reports the chapter-end objective complete after the video",
+            "Then the server queues one completion for the objective",
+            "Then a report for another player or a repeated completion cannot queue another",
         ],
         || {
             the_boot_entry_selects_the_composite_from_its_synced_field();
@@ -1032,8 +1042,9 @@ fn executes_pho_lic_002() {
         "PHO-LIC-002",
         &[
             "Given the driver has completed the intro objective for the pre-order message and has not received it",
-            "When the driver’s intro logic reports the pre-order licence",
-            "Then the server stores one unread pre-order message in the Underground inbox and announces it on that manager",
+            "When that driver’s game reports the pre-order licence during the intro",
+            "Then the server saves one unread parts-claim message in the Underground inbox",
+            "Then it tells the game that a new Underground message has arrived",
             "Then repeating the licence report cannot produce a second message",
         ],
         || {

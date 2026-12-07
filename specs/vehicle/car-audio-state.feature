@@ -7,8 +7,8 @@ Feature: Vehicle audio state sent by the server
   Scenario: The opening car has its own audio setup
     Given the same car and its inventory can be constructed for ordinary driving or the opening sequence
     When the server constructs those two driving cars
-    Then the opening car uses its intro audio flags and the ordinary car keeps its normal audio flags
-    And rebuilding the ordinary car leaves both its state and inventory unchanged
+    Then the opening car uses the intro audio settings and the ordinary driving car keeps its normal audio settings
+    And rebuilding the ordinary car preserves its normal audio settings, the rest of its driving state and its saved inventory
 
   # Evidence [OBSERVED]: E981 rival creation and November 2 world inventory, recorded vehicle audio state.
   @VEH-AUD-002

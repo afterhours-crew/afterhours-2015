@@ -1692,8 +1692,10 @@ fn executes_ai_lim_002() {
         setup,
         |(p, world, registry, now), keyword, step| {
             match (keyword, step) {
-                ("Given", "the driver’s replicated rival map has reached the configured limit") =>
-                {
+                (
+                    "Given",
+                    "the server is sending this driver as many rival positions as the current limit allows",
+                ) => {
                     p.set_limit(Some(15));
                     drive(p, world, registry, now, at(0., 0.), 18);
                     assert_eq!(marker_count(p, world, *now), 15);
@@ -1707,7 +1709,7 @@ fn executes_ai_lim_002() {
                 }
                 (
                     "Then",
-                    "the replicated rival map contains only the new allowed number of racers",
+                    "the number of rival positions the server sends this driver falls to the new limit",
                 ) => {
                     assert_eq!(marker_count(p, world, *now), 5)
                 }
@@ -1717,7 +1719,7 @@ fn executes_ai_lim_002() {
                 }
                 (
                     "Then",
-                    "the server publishes additional racer entries up to the raised limit",
+                    "the server sends this driver more rival positions up to the raised limit",
                 ) => {
                     assert_eq!(marker_count(p, world, *now), 15)
                 }
@@ -1743,7 +1745,7 @@ fn executes_riv_pop_001() {
             match (keyword, step) {
                 (
                     "Given",
-                    "the server has activated an out-of-range roaming rival for a solo driver",
+                    "the server is moving a roaming rival more than 790 metres from the solo driver",
                 ) => {
                     let c = p
                         .advance(world, registry, 1, 100, input(0, &[focus()]))
@@ -1752,10 +1754,7 @@ fn executes_riv_pop_001() {
                     assert_eq!(p.locations(world, 1, 100).unwrap(), [(id, [1000., 0., 2.])]);
                     *participant = Some(id);
                 }
-                (
-                    "When",
-                    "the roaming rival moves along its road and comes within simulation range",
-                ) => {
+                ("When", "the moving rival comes within 790 metres of the driver") => {
                     p.advance(world, registry, 1, 100, input(5_000, &[focus()]))
                         .unwrap();
                     *car = p
@@ -1764,10 +1763,7 @@ fn executes_riv_pop_001() {
                         .spawned;
                     assert_eq!(car.unwrap().participant, participant.unwrap());
                 }
-                (
-                    "Then",
-                    "the rival’s published location follows its progress under the same participant",
-                ) => {
+                ("Then", "the server keeps updating the map position for that same rival") => {
                     let loc = p.locations(world, 1, 100).unwrap();
                     assert_eq!(loc.len(), 1);
                     assert_eq!(loc[0].0, participant.unwrap());
@@ -1775,7 +1771,7 @@ fn executes_riv_pop_001() {
                 }
                 (
                     "Then",
-                    "the server delegates that participant’s car at the moving road position and velocity",
+                    "the server hands the driver’s game control of that rival’s car at its current road position, speed and direction",
                 ) => {
                     let id = car.unwrap().vehicle;
                     let delegated = p.delegated(world, 1, 100);

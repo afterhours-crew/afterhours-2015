@@ -290,7 +290,7 @@ def check(sid, examples, source, root):
             ],
             [
                 "Then",
-                "the installed and portable launchers use executable names distinct from the unrelated AfterHours game",
+                "both packages name the launcher Afterhours2015Launcher.exe so Discord can distinguish it from the unrelated AfterHours game",
             ],
         ]
         if examples != [expected]:

@@ -4,6 +4,7 @@
 # ///
 """Exercise the local reviewer's HTTP workflow using disposable spec files."""
 import json
+import re
 import tempfile
 import threading
 import unittest
@@ -15,6 +16,7 @@ from urllib.parse import urlencode
 
 import check_specs
 import review
+import review_sources
 
 HERE = Path(__file__).resolve().parent
 CAR = "specs/garage/cars.feature"
@@ -125,6 +127,87 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(check_specs.check(self.root, out=lambda _: None), 0)
         self.assertEqual(self.detail(GARAGE)["status"], "draft")
         self.assertEqual(self.approve(approved)[0], 409)
+
+    def source_fixture(self):
+        index = self.root / review_sources.INDEX
+        index.parent.mkdir()
+        index.write_text(
+            "| TST-REV-001 | [save](../../crates/save.rs#Account::save) | "
+            "[check](../../crates/save.rs#check) | [release]"
+            "(https://github.com/afterhours-crew/afterhours-2015/blob/v0.3.0/docs/save.md#L7) |\n"
+        )
+        code = self.root / "crates/save.rs"
+        code.parent.mkdir()
+        code.write_text("trait Store {\n    fn save();\n}\nimpl Store for Account {\n"
+                        "    fn save() { /* <script> */ }\n}\nfn check() {}\n")
+        self.start_reviewer([CAR])
+        return code
+
+    def read_page(self, url):
+        with closing(HTTPConnection(self.host, self.port, timeout=5)) as connection:
+            connection.request("GET", url.split("#")[0])
+            response = connection.getresponse()
+            return response.status, response.read().decode("utf-8")
+
+    def test_clicking_a_source_opens_the_current_named_function(self):
+        self.assertEqual(self.detail()["references"], {})
+        code = self.source_fixture()
+        refs = self.detail()["references"]["TST-REV-001"]
+        self.assertEqual(set(refs), {"implementation", "test", "release"})
+        self.assertTrue(refs["release"][0]["url"].endswith("save.md#L7"))
+        url = refs["implementation"][0]["url"]
+        status, page = self.read_page(url)
+        self.assertEqual(status, 200)
+        self.assertIn('data-line="5" id="definition"', page)
+        self.assertIn("crates/save.rs:5", page)
+        self.assertIn("&lt;script&gt;", page)
+        self.assertNotIn("<script>", page)
+        code.write_text("// New line above both definitions\n" + code.read_text())
+        self.assertIn('data-line="6" id="definition"', self.read_page(url)[1])
+        code.write_text(code.read_text().replace("impl Store for Account", "impl Store for Other"))
+        self.assertEqual(self.read_page(url)[0], 404)
+        self.assertEqual(self.read_page(refs["test"][0]["url"])[0], 200)
+
+    def test_only_selected_indexed_rust_sources_can_be_opened(self):
+        code = self.source_fixture()
+        url = self.detail()["references"]["TST-REV-001"]["implementation"][0]["url"]
+        for invalid in [url.replace("TST-REV-001", "TST-REV-002"),
+                        url.replace("cars.feature", "arrive.feature"),
+                        url.replace("implementation", "release"), url.replace("n=0", "n=99"),
+                        url.replace("n=0", "n=-1"), "/source?path=crates/save.rs"]:
+            with self.subTest(invalid=invalid):
+                self.assertIn(self.read_page(invalid)[0], {400, 404})
+        sibling = self.root / "outside-crates.rs"
+        code.rename(sibling)
+        code.symlink_to(sibling)
+        self.assertEqual(self.read_page(url)[0], 404)
+        with self.assertRaises(ValueError):
+            review_sources.source_page(self.root, "../../outside-crates.rs#check")
+
+    def test_checked_in_scenario_source_links_resolve(self):
+        root = review.ROOT
+        ids = {tag for path in (root / "specs").rglob("*.feature")
+               for tag in re.findall(r"^\s*@([A-Z0-9-]+-\d{3})\s*$", path.read_text(), re.M)}
+        index = review_sources.read_index(root)
+        self.assertTrue(index, "The project scenario source index is empty")
+        targets = set()
+        for sid, refs in index.items():
+            with self.subTest(scenario=sid):
+                self.assertIn(sid, ids)
+                for kind in ("implementation", "test"):
+                    self.assertTrue(refs[kind])
+                    targets.update(target for _, target in refs[kind])
+                shown = review_sources.links(index, "feature", "@" + sid)[sid]
+                self.assertEqual(len(shown.get("release", [])), len(refs["release"]))
+                for _, target in refs["release"]:
+                    with self.subTest(release=target):
+                        line_range = re.search(r"#L([1-9]\d*)(?:-L([1-9]\d*))?$", target)
+                        self.assertIsNotNone(line_range, "Expected positive line numbers")
+                        first, last = line_range.groups()
+                        self.assertGreaterEqual(int(last or first), int(first))
+        for target in sorted(targets):
+            with self.subTest(target=target):
+                self.assertIn(b'id="definition"', review_sources.source_page(root, target))
 
     def test_changed_text_requires_a_fresh_read(self):
         detail = self.detail()

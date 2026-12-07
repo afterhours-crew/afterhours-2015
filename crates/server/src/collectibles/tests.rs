@@ -505,7 +505,7 @@ fn executes_col_don_001() {
         &[
             "Given the server is scoring a driver inside a donut spot",
             "When the car completes a sustained sliding turn",
-            "Then the server signals completion and stops that scoring query",
+            "Then the server signals completion and stops scoring that attempt",
             "Then straight driving at the same spot earns no completion",
         ],
         a_donut_completes_the_spot_once_inside_and_driving_straight_does_not,

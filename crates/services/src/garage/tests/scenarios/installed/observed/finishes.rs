@@ -77,7 +77,7 @@ fn executes_gar_app_002() {
                         .unwrap(),
                 );
             }
-            ("When", "the server commits the tint edit and reloads the account") => {
+            ("When", "the player saves the tint and reopens the garage") => {
                 equipment::commit(
                     &w.repo,
                     who(1),
@@ -88,7 +88,7 @@ fn executes_gar_app_002() {
                 .unwrap();
                 w.reopen();
             }
-            ("Then", "the vehicle retains the submitted tint value") => {
+            ("Then", "the car has the exact tint the player selected") => {
                 assert!(
                     matches!(w.items().items[&w.active().get()].derived, Derived::RaceVehicle { window_tint, .. } if window_tint == 0.73f32.to_bits())
                 );
@@ -107,14 +107,14 @@ fn executes_gar_app_003() {
     let text = b"PLATE07";
     feature_steps::run(FINISH, "GAR-APP-003", funded, |w, keyword, step| {
         match (keyword, step) {
-            ("Given", "the car has different saved text from the new plate text") => {
+            ("Given", "the car has saved plate text and the player chooses different text") => {
                 assert!(
                     !matches!(w.items().items[&w.active().get()].derived, Derived::RaceVehicle { default_license_plate_text, .. } if &default_license_plate_text[..7] == text)
                 );
             }
             (
                 "When",
-                "the server accepts the new plate text and commits a subsequent appearance edit",
+                "the server accepts the new plate text and the player saves another appearance change",
             ) => {
                 let car = w.active();
                 w.set_plate(car, text);
@@ -132,7 +132,7 @@ fn executes_gar_app_003() {
                 .unwrap();
                 equipment::commit(&w.repo, who(1), w.catalog(), &second, Timestamp(60)).unwrap();
             }
-            ("Then", "the reloaded vehicle retains the accepted plate text") => {
+            ("Then", "the reloaded car’s plate still has the text the player chose") => {
                 w.reopen();
                 assert!(
                     matches!(w.items().items[&w.active().get()].derived, Derived::RaceVehicle { default_license_plate_text, .. } if &default_license_plate_text[..7] == text)

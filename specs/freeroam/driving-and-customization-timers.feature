@@ -4,15 +4,18 @@ Feature: Driving and customization time measured by the server
 
   # Evidence [CONSTRUCTED]: The installed CarDrivingTelemetryTimer graph and server driving_timer regression.
   @FRM-TMR-001
-  Scenario: The driving timer samples the currently owned car
-    Given the driver has a running driving timer and an owned car
-    When the server receives successive stop signals and then starts the timer again
-    Then each stop samples elapsed driving time from the latest start and attributes it to the currently owned car
-    And a borrowed car, stale timer or backwards clock cannot add a measurement
+  Scenario: Each stop records time since the last start for the driver's current owned car
+    Given the driver starts the driving timer in an owned car
+    When the timer receives two stop signals without a new start
+    Then each stop records the time since that same start against the car the driver owns and is using at the stop
+    When the timer receives a new start and another stop
+    Then it records only the time since the new start against the currently owned car
+    And a borrowed car, a stop from an old timer or a clock that goes backwards cannot add a measurement
 
   # Evidence [OBSERVED]: E680 customization timer and primary saved garage item, with the listener recreation regression.
   @FRM-TMR-002
-  Scenario: Each garage customization timer starts with a fresh measurement
-    Given a driver starts and stops the customization timer in the garage
-    When the driver leaves and returns to a newly created garage timer
-    Then stopping before starting gives no measurement and a new start and stop completes one measurement for the new lifetime
+  Scenario: Each garage visit measures its own customization time
+    Given the driver has timed customization during a garage visit
+    When the driver leaves and returns to the garage with a newly created timer
+    Then stopping the timer before starting it on this visit records no time
+    And starting and stopping it on this visit produces one measurement for this visit alone

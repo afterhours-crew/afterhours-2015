@@ -13,8 +13,11 @@ Feature: Leaving the world
 
   # Evidence [OBSERVED]: Nov 2 inventory at dd364dc and the Dec 7 portable replay with constructed inputs. The disconnected 4/29 mesh and the 4/7 attribute clear acknowledged the current world and group after departure.
   @GM-DEP-002
-  Scenario: A committed departure clears only the departing world from the current group
-    Given the driver has left the world and the server has committed the departure
+  Scenario: After departure, the group can clear its world and the driver can report the disconnection
+    Given the server has finished removing the driver from the world
     When the group clears its departed world association
     Then the server acknowledges the change and notifies the group once
-    And a disconnect report for the departing mesh is acknowledged and another group cannot clear this association
+    When another group asks to clear that association
+    Then the server refuses the other group's request
+    When the driver reports disconnecting from the departed world
+    Then the server acknowledges the disconnection without sending a second notification

@@ -7,9 +7,9 @@ Feature: The driver’s saved odometer
   Scenario: The odometer starts at the active car’s first report
     Given the server has created the owned car away from its first driven position
     When that car sends its first position report
-    Then the jump from the creation pose adds no distance
-    When the car drives between reported positions and the distance is committed
-    Then the account gains the driven metres and receives its whole kilometres and miles
+    Then the distance between where the car appeared and its first reported position adds nothing to the odometer
+    When that car drives between reported positions and the server saves the distance
+    Then the server adds the driven metres to the account and reports the total to the game in both whole kilometres and whole miles
 
   # Evidence [OBSERVED]: The November 2 persistence review records durable distance checkpoints. E1301 verifies the new vehicle anchor in the prologue replay.
   @VEH-DIST-002

@@ -1208,7 +1208,7 @@ fn executes_evt_start_001() {
                 }
                 (
                     "Then",
-                    "the server is racing and a repeated countdown completion cannot start a second race",
+                    "the server removes the countdown, the race is running and a repeated completion leaves the same race clock running",
                 ) => {
                     assert_eq!(h.race().phase, Phase::Racing);
                     let clock = h.race().start.unwrap();

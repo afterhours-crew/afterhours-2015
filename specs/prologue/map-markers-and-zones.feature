@@ -4,16 +4,17 @@ Feature: Publish prologue world areas when the driver can use them
 
   # Evidence [OBSERVED]: The same prologue session queue carries the Alive transition and the three configured activity-area subscriptions in the server integration check.
   @PRO-VOL-001
-  Scenario: A movie withdraws the driving activity areas once the driver leaves active play
-    Given the driving player is subscribed to the configured activity volumes
-    When the prologue movie begins and the server publishes the driver’s departure from active play
-    Then the server withdraws each activity volume after publishing the departure
+  Scenario: A movie stops monitoring driving activity areas after the driver leaves active play
+    Given the server is monitoring the configured driving activity areas for this driver
+    When a prologue movie begins and the driver leaves active play
+    Then the server tells the game the driver has left active play before it withdraws each monitored activity area
 
   # Evidence [OBSERVED]: E1194 career start. Official event volumes and map notifications join on Leaving Opening, activities follow Alive, and loading the garage clears the start-area memberships.
   @PRO-VOL-002
-  Scenario: Starting each prologue drive enables its event areas and loading the garage removes the subscriptions
-    Given the prologue has configured event start volumes, activity volumes and start-area map notifications
+  Scenario: Starting a prologue drive enables its event areas and loading the garage clears them
+    Given the prologue has event start areas with map notifications and driving activity areas to monitor
     When the driver leaves the opening sequence for a prologue drive
-    Then the server subscribes the driver to the event start areas and enables their map notifications
-    When the driver leaves active play and the garage starts loading
-    Then the server withdraws activity memberships first and the event start subscriptions at garage loading
+    Then the server starts monitoring the event start areas for that driver and enables their map notifications
+    When the driver leaves active play to return to the garage
+    Then the server stops monitoring the driving activity areas first
+    And it stops monitoring the event start areas when garage loading begins

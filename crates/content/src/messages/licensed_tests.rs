@@ -253,9 +253,9 @@ fn executes_pho_lic_001() {
         include_str!("../../../../specs/phone/licence-messages.feature"),
         "PHO-LIC-001",
         &[
-            "Given the installed story defines a sender tied to a licence report",
-            "When the server resolves that sender",
-            "Then it identifies the report, gating objective, message and manager specified by the sender",
+            "Given the installed story defines a pre-order licence report for the parts-claim message",
+            "When the server loads the phone rules for that licence report",
+            "Then it associates the report with the required story objective, the pre-order parts-claim message and its Underground inbox",
         ],
         a_licensed_sender_names_its_report_objective_message_and_manager,
     );

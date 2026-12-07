@@ -307,14 +307,17 @@ fn executes_gm_rdy_001() {
                 }
                 (
                     "Then",
-                    "continuation becomes available once after the complete reply batch is committed",
+                    "the server enables the group's world link once, after it finishes sending all three messages",
                 ) => {
                     assert!(world.take_continuation_permit().is_none());
                     world.commit_written(prepared.take().unwrap()).unwrap();
-                    assert_eq!(
-                        world.take_continuation_permit().unwrap().binding(),
-                        binding()
+                    let permit = world.take_continuation_permit().unwrap();
+                    assert_eq!(permit.binding(), binding());
+                    let mut link = crate::world_attributes::Session::new(
+                        &crate::world_attributes::Config::new([1; 32]),
                     );
+                    link.enable(permit).unwrap();
+                    assert!(link.is_enabled());
                     assert!(world.take_continuation_permit().is_none());
                 }
                 _ => return false,

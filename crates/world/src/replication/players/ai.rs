@@ -1683,8 +1683,7 @@ mod tests {
         assert!(world.objects.get(other.vehicle).is_some());
     }
 
-    #[test]
-    fn wandering_and_traffic_share_serials_and_keep_owned_lifecycles_isolated() {
+    fn world_with_traffic_and_rival_cars() -> Players {
         let mut world = world();
         let (car, content) = car();
         for (connection, persona) in [(1, 100), (2, 200)] {
@@ -1692,6 +1691,12 @@ mod tests {
                 .spawn_ai_vehicle(connection, persona, request(1), car.clone(), &content)
                 .unwrap();
         }
+        world
+    }
+
+    #[test]
+    fn wandering_and_traffic_share_serials_and_keep_owned_lifecycles_isolated() {
+        let mut world = world_with_traffic_and_rival_cars();
         let before = world.objects.snapshot();
         assert!(matches!(
             world.start_ai_wander_goal(2, 100, 1, [false, false, true]),
@@ -3094,12 +3099,50 @@ mod tests {
             include_str!("../../../../../specs/traffic/ai-participants.feature"),
             "AI-LIFE-002",
             &[
-                "Given two connections each have an AI car in the shared world",
-                "When the server assigns one a traffic goal and the other a wandering goal",
-                "Then both goals use the same allocation sequence across its wrap point",
-                "Then retiring the wandering connection removes only its goal and leaves the traffic goal active",
+                "Given one connection controls a traffic car on a route and another controls a roaming rival",
+                "When the rival’s connection leaves the world",
+                "Then the server removes the rival’s driving instruction and keeps the traffic car’s instruction active",
             ],
-            wandering_and_traffic_share_serials_and_keep_owned_lifecycles_isolated,
+            || {
+                let mut world = world_with_traffic_and_rival_cars();
+                let (traffic, _) = world.start_ai_traffic_goal(1, 100, 1, goal()).unwrap();
+                let (rival, _) = world
+                    .start_ai_wander_goal(2, 200, 1, [false, false, true])
+                    .unwrap();
+                let removed = world.remove_ai_for_connection(2).unwrap();
+                assert!(removed.deleted.contains(&rival.id));
+                assert!(world.objects.get(rival.id).is_none());
+                assert!(world.objects.get(traffic.id).is_some());
+            },
+        );
+    }
+
+    // Executes: AI-LIFE-003
+    // Spec: AI-LIFE-003
+    #[test]
+    fn executes_ai_life_003() {
+        crate::feature_steps::example(
+            include_str!("../../../../../specs/traffic/ai-participants.feature"),
+            "AI-LIFE-003",
+            &[
+                "Given the last driving instruction used number 62",
+                "When the server assigns a route to a traffic car and then a wandering instruction to a rival",
+                "Then the traffic instruction receives number 63 and the rival instruction receives number 0",
+            ],
+            || {
+                let mut world = world_with_traffic_and_rival_cars();
+                world.goal_allocation_serial = 62;
+                let (traffic, _) = world.start_ai_traffic_goal(1, 100, 1, goal()).unwrap();
+                let (rival, _) = world
+                    .start_ai_wander_goal(2, 200, 1, [false, false, true])
+                    .unwrap();
+                assert!(
+                    matches!(traffic.initial, Some(Initial::TrafficGoal(v)) if v.allocation_serial == 63)
+                );
+                assert!(
+                    matches!(rival.initial, Some(Initial::WanderGoal(v)) if v.allocation_serial == 0)
+                );
+            },
         );
     }
 }

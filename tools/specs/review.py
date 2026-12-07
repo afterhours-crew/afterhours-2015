@@ -19,6 +19,7 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 
 import check_specs
+import review_sources
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -109,6 +110,7 @@ class Reviewer(ThreadingHTTPServer):
     def __init__(self, root, port, selected):
         self.root = Path(root).resolve()
         self.groups = groups_for(self.root, selected)
+        self.sources = review_sources.read_index(self.root)
         self.token = secrets.token_urlsafe(32)
         self.approval_lock = threading.Lock()
         super().__init__(("127.0.0.1", port), Handler)
@@ -123,9 +125,27 @@ class Reviewer(ThreadingHTTPServer):
         except ValueError:
             raise Problem(404, "This feature file is no longer available.") from None
 
-    def detail(self, name):
+    def detail(self, name, *, references=True):
         path = self.path_for(name)
-        return describe(path.read_bytes(), name, self.groups[name])
+        info = describe(path.read_bytes(), name, self.groups[name])
+        if references:
+            info["references"] = review_sources.links(self.sources, name, info["source"])
+        return info
+
+    def source(self, query):
+        params = parse_qs(query)
+        if set(params) != {"feature", "sid", "kind", "n"} or any(len(vals) != 1 for vals in params.values()):
+            raise Problem(400, "A single indexed source is required.")
+        name, sid, kind, n = (params[k][0] for k in ("feature", "sid", "kind", "n"))
+        feature = self.path_for(name).read_text(encoding="utf-8")
+        if (kind not in ("implementation", "test") or not re.fullmatch(r"[0-9]{1,3}", n)
+                or ("@" + sid) not in [line.strip() for line in feature.splitlines()]):
+            raise Problem(404, "This source is outside the selected scenario.")
+        try:
+            _, target = self.sources[sid][kind][int(n)]
+            return review_sources.source_page(self.root, target)
+        except (KeyError, IndexError, ValueError, OSError):
+            raise Problem(404, "The referenced file or function is unavailable.") from None
 
     def approve(self, name, revision):
         with self.approval_lock:
@@ -153,7 +173,9 @@ class Reviewer(ThreadingHTTPServer):
                 os.replace(temp, path)
             finally:
                 temp.unlink(missing_ok=True)
-            return describe(approved, name, self.groups[name])
+            info = describe(approved, name, self.groups[name])
+            info["references"] = review_sources.links(self.sources, name, info["source"])
+            return info
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -189,11 +211,13 @@ class Handler(BaseHTTPRequestHandler):
             if route.path in STATIC:
                 file, mime = STATIC[route.path]
                 self.send_body(200, (ASSETS / file).read_bytes(), mime)
+            elif route.path == "/source":
+                self.send_body(200, self.server.source(route.query), "text/html; charset=utf-8")
             elif route.path == "/api/specs":
                 specs = []
                 for name in self.server.groups:
                     try:
-                        info = self.server.detail(name)
+                        info = self.server.detail(name, references=False)
                     except (Problem, FileNotFoundError):
                         continue
                     specs.append({k: v for k, v in info.items() if k not in ("source", "revision", "errors")})

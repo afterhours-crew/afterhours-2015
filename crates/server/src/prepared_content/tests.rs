@@ -257,7 +257,7 @@ fn executes_srv_cnt_003() {
         "SRV-CNT-003",
         &[
             "Given the server has a prepared event",
-            "When the installation, executable or input categories change",
+            "When the installation fingerprint, the game executable fingerprint or the event’s scoring categories change",
             "Then the event is rebuilt from the new inputs",
         ],
         compiled_event_is_reused_across_cache_instances_and_source_changes_invalidate,

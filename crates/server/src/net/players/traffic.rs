@@ -685,9 +685,9 @@ mod tests {
             "TRF-ORD-002",
             &[
                 "Given ordinary traffic is active when the server is asked to disable it",
-                "When the publication queue is busy and then becomes available",
-                "Then the server retains the car until it can send participant leave, detach and deletion in that order",
-                "Then a group of more than fifteen calls is split in order with at most fifteen in each group",
+                "When the server has to wait before it can send the departure notices",
+                "Then it keeps the car until it can report the participant leaving, detach the car and delete it in that order",
+                "Then when more than fifteen calls are waiting, the server sends them in order in groups of at most fifteen",
             ],
             || {
                 backpressure_retains_traffic_and_disable_orders_detach_before_deletion();

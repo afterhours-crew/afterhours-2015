@@ -6,7 +6,7 @@ Feature: Restore the driver's earned progress across a restart
   # 2026-11-02. The saved database matched the end-of-run copy; the owner checked the
   # garage, cash ($4,500), REP (level 3), phone and available events.
   @SAV-RST-001
-  Scenario: Restarting a career preserves earned rewards and story progress
+  Scenario: Opening the same career in a new server session preserves earned rewards and story progress
     Given the driver has earned cash and REP and unlocked story messages and map events
     When a new server session loads that account
     Then the selected car, cash, REP level, story messages and available map events match the saved career

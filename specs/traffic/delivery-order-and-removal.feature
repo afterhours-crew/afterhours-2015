@@ -11,8 +11,8 @@ Feature: Traffic delivery order and removal
 
   # Evidence [OBSERVED]: November 2 world inventory, departure pressure and reliable-group size.
   @TRF-ORD-002
-  Scenario: Traffic departures arrive before a car is deleted
+  Scenario: Traffic departure notices precede deletion, in ordered groups of at most fifteen calls
     Given ordinary traffic is active when the server is asked to disable it
-    When the publication queue is busy and then becomes available
-    Then the server retains the car until it can send participant leave, detach and deletion in that order
-    And a group of more than fifteen calls is split in order with at most fifteen in each group
+    When the server has to wait before it can send the departure notices
+    Then it keeps the car until it can report the participant leaving, detach the car and delete it in that order
+    And when more than fifteen calls are waiting, the server sends them in order in groups of at most fifteen

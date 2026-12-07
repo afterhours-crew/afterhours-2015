@@ -14,7 +14,7 @@ Feature: Client state, telemetry report, text filter
   Scenario: A local telemetry report is acknowledged against its connection
     Given this connection has no accepted telemetry reports
     When the driver submits a local network sample
-    Then the server sends an empty acknowledgement and retains that sample under the reporting identities
+    Then the server sends an empty acknowledgement and keeps the sample for that game and its local and remote connections
 
   # Evidence [OBSERVED]: Nov 2 inventory at dd364dc and the Dec 7 portable replay with constructed inputs. 9/28 returned an empty acknowledgement with the current request correlation.
   @LOG-UTL-003

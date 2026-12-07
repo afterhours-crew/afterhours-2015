@@ -3154,10 +3154,10 @@ fn executes_rep_eng_001() {
         include_str!("../../../../../specs/rep/score-engine.feature"),
         "REP-ENG-001",
         &[
-            "Given two scoring sessions have bound a burnout override to a vehicle",
-            "When one session changes vehicles and later retires",
-            "Then its previous vehicle loses the override and its replacement receives it once",
-            "Then retiring that session clears its replacement while the other session retains its own binding",
+            "Given two scoring sessions each supply a burnout value for the same car",
+            "When one session switches to a different car and later ends",
+            "Then that session stops supplying its burnout value to the old car and applies it once to the new car",
+            "Then ending that session clears its value from the new car while the other session keeps its value on the original car",
         ],
         burnout_binding_replacement_and_retirement_keep_sessions_isolated,
     );

@@ -123,3 +123,19 @@ footer { flex: none; display: flex; align-items: center; justify-content: space-
   footer { gap: 4px; }
   #source { font-size: .8rem; }
 }
+
+.raw-mode { display: inline-flex; align-items: center; gap: .35em; font-size: .82rem; }
+#source:not(.raw) .source-line { padding-left: 1.1rem; }
+#source:not(.raw) .source-line::before { display: none; }
+.scenario-sources { margin: 0 1.1rem .75rem; white-space: normal; font: .85rem/1.5 Inter, system-ui, sans-serif; }
+.scenario-sources summary { width: fit-content; color: var(--accent); cursor: pointer; }
+.scenario-sources dl { margin: .4rem 0 0; padding: .3rem .85rem; border-left: 2px solid var(--line); }
+.scenario-sources dt { font-weight: 650; }
+.scenario-sources dd { margin: 0 0 .45rem; }
+.scenario-sources dd:last-child { margin-bottom: 0; }
+.scenario-sources a { color: #265a91; overflow-wrap: anywhere; }
+.scenario-sources a + a { margin-left: .75rem; }
+.code-page { display: block; padding: 1rem; }
+.code-page h1 { font: 600 1rem/1.5 var(--mono); max-width: none; }
+.code-page pre { font: .82rem/1.65 var(--mono); }
+.code-page #definition { background: #e1efda; scroll-margin-top: 2rem; }

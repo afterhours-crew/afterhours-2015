@@ -710,9 +710,10 @@ fn executes_sty_rwd_001() {
         include_str!("../../../../../specs/story/reward-parts.feature"),
         "STY-RWD-001",
         &[
-            "Given the driver completed two objectives that unlock shop parts and those offers are missing",
-            "When the server restores the driver and reconciles the earned offers again",
-            "Then both offers and their notification rows are present once and another driver's account is unaffected",
+            "Given the driver has completed two objectives that unlock shop parts but both offers are missing from the save",
+            "When the server restores the career",
+            "Then each earned part is available in the shop with one saved unread notification",
+            "Then restoring the career again adds no offer or notification and the other driver’s account stays unchanged",
         ],
         a_two_win_save_gains_its_offers_and_rows_once,
     );

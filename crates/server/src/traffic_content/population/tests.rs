@@ -1824,9 +1824,9 @@ fn executes_trf_goal_001() {
         include_str!("../../../../../specs/traffic/traffic-goals-and-paths.feature"),
         "TRF-GOAL-001",
         &[
-            "Given the car’s road spline is in a scene with its own catalog and spline index",
+            "Given the traffic car’s scene defines a road path with a spline asset and an index",
             "When the server creates that traffic car",
-            "Then its outgoing goal decodes to the spline asset and index from that scene",
+            "Then its road-following instruction identifies the spline asset and index from that scene",
         ],
         road_goal_uses_its_own_scene_and_catalog_not_population_order,
     );
@@ -1847,7 +1847,7 @@ fn executes_trf_pop_001() {
             match (keyword, step) {
                 (
                     "Given",
-                    "the server spawns an ordinary traffic car with a road goal while the driver is moving",
+                    "the server assigns a road route to a traffic car while the driver is moving",
                 ) => {
                     let moving = Focus {
                         velocity: [12., 0., 0.],
@@ -1874,7 +1874,7 @@ fn executes_trf_pop_001() {
                 }
                 (
                     "When",
-                    "the driver stops nearby and the controlling client reports that traffic car moving along the road",
+                    "the driver stops nearby and the controlling game continues reporting that traffic car’s movement",
                 ) => {
                     let id = traffic.unwrap();
                     let key = p.delegated(world, 1, 100)[&id];
@@ -1913,14 +1913,17 @@ fn executes_trf_pop_001() {
                         .unwrap();
                     assert!(out.iter().any(|r| r.id == id));
                 }
-                ("Then", "the same traffic car and its simulation authority remain active") => {
+                (
+                    "Then",
+                    "the same game still controls the same traffic car and the car keeps its original route",
+                ) => {
                     assert!(world.objects().get(traffic.unwrap()).is_some());
                     assert!(world.objects().get(goal.unwrap()).is_some());
                     assert!(p.delegated(world, 1, 100).contains_key(&traffic.unwrap()));
                 }
                 (
                     "Then",
-                    "the server accepts its new position and velocity while the driver is stationary",
+                    "the server accepts its new position, speed and direction while the driver stays stopped",
                 ) => {
                     let key = p.delegated(world, 1, 100)[&traffic.unwrap()];
                     let motion = world

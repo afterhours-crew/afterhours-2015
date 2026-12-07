@@ -1,6 +1,6 @@
 # Status: DRAFT (not approved)
 
-Feature: Friends, recommendations, news
+Feature: Friends, follows, recommendations, news and community wraps
 
   # Evidence [OBSERVED]: Nov 2 inventory at dd364dc and the Dec 7 portable replay with constructed inputs. 2050/26, 2050/70 and 2050/76 supplied explicit empty local recommendation, recent and random player results.
   @LOG-SOC-001
@@ -28,7 +28,8 @@ Feature: Friends, recommendations, news
   Scenario: The local community-wrap shelf returns no shared designs
     Given the signed-in driver has no community wrap records available
     When the driver requests their local community wrap list
-    Then the response identifies the request, reports zero wraps and is repeatable
+    Then the reply identifies the request and reports zero shared designs
+    And asking again returns the same empty list
 
   # Evidence [OBSERVED]: Nov 2 inventory at dd364dc and the Dec 7 portable replay with constructed inputs. 2050/21 returned the empty local SpeedWall recommendation collections for the current persona.
   @LOG-SOC-005

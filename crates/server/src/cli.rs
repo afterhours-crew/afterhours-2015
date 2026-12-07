@@ -2260,9 +2260,11 @@ mod tests {
             include_str!("../../../specs/server/command-line-and-deployment.feature"),
             "SRV-CLI-001",
             &[
-                "Given an operator configures a local server deployment",
-                "When a required service configuration is absent or a replay option is supplied",
-                "Then startup rejects the arguments",
+                "Given an operator is starting a local server",
+                "When any one of the bootstrap, authentication, group or world settings is missing",
+                "Then the server refuses to start",
+                "When all four settings are present but the operator supplies a replay option",
+                "Then the server also refuses to start with that option",
             ],
             deployment_requires_owned_configuration_and_rejects_replay_options,
         );

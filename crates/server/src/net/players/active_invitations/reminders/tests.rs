@@ -238,9 +238,10 @@ fn executes_pho_rem_001() {
         include_str!("../../../../../../../specs/phone/reminders.feature"),
         "PHO-REM-001",
         &[
-            "Given an unread reminder is eligible when the session starts",
-            "When its chosen delay expires while the gate is open",
-            "Then that reminder is due once and a later evaluation does not queue it again",
+            "Given the driver opens a session with the invitation already read, its objective active and its reminder still outstanding",
+            "When the reminder’s delay of 20 to 30 minutes of world time expires with that objective still active",
+            "Then the reminder becomes due at that deadline",
+            "Then a later check does not queue the same reminder twice",
         ],
         an_open_gate_at_session_start_sends_once_after_its_drawn_delay,
     );

@@ -7,7 +7,7 @@ Feature: Starting the Windows terminal bundle
   @LCH-BND-001
   Scenario: The bundle defaults to starting the game installed beside it
     Given the terminal bundle is located in the game installation folder
-    When the bundle resolves an invocation without arguments
+    When the player runs the bundle without arguments
     Then it selects the start command with the bundle folder as the game installation
 
   # Evidence [OBSERVED]: Server v0.5.0, TESTER-QUICKSTART, steps 3–5 and explicit commands.

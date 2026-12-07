@@ -10,7 +10,7 @@ Feature: Connection validation, readiness and attributes
     Then the server retains the request without announcing a completed join
     When the matching synchronization proof arrives
     Then the server acknowledges the request, announces the connected player and sends join completion for that player
-    And continuation becomes available once after the complete reply batch is committed
+    And the server enables the group's world link once, after it finishes sending all three messages
 
   # Evidence [OBSERVED]: Nov 2 inventory at dd364dc and the Dec 7 portable replay with constructed inputs. 4/11 preceded acknowledgement of the first self-mesh report; the repeated report received only an acknowledgement.
   @GM-RDY-002

@@ -159,7 +159,7 @@ fn executes_veh_crash_002() {
             )),
             "VEH-CRASH-002",
             || (free_roam(), None),
-            |((l, owner, vehicle), destination), keyword, step| {
+            |((l, owner, vehicle), sent_endpoint), keyword, step| {
                 match (keyword, step) {
                     (
                         "Given",
@@ -197,20 +197,26 @@ fn executes_veh_crash_002() {
                         }
                         assert_eq!(l.crashes.as_ref().unwrap().pending(), [*owner]);
                     }
-                    (
-                        "When",
-                        "the client completes the crash sequence and acknowledges the teleport for the owned car",
-                    ) => {
+                    ("When", "the game finishes the crash sequence") => {
                         l.world_ms = 10000;
                         let ghost = start_sequence(l, *owner);
                         finish_sequence(l, *owner, ghost);
                         assert!(l.crashes.as_ref().unwrap().relocating(owner.participant));
                         l.outbound.entries.clear();
+                    }
+                    (
+                        "Then",
+                        "the server sends the driver’s car an upright road position from before the crash",
+                    ) => {
                         let command = l.due_teleport(l.world_ms).unwrap();
                         assert_eq!(command.vehicle, *vehicle);
-                        *destination = Some((command.position, command.basis));
-                        let ack = request(command.endpoint, owner.participant, 3);
+                        assert_eq!(command.position, [29., 2., -80.]);
+                        assert_eq!(command.basis, [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+                        *sent_endpoint = Some(command.endpoint);
                         l.teleport_sent();
+                    }
+                    ("When", "the game acknowledges that teleport for the car") => {
+                        let ack = request(sent_endpoint.take().unwrap(), owner.participant, 3);
                         let frame = frame::Builder::new()
                             .messages(
                                 None,
@@ -231,13 +237,7 @@ fn executes_veh_crash_002() {
                             data: frame.span()
                         }));
                     }
-                    (
-                        "Then",
-                        "the server sends an upright road pose from before the crash and returns the same participant to free roam",
-                    ) => {
-                        let (position, basis) = destination.unwrap();
-                        assert_eq!(position, [29., 2., -80.]);
-                        assert_eq!(basis, [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+                    ("Then", "the server returns the same driver to free roam") => {
                         assert_eq!(
                             l.participants.stage(owner.participant),
                             Some(Stage::FreeRoam)

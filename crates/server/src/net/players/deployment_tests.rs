@@ -2283,9 +2283,10 @@ fn executes_frm_tmr_002() {
         include_str!("../../../../../specs/freeroam/driving-and-customization-timers.feature"),
         "FRM-TMR-002",
         &[
-            "Given a driver starts and stops the customization timer in the garage",
-            "When the driver leaves and returns to a newly created garage timer",
-            "Then stopping before starting gives no measurement and a new start and stop completes one measurement for the new lifetime",
+            "Given the driver has timed customization during a garage visit",
+            "When the driver leaves and returns to the garage with a newly created timer",
+            "Then stopping the timer before starting it on this visit records no time",
+            "Then starting and stopping it on this visit produces one measurement for this visit alone",
         ],
         recreated_customization_timer_accepts_new_lifetime_without_reusing_old_measurement,
     );

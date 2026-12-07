@@ -39,19 +39,19 @@ fn executes_gar_kit_001() {
                 );
                 before = Some(w.snapshot());
             }
-            ("When", "the compatible kit offer is read again without submitting a purchase") => {
+            ("When", "the game requests the same kit offer again without buying it") => {
                 assert_eq!(kit_for(w, w.active()), guid.unwrap());
             }
             ("Then", "the inventory and cash stay the same") => {
                 assert_eq!(&w.snapshot(), before.as_ref().unwrap());
             }
-            ("When", "the server accepts the kit purchase") => {
+            ("When", "the player buys the kit") => {
                 kit = Some(w.buy_part(
                     w.active(),
                     PurchaseSelection::Definitions(vec![guid.unwrap()]),
                 ));
             }
-            ("Then", "the car owns the kit and the kit owns each included part") => {
+            ("Then", "the car owns the body kit together with every part included in it") => {
                 let snap = w.snapshot();
                 let kit = &snap.items[&kit.unwrap()];
                 assert_eq!(kit.owner, Some(w.active()));
@@ -69,7 +69,7 @@ fn executes_gar_kit_001() {
                     w.catalog().definition(&guid.unwrap()).unwrap().sub_items
                 );
             }
-            ("Then", "the account is debited once for the listed kit price") => {
+            ("Then", "the player pays the kit’s listed price once") => {
                 assert_eq!(
                     Balance::from_snapshot(before.as_ref().unwrap()).unwrap().0 - w.cash(),
                     w.catalog().definition(&guid.unwrap()).unwrap().buy_price
@@ -139,7 +139,10 @@ fn executes_gar_kit_003() {
     let mut balance = 0;
     feature_steps::run(KITS, "GAR-KIT-003", funded, |w, keyword, step| {
         match (keyword, step) {
-            ("Given", "the car has a body kit that covers the hood slot") => {
+            (
+                "Given",
+                "the player has fitted a kit that covers the hood and still owns the previous hood",
+            ) => {
                 let car = w.active();
                 hood = Some(w.fit_offer(car, HoodItemData, None));
                 let guid = kit_for(w, car);
@@ -156,7 +159,8 @@ fn executes_gar_kit_003() {
                 kit = Some(k);
                 balance = w.cash();
             }
-            ("When", "the account loads the fitted kit and its included parts") => {
+            ("When", "the player reopens the garage with the kit fitted") => {
+                w.reopen();
                 let saved = w.items();
                 let shell = &saved.items[&kit.unwrap().get()];
                 assert!(shell.children.iter().any(|id| {
@@ -167,10 +171,7 @@ fn executes_gar_kit_003() {
                         == HoodItemData
                 }));
             }
-            (
-                "Then",
-                "the kit supplies the hood and the individual hood is outside the car’s fitted parts",
-            ) => {
+            ("Then", "the car uses the kit’s hood and the previous hood is unequipped") => {
                 w.assert_equipped(w.active(), kit.unwrap());
                 assert!(
                     !w.items().items[&w.active().get()]
@@ -183,7 +184,7 @@ fn executes_gar_kit_003() {
                     e.with_stock_visual(c, w.catalog(), true).unwrap()
                 });
             }
-            ("Then", "the kit comes off and the previously owned hood can be fitted") => {
+            ("Then", "the kit comes off and the player can fit the hood they already own") => {
                 let car = w.active();
                 assert!(!w.snapshot().items[&car].sub_items.contains(&kit.unwrap()));
                 w.equip(car, hood.unwrap());

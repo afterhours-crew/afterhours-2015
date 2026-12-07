@@ -1522,11 +1522,12 @@ mod tests {
             )),
             "PRO-VOL-002",
             &[
-                "Given the prologue has configured event start volumes, activity volumes and start-area map notifications",
+                "Given the prologue has event start areas with map notifications and driving activity areas to monitor",
                 "When the driver leaves the opening sequence for a prologue drive",
-                "Then the server subscribes the driver to the event start areas and enables their map notifications",
-                "When the driver leaves active play and the garage starts loading",
-                "Then the server withdraws activity memberships first and the event start subscriptions at garage loading",
+                "Then the server starts monitoring the event start areas for that driver and enables their map notifications",
+                "When the driver leaves active play to return to the garage",
+                "Then the server stops monitoring the driving activity areas first",
+                "Then it stops monitoring the event start areas when garage loading begins",
             ],
             intro_transitions_publish_world_volume_memberships_in_batches,
         );

@@ -127,10 +127,7 @@ fn executes_gar_prt_002() {
                 );
                 before = Some(unlocked);
             }
-            (
-                "When",
-                "the account requests its unlocked offers again without buying the upgrade",
-            ) => {
+            ("When", "the game requests the available upgrades again without buying this one") => {
                 w.content
                     .purchase_offers()
                     .unwrap()
@@ -201,7 +198,7 @@ fn executes_gar_prt_004() {
                 offer = Some(guid);
                 before = Some(w.snapshot());
             }
-            ("When", "the account submits the purchase request") => {
+            ("When", "the player tries to buy the part for this car") => {
                 let result = purchase::buy(
                     &w.repo,
                     who(1),

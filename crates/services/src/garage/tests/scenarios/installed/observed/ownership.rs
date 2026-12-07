@@ -87,7 +87,7 @@ fn executes_ses_end_002() {
                 }
                 (
                     "Then",
-                    "the reported active slot and the returned owned item graph match the saved garage",
+                    "the server reports the same active garage slot and returns the same car with its saved equipment fitted",
                 ) => {
                     let reply = world.inventory_reply();
                     assert_eq!(reply.0[0], Some(car.unwrap().get()));

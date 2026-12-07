@@ -11,5 +11,5 @@ Feature: Travelling to Roadrunning from the free-roam map
     Given the driver is in free roam with their car and the normal Roadrunning event available
     When the client selects the offered Roadrunning map location and confirms travel
     Then the server teleports the same attached car into the selected start area and returns the driver to free roam
-    When the client reports entering the newly offered start volume
+    When the game reports that the car has entered the Roadrunning start area the server offered
     Then the server offers the Roadrunning start prompt and leaves the race unstarted

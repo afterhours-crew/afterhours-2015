@@ -1205,9 +1205,10 @@ fn executes_pro_mov_001() {
         "PRO-MOV-001",
         &[
             "Given the driver has reached the story objective that starts its intro movie",
-            "When the server starts the movie transition and receives its sequence reports",
-            "Then a report from another participant cannot complete the movie",
-            "Then the server advances the owned sequence once and sends the fade after its preceding publication",
+            "When the server starts the lead-in sequence and receives reports that it finished",
+            "Then a completion report from another participant cannot start playback for the driver",
+            "Then the driver’s own completion report starts playback once",
+            "Then the server sends the movie’s fade instructions only after earlier world changes and messages have cleared the outgoing queues",
         ],
         || {
             committed_activation_and_native_movie_gates_are_transactional_and_once_only();
@@ -1246,9 +1247,9 @@ fn executes_pro_vol_001() {
         )),
         "PRO-VOL-001",
         &[
-            "Given the driving player is subscribed to the configured activity volumes",
-            "When the prologue movie begins and the server publishes the driver’s departure from active play",
-            "Then the server withdraws each activity volume after publishing the departure",
+            "Given the server is monitoring the configured driving activity areas for this driver",
+            "When a prologue movie begins and the driver leaves active play",
+            "Then the server tells the game the driver has left active play before it withdraws each monitored activity area",
         ],
         movie_start_leaves_the_activity_volumes_once_sent,
     );

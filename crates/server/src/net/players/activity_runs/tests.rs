@@ -748,46 +748,49 @@ fn activity_projection_keeps_running_corner_occupancy_and_done_latch() {
 /// injected here: the core's cadence is not settled (families lane).
 #[tokio::test]
 async fn a_drift_corner_records_a_banked_score_at_or_above_its_target() {
-    let (repository, account, empty) = crate::progression::tests::local();
-    let repository = Arc::new(repository);
-    let profile = service(repository.clone(), account);
-    let mut h = Harness::new(&empty);
-    h.advance(100);
-    assert_eq!(h.arm_and_enter(), [(GATE_FLAG, 1)]);
-    assert_eq!(
-        h.listener.activity_runs.running(h.participant),
-        Some(corner_key())
-    );
-    // Drifting builds a chain; the first bank ends the main state.
-    h.drift(1_800, 0);
-    assert!(h.advance(1_000).is_empty());
-    h.drift(0, 3_400);
-    h.advance(100);
-    assert_eq!(h.listener.take_award().unwrap().credit.total, 500);
-    let outro = h.advance(5_100);
-    assert_eq!(h.calls(&outro), [(GATE_FLAG, 0)]);
-    let request = h.listener.take_story().unwrap();
-    assert!(matches!(
-        request.action,
-        Action::Activity {
-            key,
-            record: Record::DriftCorner { score: 3_400 },
-            ..
-        } if key == corner_key()
-    ));
-    let committed = profile
-        .story_for_test(&request, Timestamp(5))
-        .await
-        .unwrap();
-    assert_eq!(
-        stored(&committed.loaded).unwrap(),
-        BTreeSet::from([corner_key()])
-    );
-    h.listener.story_committed(&request, committed).unwrap();
-    // The corner's collected notification (no drift-corner counter here).
-    let announced = h.advance(100);
-    assert_eq!(h.calls(&announced), [(61, 1)]);
+    for banked in [3_000, 3_400] {
+        let (repository, account, empty) = crate::progression::tests::local();
+        let repository = Arc::new(repository);
+        let profile = service(repository.clone(), account);
+        let mut h = Harness::new(&empty);
+        h.advance(100);
+        assert_eq!(h.arm_and_enter(), [(GATE_FLAG, 1)]);
+        assert_eq!(
+            h.listener.activity_runs.running(h.participant),
+            Some(corner_key())
+        );
+        // Drifting builds a chain; the first bank ends the main state.
+        h.drift(1_800, 0);
+        assert!(h.advance(1_000).is_empty());
+        h.drift(0, banked);
+        h.advance(100);
+        assert_eq!(h.listener.take_award().unwrap().credit.total, 500);
+        let outro = h.advance(5_100);
+        assert_eq!(h.calls(&outro), [(GATE_FLAG, 0)]);
+        let request = h.listener.take_story().unwrap();
+        assert!(matches!(
+            request.action,
+            Action::Activity {
+                key,
+                record: Record::DriftCorner { score },
+                ..
+            } if key == corner_key() && score == banked
+        ));
+        let committed = profile
+            .story_for_test(&request, Timestamp(5))
+            .await
+            .unwrap();
+        assert_eq!(
+            stored(&committed.loaded).unwrap(),
+            BTreeSet::from([corner_key()])
+        );
+        h.listener.story_committed(&request, committed).unwrap();
+        // The corner's collected notification (no drift-corner counter here).
+        let announced = h.advance(100);
+        assert_eq!(h.calls(&announced), [(61, 1)]);
+    }
     // Below the target, leaving the corner while drifting: no result.
+    let (_, _, empty) = crate::progression::tests::local();
     let mut short = Harness::new(&empty);
     short.advance(100);
     short.arm_and_enter();
@@ -2877,9 +2880,10 @@ fn executes_act_drf_001() {
         "ACT-DRF-001",
         &[
             "Given the driver enters a drift corner through its approach gate",
-            "When the drift scorer banks a chain above the corner target",
-            "Then the server awards event REP and saves the completed corner with the banked score",
-            "Then leaving with a score below target queues neither a result nor an award",
+            "When the driver banks a drift chain equal to or above the target",
+            "Then the driver earns event REP and the server saves the corner as completed with that score",
+            "When a driver leaves the corner with a score below the target",
+            "Then the server records no result and gives no award for that attempt",
         ],
         a_drift_corner_records_a_banked_score_at_or_above_its_target,
     );
@@ -2893,9 +2897,9 @@ fn executes_act_drf_002() {
         include_str!("../../../../../../specs/activities/drift-corners.feature"),
         "ACT-DRF-002",
         &[
-            "Given the driver is in a running drift corner with an active collision query",
-            "When the controlling client reports a disqualifying collision",
-            "Then the server sends the disqualification once and retires the mode without saving a result",
+            "Given the drift corner is running and the driver's game is reporting collisions",
+            "When the driver's game reports a collision to the running drift corner",
+            "Then the server tells the driver they are disqualified once and ends the attempt without saving a result",
         ],
         a_drift_corner_collision_report_disqualifies_and_the_mode_is_removed,
     );

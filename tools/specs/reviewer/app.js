@@ -132,17 +132,75 @@ function colorValues(line, text) {
   line.append(text.slice(previous));
 }
 
-function showSource(text) {
+function sourceDetails(id, notes, references) {
+  const panel = document.createElement("details");
+  panel.className = "scenario-sources";
+  const summary = document.createElement("summary");
+  summary.textContent = "Sources";
+  summary.setAttribute("aria-label", "Sources for " + id);
+  panel.append(summary);
+  const links = document.createElement("dl");
+  for (const [kind, title] of [["implementation", "Implementation"], ["test", "Executable test"], ["release", "Release guide"]]) {
+    const items = references?.[kind] || [];
+    if (!items.length) continue;
+    const term = document.createElement("dt");
+    term.textContent = title;
+    const list = document.createElement("dd");
+    for (const item of items) {
+      const link = document.createElement("a");
+      link.textContent = item.label;
+      link.href = item.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      list.append(link);
+    }
+    links.append(term, list);
+  }
+  if (notes.length) {
+    const term = document.createElement("dt");
+    term.textContent = "Evidence note";
+    const note = document.createElement("dd");
+    note.className = "evidence-label";
+    const text = notes.join(" ");
+    // A linked guide already identifies the correct revision and lines.
+    const bareLines = /^(Evidence \[[^\]]+\]:\s*)Lines? \d+(?:[–-]\d+)?(?:(?:,\s*| and )\d+(?:[–-]\d+)?)*\.\s*/;
+    note.textContent = references?.release?.length ? text.replace(bareLines, "$1") : text;
+    links.append(term, note);
+  }
+  panel.append(links);
+  return panel;
+}
+
+function showSource(file) {
+  const text = file.source;
+  const rawMode = byId("raw-mode").checked;
+  byId("source").classList.toggle("raw", rawMode);
   const fragment = document.createDocumentFragment();
   const jump = byId("jump");
   jump.replaceChildren(new Option("Jump to scenario…", ""));
   // Keep the line terminators in the source so selecting or copying preserves the file.
   const lines = text.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) || [];
-  lines.forEach((raw, i) => {
+  let details = null;
+  let notes = [];
+  for (const [i, raw] of lines.entries()) {
     const line = span("source-line", "");
     line.dataset.line = i + 1;
     const value = raw.replace(/[\r\n]+$/, "");
     const keyword = /^(\s*)(Feature:|Scenario Outline:|Scenario Template:|Scenario:|Background:|Rule:|Examples:|Given\b|When\b|Then\b|And\b|But\b|\*)/.exec(value);
+    if (!rawMode) {
+      if (/^\s*#/.test(value)) {
+        // Comments directly above the tag belong to that scenario.
+        notes.push(value.replace(/^\s*#\s?/, ""));
+        continue;
+      }
+      if (/^\s*@/.test(value)) {
+        if (details) fragment.append(details);
+        const id = value.trim().slice(1);
+        const refs = file.references?.[id];
+        details = notes.length || refs ? sourceDetails(id, notes, refs) : null;
+      }
+      notes = [];
+    }
     if (/^\s*#/.test(value)) {
       line.classList.add("comment");
       const evidence = /^(\s*#\s*(?:Evidence\s*)?\[[^\]]+\])/.exec(value);
@@ -169,7 +227,8 @@ function showSource(text) {
     }
     line.append(raw.slice(value.length));
     fragment.append(line);
-  });
+  }
+  if (details) fragment.append(details);
   byId("source").replaceChildren(fragment);
   byId("jump-wrap").hidden = jump.options.length <= 1;
 }
@@ -183,7 +242,7 @@ function showDetail(file) {
   byId("status").dataset.status = file.status;
   byId("file-path").textContent = file.path;
   byId("document").hidden = false;
-  showSource(file.source);
+  showSource(file);
 }
 
 async function openFile(wanted, message = "", kind = "", focus = true) {
@@ -297,6 +356,9 @@ byId("scope").addEventListener("change", event => {
   const items = queue();
   const item = startFile(items);
   if (item) openFile(item.path);
+});
+byId("raw-mode").addEventListener("change", () => {
+  if (current) showSource(current);
 });
 byId("jump").addEventListener("change", event => {
   const line = byId(event.target.value);

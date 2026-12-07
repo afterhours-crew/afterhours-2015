@@ -5,7 +5,7 @@ Feature: Skip the prologue or explicitly restart the career
   # Evidence [OBSERVED]: E1271, owner report 2026-10-30, "Prologue and launcher story
   # timeline". The car selection was confirmed in the game; the old launcher preview was stale.
   @STY-EDIT-001
-  Scenario: Skipping the prologue makes the chosen starter driveable
+  Scenario: Skipping the prologue makes the chosen starter the active garage car
     Given the player selects a starter car in the Skip Prologue action
     When the server applies the skip and reloads the account
     Then the career starts after the prologue with the chosen starter in the active garage slot

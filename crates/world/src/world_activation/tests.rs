@@ -473,12 +473,18 @@ fn executes_frm_vol_001() {
         || bound(2),
         |(activation, scene, _), keyword, step| {
             match (keyword, step) {
-                ("Given", "the server has subscribed two drivers to the same world volume") => {
+                (
+                    "Given",
+                    "the server tracks whether each of two drivers is inside the same area",
+                ) => {
                     for player in [7, 8] {
                         activation.set(player, true, 10, |_| true).unwrap();
                     }
                 }
-                ("When", "one driver reports entering, enters again, then reports leaving") => {
+                (
+                    "When",
+                    "one driver's game reports entry twice for the same crossing and then reports leaving",
+                ) => {
                     for (method, at, inside, changed) in [
                         (2, 12.5, true, true),
                         (2, 12.5, true, false),
@@ -494,7 +500,10 @@ fn executes_frm_vol_001() {
                         );
                     }
                 }
-                ("Then", "a late entry leaves that driver outside the volume") => {
+                (
+                    "Then",
+                    "a late copy of the earlier entry report leaves that driver outside the area",
+                ) => {
                     let report = activation
                         .receive(client(scene.id, 7, 3, 2, Some(12.5), 0).span(), |p| p == 7)
                         .unwrap();
@@ -509,7 +518,7 @@ fn executes_frm_vol_001() {
                 }
                 (
                     "Then",
-                    "an entry naming the other driver is rejected and leaves their membership untouched",
+                    "the first driver's game cannot report entry on behalf of the other driver or change whether they are inside",
                 ) => {
                     let original = activation.clone();
                     assert_eq!(
@@ -518,6 +527,26 @@ fn executes_frm_vol_001() {
                         Err(Error::UnknownObject)
                     );
                     assert_eq!(*activation, original);
+                }
+                (
+                    "Then",
+                    "a new entry that happened after the exit puts the first driver back inside",
+                ) => {
+                    let report = activation
+                        .receive(client(scene.id, 7, 3, 2, Some(14.), 0).span(), |p| p == 7)
+                        .unwrap();
+                    assert!(matches!(
+                        report,
+                        Some(Report::Crossing {
+                            inside: true,
+                            changed: true,
+                            ..
+                        })
+                    ));
+                    assert_eq!(
+                        activation.members[&7].observations[&(scene.id, 3)],
+                        (14., true)
+                    );
                 }
                 _ => return false,
             }

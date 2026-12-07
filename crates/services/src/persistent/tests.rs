@@ -209,9 +209,10 @@ fn executes_sav_tbl_001() {
         include_str!("../../../../specs/saves/persistent-tables.feature"),
         "SAV-TBL-001",
         &[
-            "Given two local accounts and saved progress on one of them",
-            "When their career tables are initialized or loaded again",
-            "Then saved progress survives and each account receives only its own rows",
+            "Given one driver has a saved REP value, with other REP values unset and no saved tutorial progress",
+            "When the server reopens that career and initializes a different driver’s career",
+            "Then the first driver keeps the saved REP value, the unset values read as zero and the tutorial history stays empty",
+            "Then the new driver starts with zero in the same REP field",
         ],
         tables_initialize_once_preserve_sparse_progress_and_isolate_accounts,
     );

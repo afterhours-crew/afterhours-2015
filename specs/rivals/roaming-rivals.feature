@@ -5,8 +5,8 @@ Feature: Seeing roaming rivals on the road and the map
 
   # Evidence [OBSERVED]: E989 October 19 owner drive on the v0.4.0 line; two independently roaming racers came near enough to appear as cars. E992 corroborates the handovers.
   @RIV-POP-001
-  Scenario: A roaming rival keeps its location and becomes a moving car near the driver
-    Given the server has activated an out-of-range roaming rival for a solo driver
-    When the roaming rival moves along its road and comes within simulation range
-    Then the rival’s published location follows its progress under the same participant
-    And the server delegates that participant’s car at the moving road position and velocity
+  Scenario: A nearby roaming rival becomes a moving car in the driver’s game
+    Given the server is moving a roaming rival more than 790 metres from the solo driver
+    When the moving rival comes within 790 metres of the driver
+    Then the server keeps updating the map position for that same rival
+    And the server hands the driver’s game control of that rival’s car at its current road position, speed and direction

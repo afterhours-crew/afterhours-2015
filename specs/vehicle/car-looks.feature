@@ -12,8 +12,8 @@ Feature: Saved finishes on the driven car
 
   # Evidence [OBSERVED]: E882 saved liveries; November 2 world inventory for race vehicle appearance, plus the appearance projection regression.
   @VEH-LOOK-002
-  Scenario: An equipped custom wrap carries the driver’s resource
-    Given the car equips a dynamic wrap with an active data identifier
-    When the server prepares the vehicle appearance for its owner
-    Then the wrap state includes the data identifier, version, active flag and owner resource
-    And a wrap without an assigned data identifier has no active wrap reference
+  Scenario: The equipped wrap identifies the owner’s saved design
+    Given the car has an equipped custom wrap with an active saved design identifier
+    When the server prepares the car’s appearance for its owner
+    Then the wrap includes the saved design identifier, its version, its active flag and the owner’s reference to that design
+    And an equipped wrap without a design identifier has no active design reference

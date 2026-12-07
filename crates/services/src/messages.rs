@@ -339,9 +339,10 @@ mod tests {
             include_str!("../../../specs/phone/inbox.feature"),
             "PHO-BOX-003",
             &[
-                "Given a static invitation has more than one saved delivery",
+                "Given the driver has received the same invitation more than once",
                 "When the driver reads it",
-                "Then only the latest matching row is marked read and an unknown or already read message causes no write",
+                "Then only the most recent matching delivery is marked read",
+                "Then reading it again or reporting an unknown invitation leaves the saved inbox unchanged",
             ],
             read_marks_the_latest_row_once_and_ignores_unknown_messages,
         );

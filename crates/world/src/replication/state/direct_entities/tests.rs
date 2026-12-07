@@ -297,7 +297,7 @@ fn executes_wld_ent_001() {
         &[
             "Given replicated objects refer to a scene, parent and child in the same world",
             "When the server tries to remove an object while another live object still depends on it",
-            "Then the world preserves its snapshot",
+            "Then every live world object keeps the same state after the server refuses the removal",
             "Then removing dependants first allows the whole group to retire",
         ],
         direct_scene_parent_and_child_dependencies_must_retire_in_order,

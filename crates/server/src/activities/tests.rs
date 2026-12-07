@@ -1038,6 +1038,9 @@ fn a_drift_corner_launches_only_when_armed_by_a_gate_entered_facing_it() {
     // The arming lapses 10 s after leaving the gate.
     let mut late = Driver::new(5);
     assert!(approach(&mut late, [1., 0., 0.], 10.5).is_empty());
+    // At the ten-second deadline the corner is already disarmed.
+    let mut deadline = Driver::new(5);
+    assert!(approach(&mut deadline, [1., 0., 0.], 10.).is_empty());
     // A blocked participant does not launch.
     let mut blocked = Driver::new(5);
     blocked.blocked = true;
@@ -2182,9 +2185,11 @@ fn executes_act_drf_003() {
         include_str!("../../../../specs/activities/drift-corners.feature"),
         "ACT-DRF-003",
         &[
-            "Given a driver approaches the drift corner’s directional gate",
-            "When the driver enters the corner after approaching through the gate",
-            "Then the server launches only for an eligible driver who faced the gate and entered before the arming period expired",
+            "Given the drift corner has a gate that marks the approach direction",
+            "When a free-roaming driver crosses the gate facing that direction and enters the corner less than ten seconds after leaving the gate",
+            "Then the drift corner starts",
+            "When a driver leaves the gate without ever facing the marked direction, reaches the corner ten seconds or more after leaving the gate, or is already in another event",
+            "Then the drift corner does not start",
         ],
         a_drift_corner_launches_only_when_armed_by_a_gate_entered_facing_it,
     );

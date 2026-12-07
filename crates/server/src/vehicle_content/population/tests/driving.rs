@@ -215,7 +215,7 @@ fn executes_gar_exit_001() {
                 }
                 (
                     "Then",
-                    "the driver owns the same model on the road and the server accepts its movement",
+                    "the driver takes control of that same car model on the road and the server accepts its movement",
                 ) => {
                     trip.drive();
                     trip.check_car(WORLD_SUB_ID);
@@ -290,7 +290,10 @@ fn executes_veh_move_001() {
                 ("Then", "the server updates the owned car’s position along the road") => {
                     assert!(trip.distance > 30.);
                 }
-                ("Then", "the car’s replicated velocity reflects the reported movement") => {
+                (
+                    "Then",
+                    "the speed and direction the server shares for that car match the reported movement",
+                ) => {
                     assert!(trip.motion().velocity[0] > 0.);
                 }
                 _ => return false,

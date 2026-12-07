@@ -12,8 +12,14 @@ Feature: AI participants in the shared world
 
   # Evidence [OBSERVED]: E981 and E986, November 2 world inventory, traffic and wandering goals.
   @AI-LIFE-002
-  Scenario: Retiring a rival leaves independently owned traffic active
-    Given two connections each have an AI car in the shared world
-    When the server assigns one a traffic goal and the other a wandering goal
-    Then both goals use the same allocation sequence across its wrap point
-    And retiring the wandering connection removes only its goal and leaves the traffic goal active
+  Scenario: Removing a rival’s connection leaves the other connection’s traffic car on its route
+    Given one connection controls a traffic car on a route and another controls a roaming rival
+    When the rival’s connection leaves the world
+    Then the server removes the rival’s driving instruction and keeps the traffic car’s instruction active
+
+  # Evidence [OBSERVED]: E981 and E986, November 2 world inventory, shared traffic and wandering goal allocation.
+  @AI-LIFE-003
+  Scenario: Traffic and rival driving instructions share one numbering sequence
+    Given the last driving instruction used number 62
+    When the server assigns a route to a traffic car and then a wandering instruction to a rival
+    Then the traffic instruction receives number 63 and the rival instruction receives number 0

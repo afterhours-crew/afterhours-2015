@@ -92,7 +92,7 @@ fn executes_gar_tun_003() {
         match (keyword, step) {
             (
                 "Given",
-                "the car has an installed control arm with independently stored front and rear camber",
+                "the car has a control arm that lets the player adjust front and rear camber separately",
             ) => {
                 assert!(
                     w.installed_part(w.active(), ControlArmTuningItemData, None)
@@ -107,20 +107,20 @@ fn executes_gar_tun_003() {
             }
             (
                 "Then",
-                "the saved control arm records the lowered height, negative front camber and neutral rear camber",
+                "the saved car keeps the lowered ride height, negative front camber and neutral rear camber",
             ) => {
                 assert_eq!(stance(w), (0, 10, 5));
             }
             (
                 "When",
-                "the player reverses which axle has negative camber and the server reloads the account",
+                "the player switches negative camber to the rear, saves the car and reopens the garage",
             ) => {
                 w.tune(w.active(), &[(15, 5), (16, 10)]);
                 w.reopen();
             }
             (
                 "Then",
-                "the stored height is unchanged and the front and rear camber settings are reversed",
+                "the ride height stays the same, with neutral front camber and negative rear camber",
             ) => {
                 assert_eq!(stance(w), (0, 5, 10));
             }
@@ -181,15 +181,12 @@ fn executes_gar_tun_005() {
     let dyno = items::DynoStats::new([147, 268, 310, 130], [5.53, 9.5, 12.5]).unwrap();
     feature_steps::run(TUNING, "GAR-TUN-005", funded, |w, keyword, step| {
         match (keyword, step) {
-            (
-                "Given",
-                "the player owns a performance upgrade and supplies new dyno figures for that car",
-            ) => {
+            ("Given", "the player owns a performance upgrade for the car") => {
                 part = Some(w.buy_offer(w.active(), AirFilterItemData, None));
             }
             (
                 "When",
-                "the server commits the performance and dyno changes and reloads the account",
+                "the player fits and saves it, and the game supplies the dyno figures for the new setup",
             ) => {
                 let car = w.active();
                 w.edit(car, |e, c| {
@@ -207,7 +204,7 @@ fn executes_gar_tun_005() {
             }
             (
                 "Then",
-                "the car retains the fitted upgrade and the supplied horsepower, acceleration and top speed",
+                "after reopening the garage the car keeps the upgrade and the horsepower, acceleration and top speed supplied by the game",
             ) => {
                 w.assert_equipped(w.active(), part.unwrap());
                 assert!(

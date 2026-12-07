@@ -153,7 +153,7 @@ mod tests {
                             .join("Need for Speed")
                             .join("Afterhours.exe");
                     }
-                    ("When", "the bundle resolves an invocation without arguments") => {
+                    ("When", "the player runs the bundle without arguments") => {
                         *args = arguments(bundle, vec![]);
                     }
                     (

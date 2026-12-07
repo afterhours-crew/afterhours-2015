@@ -1259,12 +1259,12 @@ fn executes_gar_arr_001() {
             "/../../specs/garage/exit-teleport-and-arrive.feature"
         )),
         "GAR-ARR-001",
-        || in_customization(8),
-        |model, keyword, step| {
+        || (in_customization(8), None),
+        |(model, completion), keyword, step| {
             match (keyword, step) {
                 (
                     "Given",
-                    "the participant has driven out and returned to garage customization",
+                    "the driver has left the garage once and returned to customize the car",
                 ) => {
                     let ep = |selector| Endpoint {
                         scene: 4,
@@ -1291,20 +1291,35 @@ fn executes_gar_arr_001() {
                     assert!(matches!(model.returned_to_garage(8), Outcome::Advanced(_)));
                     assert!(matches!(model.enter_customization(8), Outcome::Advanced(_)));
                 }
-                ("When", "the participant exits again and reaches the garage rollout sequence") => {
+                (
+                    "When",
+                    "the driver leaves again and the car starts rolling out of the garage",
+                ) => {
                     reach_rollout(model);
-                }
-                ("Then", "the participant remains in arrival before that sequence completes") => {
-                    assert_eq!(model.stage(8), Some(Stage::Arriving));
-                    assert!(model.in_free_roam().is_empty());
                 }
                 (
                     "Then",
-                    "on completion the server sends leave-arrival before enter-free-roam and ignores a repeated completion",
+                    "the driver stays in the garage-to-road transition until the rollout finishes",
                 ) => {
-                    assert_eq!(calls(model.arrived(8)), [(4, 78, 1, 0), (4, 1, 0, 0)]);
+                    assert_eq!(model.stage(8), Some(Stage::Arriving));
+                    assert!(model.in_free_roam().is_empty());
+                }
+                ("When", "the game reports that the rollout has finished")
+                | ("When", "the game reports the same completion again") => {
+                    *completion = Some(model.arrived(8));
+                }
+                (
+                    "Then",
+                    "the server tells the game that arrival has ended before it tells the game that free roam has begun",
+                ) => {
+                    assert_eq!(
+                        calls(completion.take().unwrap()),
+                        [(4, 78, 1, 0), (4, 1, 0, 0)]
+                    );
                     assert_eq!(model.stage(8), Some(Stage::FreeRoam));
-                    assert_eq!(model.arrived(8), Outcome::Repeated);
+                }
+                ("Then", "the server sends neither notice again") => {
+                    assert_eq!(completion.take().unwrap(), Outcome::Repeated);
                 }
                 _ => return false,
             }
