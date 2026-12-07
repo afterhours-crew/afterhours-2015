@@ -2131,3 +2131,163 @@ fn a_ticks_calls_go_in_the_frame_of_its_field_changes() {
         entries(vec![], vec![fire(50)], vec![])
     );
 }
+
+/// police-r15 fix1 (review police-r15-1 defect 1): `ai_entries` sizes its
+/// record sections without calls, so a full last section and a frame of
+/// calls together can pass `MAX_REPLICATION_FRAME_BITS`, which closes the
+/// world (E1191). Every entry `calls_beside_records` returns is admitted as
+/// the session measures it, and an oversized merge leaves the calls whole
+/// in their own entry.
+#[test]
+fn a_ticks_calls_join_its_records_only_when_the_entry_still_fits() {
+    use nfs_world::logic::{EntityRef, Events, Fire};
+    let fire = |ghost: u16| {
+        nfs_world::participants::HostRpc::Event(Fire {
+            target: EntityRef { ghost, entity: 1 },
+            events: Events::new(&[3, 47, 48, 50]).unwrap(),
+            player: None,
+        })
+    };
+    // Created actors no call names (a creation a call names stays a frame
+    // ahead anyway).
+    let record = |id: u16| replication::Record {
+        id,
+        initial: Some(replication::Initial::Actor(replication::ActorInit {
+            participant: 7,
+            flag_a: true,
+            flag_b: true,
+            word_a: 4,
+            word_b: 65535,
+        })),
+        update: replication::Update::Actor(replication::ActorUpdate::default()),
+    };
+    let calls: Vec<_> = (0..15).map(|n| fire(1000 + n)).collect();
+    let records = |count: u16| (0..count).map(|n| record(100 + n)).collect::<Vec<_>>();
+    let sections = |count: u16| {
+        traffic::ai_entries(records(count), &[], vec![], vec![])
+            .unwrap()
+            .len()
+    };
+    // The most records one section holds: the last section of that count
+    // is full to `OUTBOUND_FRAME_BITS - 104` less one record.
+    let mut full = 1;
+    while sections(full * 2) == 1 {
+        full *= 2;
+    }
+    let (mut low, mut high) = (full, full * 2);
+    while high - low > 1 {
+        let mid = (low + high) / 2;
+        if sections(mid) == 1 {
+            low = mid
+        } else {
+            high = mid
+        }
+    }
+    let mut refused = 0;
+    for count in [1, low / 2, low - 1, low, high, low + high - 1] {
+        let entries = traffic::ai_entries(records(count), &[], calls.clone(), vec![]).unwrap();
+        let last_records = entries
+            .iter()
+            .rposition(|(s, _)| !s.records.is_empty())
+            .unwrap();
+        let merged = calls_beside_records(entries.clone());
+        for (section, calls) in &merged {
+            assert!(
+                entry_admitted(section, calls),
+                "{count} records: an entry of {} records and {} calls does not fit",
+                section.records.len(),
+                calls.len()
+            );
+        }
+        if merged.len() == entries.len() {
+            refused += 1;
+            // The calls stay whole, after the records.
+            assert_eq!(merged[last_records + 1].1, calls);
+        } else {
+            assert_eq!(merged[last_records].1, calls);
+        }
+    }
+    // The bound was reached: the full sections keep their calls apart,
+    // the small ones take them.
+    assert!(refused > 0 && refused < 6, "{refused}");
+}
+
+/// police-r15 fix1 (review police-r15-1 defect 8): the mode is created on
+/// the walk that read its trigger, so its root start word (and every timer
+/// start counted from it) is that walk's host clock, and the walks after it
+/// in the same tick run on it. Before, the session started at the tick's
+/// time, up to a walk after the walk that raised the trigger.
+#[test]
+fn the_pursuit_is_created_on_the_walk_that_read_its_trigger() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    listener.advance_pursuit(950).unwrap();
+    // Read on walk 31 (1033.3 ms), the tick at 1050 ms.
+    trigger(&mut listener, 1_010, cops[0], pursued);
+    listener.advance_pursuit(1_050).unwrap();
+    let walk = super::super::scoring::walk_ms(31) / 1000.0;
+    assert_eq!(session(&listener).pursuit().created(), walk);
+    // On walk 30 (1000 ms): created there; walk 31 of the same tick runs
+    // on it (the host frame's clock is past the creation).
+    let (mut listener, _, pursued, cops) = hosted(1);
+    listener.advance_pursuit(950).unwrap();
+    trigger(&mut listener, 1_000, cops[0], pursued);
+    listener.advance_pursuit(1_050).unwrap();
+    assert_eq!(
+        session(&listener).pursuit().created(),
+        super::super::scoring::walk_ms(30) / 1000.0
+    );
+}
+
+/// police-r15 fix1 (review police-r15-1 defect 9): the world loop steps the
+/// live session inside its walk loop, so a fine the pursued's plb raises on
+/// a walk before the walk its cooldown starts on, in the same tick, is
+/// decided on its walk and charged. Decided at the tick's end, after the
+/// cooldown, it would charge nothing (fines are off in the cooldown).
+#[test]
+fn the_world_loop_charges_a_plb_fine_raised_before_the_cooldowns_walk_in_its_tick() {
+    let run = |fine: Option<u64>, until: Option<u64>| {
+        let (mut listener, _, pursued, cops) = hosted(1);
+        trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 4);
+        listener.advance_pursuit(1_050).unwrap();
+        listener.pursuit.inputs.push((
+            2_100,
+            Claim::Input(ClientInput::Visibility {
+                method: 3,
+                participant: cops[0],
+            }),
+        ));
+        for t in (2_100..=40_000).step_by(50) {
+            if fine == Some(t) {
+                // A VehicleCollision on the plb, read on the tick's first
+                // walk (1 ms after the previous tick).
+                listener.pursuit.inputs.push((
+                    t - 49,
+                    Claim::Plb {
+                        pursued,
+                        selector: 8,
+                    },
+                ));
+            }
+            listener.advance_pursuit(t).unwrap();
+            if until == Some(t)
+                || (until.is_none()
+                    && session(&listener).state() == crate::pursuit::State::Cooldown)
+            {
+                return (
+                    t,
+                    session(&listener).pursuit().total_fine(),
+                    session(&listener).state(),
+                );
+            }
+        }
+        panic!("no cooldown");
+    };
+    let (cooled, before, _) = run(None, None);
+    // The cooldown starts on a walk after the tick's first moment.
+    let (_, charged, state) = run(Some(cooled), Some(cooled));
+    assert_eq!(state, crate::pursuit::State::Cooldown);
+    assert!(
+        charged > before,
+        "{charged} after the fine, {before} without it"
+    );
+}

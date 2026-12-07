@@ -131,7 +131,10 @@
 //! participant pointer, TRACED 0x14402a550), so the official order is
 //! INPUT-LIMITED (named per fixture in the story cases, police-r15 fix0:
 //! every official episode's walks fit one pointer order); here ascending
-//! IDs (CONSTRUCTED). The calls of one transition spread over up to three
+//! IDs (CONSTRUCTED), or the order given as RECORDED INPUT
+//! ([`Session::set_walk_order`]: with each episode's fitted order the walk
+//! reproduces all 37 official milestone walks, police-r15 fix1 fixture
+//! test). The calls of one transition spread over up to three
 //! host frames officially, also below the frame's cap of 15 calls (the
 //! host RPC queue's pacing: NOT TRACED, host code that can be traced);
 //! here all in its frame, the rest after a full frame in the next.
@@ -386,6 +389,11 @@ pub struct Frame {
     /// the machine took it (a fine while fines are disabled is taken and
     /// charges nothing, [`Pursuit::fine`]).
     pub fines: Vec<Result<(), Refused>>,
+    /// The fines of the mode's own walk update the machine refused (the
+    /// re-spot's Spotted, the emptied meter's ResistedArrest), with their
+    /// walk: the tick goes on without them, as the world loop's per-tick
+    /// path only logged them before police-r15 fix0 (police-r15 fix1).
+    pub refused: Vec<(f64, Action, Refused)>,
 }
 
 /// The creation inputs, all host decisions.
@@ -450,6 +458,10 @@ pub struct Session {
     /// What the mode's update reads on each walk of a walk-driven tick
     /// beyond the escape and cooldown inputs ([`Self::set_walk_inputs`]).
     walk_inputs: WalkInputs,
+    /// The state sets' key order of the participants, when given
+    /// ([`Self::set_walk_order`]): the place of each participant's object
+    /// pointer among the others'.
+    walk_order: BTreeMap<u16, usize>,
 }
 
 /// The tick's inputs of the mode's per-walk updates other than the escape
@@ -513,6 +525,7 @@ impl Session {
             lists: BTreeMap::from([(start.cop, List::Escape), (start.pursued, List::Escape)]),
             chase_count: 1,
             walk_inputs: WalkInputs::default(),
+            walk_order: BTreeMap::new(),
         };
         let mut carriers = Vec::new();
         for output in outputs {
@@ -852,18 +865,23 @@ impl Session {
     /// set sends them (TRACED: 0x14465d440 and 0x14465d370 walk an rb-tree
     /// set whose key is the participant object's pointer, `cmp [node +
     /// 0x20], r8; jb` in its find 0x14402a550, so the official order is the
-    /// host's heap order, which no capture holds; here CONSTRUCTED,
-    /// ascending participant ID). The pursued entering the cooldown list
+    /// host's heap order, which no capture holds). The walk goes in the
+    /// set's key order: the given pointer order ([`Self::set_walk_order`],
+    /// RECORDED INPUT fitted from an official episode's walks, in the
+    /// fixture test), else CONSTRUCTED ascending participant ID; a
+    /// participant the given order lacks goes after those it has. The
+    /// pursued entering the cooldown list
     /// starts the cooldown timer (`length`) and leaving it stops it, each
     /// right after the pursued's own call (OBSERVED in every walk of the
     /// six official timelines; the cooldown prefab's SyncedTimer #15).
     fn walk(&mut self, from: List, to: List, length: f32, out: &mut Vec<Carrier>) {
-        let members: Vec<u16> = self
+        let mut members: Vec<u16> = self
             .lists
             .iter()
             .filter(|&(_, &l)| l == from)
             .map(|(&p, _)| p)
             .collect();
+        members.sort_by_key(|p| (self.walk_order.get(p).copied().unwrap_or(usize::MAX), *p));
         for participant in members {
             out.push(Carrier::List {
                 list: from,
@@ -1072,6 +1090,16 @@ impl Session {
         self.walk_inputs = inputs;
     }
 
+    /// The order of the participants' object pointers, lowest first, that
+    /// keys the state sets the mode's walks go over ([`Self::walk`]): data
+    /// only the official host's heap held. Fed from a capture (the order
+    /// every official milestone walk of an episode fits, research
+    /// `pursuit-walks.json`) as RECORDED INPUT; the world loop has none
+    /// and walks in ascending ID (CONSTRUCTED).
+    pub fn set_walk_order(&mut self, order: &[u16]) {
+        self.walk_order = order.iter().enumerate().map(|(n, &p)| (p, n)).collect();
+    }
+
     /// One tick of the world loop on the host's update walks with the host
     /// fines raised on them (police-r15 fix0): as [`Self::frame_walks`],
     /// and each fine in `fines` (its time, action and the limiter's
@@ -1086,9 +1114,12 @@ impl Session {
     /// the escape and cooldown updates ([`Host::walk`]): a re-spot's
     /// Spotted fine through `limiter`, then, while not active, the
     /// surrender prompt and, while active, the busting meter with its
-    /// ResistedArrest through `limiter` ([`WalkInputs`]; the order of
-    /// 0x14466af70: escape 0x14466afe4, cooldown start 0x14466b00f, then
-    /// `updatePrompt` 0x14466b03b or the meter 0x14466b151).
+    /// ResistedArrest through `limiter` ([`WalkInputs`]; TRACED, the order
+    /// of 0x14466af70: escape 0x14466afe4, cooldown start 0x14466b00f, then
+    /// `updatePrompt` 0x14466b03b or the meter 0x14466b151; INFERRED, the
+    /// re-spot and its Spotted fine before the prompt or the meter on the
+    /// same walk: the re-spot is 0x14466ae20's, another update,
+    /// [`Self::walk_mode`]).
     pub fn tick_walks(
         &mut self,
         now: f64,
@@ -1185,6 +1216,30 @@ impl Session {
     /// (0x14466b143, 0x14466b151, [`Meter::walk`]), its `[16]`/`[17]`, the
     /// ResistedArrest of an emptied meter through the limiter and the bust.
     /// Outside active the meter resets ([`Self::bust_frame`]).
+    ///
+    /// The order of these on one walk is only partly traced (police-r15
+    /// fix1, review police-r15-1 ungrounded 1): within 0x14466af70 the
+    /// escape update (0x14466afe4) and the cooldown start (0x14466b00f) go
+    /// before `updatePrompt` or the meter (TRACED). The re-spot is the
+    /// cooldown update 0x14466cfa0, called from 0x14466ae20 (0x14466aead),
+    /// the update of another vtable (0x1422c7580), not from 0x14466af70; so
+    /// that the re-spot and its Spotted fine come on the same walk as, and
+    /// before, the prompt or the meter (a re-spot's meter running on that
+    /// walk) is INFERRED: which pass runs 0x14466ae20 and in what order
+    /// against 0x14466af70 is not traced (`Host::walk`).
+    ///
+    /// Not modelled here, also in 0x14466af70 (police-r15 fix1, review
+    /// ungrounded 2; r2 on the e1280 image): in state 2 the walk over the
+    /// `+0x1d0` set firing 0x3837d22b and 0xac531004 per participant, and
+    /// last on every walk 0x14466ca60 with the dt: a countdown at `+0x350`
+    /// that, at or below 0 and while the int behind the `+0x328` property
+    /// (key 0x142f696a8) is at most the data's `+0x84`, fires 0x6FA4E2D3 in
+    /// states 0-1 or 0x88E136DF in state 4 (0x144664050) and reloads from
+    /// the mode's random stream at `+0x36c` (0x1434000f0, uniform in the
+    /// data's `[+0x74, +0x78]`, or `[+0x7c, +0x80]` in state 4; the same
+    /// reload where `+0x338` is set, 0x144667694-0x144667726). INFERRED (the
+    /// two events are not resolved): the loudhailer timer, NOT MODELLED with
+    /// the loudhailer RPCs (module docs).
     fn walk_mode(
         &mut self,
         at: f64,
@@ -1194,8 +1249,10 @@ impl Session {
     ) -> Result<(), Refused> {
         if respotted && !self.finished() && limiter.as_mut().is_some_and(|l| l(at, Action::Spotted))
         {
-            let fine = self.decide(at, |q, now| q.fine(now, Action::Spotted, 0))?;
-            merge(frame, fine);
+            match self.decide(at, |q, now| q.fine(now, Action::Spotted, 0)) {
+                Ok(fine) => merge(frame, fine),
+                Err(refused) => frame.refused.push((at, Action::Spotted, refused)),
+            }
         }
         if self.mode_deleted || self.finished() {
             return Ok(());
@@ -1236,8 +1293,12 @@ impl Session {
                     match limiter.as_mut() {
                         Some(limiter) if resisted => {
                             let passed = limiter(at, Action::ResistedArrest);
-                            let fine = self.resisted_arrest(at, passed)?;
-                            merge(frame, fine);
+                            match self.resisted_arrest(at, passed) {
+                                Ok(fine) => merge(frame, fine),
+                                Err(refused) => {
+                                    frame.refused.push((at, Action::ResistedArrest, refused));
+                                }
+                            }
                         }
                         _ => frame.resisted |= resisted,
                     }
@@ -1790,6 +1851,7 @@ fn merge(frame: &mut Frame, other: Frame) {
     frame.left.extend(other.left);
     frame.cop_join |= other.cop_join;
     frame.resisted |= other.resisted;
+    frame.refused.extend(other.refused);
 }
 
 /// The creation snapshot is the CopFineTracker's fine map when the new

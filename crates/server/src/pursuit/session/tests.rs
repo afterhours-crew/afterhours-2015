@@ -1643,3 +1643,82 @@ fn a_fine_raised_in_the_cooldown_before_the_respot_in_the_same_tick_is_not_charg
         ]
     );
 }
+
+/// The INPUT-LIMITED walk order's fixture test (police-r15 fix1, review
+/// police-r15-1 defect 3, condition (b)): the mode's state walk
+/// ([`Session::walk`]), given the key order an official episode's walks fit
+/// (RECORDED INPUT: research `fixtures/pursuit-walks.json`, `pursuit_wire.py
+/// walks`, fitted from the ten official wire fixtures' milestone walks),
+/// moves the participants of every official milestone walk in the
+/// official order, the pursued at its official place. Without the order
+/// (ascending ID, CONSTRUCTED) only drag ep2's and MRO ep2's walks come
+/// out in the official order.
+#[test]
+fn the_walk_reproduces_every_official_milestone_walk_on_its_fitted_order() {
+    let Some(dir) = std::env::var_os("AFTERHOURS_POLICE_FIXTURES").map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    let text = std::fs::read_to_string(dir.join("pursuit-walks.json")).unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(fixture["format"], "pursuit-walks-v1");
+    let list = |name: &serde_json::Value| match name.as_str().unwrap() {
+        "escape" => List::Escape,
+        "cooldown" => List::Cooldown,
+        "evaded" => List::Evaded,
+        "busted" => List::Busted,
+        "surrendered" => List::Surrendered,
+        other => panic!("list {other}"),
+    };
+    let ids = |v: &serde_json::Value| -> Vec<u16> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| u16::try_from(x.as_u64().unwrap()).unwrap())
+            .collect()
+    };
+    let (mut walks, mut ascending) = (0, Vec::new());
+    for episode in fixture["episodes"].as_array().unwrap() {
+        let name = episode["fixture"].as_str().unwrap();
+        let pursued = u16::try_from(episode["pursued"].as_u64().unwrap()).unwrap();
+        let order = ids(&episode["order"]);
+        for walk in episode["walks"].as_array().unwrap() {
+            let official = ids(&walk["order"]);
+            let (from, to) = (list(&walk["from"]), list(&walk["to"]));
+            let cop = *official.iter().find(|&&p| p != pursued).unwrap();
+            let moved = |given: Option<&[u16]>| {
+                let (mut session, _) = start(pursued, cop, range(1, 5), &[], None);
+                session.lists = official.iter().map(|&p| (p, from)).collect();
+                if let Some(order) = given {
+                    session.set_walk_order(order);
+                }
+                let mut out = Vec::new();
+                session.walk(from, to, 10.0, &mut out);
+                out.iter()
+                    .filter_map(|c| match c {
+                        Carrier::List {
+                            list,
+                            add: false,
+                            participant,
+                        } if *list == from => Some(*participant),
+                        _ => None,
+                    })
+                    .collect::<Vec<u16>>()
+            };
+            assert_eq!(moved(Some(&order)), official, "{name} {walk}");
+            if moved(None) == official {
+                ascending.push(name);
+            }
+            walks += 1;
+        }
+    }
+    assert_eq!(walks, 37);
+    ascending.dedup();
+    assert_eq!(
+        ascending,
+        [
+            "pursuit-wire-drag-ep2-escape.json",
+            "pursuit-wire-mro-ep2-busted.json"
+        ]
+    );
+}

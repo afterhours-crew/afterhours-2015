@@ -502,7 +502,12 @@ fn busted_halt() -> nfs_world::replication::Initial {
 /// Not when that section creates an object a call names (the client applies
 /// a frame's calls on receipt, before its stamped records, E922), nor when
 /// the call entry deletes an object the section changes (a section's
-/// deletions go before its records).
+/// deletions go before its records), nor when the merged entry would not
+/// fit one frame as the session measures it (records, deletions and calls
+/// together, [`entry_admitted`]): `ai_entries` sizes its record sections
+/// without calls, and a frame past `MAX_REPLICATION_FRAME_BITS` closes the
+/// world (E1191). The calls then stay whole in their own entry (police-r15
+/// fix1).
 fn calls_beside_records(
     mut entries: Vec<(Section, Vec<nfs_world::participants::HostRpc>)>,
 ) -> Vec<(Section, Vec<nfs_world::participants::HostRpc>)> {
@@ -526,10 +531,13 @@ fn calls_beside_records(
     if !calls.is_empty() || section.records.is_empty() || creates || deletes_changed {
         return entries;
     }
-    let (next, next_calls) = entries.remove(first_calls);
-    let (section, calls) = &mut entries[first_calls - 1];
-    *calls = next_calls;
-    section.deleted.extend(next.deleted);
+    let mut merged = section.clone();
+    merged.deleted.extend(next.deleted.iter().copied());
+    if !entry_admitted(&merged, next_calls) {
+        return entries;
+    }
+    let (_, next_calls) = entries.remove(first_calls);
+    entries[first_calls - 1] = (merged, next_calls);
     entries
 }
 
@@ -1473,26 +1481,27 @@ impl PlayerListener {
         }
         let mut tracked: Vec<(u16, f64, Tracked)> = Vec::new();
         let mut client: Vec<(f64, ClientInput)> = Vec::new();
-        // The live pursuit's inputs of this tick, before its walks: the
+        // A live pursuit's inputs of this tick, before its walks: the
         // re-spot's geometry and the lost-sight inputs (`pursuit::host`,
         // TRACED), the surrender prompt's racer speed and the busting
         // meter's cops (`Session::set_walk_inputs`), all from the racer's
         // focus pose and the cops' poses (the stand-in cops' own, not the
-        // official host's cop simulation: module docs).
-        if let Some((session, _, pursued)) = &mut lane.session {
-            let racer = positions.get(pursued).copied();
+        // official host's cop simulation: module docs). `roadblock` is the
+        // racer's distance to the nearest blocking roadblock (0x14474b800,
+        // the manager's state after its last frame). The same for a
+        // pursuit created on a walk of this tick (police-r15 fix1).
+        let tick_inputs = |session: &mut Session, pursued: u16, roadblock: Option<f32>| {
+            let racer = positions.get(&pursued).copied();
             if let Some(racer) = racer {
                 session.set_spot_geometry(
-                    speeds.get(pursued).copied().unwrap_or(0.0),
+                    speeds.get(&pursued).copied().unwrap_or(0.0),
                     cop_motions
                         .iter()
                         .map(|&(cop, at, _)| (cop, distance(at, racer)))
                         .collect(),
                 );
                 // The cops whose up axis points below cosf(160 degrees) (the
-                // crash detector 0x1446161a0) and the racer's distance to
-                // the nearest blocking roadblock (0x14474b800, the
-                // manager's state after its last frame).
+                // crash detector 0x1446161a0).
                 let below = nfs_world::crt_math::cosf(f32::from_bits(pursuit::host::CRASH_ANGLE));
                 session.set_lost_sight_inputs(
                     cop_ups
@@ -1500,13 +1509,11 @@ impl PlayerListener {
                         .filter(|(_, up)| up[1] < below)
                         .map(|&(cop, _)| cop)
                         .collect(),
-                    lane.roadblocks
-                        .as_ref()
-                        .and_then(|m| m.target_distance(racer)),
+                    roadblock,
                 );
             }
             let mph = speeds
-                .get(pursued)
+                .get(&pursued)
                 .map(|v| v * nfs_world::scoring::road::METRES_PER_SECOND_TO_MPH);
             session.set_walk_inputs(pursuit::session::WalkInputs {
                 prompt: Some((mph, hosting.prompt)),
@@ -1520,9 +1527,18 @@ impl PlayerListener {
                             speed: length(velocity),
                         })
                         .collect();
-                    (speeds.get(pursued).copied().unwrap_or(0.0), cops, balance)
+                    (speeds.get(&pursued).copied().unwrap_or(0.0), cops, balance)
                 }),
             });
+        };
+        let roadblock_distance = |roadblocks: Option<&pursuit::roadblocks::Manager>,
+                                  pursued: u16| {
+            let racer = positions.get(&pursued)?;
+            roadblocks?.target_distance(*racer)
+        };
+        if let Some((session, _, pursued)) = &mut lane.session {
+            let roadblock = roadblock_distance(lane.roadblocks.as_ref(), *pursued);
+            tick_inputs(session, *pursued, roadblock);
         }
         // The live pursuit's walk-driven tick (`Session::tick_walks`): its
         // frames, the client inputs given to it and the fines it decided.
@@ -1750,6 +1766,9 @@ impl PlayerListener {
                 for ((at, action, _), decided) in fines.iter().zip(&frame.fines) {
                     tracing::info!(at, ?action, ?decided, "pursuit fine raised on its walk");
                 }
+                for (at, action, refused) in &frame.refused {
+                    tracing::debug!(at, ?action, ?refused, "the mode's own fine refused");
+                }
                 for (at, carrier) in &frame.carriers {
                     if let Carrier::Logic {
                         ghost: Ghost::Mode,
@@ -1945,7 +1964,11 @@ impl PlayerListener {
 
         // The trackers' events: the plbs, the trigger and the fines of a
         // live pursuit.
-        for (pursued, _, event) in tracked {
+        let walk_times: Vec<f64> = walks
+            .clone()
+            .map(|w| super::scoring::walk_ms(w) / 1000.0)
+            .collect();
+        for (pursued, raised, event) in tracked {
             let Some(racer) = lane.racers.get_mut(&pursued) else {
                 continue;
             };
@@ -2011,10 +2034,24 @@ impl PlayerListener {
                         )
                         .ok_or(replication::Error::Shape)?,
                     };
+                    // The mode is created on the walk that raised the
+                    // trigger (the plb's query on its walk, or a client
+                    // call read on the walk at or after its arrival: the
+                    // host reads the network before it updates its
+                    // entities), not at the tick's end: its root start
+                    // word, from which every timer start counts, is that
+                    // walk's host clock (police-r15 fix1, review defect 8;
+                    // before, the tick's time, up to a walk late).
+                    let created_at = walk_times
+                        .iter()
+                        .copied()
+                        .find(|&w| w >= raised)
+                        .unwrap_or(now)
+                        .min(now);
                     let (mut session, created) = Session::start(Start {
                         rules: hosting.rules.clone(),
                         timings: hosting.timings.clone(),
-                        now,
+                        now: created_at,
                         pursued,
                         cop,
                         chase_flag: false,
@@ -2032,8 +2069,37 @@ impl PlayerListener {
                         "pursuit created on a trigger"
                     );
                     carriers.extend(created);
-                    // Its host frames run on the walks from the next tick.
-                    session.drive_on_walks();
+                    // Its host frames run on the walks after its own: the
+                    // rest of this tick's on this tick's inputs (as the
+                    // live pursuit's, above), then the next ticks'.
+                    let later: Vec<f64> = walk_times
+                        .iter()
+                        .copied()
+                        .filter(|&w| w > created_at && w <= now)
+                        .collect();
+                    tick_inputs(
+                        &mut session,
+                        pursued,
+                        roadblock_distance(lane.roadblocks.as_ref(), pursued),
+                    );
+                    let mut limiter = |at: f64, action: Action| {
+                        let at = at.max(racer.tracker.now());
+                        racer
+                            .tracker
+                            .offence(at, action, 0)
+                            .iter()
+                            .any(|e| matches!(e, Tracked::Fine { .. }))
+                    };
+                    let frame = session
+                        .tick_walks(now, &later, &[], &[], &mut limiter)
+                        .map_err(|_| replication::Error::Shape)?;
+                    for (at, action, refused) in &frame.refused {
+                        tracing::debug!(at, ?action, ?refused, "the mode's own fine refused");
+                    }
+                    carriers.extend(frame.carriers);
+                    if let Some(result) = frame.result {
+                        finished = Some((pursued, result));
+                    }
                     lane.session = Some((session, std::mem::take(&mut racer.plb), pursued));
                 }
                 Tracked::Fine { action, passed } => {
