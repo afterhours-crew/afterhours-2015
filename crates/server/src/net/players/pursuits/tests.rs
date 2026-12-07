@@ -2302,6 +2302,44 @@ fn the_pursuit_is_created_on_the_walk_that_read_its_trigger() {
     );
 }
 
+// Spec: PUR-ESC-002 (the hidden time uses the visibility available at that frame).
+#[test]
+fn a_visibility_report_only_affects_walks_after_its_datagram_arrives() {
+    let hidden = |received_ms| {
+        let (mut listener, _, pursued, cops) = hosted(1);
+        trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 4);
+        for at in (1_000..=12_000).step_by(50) {
+            listener.advance_pursuit(at).unwrap();
+        }
+        let mode = listener.pursuit.session.as_ref().unwrap().1.ids[&Ghost::Mode];
+        let players = listener.players.clone();
+        let lost = client(&[mode, cops[0]], 46, 3, 7);
+        listener.world_ms = 12_000;
+        listener.received_ms = Some(received_ms);
+        assert!(listener.pursuit_claims_rpc(&players, span(&lost)));
+        listener.received_ms = None;
+        listener.advance_pursuit(12_050).unwrap();
+        session(&listener).host().hidden()
+    };
+    // Both datagrams arrive between world ticks. The simulation walk at
+    // 12,033.333 ms must observe only the one received at 12,033 ms.
+    assert!(hidden(12_033) < hidden(12_034));
+}
+
+// Spec: PUR-SUR-REQ-005 (the request keeps its receipt time for the next frame).
+#[test]
+fn logic_events_keep_their_datagrams_arrival_time() {
+    let (mut listener, _, _, _) = hosted(1);
+    listener.world_ms = 1_000;
+    listener.received_ms = Some(1_041);
+    let event = Claim::Input(ClientInput::Logic {
+        entity: 2,
+        event: 3_762_967,
+    });
+    listener.pursuit_logic(vec![event]);
+    assert_eq!(listener.pursuit.inputs, [(1_041, event)]);
+}
+
 /// police-r15 fix1 (review police-r15-1 defect 9): the world loop steps the
 /// live session inside its walk loop, so a fine the pursued's plb raises on
 /// a walk before the walk its cooldown starts on, in the same tick, is

@@ -891,7 +891,9 @@ impl PlayerListener {
         match claimed {
             Some(claim) => {
                 if self.pursuit.inputs.len() < 256 {
-                    self.pursuit.inputs.push((self.world_ms, claim));
+                    self.pursuit
+                        .inputs
+                        .push((self.received_ms.unwrap_or(self.world_ms), claim));
                 }
                 true
             }
@@ -1126,7 +1128,9 @@ impl PlayerListener {
     pub(super) fn pursuit_logic(&mut self, claims: Vec<Claim>) {
         for claim in claims {
             if self.pursuit.inputs.len() < 256 {
-                self.pursuit.inputs.push((self.world_ms, claim));
+                self.pursuit
+                    .inputs
+                    .push((self.received_ms.unwrap_or(self.world_ms), claim));
             }
         }
     }
