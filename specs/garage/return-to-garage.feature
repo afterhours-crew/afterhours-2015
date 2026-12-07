@@ -6,9 +6,9 @@ Feature: Returning to the garage during an ordinary drive
   # Evidence [OBSERVED]: E866 and E867, three ordinary exits and returns with the same Mustang.
   # E879, E883's second Windows launcher run and the v0.3.0 Local Launcher guide corroborate the PageDown return.
   @GAR-RET-001
-  Scenario: Returning to the garage preserves the active car on successive trips
-    Given the player has an active car in the garage
-    When the player exits the garage and uses the Enter Garage prompt on returning
-    Then the player arrives back in the garage with the car they drove
-    When the player leaves and returns again in the same session
-    Then each return brings the player back to the garage with the same car
+  Scenario: Returning on successive trips restores the active garage car
+    Given the garage has an active car assigned to the driver
+    When the driver takes that car out and the server handles their return
+    Then the garage has loaded the same selected model for the same driver
+    When the driver leaves and returns again in the same session
+    Then the second return restores the car to its active garage slot

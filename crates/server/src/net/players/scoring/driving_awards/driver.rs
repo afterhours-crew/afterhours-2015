@@ -562,3 +562,89 @@ fn executes_rep_unl_004() {
         },
     );
 }
+
+// Executes: REP-UNL-002
+// Spec: REP-UNL-002
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_rep_unl_002() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/rep/shop-unlocks.feature"
+        )),
+        "REP-UNL-002",
+        || {
+            (
+                Driver::new(catalogs().thresholds.score_for_level(61).unwrap() - 1),
+                [0; 16],
+            )
+        },
+        |(d, pack), keyword, step| {
+            match (keyword, step) {
+                ("Given", "the driver is below level 61 and does not own its decal pack") => {
+                    assert_eq!(d.level(), 60);
+                    let c = catalogs();
+                    let inventory = c.items.inventory().unwrap();
+                    let score = c.thresholds.score_for_level(61).unwrap();
+                    let rewards = c
+                        .items
+                        .purchase_offers()
+                        .unwrap()
+                        .item_unlocks()
+                        .unwrap()
+                        .rewards()
+                        .unwrap();
+                    let swatches: Vec<_> = rewards
+                        .iter()
+                        .filter(|(guid, required)| {
+                            **required == score
+                                && inventory.bindings().class(guid).unwrap()
+                                    == DefinitionClass::LiveryDecalSwatchPackItemData
+                        })
+                        .map(|(guid, _)| *guid)
+                        .collect();
+                    assert_eq!(
+                        swatches.len(),
+                        1,
+                        "expected the installed level-61 decal pack"
+                    );
+                    *pack = swatches[0];
+                    assert!(d.inventory().items.values().all(|i| i.definition != *pack));
+                }
+                ("When", "driving REP takes the driver to level 61") => {
+                    d.drive_to_level(61);
+                }
+                (
+                    "Then",
+                    "the inventory update grants the player the owned level-61 decal pack",
+                ) => {
+                    assert!(
+                        d.announced
+                            .iter()
+                            .any(|i| i.definition == *pack && i.state == items::OWNED)
+                    );
+                }
+                ("When", "the game and server restart") => {
+                    d.restart();
+                }
+                (
+                    "Then",
+                    "the player’s reloaded inventory still contains the same owned decal pack",
+                ) => {
+                    assert_eq!(d.level(), 61);
+                    assert_eq!(
+                        d.inventory()
+                            .items
+                            .values()
+                            .filter(|i| i.definition == *pack && i.state == items::OWNED)
+                            .count(),
+                        1
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

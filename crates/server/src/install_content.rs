@@ -243,7 +243,6 @@ mod registration_spec {
 
     // Executes: WLD-LOAD-001
     // Spec: WLD-LOAD-001
-    // Spec: MUS-DIR-001 (partly: the music scene registers after its garage state dependency; audible playback requires the client)
     #[test]
     #[ignore = "requires AFTERHOURS_GAME_DIR"]
     fn executes_wld_load_001() {

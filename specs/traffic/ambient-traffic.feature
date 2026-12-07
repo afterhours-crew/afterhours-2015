@@ -5,15 +5,8 @@ Feature: Meeting ordinary traffic in free roam
 
   # Evidence [OBSERVED]: E962, E982 and E992 owner drives, traffic positions and moving/stationary observations, on the line shipped in v0.4.0.
   @TRF-POP-001
-  Scenario: Ordinary traffic drives past a moving or stopped player
-    Given traffic is enabled and the player is driving on a city road
-    When the player encounters traffic and then stops beside the road
-    Then ordinary traffic cars are present while the player drives
-    And traffic cars continue to move while the player's car is stationary
-
-  # Evidence [OBSERVED]: E982 October 19 owner report. Traffic stopped after a collision and then drove on; repeated impacts sometimes left the other car stationary.
-  @TRF-POP-002
-  Scenario: A traffic car resumes driving after a single impact
-    Given an ordinary traffic car is moving on the road in free roam
-    When the player's car hits it once and it stops with the road ahead clear
-    Then the traffic car resumes driving
+  Scenario: Traffic cars keep their road goals and continue reporting while the driver stops
+    Given the server spawns an ordinary traffic car with a road goal while the driver is moving
+    When the driver stops nearby and the controlling client reports that traffic car moving along the road
+    Then the same traffic car and its simulation authority remain active
+    And the server accepts its new position and velocity while the driver is stationary

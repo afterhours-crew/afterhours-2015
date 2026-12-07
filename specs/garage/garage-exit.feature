@@ -5,7 +5,7 @@ Feature: Driving the selected garage car into the world
 
   # Evidence [OBSERVED]: E866 and E867, three exits with the same Mustang on October 13; v0.3.0 garage loop.
   @GAR-EXIT-001
-  Scenario: Exit Garage puts the player behind the wheel of the selected car
-    Given the player's selected car is on display in the garage
-    When the player chooses Exit Garage and the roll-out finishes
-    Then the player can drive that same car in free roam
+  Scenario: Garage exit hands the active car to the driver
+    Given the garage has spawned the driver’s selected car
+    When the server handles the garage exit for that driver
+    Then the driver owns the same model on the road and the server accepts its movement

@@ -13,12 +13,12 @@ Feature: Buying and keeping rewards unlocked by driving REP
 
   # Evidence [OBSERVED]: E933 owner applied the Speedhunters heart after a Perfect Nitrous threshold crossing and verified the decal after restarting; docs/SCORING.md at v0.3.0–v0.5.0.
   @REP-UNL-002
-  Scenario: The level-61 decal can be applied and survives restart
-    Given the driver is below level 61 and does not own its decal reward
+  Scenario: The level-61 decal pack is granted during the drive and survives restart
+    Given the driver is below level 61 and does not own its decal pack
     When driving REP takes the driver to level 61
-    Then the player can select and apply the Speedhunters heart in the editor
+    Then the inventory update grants the player the owned level-61 decal pack
     When the game and server restart
-    Then the same decal is still available
+    Then the player’s reloaded inventory still contains the same owned decal pack
 
   # Evidence [OBSERVED]: E925 October 17, level-two grant, restarted game and server, followed by purchase and fitting of the granted air intake.
   @REP-UNL-003

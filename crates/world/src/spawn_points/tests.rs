@@ -543,3 +543,58 @@ fn a_cleared_subscription_is_not_live_and_the_next_assignment_continues_the_coun
     assert!(points.revoke(PLAYER + 1).unwrap().is_none());
     assert!(!points.subscribed(PLAYER + 1));
 }
+
+// Executes: GAR-SPAWN-001
+// Spec: GAR-SPAWN-001
+#[test]
+fn executes_gar_spawn_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/garage/spawn-points-and-entrance-prompt.feature"
+        )),
+        "GAR-SPAWN-001",
+        || (bound(), None),
+        |(zones, flag), keyword, step| {
+            match (keyword, step) {
+                ("Given", "the free-roam participant is assigned the garage entrance") => {
+                    zones.assign(PLAYER, 1).unwrap();
+                    zones.set_presentation_ready(PLAYER, true).unwrap();
+                }
+                (
+                    "Given",
+                    "the client reports entering it and the server enables the entry prompt",
+                ) => {
+                    let enter = client(SCENE, PLAYER, 0, REQUEST, &with_id(1));
+                    *flag = zones
+                        .receive(enter.span(), |p| p == PLAYER)
+                        .unwrap()
+                        .unwrap();
+                    assert!(flag.as_ref().unwrap().enabled);
+                }
+                ("When", "the client reports leaving the entrance") => {
+                    let leave = client(SCENE, PLAYER, 0, RELEASE, &with_id(1));
+                    *flag = zones
+                        .receive(leave.span(), |p| p == PLAYER)
+                        .unwrap()
+                        .unwrap();
+                }
+                ("Then", "the server disables the entry prompt") => {
+                    assert!(!flag.as_ref().unwrap().enabled);
+                }
+                ("When", "the client reports entering the same entrance again") => {
+                    let enter = client(SCENE, PLAYER, 0, REQUEST, &with_id(1));
+                    *flag = zones
+                        .receive(enter.span(), |p| p == PLAYER)
+                        .unwrap()
+                        .unwrap();
+                }
+                ("Then", "the server enables the entry prompt again") => {
+                    assert!(flag.as_ref().unwrap().enabled);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

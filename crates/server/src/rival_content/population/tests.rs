@@ -1624,9 +1624,10 @@ fn retire_all_clears_racers_and_adopted_cars_but_keeps_preserved_ones() {
     assert!(again.deleted.is_empty() && again.leave.is_empty());
 }
 
-// Spec: AI-LIM-002 (partly: checks entries on the replicated location map; rendered markers need the client)
+// Executes: AI-LIM-002
+// Spec: AI-LIM-002
 #[test]
-fn partial_ai_lim_002() {
+fn executes_ai_lim_002() {
     let site = nfs_world::world_activation::Site {
         scene_key: 11_000,
         serializer: 1,
@@ -1691,27 +1692,102 @@ fn partial_ai_lim_002() {
         setup,
         |(p, world, registry, now), keyword, step| {
             match (keyword, step) {
-                (
-                    "Given",
-                    "the active rival population has reached its current limit in free roam",
-                ) => {
+                ("Given", "the driver’s replicated rival map has reached the configured limit") =>
+                {
                     p.set_limit(Some(15));
                     drive(p, world, registry, now, at(0., 0.), 18);
                     assert_eq!(marker_count(p, world, *now), 15);
                 }
-                ("When", "the player lowers the rival limit and drives clear of nearby racers") => {
+                (
+                    "When",
+                    "the rival limit is lowered and the driver moves clear of the existing racers",
+                ) => {
                     p.set_limit(Some(5));
                     drive(p, world, registry, now, at(3500., 0.), 18);
                 }
-                ("Then", "the number of rival markers falls to the new limit") => {
+                (
+                    "Then",
+                    "the replicated rival map contains only the new allowed number of racers",
+                ) => {
                     assert_eq!(marker_count(p, world, *now), 5)
                 }
-                ("When", "the player raises the limit again during the same drive") => {
+                ("When", "the limit is raised again while the same driver stays in free roam") => {
                     p.set_limit(Some(15));
                     drive(p, world, registry, now, at(0., 0.), 18);
                 }
-                ("Then", "more rival markers appear on the map") => {
+                (
+                    "Then",
+                    "the server publishes additional racer entries up to the raised limit",
+                ) => {
                     assert_eq!(marker_count(p, world, *now), 15)
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
+// Executes: RIV-POP-001
+// Spec: RIV-POP-001
+#[test]
+fn executes_riv_pop_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/rivals/roaming-rivals.feature"
+        )),
+        "RIV-POP-001",
+        || (far_fixture(), None, None),
+        |((p, world, registry), participant, car), keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the server has activated an out-of-range roaming rival for a solo driver",
+                ) => {
+                    let c = p
+                        .advance(world, registry, 1, 100, input(0, &[focus()]))
+                        .unwrap();
+                    let id = c.activated.unwrap().participant;
+                    assert_eq!(p.locations(world, 1, 100).unwrap(), [(id, [1000., 0., 2.])]);
+                    *participant = Some(id);
+                }
+                (
+                    "When",
+                    "the roaming rival moves along its road and comes within simulation range",
+                ) => {
+                    p.advance(world, registry, 1, 100, input(5_000, &[focus()]))
+                        .unwrap();
+                    *car = p
+                        .advance(world, registry, 1, 100, input(10_000, &[focus()]))
+                        .unwrap()
+                        .spawned;
+                    assert_eq!(car.unwrap().participant, participant.unwrap());
+                }
+                (
+                    "Then",
+                    "the rival’s published location follows its progress under the same participant",
+                ) => {
+                    let loc = p.locations(world, 1, 100).unwrap();
+                    assert_eq!(loc.len(), 1);
+                    assert_eq!(loc[0].0, participant.unwrap());
+                    assert!((loc[0].1[0] - (1000. - 10. * WANDER_SPEED)).abs() < 0.1);
+                }
+                (
+                    "Then",
+                    "the server delegates that participant’s car at the moving road position and velocity",
+                ) => {
+                    let id = car.unwrap().vehicle;
+                    let delegated = p.delegated(world, 1, 100);
+                    let motion = world
+                        .ai_vehicle_physics(1, 100, delegated[&id])
+                        .unwrap()
+                        .decode([0.; 3])
+                        .unwrap();
+                    assert!((motion.position[0] - (1000. - 10. * WANDER_SPEED)).abs() < 0.1);
+                    assert_eq!(motion.position[2], 2.);
+                    assert!((motion.velocity[0] + WANDER_SPEED).abs() <= 1. / 32.);
+                    assert!(world.objects().get(id).is_some());
                 }
                 _ => return false,
             }

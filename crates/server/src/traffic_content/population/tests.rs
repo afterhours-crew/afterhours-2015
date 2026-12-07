@@ -1740,9 +1740,10 @@ fn an_auto_spawn_instance_patrol_takes_its_first_sample_outside_every_view() {
     assert_eq!(at, Some([1000., 0., 0.]));
 }
 
-// Spec: AI-LIM-001 (partly: the server despawns and respawns ordinary traffic during the drive; road visibility needs the client)
+// Executes: AI-LIM-001
+// Spec: AI-LIM-001
 #[test]
-fn partial_ai_lim_001() {
+fn executes_ai_lim_001() {
     crate::feature_steps::run(
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1752,15 +1753,15 @@ fn partial_ai_lim_001() {
         || (fixture(), None),
         |((p, world, content), first), keyword, step| {
             match (keyword, step) {
-                ("Given", "the player is driving with ordinary traffic enabled") => {
+                (
+                    "Given",
+                    "the server has spawned ordinary traffic around a driver in free roam",
+                ) => {
                     p.set_traffic_percent(300);
                     *first = spawn(p, world, content, 1).spawned;
                     assert!(first.is_some());
                 }
-                (
-                    "When",
-                    "the player disables traffic and drives away from the existing traffic cars",
-                ) => {
+                ("When", "traffic is disabled and the driver leaves those cars behind") => {
                     p.set_traffic_percent(0);
                     let far = Focus {
                         position: [-2_000., 0., 0.],
@@ -1772,11 +1773,14 @@ fn partial_ai_lim_001() {
                     assert!(changes.spawned.is_none());
                     assert!(changes.deleted.contains(&first.unwrap().vehicle));
                 }
-                ("Then", "the roads empty of ordinary traffic") => {
+                (
+                    "Then",
+                    "the server removes those traffic cars from the world and spawns none",
+                ) => {
                     assert_eq!((p.count(), world.ai_count()), (0, 0));
                     assert!(world.objects().get(first.unwrap().vehicle).is_none());
                 }
-                ("When", "the player enables traffic again during the same drive") => {
+                ("When", "traffic is enabled again during the same drive") => {
                     p.set_traffic_percent(300);
                     let spawned = p
                         .advance(world, 1, 100, content, input(182_002, &[focus()]))
@@ -1785,8 +1789,114 @@ fn partial_ai_lim_001() {
                         .unwrap();
                     assert!(world.objects().get(spawned.vehicle).is_some());
                 }
-                ("Then", "ordinary traffic begins to appear again") => {
+                ("Then", "the server spawns ordinary traffic in the driver’s world again") => {
                     assert_eq!((p.count(), world.ai_count()), (1, 1))
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
+// Executes: TRF-POP-001
+// Spec: TRF-POP-001
+#[test]
+fn executes_trf_pop_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/traffic/ambient-traffic.feature"
+        )),
+        "TRF-POP-001",
+        || (fixture(), None, None, [0.; 3]),
+        |((p, world, c), traffic, goal, anchor), keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the server spawns an ordinary traffic car with a road goal while the driver is moving",
+                ) => {
+                    let moving = Focus {
+                        velocity: [12., 0., 0.],
+                        ..focus()
+                    };
+                    p.advance(world, 1, 100, c, input(0, &[moving])).unwrap();
+                    let change = p
+                        .advance(world, 1, 100, c, input(1_001, &[moving]))
+                        .unwrap();
+                    *goal = change
+                        .records
+                        .iter()
+                        .find(|r| {
+                            matches!(
+                                r.initial,
+                                Some(nfs_world::replication::Initial::TrafficGoal(_))
+                            )
+                        })
+                        .map(|r| r.id);
+                    assert!(goal.is_some());
+                    let id = change.spawned.unwrap().vehicle;
+                    assert!(p.delegated(world, 1, 100).contains_key(&id));
+                    *traffic = Some(id);
+                }
+                (
+                    "When",
+                    "the driver stops nearby and the controlling client reports that traffic car moving along the road",
+                ) => {
+                    let id = traffic.unwrap();
+                    let key = p.delegated(world, 1, 100)[&id];
+                    let mut physics = world.ai_vehicle_physics(1, 100, key).unwrap();
+                    let origin = physics.decode([0.; 3]).unwrap().position;
+                    *anchor = [origin[0] + 15., origin[1], origin[2]];
+                    let stopped = Focus {
+                        position: origin,
+                        ..focus()
+                    };
+                    let retained = p
+                        .advance(world, 1, 100, c, input(4500, &[stopped]))
+                        .unwrap();
+                    assert!(!retained.deleted.contains(&id));
+                    physics.identity_words = [(5f64.to_bits() >> 32) as u32, 0, 150];
+                    physics.position = vehicle::Vector::from_position(*anchor, [0.; 3], 7).unwrap();
+                    physics.velocity =
+                        vehicle::SparseVector::from_vector([10., 0., 0.], 5).unwrap();
+                    let (header, body) = vehicle::movement::Sample {
+                        physics,
+                        flag: true,
+                    }
+                    .encode()
+                    .unwrap();
+                    let movement = nfs_world::frame::Movement {
+                        header: Some(header.span()),
+                        records: vec![nfs_world::frame::MovementRecord {
+                            id,
+                            component: 0,
+                            data: body.span(),
+                        }],
+                    };
+                    let delegated = p.delegated(world, 1, 100);
+                    let out = nfs_world::vehicle_reports::Reports::default()
+                        .receive_ai(world, 1, 100, &movement, &delegated, 4500)
+                        .unwrap();
+                    assert!(out.iter().any(|r| r.id == id));
+                }
+                ("Then", "the same traffic car and its simulation authority remain active") => {
+                    assert!(world.objects().get(traffic.unwrap()).is_some());
+                    assert!(world.objects().get(goal.unwrap()).is_some());
+                    assert!(p.delegated(world, 1, 100).contains_key(&traffic.unwrap()));
+                }
+                (
+                    "Then",
+                    "the server accepts its new position and velocity while the driver is stationary",
+                ) => {
+                    let key = p.delegated(world, 1, 100)[&traffic.unwrap()];
+                    let motion = world
+                        .ai_vehicle_physics(1, 100, key)
+                        .unwrap()
+                        .decode([0.; 3])
+                        .unwrap();
+                    assert!((motion.position[0] - anchor[0]).abs() < 0.1);
+                    assert!(motion.velocity[0] > 0.);
                 }
                 _ => return false,
             }

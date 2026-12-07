@@ -1234,3 +1234,81 @@ fn a_repeated_inventory_ack_during_a_held_garage_composite_is_a_repeat() {
     ));
     assert_eq!(model.stage(8), Some(Stage::Customization));
 }
+
+// Drive the garage exit requests up to arrival, without the client's completion.
+fn reach_rollout(model: &mut Lifecycle) {
+    for (selector, method) in [(96, 0), (76, 3), (80, 0)] {
+        assert!(matches!(
+            model
+                .receive(request(4, 8, selector, method, 7).span(), |p| p == 8)
+                .unwrap(),
+            Outcome::Advanced(_)
+        ));
+        assert!(!model.in_free_roam().contains(&8));
+    }
+    assert_eq!(model.take_arriving(), [8]);
+}
+
+// Executes: GAR-ARR-001
+// Spec: GAR-ARR-001
+#[test]
+fn executes_gar_arr_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/garage/exit-teleport-and-arrive.feature"
+        )),
+        "GAR-ARR-001",
+        || in_customization(8),
+        |model, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the participant has driven out and returned to garage customization",
+                ) => {
+                    let ep = |selector| Endpoint {
+                        scene: 4,
+                        selector,
+                        serial: Serial::new(2).unwrap(),
+                    };
+                    model.returning = Some(ReturnBindings {
+                        request: ep(100),
+                        free_roam: ep(1),
+                        preparing: [61, 63, 65, 73].map(ep),
+                        sequence: ep(67),
+                        finishing: [68, 70, 60].map(ep),
+                    });
+                    reach_rollout(model);
+                    assert!(matches!(model.arrived(8), Outcome::Advanced(_)));
+                    for _ in 0..2 {
+                        assert!(matches!(
+                            model
+                                .receive(request(4, 8, 100, 0, 7).span(), |p| p == 8)
+                                .unwrap(),
+                            Outcome::Advanced(_)
+                        ));
+                    }
+                    assert!(matches!(model.returned_to_garage(8), Outcome::Advanced(_)));
+                    assert!(matches!(model.enter_customization(8), Outcome::Advanced(_)));
+                }
+                ("When", "the participant exits again and reaches the garage rollout sequence") => {
+                    reach_rollout(model);
+                }
+                ("Then", "the participant remains in arrival before that sequence completes") => {
+                    assert_eq!(model.stage(8), Some(Stage::Arriving));
+                    assert!(model.in_free_roam().is_empty());
+                }
+                (
+                    "Then",
+                    "on completion the server sends leave-arrival before enter-free-roam and ignores a repeated completion",
+                ) => {
+                    assert_eq!(calls(model.arrived(8)), [(4, 78, 1, 0), (4, 1, 0, 0)]);
+                    assert_eq!(model.stage(8), Some(Stage::FreeRoam));
+                    assert_eq!(model.arrived(8), Outcome::Repeated);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

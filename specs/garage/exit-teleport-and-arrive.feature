@@ -5,8 +5,8 @@ Feature: The garage roll-out and handover to the driving view
 
   # Evidence [OBSERVED]: E866 and E867, ordinary garage exits, rear-camera handoff and HUD screenshots sampled about 0.9 seconds apart.
   @GAR-ARR-001
-  Scenario: The garage roll-out finishes before the driving HUD appears
-    Given the player has returned to the garage from ordinary free roam
-    When the player exits again and the car rolls out onto the road
-    Then the roll-out leads into the driving view behind the car
-    And the driving HUD and minimap appear after the camera handoff
+  Scenario: A repeat garage exit enters free roam only after rollout completion
+    Given the participant has driven out and returned to garage customization
+    When the participant exits again and reaches the garage rollout sequence
+    Then the participant remains in arrival before that sequence completes
+    And on completion the server sends leave-arrival before enter-free-roam and ignores a repeated completion

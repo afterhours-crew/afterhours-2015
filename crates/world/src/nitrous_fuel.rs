@@ -372,4 +372,56 @@ mod tests {
         assert!(fuel.request_late(true, 0.51).is_err());
         assert_eq!(fuel, before);
     }
+
+    // Executes: VEH-NOS-001
+    // Spec: VEH-NOS-001
+    #[test]
+    fn executes_veh_nos_001() {
+        crate::feature_steps::run(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../specs/vehicle/nitrous.feature"
+            )),
+            "VEH-NOS-001",
+            || Fuel::full(config(), 5).unwrap(),
+            |fuel, keyword, step| {
+                match (keyword, step) {
+                    ("Given", "the car has an equipped, full nitrous tank in free roam") => {
+                        assert!(!fuel.engaged());
+                        assert_eq!(fuel.fraction(), 1.);
+                    }
+                    ("When", "the driver holds nitrous until the tank is empty") => {
+                        fuel.request(true);
+                        for _ in 0..10 {
+                            fuel.tick(0.5, Buildup::default()).unwrap();
+                        }
+                    }
+                    ("Then", "the car’s remaining nitrous fraction reaches zero") => {
+                        assert_eq!(fuel.fraction(), 0.);
+                    }
+                    ("When", "the driver releases nitrous and continues driving") => {
+                        fuel.request(false);
+                        for _ in 0..45 {
+                            fuel.tick(
+                                0.5,
+                                Buildup {
+                                    speed: 12.,
+                                    ..Default::default()
+                                },
+                            )
+                            .unwrap();
+                        }
+                    }
+                    ("Then", "the tank refills and another burn consumes fuel again") => {
+                        assert_eq!(fuel.fraction(), 1.);
+                        fuel.request(true);
+                        fuel.tick(0.5, Buildup::default()).unwrap();
+                        assert!(fuel.engaged() && fuel.fraction() < 1.);
+                    }
+                    _ => return false,
+                }
+                true
+            },
+        );
+    }
 }

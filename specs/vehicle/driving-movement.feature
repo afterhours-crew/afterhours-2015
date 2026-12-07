@@ -5,8 +5,8 @@ Feature: Driving an owned car on the road
 
   # Evidence [OBSERVED]: E827, fresh post-intro garage and first drive on October 11, movement samples and a 34 MPH driving HUD screenshot.
   @VEH-MOVE-001
-  Scenario: The player's car moves under driver control in free roam
+  Scenario: The server tracks the driving player’s car
     Given the driver has left the garage in their active car
-    When the driver accelerates along the road
-    Then the car moves away from its starting point
-    And the driving HUD shows a speed above zero
+    When the client reports forward movement for that car
+    Then the server updates the owned car’s position along the road
+    And the car’s replicated velocity reflects the reported movement

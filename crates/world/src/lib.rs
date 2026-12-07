@@ -8,6 +8,10 @@
 //! explicit content schemas. Socket ownership belongs to the server edge.
 //! Scene roles are deployment inputs; this crate contains no asset catalogs.
 
+#[cfg(test)]
+#[path = "../../../tools/specs/steps.rs"]
+mod feature_steps;
+
 pub mod actors;
 pub mod arrival;
 pub mod bank;
