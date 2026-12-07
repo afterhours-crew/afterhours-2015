@@ -185,4 +185,20 @@ mod tests {
         ));
         assert!(other.client_info.get(2).is_none());
     }
+
+    // Spec: WLD-CLI-001
+    #[test]
+    fn executes_wld_cli_001() {
+        crate::feature_steps::example(
+            include_str!("../../../../../specs/world/client-reports.feature"),
+            "WLD-CLI-001",
+            &[
+                "Given a frame contains client information followed by a file start",
+                "When the server receives a frame with trailing invalid data and then its complete valid form",
+                "Then the rejected frame starts no transfer and saves no client information",
+                "Then the valid frame starts one transfer and subsequent updates use that connection's client information",
+            ],
+            standalone_information_and_following_file_commit_only_at_complete_boundary,
+        );
+    }
 }

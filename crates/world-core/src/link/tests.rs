@@ -420,3 +420,25 @@ fn transport_close_is_reported_and_foreign_tokens_rejected() {
         .unwrap();
     assert_eq!(link.receive(&w, 1_200), Err(Error::Framing));
 }
+
+mod spec_steps {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/specs/steps.rs"
+    ));
+}
+
+// Spec: WLD-LINK-001
+#[test]
+fn executes_wld_link_001() {
+    spec_steps::example(
+        include_str!("../../../../specs/world/link-cipher.feature"),
+        "WLD-LINK-001",
+        &[
+            "Given the server is waiting for the first sync on a world link",
+            "When it receives a corrupted sync, a sync addressed to another peer, or a regular application message",
+            "Then it refuses to establish the link",
+        ],
+        responder_refuses_corrupt_foreign_or_noninitial_input,
+    );
+}

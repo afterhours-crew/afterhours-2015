@@ -587,4 +587,36 @@ mod tests {
         assert_eq!(world.local_runtime_index(1, 100, 1), None);
         assert_eq!(world.local_runtime_index(1, 100, 255), None);
     }
+
+    // Spec: WLD-PLR-001
+    #[test]
+    fn executes_wld_plr_001() {
+        crate::feature_steps::example(
+            include_str!("../../../../specs/world/players-and-slots.feature"),
+            "WLD-PLR-001",
+            &[
+                "Given two owned connections create their players in one world",
+                "When one requests the same player again",
+                "Then the existing two player objects retain their separate identities",
+                "Then the duplicate request emits no new creation",
+            ],
+            owned_connections_allocate_distinct_ids_and_repeat_without_output,
+        );
+    }
+
+    // Spec: WLD-PLR-002
+    #[test]
+    fn executes_wld_plr_002() {
+        crate::feature_steps::example(
+            include_str!("../../../../specs/world/players-and-slots.feature"),
+            "WLD-PLR-002",
+            &[
+                "Given each connection requests its primary player slot",
+                "When the world assigns the runtime indices",
+                "Then each primary slot receives its connection number less one",
+                "Then an index reserved by another local slot cannot be allocated twice",
+            ],
+            runtime_index_is_the_connection_less_one_as_on_official_hosts,
+        );
+    }
 }

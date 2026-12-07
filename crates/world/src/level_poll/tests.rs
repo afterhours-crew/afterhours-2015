@@ -188,3 +188,19 @@ fn other_calls_foreign_participants_and_bad_shapes_do_not_mutate() {
     );
     assert_eq!(full, before);
 }
+
+// Spec: WLD-POLL-001
+#[test]
+fn executes_wld_poll_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/world/level-poll.feature"),
+        "WLD-POLL-001",
+        &[
+            "Given the host has bound the active level root's poll field",
+            "When world time advances across a poll deadline",
+            "Then the host emits one poll to the bound scene",
+            "Then after a stall the next poll is due 1.1 seconds after the last emission",
+        ],
+        polls_are_scene_scoped_method_zero_at_the_interval_without_bursts,
+    );
+}

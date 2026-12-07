@@ -287,3 +287,19 @@ fn worlds_and_monotone_id_bound_are_independent() {
     a.remove(created.id).unwrap();
     assert!(b.get(last.id).is_some());
 }
+
+// Spec: WLD-ENT-001
+#[test]
+fn executes_wld_ent_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../../specs/world/replicated-objects.feature"),
+        "WLD-ENT-001",
+        &[
+            "Given replicated objects refer to a scene, parent and child in the same world",
+            "When the server tries to remove an object while another live object still depends on it",
+            "Then the world preserves its snapshot",
+            "Then removing dependants first allows the whole group to retire",
+        ],
+        direct_scene_parent_and_child_dependencies_must_retire_in_order,
+    );
+}

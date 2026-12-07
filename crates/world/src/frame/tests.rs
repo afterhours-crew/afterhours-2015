@@ -942,3 +942,18 @@ fn decoded_handler_boundary_distinguishes_padding_from_unparsed_bytes() {
         None
     );
 }
+
+// Spec: WLD-FRM-001
+#[test]
+fn executes_wld_frm_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/world/frame-and-message-codec.feature"),
+        "WLD-FRM-001",
+        &[
+            "Given the server is reading a client world frame",
+            "When the frame is truncated or names an unsupported message shape",
+            "Then the reader rejects it without returning a decoded frame",
+        ],
+        unknown_shapes_and_truncation_stop_the_parse,
+    );
+}

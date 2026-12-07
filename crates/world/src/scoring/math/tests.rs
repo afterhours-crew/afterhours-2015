@@ -472,3 +472,18 @@ fn boolean_inputs_conversions_products_and_cosine_evaluate() {
         .is_err()
     );
 }
+
+// Spec: REP-MATH-001
+#[test]
+fn executes_rep_math_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/rep/score-maths.feature"),
+        "REP-MATH-001",
+        &[
+            "Given a driving-score expression rounds a finite in-range value",
+            "When the score engine evaluates its rounding instruction",
+            "Then it adds one half and truncates the result toward zero, including for negative inputs",
+        ],
+        native_round_adds_half_and_truncates_including_negative_values,
+    );
+}

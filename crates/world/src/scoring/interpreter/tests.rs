@@ -3146,3 +3146,19 @@ fn donut_query_publishes_time_in_donut_without_repeats_then_counts_turns() {
     s.tick(1. / 30., &input).unwrap();
     assert_eq!(s.read(port(0, COUNT)).unwrap(), Some(Value::Integer(1)));
 }
+
+// Spec: REP-ENG-001
+#[test]
+fn executes_rep_eng_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/rep/score-engine.feature"),
+        "REP-ENG-001",
+        &[
+            "Given two scoring sessions have bound a burnout override to a vehicle",
+            "When one session changes vehicles and later retires",
+            "Then its previous vehicle loses the override and its replacement receives it once",
+            "Then retiring that session clears its replacement while the other session retains its own binding",
+        ],
+        burnout_binding_replacement_and_retirement_keep_sessions_isolated,
+    );
+}

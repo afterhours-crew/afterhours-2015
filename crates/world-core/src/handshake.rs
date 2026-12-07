@@ -489,4 +489,41 @@ mod tests {
             ))
         ));
     }
+
+    mod spec_steps {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/specs/steps.rs"
+        ));
+    }
+
+    // Spec: WLD-HSK-001
+    #[test]
+    fn executes_wld_hsk_001() {
+        spec_steps::example(
+            include_str!("../../../specs/world/handshake.feature"),
+            "WLD-HSK-001",
+            &[
+                "Given the client requests a world session",
+                "When the host responds and the client confirms the negotiated token and index",
+                "Then the host establishes the link for that client using the negotiated session values",
+            ],
+            request_reply_confirm_establishes_with_observed_sizes_and_cursors,
+        );
+    }
+
+    // Spec: WLD-HSK-002
+    #[test]
+    fn executes_wld_hsk_002() {
+        spec_steps::example(
+            include_str!("../../../specs/world/handshake.feature"),
+            "WLD-HSK-002",
+            &[
+                "Given the host has already answered a client's world-session request",
+                "When the same request arrives again before confirmation",
+                "Then the host repeats its original reply",
+            ],
+            retransmitted_request_gets_the_identical_reply,
+        );
+    }
 }

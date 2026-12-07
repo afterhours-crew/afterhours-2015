@@ -153,3 +153,27 @@ fn independent_receivers_and_resource_bounds() {
     assert_eq!(a.receive(&Record::Finish), Err(Error::Incomplete));
     assert_eq!(a.size(), Some(1));
 }
+
+mod spec_steps {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/specs/steps.rs"
+    ));
+}
+
+// Spec: WLD-FILE-001
+#[test]
+fn executes_wld_file_001() {
+    spec_steps::example(
+        include_str!("../../../../specs/world/file-transfer.feature"),
+        "WLD-FILE-001",
+        &[
+            "Given the receiver has started an Items file transfer",
+            "When blocks arrive out of order, a batch conflicts with earlier bytes and transfer messages repeat",
+            "Then a finish with missing blocks cannot deliver the file",
+            "Then the receiver rejects the conflicting batch as a whole",
+            "Then once all blocks arrive the receiver delivers the original file exactly once",
+        ],
+        receiver_reorders_retries_and_conflicts_without_partial_commit,
+    );
+}

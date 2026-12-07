@@ -160,3 +160,19 @@ fn reconstructed_known_message_validates_exact_extent_and_partial_byte() {
         Message::Opaque { index: 106, .. }
     ));
 }
+
+// Spec: WLD-APP-001
+#[test]
+fn executes_wld_app_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/world/application-layer.feature"),
+        "WLD-APP-001",
+        &[
+            "Given an application message spans several reliable sequences",
+            "When the first fragment repeats and the following sequences cross the sequence-number boundary",
+            "Then the receiver delivers the complete original message followed by the next message in order",
+            "Then another copy of the sequence delivers nothing",
+        ],
+        fragments_across_frames_keep_order_skip_retries_and_wrap_sequences,
+    );
+}

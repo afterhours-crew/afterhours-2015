@@ -3752,3 +3752,33 @@ fn executes_ses_end_001() {
         },
     );
 }
+
+// Spec: WLD-RPC-001
+#[test]
+fn executes_wld_rpc_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/world/entity-calls.feature"),
+        "WLD-RPC-001",
+        &[
+            "Given a world object is replicated and the server has queued an event for it",
+            "When the reliable send window fills and a client acknowledgement later frees space",
+            "Then the server sends the queued event once with its original sequence and payload",
+        ],
+        deferred_rpc_window_pressure_retains_order_and_sends_once_after_real_ack,
+    );
+}
+
+// Spec: SES-ENT-001
+#[test]
+fn executes_ses_ent_001() {
+    crate::feature_steps::example(
+        include_str!("../../../../specs/world/session-entry.feature"),
+        "SES-ENT-001",
+        &[
+            "Given the world link is established and the player's creation is pending",
+            "When the client acknowledges creation of its own player",
+            "Then the host signals first-player entry once for that session",
+        ],
+        first_player_entry_needs_linked_client_and_accepted_owned_creation_then_sends_once,
+    );
+}
