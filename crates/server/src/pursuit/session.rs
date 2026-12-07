@@ -574,6 +574,15 @@ impl Session {
         self.host.set_upside_down(upside_down);
         self.host.set_roadblock_distance(roadblock);
     }
+    pub(crate) fn set_scene_lost_sight_inputs(
+        &mut self,
+        crashes: &super::host::CrashDetector,
+        roadblock: Option<f32>,
+    ) {
+        self.host.set_scene_crashes(crashes);
+        self.host.set_roadblock_distance(roadblock);
+    }
+
     pub fn pursuit(&self) -> &Pursuit {
         self.host.pursuit()
     }

@@ -214,6 +214,7 @@ pub(super) struct Lane {
     chasers: BTreeMap<u16, PoliceGoals>,
     /// The dispatch manager's cop entries ([`pursuit::dispatch`]).
     dispatch: pursuit::dispatch::Dispatch,
+    crashes: pursuit::host::CrashDetector,
     /// The cops the live mode holds in the dispatch manager (S5: added
     /// once, released at a ChaseInterface drop or when the session ends).
     moded: BTreeSet<u16>,
@@ -1530,7 +1531,7 @@ impl PlayerListener {
         // racer's distance to the nearest blocking roadblock (0x14474b800,
         // the manager's state after its last frame). The same for a
         // pursuit created on a walk of this tick (police-r15 fix1).
-        let tick_inputs = |session: &mut Session, pursued: u16, roadblock: Option<f32>| {
+        let tick_inputs = |session: &mut Session, pursued: u16| {
             let racer = positions.get(&pursued).copied();
             if let Some(racer) = racer {
                 session.set_spot_geometry(
@@ -1539,17 +1540,6 @@ impl PlayerListener {
                         .iter()
                         .map(|&(cop, at, _)| (cop, distance(at, racer)))
                         .collect(),
-                );
-                // The cops whose up axis points below cosf(160 degrees) (the
-                // crash detector 0x1446161a0).
-                let below = nfs_world::crt_math::cosf(f32::from_bits(pursuit::host::CRASH_ANGLE));
-                session.set_lost_sight_inputs(
-                    cop_ups
-                        .iter()
-                        .filter(|(_, up)| up[1] < below)
-                        .map(|&(cop, _)| cop)
-                        .collect(),
-                    roadblock,
                 );
             }
             let mph = speeds
@@ -1577,8 +1567,7 @@ impl PlayerListener {
             roadblocks?.target_distance(*racer)
         };
         if let Some((session, _, pursued)) = &mut lane.session {
-            let roadblock = roadblock_distance(lane.roadblocks.as_ref(), *pursued);
-            tick_inputs(session, *pursued, roadblock);
+            tick_inputs(session, *pursued);
         }
         // The live pursuit's walk-driven tick (`Session::tick_walks`): its
         // frames, the client inputs given to it and the fines it decided.
@@ -1599,6 +1588,14 @@ impl PlayerListener {
             .iter()
             .map(|&p| (p, self.pursuit_racing(&hosting, p)))
             .collect();
+        // The scene detector owns these flags even before a racer has a
+        // watching object or a pursuit (0x14462c312..0x14462c320).
+        lane.crashes.retain(&cops);
+        let below = nfs_world::crt_math::cosf(f32::from_bits(pursuit::host::CRASH_ANGLE));
+        let cop_angles: Vec<_> = cop_ups
+            .iter()
+            .map(|&(cop, up)| (cop, up[1] < below))
+            .collect();
         let mut pending = inputs.iter().copied().peekable();
         for step in walks.clone().map(Some).chain([None]) {
             let until = step.map_or(f64::INFINITY, super::scoring::walk_ms);
@@ -1608,7 +1605,9 @@ impl PlayerListener {
                 let at = seconds(at.min(now_ms));
                 match claim {
                     Claim::Sighting { cop, pursued }
-                        if cops.contains(&cop) && participants.contains(&pursued) =>
+                        if cops.contains(&cop)
+                            && participants.contains(&pursued)
+                            && !lane.crashes.crashed(cop) =>
                     {
                         let racer = lane.racers.entry(pursued).or_insert_with(|| {
                             let mut tracker = Tracker::new(hosting.rules.clone(), hosting.road);
@@ -1700,6 +1699,11 @@ impl PlayerListener {
                 }
             }
             if let Some(walk) = step {
+                lane.crashes.walk(
+                    cop_angles.iter().copied(),
+                    pursuit::tracker::WALK_SECONDS,
+                    hosting.timings.lost_sight.crash_detect_time,
+                );
                 let at = super::scoring::walk_ms(walk) / 1000.0;
                 for (&pursued, racer) in lane.racers.iter_mut() {
                     if racer.tracker.plb() {
@@ -1724,12 +1728,18 @@ impl PlayerListener {
                                     racing,
                                 })
                             }),
-                            // No installed network: the racer on a road going
-                            // its way at its focus speed (CONSTRUCTED fallback).
-                            None => speeds.get(&pursued).map(|&speed| pursuit::tracker::World {
-                                racing,
-                                ..pursuit::tracker::World::on_road(speed)
-                            }),
+                            // The road query preserves its counts when there is
+                            // no candidate lane (0x1446a0c8b, 0x1446a0ccb).
+                            // Racing and the wrong-way repeat clock still run.
+                            None => {
+                                speeds
+                                    .get(&pursued)
+                                    .map(|&speed_mps| pursuit::tracker::World {
+                                        speed_mps,
+                                        road: None,
+                                        racing,
+                                    })
+                            }
                         };
                         if let Some(world) = world {
                             racer.tracker.drive_in_passes(
@@ -1811,6 +1821,10 @@ impl PlayerListener {
                     _ => true,
                 });
                 fines.sort_by(|a, b| a.at.total_cmp(&b.at));
+                session.set_scene_lost_sight_inputs(
+                    &lane.crashes,
+                    roadblock_distance(lane.roadblocks.as_ref(), pursued),
+                );
                 let racers = &mut lane.racers;
                 let mut limiter = |at: f64, action: Action| {
                     racers.get_mut(&pursued).is_some_and(|racer| {
@@ -2154,9 +2168,9 @@ impl PlayerListener {
                             w > created_at || (w == created_at && pass == UpdatePass::PreSim)
                         })
                         .collect();
-                    tick_inputs(
-                        &mut session,
-                        pursued,
+                    tick_inputs(&mut session, pursued);
+                    session.set_scene_lost_sight_inputs(
+                        &lane.crashes,
                         roadblock_distance(lane.roadblocks.as_ref(), pursued),
                     );
                     let mut limiter = |at: f64, action: Action| {

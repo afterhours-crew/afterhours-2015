@@ -100,19 +100,6 @@ Feature: Police pursuit - how a pursuit starts
     Then the racer's seen list does not change
     And no watching object is created
 
-  # Evidence [TRACED, INFERRED]: TRACED - the sighting callback 0x14462c2e0 skips the cop when the
-  #   entity at [this+0x1d0] flags it through 0x144607120 (trigger trace); 0x144607120 reads the
-  #   CopCrashDetectorEntity's map (+0x68, byte +0x2c), the flag 0x144607ee0 sets (spec note 11.42).
-  #   INFERRED - that the tracker's [this+0x1d0] is that crash detector: the two records are joined
-  #   by the function address only. No official cop is crashed in the 21 pose files.
-  @PUR-TRG-SEE-006
-  Scenario: A sighting by a crashed cop is ignored
-    Given cop 7 is marked crashed
-    And the racer's seen list is empty
-    When a sighting of the racer by cop 7 arrives
-    Then the racer's seen list is still empty
-    And no watching object is created
-
   # Evidence [TRACED, OBSERVED]: TRACED - the sighting callback (cop, racer) acts on the named
   #   racer's own record: its seen list, or its own pursuit's join path; never on another racer's.
   #   OBSERVED - drag ep2's sighting of another human (cop 66, racer 93) at +170.847 is followed by

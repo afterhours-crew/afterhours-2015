@@ -505,7 +505,7 @@ fn crash_start_and_completion_are_atomic_under_queue_pressure_and_repeat() {
     });
 }
 
-fn car(listener: &mut PlayerListener, owner: Owner) -> u16 {
+pub(in crate::net::players) fn car(listener: &mut PlayerListener, owner: Owner) -> u16 {
     use nfs_world::replication::{
         entity::{self, creation::Prefix},
         vehicle,

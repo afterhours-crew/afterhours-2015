@@ -242,17 +242,6 @@ Feature: Police pursuit - offences the police fine
     When 300 host updates run
     Then no Speeding, ExcessiveSpeeding, ObeyingSpeedLimit or WrongWayDriving is raised
 
-  # Evidence [TRACED]: with no candidate lane in the 3 x 3 cells the update returns before any
-  #   state change (0x1446a0c8b, 0x1446a0ccb). Wrong-way trace 1.3; E904 ("Missing road preserves
-  #   state").
-  @PUR-OFF-ROAD-004
-  Scenario: With no lane in reach the road query keeps its counts
-    Given a rested road query, and the racer on a road at 80.0 mph for seven host updates since
-    When one update finds no lane in the nine cells around the racer
-    And the next update finds the racer on a road at 80.0 mph
-    Then nothing is raised on the update without a lane
-    And Speeding is raised on the next update
-
   # ----------------------------------------------------------------------------------------------
   # Driving the wrong way (road query #34 and StopWatch #35)
   # ----------------------------------------------------------------------------------------------

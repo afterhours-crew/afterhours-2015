@@ -201,8 +201,7 @@ pub struct World {
     pub racing: bool,
 }
 impl World {
-    /// A racer on a road segment going its way at `speed_mps` (for tests
-    /// and callers without a network).
+    /// A supplied, aligned road segment for a racer travelling at `speed_mps`.
     pub fn on_road(speed_mps: f32) -> Self {
         Self {
             speed_mps,

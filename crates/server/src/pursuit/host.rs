@@ -245,6 +245,40 @@ struct Crash {
     crashed: bool,
 }
 
+/// The scene's crash record for each police participant (CopCrashDetector).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CrashDetector(BTreeMap<u16, Crash>);
+
+impl CrashDetector {
+    pub(crate) fn crashed(&self, cop: u16) -> bool {
+        self.0.get(&cop).is_some_and(|c| c.crashed)
+    }
+
+    pub(crate) fn retain(&mut self, cops: &[u16]) {
+        self.0.retain(|cop, _| cops.contains(cop));
+    }
+
+    /// The detector adds one simulation delta while the up axis points
+    /// below cos(160 degrees). A crashed participant stays flagged.
+    pub(crate) fn walk(&mut self, cops: impl Iterator<Item = (u16, bool)>, dt: f32, limit: f32) {
+        for (cop, upside_down) in cops {
+            if !self.0.contains_key(&cop) && self.0.len() >= MAX_COPS * 4 {
+                continue;
+            }
+            let record = self.0.entry(cop).or_default();
+            if record.crashed {
+                continue;
+            }
+            if upside_down {
+                record.upside_down += dt;
+                record.crashed = record.upside_down >= limit;
+            } else {
+                record.upside_down = 0.0;
+            }
+        }
+    }
+}
+
 /// One pursuit and the client reports that drive it.
 #[derive(Clone, Debug)]
 pub struct Host {
@@ -271,10 +305,10 @@ pub struct Host {
     /// [`Self::set_upside_down`], [`Self::set_roadblock_distance`]).
     racer_speed: f32,
     distances: BTreeMap<u16, f32>,
-    upside_down: BTreeSet<u16>,
+    upside_down: Option<BTreeSet<u16>>,
     roadblock: Option<f32>,
     /// The crash detector's records.
-    crashes: BTreeMap<u16, Crash>,
+    crashes: CrashDetector,
     /// Each cop's spotted time in the current cooldown (0x14466d530's
     /// record `+0xc`), and the roadblock record's.
     spotted: BTreeMap<u16, f32>,
@@ -311,9 +345,9 @@ impl Host {
             cooling,
             racer_speed: 0.0,
             distances: BTreeMap::new(),
-            upside_down: BTreeSet::new(),
+            upside_down: Some(BTreeSet::new()),
             roadblock: None,
-            crashes: BTreeMap::new(),
+            crashes: CrashDetector::default(),
             spotted: BTreeMap::new(),
             roadblock_spotted: 0.0,
             frame_clock: None,
@@ -346,7 +380,7 @@ impl Host {
     }
     /// Whether the crash detector flagged this cop.
     pub fn crashed(&self, cop: u16) -> bool {
-        self.crashes.get(&cop).is_some_and(|c| c.crashed)
+        self.crashes.crashed(cop)
     }
     /// The TargetVisibility map takes a cop (the host's method 0 when it
     /// joins, or the creation cop with the mode): state 0 (module docs). A
@@ -377,7 +411,7 @@ impl Host {
     /// The cops whose up axis points below `cosf(160 degrees)` in this
     /// frame (the crash detector's test, module docs).
     pub fn set_upside_down(&mut self, cops: BTreeSet<u16>) {
-        self.upside_down = cops;
+        self.upside_down = Some(cops);
     }
     /// The racer's distance to the nearest deployed Static, SuperStatic or
     /// Staggered roadblock (0x14474b800; `None` for none).
@@ -472,25 +506,22 @@ impl Host {
         due
     }
 
-    /// The crash detector's frame (0x1446161a0, module docs).
+    pub(super) fn set_scene_crashes(&mut self, crashes: &CrashDetector) {
+        self.crashes.clone_from(crashes);
+        self.upside_down = None;
+    }
+
+    /// Standalone hosts run the same detector on their supplied poses.
+    /// The world loop supplies the scene-wide result once per walk.
     fn detect_crashes(&mut self, dt: f32) {
-        let limit = self.timings.lost_sight.crash_detect_time;
-        for &cop in self.distances.keys() {
-            if !self.crashes.contains_key(&cop) && self.crashes.len() >= MAX_COPS * 4 {
-                continue;
-            }
-            let record = self.crashes.entry(cop).or_default();
-            if record.crashed {
-                continue;
-            }
-            if self.upside_down.contains(&cop) {
-                record.upside_down += dt;
-                if record.upside_down >= limit {
-                    record.crashed = true;
-                }
-            } else {
-                record.upside_down = 0.0;
-            }
+        if let Some(upside_down) = &self.upside_down {
+            self.crashes.walk(
+                self.distances
+                    .keys()
+                    .map(|&cop| (cop, upside_down.contains(&cop))),
+                dt,
+                self.timings.lost_sight.crash_detect_time,
+            );
         }
     }
 

@@ -13,7 +13,7 @@ use nfs_world::{
     sequences::{Completed, Owner},
 };
 #[cfg(test)]
-mod tests;
+pub(in crate::net::players) mod tests;
 
 fn eligible(participants: &Lifecycle, events: &events::State, participant: u16) -> bool {
     participants.intro_chapter(participant).is_none()

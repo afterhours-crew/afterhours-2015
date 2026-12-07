@@ -2124,15 +2124,8 @@ fn the_world_loop_deploys_and_fines_the_roadblocks() {
 // Spec: PUR-OFF-SPD-002 (partly: asserts that a pursuit exists in the tick after the eighth update and not before; that the offence is Speeding is not read.)
 #[test]
 fn the_plbs_road_query_runs_on_the_update_walks() {
-    use crate::traffic_content::population::Focus;
     let (mut listener, _, pursued, cops) = hosted(1);
-    let speed = 100.0 / nfs_world::scoring::road::METRES_PER_SECOND_TO_MPH;
-    listener.pursuit.focus = Some(vec![Focus {
-        id: pursued,
-        position: [0.; 3],
-        velocity: [speed, 0., 0.],
-        forward: [1., 0., 0.],
-    }]);
+    let (_car, _network) = road_sighting::driver_on_lane(&mut listener, pursued, 100.0);
     sighting(&mut listener, 20_000, cops[0], pursued);
     for _ in 0..5 {
         listener.pursuit.inputs.push((
@@ -2437,3 +2430,5 @@ fn the_world_loop_charges_a_plb_fine_raised_before_the_cooldowns_walk_in_its_tic
         "{charged} after the fine, {before} without it"
     );
 }
+
+mod road_sighting;
