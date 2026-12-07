@@ -52,8 +52,8 @@ pub const MAX_BUSTING: usize = super::chase::MAX_CHASERS;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cop {
     pub id: u16,
-    /// Metres from the racer.
-    pub distance: f32,
+    /// Squared 3D distance from the racer in metres squared.
+    pub distance_squared: f32,
     /// m/s.
     pub speed: f32,
 }
@@ -112,7 +112,7 @@ impl Meter {
         );
         self.busting.retain(|c| cops.iter().any(|cop| cop.id == *c));
         for cop in cops.iter().take(MAX_BUSTING) {
-            let (c2, d2) = (cop.speed * cop.speed, cop.distance * cop.distance);
+            let (c2, d2) = (cop.speed * cop.speed, cop.distance_squared);
             if !self.busting.contains(&cop.id) {
                 if v2 <= join2 && c2 <= join2 && d2 <= JOIN_DISTANCE * JOIN_DISTANCE {
                     self.busting.insert(cop.id);

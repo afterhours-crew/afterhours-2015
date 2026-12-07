@@ -11,7 +11,7 @@ const FEATURE: &str = include_str!(concat!(
     "/../../specs/police/distance-to-pursuing-police.feature"
 ));
 
-fn chase() -> (PlayerListener, u16, Vec<u16>, u16) {
+pub(super) fn chase() -> (PlayerListener, u16, Vec<u16>, u16) {
     let (mut listener, _, racer, cops) = hosted(3);
     listener
         .players

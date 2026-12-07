@@ -343,6 +343,10 @@ impl Host {
         })
     }
 
+    pub(super) fn loudhailer_busting_threshold(&self) -> f32 {
+        self.timings.loudhailer_busting_threshold
+    }
+
     pub fn pursuit(&self) -> &Pursuit {
         &self.pursuit
     }

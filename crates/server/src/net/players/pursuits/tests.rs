@@ -208,6 +208,7 @@ fn hosted_with(
             min_surrender_prompt_time: 4.0,
             bust_time: 4.0,
             bust_escape_time: 2.0,
+            loudhailer_busting_threshold: 0.6,
             busting_enabled: false,
             target_spot: nfs_content::pursuit::TargetSpot::INSTALLED,
             lost_sight: nfs_content::pursuit::LostSight::INSTALLED,
@@ -2683,6 +2684,7 @@ fn gauge_readings(section: &Section, mode: u16, field: usize) -> impl Iterator<I
     })
 }
 
+mod arrest_announcements;
 mod arrest_meter;
 mod cooldown_progress;
 mod distance;

@@ -21,6 +21,7 @@ fn timings() -> EscapeTimings {
         min_surrender_prompt_time: 4.0,
         bust_time: 4.0,
         bust_escape_time: 2.0,
+        loudhailer_busting_threshold: 0.6,
         busting_enabled: false,
         target_spot: nfs_content::pursuit::TargetSpot::INSTALLED,
         lost_sight: nfs_content::pursuit::LostSight::INSTALLED,
@@ -1575,6 +1576,48 @@ fn the_chasing_cops_distances_uplift_the_fines() {
     assert_eq!(smash(&mut s, 1.5), 150);
 }
 
+#[test]
+fn the_arrest_warning_requires_the_meter_to_exceed_the_authored_threshold() {
+    let (mut session, _) = Session::start(Start {
+        rules: rules(),
+        timings: EscapeTimings {
+            loudhailer_busting_threshold: 0.625,
+            ..timings()
+        },
+        now: 0.,
+        pursued: 1,
+        cop: 2,
+        chase_flag: false,
+        range: range(0, 8),
+        remembered: &[(Action::Racing, 450)],
+        active: Some(Activation::NoSurrender),
+        plb: false,
+    })
+    .unwrap();
+    let cop = [bust::Cop {
+        id: 2,
+        distance_squared: 9.,
+        speed: 0.,
+    }];
+    session.bust_frame(0., 0., &cop, 1000).unwrap();
+    let exact = session.bust_frame(2.5, 0., &cop, 1000).unwrap();
+    assert_eq!(session.meter.value(), 0.625);
+    assert!(
+        !exact
+            .carriers
+            .iter()
+            .any(|(_, carrier)| matches!(carrier, Carrier::ArrestAnnouncement { .. }))
+    );
+    let above = session.bust_frame(2.6, 0., &cop, 1000).unwrap();
+    assert!(above.carriers.contains(&(
+        2.6,
+        Carrier::ArrestAnnouncement {
+            line: ArrestLine::Warning,
+            officer: 2
+        }
+    )));
+}
+
 /// MRO ep2 (mode 2926, created active): the racer stops next to chasing
 /// cop 2811; the meter's `[16]` goes out, then about 4 s later the bust
 /// (code 1, `[22]`, the result sequence) with the withdrawal of the total
@@ -1596,7 +1639,7 @@ fn the_busting_meter_starts_with_16_and_busts_a_stopped_racer() {
     run(&mut s, 0.1, 25.3, &vis(&[(0.1, true, 2811)]));
     let stranger = [bust::Cop {
         id: 9,
-        distance: 2.0,
+        distance_squared: 2.0 * 2.0,
         speed: 0.0,
     }];
     for k in 0..60 {
@@ -1611,7 +1654,7 @@ fn the_busting_meter_starts_with_16_and_busts_a_stopped_racer() {
     }
     let cop = [bust::Cop {
         id: 2811,
-        distance: 2.5,
+        distance_squared: 2.5 * 2.5,
         speed: 0.0,
     }];
     let (mut carriers, mut withdrawal) = (Vec::new(), None);
@@ -1720,7 +1763,7 @@ fn the_busting_meter_runs_on_the_walks_with_the_walks_dt() {
     let inputs = vis(&[(0.1, true, 2811)]);
     let cop = [bust::Cop {
         id: 2811,
-        distance: 2.5,
+        distance_squared: 2.5 * 2.5,
         speed: 0.0,
     }];
     let mut carriers = Vec::new();

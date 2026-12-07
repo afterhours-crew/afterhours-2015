@@ -35,7 +35,7 @@ fn executes_pur_bst_res_004() {
                         vec![bust::Cop {
                             id: 9,
                             speed: 0.,
-                            distance,
+                            distance_squared: distance * distance,
                         }],
                         1000,
                     )),

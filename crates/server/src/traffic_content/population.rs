@@ -1915,7 +1915,7 @@ fn asset_bundle(stream: u16) -> Result<u16, Error> {
     }
     Ok(asset)
 }
-pub(super) fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
     a.into_iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum()
 }
 fn horizontal_distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {

@@ -623,6 +623,7 @@ pub struct EscapeTimings {
     pub min_surrender_prompt_time: f32,
     pub bust_time: f32,
     pub bust_escape_time: f32,
+    pub loudhailer_busting_threshold: f32,
     pub busting_enabled: bool,
     /// The cooldown state's target-spot rule (police-r13 review).
     pub target_spot: TargetSpot,
@@ -730,6 +731,7 @@ pub fn escape_timings(
         min_surrender_prompt_time: seconds(escape, "MinSurrenderPromptTime")?,
         bust_time: seconds(escape, "BustTime")?,
         bust_escape_time: seconds(escape, "BustEscapeTime")?,
+        loudhailer_busting_threshold: float(escape, "LoudhailerBustingThreshold")?,
         busting_enabled: field(escape, "BustingEnabled")?
             .as_bool()
             .ok_or_else(|| bad("pursuit BustingEnabled"))?,
@@ -757,7 +759,8 @@ pub fn escape_timings(
     };
     let s = t.target_spot;
     // The re-spot divides by each of these spans (host docs).
-    if t.min_spotted_time > t.max_spotted_time
+    if !(0.0..=1.0).contains(&t.loudhailer_busting_threshold)
+        || t.min_spotted_time > t.max_spotted_time
         || t.surrender_request_min_time > t.surrender_request_max_time
         || s.low_speed >= s.high_speed
         || s.min_distance_at_low_speed >= s.max_distance_at_low_speed

@@ -188,28 +188,6 @@ Feature: Pursuit HUD and map feeds
       | drag ep4 | 0.193 s before |
       | MRO ep3  | together with  |
 
-  # Evidence [INFERRED, OBSERVED]: OBSERVED - mode selector 6 is called once in each of the three
-  #   official busting runs that pass 0.6: MRO ep2 row 30851 (607.452), one row after the meter is
-  #   first told above 0.6 (0.6167, row 30845); MRO ep3 row 138456 (2670.770), the row that tells
-  #   0.6067 after 0.5767; drag ep3 row 65564, 1.6 s before its bust (its meter values are lost in
-  #   the decode). INFERRED - that the trigger is the meter passing LoudhailerBustingThreshold 0.6
-  #   (EBX escapegamemodestateprefab #20); the code is not read, and whether "at 0.6" counts is
-  #   not known.
-  @PUR-HUD-LHE-004
-  Scenario: A busting meter that passes 0.6 sends the busting line once
-    Given the chase is live and the busting meter is 0.5767 and filling
-    When the meter passes 0.6
-    Then the host sends one loudhailer line (mode selector 6) in the update that first tells a meter value above 0.6, or the next
-    And no second busting line is sent while the meter stays above 0.6
-
-  # Evidence [OBSERVED]: mode selector 2 is called once in the row of the bust (outcome code 1)
-  #   in both official busts: MRO ep2 row 30927, drag ep3 row 65648. It is in no other row.
-  @PUR-HUD-LHE-005
-  Scenario: A bust sends the bust line in the bust's update
-    Given the chase is live
-    When the racer is busted
-    Then the host sends one loudhailer line (mode selector 2) in the update that tells the client of the bust
-
 # Not specified here, for want of exact evidence (spec note 1.4, 1.6, 7, 11.51, 11.54):
 #   - Spottedness (field 25, "how well the cops see the player"): sent during cooldowns with values
 #     from 0 to 1 (drag ep2 0.90 rising to 1.0 in 0.9 s, 0.7 s before its re-spot; 0 in a cooldown

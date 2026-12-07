@@ -1616,7 +1616,9 @@ impl PlayerListener {
                         .iter()
                         .map(|&(id, at, velocity)| pursuit::bust::Cop {
                             id,
-                            distance: distance(at, racer),
+                            distance_squared: crate::traffic_content::population::distance_squared(
+                                at, racer,
+                            ),
                             speed: length(velocity),
                         })
                         .collect();

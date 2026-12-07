@@ -38,7 +38,7 @@
 //! tags and Stop are dropped (counted in [`Out::dropped`]): the pursuit
 //! goes on without its result screen rather than failing the session's
 //! pursuits (police-r10 fix0).
-use super::session::{Carrier, Gauge, Ghost, ModeCreation, TIMER_FIELD};
+use super::session::{ArrestLine, Carrier, Gauge, Ghost, ModeCreation, TIMER_FIELD};
 use nfs_content::pursuit::ghosts::{Ghost as Layout, Ghosts, Target};
 use nfs_world::{
     game_mode::{
@@ -745,6 +745,16 @@ impl Content {
                 method,
                 participant,
             } => self.mode_call(players, live, 0, u32::from(*method), *participant, out),
+            Carrier::ArrestAnnouncement { line, officer } => {
+                let field = match line {
+                    ArrestLine::Warning => 7,
+                    ArrestLine::Busted => 3,
+                };
+                if self.ghosts.mode.kinds.get(field) != Some(&Kind::Rpc) {
+                    return Err(Error::Shape);
+                }
+                self.mode_call(players, live, field, 0, Some(*officer), out)
+            }
             Carrier::Listed { add, participant } => self.mode_call(
                 players,
                 live,

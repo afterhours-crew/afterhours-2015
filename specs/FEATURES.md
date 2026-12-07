@@ -283,6 +283,7 @@ The original plan names 163 feature paths. Each row describes the planned scope.
 | PUR-INT | `specs/police/pursuit-cut-short.feature` | Pursuits cut short | Evidence for overlapping pursuits and late calls after deletion; garage travel, event restarts and disconnects remain open. |
 | PUR-HUD-DST, PUR-HUD-FAR | `specs/police/distance-to-pursuing-police.feature` | Distance to pursuing police | The nearest officer and the number of police outside the siren radius. |
 | PUR-HUD-MTR | `specs/police/arrest-meter.feature` | The arrest meter | What the racer sees as police close in, lose their grip or make the arrest. |
+| PUR-HUD-LHE-004/005 | `specs/police/arrest-announcements.feature` | Police loudhailer during an arrest | Which pursuing officer warns the racer during an arrest and announces the bust. |
 | PUR-HUD-CDP | `specs/police/cooldown-progress.feature` | The cooldown bar | How the bar fills while the racer stays hidden and clears when the chase resumes or ends. |
 | PUR-HUD | `specs/police/pursuit-hud-and-map.feature` | Pursuit HUD and map feeds | The initial pursuit gauges, police loudhailer lines and pursuit markers on the map |
 

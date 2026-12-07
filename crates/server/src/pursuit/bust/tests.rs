@@ -50,7 +50,7 @@ fn a_stopped_racer_next_to_a_stopped_cop_is_busted_in_four_seconds() {
             racer,
             vec![Cop {
                 id: 2811,
-                distance: 2.51,
+                distance_squared: 2.51 * 2.51,
                 speed: mph(3.0),
             }],
         )
@@ -75,9 +75,9 @@ fn a_stopped_racer_next_to_a_stopped_cop_is_busted_in_four_seconds() {
 #[test]
 fn a_racer_driving_off_ends_the_busting_and_the_meter_drains() {
     let mut meter = Meter::default();
-    let cop = |d| Cop {
+    let cop = |d: f32| Cop {
         id: 4515,
-        distance: d,
+        distance_squared: d * d,
         speed: mph(2.0),
     };
     let events = run(&mut meter, 1273.2, 1276.0, |now| {
@@ -116,22 +116,22 @@ fn more_cops_fill_faster_and_far_or_moving_cops_never_join() {
             vec![
                 Cop {
                     id: 1,
-                    distance: 3.0,
+                    distance_squared: 3.0 * 3.0,
                     speed: 0.0,
                 },
                 Cop {
                     id: 2,
-                    distance: 9.0,
+                    distance_squared: 9.0 * 9.0,
                     speed: 0.0,
                 },
                 Cop {
                     id: 3,
-                    distance: 16.0,
+                    distance_squared: 16.0 * 16.0,
                     speed: 0.0,
                 },
                 Cop {
                     id: 4,
-                    distance: 5.0,
+                    distance_squared: 5.0 * 5.0,
                     speed: mph(6.0),
                 },
             ],
@@ -237,7 +237,7 @@ fn resisted_follows_the_official_resisted_arrest() {
                     let d = p.iter().zip(at).map(|(a, b)| (a - b).powi(2)).sum::<f32>();
                     Some(Cop {
                         id: *id,
-                        distance: d.sqrt(),
+                        distance_squared: d,
                         speed: s,
                     })
                 })

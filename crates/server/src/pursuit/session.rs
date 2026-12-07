@@ -142,8 +142,8 @@
 //! NOT MODELLED (no rule; the carriers are not sent), research note
 //! §11.51's table: the cooldown state's Spottedness (field 25) and field 32's
 //! changes, the creation's two entity 1 `[3]`s (0.1-1.4 s after it; the
-//! trigger is not traced), the loudhailer RPCs (fields 3-8, 11, 13, 24
-//! and 52, selectors 2-9, 19 and 45: `LoudhailerEventEntityData`), field
+//! trigger is not traced), the other loudhailer RPCs (fields 4-6, 8, 11, 13, 24
+//! and 52, selectors 3-5, 7-9, 19 and 45: `LoudhailerEventEntityData`), field
 //! 14's flag-only updates, GameModeRoot method 3 for the pursued in the
 //! end rows that lack it officially (5 of 18), the illegalactivityplb
 //! fields 11-18 (the simpledriftscoringlogic SyncedFloats) and its
@@ -256,6 +256,13 @@ pub struct ModeCreation {
 
 pub use nfs_world::game_mode::pursuit::Gauge;
 
+/// The two loudhailer events raised by the active arrest meter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArrestLine {
+    Warning,
+    Busted,
+}
+
 /// One host carrier on the pursuit's ghosts, in send order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Carrier {
@@ -267,6 +274,10 @@ pub enum Carrier {
     Started {
         officer: u16,
         reason: Action,
+    },
+    ArrestAnnouncement {
+        line: ArrestLine,
+        officer: u16,
     },
     /// A changing pursuit HUD property and its 32-bit wire value.
     Gauge(Gauge, u32),
@@ -952,7 +963,7 @@ impl Session {
             .filter(|&(_, &l)| l == from)
             .map(|(&p, _)| p)
             .collect();
-        members.sort_by_key(|p| (self.walk_order.get(p).copied().unwrap_or(usize::MAX), *p));
+        members.sort_by_key(|p| self.state_order(*p));
         for participant in members {
             out.push(Carrier::List {
                 list: from,
@@ -1166,6 +1177,16 @@ impl Session {
     /// updates ([`WalkInputs`]); kept until replaced.
     pub fn set_walk_inputs(&mut self, inputs: WalkInputs) {
         self.walk_inputs = inputs;
+    }
+
+    fn state_order(&self, participant: u16) -> (usize, u16) {
+        (
+            self.walk_order
+                .get(&participant)
+                .copied()
+                .unwrap_or(usize::MAX),
+            participant,
+        )
     }
 
     /// The order of the participants' object pointers, lowest first, that
@@ -1383,6 +1404,18 @@ impl Session {
         let Some((speed, cops, balance)) = self.walk_inputs.bust.clone() else {
             return Ok(());
         };
+        self.advance_arrest(at, speed, &cops, balance, frame, limiter)
+    }
+
+    fn advance_arrest(
+        &mut self,
+        at: f64,
+        speed: f32,
+        cops: &[bust::Cop],
+        balance: i64,
+        frame: &mut Frame,
+        limiter: &mut Option<Limiter<'_>>,
+    ) -> Result<(), Refused> {
         let chasing: Vec<bust::Cop> = cops
             .iter()
             .filter(|c| self.chasing.contains(&c.id))
@@ -1394,15 +1427,27 @@ impl Session {
             events: events.to_vec(),
         };
         let previous = self.meter.value();
-        let events = self
-            .meter
-            .walk(at, super::tracker::WALK_SECONDS, speed, &chasing);
-        // The active state writes its connected float before raising the
-        // empty/full events (0x14466bcb0–0x14466bcc7).
+        let events = if self.on_walks {
+            self.meter
+                .walk(at, super::tracker::WALK_SECONDS, speed, &chasing)
+        } else {
+            self.meter.frame(at, speed, &chasing)
+        };
         frame.gauge(at, Gauge::Arrest, previous, self.meter.value());
+        // The membership update signals the first officer before the meter advances.
+        if events.contains(&bust::Event::Started) {
+            frame.carriers.push((at, logic(&[16])));
+        }
+        self.arrest_announcements(
+            at,
+            previous,
+            &chasing,
+            events.contains(&bust::Event::Busted),
+            frame,
+        );
         for event in events {
             match event {
-                bust::Event::Started => frame.carriers.push((at, logic(&[16]))),
+                bust::Event::Started => (),
                 bust::Event::Ended { resisted } => {
                     frame.carriers.push((at, logic(&[17])));
                     // Without a limiter ([`Self::frame_walks`]) the caller
@@ -1427,6 +1472,45 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// Both arrest events select the closest car on the escape-state list.
+    /// The native handler preserves the first member on equal squared distance
+    /// and includes crashed cars (0x144664050, 0x14465dae0).
+    fn arrest_announcements(
+        &self,
+        at: f64,
+        previous: f32,
+        cops: &[bust::Cop],
+        busted: bool,
+        frame: &mut Frame,
+    ) {
+        let threshold = self.host.loudhailer_busting_threshold();
+        let warning = previous <= threshold && self.meter.value() > threshold;
+        if !warning && !busted {
+            return;
+        }
+        let Some(officer) = cops
+            .iter()
+            .filter(|c| c.distance_squared < f32::MAX)
+            .min_by(|a, b| {
+                a.distance_squared
+                    .total_cmp(&b.distance_squared)
+                    .then_with(|| self.state_order(a.id).cmp(&self.state_order(b.id)))
+            })
+            .map(|c| c.id)
+        else {
+            return;
+        };
+        // 0x14466bcf0 precedes the full-meter event (0x14466bdc3), even
+        // when a single frame crosses both thresholds.
+        for (send, line) in [(warning, ArrestLine::Warning), (busted, ArrestLine::Busted)] {
+            if send {
+                frame
+                    .carriers
+                    .push((at, Carrier::ArrestAnnouncement { line, officer }));
+            }
+        }
     }
 
     /// The host fines of a walk-driven tick up to `until` (all with
@@ -1955,32 +2039,8 @@ impl Session {
             self.meter = Meter::default();
             return Ok(frame);
         }
-        let logic = |events: &[u32]| Carrier::Logic {
-            ghost: Ghost::Mode,
-            entity: 1,
-            events: events.to_vec(),
-        };
-        let chasing: Vec<bust::Cop> = cops
-            .iter()
-            .filter(|c| self.chasing.contains(&c.id))
-            .copied()
-            .collect();
         let mut next = self.clone();
-        let events = next.meter.frame(now, racer_speed, &chasing);
-        frame.gauge(now, Gauge::Arrest, self.meter.value(), next.meter.value());
-        for event in events {
-            match event {
-                bust::Event::Started => frame.carriers.push((now, logic(&[16]))),
-                bust::Event::Ended { resisted } => {
-                    frame.carriers.push((now, logic(&[17])));
-                    frame.resisted |= resisted;
-                }
-                bust::Event::Busted => {
-                    let outputs = next.host.pursuit_mut().busted(now, balance.max(0))?;
-                    next.mapped(now, outputs, &mut frame);
-                }
-            }
-        }
+        next.advance_arrest(now, racer_speed, cops, balance, &mut frame, &mut None)?;
         *self = next;
         Ok(frame)
     }
