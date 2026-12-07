@@ -419,6 +419,16 @@ impl State {
             !categories.is_disjoint(held)
         })
     }
+    /// The event whose game mode holds the participant, from the mode's
+    /// creation until its teardown (the pursuit instance's range and
+    /// patrols, `net::players::pursuits`).
+    pub(super) fn game_mode_event(&self, participant: u16) -> Option<u32> {
+        self.entries
+            .get(&participant)?
+            .race
+            .as_ref()
+            .map(|race| race.event_id)
+    }
     /// Racing in its event: past the countdown and before its own finish
     /// (the pursuit plb's Racing input, `net::players::pursuits`).
     pub(super) fn racing_in_event(&self, participant: u16) -> bool {

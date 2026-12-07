@@ -178,7 +178,7 @@ pub struct ResultTimings {
 }
 
 /// A `PursuitHeatInstanceEntityData` (an event instance's forced range).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeatRange {
     pub minimum: i32,
     pub maximum: i32,
@@ -1102,6 +1102,7 @@ impl AssetIndex {
 pub mod ghosts;
 #[cfg(test)]
 mod ghosts_installed_tests;
+pub mod instance;
 pub mod roadblocks;
 pub mod slots;
 #[cfg(test)]

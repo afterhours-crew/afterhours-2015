@@ -162,12 +162,21 @@ impl PlayerListener {
             .map(|(cop, at, _)| (cop, at))
             .collect();
         let despawnable = self.pursuit_despawnable_cops(&cops, &humans);
+        // The event instance's own dispatch manager and the patrol requests
+        // on its patrols (lane-tt020b, `population::InstancePool`).
+        let instance = self.pursuit_patrol_instance();
+        let patrols = self.take_patrols();
         let (Some(content), Some(population)) = (&self.traffic_content, &self.traffic_population)
         else {
             return Ok(());
         };
         let mut population = population.clone();
         population.set_despawnable(despawnable);
+        population.set_instance(instance);
+        for (scene, serializer) in patrols {
+            let forced = population.force_patrol(scene, serializer);
+            tracing::info!(scene, serializer, forced, "instance patrol request");
+        }
         if now_ms % 1000 < 50 && !cops.is_empty() {
             // Once a world second: each live cop's distance to the nearest
             // human, its pursuit hold and its dispatch entry.

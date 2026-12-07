@@ -749,3 +749,55 @@ fn installed_plb_hooning_chains_match_the_content_dump() {
         }
     );
 }
+
+/// TT020_nar's pursuit instance (lane-tt020b, installed; skipped without
+/// `AFTERHOURS_GAME_DIR`): both start areas of `district05_timetrials`
+/// (`layer2_time_trial_020_content` #6 and #10) carry a heat instance of
+/// 5..7 (layer1 #16 and #1); each has an instance launcher (#26, #3) whose
+/// three CopSpawnPatrols are #13, #34 and #53, registered in that order
+/// (local indexes 0, 1, 2; the official cops 7287, 7067 and 6866 took
+/// route goals 0, 1 and 2), with random positions off (layer1 #49 false).
+#[test]
+fn installed_tt020_start_areas_force_5_to_7_and_own_three_patrols() {
+    let Some(dir) = crate::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index =
+        AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
+    let scene = "levels/genesis01/district05_timetrials";
+    let layer = "levels/genesis01/district05_timetrials/layer1_time_trial_020_schematic";
+    let content = "levels/genesis01/district05_timetrials/layer2_time_trial_020_content";
+    for area in [6, 10] {
+        let instance = index
+            .pursuit_event_instance(scene, &(content.to_owned(), area))
+            .unwrap()
+            .unwrap();
+        assert_eq!(instance.range, HeatRange::new(5, 7));
+        assert!(!instance.random_positions);
+        assert_eq!(instance.patrol_count, 3);
+        let mut patrols: Vec<_> = instance
+            .patrols
+            .iter()
+            .map(|p| {
+                assert_eq!(p.asset, layer);
+                assert!(!p.patrol.auto_spawn);
+                assert_eq!(p.patrol.required_heat, 0);
+                assert_eq!(p.patrol.samples.len(), super::slots::PATROL_SAMPLES);
+                (p.object, p.patrol.local_index, p.serializer)
+            })
+            .collect();
+        patrols.sort();
+        // The client calls a sub-level serializer at selector serializer - 1:
+        // the official patrol requests s7, s12 and s6 (MRO 3016.121,
+        // 2972.652, 2937.422) name #13, #34 and #53, whose cops took route
+        // goals 0, 1 and 2.
+        assert_eq!(patrols, vec![(13, 0, 8), (34, 1, 13), (53, 2, 7)]);
+    }
+    // Another start area of the scene's content layer has none.
+    assert_eq!(
+        index
+            .pursuit_event_instance(scene, &(content.to_owned(), 24))
+            .unwrap(),
+        None
+    );
+}

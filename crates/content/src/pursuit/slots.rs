@@ -65,14 +65,14 @@ pub struct Point {
 
 /// One arc-length sample of a patrol: a place on its route and the route's
 /// direction there.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sample {
     pub position: [f32; 3],
     pub forward: [f32; 3],
 }
 
 /// A linked CopSpawnPatrol: a patrol cop's route.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Patrol {
     /// Its position among the sub-level's registered CopSpawnPatrols (the
     /// route goal's local index).
@@ -195,7 +195,10 @@ pub fn samples(points: &[[f32; 3]]) -> Result<Vec<Sample>, Error> {
 }
 
 impl AssetIndex {
-    fn cop_patrol(&mut self, key: &(String, usize)) -> Result<(i32, bool, Vec<Sample>), Error> {
+    pub(crate) fn cop_patrol(
+        &mut self,
+        key: &(String, usize),
+    ) -> Result<(i32, bool, Vec<Sample>), Error> {
         let patrol = self.assets.objects(&key.0)?[key.1].clone();
         let asset = self
             .assets
