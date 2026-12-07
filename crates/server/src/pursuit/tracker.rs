@@ -27,7 +27,7 @@
 //! - onActionDetected 0x144630170 `(racer, other, action, value)`: the
 //!   limiter 0x14462ca20 (one per racer and action: a float slot at
 //!   `rec+0x70+4*action`) runs on both paths, so one limiter state spans
-//!   the plb stage, the pursuit and after it (in a pursuit
+//!   the watching period and the pursuit (in a pursuit
 //!   0x14463020c-0x144630216, before it 0x1446302a6-0x1446302b0). In a
 //!   pursuit a passed offence goes to the pursuit's fineAdd
 //!   ([`Event::Fine`], passed amount 0 except ExcessiveSpeeding). Not in a
@@ -157,9 +157,7 @@
 //! (E1026 r8760, plb 1686); tryStart's exclusion vector `[this+0x1c8]`
 //! (member hash 0x9e1c6488, a ParticipantSet published on
 //! escapegamemodechannel: who adds to it is not traced); the join path's effect
-//! (CopJoin); the siren blip after a refused trigger. INFERRED: the once-per-chase
-//! slots reset when a pursuit ends (the reset is not traced; the slot
-//! passes while it is `<= 0`, 0x14462ca87); the handle turns null when the
+//! (CopJoin); the siren blip after a refused trigger. INFERRED: the handle turns null when the
 //! host's traffic retires the cop, which the world loop applies at the
 //! start of its tick, before the client's reports of that tick (the
 //! client's own frame order between a cop's deletion and the reports is
@@ -827,16 +825,24 @@ impl Tracker {
         out
     }
 
-    /// The racer's pursuit ended (its end row: the plb is deleted with the
-    /// mode's ending, in the frame the pursuit leaves the manager's list).
-    /// The Timer slots stay (one limiter per racer); the once-per-chase
-    /// slots reset (INFERRED, module docs).
+    /// The hosted mode releases its chased participant at the end row.
+    /// The fine tracker releases the target through 0x1446101a0; the
+    /// manager resets this racer's record, including seen cops and all
+    /// action timers (0x144636d15 -> 0x144636030).
     pub fn pursuit_ended(&mut self, now: f64) {
+        self.cancel_start(now);
+        self.seen.clear();
+        self.last.clear();
+        self.once.clear();
+    }
+
+    /// The host declined to create a mode. No fine tracker acquired or
+    /// released this racer, so the existing offence timers still apply.
+    pub fn cancel_start(&mut self, now: f64) {
         self.clock(now);
         self.pursuit = false;
         self.delete_plb();
         self.remembered.clear();
-        self.once.clear();
     }
 }
 

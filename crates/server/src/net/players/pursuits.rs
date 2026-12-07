@@ -2016,7 +2016,7 @@ impl PlayerListener {
                 } => {
                     if lane.session.is_some() || !cops.contains(&cop) {
                         // NOT MODELLED: a second pursuit while one lives.
-                        racer.tracker.pursuit_ended(now);
+                        racer.tracker.cancel_start(now);
                         hosting.wire.apply(
                             &mut players,
                             &mut racer.plb,

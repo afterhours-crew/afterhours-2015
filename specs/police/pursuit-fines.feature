@@ -416,16 +416,6 @@ Feature: Police pursuit - fine amounts and the running total
     Then the first is not charged
     And the second is charged
 
-  # Evidence [TRACED]: as PUR-FIN-LIM-005: the slots belong to the racer, not to the pursuit, and
-  #   nothing clears a Timer slot when a pursuit ends. Spec note 11.13.
-  @PUR-FIN-LIM-006
-  Scenario: The limit time carries on past the end of the pursuit
-    Given CopSmash passed the racer's limiter and was fined 2.0 s before the pursuit ended
-    And a cop is watching the racer again
-    When CopSmash is raised 2.0 s after the pursuit ended
-    Then it is refused
-    And it starts no new pursuit
-
   # Evidence [TRACED]: IgnoredSurrender's limit is "once per chase" (EBX): the limiter passes it
   #   while its slot is at or below 0 and then stores the clock (0x14462ca8a-0x14462ca99). Spec
   #   note 11.18. The activation raises IgnoredSurrender through this limiter (0x14466a9e0,

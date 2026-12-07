@@ -220,22 +220,18 @@ fn the_road_query_raises_speeding_triggers_from_the_racers_speed() {
     }
 }
 
-/// One limiter per racer and action spans the plb stage, the pursuit and
-/// after it (onActionDetected calls 0x14462ca20 on both paths): a
-/// VehicleCollision remembered 2 s before the creation passes again 5 s
-/// after it was charged, not 5 s after the creation; a CopSmash fined 2 s
-/// before the pursuit ends refuses another 2 s after the end, so it starts
-/// no new pursuit.
+/// A fine remembered before the pursuit and one charged during it use the
+/// same limiter. Releasing the chased participant ends that ownership.
 // Spec: PUR-FIN-LIM-001 (partly: only VehicleCollision (4.9 s) and CopSmash (4 s); asserted as the limiter's refusal, the total is not read)
 // Spec: PUR-FIN-LIM-002 (partly: asserts that the tracker passes VehicleCollision at exactly 5.0 s; the resulting charge is not read)
 // Spec: PUR-FIN-LIM-004 (partly: asserts a refused VehicleCollision at 14.9 s still passes at 15.0 s; no CopSmash charge after the 20/23/25 s sequence is checked)
 // Spec: PUR-FIN-LIM-005 (partly: asserts the tracker rejects at 14.9 s and emits a fine at 15.0 s; the amounts charged to the pursuit are not read)
 // Spec: PUR-FIN-LIM-006
-// Spec: PUR-TRG-END-002 (partly: the seen list is not read)
+// Spec: PUR-TRG-END-002
 // Spec: PUR-TRG-MEM-007 (partly: asserts a limit-refused CopSmash starts nothing; that it is not remembered is not asserted)
 // Spec: PUR-TRG-TRG-001 (partly: only the Speeding and CopSmash rows)
 #[test]
-fn one_limiter_spans_the_plb_stage_the_pursuit_and_after() {
+fn the_limiter_survives_creation_and_resets_when_the_racer_is_released() {
     let mut t = tracker();
     t.sighting(10.0, 9);
     assert!(t.offence(10.0, Action::VehicleCollision, 0).is_empty());
@@ -259,19 +255,66 @@ fn one_limiter_spans_the_plb_stage_the_pursuit_and_after() {
             passed: 0
         }]
     );
+    assert!(t.offence(39.9, Action::CopSmash, 0).is_empty());
     t.pursuit_ended(40.0);
-    assert!(t.update(40.1).is_empty());
-    assert_eq!(t.sighting(40.5, 9), [Event::PlbCreated]);
-    // 4 s after the CopSmash charged in the pursuit: refused, no trigger.
-    assert!(t.offence(42.0, Action::CopSmash, 0).is_empty());
-    assert!(!t.in_pursuit());
-    // 5 s after it: passed, and CopSmash is an IsPursuitTrigger.
-    assert!(matches!(
-        t.offence(43.0, Action::CopSmash, 0).as_slice(),
-        [Event::Start {
+    assert_eq!(t.seen().count(), 0);
+    assert_eq!(t.sighting(40.5, 11), [Event::PlbCreated]);
+    assert_eq!(t.seen().collect::<Vec<_>>(), [Some(11)]);
+    // The old chase's five-second lockout cannot suppress the first smash.
+    let events = t.offence(42.0, Action::CopSmash, 0);
+    let [
+        Event::Start {
+            cop: 11,
             reason: Action::CopSmash,
-            ..
-        }]
+            remembered,
+        },
+    ] = events.as_slice()
+    else {
+        panic!("expected a new pursuit for the collision, got {events:?}");
+    };
+    let (pursuit, _) = crate::pursuit::Pursuit::create(
+        rules(),
+        42.0,
+        crate::pursuit::HeatRange::new(0, 4).unwrap(),
+        remembered,
+        None,
+    )
+    .unwrap();
+    assert_eq!(pursuit.total_fine(), 150);
+}
+
+// Executes: PUR-FIN-LIM-006
+// Spec: PUR-FIN-LIM-006
+#[test]
+fn executes_pur_fin_lim_006() {
+    crate::feature_steps::example(
+        include_str!("../../../../../specs/police/fines-between-pursuits.feature"),
+        "PUR-FIN-LIM-006",
+        &[
+            "Given the driver was fined for hitting a police car two seconds before police closed the chase",
+            "Given another officer has since spotted the driver",
+            "When the driver hits a police car two seconds after the previous chase closed",
+            "Then the new collision starts a pursuit and counts toward its fine",
+        ],
+        the_limiter_survives_creation_and_resets_when_the_racer_is_released,
+    );
+}
+
+#[test]
+fn cancelling_a_start_that_no_mode_accepted_preserves_the_offence_timer() {
+    let mut t = tracker();
+    t.sighting(10.0, 9);
+    assert!(matches!(
+        t.offence(10.0, Action::CopSmash, 0).as_slice(),
+        [Event::Start { .. }]
+    ));
+    t.cancel_start(10.0);
+    t.sighting(11.0, 9);
+    assert!(t.offence(11.0, Action::CopSmash, 0).is_empty());
+    t.sighting(15.0, 9);
+    assert!(matches!(
+        t.offence(15.0, Action::CopSmash, 0).as_slice(),
+        [Event::Start { .. }]
     ));
 }
 
