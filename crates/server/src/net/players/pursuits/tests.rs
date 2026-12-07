@@ -1387,7 +1387,14 @@ fn an_escape_rep_is_granted_three_and_a_half_seconds_after_the_code_3() {
             && let Some(result) = ended
         {
             assert_eq!(result.outcome, crate::pursuit::Outcome::Evaded);
-            assert_eq!(result.ended, t as f64 / 1000.);
+            // Decided on a host walk of this tick (police-r15: the mode's
+            // updates run on the walks, `Host::walk`).
+            assert!(
+                (t - 50) as f64 / 1000. < result.ended && result.ended <= t as f64 / 1000.,
+                "{} in the tick to {t} ms",
+                result.ended
+            );
+            assert!((result.ended * 30.0 - (result.ended * 30.0).round()).abs() < 1e-6);
             outcome = Some(t);
         }
         let Some(code3) = outcome else {

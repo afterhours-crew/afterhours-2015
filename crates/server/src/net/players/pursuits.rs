@@ -1633,8 +1633,15 @@ impl PlayerListener {
                         .and_then(|m| m.target_distance(racer)),
                 );
             }
+            // The mode's escape and cooldown updates on the same walks as
+            // the plb (police-r15, `Host::walk`, TRACED vtable slot): each
+            // client input before the walks after it, f32(1/30) s each.
+            let walk_times: Vec<f64> = walks
+                .clone()
+                .map(|w| super::scoring::walk_ms(w) / 1000.0)
+                .collect();
             let frame = session
-                .frame(now, &client)
+                .frame_walks(now, &walk_times, &client)
                 .map_err(|_| replication::Error::Shape)?;
             for (n, taken) in frame.inputs.iter().enumerate() {
                 if let Err(refused) = taken {
@@ -1959,7 +1966,7 @@ impl PlayerListener {
                         )
                         .ok_or(replication::Error::Shape)?,
                     };
-                    let (session, created) = Session::start(Start {
+                    let (mut session, created) = Session::start(Start {
                         rules: hosting.rules.clone(),
                         timings: hosting.timings.clone(),
                         now,
@@ -1980,6 +1987,8 @@ impl PlayerListener {
                         "pursuit created on a trigger"
                     );
                     carriers.extend(created);
+                    // Its host frames run on the walks from the next tick.
+                    session.drive_on_walks();
                     lane.session = Some((session, std::mem::take(&mut racer.plb), pursued));
                 }
                 Tracked::Fine { action, passed } => {

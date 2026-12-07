@@ -409,6 +409,10 @@ pub struct Session {
     ending_sent: bool,
     mode_deleted: bool,
     result_sent: bool,
+    /// The world loop drives the host frames on its walks
+    /// ([`Self::frame_walks`], police-r15): the join, chase and bust frames
+    /// then run the machine's clock only, not another host frame.
+    on_walks: bool,
     /// The busted sequence exists.
     sequence: bool,
     /// Field 9 went true (the surrender prompt shown).
@@ -459,6 +463,7 @@ impl Session {
             ending_sent: false,
             mode_deleted: false,
             result_sent: false,
+            on_walks: false,
             sequence: false,
             prompted: false,
             stopped: None,
@@ -1021,11 +1026,85 @@ impl Session {
     /// one (out of order, after `now`, unknown, or a report the rules
     /// refuse) changes nothing. Only a frame before the clock refuses all.
     pub fn frame(&mut self, now: f64, inputs: &[(f64, ClientInput)]) -> Result<Frame, Refused> {
+        self.frame_on(now, None, inputs)
+    }
+
+    /// One tick of the world loop on the host's update walks (police-r15,
+    /// [`Host::walk`]): each input at its arrival time, and before it every
+    /// walk earlier than it (an input arriving by a walk is read on that
+    /// walk, as the tracker's, lane-frame); then the walks left up to
+    /// `now`, then the machine's clock to `now` ([`Host::clock`]). `walks`
+    /// ascending, none after `now`.
+    pub fn frame_walks(
+        &mut self,
+        now: f64,
+        walks: &[f64],
+        inputs: &[(f64, ClientInput)],
+    ) -> Result<Frame, Refused> {
+        if walks.iter().any(|w| !w.is_finite() || *w > now) || !walks.is_sorted() {
+            return Err(Refused::Time);
+        }
+        self.on_walks = true;
+        self.frame_on(now, Some(walks), inputs)
+    }
+
+    /// The world loop drives this session's host frames on its walks
+    /// ([`Self::frame_walks`]) from now on.
+    pub fn drive_on_walks(&mut self) {
+        self.on_walks = true;
+    }
+
+    /// The frame the join, chase and bust frames run first: the clock
+    /// alone on the walks ([`Self::on_walks`]), else a host frame.
+    fn own_frame(&mut self, now: f64) -> Result<Frame, Refused> {
+        if self.on_walks {
+            self.frame_on(now, Some(&[]), &[])
+        } else {
+            self.frame(now, &[])
+        }
+    }
+
+    /// The host's walks before `until` not yet run, each a host frame.
+    fn run_walks(
+        &mut self,
+        walks: &mut std::iter::Peekable<std::slice::Iter<'_, f64>>,
+        until: f64,
+        inclusive: bool,
+        frame: &mut Frame,
+    ) -> Result<(), Refused> {
+        while let Some(&&w) = walks.peek() {
+            if w > until || (!inclusive && w >= until) {
+                break;
+            }
+            walks.next();
+            if self.mode_deleted || w < self.host.pursuit().now {
+                continue;
+            }
+            self.host.set_chasing(&self.chasing);
+            let outputs = self.host.walk(w)?;
+            self.mapped(w, outputs, frame);
+        }
+        Ok(())
+    }
+
+    fn frame_on(
+        &mut self,
+        now: f64,
+        walks: Option<&[f64]>,
+        inputs: &[(f64, ClientInput)],
+    ) -> Result<Frame, Refused> {
         if !now.is_finite() || now < self.host.pursuit().now {
             return Err(Refused::Time);
         }
         let mut frame = Frame::default();
+        let mut walks = walks.map(|w| w.iter().peekable());
         for &(at, input) in inputs {
+            if let Some(walks) = walks.as_mut()
+                && at.is_finite()
+                && at <= now
+            {
+                self.run_walks(walks, at, false, &mut frame)?;
+            }
             let taken = if at > now || !at.is_finite() {
                 Err(Refused::Time)
             } else {
@@ -1042,7 +1121,13 @@ impl Session {
             };
             frame.inputs.push(taken);
         }
-        if !self.mode_deleted {
+        if let Some(walks) = walks.as_mut() {
+            self.run_walks(walks, now, true, &mut frame)?;
+            if !self.mode_deleted {
+                let outputs = self.host.clock(now)?;
+                self.mapped(now, outputs, &mut frame);
+            }
+        } else if !self.mode_deleted {
             self.host.set_chasing(&self.chasing);
             let outputs = self.host.advance(now)?;
             self.mapped(now, outputs, &mut frame);
@@ -1198,7 +1283,7 @@ impl Session {
         if self.mode_deleted {
             return Err(Refused::Ended);
         }
-        let mut frame = self.frame(now, &[])?;
+        let mut frame = self.own_frame(now)?;
         let cooling = self.state() == State::Cooldown;
         if !matches!(
             self.state(),
@@ -1324,7 +1409,7 @@ impl Session {
         if self.mode_deleted {
             return Err(Refused::Ended);
         }
-        let mut frame = self.frame(now, &[])?;
+        let mut frame = self.own_frame(now)?;
         let cooling = self.state() == State::Cooldown;
         let members = if cooling {
             self.hidden_map.clone()
@@ -1402,7 +1487,7 @@ impl Session {
         if self.mode_deleted {
             return Err(Refused::Ended);
         }
-        let mut frame = self.frame(now, &[])?;
+        let mut frame = self.own_frame(now)?;
         if self.state() != State::Active {
             self.meter = Meter::default();
             return Ok(frame);

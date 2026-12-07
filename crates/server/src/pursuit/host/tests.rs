@@ -298,6 +298,70 @@ fn tt020_cooldowns_follow_the_creation_bound_or_the_hidden_time() {
     }
 }
 
+/// TT020 ep6 (mode 7315) on the host's walks (police-r15, `Host::walk`):
+/// the escape update runs once per 1/30 s walk with f32(1/30) s, each
+/// report read on the first walk at or after its arrival. Cop 7287's
+/// method 3 at +6.104 is read on walk 184 (+6.133); from there the hidden
+/// time falls from 4.0 by f32(1/30) a walk, and the cooldown starts on the
+/// walk it reaches 0, +10.1, not on a 50 or 100 ms tick (the run-integ
+/// story's +10.35 after its creation with the fine of a later walk first).
+/// Official: `[47, 48, 50]` at +10.199 (row 54227), the timer's start
+/// +10.293 after the root's.
+#[test]
+fn tt020_ep6_cools_down_on_the_walk_the_hidden_time_runs_out() {
+    let (pursuit, _) = Pursuit::create(
+        rules(),
+        0.0,
+        tt020(),
+        &[(Action::Speeding, 50)],
+        Some(Activation::Instance),
+    )
+    .unwrap();
+    let mut h = Host::new(pursuit, timings()).unwrap();
+    let reports = [
+        (0.038, true),
+        (1.671, false),
+        (2.405, true),
+        (2.904, false),
+        (6.004, true),
+        (6.104, false),
+    ];
+    let mut out = Vec::new();
+    let mut next = 0;
+    for k in 1..=400_u32 {
+        let walk = f64::from(k) / 30.0;
+        while next < reports.len() && reports[next].0 <= walk {
+            let (t, seen) = reports[next];
+            h.list(7287).unwrap();
+            let report = if seen {
+                Report::CopSees(7287)
+            } else {
+                Report::CopLost(7287)
+            };
+            let (produced, _) = h.report(t, report).unwrap();
+            out.extend(produced.into_iter().map(|o| (t, o)));
+            next += 1;
+        }
+        near(&mut h);
+        out.extend(h.walk(walk).unwrap().into_iter().map(|o| (walk, o)));
+    }
+    // The walks the hidden time takes from 4.0 to 0 in f32.
+    let mut hidden = 4.0_f32;
+    let mut n = 0;
+    while hidden > 0.0 {
+        let left = hidden - crate::pursuit::tracker::WALK_SECONDS;
+        hidden = if left > 0.0 { left } else { 0.0 };
+        n += 1;
+    }
+    let cooled = at(&out, |o| matches!(o, Output::CooldownStarted { .. }));
+    assert_eq!(cooled, [f64::from(183 + n) / 30.0], "{n} walks");
+    close(&cooled, &[10.199], 0.11);
+    // The machine's clock alone runs no frame.
+    let mut h = host(tt020(), &[(Action::Speeding, 50)]);
+    h.clock(20.0).unwrap();
+    assert_eq!(h.hidden(), 4.0);
+}
+
 /// Manu mode 4920 (grounding `pursuit-tl-ref-manu.tsv`, created 978.290,
 /// `[36]` 978.488): cop 3516 loses the racer at +2.089 and sees it again at
 /// +8.958, 0.042 s before the creation bound (+9.0). The official host

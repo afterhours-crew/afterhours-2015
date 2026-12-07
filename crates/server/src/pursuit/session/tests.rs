@@ -576,6 +576,70 @@ fn a_cop_retired_in_the_cooldown_is_not_on_the_respots_cop_map() {
     assert_eq!(s.chasing(), &BTreeSet::from([2257]));
 }
 
+/// police-r15: on the world loop's walks the host frames are the walks
+/// alone. Each input goes before the walks after it, the hidden time falls
+/// by f32(1/30) s a walk, and the join, chase and bust frames of a tick run
+/// the machine's clock only: no second host frame between the walks. Here
+/// cop 2257 stops seeing at +6.5 (the 5 s allowed time spent) and the walks of 50 ms ticks run with a
+/// chase and a bust frame each tick; the cooldown comes 120 walks after the
+/// walk that read the report, as with the walks alone. The run-walk1 story run had the
+/// chase and bust frames each run a host frame: busted's four cooldowns
+/// came 0.55-0.65 s early.
+#[test]
+fn walk_driven_frames_run_one_host_frame_per_walk() {
+    let walks_of = |from_ms: u64, to_ms: u64| -> Vec<f64> {
+        (from_ms * 30 / 1000 + 1..=to_ms * 30 / 1000)
+            .map(|k| k as f64 / 30.0)
+            .collect()
+    };
+    let cooled = |side_frames: bool| -> f64 {
+        let (mut s, _) = start(
+            401,
+            2257,
+            range(0, 4),
+            &[(Action::ExcessiveSpeeding, 195)],
+            Some(Activation::Instance),
+        );
+        s.drive_on_walks();
+        let inputs = vis(&[(0.2, true, 2257), (6.5, false, 2257)]);
+        let mut carriers = Vec::new();
+        for tick in 1..=300_u64 {
+            let (from, to) = ((tick - 1) * 50, tick * 50);
+            let now = to as f64 / 1000.0;
+            let batch: Vec<_> = inputs
+                .iter()
+                .copied()
+                .filter(|(t, _)| *t > from as f64 / 1000.0 && *t <= now)
+                .collect();
+            let frame = s.frame_walks(now, &walks_of(from, to), &batch).unwrap();
+            assert!(frame.inputs.iter().all(Result::is_ok), "{frame:?}");
+            carriers.extend(frame.carriers);
+            if side_frames && !s.finished() {
+                carriers.extend(
+                    s.chase_frame(now, &BTreeMap::from([(2257, 10.0)]))
+                        .unwrap()
+                        .carriers,
+                );
+                carriers.extend(s.bust_frame(now, 0.0, &[], 0).unwrap().carriers);
+            }
+        }
+        first(&carriers, &logic(Ghost::Mode, 1, &[47, 48, 50]))
+    };
+    let alone = cooled(false);
+    assert_eq!(cooled(true), alone);
+    // Read on walk 195 (+6.5: an input at a walk's time goes before it);
+    // the hidden time is 0 on the 120th walk
+    // from it, or the 121st if f32 leaves a remainder.
+    let mut hidden = 4.0_f32;
+    let mut n = 0;
+    while hidden > 0.0 {
+        let left = hidden - crate::pursuit::tracker::WALK_SECONDS;
+        hidden = if left > 0.0 { left } else { 0.0 };
+        n += 1;
+    }
+    assert_eq!(alone, f64::from(194 + n) / 30.0, "{n} walks");
+}
+
 /// lane-wire: the ChaseInterface drop-off runs in the cooldown on the
 /// cops the cooldown hid (its caller 0x14460e500 reads no game-mode
 /// state): a hidden cop past the keep radius while another remains leaves
