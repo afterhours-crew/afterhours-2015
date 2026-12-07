@@ -57,6 +57,7 @@ pub(crate) fn rules() -> Arc<Rules> {
             0, 100, 1000, 2500, 5000, 10000, 20000, 40000, 57000, 70000, 100_000,
         ],
         visual_heat_per_heat: vec![1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5],
+        cop_ambience_inner_radius: 40.0,
         near_cop_radius: 15.0,
         near_cop_fine_influence: 0.25,
         far_cop_radius: 30.0,

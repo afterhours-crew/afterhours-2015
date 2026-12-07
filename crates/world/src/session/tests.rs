@@ -1865,11 +1865,12 @@ fn pursuit_progress_shares_the_motion_queue_until_a_boundary_or_callback() {
         type_id: 4,
         local_index: 0,
     };
-    let mut kinds = vec![Kind::Rpc; 26];
+    let mut kinds = vec![Kind::Rpc; 57];
     kinds[0] = Kind::GameModeRoot;
     kinds[14] = Kind::RpcChaseUpdate;
     kinds[16] = Kind::RpcCopFineTracker;
-    for field in [2, 23, 25] {
+    kinds[56] = Kind::I32Property;
+    for field in [2, 23, 25, 54] {
         kinds[field] = Kind::FloatProperty;
     }
     let content = Content::new(
@@ -1880,9 +1881,9 @@ fn pursuit_progress_shares_the_motion_queue_until_a_boundary_or_callback() {
     let binding = std::sync::Arc::new(content.binding(asset).unwrap());
     host.replication_bindings = host.replication_bindings.with_entities(content);
     host.replication_bindings.bind_entity(4, asset).unwrap();
-    let meter = |field: usize, progress: f32| {
+    let property = |field: usize, value: entity::Update| {
         let mut fields = vec![None; kinds.len()];
-        fields[field] = Some(entity::Update::FloatProperty(Some(progress.to_bits())));
+        fields[field] = Some(value);
         Section {
             records: vec![Record {
                 id: 4,
@@ -1895,10 +1896,15 @@ fn pursuit_progress_shares_the_motion_queue_until_a_boundary_or_callback() {
             ..owned_section(0)
         }
     };
+    let meter = |i, v: f32| property(i, entity::Update::FloatProperty(Some(v.to_bits())));
+    let distant = |count| property(56, entity::Update::I32Property(Some(count)));
     // Start with the Packed gauge; the car's encoded origin must win in either order.
     host.queue_replication(meter(2, 0.1)).unwrap();
     for revision in 1..=64 {
         host.queue_replication(motion(1, revision)).unwrap();
+        host.queue_replication(meter(54, 100. - revision as f32))
+            .unwrap();
+        host.queue_replication(distant(1)).unwrap();
         host.queue_replication(meter(23, revision as f32 / 100.))
             .unwrap();
         assert_eq!(host.replication_progress(), (0, 1), "sample {revision}");
@@ -1923,6 +1929,11 @@ fn pursuit_progress_shares_the_motion_queue_until_a_boundary_or_callback() {
         fields[23],
         Some(entity::Update::FloatProperty(Some(0.64f32.to_bits())))
     );
+    assert_eq!(
+        fields[54],
+        Some(entity::Update::FloatProperty(Some(36f32.to_bits())))
+    );
+    assert_eq!(fields[56], Some(entity::Update::I32Property(Some(1))));
     let callback = HostRpc::Event(Fire {
         target: EntityRef {
             ghost: 4,
@@ -1938,6 +1949,7 @@ fn pursuit_progress_shares_the_motion_queue_until_a_boundary_or_callback() {
         meter(2, 0.),
         meter(2, 0.2),
         meter(25, 0.5),
+        distant(0),
         meter(2, 0.4),
     ]
     .into_iter()

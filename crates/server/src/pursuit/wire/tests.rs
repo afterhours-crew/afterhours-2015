@@ -267,6 +267,7 @@ fn carriers_create_change_call_fire_and_delete_the_pursuit_ghosts() {
         &mut live,
         &mut out,
         Carrier::CreateMode(ModeCreation {
+            far_cops: 1,
             pursued,
             cop,
             chase_flag: false,
@@ -501,6 +502,7 @@ fn list_calls_go_out_on_the_official_selectors() {
         &mut players,
         &mut live,
         Carrier::CreateMode(ModeCreation {
+            far_cops: 1,
             pursued,
             cop,
             chase_flag: false,

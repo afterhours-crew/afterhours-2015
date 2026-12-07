@@ -140,11 +140,7 @@
 //! here all in its frame, the rest after a full frame in the next.
 //!
 //! NOT MODELLED (no rule; the carriers are not sent), research note
-//! §11.51's table: the escapegamemode per-frame floats (25 the cooldown
-//! state's Spottedness, 54 the ChaseInterface's
-//! ClosestCopDistance; their host values run on the official host's
-//! 30 Hz ticks and the cops it
-//! simulated), field 56 (the CopAudioInterface's int, 0-3) and field 32's
+//! §11.51's table: the cooldown state's Spottedness (field 25) and field 32's
 //! changes, the creation's two entity 1 `[3]`s (0.1-1.4 s after it; the
 //! trigger is not traced), the loudhailer RPCs (fields 3-8, 11, 13, 24
 //! and 52, selectors 2-9, 19 and 45: `LoudhailerEventEntityData`), field
@@ -246,6 +242,7 @@ pub const TIMER_FIELD: usize = 26;
 /// The values the official mode creation sets.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModeCreation {
+    pub far_cops: u32,
     pub pursued: u16,
     pub cop: u16,
     pub chase_flag: bool,
@@ -271,7 +268,7 @@ pub enum Carrier {
         officer: u16,
         reason: Action,
     },
-    /// Changing HUD FloatProperty and its f32 bits.
+    /// A changing pursuit HUD property and its 32-bit wire value.
     Gauge(Gauge, u32),
     /// Mode fields 9, 10 and 12 (`BoolProperty`).
     Bool {
@@ -466,6 +463,8 @@ pub struct Session {
     hidden_map: BTreeSet<u16>,
     /// The ChaseInterface drop-off over [`Self::chasing`].
     chase: Chase,
+    closest_cop_distance: f32,
+    far_cops: u32,
     /// The cops the ChaseInterface dropped in this pursuit: their later
     /// visibility reports are ignored and their sightings join nothing.
     left: BTreeSet<u16>,
@@ -548,6 +547,8 @@ impl Session {
             chasing: BTreeSet::from([start.cop]),
             hidden_map: BTreeSet::new(),
             chase: Chase::default(),
+            closest_cop_distance: 0.,
+            far_cops: 0,
             left: BTreeSet::new(),
             cooldown_progress: 0.0,
             meter: Meter::default(),
@@ -567,6 +568,7 @@ impl Session {
                     }
                     let chase_active = session.pursuit().activated().is_some();
                     carriers.push(Carrier::CreateMode(ModeCreation {
+                        far_cops: 0,
                         pursued: start.pursued,
                         cop: start.cop,
                         chase_flag: start.chase_flag,
@@ -901,6 +903,9 @@ impl Session {
         });
         // The end row's Chase `{0, 0, false}` carries the count.
         self.chase_count = 0;
+        if self.set_far_cops(0).is_some() {
+            out.push(Carrier::Gauge(Gauge::FarCops, 0));
+        }
     }
 
     /// Move every participant of the `from` list to `to`: one removal and
@@ -1732,6 +1737,27 @@ impl Session {
         self.host.list(cop)
     }
 
+    /// The audio interface counts police on the mode's participant list whose
+    /// cars are strictly outside its installed inner radius (0x144615f50).
+    pub(crate) fn far_cops(
+        &mut self,
+        squared_distances: impl Iterator<Item = (u16, f32)>,
+    ) -> Option<u32> {
+        let radius = self.host.pursuit().rules.cop_ambience_inner_radius;
+        let count = squared_distances
+            .filter(|(cop, squared)| {
+                self.lists.get(cop).is_some_and(|&list| list != List::Final)
+                    && *cop != self.pursued
+                    && *squared > radius * radius
+            })
+            .count() as u32;
+        self.set_far_cops(count)
+    }
+
+    fn set_far_cops(&mut self, count: u32) -> Option<u32> {
+        (std::mem::replace(&mut self.far_cops, count) != count).then_some(count)
+    }
+
     /// The cops the ChaseInterface dropped in this pursuit.
     pub fn left(&self) -> &BTreeSet<u16> {
         &self.left
@@ -1768,27 +1794,51 @@ impl Session {
         }
         let mut frame = self.own_frame(now)?;
         let cooling = self.state() == State::Cooldown;
-        let members = if cooling {
+        let ended = self.state() == State::Ended;
+        let members = if ended {
+            // The outcome state still owns these participants until they
+            // leave the mode. Its hidden CopMap no longer lists them.
+            self.lists
+                .iter()
+                .filter(|&(&p, &l)| p != self.pursued && l != List::Final)
+                .map(|(&p, _)| p)
+                .collect()
+        } else if cooling {
             self.hidden_map.clone()
         } else {
             self.chasing.clone()
         };
-        if !matches!(
-            self.state(),
-            State::Spotted | State::Active | State::Cooldown
-        ) || members.is_empty()
-        {
+        if members.is_empty() {
             self.chase = Chase::default();
+            return Ok(frame);
+        }
+        let cops: BTreeMap<u16, Option<f32>> = members
+            .iter()
+            .map(|&c| (c, distances.get(&c).copied().filter(|d| d.is_finite())))
+            .collect();
+        // ChaseInterface takes the nearest vehicle before it drops anyone.
+        // A nonempty list without a vehicle leaves its squared minimum at FLT_MAX.
+        let nearest = cops
+            .values()
+            .flatten()
+            .copied()
+            .reduce(f32::min)
+            .unwrap_or_else(|| f32::MAX.sqrt());
+        frame.gauge(
+            now,
+            Gauge::ClosestCopDistance,
+            self.closest_cop_distance,
+            nearest,
+        );
+        if ended {
+            self.closest_cop_distance = nearest;
             return Ok(frame);
         }
         let pursuit = self.host.pursuit();
         let heat = pursuit.heat();
         let limit = chase::cop_limit(&pursuit.rules, heat);
-        let cops: BTreeMap<u16, Option<f32>> = members
-            .iter()
-            .map(|&c| (c, distances.get(&c).copied().filter(|d| d.is_finite())))
-            .collect();
         let mut next = self.clone();
+        next.closest_cop_distance = nearest;
         let dropped = if self.on_walks {
             next.chase
                 .walk(super::tracker::WALK_SECONDS, heat, limit, &cops)

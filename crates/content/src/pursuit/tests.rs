@@ -31,6 +31,12 @@ fn enumeration(value: i32, name: &str) -> Value {
 
 /// The installed values (escapegamemode #16 and #22, copslogic #11 and #26,
 /// cooldown #5, bustedtestsequence #20), as constructed objects.
+fn audio() -> Object {
+    object(
+        "CopAudioInterfaceEntityData",
+        vec![("CopAmbienceInnerRadius", Value::Float32(40.0))],
+    )
+}
 fn fine_tracker() -> Object {
     object(
         "CopFineTrackerEntityData",
@@ -174,6 +180,7 @@ fn rules() -> Rules {
         &heat_manager(),
         &cooldown(),
         &result(),
+        &audio(),
     )
     .unwrap()
 }
@@ -352,7 +359,7 @@ fn malformed_tables_refuse() {
             result(),
         ];
         f(&mut o);
-        compile(&o[0], &o[1], &o[2], &o[3], &o[4], &o[5]).is_err()
+        compile(&o[0], &o[1], &o[2], &o[3], &o[4], &o[5], &audio()).is_err()
     };
     let set = |o: &mut Object, name: &str, value: Value| {
         o.fields.0.iter_mut().find(|(k, _)| k == name).unwrap().1 = value;
@@ -413,6 +420,7 @@ fn installed_pursuit_rules_match_the_official_wire() {
     let mut index =
         AssetIndex::open(std::path::Path::new(&dir), &crate::Options::default()).unwrap();
     let r = index.pursuit_rules().unwrap();
+    assert_eq!(r.cop_ambience_inner_radius, 40.0);
     assert_eq!(r, rules_with_installed_extras(&r));
     // TT020 (Stanley Shakedown NAR) forces heat 5..7; a sprint has no range.
     assert_eq!(

@@ -960,6 +960,7 @@ fn the_goal_steps_follow_the_official_carriers() {
     let carriers: Vec<(f64, Carrier)> = [
         Carrier::Create(Ghost::IllegalActivity),
         Carrier::CreateMode(ModeCreation {
+            far_cops: 0,
             pursued: 7,
             cop: 9,
             chase_flag: false,
@@ -2490,5 +2491,6 @@ fn gauge_readings(section: &Section, mode: u16, field: usize) -> impl Iterator<I
 
 mod arrest_meter;
 mod cooldown_progress;
+mod distance;
 mod patrol_after_arrest;
 mod road_sighting;

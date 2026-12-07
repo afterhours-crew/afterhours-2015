@@ -25,8 +25,7 @@
 //!   selectors;
 //! - every root of a logic names the pursued.
 //!
-//! NOT MODELLED (sent absent): the illegalactivityplb floats 11-18 and the
-//! mode's field 54 (per-frame values in the official rows). The mode root
+//! NOT MODELLED (sent absent): the illegalactivityplb floats 11-18. The mode root
 //! carries the creation time and the age of its opening snapshot.
 //! The busted result sequence (`gameplay/tests/bustedtestsequence`, MRO
 //! 608.949) is created on the Gameplay scene, sub-ID 2, with a
@@ -39,7 +38,7 @@
 //! tags and Stop are dropped (counted in [`Out::dropped`]): the pursuit
 //! goes on without its result screen rather than failing the session's
 //! pursuits (police-r10 fix0).
-use super::session::{Carrier, Ghost, ModeCreation, TIMER_FIELD};
+use super::session::{Carrier, Gauge, Ghost, ModeCreation, TIMER_FIELD};
 use nfs_content::pursuit::ghosts::{Ghost as Layout, Ghosts, Target};
 use nfs_world::{
     game_mode::{
@@ -344,7 +343,7 @@ impl Content {
             (23, Property::Float(0)),
             (25, Property::Float(0)),
             (49, Property::I32(0)),
-            (56, Property::I32(1)),
+            (56, Property::I32(mode.far_cops as i32)),
         ] {
             values.properties.insert(field, value);
         }
@@ -620,7 +619,13 @@ impl Content {
                 players,
                 live,
                 Ghost::Mode,
-                BTreeMap::from([(*gauge as usize, Update::FloatProperty(Some(*bits)))]),
+                BTreeMap::from([(
+                    *gauge as usize,
+                    match gauge {
+                        Gauge::FarCops => Update::I32Property(Some(*bits as i32)),
+                        _ => Update::FloatProperty(Some(*bits)),
+                    },
+                )]),
                 out,
             ),
             Carrier::Bool { field, value } => self.change(

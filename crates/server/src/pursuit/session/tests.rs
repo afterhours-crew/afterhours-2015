@@ -206,6 +206,7 @@ fn creation_sends_the_plb_the_mode_and_its_three_plbs() {
         vec![
             Carrier::Create(Ghost::IllegalActivity),
             Carrier::CreateMode(ModeCreation {
+                far_cops: 0,
                 pursued: 401,
                 cop: 2257,
                 chase_flag: false,

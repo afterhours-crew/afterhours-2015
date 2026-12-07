@@ -54,7 +54,7 @@ pub(super) fn combine_with_progress(
             || (section.setup != raw && section.setup != packed)
             || !section.records.iter().all(|record| {
                 (section.setup == raw && snapshot(record))
-                    || (allow_progress && intermediate_progress(record))
+                    || (allow_progress && hud_sample(record))
             })
         {
             return None;
@@ -78,8 +78,8 @@ pub(super) fn combine_with_progress(
             ) = (&mut old.update, &new.update)
                 && a == b
             {
-                // Both records passed the meter-only check. Retain the other
-                // meter if this publication only changes one of them.
+                // Both records carry only HUD readings. Preserve any property
+                // the new record leaves untouched.
                 for (field, change) in fields.iter_mut().zip(changes) {
                     if change.is_some() {
                         field.clone_from(change);
@@ -95,7 +95,7 @@ pub(super) fn combine_with_progress(
     Some(combined)
 }
 
-fn intermediate_progress(record: &Record) -> bool {
+fn hud_sample(record: &Record) -> bool {
     use crate::game_mode::pursuit::Gauge;
     let Update::Entity { binding, fields } = &record.update else {
         return false;
@@ -112,13 +112,24 @@ fn intermediate_progress(record: &Record) -> bool {
     let mut found = false;
     for (i, update) in fields.iter().enumerate() {
         let Some(update) = update else { continue };
+        if i == Gauge::FarCops as usize
+            && matches!(update, entity::Update::I32Property(Some(n)) if *n > 0)
+        {
+            found = true;
+            continue;
+        }
         let entity::Update::FloatProperty(Some(bits)) = update else {
             return false;
         };
         let value = f32::from_bits(*bits);
-        if (i != Gauge::Arrest as usize && i != Gauge::Cooldown as usize)
-            || !(value > 0. && value < 1.)
-        {
+        let coalescible = if i == Gauge::ClosestCopDistance as usize {
+            value.is_finite() && value >= 0.
+        } else {
+            (i == Gauge::Arrest as usize || i == Gauge::Cooldown as usize)
+                && value > 0.
+                && value < 1.
+        };
+        if !coalescible {
             return false;
         }
         found = true;

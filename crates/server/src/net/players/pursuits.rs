@@ -2344,6 +2344,28 @@ impl PlayerListener {
                 }
             }
         }
+        // The CopAudioInterface samples its own mode participants after their
+        // additions and removals. Each walk in this send uses the same poses.
+        if let Some((session, _, pursued)) = &mut lane.session
+            && walks.clone().next().is_some()
+            && !session.finished()
+            && let Some(&[x, y, z]) = positions.get(pursued)
+        {
+            let distances = cop_motions.iter().map(|&(cop, at, _)| {
+                let (dx, dy, dz) = (at[0] - x, at[1] - y, at[2] - z);
+                (cop, dx * dx + dy * dy + dz * dz)
+            });
+            if let Some(count) = session.far_cops(distances) {
+                if let Some(mode) = carriers.iter_mut().find_map(|(_, carrier)| match carrier {
+                    Carrier::CreateMode(mode) => Some(mode),
+                    _ => None,
+                }) {
+                    mode.far_cops = count;
+                } else {
+                    carriers.push((now, Carrier::Gauge(pursuit::session::Gauge::FarCops, count)));
+                }
+            }
+        }
         // The creation snapshot holds every fine charged before the mode's
         // first send (police-r10 decision 3, `session::fold_into_creation`):
         // drag ep4's VehicleCollision in the CopSmash's packet.

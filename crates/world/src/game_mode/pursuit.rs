@@ -28,11 +28,13 @@ use crate::replication::{
 use nfs_protocol::world::rpc::Serial;
 use std::collections::BTreeMap;
 
-/// The escape mode's HUD progress properties.
+/// The escape mode's replicated HUD properties.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Gauge {
     Arrest = 2,
     Cooldown = 23,
+    ClosestCopDistance = 54,
+    FarCops = 56,
 }
 
 /// The installed composition of one pursuit ghost.

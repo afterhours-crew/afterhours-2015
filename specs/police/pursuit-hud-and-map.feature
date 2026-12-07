@@ -20,10 +20,8 @@
 # cops' joining and dropping, the cooldown and the heat; the busting meter's own rule with the bust.
 
 Feature: Pursuit HUD and map feeds
-  In the recorded pursuits the host keeps the game's pursuit display fed: the busting meter, the
-  cooldown's progress bar, the distance to the closest cop, the number of cops that are far away,
-  and the lines the cops shout over their loudhailers. Recorded update times below refer to the
-  named captures. The game client can receive several host decisions together.
+  During a pursuit the host sends the initial gauges and the lines officers shout over their loudhailers.
+  The nearest officer and the distant officer count are covered in distance-to-pursuing-police.feature.
 
   Background:
     Given a pursuit of one racer
@@ -47,75 +45,6 @@ Feature: Pursuit HUD and map feeds
     Then the creation tells the client no value for the busting meter
     And no value for the cooldown progress
     And no value for the far-cop count
-
-  # ----------------------------------------------------------------------------------------------
-  # The distance to the closest cop (the mode's field 54)
-  # ----------------------------------------------------------------------------------------------
-
-  # Evidence [OBSERVED, INFERRED]: OBSERVED - drag ep2 sends field 54 in 1,730 rows of its 173 s
-  #   (every row from row 41434, 0.2 s after the creation, with 35.36); MRO ep3 3,004 rows in
-  #   302 s. INFERRED - that the value is the distance in metres from the racer to the nearest of
-  #   the pursuit's cops: from the field's source (the ChaseInterface's ClosestCopDistance, spec
-  #   note 11.51 section 1) and from the far-cop count changing where it crosses 40 (PUR-HUD-FAR-
-  #   001). The value is not checked against the cops' recorded positions (spec note 11.51).
-  @PUR-HUD-DST-001
-  Scenario: The distance to the closest cop is told in every update
-    Given the nearest of the pursuit's cops is 35.4 m from the racer
-    When the host sends its next update
-    Then the update tells the client a closest-cop distance of 35.4 m
-
-  # Evidence [OBSERVED]: drag ep2's second cooldown (978.080 to 993.081): field 54 keeps changing
-  #   in its 150 progress updates; these rows identify the transmitted value, not its source position.
-  @PUR-HUD-DST-002
-  Scenario: The distance to the closest cop is still told during a cooldown
-    Given the second cooldown in the recorded drag episode 2
-    When the client receives its 150 cooldown progress updates
-    Then each also reports a closest-cop distance
-
-  # ----------------------------------------------------------------------------------------------
-  # The number of cops that are far away (the mode's field 56)
-  # ----------------------------------------------------------------------------------------------
-
-  # Evidence [OBSERVED, INFERRED]: OBSERVED - with one cop (drag ep2, 32 changes): 0 in the rows
-  #   whose field 54 is below 40 (39.91, 39.70, 39.50, 37.55) and 1 in those at 40 or more (40.13,
-  #   40.06, 40.09, 41.23), each change in the row of that distance. With two cops (MRO ep3 from
-  #   row 135634, Manu 1222 from row 11571): 2 when field 54 is 40 or more (40.02, 40.42, 44.68),
-  #   1 when it is below (39.97, 38.21, 36.08). With three cops (Manu 3734 from row 38956): 3 at
-  #   43.72 (row 39060), 2 and 1 below 40. EBX CopAudioInterface (mode #15) CopAmbienceInnerRadius
-  #   40.0. INFERRED - that the value counts the cops at 40 m or more: the captures hold only the
-  #   closest cop's distance, so the other cops' distances in the table are not observed. The
-  #   CopAudioInterface code is not read (spec note 11.51).
-  @PUR-HUD-FAR-001
-  Scenario Outline: The far-cop count changes as chasing cops cross the 40 m radius
-    Given the pursuit's cops are at these distances from the racer: <distances>
-    When the host sends its next update
-    Then the update tells the client a far-cop count of <count>
-
-    Examples:
-      | distances        | count |
-      | 39.9 m           | 0     |
-      | 40.1 m           | 1     |
-      | 38.2 m and 60 m  | 1     |
-      | 40.4 m and 60 m  | 2     |
-
-  # Evidence [OBSERVED]: MRO ep3 row 135634 (2617.670): the second cop's join, the cop count 2 and
-  #   field 56 = 2 in one row (closest 58.71 m); row 142592 (2748.777, in the cooldown): the cop
-  #   count back to 1 and field 56 = 1 in one row. Manu 1222 row 11571: count 2 and field 56 = 2.
-  @PUR-HUD-FAR-002
-  Scenario: A joining cop outside the radius raises the far-cop count
-    Given the pursuit's only cop is 58.7 m from the racer and the far-cop count is 1
-    When a second cop joins the pursuit, farther than 40 m from the racer
-    Then the update that tells the client of the join carries a far-cop count of 2
-
-  # Evidence [OBSERVED]: the row that reports the chase over (Chase value 0) carries field 56 = 0
-  #   in 14 of 14 modes of the timelines that have it, whatever field 54 says there (drag ep2 row
-  #   50533 with 1015.11; MRO rows 28201, 143410, 154604, 156679, 158855; Manu rows 12788, 15238,
-  #   16859, 40414, 42118, 49079, 50814, 59270).
-  @PUR-HUD-FAR-003
-  Scenario: The far-cop count is zero when the chase is reported over
-    Given the racer escaped and the far-cop count is 1
-    When the host tells the client the chase is over
-    Then that update carries a far-cop count of 0
 
   # ----------------------------------------------------------------------------------------------
   # The timed loudhailer lines
@@ -286,11 +215,7 @@ Feature: Pursuit HUD and map feeds
 #     from 0 to 1 (drag ep2 0.90 rising to 1.0 in 0.9 s, 0.7 s before its re-spot; 0 in a cooldown
 #     nobody re-spots; rising and falling curves in MRO and Manu). It is not the re-spot rule's
 #     ratio as traced, and its code is not read, so no rule;
-#   - the closest-cop distance's exact rule: where it is measured from, the value in the rows that
-#     end a chase (drag ep2 1015.11, MRO 2517 673.79), its value at creation (set in 4 of 18
-#     creations) and what it holds with no cop;
-#   - the far-cop count at exactly 40.0 m, and with cops both nearer and farther than 40 m beyond
-#     the one two-cop case in the table;
+#   - when the first distance reading can share the creation (four of eighteen recordings).
 #   - the start-of-pursuit loudhailer line (mode selector 45, fired by the CopAudioInterface; EBX
 #     MinStartPursuitLoudhailerRange 5, MaxStartPursuitLoudhailerRange 30,
 #     StartPursuitLoudhailerTimeout 6.0): seen +0.9 to +1.3 s after five creations that started

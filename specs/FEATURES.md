@@ -271,9 +271,10 @@ The original plan names 163 feature paths. Each row describes the planned scope.
 | PUR-DSP | `specs/police/police-patrol-and-dispatch.feature` | Police cars on patrol and dispatch | How the host selects police spawn points, dispatches cops, assigns patrol goals and retires vehicles. |
 | PUR-WIRE | `specs/police/pursuit-wire.feature` | The pursuit as the game receives it | How state changes, list membership, timers and removal reach the client, including transitions split across several updates. |
 | PUR-INT | `specs/police/pursuit-cut-short.feature` | Pursuits cut short | Evidence for overlapping pursuits and late calls after deletion; garage travel, event restarts and disconnects remain open. |
+| PUR-HUD-DST, PUR-HUD-FAR | `specs/police/distance-to-pursuing-police.feature` | Distance to pursuing police | The nearest officer and the number of police outside the siren radius. |
 | PUR-HUD-MTR | `specs/police/arrest-meter.feature` | The arrest meter | What the racer sees as police close in, lose their grip or make the arrest. |
 | PUR-HUD-CDP | `specs/police/cooldown-progress.feature` | The cooldown bar | How the bar fills while the racer stays hidden and clears when the chase resumes or ends. |
-| PUR-HUD | `specs/police/pursuit-hud-and-map.feature` | Pursuit HUD and map feeds | The live gauges of a pursuit: how well the cops see the player, distance to the closest cop, the police loudhailer lines and the pursuit markers on the map |
+| PUR-HUD | `specs/police/pursuit-hud-and-map.feature` | Pursuit HUD and map feeds | The initial pursuit gauges, police loudhailer lines and pursuit markers on the map |
 
 ## launcher
 

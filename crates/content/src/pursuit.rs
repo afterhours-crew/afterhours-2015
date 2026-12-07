@@ -243,6 +243,8 @@ pub struct Rules {
     pub near_cop_fine_influence: f32,
     pub far_cop_radius: f32,
     pub far_cop_fine_influence: f32,
+    /// `CopAudioInterface` (escapegamemode #15).
+    pub cop_ambience_inner_radius: f32,
     /// `HeatEscalation` (escapegamemode #22).
     pub surrender_heat_level_threshold: i32,
     pub heat_level_defs: Vec<HeatLevelDef>,
@@ -516,6 +518,7 @@ pub fn compile(
     heat_manager: &Object,
     cooldown: &Object,
     result: &Object,
+    audio: &Object,
 ) -> Result<Rules, Error> {
     for (o, class) in [
         (fine_tracker, "CopFineTrackerEntityData"),
@@ -523,6 +526,7 @@ pub fn compile(
         (heat_manager, "PursuitHeatManagerEntityData"),
         (cooldown, "CooldownGameModeStateEntityData"),
         (result, "PursuitResultControllerEntityData"),
+        (audio, "CopAudioInterfaceEntityData"),
     ] {
         if o.class != class {
             return Err(bad("pursuit rules class"));
@@ -578,6 +582,7 @@ pub fn compile(
         ticking_debt: float(result, "TimeTickingDebt")?,
     };
     Ok(Rules {
+        cop_ambience_inner_radius: float(audio, "CopAmbienceInnerRadius")?,
         periodic_fine_time: float(fine_tracker, "PeriodicFineTime")?,
         heat_levels,
         rep_per_heat,
@@ -897,6 +902,7 @@ impl AssetIndex {
             one(&logic, "PursuitHeatManagerEntityData")?,
             one(&cooldown, "CooldownGameModeStateEntityData")?,
             one(&result, "PursuitResultControllerEntityData")?,
+            one(&escape, "CopAudioInterfaceEntityData")?,
         )
     }
 
