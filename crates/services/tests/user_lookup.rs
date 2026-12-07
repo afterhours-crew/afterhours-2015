@@ -540,3 +540,62 @@ fn every_partial_frame_and_invalid_header_preserves_session_state() {
         before
     );
 }
+
+#[path = "../../../tools/specs/steps.rs"]
+mod steps;
+
+// Executes: LOG-USR-001
+// Spec: LOG-USR-001
+#[test]
+fn executes_log_usr_001() {
+    let mut own = None;
+    let mut missing = None;
+    steps::run(
+        include_str!("../../../specs/login/user-session-updates.feature"),
+        "LOG-USR-001",
+        || profile(42),
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "an authenticated local persona has an active session") => {
+                    assert_eq!(world.persona_id(), 42);
+                }
+                (
+                    "When",
+                    "the driver updates hardware flags and looks up the current persona and an absent external user",
+                ) => {
+                    let update = wire(8, 0, 66, &[], &[0xa3, 0x79, 0xa7, 0, 1]);
+                    assert_eq!(
+                        world.update_hardware(&update).unwrap(),
+                        wire(8, 1, 66, &[], &[])
+                    );
+                    own = world
+                        .reply(&request(42, 0, 17), ExternalResolution::Unsupported)
+                        .unwrap();
+                    missing = world
+                        .reply(&request(0, 999, 18), ExternalResolution::Absent)
+                        .unwrap();
+                }
+                ("Then", "the self lookup includes the driver’s updated hardware flags") => {
+                    let data =
+                        UserData::decode(frame(own.as_ref().unwrap()).body, body_limits()).unwrap();
+                    assert_eq!(data.extended_data.unwrap().hardware_flags, Some(1));
+                }
+                (
+                    "Then",
+                    "the absent lookup returns user-not-found without returning an identity",
+                ) => {
+                    let f = frame(missing.as_ref().unwrap());
+                    assert!(f.body.is_empty());
+                    assert_eq!(
+                        Fire2Metadata::decode(f.metadata, body_limits())
+                            .unwrap()
+                            .error_code,
+                        Some(user_lookup::USER_NOT_FOUND)
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

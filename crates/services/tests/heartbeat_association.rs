@@ -145,3 +145,57 @@ fn both_startup_lists_are_empty_and_bound_to_the_persona() {
         );
     }
 }
+
+#[path = "../../../tools/specs/steps.rs"]
+mod steps;
+
+// Executes: LOG-SOC-003
+// Spec: LOG-SOC-003
+#[test]
+fn executes_log_soc_003() {
+    let mut replies = Vec::new();
+    steps::run(
+        include_str!("../../../specs/login/friends-recommendations-news.feature"),
+        "LOG-SOC-003",
+        || 42_i64,
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the local session has a single signed-in persona") => {
+                    assert!(*world > 0);
+                }
+                ("When", "the driver requests the friend and follow lists") => {
+                    for q in [
+                        list_query(1, b"", SUBSCRIBED),
+                        list_query(32, b"followList", 0),
+                    ] {
+                        replies.push(association::reply(*world, &q).unwrap());
+                    }
+                }
+                (
+                    "Then",
+                    "each reply identifies the requested list and its owner and contains no members",
+                ) => {
+                    for (bytes, kind) in replies.iter().zip([1u16, 32]) {
+                        let f = nfs_fire2::decode(bytes, association::frame_limits())
+                            .unwrap()
+                            .unwrap()
+                            .frame;
+                        let lists = Lists::decode(f.body, association::body_limits())
+                            .unwrap()
+                            .lists
+                            .unwrap()
+                            .0;
+                        assert_eq!(lists.len(), 1);
+                        assert_eq!(lists[0].total_count, Some(0));
+                        assert_eq!(
+                            lists[0].info.as_ref().unwrap().blaze_object_id,
+                            Some(ObjectId(25, kind, *world))
+                        );
+                    }
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

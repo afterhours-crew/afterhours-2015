@@ -455,4 +455,53 @@ mod tests {
         );
         assert_eq!(b.reply(&[0; 3], PERSONA), Err(Error::IneligibleFrame));
     }
+
+    // Executes: LOG-SOC-004
+    // Spec: LOG-SOC-004
+    #[test]
+    fn executes_log_soc_004() {
+        let mut answer = Vec::new();
+        crate::feature_steps::run(
+            include_str!("../../../specs/login/friends-recommendations-news.feature"),
+            "LOG-SOC-004",
+            Service::new,
+            |world, keyword, step| {
+                match (keyword, step) {
+                    ("Given", "the signed-in driver has no community wrap records available") => {
+                        assert_eq!(world.served(), 0);
+                    }
+                    ("When", "the driver requests their local community wrap list") => {
+                        answer = world
+                            .reply(&query(175, &request(PERSONA)), PERSONA)
+                            .unwrap();
+                    }
+                    (
+                        "Then",
+                        "the response identifies the request, reports zero wraps and is repeatable",
+                    ) => {
+                        let f = nfs_fire2::decode(&answer, nfs_fire2::Limits::default())
+                            .unwrap()
+                            .unwrap()
+                            .frame;
+                        assert_eq!(
+                            f.fields,
+                            Fields {
+                                category: 1,
+                                ..fields(175)
+                            }
+                        );
+                        assert_eq!(f.body, [0xd2, 0x3b, 0xb4, 0, 0]);
+                        assert_eq!(
+                            world
+                                .reply(&query(175, &request(PERSONA)), PERSONA)
+                                .unwrap(),
+                            answer
+                        );
+                    }
+                    _ => return false,
+                }
+                true
+            },
+        );
+    }
 }

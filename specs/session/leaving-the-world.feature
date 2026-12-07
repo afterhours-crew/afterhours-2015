@@ -1,0 +1,20 @@
+# Status: DRAFT (not approved)
+
+Feature: Leaving the world
+
+  # Evidence [OBSERVED]: Nov 2 inventory at dd364dc and the Dec 7 portable replay with constructed inputs. E1026 observed leave, player removal and group renewal. A repeated 4/22 received only the original operation acknowledgement.
+  @GM-DEP-001
+  Scenario: Leaving the world removes the driver once even if the request is repeated
+    Given the driver belongs to the current world game
+    When the driver sends a leave request
+    Then the server acknowledges the leave and announces the removed driver and world game
+    When the leave batch is committed and the player repeats the request
+    Then the driver remains removed and the retry receives only its acknowledgement
+
+  # Evidence [OBSERVED]: Nov 2 inventory at dd364dc and the Dec 7 portable replay with constructed inputs. The disconnected 4/29 mesh and the 4/7 attribute clear acknowledged the current world and group after departure.
+  @GM-DEP-002
+  Scenario: A committed departure clears only the departing world from the current group
+    Given the driver has left the world and the server has committed the departure
+    When the group clears its departed world association
+    Then the server acknowledges the change and notifies the group once
+    And a disconnect report for the departing mesh is acknowledged and another group cannot clear this association

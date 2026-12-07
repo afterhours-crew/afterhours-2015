@@ -3670,3 +3670,85 @@ fn queued_replication_bits_measure_what_the_host_admits() {
 mod file_order;
 mod following;
 mod loading;
+
+// Executes: SES-END-001
+// Spec: SES-END-001
+#[test]
+fn executes_ses_end_001() {
+    let mut ticket = None;
+    let mut wire = Vec::new();
+    let mut events = Vec::new();
+    crate::feature_steps::run(
+        include_str!("../../../../specs/world/leaving-and-reconnecting.feature"),
+        "SES-END-001",
+        entry_setup,
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the connected player has an outstanding entry delivery") => {
+                    let Stage::Running { world: running, .. } = &world.0.stage else {
+                        panic!()
+                    };
+                    let entry::Entry::Pending {
+                        ticket: pending, ..
+                    } = running.player_entry
+                    else {
+                        panic!()
+                    };
+                    ticket = Some(pending);
+                }
+                ("When", "the player sends an application disconnect") => {
+                    let mut close = crate::bits::BitWriter::new();
+                    close
+                        .put(4, 3)
+                        .put(0, 3)
+                        .put(u64::from(HOST_SELECTOR), 14)
+                        .put(14, 8)
+                        .put(0, 8)
+                        .put(0, 16)
+                        .align();
+                    wire = world.1.app(&close.into_bytes());
+                    events = world.0.receive(&wire, world.3 + 1, &mut world.2).events;
+                }
+                (
+                    "Then",
+                    "the host reports the disconnect and closes the session without the pending delivery",
+                ) => {
+                    assert_eq!(
+                        events,
+                        vec![
+                            Event::Application(App::Disconnected {
+                                reason: 0,
+                                repeated: false
+                            }),
+                            Event::Closed
+                        ]
+                    );
+                    assert_eq!(world.0.stage(), StageName::Closed);
+                    assert_eq!(
+                        world
+                            .0
+                            .application()
+                            .unwrap()
+                            .delivery_status(ticket.unwrap()),
+                        None
+                    );
+                }
+                (
+                    "Then",
+                    "a duplicate disconnect and later polling produce no further delivery or output",
+                ) => {
+                    assert!(
+                        world
+                            .0
+                            .receive(&wire, world.3 + 2, &mut world.2)
+                            .events
+                            .is_empty()
+                    );
+                    assert!(world.0.poll(world.3 + 10_000).send.is_empty());
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

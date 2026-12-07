@@ -194,3 +194,53 @@ fn unavailable_history_never_becomes_an_empty_success_and_queries_are_bounded() 
     }
     assert!(!nfs_services::local_social::owns(2050, 75));
 }
+
+#[path = "../../../tools/specs/steps.rs"]
+mod steps;
+
+// Executes: LOG-SOC-001
+// Spec: LOG-SOC-001
+#[test]
+fn executes_log_soc_001() {
+    let mut answers = Vec::new();
+    steps::run(
+        include_str!("../../../specs/login/friends-recommendations-news.feature"),
+        "LOG-SOC-001",
+        || {
+            Current::new(42, &[], true)
+                .unwrap()
+                .with_empty_friend_recommendations()
+        },
+        |world, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the local account has an empty recent history and an empty recommendation list",
+                ) => {
+                    let foreign = wire(26, 0, 8, &[0x8a, 0xca, 0x64, 0, 43]);
+                    assert!(world.reply(&foreign).unwrap().is_none());
+                }
+                (
+                    "When",
+                    "the driver asks for friend recommendations, recent players and a random player",
+                ) => {
+                    for q in [
+                        wire(26, 0, 7, &[0x8a, 0xca, 0x64, 0, 42]),
+                        recent(),
+                        random(9),
+                    ] {
+                        answers.push(world.reply(&q).unwrap().unwrap());
+                    }
+                }
+                ("Then", "the three replies return the empty results for those queries") => {
+                    assert_eq!(answers[0], wire(26, 1, 7, &[]));
+                    assert_eq!(answers[1], wire(70, 1, 8, &[]));
+                    assert_eq!(frame(&answers[2]).body, [0x8a, 0xca, 0x64, 4, 0, 0]);
+                    assert_eq!(frame(&answers[2]).fields.correlation, 9);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

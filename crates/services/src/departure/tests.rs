@@ -396,3 +396,110 @@ fn retired_group_reports_keep_the_existing_bound_and_account_isolation() {
     assert_eq!(d.reply(&q), Err(Error::Bound));
     assert!(!d.group_left());
 }
+
+// Executes: GM-DEP-001
+// Spec: GM-DEP-001
+#[test]
+fn executes_gm_dep_001() {
+    let mut replies = vec![];
+    crate::feature_steps::run(
+        include_str!("../../../../specs/session/leaving-the-world.feature"),
+        "GM-DEP-001",
+        departure,
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the driver belongs to the current world game") => {
+                    assert!(!world.left() && !world.pending());
+                }
+                ("When", "the driver sends a leave request") => {
+                    replies = world.reply(&leave(60)).unwrap();
+                }
+                (
+                    "Then",
+                    "the server acknowledges the leave and announces the removed driver and world game",
+                ) => {
+                    assert_eq!(replies.len(), 2);
+                    assert_ack(&replies[0], LEAVE_GAME_BY_GROUP, 60);
+                    let f = frame(&replies[1], NOTIFY_PLAYER_REMOVED, 2).unwrap();
+                    let n = NotifyPlayerRemoved::decode(f.body, body_limits()).unwrap();
+                    assert_eq!(
+                        (n.game_id, n.player_id, n.player_removed_reason),
+                        (Some(300), Some(7), Some(PLAYER_LEFT))
+                    );
+                }
+                ("When", "the leave batch is committed and the player repeats the request") => {
+                    assert!(!world.left());
+                    world.committed().unwrap();
+                    replies = world.reply(&leave(61)).unwrap();
+                }
+                (
+                    "Then",
+                    "the driver remains removed and the retry receives only its acknowledgement",
+                ) => {
+                    assert!(world.left());
+                    assert_eq!(replies.len(), 1);
+                    assert_ack(&replies[0], LEAVE_GAME_BY_GROUP, 61);
+                    world.committed().unwrap();
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
+// Executes: GM-DEP-002
+// Spec: GM-DEP-002
+#[test]
+fn executes_gm_dep_002() {
+    let mut replies = Vec::new();
+    crate::feature_steps::run(
+        include_str!("../../../../specs/session/leaving-the-world.feature"),
+        "GM-DEP-002",
+        departure,
+        |world, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the driver has left the world and the server has committed the departure",
+                ) => {
+                    world.reply(&leave(89)).unwrap();
+                    world.committed().unwrap();
+                    assert!(world.left());
+                }
+                ("When", "the group clears its departed world association") => {
+                    replies = world.reply(&clear_group(100, b"0", 90)).unwrap();
+                }
+                ("Then", "the server acknowledges the change and notifies the group once") => {
+                    assert_eq!(replies.len(), 2);
+                    assert_ack(&replies[0], SET_GAME_ATTRIBUTES, 90);
+                    let q = clear_group(100, b"0", 90);
+                    assert_eq!(
+                        frame(&replies[1], NOTIFY_GAME_ATTRIB_CHANGE, 2)
+                            .unwrap()
+                            .body,
+                        frame(&q, SET_GAME_ATTRIBUTES, 0).unwrap().body
+                    );
+                    world.committed().unwrap();
+                    let duplicate = world.reply(&clear_group(100, b"0", 91)).unwrap();
+                    assert_eq!(duplicate.len(), 1);
+                    world.committed().unwrap();
+                }
+                (
+                    "Then",
+                    "a disconnect report for the departing mesh is acknowledged and another group cannot clear this association",
+                ) => {
+                    assert!(matches!(
+                        world.reply(&clear_group(101, b"0", 92)),
+                        Err(Error::Ineligible)
+                    ));
+                    let out = world.reply(&mesh(93, 300, 29, DISCONNECTED, 0)).unwrap();
+                    assert_eq!(out.len(), 1);
+                    assert_ack(&out[0], UPDATE_MESH_CONNECTION, 93);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

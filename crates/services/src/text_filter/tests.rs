@@ -280,3 +280,44 @@ fn independent_callers_never_share_text_or_correlation() {
         }
     });
 }
+
+// Executes: LOG-UTL-001
+// Spec: LOG-UTL-001
+#[test]
+fn executes_log_utl_001() {
+    let mut output = Vec::new();
+    crate::feature_steps::run(
+        include_str!("../../../../specs/login/client-state-telemetry-text-filter.feature"),
+        "LOG-UTL-001",
+        Vec::<u8>::new,
+        |world, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "a request contains distinct valid strings, a duplicate, and an invalid control character",
+                ) => {
+                    *world = frame(&body(&[b"DRIVER", b"PLATE", b"DRIVER", b"bad\nname"]), 72);
+                }
+                ("When", "the server handles the batch with its local text filter") => {
+                    output = reply(world).unwrap();
+                }
+                (
+                    "Then",
+                    "valid strings and duplicates keep their order and the invalid entry is flagged with no returned text",
+                ) => {
+                    assert_eq!(
+                        values(&output, 72),
+                        [
+                            (0, b"DRIVER".to_vec()),
+                            (0, b"PLATE".to_vec()),
+                            (0, b"DRIVER".to_vec()),
+                            (4, vec![])
+                        ]
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

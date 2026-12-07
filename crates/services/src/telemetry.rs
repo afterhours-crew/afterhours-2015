@@ -599,4 +599,48 @@ mod tests {
         assert_eq!(state.accepted(), 0);
         assert_eq!(state.identity(), None);
     }
+
+    // Executes: LOG-UTL-002
+    // Spec: LOG-UTL-002
+    #[test]
+    fn executes_log_utl_002() {
+        let mut output = Vec::new();
+        crate::feature_steps::run(
+            include_str!("../../../specs/login/client-state-telemetry-text-filter.feature"),
+            "LOG-UTL-002",
+            Telemetry::new,
+            |world, keyword, step| {
+                match (keyword, step) {
+                    ("Given", "this connection has no accepted telemetry reports") => {
+                        assert_eq!(world.accepted(), 0);
+                    }
+                    ("When", "the driver submits a local network sample") => {
+                        output = world.reply(&wire(172, &request(7, 9, 212))).unwrap();
+                    }
+                    (
+                        "Then",
+                        "the server sends an empty acknowledgement and retains that sample under the reporting identities",
+                    ) => {
+                        let f = nfs_fire2::decode(&output, nfs_fire2::Limits::default())
+                            .unwrap()
+                            .unwrap()
+                            .frame;
+                        assert_eq!(
+                            f.fields,
+                            Fields {
+                                category: 1,
+                                ..fields(172)
+                            }
+                        );
+                        assert!(f.body.is_empty() && f.metadata.is_empty());
+                        assert_eq!(world.identity(), Some((7, 0x1_0000_0001, 9)));
+                        assert_eq!(world.accepted(), 1);
+                        assert_eq!(world.recent().last().unwrap().local_packets_received, 212);
+                    }
+                    _ => return false,
+                }
+                true
+            },
+        );
+    }
 }

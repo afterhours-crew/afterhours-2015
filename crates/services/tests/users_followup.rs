@@ -706,3 +706,56 @@ fn actual_fire2_metadata_is_refused_at_baseline_network_and_hardware_stages() {
             .is_none()
     );
 }
+
+#[path = "../../../tools/specs/steps.rs"]
+mod steps;
+
+// Executes: LOG-USR-002
+// Spec: LOG-USR-002
+#[test]
+fn executes_log_usr_002() {
+    let mut out = Vec::new();
+    steps::run(
+        include_str!("../../../specs/login/user-session-updates.feature"),
+        "LOG-USR-002",
+        handler,
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the signed-in session is awaiting its first network report") => {
+                    assert_eq!(world.state(), State::Network);
+                }
+                ("When", "the player submits that network report") => {
+                    out = world.response(&request(5)).unwrap().unwrap();
+                }
+                (
+                    "Then",
+                    "the response acknowledges the request before notifying the local persona of the updated network data",
+                ) => {
+                    assert_eq!(out.len(), 2);
+                    let ack = decode(&out[0]);
+                    assert_eq!(
+                        (
+                            ack.fields.routing_b,
+                            ack.fields.category,
+                            ack.fields.correlation
+                        ),
+                        (20, 1, 5)
+                    );
+                    let f = decode(&out[1]);
+                    assert_eq!((f.fields.routing_b, f.fields.category), (1, 2));
+                    let u = UserSessionExtendedDataUpdate::decode(f.body, body_limits()).unwrap();
+                    assert_eq!(u.user_id, Some(100));
+                    let data = u.extended_data.unwrap();
+                    let Some(NetworkAddress::IpPair(pair)) = data.address else {
+                        panic!("missing reported address")
+                    };
+                    assert_eq!(pair.external_address.unwrap().ip, Some(0xc0000201));
+                    assert_eq!(data.qos_data.unwrap().nat_type, Some(0));
+                    assert_eq!(world.state(), State::Hardware);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

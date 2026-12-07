@@ -63,6 +63,44 @@ fn executes_gar_own_001() {
     });
 }
 
+// Executes: SES-END-002
+// Spec: SES-END-002
+#[test]
+#[ignore = "requires AFTERHOURS_SPEC_CONTENT"]
+fn executes_ses_end_002() {
+    let mut saved = None;
+    let mut car = None;
+    crate::feature_steps::run(
+        include_str!("../../../../../../../../specs/world/leaving-and-reconnecting.feature"),
+        "SES-END-002",
+        funded,
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the driver has saved an active vehicle with custom equipment") => {
+                    let selected = world.customized_mx5();
+                    world.select(selected);
+                    car = Some(selected);
+                    saved = Some(world.inventory_reply());
+                }
+                ("When", "a fresh session for the same account requests its garage") => {
+                    world.reopen();
+                }
+                (
+                    "Then",
+                    "the reported active slot and the returned owned item graph match the saved garage",
+                ) => {
+                    let reply = world.inventory_reply();
+                    assert_eq!(reply.0[0], Some(car.unwrap().get()));
+                    assert_eq!(reply, *saved.as_ref().unwrap());
+                    world.assert_customized(car.unwrap());
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
 // Executes: GAR-OWN-003
 // Spec: GAR-OWN-003
 #[test]

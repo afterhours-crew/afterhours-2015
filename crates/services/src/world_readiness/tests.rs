@@ -237,3 +237,89 @@ fn admitted_retry_bound_and_pending_backpressure() {
         Error::AdmissionBusy
     );
 }
+
+// Executes: GM-RDY-001
+// Spec: GM-RDY-001
+#[test]
+fn executes_gm_rdy_001() {
+    let mut prepared = None;
+    crate::feature_steps::run(
+        include_str!("../../../../specs/session/connection-validation-and-readiness.feature"),
+        "GM-RDY-001",
+        session,
+        |world, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the local world connection has not yet supplied its synchronization proof",
+                ) => {
+                    assert!(world.emitted_join_time().is_none());
+                    assert!(world.take_continuation_permit().is_none());
+                }
+                (
+                    "When",
+                    "the connected player requests the host mesh before that proof arrives",
+                ) => {
+                    assert!(matches!(
+                        world
+                            .request(
+                                &request(5, 29),
+                                InitialReliableSyncPrerequisite::Pending,
+                                None
+                            )
+                            .unwrap(),
+                        Decision::PendingPrerequisite
+                    ));
+                }
+                ("Then", "the server retains the request without announcing a completed join") => {
+                    assert!(world.has_pending_request());
+                    assert!(world.emitted_join_time().is_none());
+                }
+                ("When", "the matching synchronization proof arrives") => {
+                    let Decision::Prepared(batch) = world.resume(gate(), Some(2000)).unwrap()
+                    else {
+                        panic!("expected readiness batch")
+                    };
+                    prepared = Some(batch);
+                }
+                (
+                    "Then",
+                    "the server acknowledges the request, announces the connected player and sends join completion for that player",
+                ) => {
+                    let frames = prepared.as_ref().unwrap().frames();
+                    assert_eq!(frames.len(), 3);
+                    assert_eq!(frame(&frames[0], 29, 1).unwrap().fields.correlation, 5);
+                    let state = NotifyGamePlayerStateChange::decode(
+                        frame(&frames[1], 116, 2).unwrap().body,
+                        body_limits(),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        (state.game_id, state.player_id, state.player_state),
+                        (Some(300), Some(7), Some(4))
+                    );
+                    let join = NotifyPlayerJoinCompleted::decode(
+                        frame(&frames[2], 30, 2).unwrap().body,
+                        body_limits(),
+                    )
+                    .unwrap();
+                    assert_eq!((join.game_id, join.player_id), (Some(300), Some(7)));
+                }
+                (
+                    "Then",
+                    "continuation becomes available once after the complete reply batch is committed",
+                ) => {
+                    assert!(world.take_continuation_permit().is_none());
+                    world.commit_written(prepared.take().unwrap()).unwrap();
+                    assert_eq!(
+                        world.take_continuation_permit().unwrap().binding(),
+                        binding()
+                    );
+                    assert!(world.take_continuation_permit().is_none());
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

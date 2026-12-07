@@ -325,3 +325,67 @@ fn reopening_account_document_preserves_ids_and_does_not_rewrite_state() {
     ));
     std::fs::remove_file(path).unwrap();
 }
+
+#[path = "../../../tools/specs/steps.rs"]
+mod steps;
+
+// Executes: LOG-ENT-001
+// Spec: LOG-ENT-001
+#[test]
+fn executes_log_ent_001() {
+    let mut states = Vec::new();
+    let mut replies = Vec::new();
+    let owners = [account(1), account(2)];
+    steps::run(
+        include_str!("../../../specs/login/entitlements-and-licences.feature"),
+        "LOG-ENT-001",
+        || (),
+        |world, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "two local accounts have different grants in the same entitlement group",
+                ) => {
+                    let _ = world;
+                    for (index, owner) in owners.into_iter().enumerate() {
+                        let mut grants = document(owner);
+                        grants["grants"][0]["id"] = json!(900 + index);
+                        states.push(State::from_json(&grants, owner).unwrap());
+                    }
+                }
+                ("When", "each signed-in driver requests grants in that group") => {
+                    for (index, state) in states.iter().enumerate() {
+                        let persona = 40 + index as i64;
+                        replies.push(
+                            state
+                                .reply(&query(persona, vec![b"beta"]), owners[index], persona)
+                                .unwrap(),
+                        );
+                    }
+                }
+                ("Then", "each reply contains only that account’s matching grant") => {
+                    for (index, reply) in replies.iter().enumerate() {
+                        let rows = Entitlements::decode(frame(reply).body, body_limits())
+                            .unwrap()
+                            .entitlements
+                            .unwrap()
+                            .0;
+                        assert_eq!(rows.len(), 1);
+                        assert_eq!(rows[0].id, Some(900 + index as u64));
+                        assert_eq!(rows[0].group_name, Some(b"beta".as_slice()));
+                    }
+                }
+                ("Then", "a query for a different persona or account is refused") => {
+                    let query = query(40, vec![b"beta"]);
+                    assert_eq!(states[0].reply(&query, owners[1], 40), Err(Error::Identity));
+                    assert_eq!(
+                        states[0].reply(&query, owners[0], 41),
+                        Err(Error::Ineligible)
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

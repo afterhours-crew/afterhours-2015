@@ -236,3 +236,54 @@ fn distinct_worlds_remain_isolated_and_unrelated_routes_do_not_publish() {
     assert_eq!(a.association(), Some((100, 300)));
     assert_eq!(b.association(), Some((110, 310)));
 }
+
+// Executes: GM-RDY-003
+// Spec: GM-RDY-003
+#[test]
+fn executes_gm_rdy_003() {
+    let mut pair = Vec::new();
+    crate::feature_steps::run(
+        include_str!("../../../../specs/session/connection-validation-and-readiness.feature"),
+        "GM-RDY-003",
+        session,
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the ready group has no published world association") => {
+                    assert_eq!(world.association(), None);
+                }
+                ("When", "the player submits the world game identifier for the group") => {
+                    pair = world.response(&query(100, b"300", 51)).unwrap().unwrap();
+                }
+                (
+                    "Then",
+                    "the server acknowledges the request and reports that world identifier for the group",
+                ) => {
+                    assert_eq!(pair.len(), 2);
+                    assert_eq!(ready::frame(&pair[0], 7, 1).unwrap().fields.correlation, 51);
+                    let n = NotifyGameAttribChange::decode(
+                        ready::frame(&pair[1], 80, 2).unwrap().body,
+                        body_limits(),
+                    )
+                    .unwrap();
+                    assert_eq!(n.game_id, Some(100));
+                    assert_eq!(
+                        n.game_attribs.unwrap().0,
+                        [(b"gameSessionId".as_slice(), b"300".as_slice())]
+                    );
+                }
+                ("Then", "a repeat after the complete write receives only the acknowledgement") => {
+                    world.commit_after_write().unwrap();
+                    assert_eq!(world.association(), Some((100, 300)));
+                    let retry = world.response(&query(100, b"300", 52)).unwrap().unwrap();
+                    assert_eq!(retry.len(), 1);
+                    assert_eq!(
+                        ready::frame(&retry[0], 7, 1).unwrap().fields.correlation,
+                        52
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

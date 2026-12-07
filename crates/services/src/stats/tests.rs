@@ -341,3 +341,76 @@ fn committed_updates_survive_reopen_and_other_accounts_remain_independent() {
     drop(reopened);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+// Executes: MNU-AWD-002
+// Spec: MNU-AWD-002
+#[test]
+fn executes_mnu_awd_002() {
+    let mut definitions = Vec::new();
+    let mut points = Vec::new();
+    let mut drivers = Vec::new();
+    crate::feature_steps::run(
+        include_str!("../../../../specs/menu/statistics-and-awards.feature"),
+        "MNU-AWD-002",
+        || Catalog::from_json(&content()).unwrap(),
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "two driver snapshots have different saved REP scores and levels") => {
+                    drivers = vec![(123, current(41, 3), 19), (456, current(15, 2), 87)];
+                }
+                (
+                    "When",
+                    "the drivers request the same stat definition and their own current values",
+                ) => {
+                    let body = GetStatGroupRequest {
+                        name: Some(b"Persistence_RepValuesTable"),
+                        ..Default::default()
+                    }
+                    .encode(body_limits())
+                    .unwrap();
+                    let request = encode(
+                        Fields {
+                            routing_a: 7,
+                            routing_b: 4,
+                            correlation: 29,
+                            ..Default::default()
+                        },
+                        &body,
+                    )
+                    .unwrap();
+                    for (p, snapshot, view) in &drivers {
+                        definitions.push(world.reply(&request, *p, snapshot).unwrap().unwrap());
+                        let replies = world
+                            .reply(&query(*p, *view), *p, snapshot)
+                            .unwrap()
+                            .unwrap();
+                        points.push(values(&replies, *p, *view));
+                    }
+                }
+                (
+                    "Then",
+                    "the two definition replies agree and each driver receives their own REP score and level",
+                ) => {
+                    assert_eq!(definitions.len(), 2);
+                    assert_eq!(definitions[0], definitions[1]);
+                    let f = nfs_fire2::decode(&definitions[0][0], frame_limits())
+                        .unwrap()
+                        .unwrap()
+                        .frame;
+                    assert!(
+                        !StatGroupResponse::decode(f.body, body_limits())
+                            .unwrap()
+                            .stat_descs
+                            .unwrap()
+                            .0
+                            .is_empty()
+                    );
+                    assert_eq!(points[0], ["41", "3"]);
+                    assert_eq!(points[1], ["15", "2"]);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

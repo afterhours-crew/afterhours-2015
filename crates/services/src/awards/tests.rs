@@ -509,3 +509,79 @@ fn event_record_order_survives_storage_without_sorting_by_identifier() {
     rows.insert(5, row);
     assert!(State::load(&snapshot).is_err());
 }
+
+// Executes: MNU-AWD-001
+// Spec: MNU-AWD-001
+#[test]
+fn executes_mnu_awd_001() {
+    let mut snapshot = None;
+    let mut reply = Vec::new();
+    crate::feature_steps::run(
+        include_str!("../../../../specs/menu/statistics-and-awards.feature"),
+        "MNU-AWD-001",
+        MemoryRepository::default,
+        |world, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the driver has saved an activity, race attempts, REP and accumulated driving statistics",
+                ) => {
+                    let owner = AccountId::from_owned_config([2; 16]).unwrap();
+                    let base = initialize(world, owner);
+                    let updates = populated(base.clone());
+                    let ops = updates
+                        .tables
+                        .iter()
+                        .filter(|(k, v)| base.tables.get(k) != Some(*v))
+                        .map(|(k, v)| Op::SetTable(*k, v.clone()))
+                        .collect();
+                    world
+                        .apply(
+                            owner,
+                            &Batch {
+                                id: 41,
+                                expected_generation: base.generation,
+                                ops,
+                            },
+                            Timestamp(4),
+                        )
+                        .unwrap();
+                    snapshot = Some(world.snapshot(owner).unwrap());
+                }
+                ("When", "the local driver requests statistics and awards") => {
+                    reply = current(snapshot.as_ref().unwrap())
+                        .reply(&query(234), 234)
+                        .unwrap();
+                }
+                (
+                    "Then",
+                    "the response includes the account’s REP level, distance, play time, earned cash, collected activity and race attempts",
+                ) => {
+                    let r = response(&reply);
+                    let s = r.general_stats.unwrap();
+                    assert_eq!(
+                        (s.distance_driven, s.time_played, s.cash_earned),
+                        (Some(1234), Some(45), Some(567))
+                    );
+                    assert_eq!(r.rep_scores.unwrap().rep_level, Some(2));
+                    let activities = r.activities.unwrap();
+                    assert_eq!(
+                        (activities.0[0].persistence_key, activities.0[0].collected),
+                        (Some(91), Some(true))
+                    );
+                    assert_eq!(r.race_events.unwrap().0[0].attempts, Some(2));
+                }
+                ("Then", "reading the profile leaves the saved account unchanged") => {
+                    assert_eq!(
+                        world
+                            .snapshot(AccountId::from_owned_config([2; 16]).unwrap())
+                            .unwrap(),
+                        *snapshot.as_ref().unwrap()
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

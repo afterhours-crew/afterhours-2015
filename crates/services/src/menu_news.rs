@@ -218,4 +218,53 @@ mod tests {
         .unwrap();
         assert_eq!(reply(&invalid), Ok(None));
     }
+
+    // Executes: LOG-SOC-002
+    // Spec: LOG-SOC-002
+    #[test]
+    fn executes_log_soc_002() {
+        let mut result = Vec::new();
+        crate::feature_steps::run(
+            include_str!("../../../specs/login/friends-recommendations-news.feature"),
+            "LOG-SOC-002",
+            Vec::<u8>::new,
+            |world, keyword, step| {
+                match (keyword, step) {
+                    ("Given", "the game requests the supported locale without a debug date") => {
+                        *world = request(b"en_us", b"", 40);
+                    }
+                    ("When", "the server answers the local menu news request") => {
+                        result = reply(world).unwrap().unwrap();
+                    }
+                    (
+                        "Then",
+                        "the correlated response reports unavailable news and carries no feed entries",
+                    ) => {
+                        let f = nfs_fire2::decode(&result, frame_limits())
+                            .unwrap()
+                            .unwrap()
+                            .frame;
+                        assert_eq!(
+                            (
+                                f.fields.routing_a,
+                                f.fields.routing_b,
+                                f.fields.correlation,
+                                f.fields.category
+                            ),
+                            (COMPONENT, GET_NEWS, 40, 3)
+                        );
+                        assert!(f.body.is_empty());
+                        assert_eq!(
+                            Fire2Metadata::decode(f.metadata, body_limits())
+                                .unwrap()
+                                .error_code,
+                            Some(NEWS_UNAVAILABLE)
+                        );
+                    }
+                    _ => return false,
+                }
+                true
+            },
+        );
+    }
 }

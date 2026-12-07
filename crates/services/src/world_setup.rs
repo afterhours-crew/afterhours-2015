@@ -298,6 +298,81 @@ mod tests {
             elapsed_micros: 40,
         }
     }
+    // Executes: GM-MM-002
+    // Spec: GM-MM-002
+    #[test]
+    fn executes_gm_mm_002() {
+        let mut reply = Vec::new();
+        crate::feature_steps::run(
+            include_str!("../../../specs/session/matchmaking-and-world-setup.feature"),
+            "GM-MM-002",
+            player,
+            |world, keyword, step| {
+                match (keyword, step) {
+                    (
+                        "Given",
+                        "the server has the accepted driver, allocated world and assigned host",
+                    ) => {
+                        assert_eq!(current(world).group, 11);
+                    }
+                    ("When", "the server builds the world setup for that selection") => {
+                        reply = config()
+                            .setup(&current(world), &allocation(), metrics())
+                            .unwrap();
+                    }
+                    (
+                        "Then",
+                        "the world setup names the allocated game and contains only the accepted driver",
+                    ) => {
+                        let f = nfs_fire2::decode(&reply, frame_limits())
+                            .unwrap()
+                            .unwrap()
+                            .frame;
+                        assert_eq!((f.fields.routing_a, f.fields.routing_b), (4, 20));
+                        let data = NotifyGameSetup::decode(f.body, body_limits()).unwrap();
+                        let roster = data.game_roster.unwrap().0;
+                        assert_eq!(roster.len(), 1);
+                        assert_eq!(
+                            (
+                                data.game_data.unwrap().game_id,
+                                roster[0].game_id,
+                                roster[0].player_id
+                            ),
+                            (Some(21), Some(21), Some(13))
+                        );
+                    }
+                    (
+                        "Then",
+                        "the platform and dedicated host fields carry the assigned host session",
+                    ) => {
+                        let f = nfs_fire2::decode(&reply, frame_limits())
+                            .unwrap()
+                            .unwrap()
+                            .frame;
+                        let data = NotifyGameSetup::decode(f.body, body_limits())
+                            .unwrap()
+                            .game_data
+                            .unwrap();
+                        let platform = data.platform_host_info.unwrap();
+                        assert_eq!(
+                            (
+                                platform.player_id,
+                                platform.user_session_id,
+                                platform.connection_group_id
+                            ),
+                            (Some(13), Some(24), Some(15))
+                        );
+                        assert_eq!(
+                            data.dedicated_server_host_info.unwrap().user_session_id,
+                            platform.user_session_id
+                        );
+                    }
+                    _ => return false,
+                }
+                true
+            },
+        );
+    }
     #[test]
     fn world_identity_roster_host_and_measurements_come_from_owned_inputs() {
         let p = player();

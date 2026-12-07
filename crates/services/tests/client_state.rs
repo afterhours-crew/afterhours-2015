@@ -80,3 +80,49 @@ fn rejects_partial_concatenated_wrong_route_and_header_forms() {
     metadata[5] = 1;
     assert!(reply(&metadata).is_err());
 }
+
+#[path = "../../../tools/specs/steps.rs"]
+mod steps;
+
+// Executes: LOG-UTL-003
+// Spec: LOG-UTL-003
+#[test]
+fn executes_log_utl_003() {
+    let mut answer = Vec::new();
+    steps::run(
+        include_str!("../../../specs/login/client-state-telemetry-text-filter.feature"),
+        "LOG-UTL-003",
+        Vec::<u8>::new,
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "a menu-state report is ready on the local connection") => {
+                    *world = wire(56, BODY);
+                }
+                ("When", "the server accepts the menu-state report") => {
+                    answer = reply(world).unwrap();
+                }
+                (
+                    "Then",
+                    "the acknowledgement matches the request and carries no response body",
+                ) => {
+                    let f = nfs_fire2::decode(&answer, nfs_fire2::Limits::default())
+                        .unwrap()
+                        .unwrap()
+                        .frame;
+                    assert_eq!(
+                        (
+                            f.fields.routing_a,
+                            f.fields.routing_b,
+                            f.fields.correlation,
+                            f.fields.category
+                        ),
+                        (9, 28, 56, 1)
+                    );
+                    assert!(f.body.is_empty() && f.metadata.is_empty());
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

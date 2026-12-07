@@ -173,3 +173,45 @@ fn distinct_sessions_and_commit_ownership() {
     a.abort_write();
     assert!(b.validation_emitted());
 }
+
+// Executes: GM-RDY-002
+// Spec: GM-RDY-002
+#[test]
+fn executes_gm_rdy_002() {
+    let mut out = Vec::new();
+    crate::feature_steps::run(
+        include_str!("../../../../specs/session/connection-validation-and-readiness.feature"),
+        "GM-RDY-002",
+        session,
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "self-mesh validation has not yet been published") => {
+                    assert!(!world.validation_emitted());
+                }
+                ("When", "the player reports the current self-mesh connection") => {
+                    out = world.reply(&query(current(), 51, |_| {})).unwrap();
+                }
+                (
+                    "Then",
+                    "the server sends the connection validation followed by a correlated acknowledgement",
+                ) => {
+                    assert_eq!(out.len(), 2);
+                    assert!(!frame(&out[0], 11, 2).unwrap().body.is_empty());
+                    assert_eq!(frame(&out[1], 29, 1).unwrap().fields.correlation, 51);
+                }
+                (
+                    "Then",
+                    "after publication another self-mesh report receives only an acknowledgement",
+                ) => {
+                    world.commit_after_write().unwrap();
+                    assert!(world.validation_emitted());
+                    let again = world.reply(&query(current(), 52, |_| {})).unwrap();
+                    assert_eq!(again.len(), 1);
+                    assert_eq!(frame(&again[0], 29, 1).unwrap().fields.correlation, 52);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

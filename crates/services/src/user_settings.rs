@@ -796,4 +796,85 @@ mod tests {
             Err(Error::Bounds)
         );
     }
+
+    // Executes: MNU-SET-002
+    // Spec: MNU-SET-002
+    #[test]
+    fn executes_mnu_set_002() {
+        let mut answer = Vec::new();
+        crate::feature_steps::run(
+            include_str!("../../../specs/menu/player-settings.feature"),
+            "MNU-SET-002",
+            || Session::new(PERSONA, content()).unwrap(),
+            |world, keyword, step| {
+                match (keyword, step) {
+                    (
+                        "Given",
+                        "the signed-in driver has existing numeric and floating-point preferences",
+                    ) => {
+                        assert_eq!(world.settings().integers, [(b"music".to_vec(), 1)]);
+                        assert_eq!(world.settings().floats, [(b"volume".to_vec(), 0x3f80_0000)]);
+                    }
+                    (
+                        "When",
+                        "the driver updates one numeric preference, commits it and requests their settings",
+                    ) => {
+                        let write = autolog::UserSettingsUpdateRequest {
+                            blaze_id: Some(PERSONA),
+                            settings_int: Some(autolog::SettingsIntegers(vec![(b"music", 0)])),
+                            ..Default::default()
+                        }
+                        .encode(body_limits())
+                        .unwrap();
+                        world
+                            .reply(&request((2050, 73), 14, &write))
+                            .unwrap()
+                            .unwrap();
+                        assert!(world.commit().unwrap());
+                        let read = autolog::UserSettingsRequest {
+                            blaze_id: Some(PERSONA),
+                            ..Default::default()
+                        }
+                        .encode(body_limits())
+                        .unwrap();
+                        answer = world
+                            .reply(&request((2050, 72), 15, &read))
+                            .unwrap()
+                            .unwrap();
+                    }
+                    (
+                        "Then",
+                        "the response identifies the driver and returns the new preference with the unchanged floating-point setting",
+                    ) => {
+                        let (_, body) = decoded(&answer);
+                        let values =
+                            autolog::UserSettingsResponse::decode(&body, body_limits()).unwrap();
+                        assert_eq!(values.blaze_id, Some(PERSONA));
+                        assert_eq!(values.settings_int.unwrap().0, [(b"music".as_slice(), 0)]);
+                        assert_eq!(
+                            values.settings_flt.unwrap().0,
+                            [(b"volume".as_slice(), 0x3f80_0000)]
+                        );
+                    }
+                    (
+                        "Then",
+                        "loading all string settings still returns the unrelated saved key",
+                    ) => {
+                        let all = world.reply(&request((9, 12), 16, &[])).unwrap().unwrap();
+                        let (_, body) = decoded(&all);
+                        assert_eq!(
+                            util::UserSettingsLoadAllResponse::decode(&body, body_limits())
+                                .unwrap()
+                                .data_map
+                                .unwrap()
+                                .0,
+                            [(b"example_setting".as_slice(), b"7".as_slice())]
+                        );
+                    }
+                    _ => return false,
+                }
+                true
+            },
+        );
+    }
 }

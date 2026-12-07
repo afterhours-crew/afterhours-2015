@@ -484,3 +484,154 @@ fn an_initialized_group_renews_once_for_the_world_game() {
     assert_eq!(s.game_id(), Some(generated(2).game_id));
     assert!(s.renew(generated(3), 777).is_err(), "once per session");
 }
+
+#[path = "../../../tools/specs/steps.rs"]
+mod steps;
+
+// Executes: GM-GRP-001
+// Spec: GM-GRP-001
+#[test]
+fn executes_gm_grp_001() {
+    let mut replies = Vec::new();
+    steps::run(
+        include_str!("../../../specs/session/startup-group.feature"),
+        "GM-GRP-001",
+        || session(10, 1),
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "a signed-in local driver has no initialized group") => {
+                    assert_eq!(world.game_id(), None);
+                    assert!(world.matchmaking_context().is_none());
+                }
+                ("When", "the driver creates a private group") => {
+                    replies = world.response(&create_wire(10, true)).unwrap().unwrap();
+                }
+                (
+                    "Then",
+                    "the setup names that driver as the sole member and administrator of the private group",
+                ) => {
+                    let setup =
+                        NotifyGameSetup::decode(body(&replies[1]), group::body_limits()).unwrap();
+                    let roster = setup.game_roster.unwrap().0;
+                    assert_eq!(roster.len(), 1);
+                    assert_eq!(roster[0].player_id, Some(10));
+                    let group = setup.game_data.unwrap();
+                    assert_eq!(group.admin_player_list.unwrap().0, [10]);
+                    assert!(
+                        group
+                            .game_attribs
+                            .unwrap()
+                            .0
+                            .contains(&(b"Type".as_slice(), b"Private".as_slice()))
+                    );
+                    assert_eq!(group.game_id, Some(generated(1).game_id));
+                }
+                ("When", "the server commits group creation, mesh connection and finalization") => {
+                    world.commit_after_write();
+                    for request in [
+                        mesh(10, generated(1).game_id),
+                        finalize(generated(1).game_id),
+                    ] {
+                        world.response(&request).unwrap().unwrap();
+                        world.commit_after_write();
+                    }
+                }
+                (
+                    "Then",
+                    "matchmaking stays unavailable until the initialization reply is committed",
+                ) => {
+                    assert!(world.matchmaking_context().is_none());
+                    world
+                        .response(&initialize(generated(1).game_id))
+                        .unwrap()
+                        .unwrap();
+                    assert!(world.matchmaking_context().is_none());
+                    world.commit_after_write();
+                }
+                ("Then", "the matchmaking context identifies the same group and driver") => {
+                    let ready = world.matchmaking_context().unwrap();
+                    assert_eq!((ready.group(), ready.persona()), (generated(1).game_id, 10));
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
+// Executes: GM-GRP-002
+// Spec: GM-GRP-002
+#[test]
+fn executes_gm_grp_002() {
+    let mut replies = Vec::new();
+    steps::run(
+        include_str!("../../../specs/session/startup-group.feature"),
+        "GM-GRP-002",
+        || session(10, 1),
+        |world, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the driver has an initialized group associated with a completed world session",
+                ) => {
+                    for request in [
+                        create_wire(10, false),
+                        mesh(10, generated(1).game_id),
+                        finalize(generated(1).game_id),
+                        initialize(generated(1).game_id),
+                    ] {
+                        world.response(&request).unwrap().unwrap();
+                        world.commit_after_write();
+                    }
+                    assert_eq!(world.state(), State::Initialized);
+                }
+                (
+                    "When",
+                    "the server starts group renewal and receives the new create request for that world",
+                ) => {
+                    world.renew(generated(2), 777).unwrap();
+                    assert!(world.matchmaking_context().is_none());
+                    replies = world
+                        .response(&renewal_wire(10, b"777", 11))
+                        .unwrap()
+                        .unwrap();
+                }
+                (
+                    "Then",
+                    "the reply identifies a new group with the same driver as sole member",
+                ) => {
+                    let setup =
+                        NotifyGameSetup::decode(body(&replies[1]), group::body_limits()).unwrap();
+                    let roster = setup.game_roster.unwrap().0;
+                    assert_eq!(roster.len(), 1);
+                    assert_eq!(roster[0].player_id, Some(10));
+                    let group = setup.game_data.unwrap();
+                    assert_eq!(group.game_id, Some(generated(2).game_id));
+                    assert_ne!(group.game_id, Some(generated(1).game_id));
+                    let notified =
+                        CreateGameResponse::decode(body(&replies[0]), group::body_limits())
+                            .unwrap();
+                    assert_eq!(notified.game_id, group.game_id);
+                }
+                (
+                    "Then",
+                    "finishing its initialization makes the new group ready for matchmaking",
+                ) => {
+                    world.commit_after_write();
+                    for request in [
+                        mesh(10, generated(2).game_id),
+                        finalize(generated(2).game_id),
+                        initialize(generated(2).game_id),
+                    ] {
+                        world.response(&request).unwrap().unwrap();
+                        world.commit_after_write();
+                    }
+                    let ready = world.matchmaking_context().unwrap();
+                    assert_eq!((ready.group(), ready.persona()), (generated(2).game_id, 10));
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

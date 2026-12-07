@@ -203,3 +203,102 @@ fn malformed_frames_and_pending_request_cannot_publish_changes() {
     value["strings"] = serde_json::json!([[{"hex":"éé"}, "x"]]);
     assert_eq!(Settings::from_json(&value), Err(Error::Config));
 }
+
+fn read_option() -> Vec<u8> {
+    let body = nfs_protocol::util::UserSettingsLoadRequest {
+        key: Some(b"option"),
+        user_id: Some(0),
+        ..Default::default()
+    }
+    .encode(body_limits())
+    .unwrap();
+    nfs_fire2::encode(
+        nfs_fire2::Frame {
+            fields: nfs_fire2::Fields {
+                routing_a: 9,
+                routing_b: 10,
+                correlation: 6,
+                ..Default::default()
+            },
+            metadata: &[],
+            body: &body,
+        },
+        frame_limits(),
+    )
+    .unwrap()
+}
+
+#[path = "../../../tools/specs/steps.rs"]
+mod steps;
+
+// Executes: MNU-SET-001
+// Spec: MNU-SET-001
+#[test]
+fn executes_mnu_set_001() {
+    let mut loaded = Vec::new();
+    let mut missing = Vec::new();
+    steps::run(
+        include_str!("../../../specs/menu/player-settings.feature"),
+        "MNU-SET-001",
+        Root::new,
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "two local drivers have independent settings stores") => {
+                    assert!(store(world, 1).current().unwrap().strings.is_empty());
+                    assert!(store(world, 2).current().unwrap().strings.is_empty());
+                }
+                (
+                    "When",
+                    "the first driver saves a setting and both drivers open fresh sessions",
+                ) => {
+                    let first = store(world, 1);
+                    let mut session = Session::new(101, first.current().unwrap()).unwrap();
+                    session.reply(&save(b"custom")).unwrap().unwrap();
+                    let next = first.apply(&session.pending().unwrap()).unwrap();
+                    session.refresh(next).unwrap();
+                    for (n, reply) in [(1, &mut loaded), (2, &mut missing)] {
+                        let fresh = store(world, n);
+                        let mut reopened =
+                            Session::new(100 + i64::from(n), fresh.current().unwrap()).unwrap();
+                        *reply = reopened.reply(&read_option()).unwrap().unwrap();
+                    }
+                }
+                ("Then", "reading the key returns the saved value to the first driver") => {
+                    let d = nfs_fire2::decode(&loaded, frame_limits()).unwrap().unwrap();
+                    let v = nfs_protocol::util::UserSettingsResponse::decode(
+                        d.frame.body,
+                        body_limits(),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        (v.key, v.data),
+                        (Some(b"option".as_slice()), Some(b"custom".as_slice()))
+                    );
+                }
+                (
+                    "Then",
+                    "the other driver receives the record-not-found error for the same key",
+                ) => {
+                    let d = nfs_fire2::decode(
+                        &missing,
+                        nfs_fire2::Limits::new(128, nfs_services::ERROR_METADATA_BYTES, 0).unwrap(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                    assert_eq!(d.frame.fields.category, 3);
+                    assert_eq!(
+                        nfs_protocol::metadata::Fire2Metadata::decode(
+                            d.frame.metadata,
+                            body_limits()
+                        )
+                        .unwrap()
+                        .error_code,
+                        Some(nfs_protocol::metadata::UTIL_USS_RECORD_NOT_FOUND)
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

@@ -317,3 +317,76 @@ fn local_deployment_sends_the_observed_kickback_and_snapshot_settings() {
         assert_eq!(value(name), expected, "{name}");
     }
 }
+
+// Executes: LOG-PRE-001
+// Spec: LOG-PRE-001
+#[test]
+fn executes_log_pre_001() {
+    let deployment = profile(2345);
+    let mut pre = None;
+    let mut clock = None;
+    let mut identity_reply = None;
+    crate::feature_steps::run(
+        include_str!("../../../../specs/login/pre-login-configuration.feature"),
+        "LOG-PRE-001",
+        || Session::new(&deployment),
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the connection is new and uses the configured local service") => {
+                    assert!(!world.identity_complete());
+                }
+                (
+                    "When",
+                    "the supported game asks for pre-authentication, a ping and client identity configuration",
+                ) => {
+                    pre = world.response(&preauth(b"local"), 16).unwrap();
+                    world.committed().unwrap();
+                    clock = world.response(&wire(2, &[], 46), 17).unwrap();
+                    world.committed().unwrap();
+                    identity_reply = world.response(&identity(), 18).unwrap();
+                    world.committed().unwrap();
+                }
+                (
+                    "Then",
+                    "the startup reply names the configured local record service and latency endpoint",
+                ) => {
+                    let r = PreAuthResponse::decode(body(pre.as_ref().unwrap()), body_limits())
+                        .unwrap();
+                    let pairs = r.config.unwrap().config.unwrap().0;
+                    assert!(
+                        pairs.contains(&(b"bytevaultHostname".as_slice(), b"127.0.0.1".as_slice()))
+                    );
+                    assert!(pairs.contains(&(b"bytevaultPort".as_slice(), b"2345".as_slice())));
+                    let qos = r.qos_settings.unwrap().ping_site_info_by_alias_map.unwrap();
+                    assert_eq!(
+                        (qos.0[0].1.address, qos.0[0].1.port),
+                        (Some(b"127.0.0.1".as_slice()), Some(2346))
+                    );
+                }
+                (
+                    "Then",
+                    "the ping returns the server time and configuration identifies the local client",
+                ) => {
+                    assert_eq!(
+                        PingResponse::decode(body(clock.as_ref().unwrap()), body_limits())
+                            .unwrap()
+                            .server_time,
+                        Some(17)
+                    );
+                    let values = FetchConfigResponse::decode(
+                        body(identity_reply.as_ref().unwrap()),
+                        body_limits(),
+                    )
+                    .unwrap()
+                    .config
+                    .unwrap()
+                    .0;
+                    assert!(values.contains(&(b"client_id".as_slice(), b"local".as_slice())));
+                    assert!(world.identity_complete());
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

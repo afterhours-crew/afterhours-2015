@@ -505,4 +505,58 @@ mod tests {
         }
         assert!(Config::from_slice(&vec![b' '; 4097]).is_err());
     }
+
+    // Executes: GM-MM-003
+    // Spec: GM-MM-003
+    #[test]
+    fn executes_gm_mm_003() {
+        let mut answer = Vec::new();
+        crate::feature_steps::run(
+            include_str!("../../../specs/session/matchmaking-and-world-setup.feature"),
+            "GM-MM-003",
+            || Session::new(&config(), current()).unwrap(),
+            |world, keyword, step| {
+                match (keyword, step) {
+                    (
+                        "Given",
+                        "the accepted matchmaking session has no published progress update",
+                    ) => {
+                        assert!(!world.published());
+                    }
+                    ("When", "the server emits the progress update for that session") => {
+                        answer = world.emit_after_m1(current()).unwrap().unwrap();
+                    }
+                    (
+                        "Then",
+                        "the progress notification names the accepted matchmaking session, user session and scenario",
+                    ) => {
+                        let f = nfs_fire2::decode(&answer, frame_limits())
+                            .unwrap()
+                            .unwrap()
+                            .frame;
+                        assert_eq!(
+                            (f.fields.routing_a, f.fields.routing_b, f.fields.category),
+                            (4, 12, 2)
+                        );
+                        let msg =
+                            NotifyMatchmakingAsyncStatus::decode(f.body, body_limits()).unwrap();
+                        assert_eq!(
+                            (msg.session_id, msg.user_session_id, msg.scenario_id),
+                            (Some(22), Some(33), Some(44))
+                        );
+                    }
+                    (
+                        "Then",
+                        "after the write is committed a retry sends no duplicate progress notification",
+                    ) => {
+                        world.commit_after_write().unwrap();
+                        assert!(world.published());
+                        assert!(world.emit_after_m1(current()).unwrap().is_none());
+                    }
+                    _ => return false,
+                }
+                true
+            },
+        );
+    }
 }

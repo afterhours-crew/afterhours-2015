@@ -337,3 +337,70 @@ fn configuration_rejects_ambiguous_duplicates_unknown_fields_and_bad_bounds() {
         assert!(catalog.reply(&q, 11).is_ok());
     }
 }
+
+#[path = "../../../tools/specs/steps.rs"]
+mod steps;
+
+// Executes: LOG-CAT-001
+// Spec: LOG-CAT-001
+#[test]
+fn executes_log_cat_001() {
+    let mut answers = Vec::new();
+    steps::run(
+        include_str!("../../../specs/login/startup-catalogs.feature"),
+        "LOG-CAT-001",
+        || Catalog::from_json(&config()).unwrap(),
+        |world, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the server has configured key scopes, disabled features and speed-list types",
+                ) => {
+                    assert_eq!(queries(17).len(), 4);
+                }
+                ("When", "a local persona requests the four startup catalogs") => {
+                    for query in queries(17) {
+                        answers.push(world.reply(&query, 17).unwrap());
+                    }
+                }
+                (
+                    "Then",
+                    "the server returns its key scopes, disabled feature list and empty time-limited feature reply",
+                ) => {
+                    let s = stats::KeyScopes::decode(
+                        response_body(&answers[0], (7, 15)),
+                        catalogs::body_limits(),
+                    )
+                    .unwrap()
+                    .key_scopes_map
+                    .unwrap();
+                    assert_eq!(s.0[0].0, b"ExampleScope");
+                    let off = autolog::KillSwitchResponse::decode(
+                        response_body(&answers[1], (2050, 75)),
+                        catalogs::body_limits(),
+                    )
+                    .unwrap()
+                    .kill_switch_list
+                    .unwrap();
+                    assert_eq!(off.0, [b"example.disabled".as_slice()]);
+                    assert!(response_body(&answers[2], (2050, 78)).is_empty());
+                }
+                (
+                    "Then",
+                    "the speed-list reply contains the configured type and the requesting persona",
+                ) => {
+                    let data = speedlist::SpeedListTypeResponse::decode(
+                        response_body(&answers[3], (2055, 1)),
+                        catalogs::body_limits(),
+                    )
+                    .unwrap();
+                    assert_eq!(data.blaze_id, Some(17));
+                    let kinds = data.speed_list_types.unwrap();
+                    assert_eq!(kinds.0[0].0, u32::MAX);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

@@ -466,4 +466,46 @@ mod tests {
         );
         assert_eq!(b.reply(&[1, 2, 3], PERSONA), Err(Error::IneligibleFrame));
     }
+
+    // Executes: LOG-SOC-005
+    // Spec: LOG-SOC-005
+    #[test]
+    fn executes_log_soc_005() {
+        let mut answer = Vec::new();
+        crate::feature_steps::run(
+            include_str!("../../../specs/login/friends-recommendations-news.feature"),
+            "LOG-SOC-005",
+            Recommendations::new,
+            |world, keyword, step| {
+                match (keyword, step) {
+                    ("Given", "the local connection has no recommended speed-wall entries") => {
+                        assert!(world.speed_walls().is_empty());
+                    }
+                    ("When", "the signed-in driver requests the local recommendations") => {
+                        answer = world.reply(&query(173, PERSONA), PERSONA).unwrap();
+                    }
+                    (
+                        "Then",
+                        "the response contains the empty recommendation collections for that request",
+                    ) => {
+                        let f = nfs_fire2::decode(&answer, nfs_fire2::Limits::default())
+                            .unwrap()
+                            .unwrap()
+                            .frame;
+                        assert_eq!(
+                            f.fields,
+                            Fields {
+                                category: 1,
+                                ..fields(173)
+                            }
+                        );
+                        assert_eq!(f.body, SpeedWalls::empty().encode_response().unwrap());
+                        assert_eq!(f.body.len(), 15);
+                    }
+                    _ => return false,
+                }
+                true
+            },
+        );
+    }
 }

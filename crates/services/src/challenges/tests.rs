@@ -338,3 +338,63 @@ fn atomic_updates_retries_isolation_and_sqlite_restart() {
     }
     std::fs::remove_dir_all(path).unwrap();
 }
+
+// Executes: MNU-CHL-001
+// Spec: MNU-CHL-001
+#[test]
+fn executes_mnu_chl_001() {
+    let owner = AccountId::from_owned_config([1; 16]).unwrap();
+    let mut original = None;
+    let mut replies = Vec::new();
+    crate::feature_steps::run(
+        include_str!("../../../../specs/menu/daily-challenges.feature"),
+        "MNU-CHL-001",
+        MemoryRepository::default,
+        |world, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the driver has saved challenge progress for two different days") => {
+                    let base = initialize(world, owner);
+                    world
+                        .apply(
+                            owner,
+                            &Batch {
+                                id: 14,
+                                expected_generation: base.generation,
+                                ops: populated().operations().unwrap(),
+                            },
+                            Timestamp(2),
+                        )
+                        .unwrap();
+                    original = Some(world.snapshot(owner).unwrap());
+                }
+                ("When", "the driver reads the daily challenge for each configured period") => {
+                    for day in [7, 8] {
+                        let mut config = content();
+                        config["day_id"] = json!(day);
+                        let catalog = Catalog::from_json(&config).unwrap();
+                        let current =
+                            Current::from_snapshot(&world.snapshot(owner).unwrap()).unwrap();
+                        replies.push(current.reply(&catalog, &query(123, 0, false), 123).unwrap());
+                    }
+                }
+                (
+                    "Then",
+                    "each reply contains its own period’s progress and obtained reward flag",
+                ) => {
+                    for (i, reply) in replies.iter().enumerate() {
+                        let data = response(reply);
+                        let p = &data.progress.unwrap().0[0];
+                        assert_eq!(p.current_count_one, Some(if i == 0 { 3 } else { 1 }));
+                        assert_eq!(p.complete, Some(i == 0));
+                        assert_eq!(data.awards.unwrap().0[0].1[0].obtained, Some(i == 0));
+                    }
+                }
+                ("Then", "the reads leave the saved history and inventory unchanged") => {
+                    assert_eq!(world.snapshot(owner).unwrap(), *original.as_ref().unwrap());
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

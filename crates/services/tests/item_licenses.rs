@@ -263,3 +263,63 @@ fn known_vocabulary_accepts_subsets_and_reordering_without_grants() {
     v["licenses"][1] = v["licenses"][0].clone();
     assert_eq!(Content::from_json(&v), Err(ContentError::Invalid));
 }
+
+#[path = "../../../tools/specs/steps.rs"]
+mod steps;
+
+// Executes: LOG-ENT-002
+// Spec: LOG-ENT-002
+#[test]
+fn executes_log_ent_002() {
+    let mut replies = Vec::new();
+    steps::run(
+        include_str!("../../../specs/login/entitlements-and-licences.feature"),
+        "LOG-ENT-002",
+        || Content::from_json(&document()).unwrap(),
+        |world, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the server has a configured game item system and licence declaration",
+                ) => {
+                    assert_eq!(world.item_system(), "Items/GameItemSystem");
+                    assert_eq!(world.licenses().len(), LICENSES.len());
+                }
+                ("When", "the game submits that declaration twice") => {
+                    let request = declaration(b"Items/GameItemSystem", LICENSES, 20);
+                    for _ in 0..2 {
+                        replies.push(world.reply(&request).unwrap());
+                    }
+                }
+                ("Then", "both replies acknowledge the request without awarding items") => {
+                    assert_eq!(replies.len(), 2);
+                    assert_eq!(replies[0], replies[1]);
+                    for reply in &replies {
+                        let frame = nfs_fire2::decode(reply, frame_limits())
+                            .unwrap()
+                            .unwrap()
+                            .frame;
+                        assert_eq!(
+                            (
+                                frame.fields.routing_a,
+                                frame.fields.routing_b,
+                                frame.fields.category,
+                                frame.fields.correlation
+                            ),
+                            (2052, 19, 1, 20)
+                        );
+                        assert!(frame.body.is_empty() && frame.metadata.is_empty());
+                    }
+                }
+                ("Then", "a declaration with a missing licence is refused") => {
+                    assert_eq!(
+                        world.reply(&declaration(b"Items/GameItemSystem", &LICENSES[..1], 21)),
+                        Err(Error::Unsupported)
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

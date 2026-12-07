@@ -281,4 +281,60 @@ mod tests {
         assert_eq!(s.reply(current(), u32::MAX), Err(Error::Encode));
         assert_eq!(s.commit_after_write(), Err(Error::Closed));
     }
+
+    // Executes: GM-MM-001
+    // Spec: GM-MM-001
+    #[test]
+    fn executes_gm_mm_001() {
+        let mut response = Vec::new();
+        crate::feature_steps::run(
+            include_str!("../../../specs/session/matchmaking-and-world-setup.feature"),
+            "GM-MM-001",
+            session,
+            |world, keyword, step| {
+                match (keyword, step) {
+                    (
+                        "Given",
+                        "the signed-in driver has been admitted to a group for the selected matchmaking scenario",
+                    ) => {
+                        assert!(!world.published());
+                        assert_eq!(current().persona, 11);
+                    }
+                    ("When", "the group requests matchmaking for the local world") => {
+                        response = world.reply(current(), 45).unwrap();
+                    }
+                    (
+                        "Then",
+                        "the response identifies the allocated matchmaking session and external session name",
+                    ) => {
+                        let f = nfs_fire2::decode(&response, frame_limits())
+                            .unwrap()
+                            .unwrap()
+                            .frame;
+                        assert_eq!(
+                            (f.fields.routing_a, f.fields.routing_b, f.fields.correlation),
+                            (4, 13, 45)
+                        );
+                        let r = StartMatchmakingResponse::decode(f.body, body_limits()).unwrap();
+                        assert_eq!(r.session_id, Some(allocation().session_id));
+                        assert_eq!(
+                            r.external_session_name,
+                            Some(allocation().external_session_name.as_slice())
+                        );
+                    }
+                    (
+                        "Then",
+                        "after the acknowledgement is committed a retry uses the same allocation",
+                    ) => {
+                        world.commit_after_write().unwrap();
+                        assert!(world.published());
+                        let retry = world.reply(current(), 45).unwrap();
+                        assert_eq!(retry, response);
+                    }
+                    _ => return false,
+                }
+                true
+            },
+        );
+    }
 }
