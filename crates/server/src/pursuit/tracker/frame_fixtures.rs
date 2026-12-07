@@ -395,3 +395,40 @@ fn drag_ep3s_wrong_way_at_79_8_turns_on_one_receipt_the_relays_bound() {
     // sighting's): the only other row, with or without the receipt.
     assert_eq!(extra.len(), 1, "{extra:?}");
 }
+
+/// Outlaw 01 stage: between these relays both possible arrival walks for
+/// revision 392287 preserve the recorded client motion and the host's
+/// published revisions. The later one keeps the wrong-way episode alive
+/// long enough for the fine at +115.394.
+#[test]
+fn drag_stage_wrong_way_repeat_depends_on_when_the_racer_report_arrives() {
+    let (Some(game), Some(poses), Some(fixtures)) = (
+        nfs_content::installed_fixture::game_dir(),
+        poses_dir(),
+        std::env::var_os("AFTERHOURS_POLICE_FIXTURES").map(std::path::PathBuf::from),
+    ) else {
+        return;
+    };
+    let mut index =
+        nfs_content::assets::AssetIndex::open(&game, &nfs_content::Options::default()).unwrap();
+    let network = index.road_network().unwrap();
+    let name = "drag-ep4";
+    let (client, relays) = racer_revisions(&poses, name);
+    let send = 1_579_530;
+    assert!(client.contains(&(send, 392287)));
+    let (earlier, later) = (1_579_587, 1_579_688);
+    assert!(
+        relays
+            .windows(2)
+            .any(|p| p == [(earlier, 392284), (later, 392289)])
+    );
+    let frames = host_frames(&[earlier, later], later as f64, later as f64);
+    assert_eq!(frames.len(), 3);
+    let dirs = (poses.as_path(), fixtures.as_path());
+    let fixture = "drag-ep4-escape";
+    let (mut missed, extra) = episode_rows(&network, dirs, name, fixture, &[(send, frames[0])]);
+    assert!(near(&missed, 12, 115.394), "{missed:?}");
+    missed.retain(|&(action, t)| !(action == 12 && (t - 115.394).abs() < 0.001));
+    let alternative = episode_rows(&network, dirs, name, fixture, &[(send, frames[1])]);
+    assert_eq!(alternative, (missed, extra));
+}
