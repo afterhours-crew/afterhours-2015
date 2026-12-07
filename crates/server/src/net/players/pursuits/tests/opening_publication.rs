@@ -5,9 +5,53 @@
 use super::*;
 use nfs_world::{frame, participants::HostRpc, replication::entity, session::testing::host_frames};
 
+const FEATURE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../specs/police/opening-fine-total.feature"
+));
+
+// Executes: PUR-FIN-OPEN-001
+// Spec: PUR-FIN-OPEN-001
+#[test]
+fn executes_pur_fin_open_001() {
+    crate::feature_steps::example(
+        FEATURE,
+        "PUR-FIN-OPEN-001",
+        &[
+            "Given the driver owes $150 for hitting a police car",
+            "When the driver ignores the police before the server announces the pursuit",
+            "Then the announcement shows an active chase and a total fine of $500",
+            "Then the $350 charge for ignoring the police appears only once",
+        ],
+        || check_openings(&[(false, false)]),
+    );
+}
+
+// Executes: PUR-FIN-OPEN-002
+// Spec: PUR-FIN-OPEN-002
+#[test]
+fn executes_pur_fin_open_002() {
+    crate::feature_steps::example(
+        FEATURE,
+        "PUR-FIN-OPEN-002",
+        &[
+            "Given the driver owes $150 for hitting a police car",
+            "When the server announces the pursuit while the driver can still pull over",
+            "Then the opening total is $150",
+            "When the driver ignores the police and the chase becomes active",
+            "Then the driver receives one additional charge of $350, bringing the total to $500",
+        ],
+        || check_openings(&[(true, false)]),
+    );
+}
+
 #[test]
 fn the_first_pursuit_snapshot_includes_only_charges_made_before_publication() {
-    for (published, barrier) in [(true, false), (false, false), (false, true)] {
+    check_openings(&[(true, false), (false, false), (false, true)]);
+}
+
+fn check_openings(cases: &[(bool, bool)]) {
+    for &(published, barrier) in cases {
         let (mut driver, _, pursued, cops) = hosted(1);
         let (mut host, client, mut clock) =
             crate::net::players::test_wire::session_with_world_and_client(&driver);
