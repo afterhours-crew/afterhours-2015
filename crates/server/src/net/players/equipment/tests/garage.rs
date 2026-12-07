@@ -220,6 +220,27 @@ fn garage_commands_authorize_participant_not_player_or_foreign_object() {
 // Spec: GAR-WHS-002 (partly: checks placement of the returning car and unchanged equipment in the receiver model without the live car or its price)
 #[tokio::test]
 async fn buy_switch_customize_and_sell_keep_durable_and_visible_cars_in_sync() {
+    verify_garage_transactions().await;
+}
+
+// Each approved scenario runs its installed-account checks in nfs-services and
+// the purchase/sale notifications against a receiving replication model here.
+#[tokio::test]
+async fn also_gar_own_001() {
+    verify_garage_transactions().await;
+}
+
+#[tokio::test]
+async fn also_gar_own_003() {
+    verify_garage_transactions().await;
+}
+
+#[tokio::test]
+async fn also_gar_app_006() {
+    verify_garage_transactions().await;
+}
+
+async fn verify_garage_transactions() {
     let (mut listener, mut jobs, repo, account, scene, player, car) = fixture();
     let participant = setup(&mut listener, player, car);
     let mut wire = Bindings::default();

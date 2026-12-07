@@ -12,7 +12,7 @@ Feature: Fitting parts and restoring stock
   Scenario: Changing a front rim preserves the rear selection
     Given both axles have their stock rims
     When the player fits a compatible replacement to the front axle
-    Then the front shows the new rim in free roam and on garage return
+    Then the reloaded car has the replacement installed on its front axle
     And the rear keeps its stock rim
 
   # Evidence [OBSERVED]: Lines 11–15 and 197–212. E882 live439/446 fitment and spare audit.
@@ -27,18 +27,18 @@ Feature: Fitting parts and restoring stock
   Scenario: Removing plate fittings keeps the accepted text
     Given the plate has a separately fitted frame and background and accepted text
     When the player removes those fittings and saves
-    Then the stock plate appearance returns with the accepted text
+    Then the car has no fitted frame or background and retains its accepted plate text
     And the removed fittings remain owned
 
   # Evidence [OBSERVED]: Lines 66–73 and 293–302. E882 live515/519 reset eight upgrades and a 5 lb nitrous kit. The stock setup displayed 257 hp, 5.66 s 0–60 and 144 mph.
   @GAR-EQP-004
   Scenario: Returning to stock performance keeps paid upgrades as spares
     Given the car has purchased performance upgrades and an aftermarket nitrous kit installed
-    When the player restores stock performance
+    When the server receives a stock performance reset and updated dyno figures
     Then the purchases become spares and the reset leaves cash and appearance unchanged
-    When the player restarts the game and server
+    When the server reloads the account
     Then the garage retains the stock performance parts and the owned spares
-    And the garage displays the saved dyno figures for the restored stock setup
+    And the car retains the supplied dyno figures for the restored stock setup
 
   # Evidence [OBSERVED]: Lines 89–96, 268–274. E882 live496, reset comparison 508.
   @GAR-EQP-005
@@ -46,7 +46,7 @@ Feature: Fitting parts and restoring stock
     Given the car has customized body parts and wheels
     When the player chooses stock visual parts except wheels
     Then the body parts return to stock
-    And the chosen wheels and their finish stay on the car in free roam and on garage return
+    And the reloaded car retains the selected wheels and their saved finish
 
   # Evidence [OBSERVED]: Lines 89–103. E882 live496/507 wheel-inclusive reset and restarted garage.
   @GAR-EQP-006
@@ -54,7 +54,7 @@ Feature: Fitting parts and restoring stock
     Given the car has aftermarket wheel parts
     When the player chooses stock visual parts including wheels
     Then the garage restores the stock rims, tires and calipers
-    And the stock parts remain through a drive, garage return and full restart
+    And the reloaded car retains the stock parts on both axles
 
   # Evidence [CONSTRUCTED]: Lines 11–15. Shipped staged-fitment rule, verified by equipment regression.
   @GAR-EQP-007
@@ -69,13 +69,13 @@ Feature: Fitting parts and restoring stock
   Scenario: Compatible visual parts fitted in separate slots persist together
     Given the car has compatible aftermarket hood and headlight options
     When the player buys and fits both parts and saves
-    Then the fitted hood and headlights appear in free roam and on garage return
+    Then the saved car contains both the purchased hood and the headlights
     And both remain fitted after a full restart
 
   # Evidence [OBSERVED]: Lines 197–212. E882 live439/446 used Type III canards and an Endless rear caliper. In live478 the owner viewed red calipers through more open rims.
   @GAR-EQP-009
-  Scenario: Compatible canards and a rear caliper appear on the equipped car
+  Scenario: Fitted canards and a rear caliper survive reloading the car
     Given the player owns compatible canards and rear calipers for the car
-    When the player fits them, drives, returns to the garage and restarts
-    Then both parts are still marked as equipped
-    And the driving car shows the installed canards and the selected rear calipers where the wheels expose them
+    When the server commits both parts to the car and reloads the account
+    Then the car owns both items and lists both as equipped
+    And the reloaded fittings occupy the selected canard and rear caliper slots

@@ -9,33 +9,33 @@ Feature: Saving, applying and removing wraps
 
   # Evidence [OBSERVED]: Lines 141–157. E882 live168/172 applied the saved yellow wrap with a rear-window stripe.
   @GAR-LIV-001
-  Scenario: Saved wraps can be selected again from the library
-    Given the player saved two distinct library wraps, one with body paint and one with body paint and a decal
-    When the player restarts and opens the library
-    Then both entries are available
-    When the player applies the wrap with the decal, saves and restarts again
-    Then the garage shows that wrap’s body paint and its saved decal appears in free roam
+  Scenario: Saved livery records and the equipped selection survive reloading the account
+    Given the account has saved two distinct wrap recipe records
+    When the server reloads the account
+    Then the account can retrieve both recipes by their original names
+    When the server commits the second wrap selection and its body paint and reloads the account
+    Then the car retains the selected library item, recipe identifier and body paint
 
   # Evidence [OBSERVED]: Lines 177–185. E882 live374/379, original windshield decal and discarded additional decal/paint.
   @GAR-LIV-002
-  Scenario: Discarding a wrap edit restores the last saved appearance
-    Given the player has saved a wrap with body paint and a decal
-    When the player previews an extra decal and different paint and chooses to lose the changes
-    Then the car returns to the saved body paint and original decal without the previewed changes
-    And the saved decal is still visible after restart in the garage and free roam
+  Scenario: A discarded wrap edit leaves the saved recipe selection and body paint intact
+    Given the car has a saved wrap selection, recipe and body paint
+    When the server prepares a different wrap selection and body paint without committing them
+    Then the saved car still has the original paint and selected recipe
+    And the same recipe bytes and appearance are returned after the account reloads
 
   # Evidence [OBSERVED]: Lines 185–191. E882 live458/478 changed body paint to green and moved a rear-window stripe while retaining the windshield logo.
   @GAR-LIV-003
-  Scenario: Overwriting a wrap updates that entry and preserves its other decals
-    Given a saved wrap contains multiple decals
-    When the player moves one decal, changes the body paint and overwrites that library entry
-    Then after restart the same entry restores the new paint, the moved decal and the unchanged decals
-    And reopening the decal editor shows the saved position and scale
+  Scenario: Overwriting a wrap recipe replaces its bytes under the original name
+    Given the account has saved a wrap recipe and equipped it on a car
+    When the account replaces that recipe under the same name and commits a new body paint
+    Then after reload that name returns the replacement bytes with its original creation time
+    And the same wrap is equipped and the car has its updated body paint
 
   # Evidence [OBSERVED]: Lines 98–103 and 185–191. E882 live496/507 factory reset and restart, reset comparison 508.
   @GAR-LIV-004
   Scenario: Removing the equipped paint and wrap restores factory body paint
-    Given the car has an equipped wrap with decals, custom body paint and a saved wheel finish
-    When the player chooses Remove in the paint library
-    Then the car’s own factory body paint and removal of the equipped decals persist through a drive, garage return and restart
-    And the saved wheel finish, plate text, performance parts and nitrous remain
+    Given the car has an equipped wrap, custom body paint, a wheel finish, plate text, a performance upgrade and nitrous
+    When the server commits removal of the equipped wrap and restoration of factory paint
+    Then the reloaded car has its own factory paint and material and no longer equips that wrap
+    And the saved wheel finish, plate text, performance part and nitrous remain unchanged

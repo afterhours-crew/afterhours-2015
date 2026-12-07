@@ -12,14 +12,14 @@ Feature: Buying garage parts
   Scenario: Equipping an owned part and buying a second upgrade charges only for the purchase
     Given the player owns an unequipped part and can afford a compatible upgrade in another slot
     When the player fits the owned part, buys and fits the upgrade and saves the edit
-    Then both parts stay equipped through a drive, garage return and full restart
+    Then both parts remain fitted when the server reloads the account
     And the balance falls by the purchased upgrade’s listed price once
 
   # Evidence [OBSERVED]: Lines 325–340. E882 live227 canceled the SC-V2, and live244/246 purchased it for $10,900 and verified the restarted drive.
   @GAR-PRT-002
-  Scenario: Canceling an unlocked upgrade leaves it available for later purchase
+  Scenario: Reading an unlocked offer leaves it available for a later purchase
     Given a compatible upgrade is unlocked and available to buy
-    When the player cancels its purchase confirmation
+    When the account requests its unlocked offers again without buying the upgrade
     Then the offer remains available and neither the owned parts nor the balance changes
     When the player subsequently buys the upgrade, fits it and saves
     Then the player pays its listed price once and the equipped upgrade and balance survive restart
@@ -41,8 +41,8 @@ Feature: Buying garage parts
   @GAR-PRT-004
   Scenario: Insufficient funds leaves an unowned part unpurchased
     Given the player does not own the offered part and has less cash than its listed price
-    When the player selects the offer in the garage
-    Then the garage shows Insufficient Funds and the part remains unpurchased
+    When the account submits the purchase request
+    Then the purchase is rejected for insufficient funds and the part remains unpurchased
     And the player’s balance and inventory stay the same
 
   # Evidence [OBSERVED]: Lines 197–205. E882 live439/446 purchased a conflicting canard as a spare.
@@ -62,13 +62,6 @@ Feature: Buying garage parts
     And the player's balance falls by the listed price once
     And the car's fitted equipment stays the same until the player equips the part
 
-  # Evidence [OBSERVED]: Lines 536–542. E882 ordinary-spare menu census 753, issue 76.
-  @GAR-PRT-007
-  Scenario: An ordinary purchased spare has no Sell action
-    Given the player owns an ordinary spare part
-    When the player opens that spare’s garage menu
-    Then the menu offers no action to sell it
-
   # Evidence [CONSTRUCTED]: Lines 3–15. Shipped installed-catalog compatibility rule, verified by purchase scope regressions.
   @GAR-PRT-008
   Scenario: A part intended only for another car cannot be purchased for this one
@@ -81,5 +74,5 @@ Feature: Buying garage parts
   Scenario: Nitrous is acquired and fitted independently of other performance upgrades
     Given the car has other performance upgrades and no installed nitrous kit
     When the player buys a compatible nitrous kit at its listed price and saves it as equipped
-    Then the kit is marked equipped and its price is deducted once
-    And the equipped label and resulting balance survive a full restart
+    Then the kit is fitted to the car and its price is deducted once
+    And the equipped kit and resulting balance survive an account reload

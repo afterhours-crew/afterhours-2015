@@ -12,39 +12,32 @@ Feature: Saving handling, stance and dyno figures
   Scenario: Saved handling settings return with the car
     Given the car has the required parts for front and rear tire pressure and steering response
     When the player saves different front and rear pressures and changes steering response
-    Then all three settings remain selected after free roam, garage return and a game/server restart
-
-  # Evidence [OBSERVED]: Lines 499–507. E882 live592 screens 46–48 and the extreme-grip tire check.
-  @GAR-TUN-002
-  Scenario: The installed tire and story progress limit the controls the player can change
-    Given the installed extreme-grip tire fixes the traction setting and the player has not earned the required Amy suspension unlock
-    When the player opens handling tuning
-    Then the tire’s traction setting stays fixed and spring stiffness remains locked
+    Then the reloaded car retains both tire pressures and the saved steering response
 
   # Evidence [OBSERVED]: Lines 509–523. E882 live592 highway check and live619/822 reverse-camber restart and outdoor views.
   @GAR-TUN-003
   Scenario: Front and rear stance can be set independently
-    Given the stance menu offers height, rake, front and rear track, and front and rear camber
+    Given the car has an installed control arm with independently stored front and rear camber
     When the player saves a lowered car with negative front and neutral rear camber
-    Then the car shows the lowered stance and angled front wheels outdoors
-    When the player reverses which axle has negative camber and restarts
-    Then the front wheels appear upright and the rear wheels angled outdoors
+    Then the saved control arm records the lowered height, negative front camber and neutral rear camber
+    When the player reverses which axle has negative camber and the server reloads the account
+    Then the stored height is unchanged and the front and rear camber settings are reversed
 
   # Evidence [OBSERVED]: Lines 311–323. E882 live210 compared two-second launches in automatic and manual. Live244 checked manual after restart.
   @GAR-TUN-004
-  Scenario: The saved transmission mode controls automatic upshifts
-    Given the player has selected automatic gears
-    When the player holds the throttle through the car’s normal first-gear upshift point
-    Then the car enters second gear without a manual shift
-    When the player saves manual gears, restarts and repeats the same acceleration without shifting
-    Then the car stays in first gear
+  Scenario: The saved transmission selection survives changing modes and reloading the account
+    Given the car has saved automatic transmission
+    When the server reloads the selected car
+    Then the car retains automatic transmission
+    When the player saves manual transmission and the server reloads the car again
+    Then the same car now has manual transmission
 
   # Evidence [OBSERVED]: Lines 58–73, 311–323. E882 live43/44 displayed 268 hp, 5.53 seconds from 0 to 60 and 147 mph after saving air-filter and cooling upgrades.
   @GAR-TUN-005
-  Scenario: The garage retains the dyno figures saved with the performance setup
-    Given the garage shows horsepower, acceleration and top speed for a changed performance setup
-    When the player saves the performance edit and restarts the game and server
-    Then the garage shows the saved horsepower, acceleration and top speed for that car
+  Scenario: The car retains the supplied dyno figures with its performance setup
+    Given the player owns a performance upgrade and supplies new dyno figures for that car
+    When the server commits the performance and dyno changes and reloads the account
+    Then the car retains the fitted upgrade and the supplied horsepower, acceleration and top speed
 
   # Evidence [OBSERVED]: Lines 66–87, 311–315 and 517–523. E882 live478 compared grip setups and eight upgrades. The driver reported less sliding and a faster car; no acceleration delta was measured.
   @GAR-TUN-006

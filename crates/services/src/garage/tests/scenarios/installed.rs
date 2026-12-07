@@ -3,6 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::*;
+
+mod observed;
 use crate::{equipment, item_content::ItemContent, persistent::key, purchase};
 use nfs_storage::tables::{Table, Value};
 use nfs_world_core::items::{self, Guid, HandlingChanges};
