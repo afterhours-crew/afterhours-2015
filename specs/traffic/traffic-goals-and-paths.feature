@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 d11e0c11294166bc
 
 Feature: Traffic road goals
 

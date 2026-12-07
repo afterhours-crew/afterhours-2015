@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 5b1e55219da0ad93
 
 Feature: Start racing after the intro and countdown
 

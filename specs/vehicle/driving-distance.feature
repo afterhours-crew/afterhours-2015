@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 814609df77c1e844
 
 Feature: The driver’s saved odometer
 

@@ -1,20 +1,20 @@
 # Review of previously verified behaviour
 
-Open the [local spec reviewer](README.md#read-and-approve-locally) to read these files in order, starting with [buying, selecting and selling cars](garage/buying-selecting-selling-cars.feature). Review the rule that must hold for the player. The evidence records the specific releases, test cases and player observations that informed the draft. You can approve the displayed version in the tool or name the exact file in chat.
+The owner approved these previously verified features on 2026-12-07. Open the [local spec reviewer](README.md#read-and-approve-locally) to read the rules, starting with [buying, selecting and selling cars](garage/buying-selecting-selling-cars.feature). The evidence notes record the releases, test cases or player observations behind each rule.
 
 ## Garage and garage purchases
 
-| What to review | Drafts |
+| What to review | Specs |
 | --- | --- |
 | Buying, switching, selling and storing cars | [Garage slots and ownership](garage/buying-selecting-selling-cars.feature) · [Warehouse](garage/warehouse.feature) |
 | What a purchase charges and which part ends up on the car | [Buying parts](garage/buying-parts.feature) · [Equipping parts and restoring stock](garage/equipping-parts.feature) |
 | What the player sees after editing, returning and restarting | [Paint, plates, tint and rims](garage/paint-plate-tint-rims.feature) · [Body kits](garage/body-kits.feature) · [Wraps](garage/wraps.feature) · [Tuning, stance and dyno](garage/tuning-stance-dyno.feature) |
 
-The tagged car-ownership and garage-upgrade guides carry the October garage runs forward from server v0.3.0 through v0.5.0. They distinguish actual purchases and restarts from catalog comparisons across the available models. The garage drafts cite the tagged guide sections and individual successful or failed runs.
+The tagged car-ownership and garage-upgrade guides carry the October garage runs forward from server v0.3.0 through v0.5.0. They distinguish actual purchases and restarts from catalog comparisons across the available models. The garage specs cite the tagged guide sections and individual successful or failed runs.
 
 ## A drive out of the garage
 
-| What to review | Drafts |
+| What to review | Specs |
 | --- | --- |
 | Opening the saved garage and taking the same car out and back | [Saved garage](garage/garage-scene.feature) · [Exit Garage](garage/garage-exit.feature) · [Roll-out and driving HUD](garage/exit-teleport-and-arrive.feature) · [Entrance prompt](garage/spawn-points-and-entrance-prompt.feature) · [PageDown return](garage/return-to-garage.feature) |
 | What the driver sees and can do on the road | [Car movement](vehicle/driving-movement.feature) · [Own-car minimap marker](freeroam/world-activation.feature) · [Nitrous](vehicle/nitrous.feature) · [Crash recovery](vehicle/crash-and-reset.feature) |
@@ -26,7 +26,7 @@ E866–E870 cover ordinary garage trips. E1136 and E1137 are later music playtes
 
 ## Starting, saving and completing the early story
 
-| What to review | Drafts |
+| What to review | Specs |
 | --- | --- |
 | Offline startup on a previously activated Windows installation | [Project launcher and splash](lsx/launcher-session.feature) · [Local sign-in and return to the saved garage](login/login-and-post-login.feature) |
 | Whose save changes, how to recover it and what survives a restart | [Account reuse and isolation](saves/local-account.feature) · [Save protection and backup](saves/save-safety.feature) · [Restart with earned progress](saves/restart-keeps-everything.feature) · [Operator cash and REP](economy/operator-cash-and-rep.feature) |
@@ -39,7 +39,7 @@ The v0.5.0 tester account started after the prologue with test resources. The la
 
 ## Launcher and hosting
 
-| What to review | Drafts |
+| What to review | Specs |
 | --- | --- |
 | Installation, first run, commands and normal exit | [Windows bundle](launcher/single-file-bundle.feature) · [Preflight and setup](launcher/preflight-and-setup.feature) · [Commands and exit codes](launcher/commands-and-exit-codes.feature) · [Local session readiness](launcher/routing-the-game.feature) · [Session supervision and recovery](launcher/session-supervision.feature) |
 | Selecting the correct server, driver and world | [Session API](launcher/session-api.feature) · [Profiles and session history](launcher/profile-story-view-sessions.feature) · [Live map](launcher/live-map.feature) · [Playing through a relay](launcher/server-on-another-pc.feature) |

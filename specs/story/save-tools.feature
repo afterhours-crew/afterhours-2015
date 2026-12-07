@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 47e3452b528ae45d
 
 Feature: Skip the prologue or explicitly restart the career
 

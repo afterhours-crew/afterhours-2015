@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 94a3583069a382c4
 
 Feature: Startup catalogs
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 734a3e94c7453608
 
 Feature: Populate the event grid with the event’s opponents
 

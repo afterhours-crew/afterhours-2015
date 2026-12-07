@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 94d2f5bec3dfd8be
 
 Feature: Playing on the local server selected by the terminal launcher
 

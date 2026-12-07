@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 6661aa18facba4f5
 
 Feature: Store and retrieve each driver's uploaded records
 

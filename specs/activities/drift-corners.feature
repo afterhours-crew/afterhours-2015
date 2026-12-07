@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 1216f8e183517f7a
 
 Feature: Drift corner results
 

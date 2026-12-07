@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 16e369a0ff4dd8b9
 
 Feature: Completing a world file transfer
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 3a558301242f0c11
 
 Feature: Pre-login configuration
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 fadbcbec65346d38
 
 Feature: Traffic delivery order and removal
 

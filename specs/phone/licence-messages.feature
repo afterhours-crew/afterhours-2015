@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 54b808c7f477513d
 
 Feature: Pre-order licence messages in the Underground inbox
 

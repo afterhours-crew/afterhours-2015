@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 bc5b176d51c42080
 
 Feature: Measure latency on the advertised service
 

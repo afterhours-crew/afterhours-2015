@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 3455422c61299d5f
 
 Feature: Keep the starter car the player chose
 

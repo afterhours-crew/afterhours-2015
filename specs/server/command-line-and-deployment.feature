@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 51f07a4b788bc9df
 
 Feature: Starting a local server deployment
 

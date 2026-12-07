@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 a45fe16f5af894e1
 
 Feature: Driving and customization time measured by the server
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 acfd7d2849c736af
 
 Feature: AllDrive matchmaking and world setup
 

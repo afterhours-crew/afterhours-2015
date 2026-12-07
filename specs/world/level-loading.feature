@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 15314a78122e069b
 
 Feature: Load world scenes in the installation's order
 

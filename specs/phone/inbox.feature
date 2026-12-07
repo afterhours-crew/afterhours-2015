@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 6488e6b069da092e
 
 Feature: Deliver and restore the driver's phone inboxes
 

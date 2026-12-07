@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 e459966067d49f1a
 
 Feature: Prepare the server from the installed game
 

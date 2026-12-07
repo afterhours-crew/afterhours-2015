@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 c0205e394d881d29
 
 Feature: Serve the returning local driver's saved identity and garage
 

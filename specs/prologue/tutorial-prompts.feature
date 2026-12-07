@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 4de8a1cec65605d4
 
 Feature: Offer tutorial prompts to the eligible driver
 

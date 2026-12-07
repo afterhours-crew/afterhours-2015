@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 cc69212e825efd0b
 # OBSERVED identifies a recorded player run. Release references identify the release history of that behavior.
 
 Feature: The garage roll-out and handover to the driving view

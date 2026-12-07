@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 8fcbff98c78f0527
 
 Feature: Vehicle audio state sent by the server
 

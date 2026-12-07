@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 36db69759d69dfbe
 
 Feature: Receiving client world reports
 

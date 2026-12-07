@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 9ce9ea3f317a8eb1
 
 Feature: Starting the Windows terminal bundle
 

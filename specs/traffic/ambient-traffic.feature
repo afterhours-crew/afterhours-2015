@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 b19439b19d2afe6a
 # OBSERVED identifies a recorded player run. Release references identify the release history of that behavior.
 
 Feature: Meeting ordinary traffic in free roam

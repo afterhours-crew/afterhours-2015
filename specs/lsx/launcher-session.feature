@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 0edb8a2fc1432cdf
 
 Feature: Provide the configured local launcher session at game startup
 

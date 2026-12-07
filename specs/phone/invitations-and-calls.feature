@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 e5bdf356e6cc1867
 
 Feature: Receive the calls that advance Amy's opening story
 

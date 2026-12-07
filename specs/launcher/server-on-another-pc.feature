@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 e83eae53ba10a234
 
 Feature: Playing against a selected network server
 

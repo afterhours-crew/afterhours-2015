@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 f5f74377c8c30fb6
 
 Feature: Score drift trials and rank drift contests
 

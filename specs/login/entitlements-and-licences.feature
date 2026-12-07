@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 3671df1bb06048e6
 
 Feature: Account entitlements and game licence declarations
 

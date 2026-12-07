@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 3c5b6b303a9e7997
 
 Feature: Driver-owned scoring state
 

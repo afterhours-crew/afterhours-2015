@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 97f8ede3328f2324
 
 Feature: Find the control server
 

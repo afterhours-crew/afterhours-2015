@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 6c627b9a15b3f737
 
 Feature: Drive the opening career through to free roam
 

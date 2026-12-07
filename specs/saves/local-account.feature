@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 4d3e97f9a783ae46
 
 Feature: Keep each local driver's identity and saved progress
 

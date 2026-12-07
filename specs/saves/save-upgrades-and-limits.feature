@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 e054586e357896a2
 
 Feature: Reading and upgrading older local careers
 

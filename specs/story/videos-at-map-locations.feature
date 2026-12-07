@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 112bfed946e51fcd
 
 Feature: Offer story videos at their unlocked locations
 

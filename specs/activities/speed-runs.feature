@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 70e9ea6c86a7ce27
 
 Feature: Speed run results
 

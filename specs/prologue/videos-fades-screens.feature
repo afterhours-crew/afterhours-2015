@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 48f4e862c674ee97
 
 Feature: Coordinate prologue movies and screen fades with the driver’s session
 

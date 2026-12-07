@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 4db3610134f32eab
 
 Feature: Vista and urbex cinematics
 

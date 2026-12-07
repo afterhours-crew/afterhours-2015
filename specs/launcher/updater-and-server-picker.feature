@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 81139ea333339a63
 
 Feature: First run, server selection and updates in the Afterhours desktop app
   These scenarios describe the separate graphical launcher distributed with its own server.

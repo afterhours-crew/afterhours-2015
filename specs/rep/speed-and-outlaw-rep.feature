@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 3b4e276bb1a4213a
 # OBSERVED identifies a recorded player run. Release references identify the release history of that behavior.
 
 Feature: Speed and Outlaw REP on the road

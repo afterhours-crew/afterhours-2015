@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 26941807ce9c5768
 
 Feature: Entering the world session
 

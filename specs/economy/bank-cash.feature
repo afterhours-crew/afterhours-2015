@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 f985d4cab9aa5316
 
 Feature: Keep the driver's bank balance consistent
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 6da0bb09225cd46f
 
 Feature: Starting an authenticated world link
 

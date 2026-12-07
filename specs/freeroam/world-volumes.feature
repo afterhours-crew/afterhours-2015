@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 72c4f6bb19ad13d4
 
 Feature: Track world-area membership for each driver
 

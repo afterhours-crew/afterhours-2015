@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 1a129229b5eafd82
 
 Feature: Return the driver's saved collectible records to My NFS
 

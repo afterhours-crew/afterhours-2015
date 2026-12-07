@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 7e0a1606c542735b
 
 Feature: Remind the driver about an outstanding invitation
 

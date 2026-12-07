@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 541f1632444b46e3
 
 Feature: Acknowledge changes to an account's inventory
 

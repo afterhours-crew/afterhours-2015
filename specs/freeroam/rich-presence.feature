@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 054a3acb742d611b
 
 Feature: Show the correct desktop launcher activity in Discord
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 046d56e4d219e6c5
 
 Feature: Lifetimes of replicated world objects
 

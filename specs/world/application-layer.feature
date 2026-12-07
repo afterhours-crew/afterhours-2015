@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 850e4d738c0ad95d
 
 Feature: Reliable application messages on a world link
 

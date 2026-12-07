@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 efe6d38cda03618a
 
 Feature: Set test cash or REP on a stopped local account
 

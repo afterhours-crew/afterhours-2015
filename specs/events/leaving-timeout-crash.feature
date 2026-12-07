@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 657723f9a0f3c180
 
 Feature: Leave a race or resume it after a crash
 

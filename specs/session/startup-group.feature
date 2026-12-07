@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 d07c09c4536403b7
 
 Feature: Local one-driver group lifecycle
 

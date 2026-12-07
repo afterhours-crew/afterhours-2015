@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 960024255b84303f
 
 Feature: Reserve a post-race snapshot
 

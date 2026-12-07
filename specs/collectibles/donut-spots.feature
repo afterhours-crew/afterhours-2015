@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 7dab85ce15a085e0
 
 Feature: Collecting donut spots
 

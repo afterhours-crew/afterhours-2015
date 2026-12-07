@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 f2565efb01a6ca3f
 
 Feature: User session updates and lookup
 

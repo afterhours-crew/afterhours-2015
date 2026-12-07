@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 2cef7adb43d10597
 
 Feature: Restart a running road race
 

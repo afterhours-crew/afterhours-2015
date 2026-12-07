@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 4e763503e08d63fc
 
 Feature: Preserve typed lists in control requests and replies
 

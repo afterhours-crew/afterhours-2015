@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 4ff9145cc6031e1c
 
 Feature: Open Crew 01 after the Style Diner mission
 

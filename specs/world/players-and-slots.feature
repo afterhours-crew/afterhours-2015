@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 ec3f08458645aacf
 
 Feature: Player objects and runtime slots
 

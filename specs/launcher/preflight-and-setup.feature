@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 bfcebbeed631d567
 
 Feature: Checking the installation and preparing a local save
 

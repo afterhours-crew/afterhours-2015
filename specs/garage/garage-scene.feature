@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 d83ed872e247d0d9
 # OBSERVED identifies a recorded player run. Release references identify the release history of that behavior.
 
 Feature: Returning to a saved garage from the main menu

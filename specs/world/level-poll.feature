@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 7a97de12e2682470
 
 Feature: Polling the active level
 

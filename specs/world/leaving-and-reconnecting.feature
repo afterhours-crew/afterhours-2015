@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 aea8ad6394d5147e
 
 Feature: Leaving, disconnecting and coming back
 

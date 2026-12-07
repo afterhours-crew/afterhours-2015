@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 ed7ba724d7826d05
 
 Feature: Advance only eligible story objectives
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 04ca938510eea07f
 
 Feature: Enable event start markers for the requesting driver
 

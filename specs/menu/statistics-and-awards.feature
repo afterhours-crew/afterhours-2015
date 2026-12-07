@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 c932a36cd996b38b
 
 Feature: Menu statistics and awards
 

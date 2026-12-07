@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 007017aade7c230e
 
 Feature: Keep a stopped career recoverable and protect a career in use
 

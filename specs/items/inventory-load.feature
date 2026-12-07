@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 cf3198447596c260
 
 Feature: Load the driver's committed inventory
 

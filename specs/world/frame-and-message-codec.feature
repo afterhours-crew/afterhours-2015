@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 d1ea96158f5d29be
 
 Feature: Reading world frames
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 46421cfd42f3d748
 
 Feature: Hand the player's car over during the race outro
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 9d44ad96032a6859
 
 Feature: Resume a completed prologue with the same career
 

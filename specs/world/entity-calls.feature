@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 999c0b3f3b80f3dc
 
 Feature: Delivering world-object calls
 

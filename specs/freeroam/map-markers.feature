@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 d95595214cfc4782
 
 Feature: Remember the driver’s seen map locations
 

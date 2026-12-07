@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 a2b461e23e16300b
 
 Feature: Judge solo time trials against the course clock
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 e269b601608a00a0
 
 Feature: Read and save local driver settings
 

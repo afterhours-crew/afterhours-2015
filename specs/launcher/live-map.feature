@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 128732bed8db12e9
 
 Feature: Seeing the selected server's world on the desktop map
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 e9d3b4fc217e7d46
 
 Feature: Arithmetic in driving-score graphs
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 e25596668078535f
 
 Feature: Saved discount records in inventory
 

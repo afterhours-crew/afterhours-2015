@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 49e4ae3bb4e5344f
 
 Feature: Apply each account change atomically
 

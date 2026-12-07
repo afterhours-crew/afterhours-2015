@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 cc4ea0079b35e564
 
 Feature: Preserve request ordering on the control connection
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 726c8dd6ccabf8b2
 
 Feature: Restore the driver's earned progress across a restart
 

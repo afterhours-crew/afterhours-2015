@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 4c7307c56ff77dd5
 
 Feature: Deliver complete launcher messages in stream order
 

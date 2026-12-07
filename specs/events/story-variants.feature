@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 9ddd55171c2adac3
 
 Feature: Keep one race record for the story and ordinary versions of the same event
 

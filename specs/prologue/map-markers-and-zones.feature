@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 8c32aee1b2721563
 
 Feature: Publish prologue world areas when the driver can use them
 

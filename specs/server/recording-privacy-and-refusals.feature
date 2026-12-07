@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 d8299347d58593cc
 
 Feature: Protect traffic in default diagnostics
 

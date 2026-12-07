@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 b8f53a14b0decd4e
 
 Feature: Finish Amy's first two races and continue the story
 

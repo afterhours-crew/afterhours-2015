@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 a9c0cad8ce0e41bd
 # Release evidence and current server functions for each scenario are linked in specs/evidence/scenario-sources.md.
 # E882 is the dated research record '2026-10-14 - Garage upgrade persistence'.
 # OBSERVED records the named local run on the supported NFS16 client (92aa6ff4). The release guides carry the results forward.

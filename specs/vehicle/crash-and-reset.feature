@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 44426fdd0fe49063
 # OBSERVED identifies a recorded player run. Release references identify the release history of that behavior.
 
 Feature: Recovering from a crash in free roam

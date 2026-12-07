@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 204aa18664d208de
 
 Feature: Keep a roaming rival on the map across changes of driving authority
 

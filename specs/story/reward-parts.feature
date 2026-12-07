@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 31a2abb9bd424f08
 
 Feature: Keep earned story part offers available to the driver
 

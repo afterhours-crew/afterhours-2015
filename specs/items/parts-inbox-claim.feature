@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 fab350e8d556e38e
 
 Feature: Show unclaimed donor-car rewards in the parts inbox
 

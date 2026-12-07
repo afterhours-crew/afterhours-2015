@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 ed59d272670dc904
 
 Feature: Keep each driver's saved career progress separate
 

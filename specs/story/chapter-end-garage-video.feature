@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 0119c791ebd65cec
 
 Feature: Play and complete an earned chapter-end garage sequence
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 8c140e610db7a168
 # OBSERVED identifies a recorded player run. Release references identify the release history of that behavior.
 
 Feature: Using and refilling nitrous during a drive

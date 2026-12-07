@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 0e29467258b79242
 
 Feature: Connection validation, readiness and attributes
 

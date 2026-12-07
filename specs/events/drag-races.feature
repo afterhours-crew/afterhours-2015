@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 4d5517f74a42c7cf
 
 Feature: Stage drag races and pay the driver’s finishing place
 

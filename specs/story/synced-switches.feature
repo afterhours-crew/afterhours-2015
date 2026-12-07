@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 8e12e776bab82faa
 
 Feature: Tell the game which story conditions the driver has met
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 8cd7b64546a46b80
 
 Feature: Reading driver profiles and past sessions from the terminal
 

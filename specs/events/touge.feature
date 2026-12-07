@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 f43b69c07e429d0f
 
 Feature: Resolve a touge result after its holding period
 

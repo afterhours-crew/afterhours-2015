@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 44895a2f18d26ff0
 # OBSERVED identifies a recorded player run. Release references identify the release history of that behavior.
 
 Feature: Changing traffic and rival amounts during a drive

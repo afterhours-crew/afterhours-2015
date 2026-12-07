@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 196aac5cc8d80f90
 
 Feature: Saved finishes on the driven car
 

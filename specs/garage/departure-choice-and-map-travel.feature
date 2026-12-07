@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 219aa82569617f4c
 # E1288 recorded the official transfer handshake. Its local Roadrunning counterpart was a replay
 # on November 24, after v0.5.0. No local player-session acceptance is recorded for this route.
 

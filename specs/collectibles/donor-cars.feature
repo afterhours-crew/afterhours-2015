@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 6f8c06aa5467625e
 
 Feature: Donor cars and their rewards
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 0878ac28b621f32c
 
 Feature: Reading and changing the selected server from a front end
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 ad2a982e2f08f3a6
 
 Feature: Leaving the world
 

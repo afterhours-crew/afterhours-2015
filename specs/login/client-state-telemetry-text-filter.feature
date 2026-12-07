@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 e1d7402d1889aa77
 
 Feature: Client state, telemetry report, text filter
 

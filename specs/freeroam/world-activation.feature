@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 27e1949f1a11d733
 # OBSERVED identifies a recorded player run. Release references identify the release history of that behavior.
 
 Feature: Tracking the driver's car on the minimap

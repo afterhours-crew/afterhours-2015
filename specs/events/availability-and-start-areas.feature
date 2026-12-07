@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 fbccb1d46a610add
 
 Feature: Offer road starts for available events
 

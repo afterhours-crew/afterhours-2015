@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 efd86195801c6f50
 
 Feature: Reading terminal session results
 

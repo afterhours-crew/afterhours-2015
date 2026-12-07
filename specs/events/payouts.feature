@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 4f6acf79b71be9fc
 
 Feature: Award a payout on each completed race
 

@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 b7aa26d6c5536eff
 
 Feature: Guide wandering rivals along the road network
 

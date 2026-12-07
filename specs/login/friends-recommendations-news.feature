@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 8b14bba36e8740fd
 
 Feature: Friends, follows, recommendations, news and community wraps
 

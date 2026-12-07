@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 f2b8097709d96344
 
 Feature: Keep world updates moving while the player drives
 

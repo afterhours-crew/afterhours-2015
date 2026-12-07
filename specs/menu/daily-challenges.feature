@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 a7bf5d71b23beb84
 
 Feature: Daily challenges for the local driver
 

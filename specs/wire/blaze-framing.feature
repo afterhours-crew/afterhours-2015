@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 bd29307facf3230e
 
 Feature: Keep request framing independent of network packet boundaries
 

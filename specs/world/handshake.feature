@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 f746e911a39b0775
 
 Feature: World session handshake
 

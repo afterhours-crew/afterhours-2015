@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 6eeff11657c683d2
 
 Feature: World car ownership and lifetime
 

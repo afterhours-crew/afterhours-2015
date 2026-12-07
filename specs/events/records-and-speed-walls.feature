@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 d221cc0de1a1b390
 
 Feature: Story race results and the return to racing
 

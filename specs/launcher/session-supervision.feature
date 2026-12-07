@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 1b72354c0d4f9c9a
 
 Feature: Keeping a game session and its server in the expected state
 

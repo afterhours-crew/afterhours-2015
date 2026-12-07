@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 0c30ad22c72eba0e
 
 Feature: AI participants in the shared world
 

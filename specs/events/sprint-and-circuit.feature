@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 9ae0b48756bfdfb2
 
 Feature: Count route checkpoints and laps in sprints and circuits
 

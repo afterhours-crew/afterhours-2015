@@ -1,4 +1,4 @@
-# Status: DRAFT (not approved)
+# Status: APPROVED 2026-12-07 e7ceefd8275723de
 
 Feature: Isolation of participant location maps
 
