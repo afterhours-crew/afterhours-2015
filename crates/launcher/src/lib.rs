@@ -26,6 +26,10 @@
 //! See `crates/launcher/README.md` for how the pieces fit together and
 //! `docs/LOCAL-LAUNCHER.md` for how to run the game.
 
+#[cfg(test)]
+#[path = "../../../tools/specs/steps.rs"]
+mod feature_steps;
+
 pub mod api;
 pub mod cli;
 pub mod clock;

@@ -133,10 +133,6 @@ pub(super) fn next_slot(previous: Option<u64>, now: u64, interval: u64) -> u64 {
 }
 
 #[cfg(test)]
-#[path = "../../../../tools/specs/steps.rs"]
-mod feature_steps;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -170,7 +166,7 @@ mod tests {
     fn executes_ses_que_001() {
         let mut polls = vec![0];
         let mut sent = Vec::new();
-        feature_steps::run(
+        crate::feature_steps::run(
             include_str!("../../../../specs/world/send-order-and-pacing.feature"),
             "SES-QUE-001",
             || (),

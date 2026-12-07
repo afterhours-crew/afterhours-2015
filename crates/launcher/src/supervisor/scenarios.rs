@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-#[path = "../../../../tools/specs/steps.rs"]
-mod spec_steps;
+use crate::feature_steps as spec_steps;
 
 fn supervisor_spec(feature: &str, id: &str) {
     spec_steps::run(

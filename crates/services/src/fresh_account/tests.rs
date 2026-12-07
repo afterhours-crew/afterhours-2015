@@ -403,8 +403,7 @@ fn account_bearing_policy_and_invalid_identity_inputs_are_rejected_before_publis
     ));
 }
 
-#[path = "../../../../tools/specs/steps.rs"]
-mod spec_steps;
+use crate::feature_steps as spec_steps;
 
 // Executes: LOG-AUTH-001
 // Spec: LOG-AUTH-001

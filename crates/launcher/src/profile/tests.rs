@@ -464,8 +464,7 @@ fn fleet_save(data: &Path, n: u8) {
         .unwrap();
 }
 
-#[path = "../../../../tools/specs/steps.rs"]
-mod steps;
+use crate::feature_steps as steps;
 
 // Executes: LCH-PRF-002
 // Spec: LCH-PRF-002

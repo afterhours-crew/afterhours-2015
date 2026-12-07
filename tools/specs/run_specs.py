@@ -1,4 +1,8 @@
 #!/usr/bin/env -S uv run --offline
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # /// script
 # requires-python = ">=3.11"
 # ///
@@ -91,6 +95,8 @@ def audit(root, by_file, *, check_index=False):
                 issues.append(f"{path}: {sid} needs one full executable binding")
     for issue in issues:
         print(issue, file=sys.stderr)
+    if not issues:
+        print(f"Checked {sum(map(len, by_file.values()))} scenario bindings in {len(by_file)} feature files")
     return int(bool(issues))
 
 
