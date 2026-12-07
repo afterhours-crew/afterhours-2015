@@ -262,7 +262,7 @@ fn e1026_ep3_creation_and_road_fines_follow_the_official_client_inputs() {
 
 /// The host relay rows' capture times of an episode file (every `src=host`
 /// row, the host's sends), sorted and unique.
-fn send_rows(dir: &std::path::Path, name: &str) -> Vec<i64> {
+pub(super) fn send_rows(dir: &std::path::Path, name: &str) -> Vec<i64> {
     let text = std::fs::read_to_string(dir.join(format!("{name}.tsv"))).unwrap();
     let mut out: Vec<i64> = text
         .lines()
@@ -341,9 +341,9 @@ fn wrong_way_on(
 /// The racer's client samples `(t_ms, revision)` and the host's relays of
 /// them `(t_ms, revision)` (`src=host`, `sim=client`) in an episode file.
 /// `(t_ms, revision)` rows.
-type Revisions = Vec<(i64, i64)>;
+pub(super) type Revisions = Vec<(i64, i64)>;
 
-fn racer_revisions(dir: &std::path::Path, name: &str) -> (Revisions, Revisions) {
+pub(super) fn racer_revisions(dir: &std::path::Path, name: &str) -> (Revisions, Revisions) {
     let text = std::fs::read_to_string(dir.join(format!("{name}.tsv"))).unwrap();
     let (mut client, mut relays) = (Vec::new(), Vec::new());
     for l in text.lines() {

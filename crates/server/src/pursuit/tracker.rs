@@ -345,8 +345,8 @@ struct Timers {
     /// The pending drift delay's remaining time (#12, then #13; None:
     /// idle).
     drift: Option<f32>,
-    /// StopWatch #35's next trigger (None: stopped).
-    wrong_way: Option<f64>,
+    /// StopWatch #35's elapsed time (f32, None: stopped).
+    wrong_way: Option<f32>,
 }
 impl Timers {
     fn new(enabled: f64) -> Self {
@@ -658,11 +658,18 @@ impl Tracker {
         }]
     }
 
-    /// One frame of the plb's queries at `now` (`elapsed` since the last
-    /// call) on the world's `world` sample: the road query (Speeding,
-    /// ExcessiveSpeeding, ObeyingSpeedLimit, WrongWayDriving and its
-    /// stopwatch), the Racing poll and the hooning delays, each an offence
-    /// in that order (module docs). Nothing without a plb.
+    /// One host update walk of the plb's queries at `now` (`elapsed`: the
+    /// walk's f32 delta, [`WALK_SECONDS`] on the host's walks) on the
+    /// walk's `world` sample: the road query (Speeding, ExcessiveSpeeding,
+    /// ObeyingSpeedLimit, WrongWayDriving), StopWatch #35 and the Racing
+    /// poll, each an offence in that order (module docs). The stopwatch
+    /// adds `elapsed` in f32 and triggers when it passes 2.0 (strict, the
+    /// stopwatch manager's `advance`); its trigger fires WrongWayDriving
+    /// and resets it. A Start in a walk takes effect at the next update
+    /// (the manager's pending membership), so the walk that begins wrong-way
+    /// driving does not advance it: sixty f32(1/30) deltas sum to no more
+    /// than 2.0, so the repeat comes 61 walks after the
+    /// begin. Nothing without a plb.
     pub fn drive(&mut self, now: f64, elapsed: f32, world: &World) -> Vec<Event> {
         if !self.plb
             || !world.speed_mps.is_finite()
@@ -674,6 +681,7 @@ impl Tracker {
             return Vec::new();
         }
         let mut offences: Vec<(Action, i32)> = Vec::new();
+        let mut started = false;
         if let Some(query) = self.query.as_mut() {
             // The plb's authored override replaces the segment's limit
             // (road.rs applies any strictly positive override).
@@ -695,7 +703,8 @@ impl Tracker {
                     road::WRONG_WAY_BEGIN => {
                         offences.push((Action::WrongWayDriving, 0));
                         if let Some(t) = self.timers.as_mut() {
-                            t.wrong_way = Some(now + WRONG_WAY_REPEAT);
+                            t.wrong_way = Some(0.0);
+                            started = true;
                         }
                     }
                     road::WRONG_WAY_END => {
@@ -710,9 +719,12 @@ impl Tracker {
         if let Some(t) = self.timers.as_mut() {
             // StopWatch #35: its trigger fires and resets it (it keeps
             // running until WRONG_WAY_END).
-            if t.wrong_way.is_some_and(|due| now >= due) {
-                offences.push((Action::WrongWayDriving, 0));
-                t.wrong_way = Some(now + WRONG_WAY_REPEAT);
+            if let Some(watch) = t.wrong_way.as_mut().filter(|_| !started) {
+                *watch += elapsed;
+                if *watch > WRONG_WAY_REPEAT as f32 {
+                    offences.push((Action::WrongWayDriving, 0));
+                    *watch = 0.0;
+                }
             }
             // Delay #11: every due poll evaluates CompareBool #6 (the
             // enable's own evaluation does not fire, module docs).
@@ -845,6 +857,8 @@ fn swap_remove_where<T>(list: &mut Vec<T>, gone: impl Fn(&T) -> bool) {
 mod chase_fixtures;
 #[cfg(test)]
 mod drift_fixtures;
+#[cfg(test)]
+mod frame_fixtures;
 #[cfg(test)]
 mod official_fixtures;
 #[cfg(test)]

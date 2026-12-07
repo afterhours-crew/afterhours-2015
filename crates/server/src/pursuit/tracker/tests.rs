@@ -858,3 +858,58 @@ fn e1026_ep3_starts_on_racing_once_the_refused_first_plbs_limiter_slot_runs_out(
     // The tenth poll of plb 2352 (442.170 + 5.0) falls in the 447.2 tick.
     assert_eq!(starts, [(447_200.0, 1115, Action::Racing)]);
 }
+
+/// StopWatch #35 counts the update walks' f32 deltas, not the clock
+/// (lane-frame §11.48: the stopwatch manager adds each update's delta in
+/// f32, `stopwatch::Manager::advance`, and triggers past 2.0, strict; its
+/// Start takes effect at the next update). Sixty f32(1/30) deltas sum to
+/// no more than 2.0 in f32, so the repeat fires on the 61st walk after the
+/// begin (2.033 s), and the 3 s FL_Timer passes every other one (122
+/// walks). A clock-based repeat on the walks' own times (k/30 s) fired
+/// after 60.
+#[test]
+fn the_wrong_way_stopwatch_counts_the_walks_deltas() {
+    let period = (1..200)
+        .find(|&n| (0..n).fold(0.0_f32, |a, _| a + WALK_SECONDS) > 2.0)
+        .unwrap();
+    assert_eq!(period, 61);
+    let wrong = World {
+        road: Some(road::Sample {
+            speed_limit: 0.0,
+            speed_limit_override: None,
+            distance_to_segment: 2.0,
+            speed_metres_per_second: 25.0,
+            wrong_direction: true,
+        }),
+        speed_mps: 25.0,
+        ..World::default()
+    };
+    let mut t = tracker();
+    t.sighting(10.0, 9);
+    assert!(matches!(
+        t.offence(10.0, Action::CopSmash, 0).as_slice(),
+        [Event::Start { .. }]
+    ));
+    let mut walks = Vec::new();
+    for k in 301..900_i64 {
+        let now = k as f64 / 30.0;
+        t.sighting(now, 9);
+        for e in t.drive(now, WALK_SECONDS, &wrong) {
+            if matches!(
+                e,
+                Event::Fine {
+                    action: Action::WrongWayDriving,
+                    ..
+                }
+            ) {
+                walks.push(k);
+            }
+        }
+        t.update(now);
+    }
+    let begin = walks[0];
+    assert_eq!(
+        walks,
+        [begin, begin + 122, begin + 244, begin + 366, begin + 488]
+    );
+}
