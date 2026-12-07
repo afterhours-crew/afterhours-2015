@@ -172,7 +172,7 @@ The original plan names 163 feature paths. Each row describes the planned scope.
 |---|---|---|---|
 | RIV-POP | `specs/rivals/roaming-rivals.feature` | Roaming rival population | Rival racers roam the map: a chosen count is kept filled near the player (fill in 3,500 m, out 4,500 m), with the installed personas and cars |
 | RIV-WAND | `specs/rivals/wandering.feature` | Rival wandering on the road graph | Rivals drive believable routes: road graph, junction choice, the game's own random sequence |
-| RIV-DEL | `specs/rivals/hand-over-and-map-dots.feature` | Rival hand-over, damage reports and map dots | The host drives a far rival and hands the car to the game within 790 m, takes it back beyond 800 m; rivals show on the minimap and recover after a crash |
+| RIV-DEL | `specs/rivals/hand-over-and-map-dots.feature` | Rival hand-over and map positions | The server drives distant rivals, delegates a moving car within 790 m and takes it back beyond 800 m. The same rival keeps its map identity across both handovers. |
 
 ## collectibles
 
@@ -220,7 +220,7 @@ The original plan names 163 feature paths. Each row describes the planned scope.
 | STY-CMP | `specs/story/chapter-end-garage-video.feature` | Chapter-end garage video (build01) | When the build01 chapter ends, entering the garage plays the chapter's composite video once, and the garage then behaves normally |
 | STY-EDIT | `specs/story/save-tools.feature` | Story save tools | Skip Prologue selects a starter. An explicit full-career Restart backs up the old career and clears cars, cash and story progress. |
 | AMY-RACE | `specs/story/amy-opening-races.feature` | The two opening Amy races | After the prologue the player leaves the garage, drives the two Amy sprints, and whether each is won or lost the story moves on as authored: the result is recorded, the right follow-up invitation arrives, and the garage return works |
-| CRW-01 | `specs/story/crew-01-chapter-start.feature` | Crew 01 chapter start | After watching or skipping the Style video at the Diner, 840 s of world time later the Crew 01 invitation arrives, and reading it puts the story drift trial (Drift Trial 023, story variant with one opponent) on the map |
+| CRW-01 | `specs/story/crew-01-chapter-start.feature` | Crew 01 chapter start | Completing the Style Diner mission starts an 840 s delay before the Crew drift-trial objective activates. With the alternate invitation gate closed, the ordinary invitation follows five seconds later. Reading it opens story Drift Trial 023 with one opponent. |
 | FMV-LOC | `specs/story/videos-at-map-locations.feature` | Story videos at map locations | A story video location (Diner and others) shows its marker and prompt only while its mission is open; accepting plays the video, which can be watched or skipped; afterwards the mission is complete and the player is back in free roam |
 
 ## events
