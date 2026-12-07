@@ -454,18 +454,6 @@ Feature: Police pursuit - roadblocks
     And the second draw is 0.6135855
     And the third draw is 0.4335971
 
-  # Evidence [TRACED, OBSERVED]: TRACED - the only seeding is in the constructor; the manager is
-  #   instanced with the Cops sub-level at the session's level load (drag capture: created at 24.171
-  #   s, row 1109); the roll at 0x144752481 is the only reader of the generator in the manager.
-  #   OBSERVED - other racers' pursuits draw from the same sequence: 32 of the MRO capture's 43
-  #   deploy calls fall in other racers' pursuits before MRO ep3, and 64 of the 102 in drag ep4's
-  #   window are other racers'. Spec note 11.42 item 2, 11.49 item 2.
-  @PUR-RBL-ROLL-004
-  Scenario: A new pursuit does not restart the random sequence
-    Given the roadblock manager has taken 100 draws during earlier pursuits of the session
-    When a new pursuit is created and its first roll is made
-    Then that roll uses the 101st draw of the sequence
-
   # Evidence [TRACED]: roll 0x144752450 takes its draw (0x144752481) before it reads the kind, so
   #   every roadblock that passes the deploy check for an active record costs one draw whatever its
   #   chance. Spec note 11.49 item 2.

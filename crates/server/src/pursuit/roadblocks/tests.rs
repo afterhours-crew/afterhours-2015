@@ -8,6 +8,7 @@ use nfs_content::pursuit::roadblocks::{District, HEATS, Settings};
 mod mro_ep3;
 mod own_deploys;
 mod routes;
+mod shared_draws;
 
 const STATIC: [f32; HEATS] = [0., 0., 0., 0., 0., 0.2, 0.4, 0.6, 0.8, 1., 1.];
 const SMASHABLE: [f32; HEATS] = [0., 0., 0., 0., 0.4, 0.5, 0.6, 0.8, 1., 1., 1.];

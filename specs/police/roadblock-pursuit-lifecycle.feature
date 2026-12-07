@@ -2,6 +2,15 @@
 
 Feature: Roadblocks during a pursuit
 
+  # Server: crates/server/src/pursuit/roadblocks.rs::Manager::frame
+  # Evidence [TRACED]: each eligible site uses the same sequence of roadblock chances across pursuits.
+  @PUR-RBL-ROLL-004
+  Scenario: An earlier driver's approach can change when police block the next driver's road
+    Given police leave the first roadblock site clear during an earlier pursuit
+    And police later block a second site in that pursuit
+    When the next driver approaches the first site at heat 6
+    Then police can deploy there sooner if the earlier driver was facing that site
+
   # Server: crates/server/src/pursuit/roadblocks.rs::Manager::frame_with
   # Evidence [TRACED, INFERRED]: the manager skips empty updates and preserves the remaining scan time.
   @PUR-RBL-REC-006
