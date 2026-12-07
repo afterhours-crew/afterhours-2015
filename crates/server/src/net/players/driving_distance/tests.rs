@@ -869,3 +869,60 @@ async fn a_replacement_car_waits_for_its_own_first_report() {
     assert_eq!(c.listener.distance.cumulative, 526);
     assert_eq!(c.listener.distance.failures, 0);
 }
+
+// Executes: VEH-DIST-001
+// Spec: VEH-DIST-001
+#[test]
+fn executes_veh_dist_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/vehicle/driving-distance.feature"
+        )),
+        "VEH-DIST-001",
+        case,
+        |c, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the server has created the owned car away from its first driven position",
+                ) => {
+                    c.place([0., 0., 0.]);
+                    c.tick(0);
+                    c.tick(1000);
+                    assert_eq!(c.metres(), 0);
+                    assert!(c.listener.take_story().is_none());
+                }
+                ("When", "that car sends its first position report") => {
+                    c.report(2000, [400., 0., 0.]);
+                }
+                ("Then", "the jump from the creation pose adds no distance") => {
+                    assert_eq!((c.metres(), c.listener.distance.cumulative), (0, 0));
+                    assert!(c.listener.take_story().is_none());
+                }
+                (
+                    "When",
+                    "the car drives between reported positions and the distance is committed",
+                ) => {
+                    c.report(3000, [2010., 0., 0.]);
+                    assert_eq!(c.metres(), 0);
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap()
+                        .block_on(c.commit());
+                    c.tick(3000);
+                }
+                (
+                    "Then",
+                    "the account gains the driven metres and receives its whole kilometres and miles",
+                ) => {
+                    assert_eq!(c.metres(), 1610);
+                    assert_eq!(c.publications(), [(1, 1), (2, 1)]);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

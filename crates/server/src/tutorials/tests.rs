@@ -666,3 +666,410 @@ fn a_reported_result_of_its_category_commits_a_result_tutorial() {
     // Constructed content without the drag tutorial answers nothing.
     assert_eq!(super::tests::content().drag_done(&BTreeSet::new()), None);
 }
+
+// The eligibility check is the same one Session::advance uses before creating each logic.
+fn eligible(c: &Content, s: &Session, seconds: f64) -> BTreeSet<String> {
+    c.entries
+        .iter()
+        .filter(|e| c.holds(s, e, seconds) && !s.seen().contains(&e.key))
+        .map(|e| e.tutorial.blueprint.clone())
+        .collect()
+}
+
+// Executes: TUT-PRM-002
+// Spec: TUT-PRM-002
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_tut_prm_002() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/prologue/tutorial-prompts.feature"
+        )),
+        "TUT-PRM-002",
+        || {
+            let c = installed_tutorials();
+            let session = c.session(7, BTreeSet::new());
+            (c, session)
+        },
+        |(c, session), keyword, step| {
+            match (keyword, step) {
+                ("Given", "the driver has not seen the timed prologue tutorials") => {
+                    assert!(session.seen().is_empty());
+                }
+                ("When", "the return drive starts") => {
+                    let names: BTreeSet<_> = c
+                        .triggers
+                        .iter()
+                        .filter_map(|t| match t {
+                            Trigger::LauncherStarted { prefab }
+                            | Trigger::PrefabEvent { prefab, .. }
+                                if prefab.contains("return") =>
+                            {
+                                Some(prefab.as_str())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(names.len(), 1, "return launch triggers: {:?}", c.triggers);
+                    session.launched(c, names.first().unwrap(), 10.);
+                }
+                (
+                    "Then",
+                    "the phone-messages tutorial becomes eligible after 40 seconds and the access-phone tutorial after 90 seconds",
+                ) => {
+                    let newly_eligible = |at| {
+                        let before = eligible(c, session, at - 0.01);
+                        eligible(c, session, at)
+                            .difference(&before)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    };
+                    let first = newly_eligible(50.);
+                    let next = newly_eligible(100.);
+                    assert_eq!(first, ["gameplay/tutorial/tutoriallogic_phonemessages"]);
+                    assert_eq!(next, ["gameplay/tutorial/tutoriallogic_accessphone"]);
+                }
+                ("When", "the driver completes the prologue return objective") => {
+                    let objectives: BTreeSet<_> = c
+                        .triggers
+                        .iter()
+                        .filter_map(|t| match t {
+                            Trigger::PrefabProperty {
+                                prefab,
+                                objective,
+                                property,
+                            }
+                            | Trigger::Objective {
+                                prefab,
+                                objective,
+                                property,
+                            } if prefab.contains("return") && *property == OBJECTIVE_COMPLETED => {
+                                Some(*objective)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(
+                        objectives.len(),
+                        1,
+                        "return completion triggers: {:?}",
+                        c.triggers
+                    );
+                    session.objectives(c, |id| (false, objectives.contains(&id)), 150.);
+                }
+                (
+                    "Then",
+                    "the nine completion-gated tutorials become eligible five seconds after completion",
+                ) => {
+                    let before = eligible(c, session, 154.99);
+                    let after = eligible(c, session, 155.);
+                    let newly_eligible = after.difference(&before).collect::<Vec<_>>();
+                    assert_eq!(newly_eligible.len(), 9, "{newly_eligible:?}");
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
+// Executes: TUT-PRM-001
+// Spec: TUT-PRM-001
+#[test]
+fn executes_tut_prm_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/prologue/tutorial-prompts.feature"
+        )),
+        "TUT-PRM-001",
+        || {
+            let c = content();
+            let (players, p) = world();
+            let session = c.session(p, BTreeSet::new());
+            let path = std::env::temp_dir().join(format!(
+                "afterhours-spec-tutorial-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let (_, account, _) = crate::progression::tests::local_sqlite(&path);
+            (c, players, session, path, account, 0, 0)
+        },
+        |(c, players, session, path, account, ghost, key), keyword, step| {
+            match (keyword, step) {
+                ("Given", "a driver has an active unseen tutorial") => {
+                    let out = session.advance(c, players, 0., &[]).unwrap();
+                    assert_eq!(blueprints(c, players, &out), [0]);
+                    *ghost = out.records[0].id;
+                }
+                ("When", "the driver accepts that tutorial") => {
+                    *key = session
+                        .accept(
+                            c,
+                            1003,
+                            EntityRef {
+                                ghost: *ghost,
+                                entity: 1,
+                            },
+                            0,
+                        )
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(*key, crate::persistent::key("test/tutorial/a"));
+                }
+                ("Then", "the tutorial remains active until the account records it as seen") => {
+                    let out = session.advance(c, players, 0.1, &[]).unwrap();
+                    assert!(out.deleted.is_empty() && session.owns(*ghost));
+                    assert_eq!(
+                        session
+                            .accept(
+                                c,
+                                1003,
+                                EntityRef {
+                                    ghost: *ghost,
+                                    entity: 1
+                                },
+                                0
+                            )
+                            .unwrap(),
+                        None
+                    );
+                }
+                (
+                    "When",
+                    "the seen state is committed and a new session opens with that account",
+                ) => {
+                    use nfs_storage::InventoryRepository;
+                    let repo = nfs_storage::SqliteRepository::open_owned_directory(&*path).unwrap();
+                    let before = repo.snapshot(*account).unwrap();
+                    let batch = nfs_services::tutorials::mark(&before, *key)
+                        .unwrap()
+                        .unwrap();
+                    repo.apply(*account, &batch, nfs_storage::Timestamp(2))
+                        .unwrap();
+                    drop(repo);
+                    session.committed(c, *key);
+                    let out = session.advance(c, players, 0.2, &[]).unwrap();
+                    assert_eq!(out.deleted, [*ghost]);
+                    assert_eq!(
+                        out.calls.iter().map(notified).collect::<Vec<_>>(),
+                        [(c.endpoint(players.objects(), 9).unwrap().selector, true)]
+                    );
+                    let repo = nfs_storage::SqliteRepository::open_owned_directory(&*path).unwrap();
+                    let saved = repo.snapshot(*account).unwrap();
+                    let seen = nfs_services::tutorials::seen(
+                        saved
+                            .tables
+                            .get(&crate::persistent::key(nfs_services::tutorials::TABLE)),
+                    )
+                    .unwrap();
+                    let (fresh, p) = world();
+                    *players = fresh;
+                    *session = c.session(p, seen);
+                }
+                (
+                    "Then",
+                    "the server withdraws the accepted prompt and restores its seen state without offering it again",
+                ) => {
+                    assert!(
+                        session
+                            .advance(c, players, 0., &[])
+                            .unwrap()
+                            .records
+                            .is_empty()
+                    );
+                    assert_eq!(
+                        c.notifications(players.objects(), session.seen())
+                            .unwrap()
+                            .iter()
+                            .map(notified)
+                            .collect::<Vec<_>>(),
+                        [(c.endpoint(players.objects(), 9).unwrap().selector, true)]
+                    );
+                    std::fs::remove_dir_all(&*path).unwrap();
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
+// Executes: TUT-PRM-003
+// Spec: TUT-PRM-003
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_tut_prm_003() {
+    let dir = nfs_content::installed_fixture::game_dir().expect("requires AFTERHOURS_GAME_DIR");
+    let mut assets = nfs_content::assets::AssetIndex::open(&dir, &Default::default()).unwrap();
+    let mut checks = assets
+        .tutorials()
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.distance.is_some());
+    let accelerate = checks
+        .find(|t| t.blueprint.ends_with("accelerate"))
+        .expect("installed accelerate tutorial");
+    let mut a = tutorial(&accelerate.blueprint, 3, Gate::None);
+    a.distance = accelerate.distance;
+    let c = Content::new(
+        SCENE_KEY,
+        vec![(a, Definition::new(layout(0, 3)).unwrap())],
+        vec![],
+    )
+    .unwrap();
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/prologue/tutorial-prompts.feature"
+        )),
+        "TUT-PRM-003",
+        || {
+            let (players, p) = world();
+            (players, c.session(p, BTreeSet::new()), 0, Output::default())
+        },
+        |(players, s, ghost, out), kw, text| {
+            match (kw, text) {
+                (
+                    "Given",
+                    "the unseen acceleration tutorial is active and the driver reaches 20 metres",
+                ) => {
+                    *ghost = s.advance(&c, players, 0., &[]).unwrap().records[0].id;
+                    s.drove(19.);
+                    s.advance(&c, players, 1., &[]).unwrap();
+                    s.drove(1.);
+                    s.advance(&c, players, 3., &[]).unwrap();
+                }
+                ("When", line) if line.starts_with("its 20-second timer expires with ") => {
+                    let Some(distance) = line
+                        .strip_prefix("its 20-second timer expires with ")
+                        .and_then(|v| v.strip_suffix(" total metres driven"))
+                        .and_then(|v| v.parse::<f64>().ok())
+                    else {
+                        return false;
+                    };
+                    s.drove(distance - 20.);
+                    let early = s.advance(&c, players, 22.99, &[]).unwrap();
+                    assert!(early.calls.is_empty() && early.commits.is_empty());
+                    *out = s.advance(&c, players, 23., &[]).unwrap();
+                }
+                ("Then", "the server sends the acceleration prompt once") => {
+                    assert!(out.commits.is_empty());
+                    assert!(
+                        matches!(out.calls.as_slice(),[HostRpc::Event(f)] if f.target.ghost==*ghost && f.target.entity==1 && f.event()==9)
+                    );
+                    assert!(s.advance(&c, players, 60., &[]).unwrap().calls.is_empty());
+                }
+                ("Then", "the server requests a seen-state commit without sending a prompt") => {
+                    assert_eq!(out.commits, [crate::persistent::key(&accelerate.blueprint)]);
+                    assert!(out.calls.is_empty());
+                    s.committed(&c, out.commits[0]);
+                    assert_eq!(s.advance(&c, players, 23.1, &[]).unwrap().deleted, [*ghost]);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
+// Executes: TUT-PRM-004
+// Spec: TUT-PRM-004
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_tut_prm_004() {
+    let c = installed_tutorials();
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/prologue/tutorial-prompts.feature"
+        )),
+        "TUT-PRM-004",
+        || (c.session(7, BTreeSet::new()), 0, 0, String::new()),
+        |(s, idx, id, prefab), kw, text| {
+            match (kw, text) {
+                ("Given", line) if line.starts_with("the driver has not seen the ") => {
+                    let Some(destination) = line
+                        .strip_prefix("the driver has not seen the ")
+                        .and_then(|v| v.strip_suffix(" reminder and that objective is inactive"))
+                    else {
+                        return false;
+                    };
+                    let suffix = match destination {
+                        "Club" => "remindertoclub",
+                        "garage" => "remindertogarage",
+                        _ => return false,
+                    };
+                    *idx = c
+                        .entries
+                        .iter()
+                        .position(|e| e.tutorial.blueprint.ends_with(suffix))
+                        .unwrap();
+                    let Gate::Identified(gate) = &c.entries[*idx].tutorial.gate else {
+                        panic!("missing objective gate")
+                    };
+                    for &(trig, _) in &c.rules[gate] {
+                        match &c.triggers[trig] {
+                            Trigger::Objective {
+                                objective,
+                                property,
+                                ..
+                            }
+                            | Trigger::PrefabProperty {
+                                objective,
+                                property,
+                                ..
+                            } if *property == OBJECTIVE_ACTIVE => *id = *objective,
+                            Trigger::LauncherStarted { prefab: name }
+                            | Trigger::PrefabEvent { prefab: name, .. } => prefab.clone_from(name),
+                            _ => {}
+                        }
+                    }
+                    assert_ne!(
+                        *id, 0,
+                        "{suffix} gate: {:?}, triggers {:?}",
+                        c.rules[gate], c.triggers
+                    );
+                    assert!(
+                        !prefab.is_empty(),
+                        "{suffix} launch gate: {:?}, triggers {:?}",
+                        c.rules[gate],
+                        c.triggers
+                    );
+                    assert!(!c.holds(s, &c.entries[*idx], 0.));
+                }
+                ("When", "the server observes the destination objective launch") => {
+                    s.launched(c, prefab, 1.)
+                }
+                ("Then", "the reminder still waits for the objective to be active") => {
+                    assert!(!c.holds(s, &c.entries[*idx], 1.))
+                }
+                ("When", "the objective becomes active") => {
+                    s.objectives(c, |o| (o == *id, false), 2.)
+                }
+                ("Then", "the reminder is eligible for this driver") => {
+                    assert!(c.holds(s, &c.entries[*idx], 2.))
+                }
+                ("When", "that objective completes") => s.objectives(c, |o| (false, o == *id), 3.),
+                ("Then", "its reminder stops being eligible") => {
+                    assert!(!c.holds(s, &c.entries[*idx], 3.))
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+fn installed_tutorials() -> &'static Content {
+    static DATA: std::sync::OnceLock<Content> = std::sync::OnceLock::new();
+    DATA.get_or_init(|| {
+        let game =
+            nfs_content::installed_fixture::game_dir().expect("requires AFTERHOURS_GAME_DIR");
+        let mut assets = nfs_content::assets::AssetIndex::open(&game, &Default::default()).unwrap();
+        Content::prepare(&mut assets).unwrap()
+    })
+}

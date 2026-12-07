@@ -558,3 +558,119 @@ fn listeners_and_replaced_scenes_keep_separate_barriers() {
     second.advance_map_points().unwrap();
     assert_eq!(values(second.outbound.rpcs.drain(..)), [None, None]);
 }
+
+// Executes: MAP-PNT-001
+// Spec: MAP-PNT-001
+#[test]
+fn executes_map_pnt_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/freeroam/map-markers.feature"
+        )),
+        "MAP-PNT-001",
+        || {
+            let (l, p, t) = setup();
+            let path = std::env::temp_dir().join(format!(
+                "afterhours-spec-map-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let (_, account, _) = crate::progression::tests::local_sqlite(&path);
+            (l, p, t, path, account, None)
+        },
+        |(listener, participant, tables, path, account, request), keyword, step| {
+            match (keyword, step) {
+                ("Given", "the driver has never marked the location as seen") => {
+                    listener.advance_map_points().unwrap();
+                    assert_eq!(values(listener.outbound.rpcs.drain(..)), [None]);
+                }
+                ("When", "the driving client reports that location as seen") => {
+                    let ep = endpoint(
+                        &listener.players,
+                        listener.roles.as_ref().unwrap().seen_points.unwrap(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                    assert!(send(listener, 1, &wire(ep, *participant, 7)));
+                    *request = listener.take_story();
+                    assert!(request.is_some());
+                }
+                (
+                    "Then",
+                    "the server waits for the account write before acknowledging the location",
+                ) => {
+                    let repo = Arc::new(
+                        nfs_storage::SqliteRepository::open_owned_directory(&*path).unwrap(),
+                    );
+                    let before = repo.snapshot(*account).unwrap();
+                    assert!(stored(&tables.view(&before).unwrap()).unwrap().is_empty());
+                    listener.advance_map_points().unwrap();
+                    assert!(listener.outbound.rpcs.is_empty());
+                    let profile = crate::net::items::Service::new(
+                        repo.clone(),
+                        Arc::new(nfs_world::items::InventoryCatalog::new([], vec![]).unwrap()),
+                    )
+                    .with_persistent(Arc::new(tables.clone()))
+                    .bind(*account);
+                    let committed = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap()
+                        .block_on(profile.story_for_test(request.as_ref().unwrap(), Timestamp(10)))
+                        .unwrap();
+                    assert_eq!(stored(&committed.loaded).unwrap(), BTreeSet::from([7]));
+                    listener
+                        .story_committed(request.as_ref().unwrap(), committed)
+                        .unwrap();
+                    listener.advance_map_points().unwrap();
+                    assert_eq!(values(listener.outbound.rpcs.drain(..)), [Some(7)]);
+                }
+                ("When", "the same seen report is repeated and the driver reconnects") => {
+                    let repo = Arc::new(
+                        nfs_storage::SqliteRepository::open_owned_directory(&*path).unwrap(),
+                    );
+                    let ep = endpoint(
+                        &listener.players,
+                        listener.roles.as_ref().unwrap().seen_points.unwrap(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                    let before = repo.snapshot(*account).unwrap();
+                    assert!(send(listener, 2, &wire(ep, *participant, 7)));
+                    let retried = listener.take_story().expect("repeated seen report");
+                    let profile = crate::net::items::Service::new(
+                        repo.clone(),
+                        Arc::new(nfs_world::items::InventoryCatalog::new([], vec![]).unwrap()),
+                    )
+                    .with_persistent(Arc::new(tables.clone()))
+                    .bind(*account);
+                    let landed = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap()
+                        .block_on(profile.story_for_test(&retried, Timestamp(11)))
+                        .unwrap();
+                    listener.story_committed(&retried, landed).unwrap();
+                    listener.advance_map_points().unwrap();
+                    assert_eq!(values(listener.outbound.rpcs.drain(..)), [Some(7)]);
+                    assert_eq!(repo.snapshot(*account).unwrap(), before);
+                    *listener = setup().0;
+                    listener.persistent = Some(Arc::new(
+                        tables.view(&repo.snapshot(*account).unwrap()).unwrap(),
+                    ));
+                }
+                ("Then", "the server sends a fresh seen list containing that location once") => {
+                    listener.advance_map_points().unwrap();
+                    assert_eq!(values(listener.outbound.rpcs.drain(..)), [None, Some(7)]);
+                    std::fs::remove_dir_all(&*path).unwrap();
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

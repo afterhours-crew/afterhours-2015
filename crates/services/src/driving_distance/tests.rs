@@ -391,3 +391,63 @@ fn saved_watermark_survives_real_repository_reinitialization() {
     }
     std::fs::remove_dir_all(path).unwrap();
 }
+
+// Executes: VEH-DIST-002
+// Spec: VEH-DIST-002
+#[test]
+fn executes_veh_dist_002() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/vehicle/driving-distance.feature"
+        )),
+        "VEH-DIST-002",
+        || {
+            let path = std::env::temp_dir().join(format!(
+                "afterhours-spec-distance-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let cat = catalog();
+            let repo = SqliteRepository::open_owned_directory(&path).unwrap();
+            initialize(&repo, account(1), &cat);
+            let stream = begin(&repo, account(1), 1);
+            (path, cat, stream)
+        },
+        |(path, catalog, stream), keyword, step| {
+            match (keyword, step) {
+                ("Given", "the server has committed an odometer checkpoint for this drive") => {
+                    let repo = SqliteRepository::open_owned_directory(&*path).unwrap();
+                    let saved = commit(&repo, catalog, stream, 81, Timestamp(2)).unwrap();
+                    assert_eq!(metres(catalog, &saved), Ok(81));
+                }
+                ("When", "the server restarts and the same cumulative checkpoint is retried") => {
+                    let repo = SqliteRepository::open_owned_directory(&*path).unwrap();
+                    let before = repo.snapshot(account(1)).unwrap();
+                    commit(&repo, catalog, stream, 81, Timestamp(3)).unwrap();
+                    assert_eq!(repo.snapshot(account(1)).unwrap(), before);
+                }
+                ("Then", "the driver keeps the committed distance exactly once") => {
+                    let repo = SqliteRepository::open_owned_directory(&*path).unwrap();
+                    assert_eq!(metres(catalog, &repo.snapshot(account(1)).unwrap()), Ok(81));
+                }
+                ("When", "another drive adds a new checkpoint") => {
+                    let repo = SqliteRepository::open_owned_directory(&*path).unwrap();
+                    let next = begin(&repo, account(1), 2);
+                    commit(&repo, catalog, &next, 4, Timestamp(4)).unwrap();
+                }
+                ("Then", "its distance is added to the saved total") => {
+                    let repo = SqliteRepository::open_owned_directory(&*path).unwrap();
+                    assert_eq!(metres(catalog, &repo.snapshot(account(1)).unwrap()), Ok(85));
+                    drop(repo);
+                    std::fs::remove_dir_all(&*path).unwrap();
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
