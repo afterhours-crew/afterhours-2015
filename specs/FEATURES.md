@@ -150,6 +150,7 @@ The original plan names 163 feature paths. Each row describes the planned scope.
 |---|---|---|---|
 | REP-MATH | `specs/rep/score-maths.feature` | Score maths identical to the game | Scores come out to the same last digit as the official game on any host computer |
 | REP-ENG | `specs/rep/score-engine.feature` | Driving-score engine | The installed score graphs run per driver: timers, delays, gates, counters and events behave as in the game |
+| REP-CREW | `specs/rep/matching-speed.feature` | Matching speed with a rival | Driving beside a rival earns the same Crew REP when updates arrive late |
 | REP-LIVE | `specs/rep/live-rep-banking.feature` | Live REP while driving: popups, banking and saving | REP popups appear while driving, bank into the five categories and are saved once |
 | REP-LVL | `specs/rep/levels.feature` | REP levels and level-ups | Crossing a threshold raises the REP level, shows the level-up and survives a restart |
 | REP-UNL | `specs/rep/shop-unlocks.feature` | Shop unlocks by REP level and their notices | Reaching a REP level or category threshold opens its parts, wraps and offers in the shop, announced once in the same session and still there after a restart |

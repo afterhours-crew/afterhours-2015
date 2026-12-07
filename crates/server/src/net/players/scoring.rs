@@ -1234,7 +1234,7 @@ pub(in crate::net::players) fn posed<'a>(
     // received by the tick, pose from the newest received a tick earlier.
     let latest = players.physics_at(car, tick_ms);
     let pose = players.keyframed_pose_at(car, tick_ms);
-    if latest.is_none() && pose.is_none() {
+    if latest.is_none() && pose.is_none() && inputs.participants.is_empty() {
         return Ok(Cow::Borrowed(inputs));
     }
     let mut posed = inputs.clone();
@@ -1247,6 +1247,19 @@ pub(in crate::net::players) fn posed<'a>(
                 .set_keyframed_pose(pose, from)
                 .map_err(fail("vehicle pose"))?;
         }
+    }
+    // The proximity filter reads both cars' pose buffers on the same walk.
+    // Keep membership and velocity from the input. A later receipt cannot
+    // place a car on an earlier walk, even when publication was delayed.
+    posed.participants.clear();
+    for mut member in inputs.participants.iter().copied() {
+        let car = u16::try_from(member.vehicle.identity).map_err(|_| replication::Error::Shape)?;
+        if let Some(pose) = players.pose_at(car, tick_ms) {
+            member.vehicle.position = pose.decode([0.; 3])?.position;
+        } else if players.has_reported_pose(car) {
+            continue;
+        }
+        posed.participants.push(member);
     }
     Ok(Cow::Owned(posed))
 }

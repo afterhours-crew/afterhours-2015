@@ -502,3 +502,53 @@ fn ai_scoring_waits_for_publication_capacity_and_resumes_once() {
     assert!(listener.outbound.rpcs.is_empty());
     assert_eq!(listener.players.objects().snapshot(), before);
 }
+
+#[test]
+fn proximity_uses_the_starting_pose_until_reports_arrive_and_never_uses_a_future_report() {
+    let (mut listener, mut registry) = fixture();
+    advance_population(&mut listener, &mut registry, 10_000, Some([0., 1., 0.]));
+    listener.advance_scoring(10_000).unwrap();
+    let live = listener.scoring_state.ai.values().next().unwrap();
+    let (key, car) = live.car.unwrap();
+    let content = listener.scoring.as_ref().unwrap();
+    let physics = listener
+        .players
+        .ai_vehicle_physics(HOST_SELECTOR as u8, 100, key)
+        .unwrap();
+    let mut inputs = idle_inputs(100, 10_000);
+    inputs.vehicle = Some(Vehicle::from_physics(999, &physics).unwrap());
+    inputs.participants =
+        members(content, &listener.players, &listener.scoring_state, 100).unwrap();
+    let positions = |players: &Players, at| {
+        posed(players, &inputs, at)
+            .unwrap()
+            .participants
+            .iter()
+            .map(|m| m.vehicle.position)
+            .collect::<Vec<_>>()
+    };
+    let initial = positions(&listener.players, 10_000.);
+    assert_eq!(initial, vec![physics.decode([0.; 3]).unwrap().position; 2]);
+
+    for i in 0..=nfs_world::replication::players::MAX_POSES {
+        let mut sample = physics.clone();
+        let point = [10. + i as f32, 1., 0.];
+        sample.position = replication::vehicle::Vector::from_position(point, [0.; 3], 7).unwrap();
+        listener
+            .players
+            .set_ai_vehicle_physics(HOST_SELECTOR as u8, 100, key, sample)
+            .unwrap();
+        listener
+            .players
+            .record_pose(car, 10_100 + 50 * i as u64)
+            .unwrap();
+        if i == 0 {
+            assert!(positions(&listener.players, 10_120.).is_empty());
+            assert_eq!(positions(&listener.players, 10_140.), vec![point; 2]);
+        }
+    }
+    assert!(
+        positions(&listener.players, 10_140.).is_empty(),
+        "the oldest report was evicted"
+    );
+}
