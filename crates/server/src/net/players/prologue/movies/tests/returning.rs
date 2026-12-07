@@ -20,6 +20,7 @@ fn request_no_args(endpoint: Endpoint, participant: u16) -> BitWriter {
     body
 }
 
+// Spec: PRO-CAR-002 (partly: checks the owned car and absence of a second selection with a constructed car)
 #[test]
 fn final_garage_stages_the_owned_car_and_waits_for_native_entry_without_selecting_again() {
     crate::net::players::test_wire::with_native_padding(|| {

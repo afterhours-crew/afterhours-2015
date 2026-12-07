@@ -2547,6 +2547,7 @@ pub(crate) mod tests {
         );
     }
 
+    // Spec: PRO-FLOW-003 (partly: checks the final garage uses the ordinary exit, without driving the Civic back)
     #[test]
     fn intro_customization_makes_the_final_garage_exit_like_a_normal_one() {
         let exit = json!({"scene_updates": [], "entities": [

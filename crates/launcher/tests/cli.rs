@@ -142,6 +142,8 @@ fn usage_errors_exit_with_code_two_on_stderr() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+// Spec: LCH-CLI-002
+// Spec: LCH-CLI-003
 #[test]
 fn status_and_stop_on_an_unused_data_directory() {
     let data = scratch("unused");
@@ -176,6 +178,7 @@ fn json(out: &Output) -> serde_json::Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
+// Spec: LCH-CLI-004
 #[test]
 fn version_reports_records_and_capabilities_and_schema_prints_each_one() {
     let report = json(&run(&["version", "--json"]));
@@ -230,6 +233,7 @@ fn version_reports_records_and_capabilities_and_schema_prints_each_one() {
     assert_eq!(run(&["schema", "nothing"]).status.code(), Some(2));
 }
 
+// Spec: LCH-PRF-003
 #[test]
 fn sessions_summarize_constructed_folders_without_writing() {
     let data = scratch("sessions");
@@ -334,6 +338,7 @@ fn an_event_stream_refused_before_a_session_is_one_final_line() {
     }
 }
 
+// Spec: LCH-PRE-001 (partly: the installation assertions run only for an ordinary user)
 #[test]
 fn check_refuses_a_missing_installation_without_writing() {
     let data = scratch("check");
@@ -380,6 +385,7 @@ fn check_refuses_a_missing_installation_without_writing() {
     std::fs::remove_dir_all(data).unwrap();
 }
 
+// Spec: LCH-SES-004 (partly: checks a single successful reselection; it does not repeat it or compare saved data)
 #[test]
 fn recover_restores_a_pointer_only_for_a_real_database() {
     let data = scratch("recover");
@@ -536,6 +542,7 @@ fn save_driver(data: &std::path::Path, byte: u8, name: &str) -> PathBuf {
 /// A stand-in `nfs-server`: answers `prepare-local` and `create-account`
 /// with the JSON shapes the real server prints, and otherwise prints a
 /// readiness record and waits for its `--stop-file`.
+// Spec: LCH-PRF-001
 #[test]
 fn profile_reads_a_saved_driver_and_reports_missing_accounts() {
     let data = scratch("profile");
@@ -970,6 +977,9 @@ fn api_put(address: &str, token: &str, path: &str, body: &str) -> (u16, String) 
 }
 
 #[cfg(unix)]
+// Spec: LCH-API-001
+// Spec: LCH-API-002
+// Spec: LCH-API-003
 #[test]
 fn a_serve_session_serves_its_api_until_it_stops() {
     use std::io::{BufRead, Write};
@@ -1154,6 +1164,7 @@ fn a_serve_session_serves_its_api_until_it_stops() {
 }
 
 #[cfg(unix)]
+// Spec: LCH-SES-003 (partly: observes interruption from another terminal on Unix with a stand-in server)
 #[test]
 fn a_session_whose_supervisor_dies_is_reported_interrupted() {
     let base = scratch("interrupted");

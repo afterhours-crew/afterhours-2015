@@ -280,6 +280,7 @@ mod tests {
         fuel.tick(0.5, Buildup::default()).unwrap();
         assert_eq!(fuel.amount, 3.75, "release resets the flow ramp");
     }
+    // Spec: VEH-NOS-001 (partly: fuel reaches zero and increases after release; the gauge and the next burst are observed live)
     #[test]
     fn empty_waits_for_release_and_refill_counts_events_once() {
         let mut fuel = Fuel::full(config(), 5).unwrap();

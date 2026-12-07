@@ -116,6 +116,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Spec: LCH-BND-001 (partly: verifies the start command and game folder, without launching the installed game)
     #[test]
     fn automatic_start_uses_the_executable_directory_not_the_working_directory() {
         let path = Path::new("game with spaces/Afterhours.exe");

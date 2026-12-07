@@ -4,6 +4,7 @@
 
 use super::*;
 
+// Spec: GAR-EQP-003 (partly: checks removal and retention of fixture parts without checking plate text or rendering the plate)
 #[test]
 fn removal_uses_slot_retains_owned_spares_and_survives_restart() {
     let directory = std::env::temp_dir().join(format!(

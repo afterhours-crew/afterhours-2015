@@ -145,6 +145,9 @@ fn proof(f: &Fixture) -> Proof {
     }
 }
 
+// Spec: STY-EDIT-002
+// Spec: STY-EDIT-003
+// Spec: SAV-MNT-002
 #[test]
 fn full_restart_at_opening_clears_car_later_career_and_records_with_restorable_backup() {
     let f = fixture();

@@ -464,6 +464,7 @@ fn fleet_save(data: &Path, n: u8) {
         .unwrap();
 }
 
+// Spec: LCH-PRF-002
 #[test]
 fn cars_cover_the_garage_and_the_warehouse_with_parts_spares_and_prices() {
     let data = crate::testing::scratch("profile-cars");

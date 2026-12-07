@@ -122,6 +122,7 @@ impl Case {
     }
 }
 
+// Spec: EVT-REC-001 (partly: the recorded finish uses the standard event ID without checking the game through the outro)
 #[tokio::test]
 async fn narrative_finish_records_under_the_standard_event_id() {
     let c = case();

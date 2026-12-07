@@ -257,6 +257,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // Spec: WLD-LOAD-001 (partly: checks sibling order and parent references using synthetic scene names before registration)
     #[test]
     fn siblings_follow_the_parent_root_object_list_not_the_partition_order() {
         let dir =

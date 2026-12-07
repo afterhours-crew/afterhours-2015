@@ -16,6 +16,9 @@ fn take(
     take_from_warehouse(repo, who(1), &catalog(), item, slot, old, Timestamp(31))
 }
 
+// Spec: GAR-WHS-001 (partly: checks freed slot and unchanged items and cash across the round trip with fixture cars)
+// Spec: GAR-WHS-002 (partly: checks repeatable collection and unchanged items and cash across the round trip with fixture cars)
+// Spec: GAR-WHS-003 (partly: checks the swap and both cars’ inventory with empty slots elsewhere in the garage)
 #[test]
 fn transfer_retrieval_and_swap_preserve_all_owned_records_and_cash() {
     let repo = MemoryRepository::default();
@@ -46,6 +49,7 @@ fn transfer_retrieval_and_swap_preserve_all_owned_records_and_cash() {
     assert_eq!(repo.snapshot(who(2)).unwrap(), other);
 }
 
+// Spec: GAR-WHS-006 (partly: checks the active-car storage refusal without selling or switching the car)
 #[test]
 fn stale_slot_reuse_primary_foreign_parts_and_active_targets_are_rejected_safely() {
     let repo = MemoryRepository::default();
@@ -97,6 +101,7 @@ fn stale_slot_reuse_primary_foreign_parts_and_active_targets_are_rejected_safely
     assert_eq!(repo.snapshot(who(1)).unwrap(), before);
 }
 
+// Spec: GAR-WHS-004 (partly: checks one stored car’s saved records and collection after database reopen without the two-car list or visible wrap)
 #[test]
 fn warehouse_survives_sqlite_restart_and_retains_customized_car_and_parts() {
     let path = std::env::temp_dir().join(format!(
@@ -138,6 +143,7 @@ fn warehouse_survives_sqlite_restart_and_retains_customized_car_and_parts() {
     std::fs::remove_dir_all(path).unwrap();
 }
 
+// Spec: GAR-WHS-005 (partly: exercises the configured limit and swap without asserting that the limit is exactly 100)
 #[test]
 fn warehouse_limit_allows_swaps_at_capacity_and_freed_slot_purchases() {
     let repo = MemoryRepository::default();

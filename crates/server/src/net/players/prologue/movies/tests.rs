@@ -384,6 +384,7 @@ fn finished_movie() -> (PlayerListener, u16) {
     (listener, participant)
 }
 
+// Spec: PRO-FLOW-002 (partly: checks that the second race reuses the selected car, without playing either race)
 #[test]
 fn second_race_reuses_the_selected_car_and_rolls_back_relocation_under_pressure() {
     crate::net::players::test_wire::with_native_padding(|| {

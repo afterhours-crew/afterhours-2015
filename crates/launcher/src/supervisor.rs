@@ -504,6 +504,7 @@ mod tests {
         }
     }
 
+    // Spec: LCH-PRE-002 (partly: checks that preparation finishes without starting the game or server; it does not open a new save)
     #[test]
     fn setup_prepares_and_finishes_without_starting_anything() {
         let mut f = fake();
@@ -532,6 +533,7 @@ mod tests {
         assert!(outcome.message.contains("job remains armed"));
     }
 
+    // Spec: LCH-SES-001 (partly: a simulated normal game exit finishes the session and requests server shutdown)
     #[test]
     fn a_full_start_passes_through_every_state_and_cleans_up_in_order() {
         let mut f = fake();
@@ -775,6 +777,7 @@ mod tests {
             .collect()
     }
 
+    // Spec: LCH-SES-002 (partly: observes the return to ready and the server-running message with a simulated game)
     #[test]
     fn a_played_game_that_exits_returns_the_session_to_serving() {
         let mut f = fake();

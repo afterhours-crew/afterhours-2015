@@ -200,6 +200,7 @@ fn reset_presentation_requires_paired_phases_and_cleanup() {
     });
 }
 
+// Spec: VEH-CRASH-001 (partly: existing cars survive repeated crashes; rendered traffic and subsequent garage entry are observed live)
 #[test]
 fn crash_keeps_ai_focus_and_existing_traffic_while_driving_presentation_is_hidden() {
     crate::net::players::test_wire::with_native_padding(|| {
@@ -339,6 +340,7 @@ fn transport_with_snapshot(players: &Players) -> nfs_world::session::Host {
     host
 }
 
+// Spec: VEH-CRASH-001 (partly: repeated crash completions restore the free-roam state; driving and entering the garage are observed live)
 #[test]
 fn crash_start_and_completion_are_atomic_under_queue_pressure_and_repeat() {
     crate::net::players::test_wire::with_native_padding(|| {
@@ -829,6 +831,7 @@ fn rollover_relocation_waits_for_publication_and_acknowledgement_then_repeats() 
     exercise_rollover(false);
 }
 
+// Spec: VEH-CRASH-002 (partly: a rollover places the car at its reset position and restores free roam; the test does not drive it afterwards)
 #[test]
 fn controlled_rollover_waits_for_arrival_under_queue_pressure_then_repeats() {
     exercise_rollover(true);

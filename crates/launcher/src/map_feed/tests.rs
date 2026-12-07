@@ -42,6 +42,8 @@ fn rejected(change: impl FnOnce(&mut Value)) -> String {
     parse(&line.to_string()).expect_err("rejected")
 }
 
+// Spec: LCH-MAP-002 (partly: the launcher reads an empty world list; the desktop map is outside this check)
+// Spec: LCH-MAP-003 (partly: reads separate driver, traffic and rival data; marker placement and layers are outside this check)
 #[test]
 fn a_server_line_reads_as_typed_worlds() {
     let frame = parse(&sample_line(7)).unwrap();

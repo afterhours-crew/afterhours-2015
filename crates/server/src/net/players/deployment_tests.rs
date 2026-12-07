@@ -426,6 +426,8 @@ fn nitrous_acknowledgements_commit_with_the_reliable_queue_and_roll_back_when_fu
     assert_eq!(listener.unsupported_rpcs, 0);
 }
 
+// Spec: FRM-ACT-001 (partly: the map position follows sustained movement in one world visit; marker display across garage returns is observed live)
+// Spec: VEH-MOVE-001 (partly: the driven car's position advances; the test does not render the speedometer)
 #[test]
 fn sustained_driving_keeps_physics_and_minimap_in_one_bounded_frame() {
     use crate::vehicle_content::population::{Owner, tests as population_tests};

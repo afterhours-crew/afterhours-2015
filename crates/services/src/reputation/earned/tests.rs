@@ -137,6 +137,7 @@ fn mask(snapshot: &Snapshot, catalog: &InventoryCatalog) -> u32 {
     unlock_mask
 }
 
+// Spec: REP-UNL-002 (partly: the granted decal pack persists across restart; selecting and applying the level-61 decal is observed live)
 #[test]
 fn owned_rewards_share_credit_allocation_survive_restart_and_do_not_repeat() {
     let mut fixture = Fixture::new();
@@ -268,6 +269,8 @@ fn owned_rewards_share_credit_allocation_survive_restart_and_do_not_repeat() {
     std::fs::remove_dir_all(path).unwrap();
 }
 
+// Spec: REP-LVL-001 (partly: banking the threshold credit raises the derived level to two using fixture thresholds)
+// Spec: REP-UNL-001 (partly: crossing the fixture level-three threshold adds a purchasable offer; the tire and fitting are observed live)
 #[test]
 fn threshold_credit_grants_are_one_atomic_generation_and_account_isolated() {
     let fixture = Fixture::new();
@@ -431,6 +434,7 @@ fn rejects_negative_empty_overflow_and_invalid_unlock_state_without_mutation() {
     assert_eq!(repo.snapshot(account(1)).unwrap(), before);
 }
 
+// Spec: REP-LVL-001 (partly: a banked level persists across a repository restart at a different threshold)
 #[test]
 fn sqlite_restart_retains_scores_level_unlocks_and_retry_result() {
     let fixture = Fixture::new();

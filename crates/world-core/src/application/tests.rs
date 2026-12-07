@@ -772,6 +772,7 @@ fn send_frame_wraps_a_single_fragment_with_the_advertisement_absent() {
     );
 }
 
+// Spec: GAR-PRT-006 (partly: checks transport recovery under acknowledgement loss without a garage purchase or restart)
 #[test]
 fn lost_acknowledgements_reuse_pressure_probe_and_recover_across_wrap() {
     use delivery::Status;

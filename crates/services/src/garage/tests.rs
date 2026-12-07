@@ -146,6 +146,7 @@ fn sale(
         Timestamp(4),
     )
 }
+// Spec: GAR-OWN-005
 #[test]
 fn duplicate_definition_is_a_new_car_but_retry_is_not_a_second_debit() {
     let repo = MemoryRepository::default();
@@ -189,6 +190,9 @@ fn duplicate_definition_is_a_new_car_but_retry_is_not_a_second_debit() {
     );
     assert_eq!(repo.snapshot(who(2)).unwrap(), other);
 }
+// Spec: GAR-OWN-004 (partly: checks rejection with all slots occupied without opening the buying menu)
+// Spec: GAR-OWN-006
+// Spec: GAR-OWN-007
 #[test]
 fn five_slots_funds_and_quantity_fail_without_partial_changes() {
     let repo = MemoryRepository::default();
@@ -255,6 +259,8 @@ fn five_slots_funds_and_quantity_fail_without_partial_changes() {
     );
     assert_eq!(limited.snapshot(who(1)).unwrap(), before);
 }
+// Spec: GAR-OWN-002 (partly: checks that selection swaps slots and preserves records without a customized MX-5 or restart)
+// Spec: GAR-WHS-006 (partly: checks selection and rejection of an active-car sale without trying warehouse storage)
 #[test]
 fn selection_swaps_items_and_is_idempotent_without_editing_either_car() {
     let repo = MemoryRepository::default();
@@ -286,6 +292,7 @@ fn selection_swaps_items_and_is_idempotent_without_editing_either_car() {
     );
     assert_eq!(repo.snapshot(who(1)).unwrap(), selected);
 }
+// Spec: GAR-OWN-003 (partly: checks the sale credit, freed slot, parts and retained wrap without showing the garage display)
 #[test]
 fn sale_removes_installed_and_spare_descendants_but_keeps_account_wraps() {
     let repo = MemoryRepository::default();

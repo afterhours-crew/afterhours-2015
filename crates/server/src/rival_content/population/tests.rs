@@ -861,6 +861,7 @@ fn rival_slots_never_take_a_traffic_car_key() {
     );
 }
 
+// Spec: RIV-POP-001 (partly: rival positions advance and a nearby rival receives a moving car; rendered cars and markers are observed live)
 #[test]
 fn host_drives_rivals_and_hands_cars_over_within_790_m_and_back_beyond_800_m() {
     let (mut p, mut world, mut registry) = far_fixture();
@@ -1509,6 +1510,7 @@ fn chosen_rivals_still_get_cars_when_traffic_holds_its_whole_share() {
     assert_eq!((p.count(), cars, world.ai_count()), (15, 15, ai::MAX_AI));
 }
 
+// Spec: AI-LIM-002 (partly: active racer counts fall and rise during a drive; the map and its five-marker count are observed live)
 #[test]
 fn a_count_changed_while_running_never_removes_a_shown_car() {
     let (mut p, mut world, mut registry, _) = fixture(1);

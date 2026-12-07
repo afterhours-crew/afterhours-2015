@@ -47,6 +47,7 @@ fn the_same_executable_exposes_launcher_server_and_setup_without_a_sibling_serve
     }
 }
 
+// Spec: LCH-BND-003
 #[test]
 fn explicit_invalid_commands_never_wait_for_terminal_input() {
     let output = output(Command::new(env!("CARGO_BIN_EXE_Afterhours")).arg("unknown-command"));

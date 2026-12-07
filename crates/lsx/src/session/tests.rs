@@ -134,6 +134,7 @@ fn opening_challenge_carries_our_key_in_the_clear() {
     assert_eq!(launcher.stats().frames_out, 1);
 }
 
+// Spec: LSX-SES-001 (partly: the local launcher handshake and profile replies are checked without a Windows splash screen)
 #[test]
 fn full_startup_exchange_as_the_game_runs_it() {
     let (mut launcher, mut game, read) = started();

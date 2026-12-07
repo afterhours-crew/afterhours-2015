@@ -388,6 +388,7 @@ fn independent_account_restore_and_reconnect_use_current_committed_generation() 
     assert_eq!(restore(&snapshot).generation(), 3);
 }
 
+// Spec: PRO-SAVE-001 (partly: completed prologue objectives restore without a client or a saved Civic)
 #[test]
 fn post_intro_rows_restore_as_intro_complete_with_the_activated_main_objective() {
     let catalog = Catalog::from_json(&content()).unwrap();

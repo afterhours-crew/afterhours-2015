@@ -70,6 +70,7 @@ fn reset_wire(scene: u16, player: u16, car: u16) -> BitWriter {
     body
 }
 
+// Spec: GAR-TUN-007
 #[tokio::test]
 async fn free_roam_spawn_uses_equipped_performance_and_tuning_independently_of_dyno_cache() {
     let (mut listener, mut jobs, repo, account, scene, player, car) = fixture();

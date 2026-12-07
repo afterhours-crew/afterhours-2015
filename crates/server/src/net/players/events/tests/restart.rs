@@ -176,6 +176,7 @@ pub(in crate::net::players) fn enter_free_roam(listener: &mut PlayerListener, pa
     listener.free_roam_presented.insert(participant);
 }
 
+// Spec: EVT-RST-001 (partly: a constructed race restarts and accepts a new start without driving Amy's actual course)
 #[test]
 fn restart_waits_for_acknowledgements_resumes_and_can_start_again_without_a_reward() {
     let mut h = started();
@@ -884,6 +885,7 @@ pub(super) fn map_request(h: &Harness) -> Input {
     }
 }
 
+// Spec: GAR-DEST-001 (partly: the active car receives the selected pose and returns to free roam; the Roadrunning start prompt is checked in replay)
 #[test]
 fn free_roam_map_travel_moves_the_owned_car_and_waits_for_the_shared_arrival() {
     use nfs_world::participants::Call::{Enter, Leave};

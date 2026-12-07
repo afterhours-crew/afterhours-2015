@@ -83,6 +83,7 @@ fn prepare(label: u8) -> Prepared {
     prepare_with(label, &persistent::tests::catalog(), &[]).unwrap()
 }
 
+// Spec: SAV-ACC-001 (partly: account creation cannot replace the saved balance, but the normal launcher setup is outside this check)
 #[test]
 fn starting_resources_publish_atomically_and_never_reset_an_existing_save() {
     use crate::{

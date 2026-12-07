@@ -59,6 +59,7 @@ fn kit_request() -> PurchaseRequest {
     }
 }
 
+// Spec: GAR-KIT-001 (partly: checks a two-child fixture and its single kit price without canceling or buying the nine-child Mustang kit)
 #[test]
 fn kit_purchase_is_atomic_charges_bundle_only_and_reopens_without_duplicate_children() {
     let directory = std::env::temp_dir().join(format!(

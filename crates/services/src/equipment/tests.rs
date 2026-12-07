@@ -15,6 +15,7 @@ mod livery;
 mod removal;
 mod reset;
 
+// Spec: GAR-EQP-004 (partly: checks restored equipment, retained spare, cash and database reopen without the recorded dyno in the garage)
 #[test]
 fn performance_reset_is_ordered_retry_safe_isolated_and_durable() {
     let directory = std::env::temp_dir().join(format!(
@@ -111,6 +112,7 @@ fn who(n: u8) -> AccountId {
     AccountId::from_owned_config([n; 16]).unwrap()
 }
 
+// Spec: GAR-EQP-001 (partly: checks independent visual slots in inventory without rendering the rims in free roam)
 #[test]
 fn front_and_rear_visual_slots_equip_independently_and_restore_recorded_defaults() {
     let repo = MemoryRepository::default();
@@ -677,6 +679,7 @@ fn sequential_equip_keeps_other_categories_and_tunes_only_the_final_installed_pa
     );
 }
 
+// Spec: GAR-TUN-001 (partly: checks handling on fixture parts after database reopen without checking the three live menu settings)
 #[test]
 fn multiple_handling_parts_survive_sqlite_reopen() {
     let directory = std::env::temp_dir().join(format!(
@@ -716,6 +719,7 @@ fn multiple_handling_parts_survive_sqlite_reopen() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
+// Spec: GAR-TUN-005 (partly: checks saved dyno and equipment together without checking the recorded garage figures after restart)
 #[test]
 fn part_and_dyno_commit_together_and_late_stale_results_cannot_replace_a_new_setup() {
     let repo = MemoryRepository::default();

@@ -215,6 +215,7 @@ mod tests {
         assert!(!valid_refresh(&before, &two));
     }
 
+    // Spec: REP-UNL-004 (partly: a promoted purchase has one matching replacement offer; timing and persistence are observed live)
     #[test]
     fn replacement_requires_one_exact_promoted_offer() {
         let before = fixture();

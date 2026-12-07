@@ -83,6 +83,7 @@ fn removing_library_livery_keeps_the_library_item_and_its_saved_fields() {
     );
 }
 
+// Spec: GAR-LIV-001 (partly: checks the equipped library wrap and body paint after reopening storage without the menu or visible stripe)
 #[test]
 fn library_livery_and_body_paint_commit_together_and_survive_reopen() {
     let directory = std::env::temp_dir().join(format!(

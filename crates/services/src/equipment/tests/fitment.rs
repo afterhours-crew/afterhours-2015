@@ -58,6 +58,7 @@ fn fixture(
     (catalog, offers, repo.snapshot(account).unwrap())
 }
 
+// Spec: GAR-EQP-007 (partly: replaces the blocker earlier in one edit and preserves it as a spare without an explicit removal action)
 #[test]
 fn fitment_conflicts_use_staged_equipment_and_ignore_owned_spares() {
     let repo = MemoryRepository::default();
@@ -198,6 +199,8 @@ fn canard_and_caliper_conflicts_do_not_ignore_the_opposite_axle() {
     }
 }
 
+// Spec: GAR-PRT-005 (partly: checks that a restricted fixture part remains a spare after a single debit without inspecting the canard finish)
+// Spec: GAR-EQP-002 (partly: checks rejection with the installed fixture car unchanged without the canard menu)
 #[test]
 fn restricted_purchase_keeps_spare_until_it_fits_and_survives_reopen_and_retry() {
     use nfs_world_core::items::{PurchaseRequest, PurchaseSelection};

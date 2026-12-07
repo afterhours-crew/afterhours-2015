@@ -191,6 +191,7 @@ fn plate_copy_preserves_tail_and_all_other_car_bytes() {
     }
 }
 
+// Spec: GAR-LIV-004 (partly: checks factory paint and retained car fields without the library action, cleared windshield or restart)
 #[test]
 fn stock_paint_uses_this_definition_and_preserves_every_other_saved_field() {
     let repo = MemoryRepository::default();

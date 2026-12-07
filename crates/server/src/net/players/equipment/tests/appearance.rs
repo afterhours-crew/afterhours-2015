@@ -34,6 +34,7 @@ pub(super) fn car_finish_wire(
     body
 }
 
+// Spec: GAR-APP-002 (partly: checks the saved tint value without reopening the game and inspecting the slider)
 #[tokio::test]
 async fn plate_submissions_and_tint_commit_preserve_order_and_later_equipment() {
     let (mut listener, mut jobs, repo, account, scene, player, car) = fixture();
@@ -191,6 +192,7 @@ async fn livery_edit_paint_equip_and_commit_deliver_the_owned_inventory() {
     );
 }
 
+// Spec: GAR-LIV-002 (partly: checks that canceled edit requests preserve inventory without rendering or restarting)
 #[tokio::test]
 async fn canceled_or_foreign_livery_edits_do_not_mutate_inventory() {
     let (mut listener, mut jobs, repo, account, scene, player, _) = fixture();
@@ -235,6 +237,7 @@ fn appearance_wire(scene: u16, player: u16, paint: Option<u8>, item: u64, size: 
     body
 }
 
+// Spec: GAR-APP-001 (partly: checks saved paints and size around the tire change without a garage return or game restart)
 #[tokio::test]
 async fn paint_size_and_tire_change_preserve_all_finishes_and_notify_live_vehicle() {
     let (mut listener, mut jobs, repo, account, scene, player, car) = fixture();

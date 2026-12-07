@@ -125,6 +125,7 @@ fn opened_session<'p>(p: &'p SessionProfiles, state: &'p State) -> ControlSessio
     session
 }
 
+// Spec: MNU-KBK-001
 #[test]
 fn kickback_screenshot_is_allocated_then_committed_and_the_session_stays_open() {
     let p = profiles(6);

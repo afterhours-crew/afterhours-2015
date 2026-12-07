@@ -160,6 +160,7 @@ mod tests {
         sent
     }
 
+    // Spec: SES-QUE-001
     #[test]
     fn ticks_a_millisecond_early_send_every_interval() {
         // A 50 ms timer whose phase sits just before the grid: without the

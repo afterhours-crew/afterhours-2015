@@ -100,6 +100,8 @@ fn fixture(repo: &dyn InventoryRepository, account: AccountId) -> (InventoryCata
     )
 }
 
+// Spec: GAR-EQP-005 (partly: checks retained wheels and restored body equipment without a drive or rendering)
+// Spec: GAR-EQP-006 (partly: checks stock wheel selections without the free-roam and full-restart display checks)
 #[test]
 fn visual_reset_options_preserve_livery_paint_performance_and_owned_spares() {
     for keep_wheels in [false, true] {

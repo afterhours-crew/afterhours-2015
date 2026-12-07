@@ -64,6 +64,7 @@ fn transport_with_snapshot(players: &Players) -> nfs_world::session::Host {
     host
 }
 
+// Spec: GAR-RET-001 (partly: three trips restore garage loading and stage the garage car; PageDown and its appearance are observed live)
 #[test]
 fn return_handlers_publish_valid_frames_restore_loading_and_allow_three_exits() {
     crate::net::players::test_wire::with_native_padding(|| {

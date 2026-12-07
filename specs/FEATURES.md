@@ -4,6 +4,7 @@
 
 Every feature of the server gets one file. This is the plan: 163 files, by area. A row is not a spec;
 the checker shows which files exist and whether they are approved (`uv run --offline tools/specs/check_specs.py`).
+The [regression review](REGRESSION-BASELINE.md) lists the drafts for behaviour that already worked and identifies the records behind them.
 
 ## wire
 
@@ -53,7 +54,7 @@ the checker shows which files exist and whether they are approved (`uv run --off
 | SAV-TBL | `specs/saves/persistent-tables.feature` | Persistent tables | The game's sixteen progress tables (events, activities, collectibles, messages, garage items ...) load with the account's rows |
 | SAV-MIG | `specs/saves/save-upgrades-and-limits.feature` | Save upgrades and limits | An older save opens in a newer server (schema v1 to v5) without loss; a save can hold at most 8,192 records |
 | SAV-MNT | `specs/saves/save-safety.feature` | Save safety: one writer, backup, reset, read-only view | Only one server or tool writes a save at a time; backups and resets are whole; the launcher reads without ever writing |
-| SAV-RST | `specs/saves/restart-keeps-everything.feature` | Restart keeps everything | After the game and server restart, cars, cash, REP, unlocks, records, phone and progress are exactly as left |
+| SAV-RST | `specs/saves/restart-keeps-everything.feature` | Resume a saved career | Reload the same car, cash, REP, phone and story progress recorded at the end of the tested career. |
 
 ## economy
 
@@ -219,7 +220,7 @@ the checker shows which files exist and whether they are approved (`uv run --off
 | STY-SYN | `specs/story/synced-switches.feature` | Story switches the game reads (synced bools) | The on/off story switches the game reads from the server (an invitation was read and its objective is active) are correct when the player enters the world, flip once when the player reads the message, and close when the objective completes |
 | STY-RWD | `specs/story/reward-parts.feature` | Story reward parts in the shop and the parts inbox | Completing a story objective that awards a part puts that part in the shop as buyable once, with its unlock message; an older save that lacks the offer is repaired at login once; nothing is granted twice across restarts |
 | STY-CMP | `specs/story/chapter-end-garage-video.feature` | Chapter-end garage video (build01) | When the build01 chapter ends, entering the garage plays the chapter's composite video once, and the garage then behaves normally |
-| STY-EDIT | `specs/story/save-tools.feature` | Story save tools (skip prologue, jump, rewind, repair, new career) | From the launcher the player can skip the prologue, move the story forward or back to a chosen point, or start a fresh career; money, cars and earned rewards are kept, a backup is made first, and a retry changes nothing |
+| STY-EDIT | `specs/story/save-tools.feature` | Story save tools | Skip Prologue selects a starter. An explicit full-career Restart backs up the old career and clears cars, cash and story progress. |
 | AMY-RACE | `specs/story/amy-opening-races.feature` | The two opening Amy races | After the prologue the player leaves the garage, drives the two Amy sprints, and whether each is won or lost the story moves on as authored: the result is recorded, the right follow-up invitation arrives, and the garage return works |
 | CRW-01 | `specs/story/crew-01-chapter-start.feature` | Crew 01 chapter start | After watching or skipping the Style video at the Diner, 840 s of world time later the Crew 01 invitation arrives, and reading it puts the story drift trial (Drift Trial 023, story variant with one opponent) on the map |
 | FMV-LOC | `specs/story/videos-at-map-locations.feature` | Story videos at map locations | A story video location (Diner and others) shows its marker and prompt only while its mission is open; accepting plays the video, which can be watched or skipped; afterwards the mission is complete and the player is back in free roam |
@@ -277,7 +278,7 @@ the checker shows which files exist and whether they are approved (`uv run --off
 | LCH-PRF | `specs/launcher/profile-story-view-sessions.feature` | Driver profile, story view and session list | The launcher shows the driver's level, cars, images, story progress and past sessions without ever writing the save |
 | LCH-MAP | `specs/launcher/live-map.feature` | Live map | The launcher map shows where the player, traffic and rivals are while playing, read-only |
 | LCH-RLY | `specs/launcher/server-on-another-pc.feature` | Server on another PC (relay) | The game on one PC plays on a server on another: address + token, through a loopback relay because the game's host field holds 10 bytes |
-| LCH-BND | `specs/launcher/single-file-bundle.feature` | Single-file bundle | `Afterhours2015Server.exe` is launcher + server + setup; started directly it runs `start` for the game folder it sits in |
+| LCH-BND | `specs/launcher/single-file-bundle.feature` | Single-file bundle | The release bundle (Afterhours.exe in v0.3.0–v0.5.0, now Afterhours2015Server.exe) contains launcher, server and setup and starts from the game folder. |
 | LCH-UPD | `specs/launcher/updater-and-server-picker.feature` | Updater and server picker (desktop launcher) | The desktop launcher offers updates (Ask/Auto/Off) and a server picker |
 
 ## server

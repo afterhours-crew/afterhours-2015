@@ -87,6 +87,8 @@ fn fixture(
     (c, offers, repo.snapshot(account).unwrap())
 }
 
+// Spec: GAR-KIT-002 (partly: checks fitting a fixture kit with unaffected equipment without inspecting the live wheels, plate or post-restart display)
+// Spec: GAR-KIT-003 (partly: checks replacement and stock reset using fixture kits without opening the hood menu)
 #[test]
 fn kit_equipment_replacement_and_stock_reset_preserve_spares_and_cash_after_restart() {
     let directory = std::env::temp_dir().join(format!(

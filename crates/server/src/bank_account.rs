@@ -159,6 +159,8 @@ mod tests {
             Some((2500, 1))
         );
     }
+    // Spec: SAV-MNT-001
+    // Spec: ECO-OPS-001
     #[test]
     fn cli_inspects_and_sets_an_existing_database_without_creating_accounts() {
         let path = std::env::temp_dir().join(format!(

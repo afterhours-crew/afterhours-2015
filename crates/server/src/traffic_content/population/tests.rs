@@ -321,6 +321,7 @@ pub(crate) fn spawn(
         .unwrap()
 }
 
+// Spec: TRF-POP-001 (partly: ordinary traffic spawns around a stationary player; its visible driving behavior is observed live)
 #[test]
 fn initial_delay_owned_creation_and_garage_retirement() {
     let (mut p, mut world, c) = fixture();
@@ -691,6 +692,7 @@ fn traffic_leaves_room_for_every_chosen_rival_car() {
     );
 }
 
+// Spec: AI-LIM-001 (partly: live changes stop new traffic and restart spawning; emptying the driven road is observed live)
 #[test]
 fn an_amount_changed_while_running_applies_to_the_next_spawn_decision() {
     let (mut p, mut world, c) = fixture();

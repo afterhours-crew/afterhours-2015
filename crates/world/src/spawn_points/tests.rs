@@ -164,6 +164,7 @@ fn subscriptions_carry_the_token_false_membership_and_padding() {
     );
 }
 
+// Spec: GAR-SPAWN-001 (partly: leaving and entering clear and set the prompt flag; the test does not render its label)
 #[test]
 fn arrival_gates_the_prompt_but_preserves_crossings_and_three_lifetimes() {
     let mut model = bound();

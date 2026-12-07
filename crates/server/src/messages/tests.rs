@@ -153,6 +153,7 @@ fn a_licensed_message_names_an_installed_message_on_a_known_manager() {
     assert_eq!(Manager::Normal.table(), "StaticMessage");
 }
 
+// Spec: SAV-RST-001 (partly: saved messages are restored using constructed messages, without the Amy career or its other rewards)
 #[test]
 fn restored_messages_keep_their_read_flags_and_new_announcements_are_unread() {
     let content = content();

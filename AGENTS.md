@@ -9,11 +9,10 @@ incrementally; do not wait for a complete working server.
 ## Specs are the source of truth (decision of 2026-12-07)
 
 `specs/` holds the behaviour specs: one Given/When/Then file per feature, for
-every feature of the server. They say how each feature must work, which is how
-the official game behaves. [specs/README.md](specs/README.md) is the guide;
-read it once.
+every feature of the server. They cover official game behaviour and the local features
+verified in Afterhours releases. [specs/README.md](specs/README.md) is the guide.
 
-- Read the spec of a feature before you work on it.
+- Use [the regression review](specs/REGRESSION-BASELINE.md) to find existing flows a change could affect. Read their specs before editing, including for performance work. Run the cited checks and identify any player-visible outcome that still depends on a playtest.
 - Write code to do what the spec says. Write tests to check that the code does
   what the spec says, and cite the scenario above each test (`// Spec: ID`).
   Where code or a test disagrees with an approved spec, the spec is right.

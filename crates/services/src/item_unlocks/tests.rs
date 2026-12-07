@@ -102,6 +102,7 @@ fn buy(repo: &dyn InventoryRepository, guid: [u8; 16]) -> purchase::Purchased {
     .unwrap()
 }
 
+// Spec: GAR-PRT-003 (partly: checks the debit and item ownership at a fixture price instead of the recorded 215 dollars)
 #[test]
 fn threshold_grants_are_additive_separate_from_purchase_and_use_shared_allocator() {
     let repo = MemoryRepository::default();
@@ -252,6 +253,8 @@ fn threshold_grants_are_additive_separate_from_purchase_and_use_shared_allocator
     assert_eq!(repo.snapshot(account(1)).unwrap(), reduced);
 }
 
+// Spec: GAR-PRT-002 (partly: checks a granted offer, purchase and restart with fixture items without the SC-V2 cancel and equip sequence)
+// Spec: REP-UNL-003 (partly: a granted offer survives restart and can be bought; the level-two air intake and fitting are observed live)
 #[test]
 fn sqlite_restart_and_inventory_reply_preserve_exact_grants() {
     let path = std::env::temp_dir().join(format!(

@@ -214,6 +214,9 @@ fn garage_commands_authorize_participant_not_player_or_foreign_object() {
     );
 }
 
+// Spec: GAR-OWN-001 (partly: checks the purchased vehicle’s slot and balance in the receiver model without displaying it in game)
+// Spec: GAR-OWN-003 (partly: checks the sale credit, slot clearing and display removal without testing account-wrap retention)
+// Spec: GAR-WHS-002 (partly: checks placement of the returning car and unchanged equipment in the receiver model without the live car or its price)
 #[tokio::test]
 async fn buy_switch_customize_and_sell_keep_durable_and_visible_cars_in_sync() {
     let (mut listener, mut jobs, repo, account, scene, player, car) = fixture();

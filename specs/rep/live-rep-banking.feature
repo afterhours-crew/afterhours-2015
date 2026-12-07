@@ -1,0 +1,33 @@
+# Status: DRAFT (not approved)
+# OBSERVED identifies a recorded player run. Release references identify the release history of that behavior.
+
+Feature: Earning and combining REP while driving
+
+  # Evidence [OBSERVED]: E931 final owner observation on October 18, preserved in docs/SCORING.md at v0.3.0–v0.5.0.
+  @REP-LIVE-001
+  Scenario: Overlapping driving awards stack the multiplier
+    Given a driving REP popup is already active
+    When the driver earns another award before the first popup ends
+    Then the driving award popups overlap and the multiplier stacks
+
+  # Evidence [OBSERVED]: E933 October 18, Perfect Nitrous 100 REP was shown and the saved total rose by 100. The account began one point below level 61.
+  @REP-LIVE-002
+  Scenario: A full nitrous burn earns the displayed Perfect Nitrous REP
+    Given the player is driving with a full nitrous tank and is one REP below level 61
+    When the driver completes a full burn that earns Perfect Nitrous
+    Then the game shows Perfect Nitrous for 100 REP
+    And the player's REP total increases by 100
+
+  # Evidence [OBSERVED]: E918 October 17 owner saw the purple 0–60 popup and the run recorded Build REP credits from the car's acceleration and top speed.
+  @REP-LIVE-003
+  Scenario: Accelerating the tuned car can earn a Build award
+    Given the driver is at a standstill in free roam in the tuned car
+    When the driver accelerates through 60 mph fast enough to earn the 0–60 award
+    Then the purple 0–60 popup appears during the drive and the player earns Build REP
+
+  # Evidence [OBSERVED]: E982 October 19 owner drive with traffic and roaming rivals. The owner saw the matching-speed Crew popup; the other car's identity was unrecorded.
+  @REP-LIVE-004
+  Scenario: Matching speed can earn Crew REP during a solo drive
+    Given traffic and roaming rivals are present during a solo free-roam drive
+    When the player drives alongside another car at matching speed
+    Then the game shows the matching-speed Crew REP popup

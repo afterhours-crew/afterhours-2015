@@ -4,6 +4,8 @@
 
 use super::{appearance::car_finish_wire, *};
 
+// Spec: GAR-APP-003 (partly: checks accepted plate text through a later editor without a drive or restart)
+// Spec: GAR-APP-004
 #[tokio::test]
 async fn accepted_plate_saves_without_commit_and_leaves_preview_cancellable() {
     let (mut listener, mut jobs, repo, account, scene, player, car) = fixture();

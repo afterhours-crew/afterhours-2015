@@ -53,6 +53,7 @@ fn body(wire: &[u8]) -> &[u8] {
     &wire[end..]
 }
 
+// Spec: GAR-LIV-001 (partly: checks a library header survives storage reopen without a library list, applied wrap or display)
 #[test]
 fn upload_commits_exact_payload_before_ack_and_get_survives_reopen() {
     let (temp, records, store, account) = setup();
@@ -281,6 +282,7 @@ async fn fragmented_upload_and_disconnect_preserve_transaction_boundary() {
 /// and BakedLivery_ records) answer `201 Created` for a new record and `200 OK`
 /// for an overwrite, with the upsertRecord headers, an MD5 etag and the record
 /// description, as for screenshots.
+// Spec: GAR-LIV-003 (partly: checks a replacement header keeps the same entry name without verifying the restarted recipe or visible decals)
 #[test]
 fn livery_upserts_answer_like_the_official_record_service() {
     let (_temp, records, _store, _account) = setup();

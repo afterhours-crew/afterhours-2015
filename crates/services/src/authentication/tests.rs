@@ -120,6 +120,7 @@ fn ordered_commit_retry_and_failed_write() {
     partial.write_failed();
     assert!(!partial.login_complete());
 }
+// Spec: LOG-AUTH-001 (partly: the local login returns the same persona on reconnect without loading the garage)
 #[test]
 fn identities_tokens_notifications_and_local_endpoints() {
     let first = profile(1);

@@ -718,6 +718,7 @@ fn temporary_lifetimes_preserve_owned_cars_isolate_players_and_roll_back_failed_
     assert!(population.temporary_items(other).is_some());
 }
 
+// Spec: GAR-SCN-001 (partly: the garage scene contains the owned inventory car with its saved appearance; the test does not render the garage)
 #[test]
 fn current_inventory_creates_owned_scene_vehicle_and_matching_offer_once() {
     let (mut population, mut players, content, layout, items, p) = fixture();
@@ -986,6 +987,7 @@ fn installed_exit_destination_swaps_at_the_owned_garage_pose_without_a_recorded_
     );
 }
 
+// Spec: GAR-EXIT-001 (partly: the selected model becomes the owned world car; the test does not drive it in the client)
 #[test]
 fn garage_exit_swaps_the_garage_car_for_a_driveable_world_car() {
     let (mut population, mut players, content, layout, items, p) = fixture();

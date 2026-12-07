@@ -37,6 +37,7 @@ fn setup() -> Harness {
     h
 }
 
+// Spec: GAR-DEST-001 (partly: only entry at the selected destination activates its start area; the installed Roadrunning site is checked in replay)
 #[test]
 fn map_travel_preserves_earned_filter_and_accepts_only_its_dispatched_destination() {
     use nfs_content::events::discovery::Endpoint as Site;

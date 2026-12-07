@@ -241,6 +241,7 @@ fn authored_event_updates_keep_their_own_binding_and_unknown_ids_fail() {
     assert_eq!(content.event_kind(11), Some(Which::EventFor(11)));
 }
 
+// Spec: REP-SPD-001 (partly: a Speed award contributes its points to the category credit; the road-speed trigger is observed live)
 #[test]
 fn credit_sums_per_category_and_rejects_unknown_or_negative_keepers() {
     let content = content();

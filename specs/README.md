@@ -1,10 +1,6 @@
 # Behaviour specs
 
-This folder says how the server must behave: one file per feature, written as
-scenarios (*Given* a situation, *When* something happens, *Then* this is what
-the server does). The behaviour is the official game's, as traced in the game
-client and seen in official captures. It is never a description of what our
-code happens to do.
+Start with the [regression review](REGRESSION-BASELINE.md) for behaviour already verified in releases and later playtests. Each feature has a file of scenarios describing what a player or tester can observe. Game behaviour draws on the official client and captures. For local features such as launcher setup and save administration, use the project's release records and acceptance checks.
 
 ## The rules
 
@@ -22,14 +18,14 @@ code happens to do.
 4. **A draft binds nobody.** A file whose first line says `# Status: DRAFT (not approved)` is a
    proposal waiting for the owner. Do not bend code or tests to a draft; until
    it is approved, the evidence in the research notes governs, as before.
-5. **Read the spec of a feature before you work on it.** Code may be improved
-   and optimised freely as long as every scenario still holds.
+5. **Read the specs for every affected flow before changing it.** Follow the links in the regression review when a change crosses features, including optimisations. Run the tests cited by the affected scenarios. For behaviour verified only in the game, report the last recorded playtest separately from any fresh check.
 
 ## Files
 
 ```
 specs/README.md                    this guide
 specs/FEATURES.md                  every planned feature file
+specs/REGRESSION-BASELINE.md       owner review of previously verified flows
 specs/<area>/<feature>.feature     one feature
 specs/proposals/<name>.md          proposed changes to approved files
 ```
@@ -63,8 +59,10 @@ Feature: Police pursuit - sight, escape and cooldown
 - **Evidence**: one comment directly above the tag saying where the behaviour
   comes from (client address, official capture and rows, game content, research
   record), with its label: `TRACED` (read from the client's code), `OBSERVED`
-  (seen in an official capture), `INFERRED` (deduced from those; say from
-  what), `CONSTRUCTED` (our own choice, no evidence).
+  (recorded outcome), `INFERRED` (deduced from named evidence), `CONSTRUCTED`
+  (our own choice). For `OBSERVED`, identify the source: an official capture,
+  an owner playtest, a server recording, a release check or a replay with constructed inputs.
+  Give the release or evidence ID and say which part of the outcome it verified.
 - Nothing about our code or tests goes in a feature file. The research
   workspace is private: name its notes, never copy capture bytes, login codes,
   account names or private paths.

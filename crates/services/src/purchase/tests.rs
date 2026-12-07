@@ -141,6 +141,7 @@ fn purchase(
     )
 }
 
+// Spec: GAR-PRT-008
 #[test]
 fn vehicle_scope_is_checked_before_money_receipts_or_inventory_change() {
     let repo = MemoryRepository::default();
@@ -240,6 +241,10 @@ fn different_performance_classes_use_their_own_defaults_prices_and_receipts() {
     );
 }
 
+// Spec: GAR-PRT-001 (partly: checks a purchase, debit and durable receipt without fitting and displaying the two live parts)
+// Spec: GAR-PRT-006 (partly: checks the saved purchase and retry without packet loss, fitting or the pump’s display)
+// Spec: SAV-ACC-002 (partly: a purchase for one driver leaves the other driver's item count intact, without comparing their whole save after equip)
+// Spec: SAV-RST-002 (partly: purchase ownership and the receipt survive reopening, without checking the equipped pump or garage)
 #[test]
 fn purchase_and_receipt_survive_sqlite_restart_and_do_not_equip_implicitly() {
     let directory = std::env::temp_dir().join(format!(
@@ -293,6 +298,7 @@ fn purchase_and_receipt_survive_sqlite_restart_and_do_not_equip_implicitly() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
+// Spec: GAR-PRT-004 (partly: checks insufficient-funds rejection in the service without displaying the garage message)
 #[test]
 fn rejected_input_and_failed_commit_leave_cash_inventory_and_receipts_unchanged() {
     let repo = MemoryRepository::default();

@@ -721,6 +721,7 @@ mod nitrous_tests {
             clock: None,
         }
     }
+    // Spec: VEH-NOS-002 (partly: one short press and release produce distinct start and stop transitions; two visible bursts are observed live)
     #[test]
     fn brief_taps_and_repeated_requests_preserve_transition_order() {
         let mut n = tank();

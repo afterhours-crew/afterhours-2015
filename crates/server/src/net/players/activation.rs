@@ -368,6 +368,7 @@ mod tests {
         world_activation::{Activation, Catalog, Site},
     };
 
+    // Spec: GAR-ARR-001 (partly: the free-roam presentation follows arrival; rear camera, HUD and minimap display are observed live)
     #[test]
     fn activation_follows_complete_lifecycle_and_waits_for_presentation_and_capacity() {
         let mut startup = vec![Kind::RpcReferences; 117];

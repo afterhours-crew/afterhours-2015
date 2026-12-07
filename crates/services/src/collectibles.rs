@@ -236,6 +236,7 @@ mod tests {
 
     /// A donor car's row, claimable part and underground message commit in
     /// one batch; a collected spot gives nothing again.
+    // Spec: ITM-CLM-001 (partly: the donor reward enters claimable inventory without rendering the clutch in the game)
     #[test]
     fn a_donor_completion_writes_row_part_and_message_together_once() {
         let catalog = part_catalog();
@@ -302,6 +303,7 @@ mod tests {
     /// menu record (E1285 `COLE`: `RECN` = decimal key, no screenshot yet,
     /// `TIME` 0) in the same batch; other records are kept and a partial
     /// document is refused.
+    // Spec: COL-REC-001 (partly: a collectible gets a menu record without checking the two entries on screen)
     #[test]
     fn a_completion_records_its_menu_record_under_the_decimal_key() {
         let mut empty = snapshot(&[]);

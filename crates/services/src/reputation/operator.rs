@@ -208,6 +208,7 @@ mod tests {
         assert_eq!(saved.generation, before.generation + 1);
         assert_eq!(repo.snapshot(account).unwrap(), saved);
     }
+    // Spec: ECO-OPS-002
     #[test]
     fn level_adjustment_is_atomic_preserves_styles_and_rejects_stale_or_invalid_input() {
         let repo = MemoryRepository::default();

@@ -268,6 +268,7 @@ fn receipt_is_bounded_and_remote_relay_is_explicit() {
     std::fs::remove_dir_all(session.data).unwrap();
 }
 
+// Spec: LCH-PRE-003 (partly: checks the selected account and unchanged save-file bytes with a stand-in preparation step)
 #[test]
 fn first_setup_starts_the_prologue_and_repeated_setup_preserves_the_account() {
     let (mut session, observed) = session(Fault::None);
@@ -299,6 +300,7 @@ fn first_setup_starts_the_prologue_and_repeated_setup_preserves_the_account() {
     std::fs::remove_dir_all(session.data).unwrap();
 }
 
+// Spec: LCH-PRE-003 (partly: checks reuse of an existing post-intro account record without reading its saved progress)
 #[test]
 fn existing_post_intro_accounts_are_not_reinitialized_by_setup() {
     let (mut session, observed) = session(Fault::None);
