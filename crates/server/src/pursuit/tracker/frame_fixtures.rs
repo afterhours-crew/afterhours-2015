@@ -318,6 +318,10 @@ const EPISODES: [(&str, &str); 6] = [
 /// at +178.35 and its ObeyingSpeedLimit +273.009 comes; drag ep4's WrongWay
 /// +878.003 and ObeyingSpeedLimit +1,154.704 come. The other differences
 /// are printed (§11.48 records them).
+// Spec: PUR-OFF-DRIFT-002 (partly: runs only with the installed game, the grounding poses and the research fixtures present (it returns at once without them); compares with the official Hooning rows of drag ep2 and MRO ep3 within a time window.)
+// Spec: PUR-OFF-SPD-006 (partly: runs only with the installed game, the grounding poses and the research fixtures present (it returns at once without them); compares with the official rows of drag ep2 within a time window, not the update count.)
+// Spec: PUR-OFF-SPD-007 (partly: runs only with the installed game, the grounding poses and the research fixtures present (it returns at once without them); compares with the official rows of drag ep2 within a time window, not the update count.)
+// Spec: PUR-OFF-WW-004 (partly: runs only with the installed game, the grounding poses and the research fixtures present (it returns at once without them); compares with the official rows (drag ep2's one WrongWay and no other) within a time window.)
 #[test]
 fn the_plb_queries_on_the_official_host_frames() {
     let (Some(game), Some(poses), Some(fixtures)) = (

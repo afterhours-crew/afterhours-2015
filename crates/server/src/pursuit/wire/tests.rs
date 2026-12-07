@@ -198,6 +198,7 @@ fn entity(record: &Record) -> &[Initial] {
 
 /// The creation, a heat change, a fine, the activation fire, the cooldown
 /// map and the end, as the official drag ep2 rows send them.
+// Spec: PUR-WIRE-NEW-002 (partly: the creation's visibility map is not asserted)
 #[test]
 fn carriers_create_change_call_fire_and_delete_the_pursuit_ghosts() {
     let content = Content::new(ghosts()).unwrap();
@@ -400,6 +401,8 @@ fn the_installed_pursuit_hosting_prepares() {
 /// TargetVisibility methods 0/1 on selector 46; and field 14's count
 /// alone. A participant the world no longer has is not named: the call is
 /// dropped.
+// Spec: PUR-WIRE-CNT-001 (partly: only the bare number 2, handed in directly; no join, drop or release is driven)
+// Spec: PUR-WIRE-TMR-002 (partly: only the first row's clock time and length; that the clock is the one the creation carried is not asserted)
 #[test]
 fn list_calls_go_out_on_the_official_selectors() {
     use super::super::session::{List, ROOT_ADD, ROOT_END, ROOT_RELEASE, ROOT_REMOVE};
@@ -568,6 +571,7 @@ fn list_calls_go_out_on_the_official_selectors() {
     assert!(records > 0);
 }
 
+// Spec: PUR-SUR-END-003 (partly: checks removal after the client call, without checking that the mode persists until that call)
 #[test]
 fn a_surrendered_session_applies_from_creation_to_deletion() {
     use super::super::session::{ClientInput, SURRENDER_ENTITY, SURRENDER_EVENT, Session, Start};
@@ -656,6 +660,8 @@ fn a_surrendered_session_applies_from_creation_to_deletion() {
 /// at +11.999 (TimeInSummary 6.0, TimeInFine 6.0). The plb and the
 /// sequence stay until the client completes the sequence (+12.041; deleted
 /// +12.198), so at +13 neither is deleted.
+// Spec: PUR-BST-SEQ-001 (partly: asserts the created result's balance 104732, fine 500 and phase 1; not that it follows the outcome, and neither example's pair.)
+// Spec: PUR-BST-SEQ-002
 #[test]
 fn a_bust_creates_tags_and_stops_its_result_sequence() {
     use super::super::session::{Session, Start};
@@ -839,6 +845,7 @@ fn a_bust_without_the_sequence_manager_drops_its_result_sequence() {
 /// +12.198, after the completion at +12.041); a completion before the Stop
 /// changes nothing, and with no completion the end row goes after
 /// `COMPLETION_WAIT` (CONSTRUCTED bound).
+// Spec: PUR-BST-END-001 (partly: asserts the deletion of the offence tracker and the result on the completion; the handbrake order, the lock and the list moves are not asserted.)
 #[test]
 fn the_busted_end_row_follows_the_clients_completion() {
     use super::super::session::{COMPLETION_WAIT, ClientInput, Session, Start, Taken};

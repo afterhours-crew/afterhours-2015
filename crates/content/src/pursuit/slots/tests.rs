@@ -8,6 +8,7 @@ use std::path::Path;
 
 /// Eight samples at `k * L / 8` along the polyline, consecutive duplicates
 /// dropped, each with the direction of the segment it falls on.
+// Spec: PUR-DSP-PAT-001 (partly: asserts eight points on a constructed 80 m polyline; the installed route and the 800 m example are not exercised)
 #[test]
 fn patrol_samples_are_eight_arc_length_steps_along_the_polyline() {
     let line = [[0., 0., 0.], [0., 0., 0.], [40., 0., 0.], [40., 0., 40.]];
@@ -43,6 +44,9 @@ fn near(a: [f32; 3], b: [f32; 3]) -> bool {
 /// bundle 135 with 8), D1 patrol 2 and D2 points 20-24 unlinked, 30
 /// heat-0 AutoSpawn slots (14 patrols, 16 points), D1 point 3 (official
 /// cop 5354's place) at (2015.2, 101, 1947.3), official cop 5354's first client pose. Gated on `AFTERHOURS_GAME_DIR`.
+// Spec: PUR-DSP-SLOT-001 (partly: asserts the installed linked counts (points 10, 10, 9, 8; patrols 7, 7, 6, 6) in the content reader, not the dispatch's free list; skipped without an installed game)
+// Spec: PUR-DSP-SLOT-002 (partly: asserts the reader leaves D1 patrol 2 out; no update is run; skipped without an installed game)
+// Spec: PUR-DSP-SLOT-004 (partly: asserts the heat-0 row (16 points, 14 patrols) and one heat-8 patrol; the heat 7, 8 and 9 counts are not asserted; skipped without an installed game)
 #[test]
 fn installed_cop_slots_match_the_trace_table() {
     let Some(dir) = crate::installed_fixture::game_dir() else {

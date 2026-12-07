@@ -198,9 +198,9 @@ fn dirs() -> Option<(PathBuf, PathBuf)> {
 /// ends in an outcome re-spots before it. Before (police-r13 integ) the
 /// seeing time accumulated to MinSpottedTime alone: busted's first re-spot
 /// came 0.3 s early and drag ep4's 939.303 and 957.801 2-3 s early.
-// Spec: PUR-SPOT-001 (partly)
-// Spec: PUR-SPOT-002 (partly)
-// Spec: PUR-SPOT-004 (partly)
+// Spec: PUR-SPOT-001 (partly: checks recorded re-spot times without asserting the near and far distances at each speed)
+// Spec: PUR-SPOT-002 (partly: checks recorded re-spot times without asserting the sight decision for a stopped racer with one cop at 121 m)
+// Spec: PUR-SPOT-004 (partly: checks recorded re-spot times without asserting the individual distance and time examples)
 #[test]
 fn the_traced_respot_follows_the_official_respots() {
     let Some((poses, fixtures)) = dirs() else {

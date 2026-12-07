@@ -293,6 +293,8 @@ fn plb(listener: &PlayerListener, pursued: u16) -> Option<u16> {
 /// players, counts: a report queued before the traffic retired its cop
 /// (distance, or every cop at a garage entry, both in the same tick before
 /// the pursuit step), or naming no player, creates no plb and no pursuit.
+// Spec: PUR-TRG-SEE-004 (partly: the sightings name an id the host never had and an id that is no player, not an empty reference; asserts no watching object for the one racer)
+// Spec: PUR-TRG-SEE-005 (partly: the sighting is queued before the removal and handled after it; the seen list is not read)
 #[test]
 fn a_sighting_of_a_cop_the_traffic_retired_starts_no_pursuit() {
     let (mut listener, _, pursued, cops) = hosted(1);
@@ -318,6 +320,7 @@ fn a_sighting_of_a_cop_the_traffic_retired_starts_no_pursuit() {
 /// returns on a null cop (TRACED 0x14462c2e0). The old lane left it
 /// unclaimed, an unsupported operation that failed the run's health. A
 /// report naming an id the host never had stays unclaimed.
+// Spec: PUR-TRG-SEE-005 (partly: asserts the sighting is dropped and creates no watching object; the seen list is not read)
 #[test]
 fn a_cops_report_on_a_retired_cop_is_dropped() {
     let (mut listener, _, pursued, cops) = hosted(1);
@@ -355,6 +358,12 @@ fn a_cops_report_on_a_retired_cop_is_dropped() {
 /// cops it names; with no trigger the plb is deleted once its cop's
 /// sighting decays (1.0 s), and a later sighting starts a new plb. The old
 /// lane started a whole pursuit on the first sighting.
+// Spec: PUR-TRG-DEC-001 (partly: asserted through the watching object's deletion on a 50 ms grid; the seen list is not read)
+// Spec: PUR-TRG-DEC-002
+// Spec: PUR-TRG-DEC-003
+// Spec: PUR-TRG-DEC-008 (partly: the seen list is not read)
+// Spec: PUR-TRG-SEE-001 (partly: asserts only this cop is held, the watching object exists and there is no pursuit after the update; the exact host frame of creation is not checked)
+// Spec: PUR-TRG-TRG-002 (partly: only the ObjectSmash row; 'is remembered' is not asserted)
 #[test]
 fn a_sighting_alone_creates_only_the_plb_until_its_cop_decays() {
     let (mut listener, _, pursued, cops) = hosted(1);
@@ -391,6 +400,7 @@ fn a_sighting_alone_creates_only_the_plb_until_its_cop_decays() {
 /// fixture's ObjectSmash call reached the server just after the end row):
 /// it is the lane's and dropped, not an unsupported operation. A call on
 /// a ghost the lane never had stays unclaimed.
+// Spec: PUR-INT-LATE-001 (partly: only the watching object's row; asserts the call is taken and recorded as dropped, not that no fine is charged and no object is created afterwards.)
 #[test]
 fn a_late_call_on_a_deleted_plb_is_dropped() {
     let (mut listener, _, pursued, cops) = hosted(1);
@@ -416,6 +426,9 @@ fn a_late_call_on_a_deleted_plb_is_dropped() {
 /// A trigger on the plb creates the mode, which takes the plb's ghost (no
 /// second plb), names `seen[0]` and starts from the remembered fines; a
 /// sighting during the pursuit is the join path and creates nothing.
+// Spec: PUR-TRG-SEE-008 (partly: asserts no new watching object; the seen list is not read)
+// Spec: PUR-TRG-TRG-001 (partly: only the CopSmash row)
+// Spec: PUR-TRG-TRG-008
 #[test]
 fn a_trigger_promotes_the_plb_to_a_pursuit() {
     let (mut listener, _, pursued, cops) = hosted(1);
@@ -445,6 +458,8 @@ fn a_trigger_promotes_the_plb_to_a_pursuit() {
 /// The surrender prompt runs on the racer's speed (TRACED updatePrompt):
 /// with no motion known the mode stays spotted past the old inferred 7 s
 /// and activates at the 25 s cap (`SurrenderAllowedTimeWithoutStopping`).
+// Spec: PUR-ACT-CAP-005 (partly: the racer's missing car is stood for by an unknown speed; frames are 50 ms, not 1/30 s)
+// Spec: PUR-ACT-PRM-004 (partly: only implied: the pursuit stays waiting until 25.0 s and goes live there, which a shown prompt would move to 30.0 s; the absence of the prompt message is not asserted)
 #[test]
 fn the_prompt_activates_at_its_traced_cap_without_motion() {
     let (mut listener, _, pursued, cops) = hosted(1);
@@ -647,7 +662,7 @@ fn a_seeing_cop_the_traffic_retires_anyway_lets_the_pursuit_cool_down() {
 /// reports every gone cop of the seeing set and of the hidden map
 /// (`Session::remove_cop`); before it took the seeing set only, so this
 /// cop stayed hidden and came back on the re-spot's map.
-// Spec: PUR-SPOT-014
+// Spec: PUR-SPOT-014 (partly: checks session membership after the re-spot without inspecting the outgoing map)
 #[test]
 fn a_hidden_cop_the_traffic_retires_in_the_cooldown_is_not_on_the_respots_map() {
     let (mut listener, content, pursued, cops) = hosted(2);
@@ -716,7 +731,7 @@ fn a_hidden_cop_the_traffic_retires_in_the_cooldown_is_not_on_the_respots_map() 
 /// it searches with the others, its reports count, and the re-spot it
 /// causes shows it (Manu row 41024 `[355, 671]`). Before, the cooldown
 /// refused the join and the cop's reports were ignored.
-// Spec: PUR-VIS-008
+// Spec: PUR-VIS-008 (partly: checks held and chasing membership without asserting the complete set of messages sent at the join)
 #[test]
 fn a_sighting_in_the_cooldown_joins_the_cooldowns_list_and_the_respot() {
     let (mut listener, _, pursued, cops) = hosted(2);
@@ -806,7 +821,7 @@ fn a_despawned_held_cop_departs_and_its_participant_goes_once_released() {
 /// police-r10: a re-spot from cooldown charges the Spotted fine (100)
 /// through the racer's limiter, as every official re-spot does (drag ep2
 /// re-spot 52.202, Spotted 52.403; police-r10 run1 had none, 100 short).
-// Spec: PUR-SPOT-011
+// Spec: PUR-SPOT-011 (partly: checks the increase of 100 without isolating the host frame when it is charged)
 #[test]
 fn a_respot_charges_the_spotted_fine() {
     let (mut listener, _, _, later) = pursuit_with_a_later_seeing_cop(1);
@@ -882,6 +897,7 @@ fn cop_goals(listener: &PlayerListener, cop: u16) -> Vec<nfs_world::replication:
 
 /// Disabling the lane after a fault deletes the live pursuit's ghosts on
 /// the client, releases its cops and gives its chasers the wander pair.
+// Spec: PUR-COP-HOLD-003 (partly: the mode ends because the lane is disabled, not by a pursuit's own end; asserts that no cop is held afterwards.)
 #[test]
 fn a_disabled_lane_deletes_its_live_pursuit() {
     use nfs_world::replication::Initial;
@@ -928,6 +944,7 @@ fn a_disabled_lane_deletes_its_live_pursuit() {
 /// chases, every chaser searches at the cooldown and chases at the
 /// re-spot, the outcome resumes the wander pair (halted at a bust), and
 /// the end row resumes a halted cop.
+// Spec: PUR-BST-OUT-005 (partly: asserts the planned step (every chaser halted at outcome code 1), not the cop's orders in the world.)
 #[test]
 fn the_goal_steps_follow_the_official_carriers() {
     use crate::pursuit::session::ModeCreation;
@@ -979,6 +996,9 @@ fn the_goal_steps_follow_the_official_carriers() {
 /// CopSmash charged in the pursuit at 8.2 s leaves its slot in the
 /// tracker, which refuses another at 9.0 s (no new pursuit after the end).
 /// Inputs are queued just before the tick that takes them.
+// Spec: PUR-FIN-LIM-001 (partly: only the CopSmash row, 0.9 s after the pass)
+// Spec: PUR-FIN-LIM-005 (partly: asserts the pass 5.4 s after the remembering; no refusal just inside 5 s)
+// Spec: PUR-OFF-RPT-001 (partly: calls 8 and 4 only, read through the rise of the fine total (75 and 150).)
 #[test]
 fn a_plb_call_in_a_pursuit_passes_the_racers_one_limiter() {
     let (mut listener, _, pursued, cops) = hosted(1);
@@ -1077,6 +1097,9 @@ fn a_late_call_after_an_abandon_or_a_disable_is_dropped() {
 /// repeated report changes nothing. At heat 1 the join path refuses it
 /// (TRACED 0x144635e6a): the CopSmash pursuit, still spotted, takes no
 /// join.
+// Spec: PUR-COP-JOIN-001 (partly: asserts the chasing cops; the CopMap sent to the client is not asserted.)
+// Spec: PUR-COP-JOIN-002 (partly: asserts that the cop is not chasing at heat 1; that no CopMap is sent is not asserted.)
+// Spec: PUR-COP-JOIN-004 (partly: asserts only that the number of chasing cops is still 2; nothing about what is sent.)
 #[test]
 fn a_sighting_in_the_pursuit_joins_the_cop_to_the_chase() {
     let (mut listener, _, pursued, cops) = hosted(2);
@@ -1116,6 +1139,7 @@ fn a_sighting_in_the_pursuit_joins_the_cop_to_the_chase() {
 /// drag ep4 rows 83387, 96975, 133161: `CopJoin+50` in the join's row):
 /// at heat 3 (CopLimit 2) the second cop's join is fined 50 through the
 /// racer's limiter, the third cop's (two chasing) is not.
+// Spec: PUR-COP-FINE-001 (partly: run at heat 3 (limit 2), which is not a listed row: 50 is charged with one cop chasing and nothing more with two.)
 #[test]
 fn a_join_below_the_cop_limit_is_fined_cop_join() {
     let (mut listener, _, pursued, cops) = hosted(3);
@@ -1144,6 +1168,7 @@ fn a_join_below_the_cop_limit_is_fined_cop_join() {
 /// and the traffic deleted its participant with its car (the police-r11
 /// fix1 DIVERGENCE of [`Lane::held`]). Here the mode ends by the lane's
 /// disable, which deletes its ghosts like an end row.
+// Spec: PUR-COP-OUT-005
 #[test]
 fn a_dropped_cop_that_only_a_cop_map_named_keeps_its_participant_until_the_mode_ends() {
     use crate::traffic_content::population::tests::fill;
@@ -1212,6 +1237,7 @@ fn a_dropped_cop_that_only_a_cop_map_named_keeps_its_participant_until_the_mode_
 /// docs). Before (police-r11
 /// fix0 run 1) the hold stayed until the mode's end, so no dropped cop was
 /// ever despawnable and drag ep4's pool stayed on its first three cops.
+// Spec: PUR-COP-HOLD-002
 #[test]
 fn a_cop_the_chase_drops_loses_the_escape_modes_hold() {
     use crate::traffic_content::population::tests::place_cop;
@@ -1272,6 +1298,7 @@ fn a_cop_the_chase_drops_loses_the_escape_modes_hold() {
 /// takes it. Before (police-r12) a CONSTRUCTED vehicle-loss removal took
 /// it once its car crossed out from within 400 m: run-fix1's 745 departed
 /// at +581.5 and the third cooldown came 112.8 s early.
+// Spec: PUR-COP-HOLD-001 (partly: asserts that the held cop at 441 m is not in the set of removable cops and is still chasing; the removal step itself is not run.)
 #[test]
 fn a_held_chasing_cop_past_400_m_keeps_its_car_until_the_drop() {
     let (mut listener, _, pursued, cops) = hosted(1);
@@ -1317,6 +1344,9 @@ fn a_held_chasing_cop_past_400_m_keeps_its_car_until_the_drop() {
 /// queues one durable withdrawal of the full fine, with no REP and no
 /// grant; an escape queues none (no official escape changes the bank).
 /// Before police-r9 the withdrawal was only logged.
+// Spec: PUR-RES-REP-010 (partly: only the surrender is asserted (the queued request has no REP credit and no grant); no test asserts that a bust pays no REP.)
+// Spec: PUR-SUR-BANK-001 (partly: asserts one queued withdrawal of the whole fine (150), not the bank balance after it; none of the three official rows is used.)
+// Spec: PUR-SUR-BANK-003 (partly: asserts that exactly one withdrawal is queued up to 3.0 s after the surrender; the balance after the deletion is not read.)
 #[test]
 fn a_surrender_takes_its_fine_from_the_bank() {
     use crate::pursuit::session::{SURRENDER_ENTITY, SURRENDER_EVENT};
@@ -1364,6 +1394,7 @@ fn a_surrender_takes_its_fine_from_the_bank() {
 /// before code 3 + 3.5 s, one grant on the first tick at or after it, even
 /// though the end row (+3.6 s) has not deleted the mode yet. Before
 /// police-r9 the grant was queued in the outcome's frame.
+// Spec: PUR-RES-REP-009 (partly: asserts exactly one queued award with total 100; the row sent to the client, its new total and the categories are not asserted.)
 // Spec: PUR-END-003
 #[test]
 fn an_escape_rep_is_granted_three_and_a_half_seconds_after_the_code_3() {
@@ -1422,6 +1453,8 @@ fn an_escape_rep_is_granted_three_and_a_half_seconds_after_the_code_3() {
 /// An escape pays the CopFineTracker's Rep (TRACED `escape_rep`) as one
 /// REP grant on the Total keeper (E1026 ep1: `s58` 100 alone after code
 /// 3): CopSmash 150 topped up to 500 at the activation, heat 2, Rep 100.
+// Spec: PUR-RES-REP-002 (partly: only the heat 2, total 500, REP 100 row is asserted (through the queued award).)
+// Spec: PUR-RES-REP-009 (partly: checks the queued award, without asserting the network row or absence of category rows)
 #[test]
 fn an_escape_credits_its_rep_to_the_total_keeper() {
     let (mut listener, _, pursued, cops) = hosted(1);
@@ -1459,6 +1492,9 @@ fn an_escape_credits_its_rep_to_the_total_keeper() {
 /// 4 until 316.4 s, 8 from 772.4 s, after `OutlawFMV01` completed outlaw01).
 /// A 5,150 total (heat 5 uncapped) creates the mode at heat 4 before the
 /// thread completes and at heat 5 after. The old lane always capped at 4.
+// Spec: PUR-HEAT-CAP-001 (partly: asserts the heat a 5150 total reaches (4 with no chapter complete, 5 with one), not the range's highest heat (4, 8).)
+// Spec: PUR-HEAT-CAP-003 (partly: the completed objectives are stand-in ids, not Outlaw 01's own objectives; asserts the heat a 5150 total reaches (4), not the range.)
+// Spec: PUR-HEAT-MAX-001 (partly: the 5150 total is all charged at the creation; no fine is charged while the heat is at its highest, and the total is not asserted.)
 #[test]
 fn the_heat_cap_follows_the_completed_outlaw_threads() {
     for (completed, heat) in [(&[10u64, 20][..], 4), (&[10, 20, 30][..], 5)] {
@@ -1479,6 +1515,10 @@ fn the_heat_cap_follows_the_completed_outlaw_threads() {
 /// AI racer's vehicle gives the cop the chase on that racer and the
 /// targetless LookForLawbreakers; once the racer is more than 800 m away the cop is
 /// released to the wander pair. The old lane dropped the request.
+// Spec: PUR-DSP-TAIL-001 (partly: asserts the chase and look-for-lawbreakers orders after the request; the tailing state and the hold are not asserted)
+// Spec: PUR-DSP-TAIL-002 (partly: one racer of the traffic population's test helper; the event-opponent row is not run)
+// Spec: PUR-DSP-TAIL-005 (partly: one distance, 950 m, shown by the orders changing; no boundary row)
+// Spec: PUR-DSP-TAIL-008 (partly: asserts the wander and look-for-lawbreakers orders; the state, the hold count and leaving the tailing set are not asserted)
 #[test]
 fn a_soft_chase_request_chases_the_racer_until_the_racer_is_beyond_800_m() {
     use crate::traffic_content::population::tests::racer_car;
@@ -1572,6 +1612,8 @@ fn fine_calls(listener: &PlayerListener) -> usize {
 /// 1, 50)]`, row 74601) with no fine call: every fine charged before the
 /// new mode's first send travels in its snapshot (no official creation row
 /// carries a fine call; the earliest is 0.197 s later).
+// Spec: PUR-FIN-TOT-002 (partly: asserts the total of 225 and that no separate fine is sent; ObeyingSpeedLimit is not remembered here and the creation's entries are not read)
+// Spec: PUR-TRG-TRG-007 (partly: asserts the total and that no fine message is sent; the creation's fine entries are not read, and the second offence arrives with the trigger, not before it)
 #[test]
 fn a_fine_in_the_trigger_packet_travels_in_the_creation_snapshot() {
     let (mut listener, _, pursued, cops) = hosted(1);
@@ -1601,6 +1643,9 @@ fn a_fine_in_the_trigger_packet_travels_in_the_creation_snapshot() {
 /// fined in the pursuit through the racer's limiter (FL_Timer 5 s): manu
 /// 1453 row 14254 and the near-miss fines 0.1-0.3 s after each selector 2
 /// call.
+// Spec: PUR-FIN-AMT-001 (partly: only the VehicleNearMiss row)
+// Spec: PUR-FIN-LIM-001 (partly: only the VehicleNearMiss row, 1.5 s after the pass)
+// Spec: PUR-OFF-RPT-001 (partly: the near-miss row only, read through the fine total (25) in the tick of the call.)
 #[test]
 fn the_plb_selector_2_call_is_a_near_miss() {
     let (players, _, _) = world();
@@ -1750,6 +1795,8 @@ fn bust_row_order(listener: &PlayerListener, mode: u16, sequence: u16) -> (usize
 /// put every creation before every call, so the sequence's creation went
 /// first and the decode's milestones read `result, outcome` (police-r10
 /// run-fix1, won-outlaw-02-busted).
+// Spec: PUR-BST-OUT-001 (partly: the fixture's bust is found by polling 50 ms ticks; that it falls in the frame that fills the meter is not asserted.)
+// Spec: PUR-BST-SEQ-001 (partly: asserts only that the outcome is sent before the result's creation; the balance, the fine and the phase are not read.)
 #[test]
 fn the_bust_row_sends_the_outcome_before_the_result_sequence() {
     let (listener, ..) = busted_in_the_world_loop();
@@ -1770,6 +1817,8 @@ fn the_bust_row_sends_the_outcome_before_the_result_sequence() {
 /// goal 3090, actor 402); the end row after the client's completion of the
 /// stopped sequence deletes the lock and the goal and clears the Actor
 /// (`flag_a false, refs_a []`, drag ep3 row 66269).
+// Spec: PUR-BST-END-001 (partly: asserts that the handbrake order and the lock go and the racer's actor is cleared on the completion; the result's and the offence tracker's deletion and the list moves are not asserted.)
+// Spec: PUR-BST-OUT-004 (partly: the racer has no earlier driving order in the fixture, so its removal is not exercised.)
 #[test]
 fn a_bust_locks_and_halts_the_racer_until_the_end_row() {
     use nfs_world::replication::{Initial, Update};
@@ -1856,6 +1905,9 @@ fn a_bust_locks_and_halts_the_racer_until_the_end_row() {
 /// limiter, and the mode's entity 2 `[36]` follows the fine. Before, the
 /// meter's `resisted` was dropped and no fine came (police-r13 integ, MRO
 /// ep3 26 / 670 short of 550).
+// Spec: PUR-BST-MBR-004 (partly: only the distance row, at 35 m, not at the limit 20.0 m.)
+// Spec: PUR-BST-MTR-006 (partly: asserts that event 17 is sent, not in which frame.)
+// Spec: PUR-BST-RES-001 (partly: asserts the order busting ended, fine, event 36; that all three go out in the frame the meter reaches 0, and the fine's amount, are not asserted.)
 #[test]
 fn an_emptied_meter_past_half_fines_resisted_arrest_then_fires_36() {
     use nfs_world::participants::HostRpc;
@@ -1943,6 +1995,10 @@ fn session(listener: &PlayerListener) -> &Session {
 /// RoadblockDeploy through the racer's limiter; driving through it charges
 /// RoadblockSmash once. Before, the world loop ran no manager: no state
 /// call and no roadblock fine (MRO ep3 had 11 deploy and 2 smash fines).
+// Spec: PUR-RBL-DPL-001 (partly: asserts one state-2 call to the clients after 0.6 s of frames; the frame of the deploy is not asserted.)
+// Spec: PUR-RBL-DPL-002 (partly: asserts the call goes to the Cops sub-level at the selector the server's own lookup gives for serializer 5; that this is the serializer less 1 is not asserted.)
+// Spec: PUR-RBL-FINE-001 (partly: asserts the pursuit's fine total grows by at least 50 and a fine call is sent; the frame and the record's count are not asserted.)
+// Spec: PUR-RBL-SMASH-001 (partly: asserts the fine total grows by at least 300 and less than 600 after driving through; the frame is not asserted.)
 #[test]
 fn the_world_loop_deploys_and_fines_the_roadblocks() {
     use nfs_content::pursuit::roadblocks::{District, Kind, Roadblock, Roadblocks, Settings};
@@ -2057,6 +2113,8 @@ fn the_world_loop_deploys_and_fines_the_roadblocks() {
 /// = 0.267; 7 walks are 0.233), walk 607 at 20,233.3 ms: Speeding, a
 /// pursuit trigger, creates the mode in the 20,250 ms tick. On 50 ms world
 /// ticks (the drive before lane-frame) it came in the 20,300 ms tick.
+// Spec: PUR-OFF-GEN-002 (partly: shows updates 1/30 s apart inside 50 ms ticks through the tick the pursuit is created in; the counted time is not read and no frame of another length is run.)
+// Spec: PUR-OFF-SPD-002 (partly: asserts that a pursuit exists in the tick after the eighth update and not before; that the offence is Speeding is not read.)
 #[test]
 fn the_plbs_road_query_runs_on_the_update_walks() {
     use crate::traffic_content::population::Focus;
@@ -2221,6 +2279,7 @@ fn a_ticks_calls_join_its_records_only_when_the_entry_still_fits() {
 /// start counted from it) is that walk's host clock, and the walks after it
 /// in the same tick run on it. Before, the session started at the tick's
 /// time, up to a walk after the walk that raised the trigger.
+// Spec: PUR-TRG-TRG-005
 #[test]
 fn the_pursuit_is_created_on_the_walk_that_read_its_trigger() {
     let (mut listener, _, pursued, cops) = hosted(1);
@@ -2247,6 +2306,7 @@ fn the_pursuit_is_created_on_the_walk_that_read_its_trigger() {
 /// a walk before the walk its cooldown starts on, in the same tick, is
 /// decided on its walk and charged. Decided at the tick's end, after the
 /// cooldown, it would charge nothing (fines are off in the cooldown).
+// Spec: PUR-FIN-GATE-005 (partly: only the fine raised before the cooldown's frame is asserted (charged); none after it)
 #[test]
 fn the_world_loop_charges_a_plb_fine_raised_before_the_cooldowns_walk_in_its_tick() {
     let run = |fine: Option<u64>, until: Option<u64>| {

@@ -2,7 +2,7 @@
 #
 # Sources named in the evidence comments (all in the private research workspace):
 #   "spec note" = research note "Pursuit specification - 2026-12-03" (section numbers given);
-#   client addresses are in the game client image (RVA = file offset + 0x140000000);
+#   client addresses are virtual addresses in the game client image;
 #   EBX = installed game content; captures are named by their research names
 #   (drag ep2/ep3/ep4, E1026 ep3, Manu, MRO ep2/ep3, TT020 ep4/ep5/ep6); times are seconds from
 #   the pursuit's creation unless a capture clock is given; rows are capture row numbers.
@@ -22,7 +22,8 @@ Feature: Police pursuit - sight, escape and cooldown
     And these installed values: hidden time 4.0 s (TimeHiddenUntilCooldown), allowed time 5.0 s (TimeBeforeCooldownAllowed), cop distance threshold 250 m (CooldownDistThreshold), roadblock radius 40 m (CooldownVisibleRadiusToRoadblocks), crash time 0.75 s (CrashDetectTime)
     And "the host frame" is one run of the game mode's update with its frame time dt
     And "a blocking roadblock" is a roadblock in state 2 or 3 whose type is neither Smashable (type 1) nor Spikestrip (type 5)
-    And "the CopMap" is the list of cops chasing the racer (the escape state's participants other than the racer)
+    And "the CopMap" is the participant list shown to the client during the chase, including the racer and its chasing cops
+    And the search for the nearest chasing cop excludes the racer
     And "the visibility map" is the TargetVisibility entity's map of cops, each added (state 0), lost (state 1) or seeing (state 2)
 
   # ----------------------------------------------------------------------------------------------
@@ -347,7 +348,7 @@ Feature: Police pursuit - sight, escape and cooldown
     When a cop joins the pursuit
     Then the cop is put on the visibility map
     And the cop is moved from the escape state's list to the cooldown state's list at once
-    And the list of chasing cops (CopMap) is sent to the client empty again
+    And the pursuit participant map (CopMap) is sent to the client empty again
     And no CopJoin fine is charged
 
   # ----------------------------------------------------------------------------------------------
@@ -413,18 +414,20 @@ Feature: Police pursuit - sight, escape and cooldown
 
   # Evidence [TRACED, OBSERVED]: TRACED - escape update steps 1 and 5: the allowed 5.0 s, during
   #   which the hidden time stays full, then the hidden 4.0 s. OBSERVED - nine official cooldowns
-  #   lie on this bound, their rows 8.999 to 9.099 s after the creation (E1026 mode 985; Manu modes
+  #   have their first cooldown rows 8.999 to 9.099 s after the creation (E1026 mode 985; Manu modes
   #   1457, 1897 and 3973; MRO modes 2517 and 6892; long modes 1005, 2390 and 4775). They are
   #   pursuits whose racer was unseen from before the allowed time ran out, not pursuits no cop
   #   was near: Manu 3973's only report before the cooldown is a "lost" (method 3) 0.026 s after
   #   the creation, and its cooldown row is at +9.098. Spec note 11.2, 11.42.
   @PUR-COOL-003
-  Scenario: A racer lost before the allowed time runs out cools down 9.0 s after the creation
+  Scenario: A racer lost during the allowed time cools down when both timers have run down
     Given the only cop on the visibility map reported that it lost the racer 0.026 s after the creation
     And no cop reports seeing the racer after that
     And no blocking roadblock is within 40 m and no spotter is set
-    When the host has run its frames for 9.0 s since the creation
-    Then the cooldown starts in the frame that leaves the hidden time at 0 s, 9.0 s after the creation
+    When the host runs its frames from the creation
+    Then the hidden time stays at 4.0 s while the 5.0 s allowed time runs down
+    And once the allowed time has run out the hidden time falls by each frame's duration
+    And the cooldown starts on the frame that leaves the hidden time at 0 s
 
   # Evidence [TRACED, OBSERVED, INFERRED]: TRACED - escape update step 5 and PUR-COOL-001: once
   #   nothing keeps the hidden time full it runs 4.0 s and the cooldown starts. OBSERVED - the
@@ -452,30 +455,32 @@ Feature: Police pursuit - sight, escape and cooldown
     When the host runs its frames over that gap
     Then no cooldown starts in the gap
 
-  # Evidence [OBSERVED, TRACED]: OBSERVED - the cooldown's row: mode entity 1 events [47, 48, 50],
+  # Evidence [OBSERVED, TRACED]: OBSERVED - the cooldown transition: mode entity 1 events [47, 48, 50],
   #   pursuitstatsplb entity 1 [8], the CopMap empty, and per participant the list calls
-  #   `1 m1` (leave the escape list) and `18 m0` (enter the cooldown list); drag ep2 row 44062, drag
-  #   ep4 row 116853. TRACED - the walk 0x14465d440 (event 0xe9a0568e). Spec note 1.9, 11.46, 11.47.
+  #   `1 m1` (leave the escape list) and `18 m0` (enter the cooldown list); drag ep2 rows 44062 and 44066,
+  #   drag ep4 row 116853. TRACED - the walk 0x14465d440 (event 0xe9a0568e). Spec note 1.9, 11.46, 11.47.
+  #   Section 11.53 item 5: the transition can reach the client across several updates.
   @PUR-COOL-008
-  Scenario: The cooldown's start is told to the client in one frame
+  Scenario: The client receives the cooldown transition
     Given a pursuit of racer 401 chased by cop 2257
     When the cooldown starts
-    Then the host tells the client, in that one frame, that the pursuit's statistics entered the cooldown (event 8)
+    Then the host tells the client that the pursuit's statistics entered the cooldown (event 8)
     And that the pursuit mode entered the cooldown (its events 47, 48 and 50)
-    And that the list of chasing cops (CopMap) is now empty
+    And that the pursuit participant map (CopMap) is now empty
     And that racer 401 and cop 2257 each left the escape list and entered the cooldown list
     And that the cooldown timer started
 
   # Evidence [OBSERVED, INFERRED]: OBSERVED - from the last cooldown row to the escape (code 3):
   #   10.0 s at heat 2 (E1026 184.692 -> 194.691, 466.893 -> 476.995; Manu 245.286 -> 255.284,
   #   293.984 -> 303.989, 792.785 -> 802.785; MRO 544.950 -> 554.949), 15.0 s at heat 3 (drag
-  #   978.080 -> 993.081), 20.0 to 20.1 s at heat 5 and 6 (MRO TT020 2950.080 -> 2970.082,
+  #   978.080 -> 993.081), 15.0 s at heat 4 (drag ep4 2815.202 -> 2830.203, spec note 3),
+  #   20.0 to 20.1 s at heat 5 and 6 (MRO TT020 2950.080 -> 2970.082,
   #   2988.882 -> 3008.882, 3029.682 -> 3049.681; MRO 2740.575 -> 2760.676). "Heat" is the
   #   pursuit's heat as spec note 1.9 names it for those rows. INFERRED - the rule "5 + 5 x visual
   #   heat" read from EBX CooldownGameModeState.EvadeTime (curve (1, 10) -> (5, 30)); how the
   #   client evaluates the curve is not traced, and the note does not say how heat maps to visual
-  #   heat (the rows need visual heat 1, 2 and 3 for heat 2, 3 and 5 or 6). No official row is
-  #   recorded for heat 4 or for any heat above 6, so the table stops at the observed rows.
+  #   heat (the rows fit visual heat 1 at heat 2, 2 at heat 3 and 4, and 3 at heat 5 and 6).
+  #   No official cooldown length is recorded above heat 6.
   @PUR-COOL-009
   Scenario Outline: The cooldown lasts by the pursuit's heat
     Given the pursuit's heat is <heat>
@@ -486,6 +491,7 @@ Feature: Police pursuit - sight, escape and cooldown
       | heat | seconds |
       | 2    | 10.0    |
       | 3    | 15.0    |
+      | 4    | 15.0    |
       | 5    | 20.0    |
       | 6    | 20.0    |
 
@@ -510,11 +516,11 @@ Feature: Police pursuit - sight, escape and cooldown
     And no participant enters the cooldown list
 
   # Evidence [OBSERVED]: Manu mode 4920: the cop loses the racer at +2.089 and reports seeing it
-  #   again at +8.958, 0.042 s before the 9.0 s bound; the official host starts no cooldown there
+  #   again at +8.958, 0.042 s before 9.0 s after creation; the official host starts no cooldown there
   #   (its first cooldown row is at +14.709). Spec note 11.2. The cop's distance is not known (no
   #   pose of it), so that it was within 250 m is INFERRED from PUR-ESC-010.
   @PUR-COOL-012
-  Scenario: A cop that sees the racer again 0.042 s before the 9.0 s bound prevents the cooldown
+  Scenario: A cop that sees the racer again at 8.958 s prevents the early cooldown
     Given the only cop on the CopMap lost the racer 2.089 s after the creation
     And that cop is within 250 m of the racer and has not crashed
     When the cop reports seeing the racer 8.958 s after the creation
@@ -673,27 +679,28 @@ Feature: Police pursuit - sight, escape and cooldown
   # Evidence [TRACED, OBSERVED]: TRACED - at a re-spot (0x14466d3fd) the cooldown update enables
   #   the racer's fine tracker (0x14466d40a) and charges Spotted (action 2) through the racer's
   #   limiter (0x1446305c0 at 0x14466d4b6). OBSERVED - drag ep2: re-spot at capture time 875.883; the
-  #   Spotted action's fine is 100 (the spec note's fine table). Spec note 1.9, 11.24, 11.46.
+  #   Spotted fine was reported at 876.084. Its amount is 100 and its installed descriptor
+  #   has no limit (PUR-FIN-AMT-001, PUR-FIN-LIM-008). Spec note 1.9, 11.24, 11.46.
   @PUR-SPOT-011
   Scenario: A re-spot charges the Spotted fine
     Given the pursuit is in cooldown
     When the pursuit is re-spotted
     Then fines are charged again from that frame
-    And the Spotted offence (fine 100) is put to the racer's fine limiter in that frame
-    And it is charged unless the limiter refuses it, as for any other fine
+    And the host charges the Spotted fine of 100 in that frame
 
-  # Evidence [OBSERVED, TRACED]: OBSERVED - the re-spot's rows (drag ep2 rows 44145 and 44151; drag
+  # Evidence [OBSERVED, TRACED]: OBSERVED - the re-spot's rows (drag ep2 rows 44145, 44151 and 44156; drag
   #   ep4 row 116900): pursuitstatsplb entity 1 [10], mode entity 1 [54, 56, 57], mode entity
   #   4 [8], the CopMap restored, per participant `18 m1` and `1 m0`, the timer stopped, and one
   #   mode entity 1 [3] per CopMap member in that row or the next (20 of 20 official re-spots).
   #   TRACED - the walk 0x14465d370 (event 0xeafec20f). Spec note 1.9, 11.46, 11.47.
+  #   Section 11.53 item 5: the transition can reach the client across several updates.
   @PUR-SPOT-012
-  Scenario: The re-spot is told to the client in one frame
+  Scenario: The client receives the re-spot transition
     Given a pursuit of racer 401 chased by cop 2257 is in cooldown
     When the pursuit is re-spotted
-    Then the host tells the client, in that one frame, that the pursuit's statistics left the cooldown (event 10)
+    Then the host tells the client that the pursuit's statistics left the cooldown (event 10)
     And that the pursuit mode is back in the chase (its events 54, 56 and 57, and its fourth part's event 8)
-    And that the list of chasing cops (CopMap) again names 2257 and 401
+    And that the pursuit participant map (CopMap) again names 2257 and 401
     And that racer 401 and cop 2257 each left the cooldown list and entered the escape list
     And that the cooldown timer stopped
     And one "chasing" event (event 3) for each of the two CopMap members
@@ -772,14 +779,14 @@ Feature: Police pursuit - sight, escape and cooldown
 
 # Not specified here, for want of exact evidence (spec note 11.42, 11.51, 11.53):
 #   - which cops the crash detector's map holds: not traced;
-#   - the mode's per-frame floats during a cooldown (field 23 cooldown progress, field 25
-#     Spottedness, field 54 nearest cop distance): observed, not decoded to a rule, not sent;
+#   - the HUD feature covers field 23 (cooldown progress) and field 54 (closest cop distance).
+#     The rule that produces field 25 (Spottedness) remains untraced;
 #   - CrashTimePenalty 15.0 (EBX): never observed in a capture;
 #   - what the host does about a chasing cop for which it has no position: not traced;
 #   - the cops' search goals sent at the cooldown start: spec note 1.9 names them without their content;
 #   - Manu mode 4920's cooldown at +14.709, 2.8 s earlier than its last "lost" report allows, and two
 #     more early ones (MRO 5418, long 5436): unexplained (HYPOTHESIS in spec note 11.2), so no rule;
-#   - the rest of the end row 3.6 s after the escape (TargetVisibility cleared, the illegalactivityplb
-#     deleted, the participants' leave calls): not found in the spec note by this draft; to be
-#     grounded before it becomes a scenario;
+#   - the participant leave calls at the end of the chase are covered by PUR-WIRE-END-001
+#     through PUR-WIRE-END-006 (spec note 11.51). Clearing TargetVisibility and deleting the
+#     illegal activity object at the end are not specified here;
 #   - the comparison at exactly 40.0 m (roadblock radius): not recorded in the spec note.

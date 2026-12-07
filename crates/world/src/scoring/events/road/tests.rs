@@ -182,6 +182,13 @@ fn events(s: &State) -> Vec<(u32, Option<i32>)> {
         })
         .collect()
 }
+// Spec: PUR-OFF-SPD-001 (partly: the factor 2.23694 is not asserted: the test fails only for a factor that moves 30 m/s out of 60 to 80 mph.)
+// Spec: PUR-OFF-SPD-002 (partly: constructed settings (0.5 s, steps of 0.25 s): asserts that exactly the speeding time is not enough; the installed 0.25 s and the eighth update are not run.)
+// Spec: PUR-OFF-SPD-004 (partly: constructed limit (60 + 20 mph) and one row (step 7).)
+// Spec: PUR-OFF-SPD-005 (partly: constructed settings: asserts that only ExcessiveSpeeding is added above the excessive limit.)
+// Spec: PUR-OFF-SPD-006 (partly: constructed pause of 1 s: asserts nothing at exactly 1 s and an offence just past it; the installed 10.0 s and the 308th update are not run.)
+// Spec: PUR-OFF-SPD-007 (partly: constructed settings and one step of 0.75 s; the eighth update is not run.)
+// Spec: PUR-OFF-SPD-009 (partly: asserts the two stored pause times after the event, not a Speeding raised within 10 s of it.)
 #[test]
 fn strict_duration_and_debounce_use_mph_and_excessive_has_priority() {
     let mut s = state();
@@ -216,6 +223,8 @@ fn strict_duration_and_debounce_use_mph_and_excessive_has_priority() {
     assert_eq!(s.query.snapshot().last_speeding_time, 3.500_000_01);
     assert_eq!(s.query.snapshot().last_not_speeding_time, 5.);
 }
+// Spec: PUR-OFF-WW-004 (partly: constructed begin distance of 10 m: asserts no begin at exactly 10 m and a begin just past it; the installed 75 m and the 94th update are not run.)
+// Spec: PUR-OFF-WW-006 (partly: constructed end distance of 5 m: asserts no end at exactly 5 m and an end just past it; the installed 30 m and the 38th update are not run.)
 #[test]
 fn wrong_way_distance_hysteresis_counts_metres_and_uses_strict_boundaries() {
     let mut s = tick(&state(), 2., 1., Some(sample(10., true))).unwrap();
@@ -238,6 +247,10 @@ fn wrong_way_distance_hysteresis_counts_metres_and_uses_strict_boundaries() {
         vec![(road::WRONG_WAY_BEGIN, None), (road::WRONG_WAY_END, None)]
     );
 }
+// Spec: PUR-OFF-ROAD-002 (partly: asserts the counts are cleared at 10 m from the lane; the eighth update back on the road is not run.)
+// Spec: PUR-OFF-ROAD-003 (partly: one update off the road at 67 mph only; asserts that nothing but the wrong-way end is sent.)
+// Spec: PUR-OFF-ROAD-004 (partly: asserts the query's state is unchanged and nothing is raised without a lane; the Speeding on the next update is not run.)
+// Spec: PUR-OFF-WW-008
 #[test]
 fn missing_road_preserves_state_and_distance_boundary_ends_wrong_way_without_speed_end() {
     let initial = Snapshot {
@@ -269,6 +282,8 @@ fn missing_road_preserves_state_and_distance_boundary_ends_wrong_way_without_spe
     );
     assert!(snap.immediate_speeding_check); // off-road does not clear this flag.
 }
+// Spec: PUR-OFF-SPD-011 (partly: constructed limits (60 + 20 mph) and step 7 at 156.6 mph; asserts the offence on the first update and the check cleared.)
+// Spec: PUR-OFF-WW-007 (partly: constructed minimum speed (10 m/s, 22.4 mph): asserts the state stays at exactly the minimum and ends just below it; 19.9 and 20.0 mph are not run.)
 #[test]
 fn immediate_speeding_is_explicit_and_low_speed_ends_wrong_way_with_minimum_equality_preserved() {
     let initial = Snapshot {
@@ -297,6 +312,7 @@ fn immediate_speeding_is_explicit_and_low_speed_ends_wrong_way_with_minimum_equa
     let s = tick(&s, 3., 0., Some(sample(9.9, true))).unwrap();
     assert_eq!(events(&s), vec![(road::WRONG_WAY_END, None)]);
 }
+// Spec: PUR-OFF-SPD-010 (partly: asserts that a positive override becomes the limit in use (constructed 60 and 75 mph); no offence is run.)
 #[test]
 fn positive_override_only_limit_equality_and_unbound_output_do_not_invent_readiness() {
     let mut s = state();

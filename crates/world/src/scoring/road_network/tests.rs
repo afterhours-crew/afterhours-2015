@@ -88,6 +88,7 @@ fn straight(
     (limit, direction, line([x, 100.0, z0], [x, 100.0, z1]))
 }
 
+// Spec: PUR-OFF-ROAD-002 (partly: asserts only the distance the lane search gives (unsigned, three-dimensional, 12 m past a lane's end); what the road query does at 10 m is not run.)
 #[test]
 fn the_lane_distance_is_unsigned_and_three_dimensional_with_the_lanes_limit() {
     // A forward lane along +Z at x = 0 and an Any lane along +Z at x = 50.
@@ -133,6 +134,7 @@ fn the_lane_distance_is_unsigned_and_three_dimensional_with_the_lanes_limit() {
 /// The grid search has no radius (0x144111760 starts at FLT_MAX): a lane
 /// in the 3x3 cells around the car is its lane however far; with none
 /// there, there is no sample (the query returns before changing state).
+// Spec: PUR-OFF-ROAD-004 (partly: asserts only that a racer two cells from every lane has no lane; what the road query keeps then is not run.)
 #[test]
 fn the_lane_is_searched_in_the_neighbouring_cells_without_a_radius() {
     let network = network(vec![
@@ -167,6 +169,7 @@ fn the_lane_is_searched_in_the_neighbouring_cells_without_a_radius() {
 /// The lane choice weights the height difference by 5 (closure
 /// 0x14410f750, 5.0 at 0x141f28a9c): a lane 2 m below and 1 m aside
 /// loses to one 3 m aside on the car's level.
+// Spec: PUR-OFF-ROAD-001 (partly: its lanes are 3 m beside and 2 m below: a height weight of 2 would pass too, so the factor five is not pinned.)
 #[test]
 fn a_lane_below_loses_to_a_level_lane_by_the_fivefold_height_weight() {
     let network = network(vec![
@@ -189,6 +192,7 @@ fn a_lane_below_loses_to_a_level_lane_by_the_fivefold_height_weight() {
     assert!((sample.distance_to_segment - 3.0).abs() < 1e-4);
 }
 
+// Spec: PUR-OFF-WW-001 (partly: cosines -1.0, 1.0, 0, -0.5 and -0.92 only: the boundary at exactly -0.8, the -0.81 row and the Backward 0.8 row are not asserted.)
 #[test]
 fn wrong_direction_follows_the_lane_direction_and_the_native_cosine() {
     let forward = network(vec![straight(Direction::Forward, 55, 0.0, 100.0, 0.0)]);
@@ -220,6 +224,7 @@ fn wrong_direction_follows_the_lane_direction_and_the_native_cosine() {
 /// (NFS16 0x1446a113c): wrong way when the lane's point lies against the
 /// car's first transform row beyond cosine -0.4 and the velocity has a
 /// non-negative forward component; the lane direction itself is not read.
+// Spec: PUR-OFF-WW-002 (partly: its positions give side cosines near -1, 1 and -0.32: the boundary at exactly -0.4 and a forward cosine of exactly 0 are not asserted.)
 #[test]
 fn two_way_lanes_are_wrong_way_on_the_far_side_of_the_lane_moving_forward() {
     let network = network(vec![straight(Direction::Any, 35, 0.0, 100.0, 50.0)]);

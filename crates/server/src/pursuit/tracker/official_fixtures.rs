@@ -167,6 +167,7 @@ fn wrong_way_begins(
 /// on two-way lane 628, its wrong-way distance 74.98 m) does not: the
 /// native lane query takes the Bézier point (police-r13 wrongway trace,
 /// 129-fine fit 122 -> 127).
+// Spec: PUR-OFF-WW-004 (partly: runs only with the installed game and the grounding poses present; asserts a begin within -0.1 to +0.5 s of the official row and none near +97 s.)
 #[test]
 fn drag_ep2_wrong_way_begins_once_where_the_official_one_does() {
     let (Some(game), Some(poses)) = (nfs_content::installed_fixture::game_dir(), poses_dir())

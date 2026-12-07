@@ -70,6 +70,10 @@ mod tests {
     /// takes 1200 (104732 -> 103532), drag ep3's 2640 (86244 -> 83604) and
     /// E1026 ep4's surrender 50 (33104 -> 33054); a retried batch takes the
     /// fine once; a fine above the balance empties the bank.
+    // Spec: PUR-BST-BNK-001 (partly: both examples' balances, from a withdrawal call, not from a bust.)
+    // Spec: PUR-BST-BNK-002 (partly: a fine of 50 against a balance of 30 leaves 0; from a withdrawal call, not from a bust, and not the scenario's 120 and 1200.)
+    // Spec: PUR-SUR-BANK-001 (partly: two of the three rows (31219 and 33104, not 84294); the withdrawal is called directly with the fine, not by a surrender.)
+    // Spec: PUR-SUR-BANK-003 (partly: a repeated withdrawal under the same batch takes the fine once; the path from a surrender to the withdrawal is not run.)
     #[test]
     fn the_fine_leaves_the_bank_once() {
         for (before, fine, expected) in [

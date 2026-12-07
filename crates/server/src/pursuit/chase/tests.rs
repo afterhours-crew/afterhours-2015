@@ -36,6 +36,9 @@ fn run(
     }
 }
 
+// Spec: PUR-COP-DROP-001 (partly: asserts the excess distance at heat 0, 2, 4 and 12 and the inner radius at heat 2, 4 and 10; the rows for heat 1, 3 and 5 and the excess distance at heat 10 are not asserted.)
+// Spec: PUR-HEAT-COP-001 (partly: checks the numerical cop limits at every heat, without exercising the excess-cop decision)
+// Spec: PUR-HEAT-COP-002 (partly: checks the numerical cop limits at every heat, without exercising the excess-cop decision)
 #[test]
 fn the_radii_and_cop_limits_follow_the_heat() {
     let r = rules();
@@ -55,6 +58,12 @@ fn the_radii_and_cop_limits_follow_the_heat() {
 /// CopLimit 1. The excess list is computed 2.0 s after the add, so 4046
 /// (the farther, past 300 m) leaves at that recompute and not before;
 /// 4355 is the last non-excess cop and stays however far it gets.
+// Spec: PUR-COP-DROP-003
+// Spec: PUR-COP-DROP-011 (partly: the last kept cop stays at 900 m for 20 s; the scenario's 5000 m for 30 s is in another test.)
+// Spec: PUR-COP-EXC-001 (partly: one case outside the listed rows (heat 2, two cops, the farther one excess), seen through its drop; no listed row is asserted.)
+// Spec: PUR-COP-EXC-002 (partly: the working-out is seen only through the drop 2.0 s after the join on a 0.1 s grid; the excess list is not read before it.)
+// Spec: PUR-COP-EXC-006 (partly: asserts the drop at two seconds and which cop stays; membership of the excess list at the drop is not read)
+// Spec: PUR-HEAT-COP-001 (partly: checks the heat-2 decision on an excess cop; the heat-4 limit is not exercised)
 #[test]
 fn an_excess_cop_leaves_at_the_recompute_two_seconds_after_an_add() {
     let mut chase = Chase::default();
@@ -72,6 +81,8 @@ fn an_excess_cop_leaves_at_the_recompute_two_seconds_after_an_add() {
 
 /// Within the excess threshold an excess cop stays; past it, at the next
 /// 2.0 s recompute or frame, it leaves.
+// Spec: PUR-COP-DROP-002
+// Spec: PUR-COP-DROP-004 (partly: asserts that an excess cop at 290 m stays; the boundary at exactly 300.0 m is not asserted.)
 #[test]
 fn an_excess_cop_inside_the_threshold_stays_until_it_passes_it() {
     let mut chase = Chase::default();
@@ -87,6 +98,11 @@ fn an_excess_cop_inside_the_threshold_stays_until_it_passes_it() {
 /// Two non-excess cops (heat 3, CopLimit 2) both past Inner (225 m): the
 /// keep radius shrinks from 800 m over 5 s and the first cop past it
 /// leaves (lower id first in one frame); the last one never does.
+// Spec: PUR-COP-DROP-006 (partly: one point only: a cop at 500 m stays at a far time of 2.6 s and is dropped at 2.7 s; no listed keep radius is asserted.)
+// Spec: PUR-COP-DROP-009 (partly: the drop at 2.7 s fits a far time counted after each frame; the first frame's keep radius and the far time itself are not read.)
+// Spec: PUR-COP-DROP-010 (partly: the kept cop is dropped at a shrunk keep radius near 490 m with no near cop, not at 800 m beside a near cop; which of two equally far cops goes is the server's own order.)
+// Spec: PUR-COP-DROP-011
+// Spec: PUR-COP-DROP-012 (partly: two kept cops, not three: one is dropped and the last stays.)
 #[test]
 fn the_keep_radius_shrinks_and_never_drops_the_last_cop() {
     let mut chase = Chase::default();
@@ -106,6 +122,7 @@ fn the_keep_radius_shrinks_and_never_drops_the_last_cop() {
 }
 
 /// A cop within Inner keeps the far time at 0: the other cop at 500 m stays.
+// Spec: PUR-COP-DROP-007
 #[test]
 fn a_cop_within_inner_keeps_the_others() {
     let mut chase = Chase::default();
@@ -115,6 +132,7 @@ fn a_cop_within_inner_keeps_the_others() {
     assert!(drops.is_empty());
 }
 
+// Spec: PUR-COP-DROP-014
 #[test]
 fn a_cop_without_a_vehicle_leaves_at_once() {
     let mut chase = Chase::default();

@@ -1480,6 +1480,7 @@ mod tests {
         assert_eq!(listener.unsupported_rpcs, unsupported);
     }
 
+    // Spec: PUR-EVT-COP-005 (partly: asserts only that a patrol request with no event instance draws no reply; no event patrol is in the test and no placement is read)
     #[test]
     fn cop_patrol_requests_are_consumed_without_an_answer() {
         use super::super::tests::send;

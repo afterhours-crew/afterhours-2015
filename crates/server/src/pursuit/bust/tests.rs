@@ -36,6 +36,11 @@ fn run(
 /// MRO ep2 (mode 2926): the racer stops, cop 2811 stops 2.5 m away; the
 /// meter fills at 0.25/s and the bust comes 4.0 s after the start
 /// (official `[16]` 604.951, code 1 608.949).
+// Spec: PUR-BST-MBR-001 (partly: only the second example's values (1.6 mph, 3.0 mph, 2.5 m) are exercised; the limits themselves (5.0 mph, 5.0 mph, 15.0 m) are not.)
+// Spec: PUR-BST-MBR-002 (partly: only the racer's row, at 10 mph (the start is asserted one frame later, once the racer slowed); 5.1 mph is not exercised, nor the two cop rows.)
+// Spec: PUR-BST-MTR-001 (partly: only the first row (one cop, 0.25 per second), and only through the bust's time on a 0.1 s grid within 0.051 s.)
+// Spec: PUR-BST-OUT-001 (partly: asserts the meter's own Busted event, not that the pursuit ends with outcome code 1.)
+// Spec: PUR-BST-OUT-002 (partly: 0.1 s frames and a window of 0.051 s around 3.95 s after the start, not 4.0 s; the meter's event, not the pursuit's outcome.)
 #[test]
 fn a_stopped_racer_next_to_a_stopped_cop_is_busted_in_four_seconds() {
     let mut meter = Meter::default();
@@ -60,6 +65,13 @@ fn a_stopped_racer_next_to_a_stopped_cop_is_busted_in_four_seconds() {
 /// Drag ep3 (mode 2390 of the outlaw-drag decode): busting starts at
 /// 1273.2, the racer drives off past 20 mph and the meter falls at 0.5/s
 /// to `[17]`; above 10 mph the rise slows and above 20 mph it stops.
+// Spec: PUR-BST-MBR-003 (partly: only the racer's speed lies between the limits (15 mph); the cop's speed (2 mph) and distance (4.5 m) stay under the starting limits.)
+// Spec: PUR-BST-MBR-004 (partly: only the racer's row, at 22 mph, not at the limit 20.0 mph; the cop's speed and the distance rows are not exercised.)
+// Spec: PUR-BST-MTR-001 (partly: only the 15 mph row (0.125 per second), through the frame on which the meter is back at zero.)
+// Spec: PUR-BST-MTR-002 (partly: brackets the drain using the eventual empty event; does not assert the value after each 0.1 s update)
+// Spec: PUR-BST-MTR-006 (partly: asserts the meter's own Ended event in that frame, not the event 17 sent to the client.)
+// Spec: PUR-BST-RES-002 (partly: asserts the meter's flag (resisted false) only; that no fine is put to the limiter and no event 36 is sent is not asserted.)
+// Spec: PUR-HUD-MTR-003 (partly: asserts the internal meter reaches zero; the value sent to the client and later updates are unchecked)
 #[test]
 fn a_racer_driving_off_ends_the_busting_and_the_meter_drains() {
     let mut meter = Meter::default();
@@ -92,6 +104,9 @@ fn a_racer_driving_off_ends_the_busting_and_the_meter_drains() {
 
 /// A second busting cop speeds the meter up by 20 %; a cop farther than
 /// 15 m never joins, and a moving cop never joins.
+// Spec: PUR-BST-MBR-002 (partly: the cop rows at 6.0 mph and 16.0 m, not at 5.1 mph and 15.1 m; the racer's row is not exercised.)
+// Spec: PUR-BST-MTR-001 (partly: only the two-cop row at 0 mph (0.30 per second), through the bust's frame on a 0.1 s grid.)
+// Spec: PUR-BST-MTR-005 (partly: both cops start busting in the same frame; a second cop that starts later, with the meter above 0, is not exercised; the meter's event, not the client's.)
 #[test]
 fn more_cops_fill_faster_and_far_or_moving_cops_never_join() {
     let mut meter = Meter::default();
@@ -182,6 +197,9 @@ fn official_poses(path: &std::path::Path) -> (Track, Vec<(u16, Track)>) {
 /// none in the six other episodes with poses, which have none. Grounds
 /// [`Event::Ended`]'s `resisted`, which the world loop now fines. Gated on
 /// `AFTERHOURS_POLICE_POSES`.
+// Spec: PUR-BST-MBR-005 (partly: gated on the official pose files; only the CopMap's cops are offered, so a cop that is not chasing is never put to the meter.)
+// Spec: PUR-BST-RES-001 (partly: gated on the official pose files (passes without them); asserts the meter's flag within -0.3 to +0.1 s of the official row, not the fine, the limiter or event 36.)
+// Spec: PUR-BST-RES-002 (partly: gated on the official pose files; asserts that six episodes raise no resisted flag, not that no fine or event 36 is sent.)
 #[test]
 fn resisted_follows_the_official_resisted_arrest() {
     let Some(poses) = std::env::var_os("AFTERHOURS_POLICE_POSES").map(std::path::PathBuf::from)
