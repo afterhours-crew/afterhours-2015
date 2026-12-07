@@ -429,6 +429,13 @@ impl State {
             .as_ref()
             .map(|race| race.event_id)
     }
+
+    /// A participant admitted to a running mode keeps its course clear until
+    /// the host releases the mode, including through its results sequence.
+    pub(super) fn roadblock_course(&self, participant: u16) -> Option<(u16, u32)> {
+        let race = self.entries.get(&participant)?.race.as_ref()?;
+        (race.started && race.flags).then_some((race.game_mode, race.event_id))
+    }
     /// Racing in its event: past the countdown and before its own finish
     /// (the pursuit plb's Racing input, `net::players::pursuits`).
     pub(super) fn racing_in_event(&self, participant: u16) -> bool {

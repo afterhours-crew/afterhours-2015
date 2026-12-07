@@ -7,6 +7,7 @@ use nfs_content::pursuit::roadblocks::{District, HEATS, Settings};
 
 mod mro_ep3;
 mod own_deploys;
+mod routes;
 
 const STATIC: [f32; HEATS] = [0., 0., 0., 0., 0., 0.2, 0.4, 0.6, 0.8, 1., 1.];
 const SMASHABLE: [f32; HEATS] = [0., 0., 0., 0., 0.4, 0.5, 0.6, 0.8, 1., 1., 1.];
@@ -600,6 +601,47 @@ fn a_removal_waits_for_players_within_min_distance() {
             .map(|(t, e)| (*t, states(&[*e])))
             .collect::<Vec<_>>(),
         [(16.25, vec![(7, REMOVED)])]
+    );
+}
+
+// Spec: PUR-RBL-REM-007
+#[test]
+fn executes_pur_rbl_rem_007() {
+    crate::feature_steps::example(
+        FEATURE,
+        "PUR-RBL-REM-007",
+        &[
+            "Given the police are waiting for nearby cars to leave before clearing a roadblock",
+            "When a player hits the roadblock and stays beside it for more than 15 seconds",
+            "Then the roadblock stays in place until the last nearby car moves away",
+        ],
+        || {
+            let mut m = Manager::new(content(vec![block(
+                7,
+                Kind::Smashable,
+                [0., 0., 300.],
+                AHEAD,
+            )]));
+            let pursued = racer(1, [0.; 3], AHEAD);
+            m.record(1, 4, pursued.position);
+            m.frame(0., &[pursued]);
+            assert_eq!(
+                states(&m.frame_with(0.5, &[pursued], |_, _| true)),
+                [(7, DEPLOYED)]
+            );
+            m.remove_record(1);
+            let nearby = racer(2, [0., 0., 250.], AHEAD);
+            m.frame(1., &[nearby]);
+            assert_eq!(states(&m.collision(0, 1.25)), [(7, SMASHED)]);
+            for t in quarters(1.25, 16.75) {
+                assert!(
+                    m.frame(t, &[nearby]).is_empty(),
+                    "cleared at {t} with a car 50 m away"
+                );
+            }
+            let clear = racer(2, [0., 0., 501.], AHEAD);
+            assert_eq!(states(&m.frame(17., &[clear])), [(7, REMOVED)]);
+        },
     );
 }
 

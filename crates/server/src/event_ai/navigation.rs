@@ -124,6 +124,22 @@ impl Navigation {
             .map_err(|_| Error::Shape)
     }
 
+    /// Sample the road into an authored checkpoint using its prepared route.
+    pub(crate) fn path_to_checkpoint(
+        &self,
+        from: [f32; 3],
+        next: usize,
+        step: f32,
+    ) -> Result<Option<Vec<[f32; 3]>>, Error> {
+        let target = self.targets.get(next).ok_or(Error::Bound)?;
+        let Some(location) = self.network.locate(from).map_err(|_| Error::Shape)? else {
+            return Ok(None);
+        };
+        self.network
+            .path_samples(location, target, step)
+            .map_err(|_| Error::Shape)
+    }
+
     /// Measure every remaining command independently. The native query creates
     /// a zero-distance result before resolving the two road locations; an
     /// unresolved location returns without writing it (RVA 0x4116c80).

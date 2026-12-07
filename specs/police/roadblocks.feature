@@ -705,11 +705,9 @@ Feature: Police pursuit - roadblocks
 #     sequence fits MRO ep3's eleven deploys, and Smashables are offered about three times as often
 #     as the official host deployed them, so part of the deploy check is still missing; the official
 #     counts (MRO ep3 11 deploys and 2 smashes; drag ep4 38 and 4) are therefore not scenarios;
-#   - roadblock groups: an entry with a list of its own is skipped by the scan and its removal is
-#     told as state 4 instead of 1 (traced; state 4 is in the captures); what fills the list is not traced;
 #   - the externally controlled roadblock (entity byte +0x1d8): deployed to each player that passes
 #     the deploy check with no roll and no fine, and kept by another check (0x14474d450); its purpose
-#     and its two other removal callers (0x14475134e, 0x144751993) are not traced;
+#     is not established;
 #   - which contact calls the collision handler, what its fine-tracker call 0x144633ed0 does, and
 #     whether state 3 is told to the clients;
 #   - the per-player send filter (0x144031e10): which players are told a state, and that a removal

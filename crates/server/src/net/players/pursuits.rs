@@ -1365,6 +1365,42 @@ impl PlayerListener {
         }
     }
 
+    pub(super) fn update_roadblock_courses(
+        &self,
+        manager: &mut pursuit::roadblocks::Manager,
+        participants: &[u16],
+        positions: &BTreeMap<u16, [f32; 3]>,
+        now: f64,
+    ) -> Result<Vec<pursuit::roadblocks::Event>, replication::Error> {
+        let courses: Vec<_> = participants
+            .iter()
+            .filter_map(|&p| {
+                let (mode, event) = self.event_state.roadblock_course(p)?;
+                Some((mode, event, p))
+            })
+            .collect();
+        let ended: Vec<_> = manager
+            .routes()
+            .filter(|mode| !courses.iter().any(|(held, ..)| held == mode))
+            .collect();
+        let mut out = Vec::new();
+        for mode in ended {
+            out.extend(manager.release_route(mode));
+        }
+        for (mode, event, participant) in courses {
+            let Some(event) = self.events.as_deref().and_then(|events| events.get(event)) else {
+                continue;
+            };
+            let (Some(navigation), Some(&car)) = (event.navigation(), positions.get(&participant))
+            else {
+                continue;
+            };
+            let course = &event.event().game_mode;
+            out.extend(manager.reserve_route(mode, navigation, course, car, now)?);
+        }
+        Ok(out)
+    }
+
     pub(in crate::net) fn advance_pursuit(
         &mut self,
         now_ms: u64,
@@ -1898,7 +1934,10 @@ impl PlayerListener {
                     forward: f.forward,
                 })
                 .collect();
-            for event in manager.frame(now, &racers) {
+            let mut roadblock_events =
+                self.update_roadblock_courses(manager, &participants, &positions, now)?;
+            roadblock_events.extend(manager.frame(now, &racers));
+            for event in roadblock_events {
                 match event {
                     pursuit::roadblocks::Event::State {
                         district,

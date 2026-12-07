@@ -70,8 +70,10 @@
 //! with the pursuit's heat (field 16) as its heat index; the entries keep
 //! the content's link order, districts D1 to D4.
 //!
-//! NOT MODELLED: the entry lists (+0x10, state 4) and the external-control
-//! path (entity byte +0x1d8: 0x144746570, 0x14474d450); which physics contact calls the collision
+//! A race reserves roadblocks on its course and approach (0x14474e1a0),
+//! until the last race using each roadblock ends (0x14474e4c0).
+//! NOT MODELLED: the external-control path (entity byte +0x1d8:
+//! 0x144746570, 0x14474d450); which physics contact calls the collision
 //! handler (no state 3 is on the wire in any capture); the per-player send
 //! filter 0x144031e10 (every RPC goes to the world). OPEN (lane-rblock,
 //! research note §11.49): the official draws are not reproduced. The
@@ -81,13 +83,13 @@
 //! no draw index over the whole period fits MRO ep3's 11 deploys with this
 //! model; on MRO ep3's eligible candidates the model expects about 16
 //! Smashable deploys before heat 6 where the official host made 5 (the
-//! Static count fits). The effect of the unmodelled entry lists is open.
+//! Static count fits).
 use nfs_content::pursuit::{
     Action,
     roadblocks::{Kind, Roadblock, Roadblocks},
 };
 use nfs_world::crt_math::{cosf, powf};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// A record's move in one frame that starts its teleport timer (0x141f26bf8).
@@ -111,6 +113,7 @@ const MAX_RECORDS: usize = 64;
 pub const REMOVED: u32 = 1;
 pub const DEPLOYED: u32 = 2;
 pub const SMASHED: u32 = 3;
+pub const RESERVED: u32 = 4;
 
 /// The manager's generator (0x143400140): `s = s * 630360016 mod (2^31 -
 /// 1)` in two steps (multipliers 24112 and 26143), each by the routine's
@@ -199,6 +202,7 @@ struct Entry {
     district: usize,
     index: usize,
     state: u32,
+    reservations: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -223,6 +227,8 @@ pub struct Manager {
     content: Arc<Roadblocks>,
     entries: Vec<Entry>,
     records: Vec<Record>,
+    /// Roadblocks held by each live game mode, in content order for release.
+    routes: BTreeMap<u16, Vec<usize>>,
     /// Queued removals with their deadlines (0x14474a520).
     pending: Vec<(usize, f64)>,
     accumulator: f32,
@@ -314,6 +320,7 @@ impl Manager {
                     district,
                     index,
                     state: 0,
+                    reservations: 0,
                 })
             })
             .collect();
@@ -321,6 +328,7 @@ impl Manager {
             content,
             entries,
             records: Vec::new(),
+            routes: BTreeMap::new(),
             pending: Vec::new(),
             accumulator: 0.,
             random: Random::default(),
@@ -352,6 +360,79 @@ impl Manager {
     }
     pub fn records(&self) -> impl Iterator<Item = u16> + '_ {
         self.records.iter().map(|r| r.racer)
+    }
+    pub fn routes(&self) -> impl Iterator<Item = u16> + '_ {
+        self.routes.keys().copied()
+    }
+    /// Reserve each roadblock the course crosses, including the driver's road
+    /// to the first checkpoint. Checkpoint legs test nearby entries only
+    /// (0x144751550); the approach has no endpoint bound (0x144751010).
+    pub fn reserve_route(
+        &mut self,
+        mode: u16,
+        navigation: &crate::event_ai::navigation::Navigation,
+        course: &nfs_content::events::GameMode,
+        car: [f32; 3],
+        now: f64,
+    ) -> Result<Vec<Event>, nfs_world::replication::Error> {
+        let points = &course.checkpoint_points;
+        if self.routes.contains_key(&mode) || points.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut entries = Vec::new();
+        let mut leg = |from: [f32; 3], next: usize, checkpoint: bool| {
+            let Some(path) = navigation.path_to_checkpoint(from, next, 5.)? else {
+                return Ok(());
+            };
+            let to = points[next];
+            let bound = 2. * length_squared(sub(to, from));
+            for entry in 0..self.entries.len() {
+                let rb = self.roadblock(entry);
+                if checkpoint
+                    && (length_squared(sub(rb.centre, from)) >= bound
+                        || length_squared(sub(rb.centre, to)) >= bound)
+                {
+                    continue;
+                }
+                if !entries.contains(&entry) && path.windows(2).any(|p| crosses(rb, p[0], p[1])) {
+                    entries.push(entry);
+                }
+            }
+            Ok::<_, nfs_world::replication::Error>(())
+        };
+        if course.laps > 1 && points.len() > 1 {
+            leg(points[points.len() - 1], 0, true)?;
+        }
+        for next in 1..points.len() {
+            leg(points[next - 1], next, true)?;
+        }
+        leg(car, 0, false)?;
+        let mut out = Vec::new();
+        for &entry in &entries {
+            self.entries[entry].reservations += 1;
+            if matches!(self.entries[entry].state, DEPLOYED | SMASHED) {
+                self.queue_removal(
+                    entry,
+                    now + f64::from(self.content.settings.despawn_timeout),
+                );
+            } else {
+                self.set_state(entry, RESERVED, &mut out);
+            }
+        }
+        entries.sort_unstable();
+        self.routes.insert(mode, entries);
+        Ok(out)
+    }
+
+    pub fn release_route(&mut self, mode: u16) -> Vec<Event> {
+        let mut out = Vec::new();
+        for entry in self.routes.remove(&mode).unwrap_or_default() {
+            self.entries[entry].reservations -= 1;
+            if self.entries[entry].reservations == 0 {
+                self.set_state(entry, REMOVED, &mut out);
+            }
+        }
+        out
     }
     /// The distance from `position` to the nearest deployed (state 2 or 3)
     /// Static, SuperStatic or Staggered roadblock's centre (0x14474b800,
@@ -422,9 +503,9 @@ impl Manager {
         });
     }
     fn queue_removal(&mut self, entry: usize, deadline: f64) {
-        match self.pending.iter_mut().find(|(e, _)| *e == entry) {
-            Some(p) => p.1 = p.1.min(deadline),
-            None => self.pending.push((entry, deadline)),
+        // The first request owns the deadline (0x14474a53b).
+        if !self.pending.iter().any(|(e, _)| *e == entry) {
+            self.pending.push((entry, deadline));
         }
     }
     fn near_player(&self, entry: usize, players: &[Racer]) -> bool {
@@ -505,7 +586,12 @@ impl Manager {
         let pending = std::mem::take(&mut self.pending);
         for (entry, deadline) in pending {
             if !self.near_player(entry, players) || now > deadline {
-                self.set_state(entry, REMOVED, &mut out);
+                let state = if self.entries[entry].reservations == 0 {
+                    REMOVED
+                } else {
+                    RESERVED
+                };
+                self.set_state(entry, state, &mut out);
             } else {
                 self.pending.push((entry, deadline));
             }
@@ -519,12 +605,15 @@ impl Manager {
         self.accumulator -= period;
         let max = self.content.settings.max_distance;
         for entry in 0..self.entries.len() {
+            if self.entries[entry].reservations != 0 {
+                continue;
+            }
             let rb = self.roadblock(entry).clone();
             if matches!(self.entries[entry].state, DEPLOYED | SMASHED) {
                 let kept = self.records.iter().any(|r| {
                     r.timer <= 0. && length_squared(sub(r.current, rb.centre)) < max * max
                 });
-                if !kept && !self.pending.iter().any(|(e, _)| *e == entry) {
+                if !kept {
                     self.queue_removal(entry, f64::INFINITY);
                 }
                 continue;

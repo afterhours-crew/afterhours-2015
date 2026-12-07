@@ -29,3 +29,38 @@ Feature: Roadblocks during a pursuit
     And that roadblock has since been cleared
     When the police spot the racer again and redeploy the same roadblock
     Then the roadblock returns without a second deployment fine
+
+  # Server: crates/server/src/pursuit/roadblocks.rs::Manager::queue_removal
+  # Evidence [TRACED]: once the manager queues a removal, the first removal condition stays in effect.
+  @PUR-RBL-REM-007
+  Scenario: A collision leaves a pending roadblock clearance waiting for nearby cars
+    Given the police are waiting for nearby cars to leave before clearing a roadblock
+    When a player hits the roadblock and stays beside it for more than 15 seconds
+    Then the roadblock stays in place until the last nearby car moves away
+
+  # Server: crates/server/src/pursuit/roadblocks.rs::Manager::reserve_route
+  # Evidence [TRACED, OBSERVED]: a race reserves crossings on the roads between checkpoints and on the approach.
+  @PUR-RBL-ROUTE-001
+  Scenario: Police keep a race course and its approach clear of new roadblocks
+    Given a race follows the road around a bend
+    When the driver enters the race
+    Then police reserve the roadblocks on the approach and along the course
+    And a roadblock off the course stays available for deployment
+
+  # Server: crates/server/src/pursuit/roadblocks.rs::Manager::release_route
+  # Evidence [TRACED]: each race holds its own reservation until it ends.
+  @PUR-RBL-ROUTE-002
+  Scenario: A road shared by two races stays clear until both races end
+    Given two races use the same roadblock site
+    When the first race ends
+    Then police still cannot deploy a roadblock there
+    And the site becomes available again when the second race ends
+
+  # Server: crates/server/src/pursuit/roadblocks.rs::Manager::frame_with
+  # Evidence [TRACED]: reserving a deployed roadblock requests timed clearance and keeps its site reserved.
+  @PUR-RBL-ROUTE-003
+  Scenario: A race clears a deployed roadblock even when a car stays nearby
+    Given a roadblock is deployed and a car is waiting beside it
+    When a race starts on that road
+    Then the roadblock stays until the 15-second clearance period has passed
+    And police keep the site clear for the rest of the race

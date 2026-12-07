@@ -49,6 +49,62 @@ fn start(h: &mut Harness) -> Delivered {
     h.run(2000, vec![logic(START, prompt)])
 }
 
+#[test]
+fn joining_and_leaving_the_mode_reserves_and_releases_its_roadblocks() {
+    use crate::pursuit::roadblocks::{Event, Manager, REMOVED, RESERVED};
+    use nfs_content::pursuit::roadblocks::{
+        District, HEATS, Kind, Roadblock, Roadblocks, Settings,
+    };
+
+    let mut h = harness();
+    let mut manager = Manager::new(Arc::new(Roadblocks {
+        settings: Settings {
+            update_period: 5.,
+            min_distance: 100.,
+            max_distance: 600.,
+            despawn_timeout: 15.,
+            probability: [[0.; HEATS]; 5],
+        },
+        districts: vec![District {
+            name: "D1_Cops".into(),
+            scene: fixture::RACE,
+            roadblocks: vec![Roadblock {
+                serializer: 5,
+                kind: Kind::Static,
+                use_facing: false,
+                centre: [15., 0., 0.],
+                forward: [1., 0., 0.],
+                radius_squared: 1.,
+            }],
+        }],
+    }));
+    let mut frame = |h: &Harness, now| {
+        h.listener
+            .update_roadblock_courses(
+                &mut manager,
+                &[h.participant],
+                &BTreeMap::from([(h.participant, [0.; 3])]),
+                now,
+            )
+            .unwrap()
+    };
+    let event = |state| Event::State {
+        district: 0,
+        serializer: 5,
+        state,
+    };
+    start(&mut h);
+    assert!(frame(&h, 2.).is_empty());
+    h.run(2100, vec![]);
+    assert_eq!(frame(&h, 2.1), [event(RESERVED)]);
+    assert!(frame(&h, 2.2).is_empty());
+    let leave = h.race().logics[&Logic::Leave];
+    h.run(2400, vec![logic(LEAVE, leave)]);
+    h.run(2500, vec![]);
+    assert_eq!(frame(&h, 2.5), [event(REMOVED)]);
+    assert!(frame(&h, 2.6).is_empty());
+}
+
 pub(super) fn race(h: &mut Harness) {
     start(h);
     let follow = h.run(2100, vec![]);
