@@ -1630,6 +1630,64 @@ fn the_busting_meter_starts_with_16_and_busts_a_stopped_racer() {
     assert_eq!(s.state(), State::Ended);
 }
 
+/// Stanley Shakedown's second pursuit was published before its first heat
+/// update. The next update charges IgnoredSurrender and Racing follows
+/// from the driving tracker independently.
+#[test]
+fn tt020_7108_official_creation_order() {
+    let (mut session, opening) = start(
+        377,
+        9,
+        range(5, 7),
+        &[(Action::ExcessiveSpeeding, 95)],
+        None,
+    );
+    let modes: Vec<_> = opening
+        .iter()
+        .filter_map(|(_, c)| match c {
+            Carrier::CreateMode(mode) => Some(mode),
+            _ => None,
+        })
+        .collect();
+    let [mode] = modes.as_slice() else {
+        panic!("expected one pursuit")
+    };
+    assert!(mode.surrender_available);
+    assert!(!mode.chase_active);
+    assert_eq!(mode.snapshot.values, [5, 5, 7]);
+    assert_eq!(mode.snapshot.entries, [(Action::ExcessiveSpeeding, 95)]);
+    assert!(
+        !opening
+            .iter()
+            .any(|(_, c)| matches!(c, Carrier::Fine { .. }))
+    );
+
+    let mut allow = |_: f64, _: Action| true;
+    for (walk, fines, expected) in [
+        (1.0 / 30.0, vec![], (Action::IgnoredSurrender, 405)),
+        (
+            2.0 / 30.0,
+            vec![(2.0 / 30.0, Action::Racing, 0)],
+            (Action::Racing, 0),
+        ),
+    ] {
+        let frame = session
+            .tick_walks(walk, &[walk], &[], &fines, &mut allow)
+            .unwrap();
+        let charges: Vec<_> = frame
+            .carriers
+            .into_iter()
+            .filter_map(|(_, c)| match c {
+                Carrier::Fine { action, amount } => Some((action, amount)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(charges, [(expected.0 as u8, expected.1)]);
+    }
+    assert_eq!(session.state(), State::Active);
+    assert_eq!(session.pursuit().total_fine(), 500);
+}
+
 /// The host's 1/30 s walks in `(from_ms, to_ms]`.
 fn walks_of(from_ms: u64, to_ms: u64) -> Vec<f64> {
     (from_ms * 30 / 1000 + 1..=to_ms * 30 / 1000)

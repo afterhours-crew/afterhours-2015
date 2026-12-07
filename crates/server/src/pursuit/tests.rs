@@ -464,16 +464,11 @@ fn mro_ep1_racing_activation_follows_the_official_order() {
 /// ref-mro TT020_nar: 7108 created at 95 with `values [5, 5, 7]` and topped
 /// up by RPC (IgnoredSurrender +405 at 2978.081 row 154839, Racing +0 at
 /// 2978.282); its cooldown at heat 5 lasts 20.0 s (2988.882 -> 3008.882).
-/// DIVERGENCE (UNTRACED, research note §11.13): the world loop creates
-/// every mode with `active: None`, and the heat floor 5 (above
-/// SurrenderHeatLevelThreshold) activates it at its creation (BustingEnabled,
-/// TRACED for E1026 ep3 and MRO ep2), so the IgnoredSurrender top-up
-/// travels in the snapshot 0.197 s early and no Racing +0 follows. The
-/// official order stays pinned in the ignored
-/// `tt020_7108_official_creation_order`. 6892 was created already active:
-/// snapshot (0, 450), (9, 50), then Racing +0 as a fine.
+/// The standalone constructor samples after the initial heat update. The
+/// session test `tt020_7108_official_creation_order` covers the earlier
+/// publication of 7108. Both paths charge the same total at escape.
 // Spec: PUR-EVT-RNG-001 (partly: the range 5..7 is handed to the pursuit as a value; nothing asserts that a racer inside the event gets it)
-// Spec: PUR-EVT-RNG-004 (partly: asserts no heat change on a total of 645 with the range handed in, not on the official totals 505, 695 and 655)
+// Spec: PUR-EVT-RNG-004 (partly: asserts no heat change on the 695 total with the range handed in; the other two totals are not asserted)
 #[test]
 fn tt020_instance_pursuits_follow_the_official_order() {
     let rules = rules();
@@ -501,12 +496,12 @@ fn tt020_instance_pursuits_follow_the_official_order() {
         2977.9,
         3013.0,
         &[
+            // Racing is detected separately after the opening. Its first
+            // fine tops up to 500 (already reached), its next uses 50.
+            (2978.282, Step::Fine(Racing, 0)),
             (2981.783, Step::Fine(WrongWayDriving, 5)),
             (2986.984, Step::Fine(WrongWayDriving, 5)),
             (2988.182, Step::Fine(ExcessiveSpeeding, 135)),
-            // Racing's first fine: the IsNoSurrender top-up to 500 is
-            // already reached, so it adds 0 (official: +50 after the
-            // activation's Racing +0; DIVERGENCE with the creation above).
             (2988.682, Step::Fine(Racing, 50)),
             (2988.882, Step::LostSight),
         ],
@@ -515,10 +510,14 @@ fn tt020_instance_pursuits_follow_the_official_order() {
     assert_eq!(
         order[0],
         Output::Fine {
-            action: WrongWayDriving,
-            amount: 5
+            action: Racing,
+            amount: 0
         }
     );
+    assert!(order.contains(&Output::Fine {
+        action: Racing,
+        amount: 50
+    }));
     assert!(!order.iter().any(|o| matches!(o, Output::Heat(_))));
     assert!(order.contains(&Output::CooldownStarted { seconds: 20.0 }));
     close(
@@ -527,7 +526,7 @@ fn tt020_instance_pursuits_follow_the_official_order() {
         0.1,
     );
     // Official 7108 total: 95 + 405 + 5 + 5 + 135 + 50 = 695.
-    assert_eq!(p.total_fine(), 95 + 405 + 5 + 5 + 135);
+    assert_eq!(p.total_fine(), 695);
 
     let (_, created) = Pursuit::create(
         rules.clone(),
@@ -1098,48 +1097,6 @@ fn the_creation_replay_leaves_no_limiter_slot() {
     assert_eq!(
         create().fine(3.0, VehicleCollision, 0).unwrap()[0],
         collision
-    );
-}
-
-/// The official 7108 creation order (ref-mro, IgnoredSurrender row 154839): created
-/// inactive with only (10, 95) at `values [5, 5, 7]`, then the activation,
-/// IgnoredSurrender +405 and Racing +0 as RPC fines. UNTRACED what keeps
-/// it inactive at its creation while 6892 (also heat 5) was created active
-/// (research note §11.13); the rules here activate it at once, so this
-/// stays ignored until that is traced.
-#[test]
-#[ignore = "DIVERGENCE: 7108's inactive creation above the surrender threshold is untraced"]
-fn tt020_7108_official_creation_order() {
-    let rules = rules();
-    let tt020 = HeatRange::new(5, 7).unwrap();
-    let (mut p, created) = Pursuit::create(
-        rules.clone(),
-        2977.884,
-        tt020,
-        &[(ExcessiveSpeeding, 95)],
-        None,
-    )
-    .unwrap();
-    assert_eq!(
-        created,
-        [Output::Created(Snapshot {
-            values: [5, 5, 7],
-            entries: vec![(ExcessiveSpeeding, 95)],
-        })]
-    );
-    assert_eq!(
-        p.activate(2978.081, Activation::Instance).unwrap(),
-        [
-            Output::Activated,
-            Output::Fine {
-                action: IgnoredSurrender,
-                amount: 405
-            },
-            Output::Fine {
-                action: Racing,
-                amount: 0
-            },
-        ]
     );
 }
 
