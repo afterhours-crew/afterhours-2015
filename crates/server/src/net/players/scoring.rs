@@ -478,6 +478,41 @@ pub(in crate::net::players) fn walk_drifting(
     }
     crate::pursuit::tracker::is_drifting(vehicle.transform, vehicle.velocity)
 }
+/// The racer's measurement for the plb's road query on walk `tick`
+/// (lane-frame, research note "Pursuit specification" §11.48): the speed
+/// and the road network's sample at the car. TRACED 0x1446a0b10 (the
+/// query's update, called by the query manager 0x14469fb90 once per update
+/// walk with `dt = interval * f32(1/30)`, 0x14469fc1c-0x14469fc23): the
+/// velocity is the physics component's (`movaps xmm11, [r13+0x3a0]`,
+/// 0x1446a0d64: the newest report, [`Players::physics_at`]), the position
+/// and the axes the road classification reads are the part pose buffer's
+/// (`[r14+0x38]`, rows 0, 2 and 3 at 0x1446a0bc8-0x1446a0c28: the
+/// keyframed pose a walk behind, [`Players::keyframed_pose_at`], the rule
+/// [`walk_drifting`] reads). None: no report of the car by then.
+pub(in crate::net::players) fn walk_road(
+    players: &Players,
+    car: u16,
+    tick: u64,
+    network: &nfs_world::scoring::road_network::Network,
+) -> Option<(f32, Option<nfs_world::scoring::road::Sample>)> {
+    let at = walk_ms(tick);
+    let latest = players.physics_at(car, at)?;
+    let mut vehicle = Vehicle::from_physics(u32::from(car), latest).ok()?;
+    if let Some((pose, from)) = players.keyframed_pose_at(car, at) {
+        vehicle.set_keyframed_pose(pose, from).ok()?;
+    }
+    let [side, _, forward, position] = vehicle.transform;
+    let [x, y, z] = vehicle.velocity;
+    let speed = (x * x + y * y + z * z).sqrt();
+    let road = network
+        .sample(
+            position,
+            vehicle.velocity,
+            nfs_world::scoring::road_network::Heading { side, forward },
+        )
+        .ok()?;
+    Some((speed, road))
+}
 /// The racer's measurement for the plb's donut and burnout queries on walk
 /// `tick`: the velocity, angular velocity and controls of the newest report
 /// by the walk and the pose a walk earlier, the rule every server vehicle

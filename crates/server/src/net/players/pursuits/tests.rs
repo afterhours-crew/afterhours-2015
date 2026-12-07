@@ -2035,3 +2035,34 @@ fn the_world_loop_deploys_and_fines_the_roadblocks() {
         "one RoadblockSmash: {deployed} -> {smashed}"
     );
 }
+
+/// The plb's road query runs once per host update walk (lane-frame, research
+/// note "Pursuit specification" §11.48; TRACED: the query manager
+/// 0x14469fb90 calls the road query's update 0x1446a0b10 with
+/// `dt = interval * f32(1/30)`), and a sighting a tick carries is taken
+/// before the walk it arrives by. A racer at 100 mph (above the 70 mph
+/// override) from the sighting at 20,000 ms (walk 600) passes
+/// SpeedingMinTime (0.25 s, strict) on the plb's eighth walk (8 x f32(1/30)
+/// = 0.267; 7 walks are 0.233), walk 607 at 20,233.3 ms: Speeding, a
+/// pursuit trigger, creates the mode in the 20,250 ms tick. On 50 ms world
+/// ticks (the drive before lane-frame) it came in the 20,300 ms tick.
+#[test]
+fn the_plbs_road_query_runs_on_the_update_walks() {
+    use crate::traffic_content::population::Focus;
+    let (mut listener, _, pursued, cops) = hosted(1);
+    let speed = 100.0 / nfs_world::scoring::road::METRES_PER_SECOND_TO_MPH;
+    listener.pursuit.focus = Some(vec![Focus {
+        id: pursued,
+        position: [0.; 3],
+        velocity: [speed, 0., 0.],
+        forward: [1., 0., 0.],
+    }]);
+    sighting(&mut listener, 20_000, cops[0], pursued);
+    for t in (20_000..=20_200).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+        assert!(listener.pursuit.session.is_none(), "{t}");
+    }
+    assert!(plb(&listener, pursued).is_some());
+    listener.advance_pursuit(20_250).unwrap();
+    assert!(listener.pursuit.session.is_some(), "created at 20,250");
+}
