@@ -12,7 +12,7 @@ Feature: Set test cash or REP on a stopped local account
     Then the second change is refused and the saved balance is 2,500
 
   # Evidence [OBSERVED]: v0.5.0 Garage Upgrades guide, Give a local test account REP.
-  # The release's portable check used the test installation's level thresholds.
+  # The portable check supplied a three-level table with thresholds of 0, 10 and 25 REP.
   @ECO-OPS-002
   Scenario: Setting a test REP level uses its score threshold
     Given the operator selects a valid level for a stopped test driver
