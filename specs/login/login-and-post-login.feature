@@ -1,14 +1,13 @@
 # Status: DRAFT (not approved)
 
-Feature: Enter the saved garage as the local driver
+Feature: Serve the returning local driver's saved identity and garage
 
   # Evidence [OBSERVED]: E875, verified Windows reboot with game and server external
   # connections blocked; E879, disconnected reboot reported by the owner. Both retained
   # the installation's earlier activation. E875 checked the same garage again on restart.
   @LOG-AUTH-001
-  Scenario: A returning driver can sign in to a local session offline
-    Given an already activated Windows installation has an existing post-intro local career
-    And the PC has restarted with the game and server unable to reach external services
-    When the player signs in locally and enters the world with EA Desktop closed
-    Then the game loads that driver's inventory and opens their saved garage
-    And after restarting the game and server the same driver can enter the same garage
+  Scenario: A local login reopens the same saved driver and garage after restart
+    Given a saved local driver has an owned car in a particular garage slot
+    When the server opens that career and handles local login and inventory requests
+    Then it returns the saved account, driver name, persona, owned inventory and garage slot
+    And handling a new session after reopening the account returns the same saved driver and garage

@@ -114,6 +114,10 @@ fn main() -> std::process::ExitCode {
 }
 
 #[cfg(test)]
+#[path = "../../../tools/specs/steps.rs"]
+mod spec_steps;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     // Spec: LCH-BND-001 (partly: verifies the start command and game folder, without launching the installed game)
@@ -131,5 +135,41 @@ mod tests {
         );
         let explicit = vec!["status".into(), "--json".into()];
         assert_eq!(&arguments(path, explicit.clone())[1..], &explicit);
+    }
+
+    // Executes: LCH-BND-001
+    // Spec: LCH-BND-001
+    #[test]
+    fn executes_lch_bnd_001() {
+        let feature = include_str!("../../../specs/launcher/single-file-bundle.feature");
+        spec_steps::run(
+            feature,
+            "LCH-BND-001",
+            || (std::path::PathBuf::new(), Vec::new()),
+            |(bundle, args), keyword, step| {
+                match (keyword, step) {
+                    ("Given", "the terminal bundle is located in the game installation folder") => {
+                        *bundle = Path::new("Owned Games")
+                            .join("Need for Speed")
+                            .join("Afterhours.exe");
+                    }
+                    ("When", "the bundle resolves an invocation without arguments") => {
+                        *args = arguments(bundle, vec![]);
+                    }
+                    (
+                        "Then",
+                        "it selects the start command with the bundle folder as the game installation",
+                    ) => {
+                        let parsed = Cli::try_parse_from(args.iter()).unwrap();
+                        let nfs_afterhours::cli::Command::Start(start) = parsed.command else {
+                            panic!("automatic invocation did not select start");
+                        };
+                        assert_eq!(start.session.game.game_dir, bundle.parent().unwrap());
+                    }
+                    _ => return false,
+                }
+                true
+            },
+        );
     }
 }

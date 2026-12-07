@@ -402,3 +402,96 @@ fn account_bearing_policy_and_invalid_identity_inputs_are_rejected_before_publis
         Err(Error::Identity)
     ));
 }
+
+#[path = "../../../../tools/specs/steps.rs"]
+mod spec_steps;
+
+// Executes: LOG-AUTH-001
+// Spec: LOG-AUTH-001
+#[test]
+fn executes_log_auth_001() {
+    use nfs_storage::{Batch, GarageSlots, ItemId, Op};
+    use nfs_world_core::items::{LOAD_INVENTORY, Request};
+    let root = Root::new();
+    let prepared = prepare(3);
+    let account = prepared.identity().storage_account();
+    let enter = |seed| {
+        let state = account_state::open(&root.0, account, &Default::default()).unwrap();
+        let storage = state.identity.storage_account();
+        let driver = crate::authentication::tests::returning_login(state.identity, seed);
+        let repo = SqliteRepository::open_owned_directory(&root.0).unwrap();
+        let request = Request {
+            sequence: 9,
+            operation: LOAD_INVENTORY,
+        }
+        .encode();
+        let reply = inventory::answer_load(&request, &repo, storage, &catalog(), 99, Timestamp(29))
+            .unwrap()
+            .unwrap();
+        (driver, reply)
+    };
+    spec_steps::run(
+        include_str!("../../../../specs/login/login-and-post-login.feature"),
+        "LOG-AUTH-001",
+        || None,
+        |first, keyword, step| {
+            match (keyword, step) {
+                ("Given", "a saved local driver has an owned car in a particular garage slot") => {
+                    prepared.publish(&root.0).unwrap();
+                    let repo = SqliteRepository::open_owned_directory(&root.0).unwrap();
+                    let loaded = repo.snapshot(account).unwrap();
+                    let mut slots = GarageSlots::default();
+                    slots.0[2] = Some(ItemId::new(1).unwrap());
+                    repo.apply(
+                        account,
+                        &Batch {
+                            id: 2,
+                            expected_generation: loaded.generation,
+                            ops: vec![Op::SetGarage(slots)],
+                        },
+                        Timestamp(22),
+                    )
+                    .unwrap();
+                }
+                (
+                    "When",
+                    "the server opens that career and handles local login and inventory requests",
+                ) => {
+                    *first = Some(enter(2));
+                }
+                (
+                    "Then",
+                    "it returns the saved account, driver name, persona, owned inventory and garage slot",
+                ) => {
+                    let (identity, inventory) = first.as_ref().unwrap();
+                    let expected = prepared.identity();
+                    assert_eq!(
+                        *identity,
+                        (
+                            expected.account_id(),
+                            expected.persona_id(),
+                            expected.name().as_bytes().to_vec()
+                        )
+                    );
+                    assert_eq!(inventory.garage, [None, None, Some(1), None, None]);
+                    assert!(
+                        inventory.bytes.windows(16).any(|bytes| bytes == [4; 16]),
+                        "saved car definition missing from the inventory reply"
+                    );
+                }
+                (
+                    "Then",
+                    "handling a new session after reopening the account returns the same saved driver and garage",
+                ) => {
+                    let (new_driver, new_inventory) = enter(5);
+                    let (old_driver, old_inventory) = first.as_ref().unwrap();
+                    assert_eq!(new_driver, *old_driver);
+                    assert_eq!(new_inventory.garage, old_inventory.garage);
+                    assert_eq!(new_inventory.bytes, old_inventory.bytes);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

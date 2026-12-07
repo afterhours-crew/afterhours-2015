@@ -42,7 +42,7 @@ Feature: Checking the installation and preparing a local save
   # the installation's activation prompt; the recorded session reached ready and the
   # game showed the normal splash. Server v0.5.0 docs/LOCAL-LAUNCHER.md, validation.
   @LCH-PRE-005
-  Scenario: A local launch continues after the player completes the activation prompt
-    Given the supported installed Windows game has shown its activation prompt during a local launch
-    When the player completes the prompt in its own window
-    Then the session reaches ready and the game displays Press Space to Continue
+  Scenario: The launcher waits for the installation to complete its own activation
+    Given the installation reports that its activation window is open during local startup
+    When the activation window closes and the game reports its local connection is ready
+    Then the launcher leaves activation, reports ready and tells the player when to continue

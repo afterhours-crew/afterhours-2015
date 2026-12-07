@@ -112,3 +112,53 @@ fn a_renamed_sdk_copy_still_dispatches_the_server_explicitly() {
     std::fs::remove_file(copy).unwrap();
     std::fs::remove_dir(scratch).unwrap();
 }
+
+#[cfg(unix)]
+// Executes: LCH-BND-002
+// Spec: LCH-BND-002
+#[test]
+fn executes_lch_bnd_002() {
+    let feature = include_str!("../../../specs/launcher/single-file-bundle.feature");
+    steps::run(
+        feature,
+        "LCH-BND-002",
+        || None,
+        |report, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the bundle was opened without arguments in an interactive terminal") => {
+                    // A fresh directory has no game. The automatic launch reports
+                    // its real preflight result and cannot start a client.
+                    assert!(std::path::Path::new(env!("CARGO_BIN_EXE_Afterhours")).is_file());
+                }
+                ("When", "the launch attempt returns a result") => {
+                    let out = Command::new("python3")
+                        .args([
+                            "-c",
+                            include_str!("../../../tools/specs/terminal_pause.py"),
+                            env!("CARGO_BIN_EXE_Afterhours"),
+                        ])
+                        .output()
+                        .unwrap();
+                    assert!(
+                        out.status.success(),
+                        "{}",
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    *report =
+                        Some(serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap());
+                }
+                (
+                    "Then",
+                    "the terminal displays the outcome and remains open until the player presses Enter",
+                ) => {
+                    let result = report.as_ref().unwrap();
+                    assert_eq!(result["outcome_before_prompt"], true);
+                    assert_eq!(result["waiting_before_enter"], true);
+                    assert_ne!(result["exit_after_enter"].as_i64().unwrap(), 0);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

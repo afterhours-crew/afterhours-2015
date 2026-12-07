@@ -497,6 +497,8 @@ mod tests {
         }
     }
 
+    include!("supervisor/scenarios.rs");
+
     fn fake() -> Fake {
         Fake {
             tick: Duration::from_millis(250),

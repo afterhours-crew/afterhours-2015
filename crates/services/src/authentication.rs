@@ -533,4 +533,4 @@ impl<'a> Exchange<'a> {
     }
 }
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

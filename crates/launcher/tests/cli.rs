@@ -428,11 +428,8 @@ fn recover_restores_a_pointer_only_for_a_real_database() {
     std::fs::remove_dir_all(data).unwrap();
 }
 
-// Spec: LCH-RLY-001 (partly: the real relay routes each protocol to its selected network endpoint; the Windows game entering free roam is untested)
-#[test]
-fn the_relay_stands_in_for_a_server_until_its_stop_file_appears() {
-    use std::io::{BufRead, Read, Write};
-    // Each service replies with its own identifier so swapped ports fail.
+fn relay_services() -> (String, String) {
+    use std::io::Write;
     let echo = |label: &'static [u8]| {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
@@ -448,17 +445,22 @@ fn the_relay_stands_in_for_a_server_until_its_stop_file_appears() {
         });
         address
     };
-    let (redirector, services) = (echo(b"redirect:"), echo(b"services:"));
-    let dir = scratch("relay");
-    std::fs::create_dir_all(&dir).unwrap();
-    let stop = dir.join("stop");
+    (echo(b"redirect:"), echo(b"services:"))
+}
+
+fn open_relay(
+    redirector: &str,
+    services: &str,
+    stop: &std::path::Path,
+) -> (std::process::Child, serde_json::Value) {
+    use std::io::BufRead;
     let mut relay = bin()
         .args([
             "relay",
             "--redirector",
-            &redirector,
+            redirector,
             "--launcher-services",
-            &services,
+            services,
             "--lsx-port",
             "0",
             "--stop-file",
@@ -473,21 +475,36 @@ fn the_relay_stands_in_for_a_server_until_its_stop_file_appears() {
         .unwrap();
     // The readiness record a supervisor expects from a server.
     let ready: serde_json::Value = serde_json::from_str(&line).unwrap();
+    (relay, ready)
+}
+
+fn probe_relay(ready: &serde_json::Value, key: &str) -> Vec<u8> {
+    use std::io::{Read, Write};
+    let address = ready[key].as_str().unwrap();
+    assert!(address.starts_with("127.0.0.1:"), "{key}: {address}");
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    stream.write_all(key.as_bytes()).unwrap();
+    let mut answer = vec![0u8; b"services:".len() + key.len()];
+    stream.read_exact(&mut answer).unwrap();
+    answer
+}
+
+// Spec: LCH-RLY-001
+#[test]
+fn the_relay_stands_in_for_a_server_until_its_stop_file_appears() {
+    let (redirector, services) = relay_services();
+    let dir = scratch("relay");
+    std::fs::create_dir_all(&dir).unwrap();
+    let stop = dir.join("stop");
+    let (mut relay, ready) = open_relay(&redirector, &services, &stop);
     assert_eq!(ready["ready"], true);
     assert_eq!(ready["pid"], relay.id());
     assert_eq!(ready["relays_to"]["redirector"], redirector.as_str());
     for (key, label) in [("redirector", "redirect:"), ("lsx", "services:")] {
-        let address = ready[key].as_str().unwrap();
-        assert!(address.starts_with("127.0.0.1:"), "{key}: {address}");
-        let mut stream = std::net::TcpStream::connect(address).unwrap();
-        stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
-            .unwrap();
-        stream.write_all(key.as_bytes()).unwrap();
-        let expected = format!("{label}{key}");
-        let mut answer = vec![0u8; expected.len()];
-        stream.read_exact(&mut answer).unwrap();
-        assert_eq!(answer, expected.as_bytes());
+        assert_eq!(probe_relay(&ready, key), format!("{label}{key}").as_bytes());
     }
     std::fs::write(&stop, b"stop").unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -503,6 +520,58 @@ fn the_relay_stands_in_for_a_server_until_its_stop_file_appears() {
     };
     assert!(status.success());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+// Executes: LCH-RLY-001
+// Spec: LCH-RLY-001
+#[test]
+fn executes_lch_rly_001() {
+    let data = scratch("relay-spec");
+    let stop = data.join("stop");
+    features::steps::run(
+        include_str!("../../../specs/launcher/server-on-another-pc.feature"),
+        "LCH-RLY-001",
+        || (None, None),
+        |(targets, responses), keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the player selected a network server with separate redirector and launcher-services endpoints",
+                ) => {
+                    let endpoints = relay_services();
+                    assert_ne!(endpoints.0, endpoints.1);
+                    *targets = Some(endpoints);
+                }
+                (
+                    "When",
+                    "clients send requests to both addresses advertised by the local relay",
+                ) => {
+                    let (redirector, services) = targets.as_ref().unwrap();
+                    let (mut child, ready) = open_relay(redirector, services, &stop);
+                    let result = std::panic::catch_unwind(|| {
+                        (
+                            probe_relay(&ready, "redirector"),
+                            probe_relay(&ready, "lsx"),
+                        )
+                    });
+                    std::fs::write(&stop, "stop").unwrap();
+                    assert!(child.wait().unwrap().success());
+                    *responses = Some(result.unwrap());
+                }
+                (
+                    "Then",
+                    "each request and response passes through the matching service on the selected server",
+                ) => {
+                    let (redirector, services) = responses.as_ref().unwrap();
+                    assert_eq!(redirector, b"redirect:redirector");
+                    assert_eq!(services, b"services:lsx");
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+    std::fs::remove_dir_all(data).unwrap();
 }
 
 /// A synthetic save of account `byte` repeated, for a driver called `name`,

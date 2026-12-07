@@ -689,3 +689,57 @@ fn presence_updates_round_trip_without_mutating_on_invalid_requests() {
     assert_eq!(reply[0].payload.attr("Presence"), Some("ONLINE"));
     assert_eq!(reply[0].payload.attr("SessionId"), Some(""));
 }
+
+#[path = "../../../../tools/specs/steps.rs"]
+mod spec_steps;
+
+// Executes: LSX-SES-001
+// Spec: LSX-SES-001
+#[test]
+fn executes_lsx_ses_001() {
+    let feature = include_str!("../../../../specs/lsx/launcher-session.feature");
+    spec_steps::run(
+        feature,
+        "LSX-SES-001",
+        || (None, None),
+        |(session, answer), keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the local launcher service has an established session for a selected driver",
+                ) => {
+                    let profile = Profile {
+                        user_id: 501,
+                        persona_id: 902,
+                        persona: "Career Driver".into(),
+                        avatar_id: String::new(),
+                    };
+                    *session = Some(established_with(profile, 1));
+                    assert_eq!(session.as_ref().unwrap().0.phase(), Phase::Established);
+                }
+                ("When", "the session requests its active driver profile") => {
+                    let (launcher, game) = session.as_mut().unwrap();
+                    let response = launcher.receive(&game.send(
+                        "EbisuSDK",
+                        Element::new("GetProfile").attribute("index", "0"),
+                    ));
+                    let mut replies = game.read(&response.send);
+                    assert_eq!(replies.len(), 1);
+                    *answer = replies.pop();
+                }
+                (
+                    "Then",
+                    "the service returns the selected local account, persona and driver name",
+                ) => {
+                    let payload = &answer.as_ref().unwrap().payload;
+                    assert_eq!(payload.name, "GetProfileResponse");
+                    assert_eq!(payload.attr("UserId"), Some("501"));
+                    assert_eq!(payload.attr("PersonaId"), Some("902"));
+                    assert_eq!(payload.attr("Persona"), Some("Career Driver"));
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

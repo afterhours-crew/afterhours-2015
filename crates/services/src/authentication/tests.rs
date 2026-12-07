@@ -35,6 +35,24 @@ fn profile(id: u8) -> Profile {
     )
     .unwrap()
 }
+/// Decode the actual local-login response for an identity opened from disk.
+pub(crate) fn returning_login(identity: Identity, seed: u8) -> (i64, i64, Vec<u8>) {
+    let service = Profile::new(
+        config(),
+        identity,
+        Tokens::from_seed(&[seed; SEED_BYTES]).unwrap(),
+        "127.0.0.1:32100".parse().unwrap(),
+    )
+    .unwrap();
+    let replies = service.login_batch(&login(), 123).unwrap();
+    let user = UserSessionLoginInfo::decode(decoded(&replies[0]).body, body_limits()).unwrap();
+    (
+        user.user_id.unwrap(),
+        user.persona_id.unwrap(),
+        user.display_name.unwrap().to_vec(),
+    )
+}
+
 fn request(route: [u16; 2], body: &[u8], correlation: u32) -> Vec<u8> {
     encode(
         Fields {

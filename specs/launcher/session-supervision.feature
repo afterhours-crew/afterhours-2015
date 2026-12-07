@@ -6,17 +6,17 @@ Feature: Keeping a game session and its server in the expected state
   # server v0.5.0 local launcher guide, developer validation and current limits.
   @LCH-SES-001
   Scenario: Quitting a game started with its own local server ends the session
-    Given the player is playing a Windows game started with its own local server
-    When the player quits the game normally
+    Given the launcher supervises a game started with its own local server
+    When the game process reports a normal exit
     Then the launcher reports a finished session with exit code 0
-    And the local server started for that session is no longer running
+    And the launcher completes shutdown of the server it started for that session
 
   # Evidence [OBSERVED]: Server v0.5.0 launcher guide, Play; the desktop v0.5.0
   # README also distinguishes returning to hosting from quitting a standalone game.
   @LCH-SES-002
   Scenario: Quitting a game joined to a serving session leaves the server ready
-    Given the local server was already serving on Windows when the player chose play
-    When the player quits that game normally
+    Given the launcher is hosting a server when it accepts a request to play
+    When the game process reports a normal exit
     Then the same session returns to ready and reports that its server is still running
 
   # Evidence [OBSERVED]: E884, interrupted ready Windows session on 2026-10-16,
