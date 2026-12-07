@@ -26,8 +26,8 @@
 //! - every root of a logic names the pursued.
 //!
 //! NOT MODELLED (sent absent): the illegalactivityplb floats 11-18 and the
-//! mode's field 54 (per-frame values in the official rows); the mode root's
-//! start time is the creation time on the replication clock and its age 0.
+//! mode's field 54 (per-frame values in the official rows). The mode root
+//! carries the creation time and the age of its opening snapshot.
 //! The busted result sequence (`gameplay/tests/bustedtestsequence`, MRO
 //! 608.949) is created on the Gameplay scene, sub-ID 2, with a
 //! `SequenceRoot` on the Gameplay `StateSequenceManager` (official selector
@@ -322,6 +322,7 @@ impl Content {
         live: &mut Live,
         context: &Context<'_>,
         mode: &ModeCreation,
+        sampled_at: f64,
         out: &mut Out,
     ) -> Result<(), Error> {
         let world = players.objects();
@@ -391,7 +392,7 @@ impl Content {
             2,
             Root::GameMode {
                 start_seconds: context.seconds,
-                age_seconds: 0.,
+                age_seconds: (sampled_at - context.seconds) as f32,
                 bindings,
                 participants: vec![mode.cop, mode.pursued],
             },
@@ -400,13 +401,27 @@ impl Content {
         )
     }
 
-    /// Send one carrier.
+    /// Send one carrier sampled when it occurred.
     pub fn apply(
         &self,
         players: &mut Players,
         live: &mut Live,
         context: &Context<'_>,
         carrier: &Carrier,
+        out: &mut Out,
+    ) -> Result<(), Error> {
+        self.apply_at(players, live, context, carrier, context.seconds, out)
+    }
+
+    /// Sample the opening snapshot on the outgoing pass. Timer and event
+    /// timestamps still refer to the update on which the event occurred.
+    pub(crate) fn apply_at(
+        &self,
+        players: &mut Players,
+        live: &mut Live,
+        context: &Context<'_>,
+        carrier: &Carrier,
+        sampled_at: f64,
         out: &mut Out,
     ) -> Result<(), Error> {
         let cops_scene = || {
@@ -576,7 +591,9 @@ impl Content {
                 Ok(())
             }
             Carrier::Create(Ghost::Mode) => Err(Error::Shape),
-            Carrier::CreateMode(mode) => self.mode_creation(players, live, context, mode, out),
+            Carrier::CreateMode(mode) => {
+                self.mode_creation(players, live, context, mode, sampled_at, out)
+            }
             Carrier::Bool { field, value } => self.change(
                 players,
                 live,

@@ -2291,7 +2291,7 @@ impl PlayerListener {
                 if matches!(carrier, Carrier::Create(Ghost::Lock)) && bust_split.is_none() {
                     bust_split = Some((out.records.len(), out.calls.len(), out.deleted.len()));
                 }
-                hosting.wire.apply(
+                hosting.wire.apply_at(
                     &mut players,
                     live,
                     &wire::Context {
@@ -2301,6 +2301,7 @@ impl PlayerListener {
                         seconds: *at,
                     },
                     carrier,
+                    now,
                     &mut out,
                 )?;
                 match carrier {

@@ -2316,6 +2316,23 @@ fn the_pursuit_is_created_on_the_walk_that_read_its_trigger() {
     listener.advance_pursuit(1_050).unwrap();
     let walk = super::super::scoring::walk_ms(31) / 1000.0;
     assert_eq!(session(&listener).pursuit().created(), walk);
+    // The opening snapshot is taken at the outgoing pass, after this walk.
+    // The client adds age to start to recover the time of the snapshot.
+    let root = listener
+        .outbound
+        .entries
+        .iter()
+        .flat_map(|(section, _)| &section.records)
+        .find_map(|record| match &record.initial {
+            Some(replication::Initial::Entity { fields, .. }) => match fields.first()? {
+                replication::entity::Initial::GameModeRoot(root) => Some(root),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(f64::from_bits(root.start), walk);
+    assert_eq!(f32::from_bits(root.age), (1.050 - walk) as f32);
     // On walk 30 (1000 ms): created there; walk 31 of the same tick runs
     // on it (the host frame's clock is past the creation).
     let (mut listener, _, pursued, cops) = hosted(1);
