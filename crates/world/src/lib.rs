@@ -58,6 +58,7 @@ pub mod trigger_volumes;
 pub mod vehicle_chassis;
 pub mod vehicle_nitrous;
 pub mod vehicle_reports;
+pub mod vehicle_switches;
 pub mod vehicle_wheels;
 pub mod volume_filter;
 pub mod world_activation;

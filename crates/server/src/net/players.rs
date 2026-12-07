@@ -2613,7 +2613,7 @@ impl Listener for PlayerListener {
                 Ok(None) => {}
                 Err(error) => return self.refuse_rpc(error, body),
             }
-            match nfs_world::vehicle_wheels::receive(
+            match nfs_world::vehicle_switches::receive(
                 &mut players,
                 HOST_SELECTOR as u8,
                 self.persona,

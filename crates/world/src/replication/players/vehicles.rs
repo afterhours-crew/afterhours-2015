@@ -247,7 +247,7 @@ impl Players {
         if !self.owned_vehicles(connection, persona).contains(&id) {
             return Err(Error::UnknownObject);
         }
-        self.change_vehicle_tire_burst(id, component, burst)
+        self.change_vehicle_switch(id, component, vehicle::Update::Wheel(Some(burst)))
     }
 
     /// Driving authority covers wheel reports without granting inventory access.
@@ -263,14 +263,14 @@ impl Players {
             .ai_ids(connection, persona, key)
             .ok_or(Error::UnknownObject)?
             .vehicle;
-        self.change_vehicle_tire_burst(id, component, burst)
+        self.change_vehicle_switch(id, component, vehicle::Update::Wheel(Some(burst)))
     }
 
-    fn change_vehicle_tire_burst(
+    pub(crate) fn change_vehicle_switch(
         &mut self,
         id: u16,
         component: usize,
-        burst: bool,
+        update: vehicle::Update,
     ) -> Result<Option<Record>, Error> {
         let Some(state::Object {
             current: Update::Vehicle { binding, fields },
@@ -279,11 +279,20 @@ impl Players {
         else {
             return Err(Error::TypeMismatch);
         };
-        if !matches!(fields.get(component), Some(Some(vehicle::Update::Wheel(_)))) {
+        if !matches!(
+            (fields.get(component), &update),
+            (
+                Some(Some(vehicle::Update::Wheel(_))),
+                vehicle::Update::Wheel(Some(_))
+            ) | (
+                Some(Some(vehicle::Update::SearchLight(_))),
+                vehicle::Update::SearchLight(Some(_))
+            )
+        ) {
             return Err(Error::TypeMismatch);
         }
         let mut updates = vec![None; fields.len()];
-        updates[component] = Some(vehicle::Update::Wheel(Some(burst)));
+        updates[component] = Some(update);
         self.objects.change(
             id,
             Update::Vehicle {
