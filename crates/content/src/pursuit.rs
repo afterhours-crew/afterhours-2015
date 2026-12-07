@@ -918,6 +918,36 @@ impl AssetIndex {
         )
     }
 
+    /// Persisted objectives driving the Completed output of the five Outlaw chapters.
+    pub fn pursuit_outlaw_finales(&mut self) -> Result<Vec<u64>, Error> {
+        use crate::graph::{Graph, Site};
+
+        let completed = self.identity.progression.ports["completed"];
+        let stable = self.identity.progression.ports["stable_id"];
+        let mut graph = Graph::new(&mut self.assets);
+        (1..=5)
+            .map(|chapter| {
+                let root = Site::root(&format!(
+                    "gameplay/progression/missionchapters/outlaw{chapter:02}"
+                ));
+                let interface = Site {
+                    key: graph.target_field(&root, "Interface")?,
+                    ..root
+                };
+                let sources = graph.property_sources(&interface, completed)?;
+                let [finale] = sources.as_slice() else {
+                    return Err(bad("outlaw chapter completion source"));
+                };
+                if finale.port != completed
+                    || graph.object(&finale.site)?.class != "RaceObjectiveEntityData"
+                {
+                    return Err(bad("outlaw chapter completion objective"));
+                }
+                crate::chapter_notifications::stable(&mut graph, stable, &finale.site)
+            })
+            .collect()
+    }
+
     /// The surrender prompt thresholds ([`Prompt`]).
     pub fn pursuit_prompt(&mut self) -> Result<Prompt, Error> {
         let escape = self.assets.objects(ESCAPE_STATE)?.to_vec();

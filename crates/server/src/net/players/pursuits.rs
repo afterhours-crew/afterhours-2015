@@ -38,8 +38,8 @@
 //! seen list deletes a plb no mode named. The heat range is the free-roam
 //! one of the outlaw threads the player's committed story has completed
 //! ([`crate::pursuit::free_roam_range`] indexed by
-//! [`crate::pursuit::completed_outlaw_threads`]: 4, then 8 once
-//! `OutlawFMV01` completes; Manu Easy 316.4 s / 772.4 s), or inside an
+//! [`crate::pursuit::completed_outlaw_threads`]: 4 before chapter one, 8 after it,
+//! and 15 after chapter three), or inside an
 //! event instance with a PursuitHeatInstance its range (TT020: `[5, 7]`,
 //! lane-tt020b, `instance_range`). The surrender prompt is TRACED `updatePrompt` on the
 //! racer's speed ([`Session::prompt`]). A sighting during the pursuit is
@@ -716,7 +716,7 @@ impl PlayerListener {
             .collect()
     }
     /// The outlaw threads this connection's player has completed in its
-    /// committed story ([`pursuit::OUTLAW_THREAD_COMPLETIONS`]); none
+    /// committed story ([`nfs_content::assets::AssetIndex::pursuit_outlaw_finales`]); none
     /// without a save.
     fn completed_outlaw_threads(&self, hosting: &pursuit::Hosting) -> usize {
         let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {

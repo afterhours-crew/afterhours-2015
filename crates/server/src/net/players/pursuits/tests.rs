@@ -2492,5 +2492,6 @@ fn gauge_readings(section: &Section, mode: u16, field: usize) -> impl Iterator<I
 mod arrest_meter;
 mod cooldown_progress;
 mod distance;
+mod outlaw_heat;
 mod patrol_after_arrest;
 mod road_sighting;

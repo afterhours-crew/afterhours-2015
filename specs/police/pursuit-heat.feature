@@ -200,43 +200,6 @@ Feature: Police pursuit - heat level
     Then the heat is 4 after every one of those fines
     And every one of those fines is charged and added to the total
 
-  # Evidence [OBSERVED, INFERRED]: OBSERVED - the creation's third value, the highest heat: 4 in
-  #   every E1026 and drag creation and in Manu's up to 316.398 s (rows 11300, 13200, 15698); 8 in
-  #   Manu's from 772.386 s (rows 38603, 40474, 45963, 49315, 57878) and in every MRO creation in
-  #   free roam; Manu completes OutlawFMV01, the last objective of Outlaw 01, at 458.784 s (row
-  #   22671). The second value, the lowest heat, is 0 in every free-roam creation. INFERRED - that
-  #   the list's index is the number of completed Outlaw chapters: EBX copslogic
-  #   PursuitHeatManager.MaxHeatPerOutlawThreadUnlocked [4, 8, 8, 15, 15, 15]; the installed
-  #   progression wires each Outlaw chapter's Completed output to one of the heat manager's five
-  #   thread links. The manager's use of the list is not recorded as traced. Spec note 3, 11.19.
-  @PUR-HEAT-CAP-001
-  Scenario Outline: The highest heat depends on the Outlaw chapters the player has completed
-    Given the player has completed <chapters> Outlaw chapters
-    When a pursuit of that player is created in free roam
-    Then the pursuit's heat range is 0 to <maximum>
-
-    Examples:
-      | chapters | maximum |
-      | 0        | 4       |
-      | 1        | 8       |
-
-  # Evidence [INFERRED]: from the installed list (EBX copslogic
-  #   PursuitHeatManager.MaxHeatPerOutlawThreadUnlocked [4, 8, 8, 15, 15, 15]) and the reading of
-  #   its index in PUR-HEAT-CAP-001. No official capture has a free-roam creation with two or more
-  #   Outlaw chapters complete. Spec note 3.
-  @PUR-HEAT-CAP-002
-  Scenario Outline: With more Outlaw chapters completed the highest heat follows the installed list
-    Given the player has completed <chapters> Outlaw chapters
-    When a pursuit of that player is created in free roam
-    Then the pursuit's heat range is 0 to <maximum>
-
-    Examples:
-      | chapters | maximum |
-      | 2        | 8       |
-      | 3        | 15      |
-      | 4        | 15      |
-      | 5        | 15      |
-
   # Evidence [OBSERVED]: drag: ep2 completes Outlaw 01's "2 min chase and escape" objective
   #   (row 50340); ep3 (row 59270) and ep4 (row 74601) are created after it with the highest heat
   #   4. E1026: ep3 completes Outlaw 01's "1000 fines" objective (row 24599); ep4 (row 30043) is
