@@ -36,7 +36,7 @@ Feature: Adding numbers
   # Tests:
   #   - demo::engine::tests::idles_at_900_rpm [gated: DEMO_DIR]
   #       asserts 900 rpm.
-  @DEMO-IDLE-001
+  @DEMO-IDLE-001 @gated
   Scenario: The engine idles at 900 rpm
     When the engine idles
     Then it turns at 900 rpm
