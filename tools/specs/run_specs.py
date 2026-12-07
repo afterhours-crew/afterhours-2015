@@ -87,14 +87,28 @@ def portable_selection(root, by_file):
 def audit(root, by_file, *, check_index=False):
     declared = declared_bindings(root)
     issues = []
+    audit_files = dict(by_file)
     if check_index:
         selected = {sid for ids in by_file.values() for sid in ids}
-        issues.extend(f"{sid}: adapter has no scenario in the settled review"
-                      for sid in sorted(EXTERNAL - selected))
         groups = review.groups_for(root, None)
         issues.extend(f"{path}: missing from specs/REGRESSION-BASELINE.md"
                       for path in by_file if groups[path] != "baseline")
-    for path, ids in by_file.items():
+        missing = EXTERNAL - selected
+        # Audit a draft's explicit adapter without promoting it into the settled run.
+        for path in sorted(groups.keys() - by_file.keys()):
+            if not missing:
+                break
+            source = (root / path).read_text(encoding="utf-8")
+            if source.startswith("# Status: DRAFT (not approved)"):
+                _, scenarios = check_specs.parse_spec(source, path, issues)
+                bound = sorted(missing.intersection(scenarios))
+                for sid in bound:
+                    replay.examples(source, sid)
+                if bound:
+                    audit_files[path] = bound
+                    missing = missing.difference(bound)
+        issues.extend(f"{sid}: adapter has no scenario in the feature index" for sid in sorted(missing))
+    for path, ids in audit_files.items():
         for sid in ids:
             full, partial, companion = binding_names(sid)
             if declared[companion] > 1:
@@ -105,7 +119,7 @@ def audit(root, by_file, *, check_index=False):
     for issue in issues:
         print(issue, file=sys.stderr)
     if not issues:
-        print(f"Checked {sum(map(len, by_file.values()))} scenario bindings in {len(by_file)} feature files")
+        print(f"Checked {sum(map(len, audit_files.values()))} scenario bindings in {len(audit_files)} feature files")
     return int(bool(issues))
 
 

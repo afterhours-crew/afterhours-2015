@@ -116,6 +116,22 @@ class SelectionSafetyTest(unittest.TestCase):
         launch.assert_not_called()
         return errors.getvalue()
 
+    def test_an_external_draft_is_audited_before_it_enters_the_baseline(self):
+        sid = "TST-SEL-002"
+        feature = self.feature("solo", sid)
+        crates = self.root / "crates"
+        crates.mkdir()
+        with patch.object(run_specs, "EXTERNAL", {sid}), redirect_stdout(StringIO()):
+            self.assertEqual(run_specs.audit(self.root, {}, check_index=True), 0)
+            (crates / "duplicate.rs").write_text("fn executes_tst_sel_002() {}")
+            with redirect_stderr(StringIO()) as errors:
+                self.assertEqual(run_specs.audit(self.root, {}, check_index=True), 1)
+            self.assertIn("needs one full executable binding", errors.getvalue())
+            feature.unlink()
+            with redirect_stderr(StringIO()) as errors:
+                self.assertEqual(run_specs.audit(self.root, {}, check_index=True), 1)
+            self.assertIn("no scenario in the feature index", errors.getvalue())
+
     def test_selecting_a_copy_cannot_pass_the_owners_test(self):
         sid = "TST-SEL-001"
         self.feature("original", sid)
