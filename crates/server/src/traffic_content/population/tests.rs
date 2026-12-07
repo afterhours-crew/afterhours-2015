@@ -1651,8 +1651,8 @@ fn a_patrol_request_places_the_instance_patrols_cop_at_its_start_without_a_cops_
 /// patrol is: from its start sample (random positions off: sample 0), the
 /// first sample 400 m or more from every human in 2D, and not while
 /// every sample is inside the view.
-/// (No installed instance patrol has AutoSpawn: TT020's 3, sprint 016's 7
-/// and 024's 19 are all false; the rule is the loop's.)
+/// (The instance patrols read so far have none: TT020's 3, sprint 016's 7
+/// and 024's 19 are all AutoSpawn false; the rule is the loop's.)
 #[test]
 fn an_auto_spawn_instance_patrol_takes_its_first_sample_outside_every_view() {
     use nfs_content::pursuit::{
