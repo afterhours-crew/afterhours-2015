@@ -936,9 +936,9 @@ impl PlayerListener {
     /// escape's REP is scheduled ([`Self::credit_pursuit_rep`]) and a bust's
     /// or surrender's fine leaves the bank ([`Self::queue_pursuit_fine`]).
     ///
-    /// NOT MODELLED: the authored feedback messages (escaped, busted, too
-    /// short).
-    fn report_pursuit(&mut self, finished: Option<(u16, pursuit::PursuitResult)>) {
+    /// An authored phone reply goes through the same durable account path as an
+    /// event result. A reply paired with completion is announced alongside it.
+    pub(super) fn report_pursuit(&mut self, finished: Option<(u16, pursuit::PursuitResult)>) {
         let Some((pursued, result)) = finished else {
             return;
         };
@@ -953,22 +953,53 @@ impl PlayerListener {
         else {
             return;
         };
-        let objectives = match progression.pursuit_objectives(&result, loaded) {
-            Ok(objectives) => objectives,
+        let reports = match progression.pursuit_reports(&result, loaded) {
+            Ok(reports) => reports,
             Err(error) => {
                 tracing::warn!(?error, "pursuit result not reported");
                 return;
             }
         };
-        for objective in objectives {
-            tracing::info!(objective, pursued, "pursuit result completes an objective");
-            self.story_pending
-                .push_back(crate::net::items::story::Request {
+        use crate::net::items::story::{Action, Request};
+        for report in reports {
+            let objective = report.objective;
+            let mut queue = |action| {
+                self.story_pending.push_back(Request {
                     participant: pursued,
                     player_index: u32::from(player_index),
                     progression: progression.clone(),
-                    action: crate::net::items::story::Action::Complete { objective },
+                    action,
+                })
+            };
+            let mut feedback = report
+                .feedback
+                .into_iter()
+                .filter_map(|(hash, serializer)| {
+                    let manager = progression.messages.as_ref()?.manager(serializer);
+                    if manager.is_none() {
+                        tracing::warn!(
+                            objective,
+                            hash,
+                            serializer,
+                            "pursuit reply has no bound phone manager"
+                        );
+                    }
+                    manager.map(|manager| (hash, manager))
                 });
+            if report.completed {
+                tracing::info!(objective, pursued, "pursuit result completes an objective");
+                queue(match feedback.next() {
+                    Some((hash, manager)) => Action::CompleteWithFeedback {
+                        objective,
+                        hash,
+                        manager,
+                    },
+                    None => Action::Complete { objective },
+                });
+            }
+            for (hash, manager) in feedback {
+                queue(Action::Message { hash, manager });
+            }
         }
     }
 

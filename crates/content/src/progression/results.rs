@@ -245,6 +245,35 @@ pub(super) fn instance_interface<S: Source>(
     Ok(interface)
 }
 
+/// The persisted message and bound manager of an unrestricted unique sender.
+pub(super) fn feedback_sender<S: Source>(
+    graph: &mut Graph<S>,
+    sender: &Node,
+    world: &[Node],
+    managers: &BTreeMap<Key, usize>,
+) -> Result<(u32, usize), Error> {
+    let fields = &sender.object.fields;
+    if fields.get("HasMessageRestrictor").and_then(Value::as_bool) != Some(false)
+        || fields.get("SendMessage").and_then(Value::as_bool) != Some(false)
+    {
+        return Err(bad("unsupported result feedback sender"));
+    }
+    let asset = graph.target_field(&sender.site, "MessageAsset")?;
+    let message = graph.source.object(&asset)?;
+    if message.class != "MessageAsset"
+        || message.fields.get("Persisted").and_then(Value::as_bool) != Some(true)
+    {
+        return Err(bad("result feedback message"));
+    }
+    let hash = message
+        .fields
+        .get("HashId")
+        .and_then(Value::bits32)
+        .ok_or_else(|| bad("result feedback hash"))?;
+    let manager = crate::messages::sender_manager(graph, &sender.site, world, managers)?;
+    Ok((hash, manager))
+}
+
 /// The result messages a filter prefab instance sends: each unique sender
 /// whose SendMessage property is one of the instance's outputs, where that
 /// output is a Bool, or an Or of Bools, that ScoreResultFilters set on pass.
@@ -270,25 +299,7 @@ fn feedbacks<S: Source>(
         if source.site != *reference {
             continue;
         }
-        let fields = &sender.object.fields;
-        if fields.get("HasMessageRestrictor").and_then(Value::as_bool) != Some(false)
-            || fields.get("SendMessage").and_then(Value::as_bool) != Some(false)
-        {
-            return Err(bad("unsupported result feedback sender"));
-        }
-        let asset = graph.target_field(&sender.site, "MessageAsset")?;
-        let message = graph.source.object(&asset)?;
-        if message.class != "MessageAsset"
-            || message.fields.get("Persisted").and_then(Value::as_bool) != Some(true)
-        {
-            return Err(bad("result feedback message"));
-        }
-        let hash = message
-            .fields
-            .get("HashId")
-            .and_then(Value::bits32)
-            .ok_or_else(|| bad("result feedback hash"))?;
-        let manager = crate::messages::sender_manager(graph, &sender.site, world, managers)?;
+        let (hash, manager) = feedback_sender(graph, sender, world, managers)?;
         let interface = match &interface {
             Some(site) => site,
             None => interface.insert(instance_interface(graph, reference)?),

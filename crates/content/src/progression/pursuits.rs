@@ -24,13 +24,17 @@
 //!   roadblock count (interface field 585783473) and B Int #52 (2) ->
 //!   Complete.
 //!
+//! A chapter also latches unique phone senders on the completion event or a
+//! parallel filter of that same reporter. For example, the fines reporter
+//! forwards a qualifying fine to separate escaped and lost reply filters.
+//!
 //! The pursuit result score values themselves (which value an escape or a
 //! bust reports) are produced by the client's result controller and are not
 //! read here; the authored filters only say that a value of 3 or more passes
 //! the escaped branch and 2 or less the busted branch.
 use super::{
     conditions::{self, Condition},
-    results::{Compare, direct, instance_interface},
+    results::{Compare, direct, feedback_sender, instance_interface},
 };
 use crate::{Error, assets::AssetIndex, graph::*};
 use nfs_frostbite::ebx::{Pointer, Value};
@@ -116,6 +120,21 @@ impl ScoreFilter {
     }
 }
 
+/// A result may set a phone sender's flag through the completion gate or
+/// through its own score filters, including when the objective stays active.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FeedbackWhen {
+    Completed,
+    Scores(Vec<ScoreFilter>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PursuitFeedback {
+    pub when: FeedbackWhen,
+    pub hash: u32,
+    pub manager: usize,
+}
+
 /// A pursuit objective's completion contract.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PursuitCompletion {
@@ -133,6 +152,7 @@ pub struct PursuitCompletion {
     /// An EventGate open while the pursuit's smashed roadblocks are at least
     /// this many.
     pub roadblocks: Option<i32>,
+    pub feedback: Vec<PursuitFeedback>,
 }
 impl PursuitCompletion {
     /// Whether one pursuit result with these scores passes every filter. The
@@ -208,7 +228,7 @@ impl Reader<'_> {
             if !found.insert(objective) {
                 return Err(bad("duplicate pursuit objective"));
             }
-            out.push(self.objective(graph, objective, &node.site)?);
+            out.push(self.objective(graph, nodes, objective, &node.site)?);
         }
         if &found != objectives {
             return Err(bad("selected pursuit objective missing"));
@@ -227,12 +247,14 @@ impl Reader<'_> {
     fn objective<S: Source>(
         &self,
         graph: &mut Graph<S>,
+        nodes: &[Node],
         objective: u64,
         site: &Site,
     ) -> Result<PursuitCompletion, Error> {
         let mut gates = Vec::new();
         let mut roadblocks = None;
-        let (mut at, mut port) = super::delays::server_source(graph, site, COMPLETE)?;
+        let completion = super::delays::server_source(graph, site, COMPLETE)?;
+        let (mut at, mut port) = completion.clone();
         // Gates between the last filter and the completion.
         for hop in 0.. {
             if hop >= MAX_HOPS {
@@ -256,23 +278,8 @@ impl Reader<'_> {
             }
             (at, port) = super::delays::server_source(graph, &at, IN)?;
         }
-        // Filters back to the reporter, following the forwarded result.
-        let mut filters = Vec::new();
-        let mut filter = at;
-        let reporter = loop {
-            if filters.len() >= MAX_HOPS {
-                return Err(bad("pursuit objective filter chain bound"));
-            }
-            filters.push(score_filter(graph, &filter)?);
-            let source = graph.linked_source(&filter, 0)?;
-            let class = graph.object(&source.site)?.class;
-            match (class.as_str(), source.port) {
-                ("ScoreResultFilterEntityData", FORWARD) => filter = source.site,
-                ("ParticipantResultReporterEntityData", RESULT) => break source.site,
-                _ => return Err(bad("pursuit objective filter input")),
-            }
-        };
-        filters.reverse();
+        let (reporter, filters) = filter_chain(graph, at)?;
+        let feedback = self.feedback(graph, nodes, site, &reporter, &completion)?;
         let (categories, enabled) = self.reporter(graph, &reporter)?;
         Ok(PursuitCompletion {
             objective,
@@ -281,7 +288,83 @@ impl Reader<'_> {
             filters,
             gates,
             roadblocks,
+            feedback,
         })
+    }
+
+    /// A chapter's unique senders can share the completion event, or latch
+    /// another filter of the same reporter. Trace the instance too: the two
+    /// invitation-gated Outlaw chases use separate instances of one prefab.
+    fn feedback<S: Source>(
+        &self,
+        graph: &mut Graph<S>,
+        nodes: &[Node],
+        objective: &Site,
+        reporter: &Site,
+        completion: &(Site, u32),
+    ) -> Result<Vec<PursuitFeedback>, Error> {
+        const SEND: u32 = 1_037_321_618;
+        const SET_TRUE: u32 = (-1_541_066_415i32) as u32;
+        let mut out = Vec::new();
+        for sender in nodes.iter().filter(|n| {
+            n.site.bus == objective.bus
+                && n.site.parents == objective.parents
+                && n.object.class == "UniqueMessageSenderEntityData"
+        }) {
+            let sources = graph.property_sources(&sender.site, SEND)?;
+            let [source] = sources.as_slice() else {
+                continue;
+            };
+            let latch = graph.object(&source.site)?;
+            if latch.class != "BoolEntityData" || source.port != VALUE {
+                continue;
+            }
+            let setters = graph.event_sources(&source.site, SET_TRUE)?;
+            let [setter] = setters.as_slice() else {
+                continue;
+            };
+            let when = if setter == completion {
+                FeedbackWhen::Completed
+            } else {
+                let (mut filter, mut event) = setter.clone();
+                if graph
+                    .object(&filter)?
+                    .class
+                    .ends_with("ReferenceObjectData")
+                {
+                    let interface = instance_interface(graph, &filter)?;
+                    let outputs = graph.event_sources(&interface, event)?;
+                    let [(output, PASSED)] = outputs.as_slice() else {
+                        continue;
+                    };
+                    if graph.object(output)?.class != "ScoreResultFilterEntityData" {
+                        continue;
+                    }
+                    (filter, event) = super::delays::server_source(graph, &interface, event)?;
+                }
+                if event != PASSED || graph.object(&filter)?.class != "ScoreResultFilterEntityData"
+                {
+                    continue;
+                }
+                let (source, filters) = filter_chain(graph, filter)?;
+                if source != *reporter {
+                    continue;
+                }
+                FeedbackWhen::Scores(filters)
+            };
+            if latch.fields.get("Realm").and_then(Value::as_enum_name) != Some("Realm_Server") {
+                return Err(bad("pursuit feedback latch realm"));
+            }
+            crate::messages::conditional::flag(&latch, "DefaultValue", false)?;
+            super::delays::server_source(graph, &source.site, SET_TRUE)?;
+            let (hash, manager) = feedback_sender(graph, sender, self.world, self.managers)?;
+            out.push(PursuitFeedback {
+                when,
+                hash,
+                manager,
+            });
+        }
+        Ok(out)
     }
 
     /// A `gatebyproperty` instance: a server CompareBool (on change, not on
@@ -451,6 +534,29 @@ fn constant_int<S: Source>(graph: &mut Graph<S>, end: &Endpoint) -> Result<i32, 
         Some(Value::Int32(v)) => Ok(*v),
         _ => Err(bad("pursuit threshold value")),
     }
+}
+
+/// The forwarded score tags and their originating reporter in its prefab instance.
+fn filter_chain<S: Source>(
+    graph: &mut Graph<S>,
+    mut filter: Site,
+) -> Result<(Site, Vec<ScoreFilter>), Error> {
+    let mut filters = Vec::new();
+    let reporter = loop {
+        if filters.len() >= MAX_HOPS {
+            return Err(bad("pursuit objective filter chain bound"));
+        }
+        filters.push(score_filter(graph, &filter)?);
+        let source = graph.linked_source(&filter, 0)?;
+        let class = graph.object(&source.site)?.class;
+        match (class.as_str(), source.port) {
+            ("ScoreResultFilterEntityData", FORWARD) => filter = source.site,
+            ("ParticipantResultReporterEntityData", RESULT) => break source.site,
+            _ => return Err(bad("pursuit objective filter input")),
+        }
+    };
+    filters.reverse();
+    Ok((reporter, filters))
 }
 
 /// One ScoreResultFilter: tag, operation and the compared value (the Int on

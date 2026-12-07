@@ -8,6 +8,7 @@ use nfs_storage::{InventoryRepository, Timestamp};
 use nfs_world::participants::HostRpc;
 
 mod items_order;
+mod pursuit_feedback;
 
 fn delivery() -> Delivery {
     Delivery {
@@ -281,6 +282,10 @@ impl Offer {
     }
 }
 async fn offer(granting: u64) -> Offer {
+    offer_with(granting, None).await
+}
+
+async fn offer_with(granting: u64, progression: Option<crate::progression::Content>) -> Offer {
     use crate::net::players::prologue::tests::setup;
     use nfs_content::messages::{Catalog, Managers, Message};
     use nfs_world::items::{Definition, DefinitionClass, DefinitionFlags, Derived, Layout};
@@ -381,11 +386,11 @@ async fn offer(granting: u64) -> Offer {
     }
     .with_unlocks(plan)
     .unwrap();
-    let progression = Arc::new(
+    let progression = Arc::new(progression.unwrap_or_else(|| {
         crate::progression::Content::from_json(&crate::progression::tests::combined())
             .unwrap()
-            .with_messages(messages),
-    );
+            .with_messages(messages)
+    }));
     let mut definition = crate::progression::tests::table_definition();
     for table in definition["tables"].as_array_mut().unwrap() {
         let columns = match table["name"].as_str().unwrap() {

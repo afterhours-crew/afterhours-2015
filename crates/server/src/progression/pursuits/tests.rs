@@ -26,6 +26,7 @@ fn chase(gates: Vec<Condition>, roadblocks: Option<i32>) -> PursuitCompletion {
         ],
         gates,
         roadblocks,
+        feedback: Vec::new(),
     }
 }
 fn result(outcome: Outcome, seconds: f64, roadblocks: u32) -> PursuitResult {
@@ -113,6 +114,61 @@ fn roadblocks_and_gates_hold_back_a_passing_result() {
     assert!(
         closed
             .pursuit_objectives(&result(Outcome::Evaded, 169.4, 0), &loaded)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// A loss reply has its own filters. The completion reply remains behind
+/// the objective's roadblock gate even when all of the score filters pass.
+#[test]
+fn the_completion_gate_does_not_decide_whether_to_send_a_retry() {
+    use nfs_content::progression::pursuits::{FeedbackWhen, PursuitFeedback};
+    let mut rule = chase(vec![], Some(2));
+    rule.feedback = vec![
+        PursuitFeedback {
+            when: FeedbackWhen::Completed,
+            hash: 11,
+            manager: 4,
+        },
+        PursuitFeedback {
+            when: FeedbackWhen::Scores(vec![filter(
+                ScoreTag::PursuitResult,
+                Compare::LessOrEqual,
+                2,
+            )]),
+            hash: 12,
+            manager: 3,
+        },
+    ];
+    let content = Content::from_json(&combined())
+        .unwrap()
+        .with_pursuit_completions(vec![rule])
+        .unwrap();
+    let loaded = loaded_with(true);
+    for (outcome, roadblocks, completed, feedback) in [
+        (Outcome::Busted, 2, false, vec![(12, 3)]),
+        (Outcome::Surrendered, 0, false, vec![(12, 3)]),
+        (Outcome::Evaded, 2, true, vec![(11, 4)]),
+    ] {
+        let reports = content
+            .pursuit_reports(&result(outcome, 130.0, roadblocks), &loaded)
+            .unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(
+            (reports[0].completed, &reports[0].feedback),
+            (completed, &feedback)
+        );
+    }
+    assert!(
+        content
+            .pursuit_reports(&result(Outcome::Evaded, 130.0, 1), &loaded)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        content
+            .pursuit_reports(&result(Outcome::Busted, 130.0, 2), &loaded_with(false))
             .unwrap()
             .is_empty()
     );

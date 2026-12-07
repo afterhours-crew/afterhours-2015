@@ -256,6 +256,80 @@ fn installed_outlaw_pursuit_objectives() {
     let by = |id: u64| all.iter().find(|c| c.objective == id).unwrap();
     use Compare::*;
     use ScoreTag::*;
+    let catalog = index.message_catalog().unwrap();
+    let manager = index.message_managers().unwrap().normal;
+    let feedback = |id| {
+        by(id)
+            .feedback
+            .iter()
+            .map(|message| {
+                assert_eq!(message.manager, manager);
+                let name = &catalog.by_hash(message.hash).unwrap().name;
+                (name.rsplit('/').next().unwrap(), message.when.clone())
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let scores = |filters: Vec<ScoreFilter>| FeedbackWhen::Scores(filters);
+    let escape = filter(PursuitResult, GreaterOrEqual, 3);
+    let lost = filter(PursuitResult, LessOrEqual, 2);
+    let fine = filter(Fine, GreaterOrEqual, 750);
+    assert_eq!(
+        feedback(ONE_THOUSAND_FINES),
+        [
+            (
+                "outlaw_01_obj01_msg_feedback_escaped_01",
+                scores(vec![fine, escape])
+            ),
+            (
+                "outlaw_01_obj01_msg_feedback_busted_01",
+                scores(vec![fine, lost])
+            ),
+        ]
+        .into()
+    );
+    assert_eq!(
+        feedback(TWO_MINUTE_CHASE),
+        [
+            (
+                "outlaw_01_obj02_msg_invite_retry_lost_busted_01",
+                scores(vec![lost])
+            ),
+            (
+                "outlaw_01_obj02_msg_invite_retry_lost_tooshort_01",
+                scores(vec![escape, filter(Time, Less, 120)])
+            ),
+            ("outlaw_01_obj02_msg_feedback", FeedbackWhen::Completed),
+        ]
+        .into()
+    );
+    assert_eq!(
+        feedback(FINE_CHASE_2500),
+        [
+            (
+                "outlaw_01_obj03_msg_invite_retry_lost_busted_01",
+                scores(vec![lost])
+            ),
+            (
+                "outlaw_01_obj03_msg_feedback_won_01",
+                FeedbackWhen::Completed
+            ),
+        ]
+        .into()
+    );
+    assert_eq!(
+        feedback(TWO_ROADBLOCKS),
+        [
+            (
+                "outlaw_02_obj01_msg_feedback_lost_busted_01",
+                scores(vec![lost])
+            ),
+            (
+                "outlaw_02_obj01_msg_feedback_won_01",
+                FeedbackWhen::Completed
+            ),
+        ]
+        .into()
+    );
     assert_eq!(
         by(ONE_THOUSAND_FINES).filters,
         [filter(Fine, GreaterOrEqual, 750)]

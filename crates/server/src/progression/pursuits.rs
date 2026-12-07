@@ -18,7 +18,7 @@ use super::*;
 use crate::pursuit::PursuitResult;
 use nfs_content::progression::{
     conditions::{Fact, owners::StateOwners},
-    pursuits::{PursuitCompletion, ScoreTag},
+    pursuits::{FeedbackWhen, PursuitCompletion, ScoreFilter, ScoreTag},
 };
 
 /// The story objectives a finished pursuit can complete, compiled at start
@@ -33,6 +33,14 @@ pub const PURSUIT_OBJECTIVES: [u64; 4] = [
 ];
 /// Bound on pursuit contracts (the installed story has four).
 pub const MAX_PURSUIT_COMPLETIONS: usize = 16;
+
+/// The completion and phone messages triggered by one objective's result reporter.
+#[derive(Debug)]
+pub(crate) struct ObjectiveReport {
+    pub objective: u64,
+    pub completed: bool,
+    pub feedback: Vec<(u32, usize)>,
+}
 
 impl Content {
     /// Attach the compiled pursuit contracts. Every contract must name a
@@ -61,6 +69,11 @@ impl Content {
                 Fact::MessageRead { .. } => true,
             })
         };
+        let valid_filters = |filters: &[ScoreFilter]| {
+            !filters.is_empty()
+                && filters.len() <= 8
+                && filters.iter().all(|f| f.tag != ScoreTag::Position)
+        };
         let mut ids = BTreeSet::new();
         if rules.len() > MAX_PURSUIT_COMPLETIONS
             || rules.windows(2).any(|w| w[0].categories != w[1].categories)
@@ -68,10 +81,13 @@ impl Content {
                 !main.contains(&r.objective)
                     || !ids.insert(r.objective)
                     || r.categories.is_empty()
-                    || r.filters.is_empty()
-                    || r.filters.len() > 8
+                    || !valid_filters(&r.filters)
                     || r.gates.len() > 8
-                    || r.filters.iter().any(|f| f.tag == ScoreTag::Position)
+                    || r.feedback.len() > 8
+                    || r.feedback.iter().any(|m| match &m.when {
+                        FeedbackWhen::Completed => false,
+                        FeedbackWhen::Scores(filters) => !valid_filters(filters),
+                    })
                     || r.roadblocks.is_some_and(|n| n < 1)
                     || !r.enabled.facts().any(|f| f == Fact::Active(r.objective))
                     || !known(&r.enabled)
@@ -92,7 +108,21 @@ impl Content {
         result: &PursuitResult,
         loaded: &Loaded,
     ) -> Result<Vec<u64>, Failure> {
-        let mut done = Vec::new();
+        Ok(self
+            .pursuit_reports(result, loaded)?
+            .into_iter()
+            .filter(|r| r.completed)
+            .map(|r| r.objective)
+            .collect())
+    }
+
+    /// The enabled reporter can send a retry message even if its completion fails.
+    pub(crate) fn pursuit_reports(
+        &self,
+        result: &PursuitResult,
+        loaded: &Loaded,
+    ) -> Result<Vec<ObjectiveReport>, Failure> {
+        let mut reports = Vec::new();
         for rule in &self.pursuit_completions {
             let requested: BTreeSet<Fact> = rule
                 .enabled
@@ -104,7 +134,7 @@ impl Content {
                 c.evaluate(|fact| facts.get(&fact).copied())
                     .map_err(|_| Failure::ProfileConfig)
             };
-            if !holds(&rule.enabled)? || !rule.passes(|tag| result.score(tag)) {
+            if !holds(&rule.enabled)? {
                 continue;
             }
             let mut gates = true;
@@ -114,12 +144,28 @@ impl Content {
             let roadblocks = rule
                 .roadblocks
                 .is_none_or(|n| i64::from(result.roadblocks) >= i64::from(n));
-            if gates && roadblocks {
-                done.push(rule.objective);
+            let completed = gates && roadblocks && rule.passes(|tag| result.score(tag));
+            let feedback: Vec<_> = rule
+                .feedback
+                .iter()
+                .filter(|m| match &m.when {
+                    FeedbackWhen::Completed => completed,
+                    FeedbackWhen::Scores(filters) => filters
+                        .iter()
+                        .all(|f| result.score(f.tag).is_some_and(|score| f.holds(score))),
+                })
+                .map(|m| (m.hash, m.manager))
+                .collect();
+            if completed || !feedback.is_empty() {
+                reports.push(ObjectiveReport {
+                    objective: rule.objective,
+                    completed,
+                    feedback,
+                });
             }
         }
-        done.sort_unstable();
-        Ok(done)
+        reports.sort_by_key(|r| r.objective);
+        Ok(reports)
     }
 }
 

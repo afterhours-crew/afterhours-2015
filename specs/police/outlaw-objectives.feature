@@ -312,55 +312,6 @@ Feature: Outlaw objectives completed by pursuits
       | MRO ep3   | before              |
       | drag ep4  | after               |
 
-  # ----------------------------------------------------------------------------------------------
-  # Messages that answer a pursuit's result
-  # ----------------------------------------------------------------------------------------------
-
-  # Evidence [OBSERVED, INFERRED]: OBSERVED - E1026: the message
-  #   outlaw_01_obj01_msg_feedback_escaped_01 is added to the phone at 476.894 (phone census
-  #   4.1), the capture time of the fines objective's completion row 24599, at E1026 ep3's
-  #   escape; the census gives the time, not the row number.
-  #   INFERRED - from the outlaw01 graph: the result that passed #66 goes on to filter #68
-  #   (pursuit result score 3 or more), whose pass sets Bool #34, the SendMessage input of
-  #   sender #84.
-  @PUR-OBJ-MSG-001
-  Scenario: An escape that completes the fines objective is answered with the "escaped" message
-    Given the fines objective is active and its escaped message has not already been sent
-    When a pursuit ends escaped with a fine total of 810
-    Then the message "outlaw_01_obj01_msg_feedback_escaped_01" is added to the player's phone
-    And its recorded time is the time of the objective's completion
-
-  # Evidence [OBSERVED, INFERRED]: OBSERVED - the "lost" message is in the outcome's row:
-  #   E1026 ep4, surrendered (code 2) at 582.695, row 30173 (also phone census 4.1); drag ep3,
-  #   busted (code 1) at 1285.486, row 65648; MRO ep2, busted at 608.949, row 30927. INFERRED -
-  #   from the graphs: the helper's "lost" output (helper graph filter #5, pursuit result score
-  #   2 or less) sets Bool #31 / #32 of the outlaw01 graph, the SendMessage inputs of senders #79
-  #   / #80; outlaw02 filter #74 (2 or less) sets Bool #34 for sender #94. The reporters are
-  #   enabled as in PUR-OBJ-GATE-002. Spec note 1.2.
-  @PUR-OBJ-MSG-002
-  Scenario Outline: A lost pursuit is answered with the objective's "lost" message
-    Given the <objective> is active and its invitation is read
-    And the objective's lost message has not already been sent
-    When a pursuit ends <outcome>
-    Then the message "<message>" is added to the player's phone
-    And it is added in the frame that tells the pursuit's outcome
-
-    Examples:
-      | objective           | outcome     | message                                           |
-      | 2-minute objective  | surrendered | outlaw_01_obj02_msg_invite_retry_lost_busted_01   |
-      | 2,500 objective     | busted      | outlaw_01_obj03_msg_invite_retry_lost_busted_01   |
-      | roadblock objective | busted      | outlaw_02_obj01_msg_feedback_lost_busted_01       |
-
-  # Evidence [OBSERVED]: E1026 ep4: pursuit created at 580.398, surrendered at 582.695; the row of its
-  #   outcome (30173, 582.695) carries the "lost, busted" message and not
-  #   outlaw_01_obj02_msg_invite_retry_lost_tooshort_01, which the outlaw01 graph hangs on the
-  #   escaped branch (filter #67, time below 120). Spec note 1.2, 1.11.
-  @PUR-OBJ-MSG-003
-  Scenario: A surrendered pursuit is not answered with the "too short" message
-    Given the 2-minute objective is active and its invitation is read
-    When a pursuit ends surrendered 2.297 s after its creation
-    Then the message "outlaw_01_obj02_msg_invite_retry_lost_tooshort_01" is not added to the player's phone
-
 # Not specified here, for want of exact evidence (spec note 1.11, 5, 7, 8, 11.38):
 #   - the pursuit's time as the 2-minute objective compares it: whether it counts from the
 #     creation or from the chase going live, and in whole seconds or fractions, is not traced;
