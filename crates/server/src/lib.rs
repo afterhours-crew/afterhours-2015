@@ -7,6 +7,10 @@
 //! bounded Tokio socket edge. Static content is explicit configuration; account
 //! state is durable and session/world state is isolated per connection.
 extern crate self as nfs_server;
+#[cfg(test)]
+#[path = "../../../tools/specs/steps.rs"]
+mod feature_steps;
+
 pub mod activities;
 pub mod ai_settings;
 pub mod auxiliary;

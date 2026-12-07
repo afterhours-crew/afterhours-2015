@@ -35,7 +35,7 @@ Feature: Checking the installation and preparing a local save
   @LCH-PRE-004
   Scenario: A repeat launch tells the player when extraction can be skipped
     Given content from this game installation was prepared on a previous run
-    When a later terminal start verifies that the prepared content is reusable
+    When a later terminal launch verifies that the prepared content can be reused
     Then it reports that extraction was skipped
 
   # Evidence [OBSERVED]: E885, Windows on 2026-10-16. The owner reported completing

@@ -59,6 +59,97 @@ async fn accepted_plate_saves_without_commit_and_leaves_preview_cancellable() {
     assert_eq!(repo.snapshot(account).unwrap(), saved);
 }
 
+// Executes: GAR-APP-004
+// Spec: GAR-APP-003 (partly: checks accepted plate text through a later editor without a drive or restart)
+// Spec: GAR-APP-004
+#[test]
+fn executes_gar_app_004() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (mut listener, mut jobs, repo, account, scene, player, car) = fixture();
+    let before = repo.snapshot(account).unwrap();
+    let Derived::RaceVehicle {
+        window_tint: original_tint,
+        ..
+    } = listener.inventory.as_ref().unwrap().items.items[&1].derived
+    else {
+        panic!()
+    };
+    let mut saved = None;
+    crate::feature_steps::run(
+        include_str!("../../../../../../../specs/garage/paint-plate-tint-rims.feature"),
+        "GAR-APP-004",
+        || (),
+        |_, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the player has a saved finish and an uncommitted appearance change") => {
+                    assert_ne!(original_tint, 0.75f32.to_bits());
+                    accept(&mut listener, &wire(scene, player, None, 4, 0)).unwrap();
+                    accept(&mut listener, &car_finish_wire(scene, player, None, 0.75)).unwrap();
+                    assert_eq!(repo.snapshot(account).unwrap(), before);
+                }
+                (
+                    "When",
+                    "the player accepts new plate text and then cancels the appearance change",
+                ) => {
+                    accept(
+                        &mut listener,
+                        &car_finish_wire(scene, player, Some(b"LOCAL"), 0.),
+                    )
+                    .unwrap();
+                    runtime.block_on(async {
+                        jobs.start(&mut listener, 3, Timestamp(3));
+                        assert!(jobs.completed(&mut listener).await);
+                    });
+                    let update = crate::net::items::tests::deliver_notification(&mut jobs);
+                    let Derived::RaceVehicle {
+                        default_license_plate_text,
+                        window_tint,
+                        ..
+                    } = update.items.items[&1].derived
+                    else {
+                        panic!()
+                    };
+                    assert_eq!(default_license_plate_text, *b"LOCAL\0\0\0");
+                    assert_eq!(window_tint, original_tint);
+                    assert_eq!(listener.outbound.sections[0].records[0].id, car);
+                    saved = Some(repo.snapshot(account).unwrap());
+                    accept(&mut listener, &wire(scene, player, None, 4, 0)).unwrap();
+                    accept(&mut listener, &wire(scene, player, None, 5, 0)).unwrap();
+                    runtime.block_on(async {
+                        jobs.start(&mut listener, 4, Timestamp(4));
+                    });
+                    assert!(!jobs.working());
+                }
+                (
+                    "Then",
+                    "the plate keeps its new text while the appearance returns to its saved setting",
+                ) => {
+                    let snapshot = repo.snapshot(account).unwrap();
+                    assert_eq!(&snapshot, saved.as_ref().unwrap());
+                    assert_eq!(snapshot.generation, before.generation + 1);
+                    assert_eq!(snapshot.tables, before.tables);
+                    let items = crate::net::items::tests::reload_inventory(&jobs, &snapshot);
+                    let Derived::RaceVehicle {
+                        default_license_plate_text,
+                        window_tint,
+                        ..
+                    } = items.items[&1].derived
+                    else {
+                        panic!()
+                    };
+                    assert_eq!(default_license_plate_text, *b"LOCAL\0\0\0");
+                    assert_eq!(window_tint, original_tint);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
 #[tokio::test]
 async fn plate_submission_behind_queued_equip_preserves_the_committed_part() {
     let (mut listener, mut jobs, repo, account, scene, player, car) = fixture();

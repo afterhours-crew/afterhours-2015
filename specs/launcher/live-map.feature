@@ -22,6 +22,6 @@ Feature: Seeing the selected server's world on the desktop map
   # one driver, one traffic car and one rival; server v0.5.0 launcher guide, Map feed.
   @LCH-MAP-003
   Scenario: The map distinguishes the driver's car, traffic and rivals
-    Given the selected server reports one driver, one traffic car and one rival in free roam
+    Given the selected server reports drivers, traffic and rivals in free roam
     When the player views the live map with all vehicle layers enabled
     Then each vehicle has a marker at its reported position with its own category

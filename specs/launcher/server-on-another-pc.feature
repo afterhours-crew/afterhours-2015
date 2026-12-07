@@ -6,8 +6,7 @@ Feature: Playing against a selected network server
   # E1128, 2026-10-23 server picker check. Both roles ran on one Windows PC.
   @LCH-RLY-001
   Scenario: Playing through the relay reaches the selected network server's world
-    Given the game and a separate server session are on the same Windows PC
-    And the player has selected that server at its network address
+    Given the player has selected a reachable network server for the Windows game
     When the player starts the game through the relay and chooses to leave the garage
     Then the game reaches free roam on the selected server
 

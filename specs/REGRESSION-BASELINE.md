@@ -1,6 +1,6 @@
 # Review of previously verified behaviour
 
-Open the [local spec reviewer](README.md#read-and-approve-locally) to read these files in order, starting with [buying, selecting and selling cars](garage/buying-selecting-selling-cars.feature). The first scenario records what the player saw on the successful run after an earlier build charged for the car without displaying it. Review each file’s starting state, action and expected outcome. You can approve the displayed version in the tool or name the exact file in chat.
+Open the [local spec reviewer](README.md#read-and-approve-locally) to read these files in order, starting with [buying, selecting and selling cars](garage/buying-selecting-selling-cars.feature). Review the rule that must hold for the player. The evidence records the specific releases, test cases and player observations that informed the draft. You can approve the displayed version in the tool or name the exact file in chat.
 
 ## Garage and garage purchases
 

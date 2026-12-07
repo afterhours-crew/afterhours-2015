@@ -7,53 +7,60 @@
 
 Feature: Buying garage parts
 
-  # Evidence [OBSERVED]: Lines 58–64. E882 live43/44 combined air-filter/cooling save and restart.
+  # Evidence [OBSERVED]: Lines 58–64. E882 live43/44 combined a previously owned air filter and a newly bought cooling upgrade.
   @GAR-PRT-001
-  Scenario: A supported upgrade charges its price and stays equipped
-    Given the player owns an air filter and can afford a compatible cooling upgrade
-    When the player equips the filter, buys the cooling upgrade and saves the edit
+  Scenario: Equipping an owned part and buying a second upgrade charges only for the purchase
+    Given the player owns an unequipped part and can afford a compatible upgrade in another slot
+    When the player fits the owned part, buys and fits the upgrade and saves the edit
     Then both parts stay equipped through a drive, garage return and full restart
-    And the balance falls by the cooling upgrade’s price once
+    And the balance falls by the purchased upgrade’s listed price once
 
-  # Evidence [OBSERVED]: Lines 325–340. E882 live227 cancellation and live244/246 purchase, drive and restart.
+  # Evidence [OBSERVED]: Lines 325–340. E882 live227 canceled the SC-V2, and live244/246 purchased it for $10,900 and verified the restarted drive.
   @GAR-PRT-002
   Scenario: Canceling an unlocked upgrade leaves it available for later purchase
-    Given the SC-V2 is unlocked and available to buy
-    When the player cancels its confirmation
-    Then the balance stays the same
-    When the player subsequently buys and fits it
-    Then the player pays 10,900 once and the equipped upgrade and balance survive restart
+    Given a compatible upgrade is unlocked and available to buy
+    When the player cancels its purchase confirmation
+    Then the offer remains available and neither the owned parts nor the balance changes
+    When the player subsequently buys the upgrade, fits it and saves
+    Then the player pays its listed price once and the equipped upgrade and balance survive restart
 
-  # Evidence [OBSERVED]: Lines 366–373. E933 2026-10-18 tire purchase receipt. REP-UNL-001 and REP-UNL-004 cover arrival and replacement of the offer.
+  # Evidence [OBSERVED]: Lines 366–373. E933 tested the level-3 tire for $215. The installed catalog also supplies the level-2 air-filter example.
   @GAR-PRT-003
-  Scenario: Purchasing the unlocked tire debits the price shown
-    Given the player has an unpurchased level-3 tire listed for 215 dollars
-    When the player buys that tire
-    Then the player owns the tire and the balance falls by exactly 215 dollars
+  Scenario Outline: Buying an unlocked part debits its listed price
+    Given the car has an unpurchased <part> offer unlocked at REP level <level>
+    When the player buys the part at its listed price of <price> dollars
+    Then the purchased part belongs to that car
+    And the balance falls by exactly <price> dollars
 
-  # Evidence [OBSERVED]: Lines 304–309. E882 live515 closed-run audit, 2026-10-15 15:17 UTC.
+    Examples:
+      | part       | level | price |
+      | tire       | 3     | 215   |
+      | air filter | 2     | 920   |
+
+  # Evidence [OBSERVED]: Lines 304–309. E882 live515 selected a sway bar with a zero balance.
   @GAR-PRT-004
   Scenario: Insufficient funds leaves an unowned part unpurchased
-    Given the player has no cash and does not own the offered sway bar
+    Given the player does not own the offered part and has less cash than its listed price
     When the player selects the offer in the garage
     Then the garage shows Insufficient Funds and the part remains unpurchased
     And the player’s balance and inventory stay the same
 
-  # Evidence [OBSERVED]: Lines 197–205. E882 live439/446 fitment and spare audit.
+  # Evidence [OBSERVED]: Lines 197–205. E882 live439/446 purchased a conflicting canard as a spare.
   @GAR-PRT-005
   Scenario: A conflicting part can be bought as a spare
-    Given a canard is already fitted and the offered canard conflicts with equipment on the car
-    When the player buys the conflicting canard
-    Then the price is deducted once and the new canard remains owned as a restricted spare
-    And the fitted canard and saved finish stay the same
+    Given an offered part is compatible with the car but conflicts with its installed equipment
+    When the player buys the conflicting part
+    Then its price is deducted once and it remains owned as a spare that cannot be fitted alongside the conflicting equipment
+    And the installed equipment and saved finish stay the same
 
-  # Evidence [OBSERVED]: Lines 525–534. E882 live808, closed audits 812/815, issue 80. SAV-RST-002 covers the subsequent restart 814.
+  # Evidence [OBSERVED]: docs/GARAGE-UPGRADES.md lines 567–575 specify one debit, returning the original part on retry, and a separate equip action. In E882 live808 a fuel-pump purchase and equip completed after two seconds of incoming packet loss (lines 525–534, audits 812/815, issue 80). SAV-RST-002 covers restart 814.
   @GAR-PRT-006
-  Scenario: A fuel-pump purchase survives the tested two-second interruption
-    Given the player confirms a fuel-pump purchase and incoming packets are lost for two seconds
-    When delivery resumes and the game retries the transfer
-    Then the purchase completes and the garage shows the pump installed
-    And the balance falls by the listed price once
+  Scenario: Retrying the same part purchase gives the player one part for one payment
+    Given the player owns a car and can afford a compatible part on offer
+    When the server receives the purchase and the game retries that same purchase
+    Then the player owns one new instance of the selected part for that car
+    And the player's balance falls by the listed price once
+    And the car's fitted equipment stays the same until the player equips the part
 
   # Evidence [OBSERVED]: Lines 536–542. E882 ordinary-spare menu census 753, issue 76.
   @GAR-PRT-007
@@ -71,8 +78,8 @@ Feature: Buying garage parts
 
   # Evidence [OBSERVED]: Lines 78–87. E882 live478 audit 487 found no nitrous in the eight-upgrade batch. The separate kit purchase and restart are recorded in live489/496.
   @GAR-PRT-009
-  Scenario: The time-refill nitrous kit is a separate purchase
-    Given the eight-upgrade purchase did not include nitrous
-    When the player buys and fits the 5 lb time-refill kit for its listed price
-    Then the kit is marked equipped and the price is deducted once
+  Scenario: Nitrous is acquired and fitted independently of other performance upgrades
+    Given the car has other performance upgrades and no installed nitrous kit
+    When the player buys a compatible nitrous kit at its listed price and saves it as equipped
+    Then the kit is marked equipped and its price is deducted once
     And the equipped label and resulting balance survive a full restart

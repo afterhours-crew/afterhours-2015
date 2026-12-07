@@ -13,6 +13,8 @@ every feature of the server. They cover official game behaviour and the local fe
 verified in Afterhours releases. [specs/README.md](specs/README.md) is the guide.
 
 - Use [the regression review](specs/REGRESSION-BASELINE.md) to find existing flows a change could affect. Read their specs before editing, including for performance work. Run the cited checks and identify any player-visible outcome that still depends on a playtest.
+- Specify the underlying rule and observable outcome. Keep the details of an individual run in its evidence or examples. A player report alone does not establish a general requirement. Record unresolved intent for owner review.
+- Bind the scenario steps to the production code and assert each expected outcome. Keep running the unit and integration suites independently. Report missing bindings, required fixtures and outstanding in-game checks.
 - Write code to do what the spec says. Write tests to check that the code does
   what the spec says, and cite the scenario above each test (`// Spec: ID`).
   Where code or a test disagrees with an approved spec, the spec is right.

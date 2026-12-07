@@ -11,23 +11,24 @@ Feature: Earning and combining REP while driving
     Then the driving award popups overlap and the multiplier stacks
 
   # Evidence [OBSERVED]: E933 October 18, Perfect Nitrous 100 REP was shown and the saved total rose by 100. The account began one point below level 61.
+  # The installed scoring graph values the nitrous used. A full burn pays 100, 160 or 240 base REP for the 5-, 8- or 12-unit tank respectively.
   @REP-LIVE-002
   Scenario: A full nitrous burn earns the displayed Perfect Nitrous REP
-    Given the player is driving with a full nitrous tank and is one REP below level 61
-    When the driver completes a full burn that earns Perfect Nitrous
-    Then the game shows Perfect Nitrous for 100 REP
-    And the player's REP total increases by 100
+    Given the driver has a full nitrous tank and no other REP award in the chain
+    When the driver uses the full tank in one uninterrupted burn
+    Then the game shows Perfect Nitrous and the REP earned for that tank's full burn
+    And banking the award raises the player's saved REP total by the displayed amount
 
   # Evidence [OBSERVED]: E918 October 17 owner saw the purple 0–60 popup and the run recorded Build REP credits from the car's acceleration and top speed.
   @REP-LIVE-003
-  Scenario: Accelerating the tuned car can earn a Build award
-    Given the driver is at a standstill in free roam in the tuned car
-    When the driver accelerates through 60 mph fast enough to earn the 0–60 award
+  Scenario: Meeting the car's 0–60 acceleration target earns Build REP
+    Given the driver is at a standstill in free roam in a car with a 0–60 acceleration target
+    When the driver accelerates through 60 mph within the car's 0–60 target
     Then the purple 0–60 popup appears during the drive and the player earns Build REP
 
   # Evidence [OBSERVED]: E982 October 19 owner drive with traffic and roaming rivals. The owner saw the matching-speed Crew popup; the other car's identity was unrecorded.
   @REP-LIVE-004
   Scenario: Matching speed can earn Crew REP during a solo drive
-    Given traffic and roaming rivals are present during a solo free-roam drive
+    Given the player encounters another car eligible for matching-speed scoring in solo free roam
     When the player drives alongside another car at matching speed
     Then the game shows the matching-speed Crew REP popup

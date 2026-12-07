@@ -1739,3 +1739,58 @@ fn an_auto_spawn_instance_patrol_takes_its_first_sample_outside_every_view() {
         .or_else(|| p.cop_motions().first().map(|m| m.1));
     assert_eq!(at, Some([1000., 0., 0.]));
 }
+
+// Spec: AI-LIM-001 (partly: the server despawns and respawns ordinary traffic during the drive; road visibility needs the client)
+#[test]
+fn partial_ai_lim_001() {
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/traffic/amounts-and-car-limit.feature"
+        )),
+        "AI-LIM-001",
+        || (fixture(), None),
+        |((p, world, content), first), keyword, step| {
+            match (keyword, step) {
+                ("Given", "the player is driving with ordinary traffic enabled") => {
+                    p.set_traffic_percent(300);
+                    *first = spawn(p, world, content, 1).spawned;
+                    assert!(first.is_some());
+                }
+                (
+                    "When",
+                    "the player disables traffic and drives away from the existing traffic cars",
+                ) => {
+                    p.set_traffic_percent(0);
+                    let far = Focus {
+                        position: [-2_000., 0., 0.],
+                        ..focus()
+                    };
+                    let changes = p
+                        .advance(world, 1, 100, content, input(180_001, &[far]))
+                        .unwrap();
+                    assert!(changes.spawned.is_none());
+                    assert!(changes.deleted.contains(&first.unwrap().vehicle));
+                }
+                ("Then", "the roads empty of ordinary traffic") => {
+                    assert_eq!((p.count(), world.ai_count()), (0, 0));
+                    assert!(world.objects().get(first.unwrap().vehicle).is_none());
+                }
+                ("When", "the player enables traffic again during the same drive") => {
+                    p.set_traffic_percent(300);
+                    let spawned = p
+                        .advance(world, 1, 100, content, input(182_002, &[focus()]))
+                        .unwrap()
+                        .spawned
+                        .unwrap();
+                    assert!(world.objects().get(spawned.vehicle).is_some());
+                }
+                ("Then", "ordinary traffic begins to appear again") => {
+                    assert_eq!((p.count(), world.ai_count()), (1, 1))
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

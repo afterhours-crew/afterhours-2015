@@ -57,8 +57,8 @@ Feature: Police pursuit - sight, escape and cooldown
     Then the hidden time falls by dt
 ```
 
-- **One behaviour per scenario**, with **exact values and units** (4.0 s,
-  250 m; never "a short time" or "nearby"). Every *Then* must be able to fail.
+- State the rule the game or local feature is intended to follow. Use exact values and units for defined thresholds, prices fixed by a contract, and other quantities that are part of the rule. Use the listed price when each offer sets its own price. Put the particular car, test balance or interruption duration in the evidence or an example unless the rule depends on it. Check the intended scope against game data, traced behaviour, the release contract or an owner decision. Keep unresolved design questions open.
+- Write one behaviour per scenario. Every *Then* must be able to fail.
 - **Plain words.** Someone who does not program can read the steps. Wire and
   code terms belong in the evidence comment.
 - **ID**: one tag, `@AREA-GROUP-number`, directly above its scenario, never
@@ -88,15 +88,24 @@ A test says which scenario it proves, in a comment directly above it:
 fn each_traced_condition_keeps_the_hidden_time_full() { ... }
 ```
 
-A test proves a scenario only if it would fail when the *Then* is false. If it
-asserts less, say `partly` and what is missing. A new test for specified
-behaviour cites its scenario; a test that cites nothing tests nothing the
-specs ask for.
+A test proves a scenario only if it would fail when the *Then* is false. If it asserts less, say `partly` and name the missing outcome. Keep the unit tests for individual calculations, parsing, error paths and boundaries. Run the existing unit and integration suites independently of the executable specs.
+
+## Run the scenarios
+
+```sh
+uv run --offline tools/specs/run_specs.py --id GAR-PRT-006
+uv run --offline tools/specs/run_specs.py specs/garage/buying-parts.feature
+uv run --offline tools/specs/run_specs.py --file-list my-review.txt
+```
+
+With no arguments the runner selects every scenario in the regression review. It reports a result for each ID and exits unsuccessfully if any selected scenario fails, has no binding or could not run. A new binding is a Rust test named `executes_<lowercase_scenario_id>` with hyphens replaced by underscores. Use `tools/specs/steps.rs` to read the checked-in steps, run the production operation and check each result. A scenario outline runs once per example with fresh state. An unrecognized step fails the test.
+
+Some cases use a locally owned game installation (`AFTERHOURS_GAME_DIR`) or its prepared content (`AFTERHOURS_SPEC_CONTENT`). Missing fixtures cannot earn a pass. If a binding exercises the server side and a player-visible outcome still needs the client, name the test `partial_<lowercase_scenario_id>` and cite the outstanding outcome. A passing subcheck reports `PARTIAL` and keeps the overall run incomplete. An approval records the owner’s decision about the rule. The execution report records what passed on this build.
 
 ## The checker
 
 ```
-uv run --offline tools/specs/check_specs.py        # add -v to list unproven scenarios
+uv run --offline tools/specs/check_specs.py        # add -v to list partial and missing citations
 ```
 
 It fails on a malformed file, a duplicate ID, a test citing an ID that does
@@ -106,7 +115,7 @@ for an approved file deleted or returned to draft. Locally it compares with
 pull request base or the previous pushed commit. For manual runs and new
 branches it uses the common ancestor with the default branch. If that is the
 current commit, it uses its parent when one exists. It prints, per
-feature, how many scenarios are proven, partly proven and unproven. Run it
+feature, how many scenarios have a full citation, a partial citation or no citation. Run it
 before you hand work over: `errors: 0`. The same check and its own tests run in CI.
 Coverage counts citations in Rust test source. A full citation means a reviewer
 found that the assertions cover the whole scenario, including every example.

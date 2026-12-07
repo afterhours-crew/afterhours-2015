@@ -21,6 +21,9 @@ pub mod departure;
 pub mod driving_distance;
 pub mod equipment;
 pub mod event_rewards;
+#[cfg(test)]
+#[path = "../../../tools/specs/steps.rs"]
+mod feature_steps;
 pub mod fresh_account;
 pub mod garage;
 pub mod group;

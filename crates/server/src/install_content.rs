@@ -231,3 +231,114 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod registration_spec {
+    use crate::{content::WorldContent, feature_steps};
+    use nfs_content::{Options, assets::AssetIndex};
+    use nfs_world::content::{
+        Message,
+        bindings::{Bindings, name_key},
+    };
+
+    // Executes: WLD-LOAD-001
+    // Spec: WLD-LOAD-001
+    // Spec: MUS-DIR-001 (partly: the music scene registers after its garage state dependency; audible playback requires the client)
+    #[test]
+    #[ignore = "requires AFTERHOURS_GAME_DIR"]
+    fn executes_wld_load_001() {
+        let game =
+            nfs_content::installed_fixture::game_dir().expect("requires AFTERHOURS_GAME_DIR");
+        let options = Options::default();
+        let cache = std::env::var_os("AFTERHOURS_CONTENT_CACHE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("afterhours-installed-content"));
+        let names = [
+            "levels/genesis01/gameplay",
+            "levels/genesis01/participantstatemachine",
+            "levels/genesis01/audio",
+        ];
+        feature_steps::run(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../specs/world/level-loading.feature"
+            )),
+            "WLD-LOAD-001",
+            Vec::new,
+            |messages: &mut Vec<Message>, keyword, step| {
+                match (keyword, step) {
+                    (
+                        "Given",
+                        "the game installation lists ParticipantStateMachine before Audio among the automatically loaded Gameplay scenes",
+                    ) => {
+                        let mut index = AssetIndex::open(&game, &options).unwrap();
+                        let entries = index
+                            .startup_entries(&options.identity.scenes.level)
+                            .unwrap();
+                        let [parent, machine, audio] = names.map(|name| {
+                            entries
+                                .iter()
+                                .position(|e| e.name.eq_ignore_ascii_case(name))
+                                .unwrap()
+                        });
+                        assert_eq!(
+                            (entries[machine].parent, entries[audio].parent),
+                            (Some(parent), Some(parent))
+                        );
+                        assert!(machine < audio);
+                    }
+                    ("When", "the server prepares and registers those scenes for the game") => {
+                        let prepared =
+                            super::resolve(std::path::Path::new(""), &game, Some(&cache), &options)
+                                .unwrap();
+                        let scenes =
+                            nfs_content::scenes::Catalog::load(&prepared.scene_catalog).unwrap();
+                        let startup =
+                            WorldContent::load_with_scenes(&prepared.world_content, Some(&scenes))
+                                .unwrap();
+                        *messages = startup
+                            .generate()
+                            .unwrap()
+                            .into_iter()
+                            .map(|message| {
+                                Message::decode(message.target(), &message.encode().unwrap())
+                                    .unwrap()
+                                    .message
+                            })
+                            .collect();
+                    }
+                    (
+                        "Then",
+                        "both have Gameplay as their parent and ParticipantStateMachine is registered before Audio",
+                    ) => {
+                        let bindings = Bindings::from_messages(messages).unwrap();
+                        let order: Vec<_> = messages
+                            .iter()
+                            .filter_map(|m| match m {
+                                Message::Registrations(batch) => Some(&batch.entries),
+                                _ => None,
+                            })
+                            .flatten()
+                            .map(|entry| bindings.level(entry.next).unwrap())
+                            .collect();
+                        let [parent, machine, audio] = names.map(|name| {
+                            order
+                                .iter()
+                                .position(|entry| {
+                                    entry.content_key == name_key(name.as_bytes()).unwrap()
+                                })
+                                .unwrap()
+                        });
+                        assert!(parent < machine && machine < audio);
+                        assert_eq!(
+                            (order[machine].parent, order[audio].parent),
+                            (order[parent].id, order[parent].id)
+                        );
+                    }
+                    _ => return false,
+                }
+                true
+            },
+        );
+    }
+}

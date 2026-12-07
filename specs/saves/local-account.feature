@@ -6,7 +6,7 @@ Feature: Keep each local driver's identity and saved progress
   # resources. The release-era tester preset applied once to a new account.
   @SAV-ACC-001
   Scenario: Preparing an existing account again keeps its current balance
-    Given a local driver has spent some of the cash the account started with
+    Given an existing local driver has a saved bank balance
     When that same data folder is prepared again
     Then the original driver keeps the saved balance without a top-up
 

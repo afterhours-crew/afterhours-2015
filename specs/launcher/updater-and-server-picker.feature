@@ -80,7 +80,7 @@ Feature: First run, server selection and updates in the Afterhours desktop app
     Given the <copy> desktop launcher is outside the game folder on Windows
     And the player has not completed first run
     When the player opens the launcher
-    Then the window shows "Find your game" and "Step 1 of 3"
+    Then the first-run guide asks the player to locate the game before checking the installation
 
     Examples:
       | copy               |

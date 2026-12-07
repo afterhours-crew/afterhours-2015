@@ -208,6 +208,66 @@ mod tests {
         assert_eq!(saved.generation, before.generation + 1);
         assert_eq!(repo.snapshot(account).unwrap(), saved);
     }
+    // Executes: ECO-OPS-002
+    // Spec: ECO-OPS-002
+    #[test]
+    fn executes_eco_ops_002() {
+        let repo = MemoryRepository::default();
+        let catalog = catalog();
+        let account = AccountId::from_owned_config([1; 16]).unwrap();
+        let before = initialize(&repo, account, &catalog);
+        let previous = Scores::load(&catalog.view(&before).unwrap()).unwrap();
+        let thresholds = Thresholds::new(vec![0, 10, 25]).unwrap();
+        let level = 3;
+        let mut current = None;
+        crate::feature_steps::run(
+            include_str!("../../../../specs/economy/operator-cash-and-rep.feature"),
+            "ECO-OPS-002",
+            || (),
+            |_, kind, step| {
+                match (kind, step) {
+                    ("Given", "the operator selects a valid level for a stopped test driver") => {
+                        assert_ne!(previous.total, 25)
+                    }
+                    (
+                        "When",
+                        "the operator applies that level against the current save generation",
+                    ) => {
+                        set_for_operator(
+                            &repo,
+                            account,
+                            &catalog,
+                            &thresholds,
+                            before.generation,
+                            level,
+                            Timestamp(3),
+                        )
+                        .unwrap();
+                        let persisted = repo.snapshot(account).unwrap();
+                        current = Some(Scores::load(&catalog.view(&persisted).unwrap()).unwrap());
+                    }
+                    ("Then", "total REP equals the starting score for the selected level") => {
+                        assert_eq!(current.unwrap().total, 25)
+                    }
+                    (
+                        "Then",
+                        "the driver's Build, Crew, Outlaw, Speed and Style scores keep their previous values",
+                    ) => {
+                        assert_eq!(
+                            current.unwrap(),
+                            Scores {
+                                total: 25,
+                                ..previous
+                            }
+                        );
+                    }
+                    _ => return false,
+                }
+                true
+            },
+        );
+    }
+
     // Spec: ECO-OPS-002
     #[test]
     fn level_adjustment_is_atomic_preserves_styles_and_rejects_stale_or_invalid_input() {

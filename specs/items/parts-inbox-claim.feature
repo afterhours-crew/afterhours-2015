@@ -1,11 +1,11 @@
 # Status: DRAFT (not approved)
 
-Feature: Show a donor reward in the parts inbox
+Feature: Show unclaimed donor-car rewards in the parts inbox
 
   # Evidence [OBSERVED]: E1130, 612a1c3 preview. The owner saw the clutch in the inbox;
   # trying to claim it hung in this run. Only listing the reward was verified live.
   @ITM-CLM-001
-  Scenario: The unclaimed donor clutch is available in the inbox
-    Given the local save contains the unclaimed clutch reward from DonorCar_001
+  Scenario: A donor-car reward stays available to claim in the parts inbox
+    Given the driver has collected a donor car and has an unclaimed part from it
     When the player opens the parts inbox
-    Then the clutch appears as an item available to claim
+    Then the rewarded part appears as an item available to claim

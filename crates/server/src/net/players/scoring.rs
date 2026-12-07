@@ -700,6 +700,9 @@ mod flush_tests {
 }
 
 #[cfg(test)]
+mod driving_awards;
+
+#[cfg(test)]
 mod nitrous_tests {
     use super::*;
     use nfs_world::nitrous_fuel::{Boosts, Configuration, Curve};
@@ -721,7 +724,8 @@ mod nitrous_tests {
             clock: None,
         }
     }
-    // Spec: VEH-NOS-002 (partly: one short press and release produce distinct start and stop transitions; two visible bursts are observed live)
+    use crate::feature_steps;
+
     #[test]
     fn brief_taps_and_repeated_requests_preserve_transition_order() {
         let mut n = tank();
@@ -753,6 +757,53 @@ mod nitrous_tests {
                     nfs_world::scoring::nos::DISENGAGED
                 ))
         );
+    }
+
+    // Executes: VEH-NOS-002
+    // Spec: VEH-NOS-002
+    #[test]
+    fn executes_veh_nos_002() {
+        use nfs_world::scoring::nos::{DISENGAGED, ENGAGED, Effect, Node};
+        let feature = include_str!("../../../../../specs/vehicle/nitrous.feature");
+        feature_steps::run(feature, "VEH-NOS-002", tank, |nitrous, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the car has nitrous available in free roam") => {
+                    let sample = nitrous.sample();
+                    assert!(sample.capacity > 0.0 && !sample.engaged && sample.level > 0.0);
+                }
+                (
+                    "When",
+                    "the driver makes successive short presses and releases of the nitrous control",
+                ) => {
+                    for (engaged, ms) in [(true, 0), (false, 125), (true, 250), (false, 375)] {
+                        // Repeat each state as the network can. One press still starts one burst.
+                        for _ in 0..2 {
+                            nitrous.request(engaged, ms as f32 / 1000.0, ms).unwrap();
+                        }
+                    }
+                }
+                ("Then", "each press starts a burst and each release ends that burst") => {
+                    let mut query = Node::default();
+                    let samples = nitrous.take_transitions();
+                    let levels = samples.iter().map(|s| s.level).collect::<Vec<_>>();
+                    assert_eq!(levels, [1.0, 7.875 / 8.0, 7.875 / 8.0, 7.75 / 8.0]);
+                    let events = samples
+                        .into_iter()
+                        .flat_map(|s| query.step(s).unwrap())
+                        .filter_map(|effect| match effect {
+                            Effect::Emit(event) if event == ENGAGED || event == DISENGAGED => {
+                                Some(event)
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(events, [ENGAGED, DISENGAGED, ENGAGED, DISENGAGED]);
+                    assert!(!nitrous.sample().engaged);
+                }
+                _ => return false,
+            }
+            true
+        });
     }
 
     #[test]

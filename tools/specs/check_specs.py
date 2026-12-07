@@ -236,15 +236,15 @@ def check(root, verbose=False, out=print, base=None):
         proven = [s for s in scenarios if cites.get(s, {}).get("full")]
         partly = [s for s in scenarios if s not in proven and cites.get(s, {}).get("partly")]
         unproven = [s for s in scenarios if s not in proven and s not in partly]
-        out(f"{rel}  [{status.split(' ')[0]}]  scenarios {len(scenarios)}: proven {len(proven)}, partly {len(partly)}, unproven {len(unproven)}")
+        out(f"{rel}  [{status.split(' ')[0]}]  scenarios {len(scenarios)}: full citation {len(proven)}, partial citation {len(partly)}, uncited {len(unproven)}")
         if verbose:
             for s in partly:
                 out(f"    partly    {s}  {scenarios[s]}")
             for s in unproven:
-                out(f"    unproven  {s}  {scenarios[s]}")
+                out(f"    uncited   {s}  {scenarios[s]}")
         for k, v in enumerate((proven, partly, unproven)):
             sums[k] += len(v)
-    out(f"TOTAL  features {len(report)}: scenarios {sum(sums)}, proven {sums[0]}, partly {sums[1]}, unproven {sums[2]}")
+    out(f"TOTAL  features {len(report)}: scenarios {sum(sums)}, full citation {sums[0]}, partial citation {sums[1]}, uncited {sums[2]}")
     out(f"tests citing a spec: {citing} of {total}")
     for e in errors:
         out(f"ERROR  {e}")

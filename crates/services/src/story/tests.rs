@@ -8,6 +8,7 @@ use nfs_storage::{AccountId, InventoryRepository, MemoryRepository, SqliteReposi
 use serde_json::json;
 mod main_story;
 mod rewards;
+mod starter_scenarios;
 
 fn catalog() -> Catalog {
     Catalog::from_json(

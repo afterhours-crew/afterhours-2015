@@ -13,8 +13,14 @@ Feature: Finish Amy's first two races and continue the story
 
   # Evidence [OBSERVED]: E1282 race 2, second attempt. On the first attempt the race
   # stalled while the owner led. The recorded finish followed a restart and letting Amy pass.
+  # The E1026 and E912 message records distinguish the good-result and bad-result follow-ups.
   @AMY-RACE-002
-  Scenario: Finishing Let's Heat Things Up opens the next story step
-    Given the player completed In The Driver's Seat and restarted Let's Heat Things Up after the stalled attempt
-    When the player lets Amy pass, reaches the remaining checkpoints and finishes the second race
-    Then the Amy and Manu call arrives and further events become available on the map
+  Scenario Outline: Amy's follow-up to Let's Heat Things Up reflects the race result
+    Given the player completed In The Driver's Seat and started Let's Heat Things Up
+    When the player completes the course with a <result>
+    Then the driver receives the <follow-up> story invitation
+
+    Examples:
+      | result | follow-up   |
+      | win    | good-result |
+      | loss   | bad-result  |

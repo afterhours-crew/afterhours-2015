@@ -214,6 +214,7 @@ fn garage_commands_authorize_participant_not_player_or_foreign_object() {
     );
 }
 
+// Spec: GAR-APP-006 (partly: selects away from an uncommitted tint and back through real garage commands, checking inventory and replication without the game display)
 // Spec: GAR-OWN-001 (partly: checks the purchased vehicle’s slot and balance in the receiver model without displaying it in game)
 // Spec: GAR-OWN-003 (partly: checks the sale credit, slot clearing and display removal without testing account-wrap retention)
 // Spec: GAR-WHS-002 (partly: checks placement of the returning car and unchanged equipment in the receiver model without the live car or its price)
@@ -273,6 +274,15 @@ async fn buy_switch_customize_and_sell_keep_durable_and_visible_cars_in_sync() {
     command(&mut listener, scene, participant, 3, 0, Some(second));
     jobs.start(&mut listener, 12, Timestamp(12));
     assert!(jobs.completed(&mut listener).await);
+    let first_finish = listener.inventory.as_ref().unwrap().items.items[&1]
+        .derived
+        .clone();
+    accept(
+        &mut listener,
+        &appearance::car_finish_wire(scene, player, None, 0.75),
+    )
+    .unwrap();
+    assert!(!listener.equipment.edits.is_empty());
     command(&mut listener, scene, participant, 2, 0, None);
     jobs.start(&mut listener, 13, Timestamp(13));
     assert!(jobs.completed(&mut listener).await);
@@ -296,7 +306,12 @@ async fn buy_switch_customize_and_sell_keep_durable_and_visible_cars_in_sync() {
     jobs.start(&mut listener, 15, Timestamp(15));
     assert!(jobs.completed(&mut listener).await);
     ack_cars(&mut listener, participant, &mut wire);
+    assert!(listener.equipment.edits.is_empty());
     let before = listener.inventory.as_ref().unwrap().items.clone();
+    assert_eq!(before.items[&1].derived, first_finish);
+    assert!(
+        matches!(before.items[&second].derived, Derived::RaceVehicle { default_license_plate_text, .. } if default_license_plate_text == *b"SECOND\0\0")
+    );
     assert_ne!(before.items[&1].derived, before.items[&second].derived);
     command(&mut listener, scene, participant, 5, 0, None);
     jobs.start(&mut listener, 16, Timestamp(16));

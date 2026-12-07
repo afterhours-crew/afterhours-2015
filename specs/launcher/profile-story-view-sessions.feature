@@ -23,6 +23,6 @@ Feature: Reading driver profiles and past sessions from the terminal
   # command check reads a finished serving session with one warning.
   @LCH-PRF-003
   Scenario: A finished session can be looked up after it ends
-    Given a finished serving session has one recorded warning
+    Given a finished serving session has recorded warnings
     When the player asks the terminal for session history
-    Then the entry shows the serving action, the finished state, the end time and one warning
+    Then the entry shows the action, final state, end time and recorded warning count

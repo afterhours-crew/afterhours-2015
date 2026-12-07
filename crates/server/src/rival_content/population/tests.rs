@@ -1623,3 +1623,99 @@ fn retire_all_clears_racers_and_adopted_cars_but_keeps_preserved_ones() {
         .unwrap();
     assert!(again.deleted.is_empty() && again.leave.is_empty());
 }
+
+// Spec: AI-LIM-002 (partly: checks entries on the replicated location map; rendered markers need the client)
+#[test]
+fn partial_ai_lim_002() {
+    let site = nfs_world::world_activation::Site {
+        scene_key: 11_000,
+        serializer: 1,
+    };
+    let setup = || {
+        let (mut p, mut world, registry, _) = fixture(1);
+        let spawns = (0..15)
+            .map(|i| [-2_800. + i as f32 * 390., 0., 2.])
+            .collect::<Vec<_>>();
+        spread(&mut p, &spawns);
+        let profile = sublevel::Profile::new(
+            false,
+            &[sublevel::Kind::Noop, sublevel::Kind::RpcFourReferences],
+        )
+        .unwrap();
+        let content = sublevel::Content::new(vec![(site.scene_key, profile.clone())]).unwrap();
+        let creation = sublevel::ordinary::creation(
+            3,
+            site.scene_key,
+            None,
+            Serial::new(0).unwrap(),
+            &sublevel::ordinary::unpopulated(&profile).unwrap(),
+            &content,
+        )
+        .unwrap();
+        world.create_scenes(&[3], vec![creation], &content).unwrap();
+        (p, world, registry, 0)
+    };
+    let marker_count = |p: &Population, world: &mut Players, now| {
+        let rivals = p.locations(world, 1, 100).unwrap();
+        world
+            .sync_rival_locations(1, 100, &rivals, site, now)
+            .unwrap();
+        // Retirement can already publish a smaller location map during advance.
+        // Inspect the replicated map the client gets, including those deletions.
+        let markers: Vec<_> = world
+            .objects()
+            .snapshot()
+            .into_iter()
+            .filter_map(|record| {
+                let Update::ParticipantLocationMap(map) = record.update else {
+                    return None;
+                };
+                Some(
+                    map.groups
+                        .unwrap()
+                        .into_iter()
+                        .map(|g| g.entries.len())
+                        .sum::<usize>(),
+                )
+            })
+            .collect();
+        assert_eq!(markers.len(), 1);
+        markers[0]
+    };
+    crate::feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/traffic/amounts-and-car-limit.feature"
+        )),
+        "AI-LIM-002",
+        setup,
+        |(p, world, registry, now), keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the active rival population has reached its current limit in free roam",
+                ) => {
+                    p.set_limit(Some(15));
+                    drive(p, world, registry, now, at(0., 0.), 18);
+                    assert_eq!(marker_count(p, world, *now), 15);
+                }
+                ("When", "the player lowers the rival limit and drives clear of nearby racers") => {
+                    p.set_limit(Some(5));
+                    drive(p, world, registry, now, at(3500., 0.), 18);
+                }
+                ("Then", "the number of rival markers falls to the new limit") => {
+                    assert_eq!(marker_count(p, world, *now), 5)
+                }
+                ("When", "the player raises the limit again during the same drive") => {
+                    p.set_limit(Some(15));
+                    drive(p, world, registry, now, at(0., 0.), 18);
+                }
+                ("Then", "more rival markers appear on the map") => {
+                    assert_eq!(marker_count(p, world, *now), 15)
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

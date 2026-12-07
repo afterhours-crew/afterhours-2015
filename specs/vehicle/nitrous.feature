@@ -16,5 +16,5 @@ Feature: Using and refilling nitrous during a drive
   @VEH-NOS-002
   Scenario: Brief presses give separate bursts
     Given the car has nitrous available in free roam
-    When the driver briefly presses and releases nitrous twice
+    When the driver makes successive short presses and releases of the nitrous control
     Then each press starts a burst and each release ends that burst

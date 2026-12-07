@@ -1,0 +1,282 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use crate::feature_steps;
+use crate::scoring::{Content, Which};
+use nfs_content::{Options, assets::AssetIndex};
+use nfs_services::reputation::Scores;
+use nfs_world::scoring::interpreter::Inputs;
+use nfs_world::{
+    replication::vehicle::chassis::Motion,
+    scoring::{
+        delay::Sequence,
+        donut::Controls,
+        interpreter::{Award, Session, Vehicle, walk_delays},
+        road::Sample,
+    },
+};
+use std::sync::{Arc, OnceLock};
+
+mod driver;
+mod queries;
+
+const DT: f32 = 1.0 / 30.0;
+
+fn content() -> &'static Content {
+    static CONTENT: OnceLock<Content> = OnceLock::new();
+    CONTENT.get_or_init(|| {
+        let dir = nfs_content::installed_fixture::game_dir()
+            .expect("set AFTERHOURS_GAME_DIR to the supported installation for this scenario");
+        let mut index = AssetIndex::open(&dir, &Options::default()).unwrap();
+        Content::new(Arc::new(
+            index.scoring_content("levels/genesis01/gameplay").unwrap(),
+        ))
+        .unwrap()
+    })
+}
+
+struct Drive {
+    inputs: Inputs,
+    acquisition: Session,
+    scoring: Session,
+    awards: Vec<Award>,
+}
+
+impl Drive {
+    fn new() -> Self {
+        let mut vehicle = Vehicle::from_motion(
+            1,
+            &Motion {
+                identity: 0,
+                revision: 0,
+                quaternion: [0., 0., 0., 1.],
+                position: [0.; 3],
+                velocity: [0.; 3],
+                angular_velocity: [0.; 3],
+            },
+        )
+        .unwrap();
+        vehicle.airborne = Some(false);
+        vehicle.state_3c230e35 = Some(false);
+        let inputs = Inputs {
+            participant: 1,
+            vehicle: Some(vehicle),
+            others: vec![],
+            participants: vec![],
+            road: None,
+            stats: None,
+            now: 0.,
+            time_scale: crate::scoring::TIME_SCALE,
+        };
+        let delays = Sequence::new();
+        let (acquisition, _) = content()
+            .start(Which::Acquisition, &inputs, &delays)
+            .unwrap();
+        let (scoring, started) = content().start(Which::Scoring, &inputs, &delays).unwrap();
+        Self {
+            inputs,
+            acquisition,
+            scoring,
+            awards: started.awards,
+        }
+    }
+
+    fn tick(&mut self) {
+        self.inputs.now += f64::from(DT);
+        self.acquisition.tick_queries(DT, &self.inputs).unwrap();
+        self.awards
+            .extend(self.scoring.tick_queries(DT, &self.inputs).unwrap().awards);
+        let sessions = &mut [
+            (&mut self.acquisition, &self.inputs),
+            (&mut self.scoring, &self.inputs),
+        ];
+        for (index, out) in walk_delays(sessions, DT).unwrap() {
+            if index == 1 {
+                self.awards.extend(out.awards);
+            }
+        }
+    }
+
+    fn straight(&mut self, frames: usize, speed: f32) {
+        for _ in 0..frames {
+            let car = self.inputs.vehicle.as_mut().unwrap();
+            car.velocity = [0., 0., speed];
+            car.transform[3][2] += speed * DT;
+            if let Some(road) = &mut self.inputs.road {
+                road.speed_metres_per_second = speed;
+            }
+            self.tick();
+        }
+    }
+
+    fn bank(&self) -> Option<Scores> {
+        content().credit(&self.awards).unwrap()
+    }
+}
+
+// Executes: REP-SPD-001
+// Spec: REP-SPD-001
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_rep_spd_001() {
+    feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/rep/speed-and-outlaw-rep.feature"
+        )),
+        "REP-SPD-001",
+        Drive::new,
+        |drive, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the driver is in free roam on a road with a posted speed limit") => {
+                    drive.inputs.road = Some(Sample {
+                        speed_limit: 35.,
+                        speed_limit_override: None,
+                        distance_to_segment: 1.,
+                        speed_metres_per_second: 0.,
+                        wrong_direction: false,
+                    });
+                    drive.straight(300, 12.);
+                    drive.straight(210, 0.);
+                    assert!(drive.bank().is_none_or(|scores| scores.speed == 0));
+                }
+                (
+                    "When",
+                    "the driver maintains a qualifying speed above the posted limit and banks the driving award",
+                ) => {
+                    drive.straight(300, 30.);
+                    drive.straight(210, 0.);
+                }
+                ("Then", "the driver's Speed REP increases") => {
+                    let bank = driver::saved_scores(
+                        drive.bank().expect("driving program did not emit a bank"),
+                    );
+                    assert!(bank.speed > 0 && bank.total >= bank.speed, "{bank:?}");
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
+// Executes: REP-STY-002
+// Spec: REP-STY-002
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_rep_sty_002() {
+    feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/rep/style-rep.feature"
+        )),
+        "REP-STY-002",
+        Drive::new,
+        |drive, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the car is in free roam with no other active Style award") => {
+                    drive.straight(60, 0.);
+                    assert!(drive.bank().is_none_or(|s| s.style == 0));
+                }
+                (
+                    "When",
+                    "the driver sustains qualifying low-speed turns within a single doughnut scoring window",
+                ) => {
+                    // E919: ~115 degrees/sec, 2–3.5 m/s, more than 70% lateral.
+                    let yaw = -std::f32::consts::TAU / 3.2;
+                    for frame in 0..384 {
+                        let car = drive.inputs.vehicle.as_mut().unwrap();
+                        let (sin, cos) = (yaw * frame as f32 * DT).sin_cos();
+                        car.transform[0] = [cos, 0., -sin];
+                        car.transform[2] = [sin, 0., cos];
+                        car.velocity = [2.4 * cos + 1.8 * sin, 0., -2.4 * sin + 1.8 * cos];
+                        for i in [0, 2] {
+                            car.transform[3][i] += car.velocity[i] * DT;
+                        }
+                        car.angular_velocity = [0., yaw, 0.];
+                        car.driver = Some(Controls {
+                            steering: -1.,
+                            throttle: 1.,
+                            ..Default::default()
+                        });
+                        drive.tick();
+                    }
+                    let car = drive.inputs.vehicle.as_mut().unwrap();
+                    car.driver = Some(Controls::default());
+                    car.angular_velocity = [0.; 3];
+                    drive.straight(210, 0.);
+                }
+                (
+                    "Then",
+                    "banking the doughnut credits its Style REP award once for that window",
+                ) => {
+                    let style = drive
+                        .awards
+                        .iter()
+                        .filter_map(|a| {
+                            let scores = content().credit(std::slice::from_ref(a)).unwrap()?;
+                            (scores.style > 0).then_some(scores.style)
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(style, [300]);
+                    assert_eq!(driver::saved_scores(drive.bank().unwrap()).style, 300);
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
+// Executes: REP-SPD-002
+// Spec: REP-SPD-002
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn executes_rep_spd_002() {
+    feature_steps::run(
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../specs/rep/speed-and-outlaw-rep.feature"
+        )),
+        "REP-SPD-002",
+        Drive::new,
+        |d, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the player is in free roam on a road with a defined traffic direction and speed limit",
+                ) => {
+                    d.inputs.road = Some(Sample {
+                        speed_limit: 55.,
+                        speed_limit_override: None,
+                        distance_to_segment: 1.,
+                        speed_metres_per_second: 0.,
+                        wrong_direction: false,
+                    });
+                    d.straight(300, 45.);
+                    d.straight(210, 0.);
+                    assert!(
+                        d.bank().is_none_or(|s| s.outlaw == 0),
+                        "the same speed with traffic must not earn Outlaw"
+                    );
+                    d.awards.clear();
+                }
+                (
+                    "When",
+                    "the driver travels far and fast enough against the traffic direction to earn a wrong-way award, then banks it",
+                ) => {
+                    d.inputs.road.as_mut().unwrap().wrong_direction = true;
+                    d.straight(300, 45.);
+                    d.inputs.road.as_mut().unwrap().wrong_direction = false;
+                    d.straight(210, 0.);
+                }
+                ("Then", "the driver's Outlaw REP increases") => {
+                    assert!(driver::saved_scores(d.bank().unwrap()).outlaw > 0)
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}

@@ -159,6 +159,8 @@ mod tests {
             Some((2500, 1))
         );
     }
+    mod scenarios;
+
     // Spec: SAV-MNT-001
     // Spec: ECO-OPS-001
     #[test]

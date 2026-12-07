@@ -15,8 +15,8 @@ Feature: Reading and changing the selected server from a front end
   @LCH-API-002
   Scenario: The terminal sees world settings saved through a connected front end
     Given the server is running in the selected data folder
-    When a connected front end saves traffic at 150 percent and roaming rivals at 2
-    Then a terminal reading the world settings from that folder reports 150 percent and 2
+    When a connected front end saves a traffic percentage and a roaming rival limit
+    Then a terminal reading the world settings from that folder reports both saved values
 
   # Evidence [OBSERVED]: E1127, live server profile enquiry on 2026-10-22; server v0.5.0
   # launcher guide, Session API, profile; the integration check compares both complete records.

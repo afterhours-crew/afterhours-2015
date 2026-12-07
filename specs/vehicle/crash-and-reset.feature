@@ -7,8 +7,8 @@ Feature: Recovering from a crash in free roam
   @VEH-CRASH-001
   Scenario: Ordinary crashes leave traffic visible and the car driveable
     Given the player is driving in free roam with ambient traffic on the road
-    When the player crashes and recovers twice during that drive
-    Then traffic stays visible through the crashes and the player regains control after each one
+    When the player's car crashes and the crash recovery sequence completes
+    Then traffic remains visible through recovery and the player regains control of the car
     And the player can drive back to the garage entrance and use the prompt to enter
 
   # Evidence [OBSERVED]: E1019 October 20 owner roof reset, with return to driving also recorded in the October 21 follow-up. The corrected visual fade and heading were never separately retested on a rollover.

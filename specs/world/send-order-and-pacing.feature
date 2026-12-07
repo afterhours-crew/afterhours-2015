@@ -4,9 +4,9 @@ Feature: Keep world updates moving while the player drives
 
   # Evidence [OBSERVED]: E1279 controlled-clock and driving replay after E1278 lost
   # race position and waypoints. E1282 kept sending during race 1. Its second race
-  # still stalled while leading, so this check concerns the send clock only.
+  # still stalled while leading. The clock replay checked 0 ms followed by 49–399 ms in 50 ms steps.
   @SES-QUE-001
-  Scenario: Being one millisecond early does not skip every other world update
-    Given a world update is ready at time zero and another is ready for each 50 ms interval
-    When the server checks at 0 ms and then at 49, 99, 149, 199, 249, 299, 349 and 399 ms
-    Then each check can send its pending update
+  Scenario: Minor clock jitter preserves the world update cadence
+    Given a world update is pending for each 50 ms send interval
+    When the send clock runs one millisecond ahead of each deadline
+    Then the pending update is eligible on every interval

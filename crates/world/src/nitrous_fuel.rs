@@ -280,7 +280,7 @@ mod tests {
         fuel.tick(0.5, Buildup::default()).unwrap();
         assert_eq!(fuel.amount, 3.75, "release resets the flow ramp");
     }
-    // Spec: VEH-NOS-001 (partly: fuel reaches zero and increases after release; the gauge and the next burst are observed live)
+    // Spec: VEH-NOS-001 (partly: the tank empties, refills after release and supplies another burst; the gauge is client-rendered)
     #[test]
     fn empty_waits_for_release_and_refill_counts_events_once() {
         let mut fuel = Fuel::full(config(), 5).unwrap();
@@ -312,6 +312,10 @@ mod tests {
         )
         .unwrap();
         assert!((fuel.amount - 3.0).abs() < 1e-6);
+        let refilled = fuel.fraction();
+        fuel.request(true);
+        fuel.tick(0.5, Buildup::default()).unwrap();
+        assert!(fuel.engaged() && fuel.fraction() < refilled);
         let before = fuel.clone();
         assert!(fuel.tick(f32::NAN, input).is_err());
         assert_eq!(fuel, before);

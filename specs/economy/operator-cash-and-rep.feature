@@ -7,9 +7,9 @@ Feature: Set test cash or REP on a stopped local account
   @ECO-OPS-001
   Scenario: A stale cash edit cannot overwrite a successful adjustment
     Given an operator reads the current save generation of a stopped test driver
-    When the operator sets the balance to 2,500 using that generation
-    And tries to set it to 9,000 using the same old generation
-    Then the second change is refused and the saved balance is 2,500
+    When the operator changes the balance using that generation
+    And requests a different balance using the now stale generation
+    Then the second change is refused and the first balance remains saved
 
   # Evidence [OBSERVED]: v0.5.0 Garage Upgrades guide, Give a local test account REP.
   # The portable check supplied a three-level table with thresholds of 0, 10 and 25 REP.

@@ -70,7 +70,68 @@ fn reset_wire(scene: u16, player: u16, car: u16) -> BitWriter {
     body
 }
 
+// Executes: GAR-TUN-006
+// Spec: GAR-TUN-006
+#[test]
+fn executes_gar_tun_006() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (mut listener, mut jobs, repo, account, scene, player, car) = fixture();
+    let mut result = None;
+    crate::feature_steps::run(
+        include_str!("../../../../../../../specs/garage/tuning-stance-dyno.feature"),
+        "GAR-TUN-006",
+        || (),
+        |_, keyword, step| {
+            match (keyword, step) {
+                (
+                    "Given",
+                    "the player has changed a handling setting and fitted a performance upgrade",
+                ) => {
+                    let stock =
+                        world_chassis(&listener, &listener.inventory.as_ref().unwrap().items);
+                    assert_eq!((stock.value, stock.tuning[26]), (0, 5));
+                    assert!(accept(&mut listener, &wire(scene, player, Some(car), 0, 7)).unwrap());
+                    assert!(
+                        accept(
+                            &mut listener,
+                            &handling_wire(scene, player, car, &[(26, 7)])
+                        )
+                        .unwrap()
+                    );
+                }
+                ("When", "the player saves the setup and takes the car into free roam") => {
+                    assert!(accept(&mut listener, &wire(scene, player, None, 5, 0)).unwrap());
+                    runtime.block_on(async {
+                        jobs.start(&mut listener, 3, Timestamp(3));
+                        assert!(jobs.completed(&mut listener).await);
+                    });
+                    crate::net::items::tests::deliver_notification(&mut jobs);
+                    let saved = crate::net::items::tests::reload_inventory(
+                        &jobs,
+                        &repo.snapshot(account).unwrap(),
+                    );
+                    result = Some(world_chassis(&listener, &saved));
+                }
+                (
+                    "Then",
+                    "the driving car uses the saved handling value and the installed part’s performance contribution",
+                ) => {
+                    let chassis = result.as_ref().unwrap();
+                    // The fixture upgrade contributes 0.25 of the serialized 0..255 range.
+                    assert_eq!((chassis.tuning[26], chassis.value), (7, 63));
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
 // Spec: GAR-TUN-007
+// Spec: GAR-TUN-004 (partly: both saved transmission selections change the decoded road-car setup. Throttle and gear changes require the game)
 #[tokio::test]
 async fn free_roam_spawn_uses_equipped_performance_and_tuning_independently_of_dyno_cache() {
     let (mut listener, mut jobs, repo, account, scene, player, car) = fixture();
@@ -132,6 +193,85 @@ async fn free_roam_spawn_uses_equipped_performance_and_tuning_independently_of_d
     jobs.start(&mut listener, 5, Timestamp(5));
     assert!(jobs.completed(&mut listener).await);
     assert_eq!(repo.snapshot(account).unwrap(), reset);
+    crate::net::items::tests::deliver_notification(&mut jobs);
+
+    // Switch the transmission back on the same saved car and decode a fresh world spawn.
+    assert!(
+        accept(
+            &mut listener,
+            &handling_wire(scene, player, car, &[(30, 0)])
+        )
+        .unwrap()
+    );
+    assert!(accept(&mut listener, &wire(scene, player, None, 5, 0)).unwrap());
+    jobs.start(&mut listener, 6, Timestamp(6));
+    assert!(jobs.completed(&mut listener).await);
+    crate::net::items::tests::deliver_notification(&mut jobs);
+    let restored =
+        crate::net::items::tests::reload_inventory(&jobs, &repo.snapshot(account).unwrap());
+    let mut automatic = settings;
+    automatic.tuning[31] = 0;
+    assert_eq!(world_chassis(&listener, &restored), automatic);
+}
+
+// Executes: GAR-TUN-007
+// Spec: GAR-TUN-007
+#[tokio::test]
+async fn executes_gar_tun_007() {
+    let (mut listener, mut jobs, repo, account, scene, player, car) = fixture();
+    let before = repo.snapshot(account).unwrap();
+    let stock = world_chassis(&listener, &listener.inventory.as_ref().unwrap().items);
+    assert_eq!(stock.value, 0);
+    assert_eq!(stock.tuning[26], 5);
+    assert_eq!(stock.tuning[31], 0);
+
+    assert!(accept(&mut listener, &wire(scene, player, Some(car), 0, 7)).unwrap());
+    assert!(
+        accept(
+            &mut listener,
+            &handling_wire(scene, player, car, &[(26, 7), (30, 10)])
+        )
+        .unwrap()
+    );
+    assert!(accept(&mut listener, &wire(scene, player, None, 5, 0)).unwrap());
+    jobs.start(&mut listener, 3, Timestamp(3));
+    assert!(jobs.completed(&mut listener).await);
+    crate::net::items::tests::deliver_notification(&mut jobs);
+    let saved = repo.snapshot(account).unwrap();
+    // Reload from the repository instead of reusing the transient edit/preview.
+    let items = crate::net::items::tests::reload_inventory(&jobs, &saved);
+    let upgraded = world_chassis(&listener, &items);
+    assert_eq!(upgraded.value, 63); // installed part contributes 0.25 * 255
+    assert_eq!(upgraded.tuning[26], 7);
+    assert_eq!(upgraded.tuning[31], 10);
+    assert_eq!(saved.tables, before.tables);
+
+    let mut display_only = items.clone();
+    crate::feature_steps::run(
+        include_str!("../../../../../../../specs/garage/tuning-stance-dyno.feature"),
+        "GAR-TUN-007",
+        || (),
+        |_, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the same car keeps its installed parts and saved tuning") => {
+                    assert_eq!(display_only, items)
+                }
+                ("When", "only its stored garage dyno figures change") => {
+                    nfs_world::items::DynoStats::new([300, 1500, 1500, 200], [2., 3., 8.])
+                        .unwrap()
+                        .apply(&mut display_only.items.get_mut(&1).unwrap().derived)
+                        .unwrap();
+                    assert_ne!(display_only.items[&1].derived, items.items[&1].derived);
+                }
+                (
+                    "Then",
+                    "the car enters free roam with the same performance and tuning settings",
+                ) => assert_eq!(world_chassis(&listener, &display_only), upgraded),
+                _ => return false,
+            }
+            true
+        },
+    );
 }
 
 #[tokio::test]

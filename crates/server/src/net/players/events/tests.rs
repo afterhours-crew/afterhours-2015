@@ -23,6 +23,7 @@ mod restart;
 mod touge;
 pub(in crate::net::players) use restart::enter_free_roam;
 mod restart_rest;
+mod scenarios;
 mod selection;
 mod speedwall;
 mod start;
@@ -848,7 +849,7 @@ fn single_human_event_never_sends_a_full_outro_update() {
 /// E1280: at the human's finish the host puts the Actor under the outro's
 /// authored wander and speed-limit goals (consecutive allocation serials, the
 /// Actor's first flag set with both) and releases it when the outro completes.
-// Spec: EVT-FIN-001 (partly: the constructed race assigns and releases both instructions without loading the two Amy events)
+// Spec: EVT-FIN-001
 #[test]
 fn the_results_screen_drives_the_car_under_the_outro_goals_until_the_outro_ends() {
     use nfs_world::replication::{Initial, Update};

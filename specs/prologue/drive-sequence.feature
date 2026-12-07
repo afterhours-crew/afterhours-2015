@@ -15,7 +15,7 @@ Feature: Drive the opening career through to free roam
   # Evidence [OBSERVED]: E1261, same run, phases 5–11 in "Complete prologue plays offline".
   @PRO-FLOW-002
   Scenario: Both opening races can be finished in one career
-    Given the player chose the Civic and started House Calls
+    Given the player chose a starter and started House Calls
     When the player finishes House Calls and continues through Manu's scene
     Then the player can start Diner Dash with the selected car
     And finishing Diner Dash leads through the diner scene to the return drive
@@ -25,5 +25,5 @@ Feature: Drive the opening career through to free roam
   Scenario: The final garage hands the player over to ordinary play
     Given the player finished Diner Dash and drove back to the garage
     When the final garage scene finishes
-    Then the player can leave the garage in the selected Civic
+    Then the player can leave the garage in their selected starter car
     And can drive in free roam and return to the garage in that session

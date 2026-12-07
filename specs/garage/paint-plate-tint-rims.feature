@@ -7,13 +7,13 @@
 
 Feature: Body paint, plate text, window tint and rim finish
 
-  # Evidence [OBSERVED]: Lines 116–127. E882 live71/72, tire change, garage return and restart; yellow lip indistinct outdoors at night.
+  # Evidence [OBSERVED]: Lines 116–127. E882 live71/72 used green primary and yellow secondary paint. The yellow lip was indistinct outdoors at night.
   @GAR-APP-001
   Scenario: A tire change keeps the rim finish and size
-    Given the rims have green primary and yellow secondary paint and the front rims have been enlarged
+    Given the player has saved distinct primary and secondary rim colors and a custom front rim size
     When the player replaces the front tire with an owned stock tire
     Then the front rim retains both colors and its selected size after garage return and restart
-    And the rear rim retains its green finish and the balance stays the same
+    And the rear rim retains its saved finish and the balance stays the same
 
   # Evidence [OBSERVED]: Lines 227–246. E882 live287/312, restarted tint slider screenshot 01.
   @GAR-APP-002

@@ -133,6 +133,10 @@ pub(super) fn next_slot(previous: Option<u64>, now: u64, interval: u64) -> u64 {
 }
 
 #[cfg(test)]
+#[path = "../../../../tools/specs/steps.rs"]
+mod feature_steps;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -158,6 +162,35 @@ mod tests {
             }
         }
         sent
+    }
+
+    // Executes: SES-QUE-001
+    // Spec: SES-QUE-001
+    #[test]
+    fn executes_ses_que_001() {
+        let mut polls = vec![0];
+        let mut sent = Vec::new();
+        feature_steps::run(
+            include_str!("../../../../specs/world/send-order-and-pacing.feature"),
+            "SES-QUE-001",
+            || (),
+            |_, kind, step| {
+                match (kind, step) {
+                    ("Given", "a world update is pending for each 50 ms send interval") => {
+                        polls.extend((1..=64).map(|i| i * 50))
+                    }
+                    ("When", "the send clock runs one millisecond ahead of each deadline") => {
+                        polls[1..].iter_mut().for_each(|t| *t -= 1);
+                        sent = drive(polls.iter().copied());
+                    }
+                    ("Then", "the pending update is eligible on every interval") => {
+                        assert_eq!(sent, polls)
+                    }
+                    _ => return false,
+                }
+                true
+            },
+        );
     }
 
     // Spec: SES-QUE-001

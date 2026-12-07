@@ -84,8 +84,8 @@ class Case(unittest.TestCase):
     def test_good_tree_passes_and_counts(self):
         n, out = self.run_check()
         self.assertEqual(n, 0, out)
-        self.assertIn("scenarios 3: proven 1, partly 1, unproven 1", out)
-        self.assertIn("unproven  ADD-ONE-003", out)
+        self.assertIn("scenarios 3: full citation 1, partial citation 1, uncited 1", out)
+        self.assertIn("uncited   ADD-ONE-003", out)
         self.assertIn("tests citing a spec: 2 of 3", out)
 
     def test_status_line_is_required(self):

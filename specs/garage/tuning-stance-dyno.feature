@@ -17,7 +17,7 @@ Feature: Saving handling, stance and dyno figures
   # Evidence [OBSERVED]: Lines 499–507. E882 live592 screens 46–48 and the extreme-grip tire check.
   @GAR-TUN-002
   Scenario: The installed tire and story progress limit the controls the player can change
-    Given the tested car has extreme-grip tires and has not earned the required Amy suspension unlock
+    Given the installed extreme-grip tire fixes the traction setting and the player has not earned the required Amy suspension unlock
     When the player opens handling tuning
     Then the tire’s traction setting stays fixed and spring stiffness remains locked
 
@@ -30,30 +30,28 @@ Feature: Saving handling, stance and dyno figures
     When the player reverses which axle has negative camber and restarts
     Then the front wheels appear upright and the rear wheels angled outdoors
 
-  # Evidence [OBSERVED]: Lines 311–323. E882 live210 automatic/manual comparison and live244 restarted manual drive.
+  # Evidence [OBSERVED]: Lines 311–323. E882 live210 compared two-second launches in automatic and manual. Live244 checked manual after restart.
   @GAR-TUN-004
-  Scenario: Manual gears hold first when the player accelerates without shifting
-    Given the player has selected automatic gears on the tested car
-    When the player accelerates from rest for two seconds
-    Then the car shifts into second gear
-    When the player saves manual gears, restarts and accelerates for two seconds without shifting
-    Then the car holds first gear
+  Scenario: The saved transmission mode controls automatic upshifts
+    Given the player has selected automatic gears
+    When the player holds the throttle through the car’s normal first-gear upshift point
+    Then the car enters second gear without a manual shift
+    When the player saves manual gears, restarts and repeats the same acceleration without shifting
+    Then the car stays in first gear
 
-  # Evidence [OBSERVED]: Lines 58–73, 311–323. E882 live43/44 item save and restarted garage dyno display.
+  # Evidence [OBSERVED]: Lines 58–73, 311–323. E882 live43/44 displayed 268 hp, 5.53 seconds from 0 to 60 and 147 mph after saving air-filter and cooling upgrades.
   @GAR-TUN-005
-  Scenario: The garage retains the figures for the saved performance setup
-    Given the player fits the tested air filter and cooling upgrade
+  Scenario: The garage retains the dyno figures saved with the performance setup
+    Given the garage shows horsepower, acceleration and top speed for a changed performance setup
     When the player saves the performance edit and restarts the game and server
-    Then the garage still shows 268 hp, 5.53 seconds from 0 to 60 and 147 mph for that setup
+    Then the garage shows the saved horsepower, acceleration and top speed for that car
 
-  # Evidence [OBSERVED]: Lines 66–87. E882 live478 owner driving comparisons and eight-upgrade purchase audit.
+  # Evidence [OBSERVED]: Lines 66–87, 311–315 and 517–523. E882 live478 compared grip setups and eight upgrades. The driver reported less sliding and a faster car; no acceleration delta was measured.
   @GAR-TUN-006
-  Scenario: The tested upgrade and grip setups change how the car feels
-    Given the player drives the tested car before and after the documented setup changes
-    When the player compares the stock-performance full-grip setup with the preceding setup
-    Then the player observes less sliding
-    When the player drives with the eight performance upgrades installed
-    Then the player observes a faster car
+  Scenario: A free-roam car uses its saved handling settings and installed performance parts
+    Given the player has changed a handling setting and fitted a performance upgrade
+    When the player saves the setup and takes the car into free roam
+    Then the driving car uses the saved handling value and the installed part’s performance contribution
 
   # Evidence [CONSTRUCTED]: Lines 311–315, 517–523. Shipped driving inputs, checked by rebuilding the free-roam car with two display caches.
   @GAR-TUN-007

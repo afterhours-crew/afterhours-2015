@@ -7,6 +7,102 @@ use nfs_world_core::items::{Definition, DefinitionFlags, Derived, Layout, Owners
 use std::sync::{Arc, Barrier};
 
 mod kits;
+use crate::feature_steps;
+
+// Executes: GAR-PRT-006
+// Spec: GAR-PRT-006
+#[test]
+fn executes_gar_prt_006() {
+    let who = account(1);
+    let vehicle = ItemId::new(10).unwrap();
+    let part = [2; 16];
+    let catalog = catalog();
+    let offers = Offers::new([part])
+        .unwrap()
+        .with_vehicle_scopes(&catalog, [([1; 16], vec![part])])
+        .unwrap();
+    let repo = MemoryRepository::default();
+    let mut before = Snapshot::default();
+    let mut purchased_id = None;
+    feature_steps::run(
+        include_str!("../../../../specs/garage/buying-parts.feature"),
+        "GAR-PRT-006",
+        || (),
+        |_, kind, step| {
+            match (kind, step) {
+                ("Given", "the player owns a car and can afford a compatible part on offer") => {
+                    initialize(&repo, who, 100);
+                    before = repo.snapshot(who).unwrap();
+                    assert!(offers.allows(&before.items[&vehicle].definition.0, &part));
+                    assert!(
+                        Balance::from_snapshot(&before).unwrap().0
+                            >= catalog.definition(&part).unwrap().buy_price
+                    );
+                    assert!(before.items.values().all(|i| i.definition.0 != part));
+                }
+                (
+                    "When",
+                    "the server receives the purchase and the game retries that same purchase",
+                ) => {
+                    let buy_part = |seq| {
+                        buy(
+                            &repo,
+                            who,
+                            &catalog,
+                            &offers,
+                            &PurchaseRequest {
+                                sequence: seq,
+                                ..request()
+                            },
+                            Timestamp(u64::from(seq)),
+                        )
+                        .unwrap()
+                    };
+                    let first = buy_part(3);
+                    assert!(!first.replayed);
+                    let retried = buy_part(4);
+                    assert!(retried.replayed);
+                    assert_eq!(retried.items.roots, first.items.roots);
+                    purchased_id = Some(ItemId::new(first.items.roots[0]).unwrap());
+                }
+                ("Then", "the player owns one new instance of the selected part for that car") => {
+                    let after = repo.snapshot(who).unwrap();
+                    let owned: Vec<_> = after
+                        .items
+                        .values()
+                        .filter(|i| i.definition.0 == part && i.owner == Some(vehicle))
+                        .map(|i| i.id)
+                        .collect();
+                    assert_eq!(owned, [purchased_id.unwrap()]);
+                    assert_eq!(after.items.len(), before.items.len() + 1);
+                }
+                ("Then", "the player's balance falls by the listed price once") => {
+                    let balance = Balance::from_snapshot(&repo.snapshot(who).unwrap())
+                        .unwrap()
+                        .0;
+                    assert_eq!(
+                        Balance::from_snapshot(&before).unwrap().0 - balance,
+                        catalog.definition(&part).unwrap().buy_price
+                    );
+                }
+                (
+                    "Then",
+                    "the car's fitted equipment stays the same until the player equips the part",
+                ) => {
+                    let after = repo.snapshot(who).unwrap();
+                    assert_eq!(after.items[&vehicle], before.items[&vehicle]);
+                    assert!(
+                        !after.items[&vehicle]
+                            .sub_items
+                            .contains(&purchased_id.unwrap())
+                    );
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
 
 fn account(n: u8) -> AccountId {
     AccountId::from_owned_config([n; 16]).unwrap()
@@ -187,6 +283,46 @@ fn vehicle_scope_is_checked_before_money_receipts_or_inventory_change() {
     assert!(!none.allows(&[1; 16], &[2; 16]));
 }
 
+// Executes: GAR-PRT-008
+// Spec: GAR-PRT-008
+#[test]
+fn executes_gar_prt_008() {
+    let repo = MemoryRepository::default();
+    let who = account(1);
+    initialize(&repo, who, 100);
+    let before = repo.snapshot(who).unwrap();
+    let catalog = catalog();
+    let offers = Offers::new([[2; 16], [3; 16]])
+        .unwrap()
+        .with_vehicle_scopes(&catalog, [([1; 16], vec![[3; 16]])])
+        .unwrap();
+    crate::feature_steps::run(
+        include_str!("../../../../specs/garage/buying-parts.feature"),
+        "GAR-PRT-008",
+        || (),
+        |_, keyword, step| {
+            match (keyword, step) {
+                ("Given", "the offered part is incompatible with the active car") => {
+                    assert_eq!(before.garage.unwrap().0[0], ItemId::new(request().owner));
+                    assert!(offers.definitions().any(|g| *g == [2; 16]));
+                    assert!(!offers.allows(&[1; 16], &[2; 16]));
+                }
+                ("When", "the player attempts to buy it for this car") => {
+                    assert_eq!(
+                        buy(&repo, who, &catalog, &offers, &request(), Timestamp(3)).unwrap_err(),
+                        Error::Rejected(Reason::Offer)
+                    );
+                }
+                ("Then", "the balance and owned parts stay the same") => {
+                    assert_eq!(repo.snapshot(who).unwrap(), before)
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
 #[test]
 fn different_performance_classes_use_their_own_defaults_prices_and_receipts() {
     let repo = MemoryRepository::default();
@@ -242,9 +378,9 @@ fn different_performance_classes_use_their_own_defaults_prices_and_receipts() {
 }
 
 // Spec: GAR-PRT-001 (partly: checks a purchase, debit and durable receipt without fitting and displaying the two live parts)
-// Spec: GAR-PRT-006 (partly: checks the saved purchase and retry without packet loss, fitting or the pump’s display)
+// Spec: GAR-PRT-006
 // Spec: SAV-ACC-002 (partly: a purchase for one driver leaves the other driver's item count intact, without comparing their whole save after equip)
-// Spec: SAV-RST-002 (partly: purchase ownership and the receipt survive reopening, without checking the equipped pump or garage)
+// Spec: SAV-RST-002 (partly: purchase ownership and the receipt survive reopening, without checking the fitted part in the garage)
 #[test]
 fn purchase_and_receipt_survive_sqlite_restart_and_do_not_equip_implicitly() {
     let directory = std::env::temp_dir().join(format!(

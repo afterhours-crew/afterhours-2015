@@ -10,6 +10,8 @@ use nfs_world::items::{
 
 const OPENING: u64 = 9007199254740993;
 
+mod scenarios;
+
 fn fixture() -> Fixture {
     let mut f = Fixture::new();
     let car = Definition {

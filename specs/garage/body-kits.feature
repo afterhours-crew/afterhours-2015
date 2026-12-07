@@ -3,32 +3,33 @@
 # E882 is the dated research record '2026-10-14 - Garage upgrade persistence'.
 # OBSERVED records the named local run on the supported NFS16 client (92aa6ff4). The release guides carry the results forward.
 # CONSTRUCTED identifies a shipped local rule.
-# The live check used this Mustang kit. Nested kits, bundled library liveries and direct selection of kit-owned children are outside its scope.
+# The live check used the Mustang Race Kit. These scenarios cover supported kits with visual leaf parts.
 
-Feature: Buying, fitting and removing the Mustang Race Kit
+Feature: Buying, fitting and removing supported body kits
 
-  # Evidence [OBSERVED]: Lines 26–49. E882 live554 canceled successfully (audit 561), then crashed on purchase. Live574 passed the corrected purchase (inventory 575).
+  # Evidence [OBSERVED]: Lines 26–49. E882 live554 canceled, then crashed on purchase. Live574 bought the corrected Mustang Race Kit with nine included parts.
   @GAR-KIT-001
-  Scenario: The Mustang Race Kit is one purchase for the kit and its parts
-    Given the Mustang Race Kit is offered for the player’s car
+  Scenario: A body kit and its included parts are one purchase
+    Given the car has an offer for a compatible body kit that includes visual parts
     When the player cancels the purchase
     Then the inventory and cash stay the same
     When the player confirms the purchase
-    Then the player owns the kit and its nine included parts for the displayed kit price alone
+    Then the car owns the kit and the kit owns each included part
+    And the player pays the displayed kit price once
 
   # Evidence [OBSERVED]: Lines 35–49. E882 live574 screenshots 28/35 and restarted live576.
   @GAR-KIT-002
   Scenario: Fitting the kit preserves the selected wheels and plate
-    Given the car has the tested wheels and accepted plate text
-    When the player fits the Mustang Race Kit
+    Given the car has selected wheels and accepted plate text outside the new kit’s covered slots
+    When the player fits the compatible body kit
     Then the kit is visible in free roam and after garage return and restart
     And the existing wheels and plate text remain
 
   # Evidence [OBSERVED]: Lines 34–49. E882 live574 kit-covered Hood menu, live576 stock reset and audit 581.
   @GAR-KIT-003
   Scenario: Restoring stock allows individual parts to be changed and leaves the kit owned
-    Given the Mustang Race Kit is fitted
-    When the player opens its covered Hood menu
+    Given the car has a body kit that covers the hood slot
+    When the player opens the covered hood menu
     Then the game offers to restore stock before the hood can be changed
     When the player restores stock except wheels
     Then the kit comes off and the previously owned hood can be fitted

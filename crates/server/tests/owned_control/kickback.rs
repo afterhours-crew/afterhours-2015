@@ -125,6 +125,77 @@ fn opened_session<'p>(p: &'p SessionProfiles, state: &'p State) -> ControlSessio
     session
 }
 
+#[path = "../../../../tools/specs/steps.rs"]
+mod feature_steps;
+
+// Executes: MNU-KBK-001
+// Spec: MNU-KBK-001
+#[test]
+fn executes_mnu_kbk_001() {
+    use nfs_protocol::kickback::{AddPendingScreenshotRequest, AddPendingScreenshotResponse};
+    let p = profiles(6);
+    let account = nfs_storage::AccountId::from_owned_config([6; 16]).unwrap();
+    let state = State::new(account, 1, 70, None).unwrap();
+    let mut session = None;
+    let names = [1729, 4051];
+    let mut responses = Vec::new();
+    feature_steps::run(
+        include_str!("../../../../specs/menu/snapshots.feature"),
+        "MNU-KBK-001",
+        || (),
+        |_, kind, step| {
+            match (kind, step) {
+                ("Given", "the game has a local session for the driver") => {
+                    session = Some(opened_session(&p, &state))
+                }
+                ("When", "the game requests a pending post-race snapshot with a record name") => {
+                    let session = session.as_mut().unwrap();
+                    for name in names {
+                        let request = AddPendingScreenshotRequest {
+                            automatic: Some(1),
+                            name: Some(name),
+                            description: Some(b"race"),
+                            st: Some(1),
+                            x: Some(10),
+                            y: Some(11),
+                            ..Default::default()
+                        };
+                        let replies = reply(
+                            session,
+                            &frame(2053, 8, &request.encode(control_body_limits()).unwrap()),
+                        );
+                        assert_eq!(replies.len(), 1);
+                        responses.push(replies.into_iter().next().unwrap());
+                        session.committed().unwrap();
+                    }
+                }
+                (
+                    "Then",
+                    "the reply contains a new snapshot identifier and the record name supplied by the game",
+                ) => {
+                    let mut ids = std::collections::BTreeSet::new();
+                    for (bytes, name) in responses.iter().zip(names) {
+                        let f = decoded(bytes);
+                        assert_eq!(
+                            (f.fields.routing_a, f.fields.routing_b, f.fields.category),
+                            (2053, 8, 1)
+                        );
+                        let response =
+                            AddPendingScreenshotResponse::decode(f.body, control_body_limits())
+                                .unwrap();
+                        let id = response.screenshot_id.unwrap();
+                        assert!(id > 0 && ids.insert(id));
+                        assert_eq!(response.record_name.unwrap(), name.to_string().as_bytes());
+                    }
+                    assert_eq!(ids.len(), names.len());
+                }
+                _ => return false,
+            }
+            true
+        },
+    );
+}
+
 // Spec: MNU-KBK-001
 #[test]
 fn kickback_screenshot_is_allocated_then_committed_and_the_session_stays_open() {
