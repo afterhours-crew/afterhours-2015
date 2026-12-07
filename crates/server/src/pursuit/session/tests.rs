@@ -769,7 +769,7 @@ fn every_official_respot_shows_the_cop_map_its_cooldown_hid() {
 // Spec: PUR-RES-SCO-001 (partly: only the escaped row (score 3) is asserted here.)
 // Spec: PUR-WIRE-END-001
 // Spec: PUR-WIRE-END-002 (partly: that no second 'pursuit ended' message is sent in another frame of the pursuit is not asserted)
-// Spec: PUR-WIRE-END-005 (partly: asserts the reply and deletion in the constructed TT020 ep4 escape; the other recorded episodes and absence of an earlier reply are not checked)
+// Spec: PUR-WIRE-END-005 (partly: asserts shutdown, end and deletion in the same TT020 update; it does not separate the end announcement from the driver's leave request)
 // Spec: PUR-WIRE-END-006
 // Spec: PUR-WIRE-LST-001 (partly: only the escape row of the table)
 // Spec: PUR-WIRE-TMR-003 (partly: only the escape row of the table)
@@ -1038,12 +1038,12 @@ fn bust_sends_the_result_sequence_and_the_withdrawal() {
             // MRO row 31569: `[2921 plb, 3090 goal, 3091 lock, 3092 seq]`.
             Carrier::Delete(Ghost::Lock),
             Carrier::Delete(Ghost::BustedSequence),
-            // `15 m1 [377]`, `14 m0 [377]`, `0 m1`; `0 m7` in that row
-            // too (here with the deletion on the client's call).
+            // The final driver leaves. Both shutdown and end go in this row.
             list(List::Busted, false, 377),
             list(List::Final, true, 377),
             root(ROOT_REMOVE, Some(377)),
             root(ROOT_END, None),
+            root(ROOT_RELEASE, None),
         ]
     );
     assert_eq!(first(&carriers, &Carrier::Delete(Ghost::Mode)), 41.744);

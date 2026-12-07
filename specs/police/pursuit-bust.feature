@@ -416,15 +416,6 @@ Feature: Police pursuit - getting busted
     And it deletes the busted result and the racer's offence tracker (illegalactivityplb)
     And it tells the client that the racer moved from the busted list to the final list
 
-  # Evidence [OBSERVED]: MRO ep2 row 31569: Chase 0 with no visibility target,
-  #   mode call 0 m7, and 0 m1 closing the mode. No racer 0 m3 occurs here (11.24, 11.51).
-  @PUR-BST-END-003
-  Scenario: Releasing the MRO racer clears the chase and its target
-    Given the host has received the result-sequence completion for the MRO ep2 bust
-    When it releases the racer in the chase-end update
-    Then the chase value is zero and there is no visibility target
-    And the mode sends its method 7 in that update
-
   # Evidence [OBSERVED]: the mode is deleted after the end row, 12.4 s (MRO ep2 row 31583, +12.399 s)
   #   and 12.6 s (drag ep3 row 66286, +12.613 s) after the bust; MRO ep2’s end-row method 7 precedes the client’s method 0 call.
   #   In nine decoded pursuits the deletion follows the client call by 0.15 to 0.18 s (11.2).

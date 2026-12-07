@@ -210,3 +210,140 @@ fn executes_pur_bst_out_004() {
         },
     );
 }
+
+const CLOSING: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../specs/police/closing-a-pursuit.feature"
+));
+
+fn received_call(listener: &mut PlayerListener, at: u64, refs: &[u16], method: u32) {
+    let players = listener.players.clone();
+    listener.received_ms = Some(at);
+    assert!(listener.pursuit_claims_rpc(&players, span(&client(refs, 0, method, 7))));
+    listener.received_ms = None;
+    listener.outbound.entries.clear();
+    listener.advance_pursuit(at).unwrap();
+}
+
+fn root_calls(listener: &PlayerListener, mode: u16) -> Vec<(u32, Option<u16>)> {
+    listener
+        .outbound
+        .entries
+        .iter()
+        .flat_map(|(_, calls)| calls)
+        .filter_map(|rpc| match rpc {
+            nfs_world::participants::HostRpc::GameMode(call)
+                if call.target == mode && call.selector == 0 =>
+            {
+                Some((call.method, call.reference))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn complete_arrest_results() -> (PlayerListener, u16, u16, u64) {
+    let (mut listener, racer, cop, busted) = busted_in_the_world_loop();
+    let live = &listener.pursuit.session.as_ref().unwrap().1;
+    let mode = live.ids[&Ghost::Mode];
+    let sequence = live.ids[&Ghost::BustedSequence];
+    let mut officer_left = false;
+    for t in (busted + 50..=busted + 12_500).step_by(50) {
+        listener.outbound.entries.clear();
+        listener.advance_pursuit(t).unwrap();
+        let calls = root_calls(&listener, mode);
+        officer_left |= calls.contains(&(3, Some(cop)));
+        assert!(
+            !calls.contains(&(7, None)),
+            "the driver still belongs to the pursuit"
+        );
+    }
+    assert!(officer_left);
+    let end = busted + 12_550;
+    received_call(&mut listener, end, &[sequence, racer], 1);
+    (listener, mode, racer, end)
+}
+
+// Executes: PUR-BST-END-003
+// Spec: PUR-BST-END-003
+#[test]
+fn executes_pur_bst_end_003() {
+    crate::feature_steps::example(
+        CLOSING,
+        "PUR-BST-END-003",
+        &[
+            "Given the arresting officer has left and the driver is still viewing the results",
+            "When the driver finishes the arrest results",
+            "Then the pursuit has no chase or visibility target",
+            "Then the driver receives the pursuit-ended announcement before leaving the pursuit",
+        ],
+        || {
+            let (listener, mode, _, _) = complete_arrest_results();
+            let calls = root_calls(&listener, mode);
+            let endings: Vec<_> = calls
+                .iter()
+                .filter(|(method, _)| matches!(method, 1 | 7))
+                .copied()
+                .collect();
+            assert_eq!(
+                endings,
+                [(1, None), (7, None)],
+                "the final driver left before sending any leave request"
+            );
+            let fields: Vec<_> = listener
+                .outbound
+                .entries
+                .iter()
+                .flat_map(|(s, _)| &s.records)
+                .filter(|r| r.id == mode)
+                .flat_map(|r| match &r.update {
+                    Update::Entity { fields, .. } => fields.as_slice(),
+                    _ => &[],
+                })
+                .flatten()
+                .collect();
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| matches!(field, entity::Update::Chase(c)
+            if c.value == Some(0) && c.participant == Some(0) && c.flag == Some(false)))
+            );
+            assert!(
+                fields
+                    .iter()
+                    .any(|field| matches!(field, entity::Update::TargetVisibility(v)
+            if v.participant == Some(0) && v.references.is_none()))
+            );
+            assert!(listener.players.objects().get(mode).is_some());
+        },
+    );
+}
+
+// Executes: PUR-WIRE-END-005
+// Spec: PUR-WIRE-END-005
+#[test]
+fn executes_pur_wire_end_005() {
+    crate::feature_steps::example(
+        CLOSING,
+        "PUR-WIRE-END-005",
+        &[
+            "Given the driver has received the pursuit-ended announcement",
+            "When the driver leaves that pursuit",
+            "Then the pursuit is removed without another pursuit-ended announcement",
+        ],
+        || {
+            let (mut listener, mode, racer, end) = complete_arrest_results();
+            assert_eq!(
+                root_calls(&listener, mode)
+                    .iter()
+                    .filter(|call| **call == (7, None))
+                    .count(),
+                1
+            );
+            assert!(listener.players.objects().get(mode).is_some());
+            received_call(&mut listener, end + 50, &[mode, racer], 0);
+            assert!(listener.players.objects().get(mode).is_none());
+            assert!(!root_calls(&listener, mode).contains(&(7, None)));
+        },
+    );
+}

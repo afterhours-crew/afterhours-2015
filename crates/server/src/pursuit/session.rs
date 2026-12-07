@@ -915,10 +915,15 @@ impl Session {
             ]);
             self.lists.insert(self.pursued, List::Final);
         }
-        out.push(Carrier::Root {
-            method: ROOT_END,
-            participant: None,
-        });
+        // The root first announces shutdown, then end when its participant
+        // set is empty. The driver was its final member above. The native
+        // ShuttingDown callback sends GameModeEntity::end (0x144061140).
+        for method in [ROOT_END, ROOT_RELEASE] {
+            out.push(Carrier::Root {
+                method,
+                participant: None,
+            });
+        }
         // The end row's Chase `{0, 0, false}` carries the count.
         self.chase_count = 0;
         if self.set_far_cops(0).is_some() {
@@ -1131,17 +1136,6 @@ impl Session {
                     return Ok(Taken::Ignored);
                 }
                 self.mode_deleted = true;
-                // GameModeRoot method 7 answers the client's call before
-                // the deletion (MRO rows 28212/28217, Manu 15249/15255,
-                // E1026 9993/9998: one host frame before it; here in the
-                // deletion's frame, ahead of it).
-                frame.carriers.push((
-                    at,
-                    Carrier::Root {
-                        method: ROOT_RELEASE,
-                        participant: None,
-                    },
-                ));
                 frame.carriers.extend(
                     [Ghost::Mode, Ghost::Vfx, Ghost::Stats].map(|g| (at, Carrier::Delete(g))),
                 );

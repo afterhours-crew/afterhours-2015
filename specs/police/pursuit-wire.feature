@@ -358,24 +358,6 @@ Feature: The pursuit as the game receives it
     And racer 377 is still on the busted list
     And racer 377 leaves the busted list for the final list only at the end of the pursuit, before the "pursuit ended" message
 
-  # Evidence [OBSERVED]: GameModeRoot method 7 answers the client's GameModeRoot method 0. Where
-  #   the wire fixtures hold it, it comes once, after method 1 and before the deletion: E1026
-  #   ep3 +33.300 (deleted +33.499), MRO ep2 +41.696 (deleted +41.897), TT020 ep4 +32.805
-  #   (deleted +33.002), TT020 ep5. Spec note 11.51 section 2. The other six wire fixtures hold
-  #   no method 7.
-  @PUR-WIRE-END-005
-  Scenario Outline: The recorded reply to the end request comes after the pursuit ends
-    Given the recorded pursuit <episode>
-    When the client asks the host to delete the mode (GameModeRoot call 0, method 0)
-    Then exactly one reply (GameModeRoot method 7) appears after the pursuit-ended message and before the deletion
-
-    Examples:
-      | episode   |
-      | E1026 ep3 |
-      | MRO ep2   |
-      | TT020 ep4 |
-      | TT020 ep5 |
-
   # Evidence [OBSERVED]: spec note 11.9 records the official order of the last deletions as the
   #   mode, then the vfx object, then the stats object; the note names no row for it. That the
   #   mode goes on the client's request is specified with the escape's end.
@@ -413,7 +395,7 @@ Feature: The pursuit as the game receives it
 #     absent in 5; its absence goes with full frames but is not traced;
 #   - where the cop count stands among a join's or a drop's other messages (before them in the
 #     same row, or up to 0.2 s earlier: MRO ep3 +286.708 and +286.908): no rule;
-#   - when the host's answer to the client's request (method 7) is absent: six of the ten wire
+#   - when the final pursuit-ended announcement (method 7) is absent: six of the ten wire
 #     fixtures hold none;
 #   - the order of the names on the CopMap (the pursued first in 7 of 9 creations) and the order
 #     of the four creations inside the creation frame;
