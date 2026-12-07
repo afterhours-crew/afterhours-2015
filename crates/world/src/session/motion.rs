@@ -53,8 +53,7 @@ pub(super) fn combine_with_progress(
             || section.records.is_empty()
             || (section.setup != raw && section.setup != packed)
             || !section.records.iter().all(|record| {
-                (section.setup == raw && snapshot(record))
-                    || (allow_progress && hud_sample(record))
+                (section.setup == raw && snapshot(record)) || (allow_progress && hud_sample(record))
             })
         {
             return None;

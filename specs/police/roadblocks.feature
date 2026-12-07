@@ -454,17 +454,6 @@ Feature: Police pursuit - roadblocks
     And the second draw is 0.6135855
     And the third draw is 0.4335971
 
-  # Evidence [TRACED]: roll 0x144752450 takes its draw (0x144752481) before it reads the kind, so
-  #   every roadblock that passes the deploy check for an active record costs one draw whatever its
-  #   chance. Spec note 11.49 item 2.
-  @PUR-RBL-ROLL-005
-  Scenario: A roll with a chance of zero still takes a draw
-    Given a Static roadblock passes the deploy check for a record whose heat index is 4
-    And the installed chance of a Static at heat index 4 is 0.0
-    When a scan runs
-    Then one draw is taken from the random sequence for that roadblock and record
-    And the roadblock is not deployed
-
   # Evidence [TRACED]: scan loop 0x1447535c1 to 0x1447535cf, then jmp 0x144753741: after the first
   #   successful roll for an entry the loop over the records ends, so later records take no draw for
   #   that entry in that scan (verification, weak, first-success break). Spec note 11.38.

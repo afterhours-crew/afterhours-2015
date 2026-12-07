@@ -11,6 +11,15 @@ Feature: Roadblocks during a pursuit
     When the next driver approaches the first site at heat 6
     Then police can deploy there sooner if the earlier driver was facing that site
 
+  # Server: crates/server/src/pursuit/roadblocks.rs::Manager::frame
+  # Evidence [TRACED]: the manager keeps its random sequence across pursuits and draws even at zero chance.
+  @PUR-RBL-ROLL-005
+  Scenario: A quiet chase can affect when the same driver encounters a roadblock in a later chase
+    Given a solo driver passes a possible roadblock at heat 4, before police can deploy that type
+    Then the road stays clear and the driver receives no roadblock fine
+    When the same driver enters another pursuit at heat 6 and approaches that site
+    Then police can block the road sooner than if the driver had missed the site during the earlier chase
+
   # Server: crates/server/src/pursuit/roadblocks.rs::Manager::frame_with
   # Evidence [TRACED, INFERRED]: the manager skips empty updates and preserves the remaining scan time.
   @PUR-RBL-REC-006

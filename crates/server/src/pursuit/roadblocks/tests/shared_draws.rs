@@ -73,3 +73,48 @@ fn executes_pur_rbl_roll_004() {
         },
     );
 }
+
+// Executes: PUR-RBL-ROLL-005
+// Spec: PUR-RBL-ROLL-005
+#[test]
+fn executes_pur_rbl_roll_005() {
+    crate::feature_steps::example(
+        FEATURE,
+        "PUR-RBL-ROLL-005",
+        &[
+            "Given a solo driver passes a possible roadblock at heat 4, before police can deploy that type",
+            "Then the road stays clear and the driver receives no roadblock fine",
+            "When the same driver enters another pursuit at heat 6 and approaches that site",
+            "Then police can block the road sooner than if the driver had missed the site during the earlier chase",
+        ],
+        || {
+            let sites = content(vec![block(7, Kind::Static, [0., 0., 300.], AHEAD)]);
+            let driver = racer(1, [0.; 3], AHEAD);
+            let first_deployment = |earlier: Racer| {
+                let mut manager = Manager::new(sites.clone());
+                manager.record(driver.id, 4, earlier.position);
+                assert!(manager.frame(0., &[earlier]).is_empty());
+                assert!(manager.frame(0.5, &[earlier]).is_empty());
+                assert_eq!(manager.deploys(driver.id), Some(0));
+
+                manager.remove_record(driver.id);
+                assert!(manager.frame(1., &[driver]).is_empty());
+                manager.record(driver.id, 6, driver.position);
+                for scan in 1..=26 {
+                    let events = manager.frame(1. + f64::from(scan) * 0.5, &[driver]);
+                    if events.is_empty() {
+                        continue;
+                    }
+                    assert_eq!(states(&events), [(7, DEPLOYED)]);
+                    assert_eq!(fines(&events, Action::RoadblockDeploy), 1);
+                    assert_eq!(manager.deploys(driver.id), Some(1));
+                    return scan;
+                }
+                panic!("the road stayed clear for the entire second chase")
+            };
+            // Draw 26 is the first below the installed heat-6 Static chance.
+            assert_eq!(first_deployment(driver), 25);
+            assert_eq!(first_deployment(racer(1, [0., 0., -400.], AHEAD)), 26);
+        },
+    );
+}
