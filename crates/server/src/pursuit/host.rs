@@ -315,6 +315,10 @@ pub struct Host {
     roadblock_spotted: f32,
     /// The last host frame.
     frame_clock: Option<f64>,
+    /// Current racer vehicle IsCrashed and the cooldown state's previous
+    /// sample (+0x342), checked even before the racer enters cooldown.
+    racer_crashed: bool,
+    racer_crashed_last_walk: bool,
 }
 
 impl Host {
@@ -351,6 +355,8 @@ impl Host {
             spotted: BTreeMap::new(),
             roadblock_spotted: 0.0,
             frame_clock: None,
+            racer_crashed: false,
+            racer_crashed_last_walk: false,
         })
     }
 
@@ -504,6 +510,10 @@ impl Host {
             due |= spotted;
         }
         due
+    }
+
+    pub(super) fn set_racer_crashed(&mut self, crashed: bool) {
+        self.racer_crashed = crashed;
     }
 
     pub(super) fn set_scene_crashes(&mut self, crashes: &CrashDetector) {
@@ -680,6 +690,12 @@ impl Host {
         // The cooldown manager runs before escape in PreSim. Its elapsed
         // time and sight records are eligible only if it owned the racer
         // at the start of this walk (0x14466ae74..0x14466aead).
+        // 0x14466ae6f checks IsCrashed (0x1441c86d0) before advancing
+        // elapsed time. Only a false-to-true change starts the timer again.
+        if self.racer_crashed && !self.racer_crashed_last_walk {
+            out.extend(self.pursuit.cooldown_crash(now));
+        }
+        self.racer_crashed_last_walk = self.racer_crashed;
         let already_cooling = self.cooling;
         if let Some(escaped) = self.pursuit.cooldown_walk(now, dt) {
             out.push(escaped);

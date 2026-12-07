@@ -267,3 +267,164 @@ fn executes_pur_hud_cdp_005() {
         },
     );
 }
+
+impl Chase {
+    fn add_racer_car(&mut self) -> u16 {
+        let participant = self.listener.pursuit.session.as_ref().unwrap().2;
+        let owner = nfs_world::sequences::Owner {
+            connection: HOST_SELECTOR as u8,
+            persona: 100,
+            participant,
+        };
+        let car = crate::net::players::crashing::tests::car(&mut self.listener, owner);
+        self.listener.world_cars.insert(car, (participant, true));
+        crate::net::players::events::tests::enter_free_roam(&mut self.listener, participant);
+        self.report_crash(car, 1000, false);
+        car
+    }
+
+    fn report_crash(&mut self, car: u16, at_ms: u64, crashed: bool) {
+        use nfs_world::replication::vehicle::Vector;
+        let (_, mut position, _) = self
+            .listener
+            .traffic_population
+            .as_ref()
+            .unwrap()
+            .cop_motions()[0];
+        // The officer cannot arrest the stopped racer or see them from here.
+        position[0] += 300.0;
+        let mut sample = self
+            .listener
+            .players
+            .vehicle_physics(HOST_SELECTOR as u8, 100, car)
+            .unwrap();
+        sample.position = Vector::from_position(position, [0.0; 3], 7).unwrap();
+        sample.controls.flags[0] = crashed;
+        sample.identity_words = [0, 0, at_ms as u32];
+        let packet = crate::net::players::test_wire::movement(&[(car, sample)]);
+        self.listener.received_ms = Some(at_ms);
+        assert!(self.listener.frame(nfs_world::application::Queued {
+            advertised: None,
+            frame: at_ms as u16,
+            data: packet.span(),
+        }));
+        self.listener.received_ms = None;
+        let received = self
+            .listener
+            .players
+            .physics_at(car, at_ms as f64)
+            .expect("accepted movement report");
+        assert_eq!(received.controls.is_crashed(), crashed);
+    }
+
+    fn timer_starts(&self) -> Vec<(f32, f32)> {
+        self.listener
+            .outbound
+            .entries
+            .iter()
+            .flat_map(|(_, calls)| calls)
+            .filter_map(|rpc| match rpc {
+                HostRpc::GameMode(call) if call.target == self.mode => match call.arguments {
+                    Arguments::TimerStart { start, length } => {
+                        Some((f32::from_bits(start), f32::from_bits(length)))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+// Executes: PUR-HUD-CDP-006
+// Spec: PUR-HUD-CDP-006
+#[test]
+fn executes_pur_hud_cdp_006() {
+    crate::feature_steps::example(
+        FEATURE,
+        "PUR-HUD-CDP-006",
+        &[
+            "Given the racer has stayed hidden for two seconds of a ten-second cooldown",
+            "When the racer's car crashes",
+            "Then the timer restarts with 23 seconds left",
+            "Then the bar shows the time already spent hidden against the new 25-second cooldown",
+            "Then the racer escapes after the extended cooldown runs out",
+        ],
+        || {
+            let mut c = Chase::new(10);
+            let car = c.add_racer_car();
+            let start = c.start();
+            for elapsed in (3..=57).step_by(3) {
+                c.send(start + elapsed);
+            }
+            c.send(start + 59);
+            assert!((c.reading() - 59.0 / 30.0 / 10.0).abs() < 0.000001);
+            let crash_walk = start + 61;
+            // The next send covers three checks. The crash arrives on
+            // the middle check, which supplies the timer's start stamp.
+            c.report_crash(car, (crash_walk * 1000) / 30, true);
+            c.send(start + 62);
+            assert_eq!(
+                c.timer_starts(),
+                [((crash_walk as f64 / 30.0) as f32, 23.0)]
+            );
+            assert!((c.reading() - (62.0 / 30.0) / 25.0).abs() < 0.000001);
+            for walk in (start + 65..=start + 749).step_by(3) {
+                c.send(walk);
+                assert_eq!(session(&c.listener).state(), pursuit::State::Cooldown);
+                assert!(c.timer_starts().is_empty());
+            }
+            c.send(start + 750);
+            assert_eq!(session(&c.listener).state(), pursuit::State::Cooldown);
+            c.send(start + 751);
+            assert_eq!(
+                session(&c.listener).pursuit().result().unwrap().outcome,
+                pursuit::Outcome::Evaded
+            );
+            assert_eq!(c.values(), [0.0]);
+        },
+    );
+}
+
+// Executes: PUR-HUD-CDP-007
+// Spec: PUR-HUD-CDP-007
+#[test]
+fn executes_pur_hud_cdp_007() {
+    crate::feature_steps::example(
+        FEATURE,
+        "PUR-HUD-CDP-007",
+        &[
+            "Given the racer's car has crashed during cooldown and the timer has restarted",
+            "When the car stays crashed through more updates",
+            "Then the timer keeps counting down without another penalty",
+            "When the car recovers and crashes again",
+            "Then the remaining time increases by another fifteen seconds",
+        ],
+        || {
+            let mut c = Chase::new(10);
+            let car = c.add_racer_car();
+            let start = c.start();
+            for elapsed in (3..=30).step_by(3) {
+                c.send(start + elapsed);
+            }
+            c.report_crash(car, ((start + 31) * 1000) / 30, true);
+            c.send(start + 31);
+            assert_eq!(c.timer_starts().len(), 1);
+            for elapsed in [34, 37, 40] {
+                c.report_crash(car, ((start + elapsed) * 1000) / 30, true);
+                c.send(start + elapsed);
+                assert!(c.timer_starts().is_empty());
+                assert!((c.reading() - elapsed as f32 / 30.0 / 25.0).abs() < 0.000001);
+            }
+            // Both reports reach the next publication, on successive checks.
+            c.report_crash(car, ((start + 41) * 1000) / 30, false);
+            c.report_crash(car, ((start + 42) * 1000) / 30, true);
+            c.send(start + 43);
+            let [(at, remaining)]: [(f32, f32); 1] =
+                c.timer_starts().try_into().expect("one fresh restart");
+            assert_eq!(at, ((start + 42) as f64 / 30.0) as f32);
+            assert!((remaining - (40.0 - 41.0 / 30.0)).abs() < 0.00001);
+            assert!((c.reading() - (43.0 / 30.0) / 40.0).abs() < 0.000001);
+        },
+    );
+}

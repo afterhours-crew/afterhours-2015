@@ -821,6 +821,22 @@ impl PlayerListener {
             .as_ref()
             .map(|h| h.0.clone())
     }
+    fn pursuit_car(&self, racer: u16) -> Option<u16> {
+        self.world_cars
+            .iter()
+            .find(|(_, (owner, ready))| *owner == racer && *ready)
+            .map(|(&car, _)| car)
+    }
+
+    /// IsCrashed (0x3c230e35): the vehicle query at 0x14469f738 copies
+    /// the same native flag (0x1441c86d0) that cooldown reads. Sample the
+    /// last physics report received by this simulation update.
+    fn pursuit_car_crashed(&self, racer: u16, at_ms: f64) -> bool {
+        self.pursuit_car(racer)
+            .and_then(|car| self.players.physics_at(car, at_ms))
+            .is_some_and(|physics| physics.controls.is_crashed())
+    }
+
     /// Whether the racer counts as racing for its plb's Racing poll
     /// ([`tracker::World::racing`]) this tick: held by a mode with one of
     /// the plb's context-reporter categories (`authoredevent`,
@@ -1731,11 +1747,7 @@ impl PlayerListener {
                 let at = super::scoring::walk_ms(walk) / 1000.0;
                 for (&pursued, racer) in lane.racers.iter_mut() {
                     if racer.tracker.plb() {
-                        let car = self
-                            .world_cars
-                            .iter()
-                            .find(|(_, (owner, ready))| *owner == pursued && *ready)
-                            .map(|(&car, _)| car);
+                        let car = self.pursuit_car(pursued);
                         // The plb's road query (its StopWatch #35 and the Racing
                         // poll with it) on the walk's measurement: the newest
                         // report's velocity and the keyframed pose a walk behind
@@ -1831,6 +1843,11 @@ impl PlayerListener {
             if let Some((session, _, pursued)) = &mut lane.session {
                 let pursued = *pursued;
                 let time = step.map_or(now, |w| super::scoring::walk_ms(w) / 1000.0);
+                if let Some(walk) = step {
+                    session.set_racer_crashed(
+                        self.pursuit_car_crashed(pursued, super::scoring::walk_ms(walk)),
+                    );
+                }
                 let mut fines = Vec::new();
                 tracked.retain(|(p, t, pass, event)| match *event {
                     Tracked::Fine { action, passed } if *p == pursued => {
@@ -2155,13 +2172,10 @@ impl PlayerListener {
                     // updater takes new members before walking its entities
                     // (HeatEscalation, 0x1446344ac). A PostSim road offence has
                     // already missed both PreSim updates on the creation walk.
-                    let mode_walks: Vec<f64> = walk_times
-                        .iter()
-                        .copied()
-                        .filter(|&w| {
-                            w > created_at || (w == created_at && pass == UpdatePass::PreSim)
-                        })
-                        .collect();
+                    let mode_walks = walks.clone().filter(|&walk| {
+                        let time = super::scoring::walk_ms(walk) / 1000.0;
+                        time > created_at || (time == created_at && pass == UpdatePass::PreSim)
+                    });
                     tick_inputs(&mut session, pursued);
                     session.set_scene_lost_sight_inputs(
                         &lane.crashes,
@@ -2175,15 +2189,30 @@ impl PlayerListener {
                             .iter()
                             .any(|e| matches!(e, Tracked::Fine { .. }))
                     };
-                    let frame = session
-                        .tick_walks(now, &mode_walks, &[], &[], &mut limiter)
-                        .map_err(|_| replication::Error::Shape)?;
-                    for (at, action, refused) in &frame.refused {
-                        tracing::debug!(at, ?action, ?refused, "the mode's own fine refused");
-                    }
-                    carriers.extend(frame.carriers);
-                    if let Some(result) = frame.result {
-                        finished = Some((pursued, result));
+                    // A first publication can contain several simulation
+                    // updates. Each observes the racer physics available on it.
+                    for step in mode_walks.map(Some).chain([None]) {
+                        let time = step.map(super::scoring::walk_ms);
+                        if let Some(at_ms) = time {
+                            session.set_racer_crashed(self.pursuit_car_crashed(pursued, at_ms));
+                        }
+                        let walk = time.map(|ms| ms / 1000.0);
+                        let frame = session
+                            .tick_walks(
+                                walk.unwrap_or(now),
+                                walk.as_slice(),
+                                &[],
+                                &[],
+                                &mut limiter,
+                            )
+                            .map_err(|_| replication::Error::Shape)?;
+                        for (at, action, refused) in &frame.refused {
+                            tracing::debug!(at, ?action, ?refused, "the mode's own fine refused");
+                        }
+                        carriers.extend(frame.carriers);
+                        if let Some(result) = frame.result {
+                            finished = Some((pursued, result));
+                        }
                     }
                     lane.session = Some((session, std::mem::take(&mut racer.plb), pursued));
                 }

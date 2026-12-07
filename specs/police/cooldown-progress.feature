@@ -49,3 +49,23 @@ Feature: The cooldown bar
     When police spot the racer and the chase resumes
     Then the chase update clears the bar to zero
     And the bar stays clear while the chase continues
+
+  # Server: crates/server/src/pursuit/host.rs::Host::host_frame
+  # Evidence [TRACED]: the cooldown adds its crash penalty before counting the next instant of progress and restarts the timer with the time remaining.
+  @PUR-HUD-CDP-006
+  Scenario: Crashing gives police fifteen more seconds to find the racer
+    Given the racer has stayed hidden for two seconds of a ten-second cooldown
+    When the racer's car crashes
+    Then the timer restarts with 23 seconds left
+    And the bar shows the time already spent hidden against the new 25-second cooldown
+    And the racer escapes after the extended cooldown runs out
+
+  # Server: crates/server/src/pursuit/host.rs::Host::host_frame
+  # Evidence [TRACED]: the cooldown remembers whether the racer's car was crashed on the previous update.
+  @PUR-HUD-CDP-007
+  Scenario: A crash adds time once, and a second crash adds time again
+    Given the racer's car has crashed during cooldown and the timer has restarted
+    When the car stays crashed through more updates
+    Then the timer keeps counting down without another penalty
+    When the car recovers and crashes again
+    Then the remaining time increases by another fifteen seconds

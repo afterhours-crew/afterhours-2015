@@ -10,6 +10,38 @@ pub(super) fn client_padding() -> u64 {
     CLIENT_PADDING.get()
 }
 
+/// One client frame reporting every car's movement (the human's own car and
+/// the AI cars it simulates), as the client sends it.
+pub(super) fn movement(
+    cars: &[(u16, nfs_world::replication::vehicle::Physics)],
+) -> nfs_world::bits::BitWriter {
+    use nfs_world::{bits::BitWriter, frame, replication::vehicle::movement::Sample};
+    let encoded: Vec<_> = cars
+        .iter()
+        .map(|(id, physics)| {
+            let (header, body) = Sample {
+                physics: physics.clone(),
+                flag: true,
+            }
+            .encode()
+            .unwrap();
+            (*id, header, body)
+        })
+        .collect();
+    let mut wire = BitWriter::new();
+    wire.put(1 << frame::MOVEMENT, 6)
+        .put_span(encoded[0].1.span())
+        .put(encoded.len() as u64, 6);
+    for (id, _, body) in &encoded {
+        wire.put((*id).into(), 16)
+            .put(0, 4)
+            .put(body.len() as u64, 16)
+            .put_span(body.span());
+    }
+    wire.align();
+    wire
+}
+
 /// A client zone report (REQUEST or RELEASE) on the SpawnPoints endpoint.
 pub(super) fn zone_report(
     endpoint: nfs_world::participants::Endpoint,

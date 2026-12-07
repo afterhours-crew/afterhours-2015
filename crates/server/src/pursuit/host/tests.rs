@@ -996,6 +996,29 @@ fn frames_apply_reports_at_arrival_and_refuse_bad_ones_singly() {
     assert_eq!(h.seeing(), before.seeing());
 }
 
+#[test]
+fn a_crash_already_in_progress_when_cooldown_starts_does_not_extend_it() {
+    let mut h = host(free_roam(), &[]);
+    h.set_racer_crashed(true);
+    h.walk(0.1).unwrap();
+    h.pursuit_mut()
+        .lost_sight_now(0.2, super::super::CooldownClock::Elapsed(0.0))
+        .unwrap();
+    assert!(h.walk(0.3).unwrap().is_empty());
+    assert!(
+        (h.pursuit().cooldown_progress() - crate::pursuit::tracker::WALK_SECONDS / 10.0).abs()
+            < f32::EPSILON
+    );
+    h.set_racer_crashed(false);
+    assert!(h.walk(0.4).unwrap().is_empty());
+    h.set_racer_crashed(true);
+    let remaining = 25.0 - 2.0 * crate::pursuit::tracker::WALK_SECONDS;
+    assert_eq!(
+        h.walk(0.5).unwrap(),
+        [Output::CooldownTimerRestarted { remaining }]
+    );
+}
+
 /// The hidden time is not restarted by a re-spot (TRACED: only the escape
 /// update writes it, module docs): a caller's re-spot with no cop near and
 /// seeing finds it run out and cools down again at the next frame. Before

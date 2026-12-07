@@ -602,6 +602,9 @@ impl Session {
         self.host.set_upside_down(upside_down);
         self.host.set_roadblock_distance(roadblock);
     }
+    pub(crate) fn set_racer_crashed(&mut self, crashed: bool) {
+        self.host.set_racer_crashed(crashed);
+    }
     pub(crate) fn set_scene_lost_sight_inputs(
         &mut self,
         crashes: &super::host::CrashDetector,
@@ -701,6 +704,9 @@ impl Session {
                 // cooldown's length (drag ep2 row 44062: `1 m1`, `18 m0`,
                 // selector 20 method 0 `(12371.866, 10.0)`).
                 self.walk(List::Escape, List::Cooldown, seconds, out);
+            }
+            Output::CooldownTimerRestarted { remaining } => {
+                out.push(Carrier::Timer(Some(remaining.to_bits())));
             }
             Output::CooldownAborted => {
                 // TRACED (police-r14 fix0): the cooldown update's re-spot

@@ -108,6 +108,9 @@ pub enum Output {
     CooldownStarted {
         seconds: f32,
     },
+    CooldownTimerRestarted {
+        remaining: f32,
+    },
     CooldownAborted,
     Ended(Outcome),
     /// `words [balance, total fine]`: `words[1]` is the total (observed MRO
@@ -180,6 +183,15 @@ enum CooldownClock {
     Since(f64),
     /// The hosted cooldown manager advances once on each simulation pass.
     Elapsed(f32),
+}
+
+impl CooldownClock {
+    fn elapsed(self, now: f64) -> f32 {
+        match self {
+            Self::Since(start) => (now - start) as f32,
+            Self::Elapsed(elapsed) => elapsed,
+        }
+    }
 }
 
 /// A finished pursuit, as reported to the progression.
@@ -815,15 +827,24 @@ impl Pursuit {
         let Phase::Cooldown { seconds, clock } = self.phase else {
             return 0.0;
         };
-        let elapsed = match clock {
-            CooldownClock::Since(start) => (self.now - start) as f32,
-            CooldownClock::Elapsed(elapsed) => elapsed,
-        };
         if seconds > 0.0 {
-            (elapsed / seconds).clamp(0.0, 1.0)
+            (clock.elapsed(self.now) / seconds).clamp(0.0, 1.0)
         } else {
             0.0
         }
+    }
+
+    /// The crash start event (0x14466cf19..0x14466cf75) increases the
+    /// configured duration. The cooldown prefab's Math #10 sends the new
+    /// duration minus the elapsed time to SyncedTimer #15 before its Start.
+    fn cooldown_crash(&mut self, now: f64) -> Option<Output> {
+        let Phase::Cooldown { seconds, clock } = &mut self.phase else {
+            return None;
+        };
+        *seconds += self.rules.crash_time_penalty;
+        Some(Output::CooldownTimerRestarted {
+            remaining: *seconds - clock.elapsed(now),
+        })
     }
 
     /// The cooldown PreSim manager (0x14466ae8e) accumulates dt in f32,

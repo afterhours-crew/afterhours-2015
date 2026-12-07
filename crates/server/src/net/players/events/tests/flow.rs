@@ -7,12 +7,12 @@
 //! 50 ms tick. Race progress must still reach the wire within a bound, and
 //! no client frame may be refused at a listener queue bound.
 use super::*;
+use crate::net::players::test_wire::movement;
 use nfs_world::{
-    bits::BitWriter,
     replication::{
         Initial,
         sublevel::{Content as Scenes, Kind, Profile, ordinary},
-        vehicle::{Physics, Vector, movement::Sample},
+        vehicle::{Physics, Vector},
     },
     session::{Event, testing::sending_host},
     world_activation::{Catalog, Site},
@@ -24,35 +24,6 @@ const TICK_MS: u64 = 50;
 const PROGRESS_BOUND_MS: u64 = 250;
 /// The longest the session may go without sending a queued notification.
 const RPC_SILENCE_MS: u64 = 2_000;
-
-/// One client frame reporting every car's movement (the human's own car and
-/// the AI cars it simulates), as the client sends it.
-fn movement(cars: &[(u16, Physics)]) -> BitWriter {
-    let encoded: Vec<_> = cars
-        .iter()
-        .map(|(id, physics)| {
-            let (header, body) = Sample {
-                physics: physics.clone(),
-                flag: true,
-            }
-            .encode()
-            .unwrap();
-            (*id, header, body)
-        })
-        .collect();
-    let mut wire = BitWriter::new();
-    wire.put(1 << frame::MOVEMENT, 6)
-        .put_span(encoded[0].1.span())
-        .put(encoded.len() as u64, 6);
-    for (id, _, body) in &encoded {
-        wire.put((*id).into(), 16)
-            .put(0, 4)
-            .put(body.len() as u64, 16)
-            .put_span(body.span());
-    }
-    wire.align();
-    wire
-}
 
 /// The race harness plus the free-roam location service, so the human map
 /// follows the car as in a live session.
