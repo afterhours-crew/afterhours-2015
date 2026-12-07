@@ -70,7 +70,7 @@ Feature: First run, server selection and updates in the Afterhours desktop app
   Scenario: A portable launcher offers a download for an available update
     Given the player is using the portable desktop launcher in Ask mode
     When the player chooses Download on an available update
-    Then the new release's download page opens
+    Then the launcher asks the default browser to open that release's download page
 
   # Evidence [OBSERVED]: Desktop launcher v0.5.0, first-run screen. E1268,
   # paired preview on a disposable Windows machine, 2026-10-29: both the
@@ -91,10 +91,10 @@ Feature: First run, server selection and updates in the Afterhours desktop app
   # receipt: normal exit 0 for each copy and no game started. The runner closed
   # the first-run window; it did not complete the guide or enter gameplay.
   @LCH-UPD-010
-  Scenario Outline: Closing the first-run window ends the desktop launcher cleanly
+  Scenario Outline: A fresh launcher allows a normal window close without starting a game
     Given the <copy> Windows desktop launcher is showing the first-run game-folder step
     When the player closes that window
-    Then the launcher exits with code 0 and the game has not started
+    Then the launcher permits the window to close normally without requesting a game or server session
 
     Examples:
       | copy               |

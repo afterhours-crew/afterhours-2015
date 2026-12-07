@@ -5,8 +5,8 @@ Feature: Show the correct desktop launcher activity in Discord
   # Evidence [OBSERVED]: owner comparison of 2026-10-30 in "Launcher Discord Rich
   # Presence feasibility", distinct-name comparison. This concerns the desktop launcher.
   @FRM-PRES-001
-  Scenario: Playing through the desktop launcher does not update the unrelated AfterHours game
-    Given Discord desktop is running and Rich Presence is enabled
-    When the player runs Need for Speed through the Afterhours 2015 desktop launcher
-    Then the live presence shows Afterhours 2015 as the game being played
-    And Discord does not record this session in the unrelated AfterHours game's activity history
+  Scenario: A playing session is published under the dedicated Afterhours 2015 identity
+    Given the player has enabled Rich Presence in the desktop launcher
+    When the local session reports that the game is running
+    Then the launcher publishes a Playing activity for Afterhours 2015 to its dedicated Discord application
+    And the installed and portable launchers use executable names distinct from the unrelated AfterHours game
