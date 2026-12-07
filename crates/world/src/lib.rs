@@ -11,6 +11,7 @@
 pub mod actors;
 pub mod arrival;
 pub mod bank;
+pub mod cow_map;
 pub mod crash;
 pub mod crt_math;
 pub mod driving_distance;

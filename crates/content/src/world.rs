@@ -119,6 +119,22 @@ pub(crate) fn startup_entries(
     assets: &mut crate::scan::Assets,
     level: &str,
 ) -> Result<Vec<StartupEntry>, Error> {
+    // A pure function of the immutable installed assets: read once per index
+    // (only a success is kept; a failure is read again and fails again).
+    if let Some(entries) = assets.startup_cache.get(level) {
+        return Ok(entries.as_ref().clone());
+    }
+    let entries = read_startup_entries(assets, level)?;
+    assets
+        .startup_cache
+        .insert(level.to_owned(), std::sync::Arc::new(entries.clone()));
+    Ok(entries)
+}
+
+fn read_startup_entries(
+    assets: &mut crate::scan::Assets,
+    level: &str,
+) -> Result<Vec<StartupEntry>, Error> {
     let root = level.to_lowercase();
     let root_class = assets.objects(&root)?.first().map(|o| o.class.clone());
     if root_class.as_deref() != Some("LevelData") {
@@ -293,6 +309,45 @@ mod tests {
                 .contains("outside the scene's object list"),
             "{error}"
         );
+        // A refused read is not kept: it is refused again.
+        assert!(index.assets.startup_cache.is_empty());
+        assert!(index.startup_entries(synthetic::LEVEL).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// lane-perf (2026-12-07): the startup entries and the scene roots read
+    /// from them are kept per index after the first read, and every later
+    /// read answers as a fresh index does.
+    #[test]
+    fn startup_entries_and_scene_roots_are_read_once_per_index() {
+        let dir =
+            std::env::temp_dir().join(format!("nfs-content-world-memo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (options, _) = synthetic::write(&dir, &synthetic::assets()).unwrap();
+        let mut index = AssetIndex::open(&dir, &options).unwrap();
+        assert!(index.assets.startup_cache.is_empty());
+        let first = index.startup_entries(synthetic::LEVEL).unwrap();
+        assert_eq!(index.assets.startup_cache.len(), 1);
+        assert_eq!(index.startup_entries(synthetic::LEVEL).unwrap(), first);
+        let roots = |index: &mut AssetIndex, startup: &[StartupEntry]| {
+            let mut graph = crate::graph::Graph::new(&mut index.assets);
+            crate::graph::scenes::scene_roots(&mut graph, synthetic::LEVEL, startup).unwrap()
+        };
+        let read = roots(&mut index, &first);
+        assert_eq!(index.assets.roots_cache.len(), 1);
+        assert_eq!(roots(&mut index, &first), read);
+        // Another entry list is read, not answered from the kept one.
+        let fewer: Vec<_> = first
+            .iter()
+            .filter(|e| e.kind != StartupKind::SubLevel || e.parent.is_none())
+            .cloned()
+            .collect();
+        assert_ne!(fewer, first);
+        let mut fresh = AssetIndex::open(&dir, &options).unwrap();
+        assert_eq!(roots(&mut index, &fewer), roots(&mut fresh, &fewer));
+        assert_eq!(roots(&mut index, &first), read);
+        assert_eq!(fresh.startup_entries(synthetic::LEVEL).unwrap(), first);
+        assert_eq!(roots(&mut fresh, &first), read);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

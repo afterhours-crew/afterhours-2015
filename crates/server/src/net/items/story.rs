@@ -186,401 +186,417 @@ impl Profile {
                 .map_err(|_| Error::Worker)?;
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                let tables = service.persistent.as_deref().ok_or(Error::Worker)?;
-                let initial = inventory::load(
-                    service.repository.as_ref(),
-                    account,
-                    &service.catalog,
-                    1,
-                    now,
-                )
-                .map_err(Error::Inventory)?;
-                let before = inventory::collection(&initial, service.catalog.bindings())
+                // One connection per account for the job's repository calls
+                // (nfs_storage::sqlite::with_pinned_connections).
+                nfs_storage::sqlite::with_pinned_connections(move || -> Result<Committed, Error> {
+                    let tables = service.persistent.as_deref().ok_or(Error::Worker)?;
+                    let initial = inventory::load(
+                        service.repository.as_ref(),
+                        account,
+                        &service.catalog,
+                        1,
+                        now,
+                    )
                     .map_err(Error::Inventory)?;
-                let policy = request
-                    .progression
-                    .catalog
-                    .story_policy(request.progression.settings);
-                let mut reward = None;
-                let snapshot = match request.action {
-                    Action::Distance {
-                        ref writer,
-                        cumulative,
-                    } => writer.checkpoint(&service, account, cumulative, now)?,
-                    Action::UnlockMessage { ref rows } => {
-                        let content = request.progression.messages.as_ref().ok_or(Error::Worker)?;
-                        let delivery = content.unlocks.as_ref().ok_or(Error::Worker)?;
-                        let notification_policy = content
-                            .unlock_policy()
-                            .map_err(|_| Error::Worker)?
-                            .ok_or(Error::Worker)?;
-                        if rows.is_empty() || rows.len() > delivery.notifications.len() {
-                            return Err(Error::Worker);
-                        }
-                        let mut result = None;
-                        for &(hash, signal) in rows {
-                            let rule = delivery
-                                .notifications
-                                .iter()
-                                .find(|n| n.hash == hash)
+                    let before = inventory::collection(&initial, service.catalog.bindings())
+                        .map_err(Error::Inventory)?;
+                    let policy = request
+                        .progression
+                        .catalog
+                        .story_policy(request.progression.settings);
+                    let mut reward = None;
+                    let snapshot = match request.action {
+                        Action::Distance {
+                            ref writer,
+                            cumulative,
+                        } => writer.checkpoint(&service, account, cumulative, now)?,
+                        Action::UnlockMessage { ref rows } => {
+                            let content =
+                                request.progression.messages.as_ref().ok_or(Error::Worker)?;
+                            let delivery = content.unlocks.as_ref().ok_or(Error::Worker)?;
+                            let notification_policy = content
+                                .unlock_policy()
+                                .map_err(|_| Error::Worker)?
                                 .ok_or(Error::Worker)?;
-                            let manager = content.manager(rule.manager).ok_or(Error::Worker)?;
-                            result = None;
-                            for _ in 0..8 {
-                                let snapshot = service
-                                    .repository
-                                    .snapshot(account)
-                                    .map_err(|e| Error::Inventory(e.into()))?;
-                                let pending = notification_policy
-                                    .pending(snapshot.tables.get(&crate::persistent::key(
-                                        nfs_services::messages::unlocks::TABLE,
-                                    )))
-                                    .map_err(|e| Error::Inventory(e.into()))?;
-                                let Some(row) = pending
-                                    .into_iter()
-                                    .find(|r| r.hash == hash && r.signal == signal)
-                                else {
-                                    result = Some(snapshot);
-                                    break;
-                                };
-                                let bytes = row
-                                    .part
-                                    .map(|item_data_id| {
-                                        nfs_world::messages::CarPartAttachment { item_data_id }
-                                            .encode()
-                                            .to_vec()
-                                    })
-                                    .unwrap_or_default();
-                                let batch = nfs_services::messages::unlocks::deliver(
-                                    &snapshot,
-                                    row,
-                                    manager.table(),
-                                    delivery.dynamic_capacity,
-                                    &bytes,
-                                )
-                                .map_err(|e| Error::Inventory(e.into()))?
-                                .ok_or(Error::Worker)?;
-                                match service.repository.apply(account, &batch, now) {
-                                    Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
-                                    Err(e) => return Err(Error::Inventory(e.into())),
-                                }
+                            if rows.is_empty() || rows.len() > delivery.notifications.len() {
+                                return Err(Error::Worker);
                             }
-                            if result.is_none() {
-                                return Err(Error::Inventory(nfs_storage::Error::Conflict.into()));
-                            }
-                        }
-                        result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
-                    }
-                    Action::DynamicMessageRead { ref identity, read } => {
-                        let delivery = request
-                            .progression
-                            .messages
-                            .as_ref()
-                            .and_then(|c| c.unlocks.as_ref())
-                            .ok_or(Error::Worker)?;
-                        let mut result = None;
-                        for _ in 0..8 {
-                            let snapshot = service
-                                .repository
-                                .snapshot(account)
-                                .map_err(|e| Error::Inventory(e.into()))?;
-                            let Some(batch) = nfs_services::messages::dynamic::set_read_owned(
-                                &snapshot,
-                                delivery.dynamic_capacity,
-                                identity,
-                                read,
-                            )
-                            .map_err(|e| Error::Inventory(e.into()))?
-                            else {
-                                result = Some(snapshot);
-                                break;
-                            };
-                            match service.repository.apply(account, &batch, now) {
-                                Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
-                                Err(e) => return Err(Error::Inventory(e.into())),
-                            }
-                        }
-                        result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
-                    }
-                    Action::Choose {
-                        objective,
-                        definition,
-                        ..
-                    } => {
-                        let claimed = policy
-                            .claim_selection(
-                                service.repository.as_ref(),
-                                account,
-                                objective,
-                                definition,
-                                &service.catalog,
-                                now,
-                            )
-                            .map_err(Error::Inventory)?;
-                        reward = Some(claimed.receipt);
-                        let mut result = None;
-                        for _ in 0..8 {
-                            let snapshot = service
-                                .repository
-                                .snapshot(account)
-                                .map_err(|e| Error::Inventory(e.into()))?;
-                            match policy
-                                .select_reward(&snapshot, objective, claimed.receipt)
-                                .map_err(|e| Error::Inventory(e.into()))?
-                            {
-                                nfs_services::story::Prepared::Replayed => {
-                                    result = Some(snapshot);
-                                    break;
-                                }
-                                nfs_services::story::Prepared::Mutation(batch) => {
+                            let mut result = None;
+                            for &(hash, signal) in rows {
+                                let rule = delivery
+                                    .notifications
+                                    .iter()
+                                    .find(|n| n.hash == hash)
+                                    .ok_or(Error::Worker)?;
+                                let manager = content.manager(rule.manager).ok_or(Error::Worker)?;
+                                result = None;
+                                for _ in 0..8 {
+                                    let snapshot = service
+                                        .repository
+                                        .snapshot(account)
+                                        .map_err(|e| Error::Inventory(e.into()))?;
+                                    let pending = notification_policy
+                                        .pending(snapshot.tables.get(&crate::persistent::key(
+                                            nfs_services::messages::unlocks::TABLE,
+                                        )))
+                                        .map_err(|e| Error::Inventory(e.into()))?;
+                                    let Some(row) = pending
+                                        .into_iter()
+                                        .find(|r| r.hash == hash && r.signal == signal)
+                                    else {
+                                        result = Some(snapshot);
+                                        break;
+                                    };
+                                    let bytes = row
+                                        .part
+                                        .map(|item_data_id| {
+                                            nfs_world::messages::CarPartAttachment { item_data_id }
+                                                .encode()
+                                                .to_vec()
+                                        })
+                                        .unwrap_or_default();
+                                    let batch = nfs_services::messages::unlocks::deliver(
+                                        &snapshot,
+                                        row,
+                                        manager.table(),
+                                        delivery.dynamic_capacity,
+                                        &bytes,
+                                    )
+                                    .map_err(|e| Error::Inventory(e.into()))?
+                                    .ok_or(Error::Worker)?;
                                     match service.repository.apply(account, &batch, now) {
                                         Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
                                         Err(e) => return Err(Error::Inventory(e.into())),
                                     }
                                 }
-                            }
-                        }
-                        result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
-                    }
-                    Action::Message { hash, manager }
-                    | Action::ConditionalMessage { hash, manager, .. }
-                    | Action::MessageRead { hash, manager, .. } => {
-                        let mut result = None;
-                        for _ in 0..8 {
-                            let snapshot = service
-                                .repository
-                                .snapshot(account)
-                                .map_err(|e| Error::Inventory(e.into()))?;
-                            let table = manager.table();
-                            let prepared = if let Action::ConditionalMessage { objective, .. } =
-                                request.action
-                            {
-                                let content =
-                                    request.progression.messages.as_ref().ok_or(Error::Worker)?;
-                                let hashes = content
-                                    .conditional_hashes(objective, manager)
-                                    .filter(|hashes| hashes.contains(&hash))
-                                    .ok_or(Error::Worker)?;
-                                let prepared = nfs_services::messages::append_exclusive(
-                                    &snapshot, table, hash, &hashes,
-                                )
-                                .map_err(|e| Error::Inventory(e.into()))?;
-                                if prepared.is_some()
-                                    && !policy
-                                        .objective(&snapshot, objective)
-                                        .map_err(|e| Error::Inventory(e.into()))?
-                                        .active
-                                {
-                                    return Err(Error::Worker);
+                                if result.is_none() {
+                                    return Err(Error::Inventory(
+                                        nfs_storage::Error::Conflict.into(),
+                                    ));
                                 }
-                                Ok(prepared)
-                            } else if let Action::MessageRead { read, .. } = request.action {
-                                nfs_services::messages::set_read(&snapshot, table, hash, read)
-                            } else {
-                                nfs_services::messages::append(&snapshot, table, hash)
                             }
-                            .map_err(|e| Error::Inventory(e.into()))?;
-                            let Some(batch) = prepared else {
-                                result = Some(snapshot);
-                                break;
-                            };
-                            match service.repository.apply(account, &batch, now) {
-                                Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
-                                Err(e) => return Err(Error::Inventory(e.into())),
-                            }
+                            result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
                         }
-                        result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
-                    }
-                    Action::Collect { key } => {
-                        // Only an installed spot's key: a request names
-                        // nothing the content does not author.
-                        let spot = request
-                            .progression
-                            .collectibles
-                            .as_ref()
-                            .and_then(|c| c.spot(key))
-                            .ok_or(Error::Worker)?;
-                        // A donor car's part and message commit with its row.
-                        let reward = nfs_services::collectibles::Reward {
-                            item: spot.reward.map(|r| r.item),
-                            message: spot.reward.map(|r| r.message),
-                        };
-                        let mut result = None;
-                        for _ in 0..8 {
-                            let snapshot = service
-                                .repository
-                                .snapshot(account)
-                                .map_err(|e| Error::Inventory(e.into()))?;
-                            let Some(batch) = nfs_services::collectibles::collect(
-                                &snapshot,
-                                &service.catalog,
-                                key,
-                                reward,
-                            )
-                            .map_err(Error::Inventory)?
-                            else {
-                                result = Some(snapshot);
-                                break;
-                            };
-                            match service.repository.apply(account, &batch, now) {
-                                Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
-                                Err(e) => return Err(Error::Inventory(e.into())),
+                        Action::DynamicMessageRead { ref identity, read } => {
+                            let delivery = request
+                                .progression
+                                .messages
+                                .as_ref()
+                                .and_then(|c| c.unlocks.as_ref())
+                                .ok_or(Error::Worker)?;
+                            let mut result = None;
+                            for _ in 0..8 {
+                                let snapshot = service
+                                    .repository
+                                    .snapshot(account)
+                                    .map_err(|e| Error::Inventory(e.into()))?;
+                                let Some(batch) = nfs_services::messages::dynamic::set_read_owned(
+                                    &snapshot,
+                                    delivery.dynamic_capacity,
+                                    identity,
+                                    read,
+                                )
+                                .map_err(|e| Error::Inventory(e.into()))?
+                                else {
+                                    result = Some(snapshot);
+                                    break;
+                                };
+                                match service.repository.apply(account, &batch, now) {
+                                    Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
+                                    Err(e) => return Err(Error::Inventory(e.into())),
+                                }
                             }
+                            result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
                         }
-                        result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
-                    }
-                    Action::Activity {
-                        key,
-                        run,
-                        record,
-                        ref vehicle,
-                    } => {
-                        // Only an installed activity's key, with its own
-                        // family's record and speed-wall event.
-                        let activity = request
-                            .progression
-                            .activities
-                            .as_ref()
-                            .and_then(|c| c.activity(key))
-                            .ok_or(Error::Worker)?;
-                        let record = match (activity.family, record) {
-                            (
-                                nfs_content::events::activities::Family::SpeedRun,
-                                crate::activities::Record::SpeedRun { time_ms },
-                            ) => nfs_services::activities::Record::SpeedRun {
-                                time_ms,
-                                rep: activity.event_rep,
-                                vehicle: vehicle.clone(),
-                            },
-                            (
-                                nfs_content::events::activities::Family::DriftCorner,
-                                crate::activities::Record::DriftCorner { score },
-                            ) => nfs_services::activities::Record::DriftCorner {
-                                score,
-                                // E1288: REP 500 on every official
-                                // drift-corner row, the outro's event REP.
-                                rep: activity.event_rep,
-                                vehicle: vehicle.clone(),
-                            },
-                            _ => return Err(Error::Worker),
-                        };
-                        let completion = nfs_services::activities::Completion {
-                            activity: key,
-                            speedwall: nfs_content::events::record_id(&activity.event),
+                        Action::Choose {
+                            objective,
+                            definition,
+                            ..
+                        } => {
+                            let claimed = policy
+                                .claim_selection(
+                                    service.repository.as_ref(),
+                                    account,
+                                    objective,
+                                    definition,
+                                    &service.catalog,
+                                    now,
+                                )
+                                .map_err(Error::Inventory)?;
+                            reward = Some(claimed.receipt);
+                            let mut result = None;
+                            for _ in 0..8 {
+                                let snapshot = service
+                                    .repository
+                                    .snapshot(account)
+                                    .map_err(|e| Error::Inventory(e.into()))?;
+                                match policy
+                                    .select_reward(&snapshot, objective, claimed.receipt)
+                                    .map_err(|e| Error::Inventory(e.into()))?
+                                {
+                                    nfs_services::story::Prepared::Replayed => {
+                                        result = Some(snapshot);
+                                        break;
+                                    }
+                                    nfs_services::story::Prepared::Mutation(batch) => {
+                                        match service.repository.apply(account, &batch, now) {
+                                            Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
+                                            Err(e) => return Err(Error::Inventory(e.into())),
+                                        }
+                                    }
+                                }
+                            }
+                            result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
+                        }
+                        Action::Message { hash, manager }
+                        | Action::ConditionalMessage { hash, manager, .. }
+                        | Action::MessageRead { hash, manager, .. } => {
+                            let mut result = None;
+                            for _ in 0..8 {
+                                let snapshot = service
+                                    .repository
+                                    .snapshot(account)
+                                    .map_err(|e| Error::Inventory(e.into()))?;
+                                let table = manager.table();
+                                let prepared =
+                                    if let Action::ConditionalMessage { objective, .. } =
+                                        request.action
+                                    {
+                                        let content = request
+                                            .progression
+                                            .messages
+                                            .as_ref()
+                                            .ok_or(Error::Worker)?;
+                                        let hashes = content
+                                            .conditional_hashes(objective, manager)
+                                            .filter(|hashes| hashes.contains(&hash))
+                                            .ok_or(Error::Worker)?;
+                                        let prepared = nfs_services::messages::append_exclusive(
+                                            &snapshot, table, hash, &hashes,
+                                        )
+                                        .map_err(|e| Error::Inventory(e.into()))?;
+                                        if prepared.is_some()
+                                            && !policy
+                                                .objective(&snapshot, objective)
+                                                .map_err(|e| Error::Inventory(e.into()))?
+                                                .active
+                                        {
+                                            return Err(Error::Worker);
+                                        }
+                                        Ok(prepared)
+                                    } else if let Action::MessageRead { read, .. } = request.action
+                                    {
+                                        nfs_services::messages::set_read(
+                                            &snapshot, table, hash, read,
+                                        )
+                                    } else {
+                                        nfs_services::messages::append(&snapshot, table, hash)
+                                    }
+                                    .map_err(|e| Error::Inventory(e.into()))?;
+                                let Some(batch) = prepared else {
+                                    result = Some(snapshot);
+                                    break;
+                                };
+                                match service.repository.apply(account, &batch, now) {
+                                    Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
+                                    Err(e) => return Err(Error::Inventory(e.into())),
+                                }
+                            }
+                            result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
+                        }
+                        Action::Collect { key } => {
+                            // Only an installed spot's key: a request names
+                            // nothing the content does not author.
+                            let spot = request
+                                .progression
+                                .collectibles
+                                .as_ref()
+                                .and_then(|c| c.spot(key))
+                                .ok_or(Error::Worker)?;
+                            // A donor car's part and message commit with its row.
+                            let reward = nfs_services::collectibles::Reward {
+                                item: spot.reward.map(|r| r.item),
+                                message: spot.reward.map(|r| r.message),
+                            };
+                            let mut result = None;
+                            for _ in 0..8 {
+                                let snapshot = service
+                                    .repository
+                                    .snapshot(account)
+                                    .map_err(|e| Error::Inventory(e.into()))?;
+                                let Some(batch) = nfs_services::collectibles::collect(
+                                    &snapshot,
+                                    &service.catalog,
+                                    key,
+                                    reward,
+                                )
+                                .map_err(Error::Inventory)?
+                                else {
+                                    result = Some(snapshot);
+                                    break;
+                                };
+                                match service.repository.apply(account, &batch, now) {
+                                    Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
+                                    Err(e) => return Err(Error::Inventory(e.into())),
+                                }
+                            }
+                            result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
+                        }
+                        Action::Activity {
+                            key,
                             run,
                             record,
-                        };
-                        // Legacy drift-corner rows join the Score-and-REP
-                        // table before a corner adds to its wall.
-                        service.normalize_walls(account, now);
-                        let mut result = None;
-                        for _ in 0..8 {
-                            let snapshot = service
-                                .repository
-                                .snapshot(account)
-                                .map_err(|e| Error::Inventory(e.into()))?;
-                            let Some(batch) =
-                                nfs_services::activities::complete(&snapshot, &completion)
-                                    .map_err(|e| Error::Inventory(e.into()))?
-                            else {
-                                result = Some(snapshot);
-                                break;
+                            ref vehicle,
+                        } => {
+                            // Only an installed activity's key, with its own
+                            // family's record and speed-wall event.
+                            let activity = request
+                                .progression
+                                .activities
+                                .as_ref()
+                                .and_then(|c| c.activity(key))
+                                .ok_or(Error::Worker)?;
+                            let record = match (activity.family, record) {
+                                (
+                                    nfs_content::events::activities::Family::SpeedRun,
+                                    crate::activities::Record::SpeedRun { time_ms },
+                                ) => nfs_services::activities::Record::SpeedRun {
+                                    time_ms,
+                                    rep: activity.event_rep,
+                                    vehicle: vehicle.clone(),
+                                },
+                                (
+                                    nfs_content::events::activities::Family::DriftCorner,
+                                    crate::activities::Record::DriftCorner { score },
+                                ) => nfs_services::activities::Record::DriftCorner {
+                                    score,
+                                    // E1288: REP 500 on every official
+                                    // drift-corner row, the outro's event REP.
+                                    rep: activity.event_rep,
+                                    vehicle: vehicle.clone(),
+                                },
+                                _ => return Err(Error::Worker),
                             };
-                            match service.repository.apply(account, &batch, now) {
-                                Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
-                                Err(e) => return Err(Error::Inventory(e.into())),
+                            let completion = nfs_services::activities::Completion {
+                                activity: key,
+                                speedwall: nfs_content::events::record_id(&activity.event),
+                                run,
+                                record,
+                            };
+                            // Legacy drift-corner rows join the Score-and-REP
+                            // table before a corner adds to its wall.
+                            service.normalize_walls(account, now);
+                            let mut result = None;
+                            for _ in 0..8 {
+                                let snapshot = service
+                                    .repository
+                                    .snapshot(account)
+                                    .map_err(|e| Error::Inventory(e.into()))?;
+                                let Some(batch) =
+                                    nfs_services::activities::complete(&snapshot, &completion)
+                                        .map_err(|e| Error::Inventory(e.into()))?
+                                else {
+                                    result = Some(snapshot);
+                                    break;
+                                };
+                                match service.repository.apply(account, &batch, now) {
+                                    Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
+                                    Err(e) => return Err(Error::Inventory(e.into())),
+                                }
                             }
+                            result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
                         }
-                        result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
-                    }
-                    Action::Tutorial { key } | Action::PoiSeen { id: key, .. } => {
-                        let mut result = None;
-                        for _ in 0..8 {
-                            let snapshot = service
-                                .repository
-                                .snapshot(account)
-                                .map_err(|e| Error::Inventory(e.into()))?;
-                            let prepared = if matches!(request.action, Action::PoiSeen { .. }) {
-                                nfs_services::map_points::mark(&snapshot, key)
-                            } else {
-                                nfs_services::tutorials::mark(&snapshot, key)
-                            };
-                            let Some(batch) = prepared.map_err(|e| Error::Inventory(e.into()))?
-                            else {
-                                result = Some(snapshot);
-                                break;
-                            };
-                            match service.repository.apply(account, &batch, now) {
-                                Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
-                                Err(e) => return Err(Error::Inventory(e.into())),
+                        Action::Tutorial { key } | Action::PoiSeen { id: key, .. } => {
+                            let mut result = None;
+                            for _ in 0..8 {
+                                let snapshot = service
+                                    .repository
+                                    .snapshot(account)
+                                    .map_err(|e| Error::Inventory(e.into()))?;
+                                let prepared = if matches!(request.action, Action::PoiSeen { .. }) {
+                                    nfs_services::map_points::mark(&snapshot, key)
+                                } else {
+                                    nfs_services::tutorials::mark(&snapshot, key)
+                                };
+                                let Some(batch) =
+                                    prepared.map_err(|e| Error::Inventory(e.into()))?
+                                else {
+                                    result = Some(snapshot);
+                                    break;
+                                };
+                                match service.repository.apply(account, &batch, now) {
+                                    Ok(_) | Err(nfs_storage::Error::Conflict) => continue,
+                                    Err(e) => return Err(Error::Inventory(e.into())),
+                                }
                             }
+                            result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
                         }
-                        result.ok_or(Error::Inventory(nfs_storage::Error::Conflict.into()))?
-                    }
-                    Action::Complete { objective }
-                    | Action::CompleteWithFeedback { objective, .. } => {
-                        commit_completion(&service, account, &policy, &request, objective, now)?
-                    }
-                    Action::CompleteAndInvite {
-                        objective,
-                        ref invitations,
-                    } => {
-                        // Every invitation is checked against the authored
-                        // plans before the first write: a malformed request
-                        // writes nothing.
-                        let content = request.progression.messages.as_ref().ok_or(Error::Worker)?;
-                        if invitations.is_empty() || invitations.len() > MAX_INVITATIONS {
-                            return Err(Error::Worker);
+                        Action::Complete { objective }
+                        | Action::CompleteWithFeedback { objective, .. } => {
+                            commit_completion(&service, account, &policy, &request, objective, now)?
                         }
-                        let groups = invitations
-                            .iter()
-                            .map(|invitation| {
-                                content
-                                    .delay_invitation_hashes(
-                                        &request.progression.catalog,
-                                        objective,
-                                        invitation.objective,
-                                        invitation.manager,
-                                        invitation.hash,
-                                    )
-                                    .map(|hashes| (*invitation, hashes))
-                                    .ok_or(Error::Worker)
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        let completed = commit_completion(
-                            &service, account, &policy, &request, objective, now,
-                        )?;
-                        invite_after_completion(
-                            &service, account, &policy, &groups, completed, now,
-                        )?
+                        Action::CompleteAndInvite {
+                            objective,
+                            ref invitations,
+                        } => {
+                            // Every invitation is checked against the authored
+                            // plans before the first write: a malformed request
+                            // writes nothing.
+                            let content =
+                                request.progression.messages.as_ref().ok_or(Error::Worker)?;
+                            if invitations.is_empty() || invitations.len() > MAX_INVITATIONS {
+                                return Err(Error::Worker);
+                            }
+                            let groups = invitations
+                                .iter()
+                                .map(|invitation| {
+                                    content
+                                        .delay_invitation_hashes(
+                                            &request.progression.catalog,
+                                            objective,
+                                            invitation.objective,
+                                            invitation.manager,
+                                            invitation.hash,
+                                        )
+                                        .map(|hashes| (*invitation, hashes))
+                                        .ok_or(Error::Worker)
+                                })
+                                .collect::<Result<Vec<_>, _>>()?;
+                            let completed = commit_completion(
+                                &service, account, &policy, &request, objective, now,
+                            )?;
+                            invite_after_completion(
+                                &service, account, &policy, &groups, completed, now,
+                            )?
+                        }
+                    };
+                    let loaded = Arc::new(
+                        tables
+                            .view(&snapshot)
+                            .map_err(|e| Error::Inventory(e.into()))?,
+                    );
+                    let items = Arc::new(
+                        inventory::collection(&snapshot, service.catalog.bindings())
+                            .map_err(Error::Inventory)?,
+                    );
+                    // A story award must deliver its complete item tree before the
+                    // sequence callback. The connection cannot acknowledge a subset.
+                    let (notifications, unannounced) = award_notifications(
+                        request.player_index,
+                        &before,
+                        &items,
+                        service.catalog.bindings(),
+                    )
+                    .map_err(|e| Error::Inventory(e.into()))?;
+                    if unannounced != 0 {
+                        return Err(Error::Worker);
                     }
-                };
-                let loaded = Arc::new(
-                    tables
-                        .view(&snapshot)
-                        .map_err(|e| Error::Inventory(e.into()))?,
-                );
-                let items = Arc::new(
-                    inventory::collection(&snapshot, service.catalog.bindings())
-                        .map_err(Error::Inventory)?,
-                );
-                // A story award must deliver its complete item tree before the
-                // sequence callback. The connection cannot acknowledge a subset.
-                let (notifications, unannounced) = award_notifications(
-                    request.player_index,
-                    &before,
-                    &items,
-                    service.catalog.bindings(),
-                )
-                .map_err(|e| Error::Inventory(e.into()))?;
-                if unannounced != 0 {
-                    return Err(Error::Worker);
-                }
-                Ok(Committed {
-                    loaded,
-                    items,
-                    notifications,
-                    reward,
+                    Ok(Committed {
+                        loaded,
+                        items,
+                        notifications,
+                        reward,
+                    })
                 })
             })
             .await

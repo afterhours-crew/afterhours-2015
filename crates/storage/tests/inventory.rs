@@ -1209,3 +1209,46 @@ fn adapters_agree_under_random_batches() {
     let again = SqliteRepository::open_owned_directory(&dir.0).expect("repository");
     assert_eq!(again.snapshot(a), memory.snapshot(a));
 }
+
+/// lane-perf (2026-12-07): inside `with_pinned_connections` the contracts
+/// answer exactly as with a connection per call, the writer connection stays
+/// open between calls (its log is still there after a call returns) and the
+/// scope's end closes it (the last close checkpoints and removes the log, as
+/// a call's own close did before).
+#[test]
+fn pinned_connections_keep_one_writer_open_and_answer_as_separate_ones() {
+    let wal = |repo: &SqliteRepository, seed| {
+        let mut path = repo.path(account(seed)).into_os_string();
+        path.push("-wal");
+        PathBuf::from(path)
+    };
+    type Contract = fn(&dyn InventoryRepository);
+    let contracts: [(Contract, &[u8]); 3] = [
+        (receipt_contract, &[71, 72]),
+        (garage_contract, &[61, 62]),
+        (table_contract, &[71, 72]),
+    ];
+    for (contract, seeds) in contracts {
+        let separate = TempDir::new("separate");
+        let pinned = TempDir::new("pinned");
+        let a = SqliteRepository::open_owned_directory(&separate.0).unwrap();
+        let b = SqliteRepository::open_owned_directory(&pinned.0).unwrap();
+        contract(&a);
+        nfs_storage::sqlite::with_pinned_connections(|| {
+            contract(&b);
+            // The writers are still open: their logs stay.
+            for &seed in seeds {
+                assert!(wal(&b, seed).exists());
+            }
+        });
+        for &seed in seeds {
+            // Closed with the scope, as each call's own close did before.
+            assert!(!wal(&b, seed).exists());
+            assert!(!wal(&a, seed).exists());
+            assert_eq!(a.snapshot(account(seed)), b.snapshot(account(seed)));
+            // A call outside any scope opens and closes its own connection.
+            b.snapshot(account(seed)).unwrap();
+            assert!(!wal(&b, seed).exists());
+        }
+    }
+}

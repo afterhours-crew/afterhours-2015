@@ -66,7 +66,7 @@ pub struct Players {
     /// Human goal ownership retained at an owned release, for callbacks already
     /// in flight. IDs are never reused within this bounded world lifetime.
     retired_goals: BTreeMap<u16, goals::Owner>,
-    ai: BTreeMap<(u8, u64, u64), ai::Instance>,
+    ai: crate::cow_map::CowMap<(u8, u64, u64), ai::Instance>,
     /// Persistent AI participants whose cars come and go (roaming rivals).
     ai_slots: BTreeMap<(u8, u64, u64), ai::Slot>,
     /// Explicit participant-owned children, deleted before their AI owner.
