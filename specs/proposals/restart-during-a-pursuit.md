@@ -37,9 +37,11 @@ one of them with its car already departed and still listed by the pursuit):
 3. The teleport and the return to the start follow as in any Restart. The session accepts every
    pass (no refused call, no stopped world host).
 
-In the test the abandoning advance is the third after the choice (150 ms): the two before it
-are postponed while the choice's own output is still waiting (`ai_busy`). With that advance's
-abandonment taken out, the same advance fails (`UnknownObject`) and the test fails.
+In the test the pursuit is still live in the choice's pass and the two passes after it, and is
+abandoned in the third (150 ms after the choice). Why the two advances before it changed
+nothing was not separated (postponed by `ai_busy` while output was waiting, or the racer still
+counted as a focus). With the abandonment taken out, the advance at 150 ms fails
+(`UnknownObject`) and the test fails.
 
 Not shown by the test: a traffic advance that stays postponed (`ai_busy`: output still waiting or
 a session backlog) until after the relocation. The pursuit would then outlive the Restart until
