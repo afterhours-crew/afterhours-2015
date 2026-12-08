@@ -150,6 +150,10 @@ struct Driver {
     runs: Runs,
     participant: u16,
     now: f64,
+    /// The clock's count of whole milliseconds, on a millisecond clock
+    /// (`on_a_millisecond_clock`): a tick is then 50 ms and `now` the
+    /// count over 1000, as the world loop gives them.
+    now_ms: Option<u64>,
     inside: BTreeSet<Endpoint>,
     sample: Option<Sample>,
     blocked: bool,
@@ -164,6 +168,7 @@ impl Driver {
             runs: Runs::default(),
             participant,
             now: 100.,
+            now_ms: None,
             inside: BTreeSet::new(),
             sample: Some(still([0., 0., 1.])),
             blocked: false,
@@ -172,8 +177,23 @@ impl Driver {
             events: vec![],
         }
     }
+    /// A driver on the world loop's kind of clock: whole milliseconds, a
+    /// tick every 50 ms, starting at `ms`.
+    fn on_a_millisecond_clock(participant: u16, ms: u64) -> Self {
+        Self {
+            now: ms as f64 / 1000.,
+            now_ms: Some(ms),
+            ..Self::new(participant)
+        }
+    }
     fn tick(&mut self) -> Vec<Event> {
-        self.now += 1. / 30.;
+        match &mut self.now_ms {
+            Some(ms) => {
+                *ms += 50;
+                self.now = *ms as f64 / 1000.;
+            }
+            None => self.now += 1. / 30.,
+        }
         let inside = self.inside.clone();
         let standing = self.standing;
         let events = self
@@ -183,7 +203,7 @@ impl Driver {
                 self.participant,
                 Tick {
                     now: self.now,
-                    now_ms: None,
+                    now_ms: self.now_ms,
                     sample: self.sample,
                     blocked: self.blocked,
                     inside: &|e| inside.contains(&e),
@@ -445,6 +465,179 @@ fn a_speed_run_inside_its_target_runs_countdown_route_outro_and_reports() {
         })
         .collect();
     assert_eq!(passed, [1, 2, 3]);
+}
+
+/// Ticks from the main state's start to each checkpoint's crossing.
+const LEGS: [u32; 3] = [104, 104, 103];
+/// The course of `timed_on_a_millisecond_clock`: the legs and the hold.
+const COURSE_MS: u32 = (104 + 104 + 103 + 10) * 50;
+
+/// One speed run on a millisecond clock that reads `start_ms` before the
+/// launch: a tick every 50 ms, the checkpoints `LEGS` ticks apart after the
+/// countdown's end, each crossed at its tick's own time, and the finish
+/// hold's 10 ticks: a course of `COURSE_MS`. Returns the recorded time and
+/// the three progress times.
+fn timed_on_a_millisecond_clock(start_ms: u64) -> (u32, Vec<u32>) {
+    let mut driver = Driver::on_a_millisecond_clock(5, start_ms);
+    driver.cross(at(RUNS, 1), true);
+    assert!(driver.tick().is_empty());
+    assert_eq!(driver.tick(), [Event::Launched { key: run_key() }]);
+    driver.sample = Some(moving(0.));
+    // The 4 s countdown: 80 ticks from the launch tick.
+    for tick in 1..=80 {
+        let events = driver.tick();
+        if tick < 80 {
+            assert!(events.is_empty(), "tick {tick} at {start_ms}: {events:?}");
+        } else {
+            assert_eq!(events, [Event::Started { key: run_key() }], "{start_ms}");
+        }
+    }
+    driver.sample = Some(moving(40.));
+    driver.cross(at(RUNS, 1), false);
+    for (serializer, leg) in (4..=6).zip(LEGS) {
+        for _ in 0..leg {
+            assert!(driver.tick().is_empty());
+        }
+        driver.checkpoint(serializer);
+    }
+    // The finish hold: 0.5 s, 10 ticks from the last crossing.
+    for tick in 1..=10 {
+        let events = driver.tick();
+        assert_eq!(
+            events.iter().any(|e| matches!(e, Event::Finished { .. })),
+            tick == 10,
+            "tick {tick} at {start_ms}: {events:?}"
+        );
+    }
+    let time = driver
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Event::Finished {
+                record: Record::SpeedRun { time_ms },
+                ..
+            } => Some(*time_ms),
+            _ => None,
+        })
+        .unwrap();
+    let progress = driver
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Checkpoint { time_ms, .. } => Some(*time_ms),
+            _ => None,
+        })
+        .collect();
+    (time, progress)
+}
+
+/// On a millisecond clock (`Tick::now_ms`) the recorded time is the
+/// difference of the clock's two counts: the same 16,050 ms course records
+/// 16,050 at every one of 400 clock readings 50 ms apart, ten minutes into
+/// a session and ten hours into one. 16,050 is a time whose own best a
+/// collected run misses by the target's 1 ms (see
+/// `an_equal_repeat_meets_the_target_only_where_the_wall_best_survives_its_round_trip`).
+/// That the time is the same at any clock reading is proposed as
+/// ACT-SPD-005 (specs/proposals/speed-run-time-and-equal-repeat.md).
+// Spec: ACT-SPD-001 (partly: the time the server records)
+#[test]
+fn a_speed_run_on_a_millisecond_clock_records_the_difference_of_the_counts() {
+    for base in [600_000u64, 36_000_000] {
+        for reading in 0..200u64 {
+            let (time, _) = timed_on_a_millisecond_clock(base + 50 * reading);
+            assert_eq!(time, COURSE_MS, "clock reading {}", base + 50 * reading);
+        }
+    }
+}
+
+/// The progress call's time at a checkpoint (`Runs::checkpoint`) is cut
+/// from a difference of two clock quotients, so for a crossing exactly N ms
+/// into the main state it reads N or N - 1 with the clock reading. It is
+/// the time shown at the checkpoint and nothing else: the recorded time,
+/// which the wall saves and the outro compares, comes from the counts and
+/// is the same at every reading.
+#[test]
+fn a_checkpoint_progress_time_may_read_1_ms_short_and_the_recorded_time_does_not_move() {
+    let mut short = 0;
+    for reading in 0..400u64 {
+        let (time, progress) = timed_on_a_millisecond_clock(600_000 + 50 * reading);
+        assert_eq!(time, COURSE_MS, "clock reading {reading}");
+        let mut exact = 0;
+        for (leg, time_ms) in LEGS.iter().zip(&progress) {
+            exact += leg * 50;
+            assert!(
+                *time_ms == exact || *time_ms + 1 == exact,
+                "clock reading {reading} at {exact}: {time_ms}"
+            );
+            short += u32::from(*time_ms != exact);
+        }
+        assert_eq!(progress.len(), 3);
+    }
+    // Some readings do cut a progress time 1 ms short.
+    assert!(short > 0);
+}
+
+/// A collected run's target is the wall best through the installed main
+/// state's own arithmetic (speedrunmainstateplb: Clamp 14, Math 30
+/// `wall / 1000.0`, Math 32, Math 31 `intf(seconds * 1000.0)`, in f32;
+/// `intf` truncates, 0x3765420) and the outro passes a time at or below it
+/// (CompareInt 28). Where the best survives that round trip an equal repeat
+/// passes; where it comes back 1 ms short an equal repeat misses. A repeat
+/// in exactly the saved time is proposed as ACT-SPD-006
+/// (specs/proposals/speed-run-time-and-equal-repeat.md).
+// Spec: ACT-SPD-001 (partly: a repeat that misses its target earns nothing)
+#[test]
+fn an_equal_repeat_meets_the_target_only_where_the_wall_best_survives_its_round_trip() {
+    let content = content();
+    let activity = content.activity(run_key()).unwrap();
+    let standing = |best| Standing {
+        collected: true,
+        best: Some(best),
+    };
+    let equal = |best: u32| {
+        passes(
+            activity,
+            Record::SpeedRun { time_ms: best },
+            standing(i64::from(best)),
+        )
+    };
+    for best in [16_600u32, 20_549, 20_550] {
+        assert_eq!(
+            target(activity, standing(i64::from(best))),
+            Target::SpeedRun {
+                seconds: best as f32 / 1000.,
+                ms: best as i32
+            }
+        );
+        assert!(equal(best), "{best}");
+    }
+    for best in [8_150u32, 16_050, 16_300, 32_100] {
+        assert_eq!(
+            target(activity, standing(i64::from(best))),
+            Target::SpeedRun {
+                seconds: best as f32 / 1000.,
+                ms: best as i32 - 1
+            }
+        );
+        assert!(!equal(best), "{best}");
+        // 1 ms faster passes there, and is a new best.
+        assert!(passes(
+            activity,
+            Record::SpeedRun { time_ms: best - 1 },
+            standing(i64::from(best))
+        ));
+    }
+    // How many whole-millisecond bests between 1 s and 120 s come back
+    // 1 ms short; none comes back further off.
+    let mut short = 0;
+    for best in 1_000..=120_000i32 {
+        let Target::SpeedRun { ms, .. } = target(activity, standing(i64::from(best))) else {
+            panic!("speed run");
+        };
+        assert!(ms == best || ms == best - 1, "{best}: {ms}");
+        short += i32::from(ms != best);
+    }
+    assert_eq!(short, 734);
 }
 
 #[test]
@@ -1298,6 +1491,51 @@ fn notifications_send_counters_once_and_each_completed_activity_as_its_scene_exi
         "the speed run's notification area must be assigned"
     );
     assert!(content.check_volumes(&launches, &gates).is_ok());
+}
+
+/// `whole_ms` takes a duration that is a whole number of milliseconds and
+/// no other: with any other countdown the main state's start is no count
+/// of the clock and the time falls back to the seconds (`lifetime_ms`).
+#[test]
+fn only_a_whole_millisecond_countdown_puts_the_main_state_on_the_clocks_count() {
+    assert_eq!(whole_ms(4.), Some(4_000));
+    assert_eq!(whole_ms(0.), Some(0));
+    assert_eq!(whole_ms(0.5), Some(500));
+    assert_eq!(whole_ms(0.125), Some(125));
+    // 3.3 and 0.001 as f32 are not whole milliseconds.
+    assert_eq!(whole_ms(3.3), None);
+    assert_eq!(whole_ms(0.001), None);
+    assert_eq!(whole_ms(-1.), None);
+    assert_eq!(whole_ms(f32::NAN), None);
+    assert_eq!(whole_ms(f32::INFINITY), None);
+}
+
+/// Installed content (gated on `AFTERHOURS_GAME_DIR`): the countdown of the
+/// installed speed runs (one rule set for all ten, the countdown state's
+/// time) is a whole number of milliseconds, 4,000. So on the world loop's
+/// millisecond clock every installed speed run's main state starts on a
+/// count of that clock and its time is the difference of two counts; the
+/// fallback to the seconds is never taken with the installed game.
+#[test]
+fn installed_speed_run_countdown_is_whole_milliseconds() {
+    let Some(dir) = nfs_content::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let content = Content::prepare(&mut index).unwrap();
+    let rules = content.speed_run_rules().unwrap();
+    assert_eq!(rules.countdown_seconds, 4.);
+    assert_eq!(whole_ms(rules.countdown_seconds), Some(4_000));
+    let runs = content
+        .activities()
+        .iter()
+        .filter(|a| a.family == Family::SpeedRun)
+        .count();
+    assert_eq!(runs, 10);
 }
 
 /// Installed content (gated on `AFTERHOURS_GAME_DIR`): every installed
