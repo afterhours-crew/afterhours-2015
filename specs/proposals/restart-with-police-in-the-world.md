@@ -4,7 +4,7 @@ Proposed for the owner's approval as one addition to the approved
 `specs/events/restart.feature`, after `EVT-RST-001`. The approved file is unchanged.
 
 Reason: `EVT-RST-001` says a Restart returns the player to the start of the race. Since the
-traffic hosts police cars (server `11d4446e`, 5 December) that stopped being true whenever a
+traffic hosts police cars (server `11d4446e`, 4 December) that stopped being true whenever a
 police car was in the world at the Restart, and no scenario named the case. The full story
 regression of 8 December found it: `restart-007`, `won-restart-007`,
 `won-restart-007-withhold-leave` and `won-restart-007-withhold-arrival`, all passing on
@@ -41,7 +41,7 @@ the teleport (`net::players::events::restart::clear_world_ai`), and holds only t
       And police cars that chase nobody are in the world
       When the player chooses Restart
       Then the police cars are removed with the world's other cars before the player is moved
-      And each police car is taken off the police list before its driver is deleted
+      And each police car is taken off the police list before its participant is deleted
       And the player returns to the start of the same race
       And the player stays connected
 
