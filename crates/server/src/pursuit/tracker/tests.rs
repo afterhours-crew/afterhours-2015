@@ -1731,3 +1731,30 @@ fn mro_ep3_third_obeying_speed_limit_is_50_on_the_walk_late_clock_readings_give(
     assert!(near < far && (29.0..30.0).contains(&far), "{near} {far}");
     assert_eq!(fine(&[near, far]), 55);
 }
+
+/// A cop another racer's pursuit holds is not joined to this racer's
+/// (TRACED: startPursuit 0x1446357d0 looks up the mode holding the racer
+/// at 0x144635a1a and the mode holding the cop at 0x144635b9c and, with
+/// both present, returns at 0x144635bb2-0x144635bb5 before the join branch
+/// 0x144635dcd; OBSERVED drag ep4: racer 108's pursuit holds officer 7564
+/// from row 117306 to row 118735 and the report `[7564, 401]` of row
+/// 117445 adds nothing to racer 401's pursuit). The seen list is left
+/// alone, another cop still joins, and the same cop joins once the other
+/// pursuit no longer holds it. The held set is a replay's RECORDED INPUT
+/// (`pursuit::others`); without it the set is empty.
+// No approved or draft scenario yet: proposal `specs/proposals/other-racers-pursuits.md`, scenario PUR-COP-JOIN-OTH-001.
+#[test]
+fn a_cop_another_racers_pursuit_holds_does_not_join() {
+    let mut t = tracker();
+    t.sighting(11.0, 9);
+    assert!(matches!(
+        t.offence(11.2, Action::Speeding, 0).as_slice(),
+        [Event::Start { .. }]
+    ));
+    t.set_held_elsewhere(BTreeSet::from([7564]));
+    assert!(t.sighting(11.5, 7564).is_empty());
+    assert_eq!(t.seen().collect::<Vec<_>>(), [Some(9)]);
+    assert_eq!(t.sighting(11.6, 12), [Event::Join(12)]);
+    t.set_held_elsewhere(BTreeSet::new());
+    assert_eq!(t.sighting(12.4, 7564), [Event::Join(7564)]);
+}

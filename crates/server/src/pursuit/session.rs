@@ -1981,36 +1981,88 @@ impl Session {
         } else {
             next.chase.frame(now, heat, limit, &cops)
         };
-        for &cop in &dropped {
-            let (outputs, _) = next.host.report(now, Report::CopRemoved(cop))?;
-            if cooling {
-                next.hidden_map.remove(&cop);
-            } else {
-                next.chasing.remove(&cop);
-            }
-            next.left.insert(cop);
-            frame.left.push(cop);
-            next.mapped(now, outputs, &mut frame);
-        }
-        if !dropped.is_empty() && matches!(next.state(), State::Spotted | State::Active) {
-            frame.carriers.push((now, Carrier::CopMap(next.cop_map())));
-        }
-        // The drop's list calls: out of the escape list into the final
-        // state's, out of the mode and the TargetVisibility map (drag ep4
-        // rows 76509, 78254, 87847 two cops; Manu 239.389 with field 14's
-        // count).
-        let mut calls = Vec::new();
-        for &cop in &dropped {
-            next.leave(cop, false, &mut calls);
-        }
-        next.count_cops(&mut calls);
-        frame.carriers.extend(calls.into_iter().map(|c| (now, c)));
+        next.drop_out(now, &dropped, cooling, &mut frame)?;
         let kept: Vec<f32> = next
             .chasing
             .iter()
             .filter_map(|c| cops.get(c).copied().flatten())
             .collect();
         next.host.pursuit_mut().set_cop_distances(&kept);
+        *self = next;
+        Ok(frame)
+    }
+
+    /// The mode's removal of `dropped` cops that still live: each is
+    /// reported removed ([`Report::CopRemoved`]), leaves the CopMap (or
+    /// the cooldown's hidden one) and field 50, and takes the drop's list
+    /// calls.
+    fn drop_out(
+        &mut self,
+        now: f64,
+        dropped: &[u16],
+        cooling: bool,
+        frame: &mut Frame,
+    ) -> Result<(), Refused> {
+        for &cop in dropped {
+            let (outputs, _) = self.host.report(now, Report::CopRemoved(cop))?;
+            if cooling {
+                self.hidden_map.remove(&cop);
+            } else {
+                self.chasing.remove(&cop);
+            }
+            self.left.insert(cop);
+            frame.left.push(cop);
+            self.mapped(now, outputs, frame);
+        }
+        if !dropped.is_empty() && matches!(self.state(), State::Spotted | State::Active) {
+            frame.carriers.push((now, Carrier::CopMap(self.cop_map())));
+        }
+        // The drop's list calls: out of the escape list into the final
+        // state's, out of the mode and the TargetVisibility map (drag ep4
+        // rows 76509, 78254, 87847 two cops; Manu 239.389 with field 14's
+        // count).
+        let mut calls = Vec::new();
+        for &cop in dropped {
+            self.leave(cop, false, &mut calls);
+        }
+        self.count_cops(&mut calls);
+        frame.carriers.extend(calls.into_iter().map(|c| (now, c)));
+        Ok(())
+    }
+
+    /// Another racer's pursuit takes `cop` from this one (TRACED: client
+    /// startPursuit 0x1446357d0 finds the mode holding the cop at
+    /// 0x144635b9c and, for a racer with no pursuit, moves the cop to the
+    /// new one, 0x144635bbb-0x144635c4a). The cop leaves this mode as a
+    /// cop the ChaseInterface drops does. OBSERVED, drag ep4 row 96415:
+    /// the row that starts racer 103's pursuit with officer 33 holds
+    /// RpcReferences selector 1 method 1 and selector 14 method 0,
+    /// GameModeRoot method 3 and TargetVisibility selector 46 method 1
+    /// naming officer 33 on racer 401's mode, the list calls of a drop
+    /// (rows 76509, 78254). INFERRED: that the move runs the same removal
+    /// as the drop (the function behind 0x14462e190 was not read further).
+    /// A cop this pursuit does not chase (or hide in a cooldown) changes
+    /// nothing. Only a replay's RECORDED INPUT calls it
+    /// ([`super::others`]): this server hosts one racer per world.
+    pub fn release_cop(&mut self, now: f64, cop: u16) -> Result<Frame, Refused> {
+        if self.mode_deleted {
+            return Err(Refused::Ended);
+        }
+        let member = |session: &Self| match session.state() {
+            State::Ended => false,
+            State::Cooldown => session.hidden_map.contains(&cop),
+            _ => session.chasing.contains(&cop),
+        };
+        if !member(self) {
+            return Ok(Frame::default());
+        }
+        let mut frame = self.own_frame(now)?;
+        if !member(self) {
+            return Ok(frame);
+        }
+        let cooling = self.state() == State::Cooldown;
+        let mut next = self.clone();
+        next.drop_out(now, &[cop], cooling, &mut frame)?;
         *self = next;
         Ok(frame)
     }

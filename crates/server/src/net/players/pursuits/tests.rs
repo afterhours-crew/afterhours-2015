@@ -3034,3 +3034,109 @@ fn the_world_loop_takes_roadblock_deployments_from_recorded_decisions() {
     );
     assert!(fines >= 50, "RoadblockDeploy: {fines}");
 }
+
+/// RECORDED INPUT of a replay (`pursuit::others`), through the world loop.
+/// A cop another racer's pursuit holds is not joined by a sighting (TRACED
+/// 0x144635bb2; OBSERVED drag ep4 row 117445), is held by that pursuit's
+/// mode (S5: holds 1) and joins on the same report once that pursuit has
+/// ended. A cop of this pursuit that another racer's pursuit then takes
+/// leaves the mode (TRACED 0x144635bbb-0x144635c4a; OBSERVED drag ep4 row
+/// 96415) and stays held by the other mode, so S6 cannot despawn it. The
+/// loop's own tally counts each step.
+// No approved or draft scenario yet: proposal `specs/proposals/other-racers-pursuits.md`, scenarios PUR-COP-JOIN-OTH-001 and PUR-COP-OUT-OTH-001.
+#[test]
+fn a_cop_another_racers_pursuit_holds_is_not_joined_and_a_taken_one_leaves_the_mode() {
+    let (mut listener, _, pursued, cops) = hosted(3);
+    trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 14);
+    listener.advance_pursuit(1_050).unwrap();
+    let held = |cop| crate::pursuit::others::Input {
+        held: vec![crate::pursuit::others::Held { cop, racer: 108 }],
+        kept: vec![],
+    };
+    let kept = |cops: &[u16]| crate::pursuit::others::Input {
+        held: vec![],
+        kept: cops.to_vec(),
+    };
+    let holds = |l: &PlayerListener, cop| l.pursuit_cop_entry(cop).unwrap().holds;
+    assert_eq!(holds(&listener, cops[1]), 0);
+    listener.set_recorded_other_pursuits(held(cops[1]));
+    sighting(&mut listener, 2_000, cops[1], pursued);
+    listener.advance_pursuit(2_050).unwrap();
+    assert_eq!(session(&listener).chasing(), &BTreeSet::from([cops[0]]));
+    assert_eq!(holds(&listener, cops[1]), 1);
+    // The other pursuit ends: its hold goes and the same report joins.
+    // Between two pursuits the recording's host keeps the released cop:
+    // S6 does not despawn it, however far it is from this world's human,
+    // and does once the input no longer names it.
+    listener.set_recorded_other_pursuits(kept(&[cops[1]]));
+    listener.advance_pursuit(2_400).unwrap();
+    assert_eq!(holds(&listener, cops[1]), 0);
+    let far = [(cops[1], [9_000., 0., 9_000.])];
+    assert!(
+        listener
+            .pursuit_despawnable_cops(&far, &[[0.; 3]])
+            .is_empty()
+    );
+    listener.set_recorded_other_pursuits(kept(&[]));
+    listener.advance_pursuit(2_450).unwrap();
+    assert_eq!(
+        listener.pursuit_despawnable_cops(&far, &[[0.; 3]]),
+        BTreeSet::from([cops[1]])
+    );
+    sighting(&mut listener, 2_500, cops[1], pursued);
+    listener.advance_pursuit(2_550).unwrap();
+    assert_eq!(
+        session(&listener).chasing(),
+        &BTreeSet::from([cops[0], cops[1]])
+    );
+    assert_eq!(holds(&listener, cops[1]), 1);
+    // Another racer's new pursuit takes it from this one.
+    listener.set_recorded_other_pursuits(held(cops[1]));
+    listener.advance_pursuit(3_000).unwrap();
+    assert_eq!(session(&listener).chasing(), &BTreeSet::from([cops[0]]));
+    assert!(session(&listener).left().contains(&cops[1]));
+    assert!(!listener.pursuit.chasers.contains_key(&cops[1]));
+    assert_eq!(holds(&listener, cops[1]), 1);
+    assert!(
+        listener
+            .pursuit_despawnable_cops(&[(cops[1], [9_000., 0., 9_000.])], &[[0.; 3]])
+            .is_empty()
+    );
+    // Its later sighting does not bring it back while it is held.
+    sighting(&mut listener, 3_100, cops[1], pursued);
+    listener.advance_pursuit(3_150).unwrap();
+    assert_eq!(session(&listener).chasing(), &BTreeSet::from([cops[0]]));
+    assert_eq!(
+        listener.other_pursuits_tally().unwrap(),
+        crate::pursuit::others::Tally {
+            taken: 2,
+            left_own_pursuit: 1,
+            sightings_not_joined: 2,
+            released: 1,
+            gone_while_held: 0,
+            held: 1,
+            kept: 1,
+            kept_ended: 1,
+            keeping: 0,
+        }
+    );
+}
+
+/// Without the recorded input (every start of the server itself) no other
+/// pursuit is consulted: no tally exists and a sighting joins as before.
+// Spec: PUR-COP-FINE-001 (partly: only that the second cop's sighting joins)
+#[test]
+fn without_the_recorded_input_no_other_pursuit_is_consulted() {
+    let (mut listener, _, pursued, cops) = hosted(3);
+    trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 14);
+    listener.advance_pursuit(1_050).unwrap();
+    assert!(listener.other_pursuits_tally().is_none());
+    sighting(&mut listener, 2_000, cops[1], pursued);
+    listener.advance_pursuit(2_050).unwrap();
+    assert_eq!(
+        session(&listener).chasing(),
+        &BTreeSet::from([cops[0], cops[1]])
+    );
+    assert_eq!(listener.pursuit_cop_entry(cops[1]).unwrap().holds, 1);
+    assert!(listener.other_pursuits_tally().is_none());
+}

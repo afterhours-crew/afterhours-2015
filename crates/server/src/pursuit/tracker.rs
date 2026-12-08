@@ -462,6 +462,9 @@ pub struct Tracker {
     /// The cops whose startPursuit refuses this racer now: the dispatch
     /// manager's soft-chasing cops that do not face it ([`Self::set_refusing`]).
     refusing: BTreeSet<u16>,
+    /// The cops another racer's pursuit holds now
+    /// ([`Self::set_held_elsewhere`]); empty unless a replay supplies them.
+    elsewhere: BTreeSet<u16>,
     now: f64,
 }
 
@@ -481,6 +484,7 @@ impl Tracker {
             last: BTreeMap::new(),
             fine_clock: None,
             refusing: BTreeSet::new(),
+            elsewhere: BTreeSet::new(),
             now: f64::NEG_INFINITY,
         }
     }
@@ -507,6 +511,12 @@ impl Tracker {
     /// ([`super::dispatch`] S3).
     pub fn set_refusing(&mut self, cops: BTreeSet<u16>) {
         self.refusing = cops;
+    }
+    /// The cops another racer's pursuit holds until the next call
+    /// ([`super::others`], RECORDED INPUT of a replay; this server's own
+    /// starts never call it, so the set stays empty).
+    pub fn set_held_elsewhere(&mut self, cops: BTreeSet<u16>) {
+        self.elsewhere = cops;
     }
     /// The plb lives (before or during a pursuit).
     pub fn plb(&self) -> bool {
@@ -587,6 +597,14 @@ impl Tracker {
             // (0x1446358c1-0x1446359c3): a soft-chasing cop that does not
             // face the racer returns before the join at 0x144635dcd.
             if self.refusing.contains(&cop) {
+                return Vec::new();
+            }
+            // After the facing check startPursuit looks up the mode holding
+            // the racer (0x144635a1a) and the mode holding the cop
+            // (0x144635b9c): with both present it returns without joining
+            // (0x144635bb2-0x144635bb5; OBSERVED drag ep4 row 117445, the
+            // report [7564, 401] while racer 108's pursuit holds 7564).
+            if self.elsewhere.contains(&cop) {
                 return Vec::new();
             }
             return vec![Event::Join(cop)];

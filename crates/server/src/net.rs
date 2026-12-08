@@ -1445,6 +1445,19 @@ pub trait WorldIo: Send {
     fn recorded_rival_cars(&mut self) -> Option<Vec<crate::rival_content::recorded::Car>> {
         None
     }
+    /// RECORDED INPUT for the reference replay (`pursuit::others`): the
+    /// cops other racers' pursuits hold on a recording's host at this
+    /// moment. `None`, the live socket's answer, is no recorded input at
+    /// all.
+    fn recorded_other_pursuits(&mut self) -> Option<crate::pursuit::others::Input> {
+        None
+    }
+    /// The world loop's own count of what it did with
+    /// [`Self::recorded_other_pursuits`], handed back each pass in which
+    /// that input was given.
+    fn other_pursuits_account(&mut self, tally: crate::pursuit::others::Tally) {
+        let _ = tally;
+    }
     /// The next input. `items_working` is true while inventory work is in
     /// flight; a deterministic source waits for it before moving on. The loop
     /// races this against inventory completions, so it must be cancel safe:
@@ -1805,6 +1818,12 @@ pub async fn run_world<I: WorldIo>(
         let working = items.working();
         if let Some(cars) = io.recorded_rival_cars() {
             listener.set_recorded_rivals(cars);
+        }
+        if let Some(held) = io.recorded_other_pursuits() {
+            listener.set_recorded_other_pursuits(held);
+        }
+        if let Some(tally) = listener.other_pursuits_tally() {
+            io.other_pursuits_account(tally);
         }
         let output = tokio::select! {
             success = items.completed(&mut listener), if working => {
