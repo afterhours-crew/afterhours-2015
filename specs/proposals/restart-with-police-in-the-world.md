@@ -28,18 +28,31 @@ the teleport (`net::players::events::restart::clear_world_ai`), and holds only t
     #   world AI leaves queued after the teleport ... calls=32` (two calls more than two Leaves
     #   for each of the 15 cleared cars; 28 calls for 14 cars and no refusal on the build of 4
     #   December, which hosted no police). Official: a removed cop's police-list removal is sent
-    #   in the frame that deletes its car, its participant alive (drag ep4 rows 77792-77796,
-    #   PUR-DSP-GONE-006); every non-local vehicle is deleted within one host frame of a Restart
-    #   choice (appendix 48 R7, 5 of 5 Restarts) and only the state Leave and the reset-volume
-    #   leave name deleted participants after the teleport (E994 run-02 rows 7203, 7208).
-    #   TRACED - the client takes the police-list removal without the cop's car or actor: the call
-    #   is ParticipantRemoved of the police list's state entity (handler 0x144014940, registered
-    #   as method 1 at 0x1440152b0; the class and the listings are under "What the client does
-    #   with the removal" below); it only takes the participant out of the state's set and the
-    #   state off the participant's own list, and is skipped altogether for a null participant
-    #   (0x144722689). OBSERVED - the official host sends the removal after the cop's car, actor
-    #   and participant are deleted (E1026 rows 47515, 47900, 47910; Manu rows 16757, 16859,
-    #   16863) and with a null cop in 172 of 431 removals.
+    #   in the frame that deletes its actor and goal, its participant alive, and its car is
+    #   deleted one frame later (drag ep4 row 77792: the call `[252, 4046]` with the deletion of
+    #   actor 4054 and goal 6536; row 77796: car 6059; PUR-DSP-GONE-006); every non-local vehicle
+    #   is deleted within one host frame of a Restart choice (appendix 48 R7, 5 of 5 Restarts)
+    #   and only the state Leave and the reset-volume leave name deleted participants after the
+    #   teleport (E994 run-02 rows 7203, 7208).
+    #   TRACED - the handler of the police-list removal reads neither the cop's car nor its
+    #   actor; the trace covers that handler only. The call is ParticipantRemoved of the police
+    #   list's state entity (handler 0x144014940, registered as method 1 at 0x1440152b0; the
+    #   class and the listings are under "What the client does with the removal" below); it takes
+    #   the participant out of the state's set and the state off the participant's own list, is
+    #   skipped altogether for a null participant (0x144722689), and hands the state and the
+    #   participant to every listener of the state (state+0x1b0, 0x1440149bf). NOT TRACED - those
+    #   listeners; that the client as a whole takes the removal with the car gone therefore
+    #   rests on the official rows, not on the trace.
+    #   OBSERVED - the official host sends the removal after the car is deleted and with the
+    #   participant not deleted before the call's row: E1026 participant 2560 (car 3473 deleted
+    #   row 36305, removal `[222, 2560]` in row 41643 with the deletion of 2560 and its actor
+    #   2561), E1026 1218 (car 1595 row 15235, removal and participant deletion row 15658),
+    #   E1026 26 (actor 62 row 9979, car 984 row 9987, removal row 9993, participant deleted row
+    #   10812), Manu 37 (actor 69 row 13933, car 1330 row 13939, removal `[198, 37]` row 13945,
+    #   participant deleted row 15238). In E1026 3104 (rows 47515, 47900, 47910) and Manu 62
+    #   (rows 16757, 16859, 16863) the participant is deleted before the call, so by the trace
+    #   the client skips the handler: those rows show a no-op. 172 of 431 removals carry a null
+    #   reference.
     #   INFERRED - that a police car in the world at a Restart follows both rules; no official
     #   Restart with a police car in the world is decoded, so the frame of the police-list removal
     #   relative to the choice is not known.
@@ -67,7 +80,11 @@ the teleport (`net::players::events::restart::clear_world_ai`), and holds only t
 
 At a Restart the server deletes the cop's car, actor and goals in the choice frame and sends the
 police-list removal a few frames later, in one entry with the deletion of the cop's participant.
-The question was whether the client needs the car when the removal arrives. It does not.
+The question was whether the client needs the car when the removal arrives. The handler of the
+call does not (TRACED below). The handler passes the participant on to the state's listeners,
+which are NOT TRACED, so the trace alone does not answer the question for the client as a
+whole. The answer rests on the official rows below: the official host sends the same call with
+the car already deleted.
 
 TRACED in the flat client image (virtual addresses; listings in the research workspace,
 `cache/scratch/post-prologue/lane-rst/open/trace`):
@@ -78,12 +95,15 @@ TRACED in the flat client image (virtual addresses; listings in the research wor
   game). The live state of every participant, STARTUP selector 1, is the same family
   (`ParticipantStateEntityData`, serializer 2).
 - `ClientSimpleGameModeStateEntity` (type name 0x14214e160, class info 0x14300e970, vtable
-  0x14214efa8 installed at 0x144045b55 after the base constructor 0x1440111e0) keeps the network
-  interface of `ClientParticipantStateEntity` (interface vtable 0x14214ef20, slot 3 =
-  0x1440152b0). That init registers the handlers of the host's two calls: `ParticipantAdded`
-  0x144014730 as method 0 (0x144015393) and `ParticipantRemoved` 0x144014940 as method 1
-  (0x1440153e6). The host side names them `ParticipantStateEntity::ParticipantAdded` and
-  `::ParticipantRemoved` (0x14402881f, 0x144028834).
+  0x14214efa8 installed at 0x144045b55 after the base constructor 0x1440111e0) installs its own
+  network interface table 0x14214ef20 at `+0x30` (0x144045b5f to 0x144045b66). The table of the
+  base `ClientParticipantStateEntity` is 0x142145348 (installed by the base constructor at
+  0x1440111f9 to 0x144011200 in the reviewer's reading; that listing was not opened for this
+  correction). Slot 3 of both is the same init, 0x1440152b0 (at 0x14214ef38 and 0x142145360).
+  That init registers the handlers of the host's two calls: `ParticipantAdded` 0x144014730 as
+  method 0 (0x144015393) and `ParticipantRemoved` 0x144014940 as method 1 (0x1440153e6). The
+  host side names them `ParticipantStateEntity::ParticipantAdded` and `::ParticipantRemoved`
+  (0x14402881f, 0x144028834).
 - The call's delegate (vtable 0x142202330, invoke 0x144722650) resolves the call's reference and
   does not call the handler when it resolves to null (0x144722689 to 0x14472268c).
 - `ParticipantRemoved` 0x144014940: returns for a null participant; erases the participant from
@@ -91,21 +111,61 @@ TRACED in the flat client image (virtual addresses; listings in the research wor
   takes the state off the participant's own list (`participant+0x1e8`, 0x14401498a, helper
   0x144015630), calls the class's virtual slot 0xc8, which is the empty stub 0x143293240 for
   `ClientSimpleGameModeStateEntity` (vtable slot at 0x14214f070), and calls each listener of the
-  state with the state and the participant (`state+0x1b0`, 0x1440149bf, helper 0x1444b3500).
-  Nothing in it reads the participant's vehicle or actor.
+  state with the state and the participant (`state+0x1b0`, 0x1440149bf, helper 0x1444b3500,
+  which calls slot 1 of each listener at 0x1444b3548).
+  Nothing in the handler itself reads the participant's vehicle or actor. What the listeners
+  read is not traced.
 
-OBSERVED in the six decoded official captures (431 removals; `removal_order2.py` and
-`order2-*.txt` beside the listings): 172 removals carry a null cop reference; in E1026 cop
-3104's car 4072 is deleted at row 47515 (912.393 s), its participant and actor 3105 at row 47900
-(919.795 s) and the removal `[222, 3104]` follows at row 47910 (919.994 s); in Manu cop 62's car
-1774 goes at row 16757, participant and actor at row 16859, the removal at row 16863. The
-ordinary removal the server models on (drag ep4 cop 4046) sends the call in the frame that
-deletes the cop's actor and goal (row 77792) and deletes the car one frame later (row 77796), the
-participant much later (row 146013). So an official removal after the car's deletion exists, and
-the order of call, car and participant is not fixed officially.
+OBSERVED in the six decoded official captures (431 removals, 172 of them with a null second
+reference; `removal_order2.py` and `order2-*.txt` beside the listings; rows opened again on
+8 December in the decoded `rows.jsonl` of each capture). The rows are of three kinds.
+
+Rows where the car is already deleted and the participant is not deleted before the call's row.
+These are the rows of the Restart's shape, where the handler can run with the car gone:
+
+| capture, participant | added to the list | car deleted | actor deleted | removal | participant deleted |
+|---|---|---|---|---|---|
+| E1026 2560 | `[222, 2560]` row 24812 | 3473, row 36305 (699.793 s) | 2561, row 41643 | `[222, 2560]` row 41643 (802.396 s) | row 41643, the removal's row |
+| E1026 1218 | `[222, 1218]` row 10840 | 1595, row 15235 | not read | `[222, 1218]` row 15658 | row 15658, the removal's row |
+| E1026 26 | no add decoded | 984, row 9987 | 62, row 9979 | `[222, 26]` row 9993 | row 10812 |
+| Manu 37 | no add decoded | 1330, row 13939 | 69, row 13933 | `[198, 37]` row 13945 | row 15238 |
+
+What each shows: for 2560 and 1218 the host sends the removal of a listed participant 102.6 s (2560)
+and 7.8 s (1218) after its car went, in one row with the participant's deletion, which is the shape
+the server sends at a Restart (removal and participant deletion in one entry). For 26 and 37 the
+participant lives long after the call; its actor is deleted 14 rows (26) and 12 rows (37) before the
+call and its car 6 rows before it. In which order the client applies a call and a deletion that
+share a row was not read from these rows. Participants 26 and 37 are created at world start (rows
+1040 and 1051) and no add of them to the list is decoded; that such members reach the client's set
+in the state's creation stream is the reviewer's reading, INFERRED from the init's loop over a count
+that calls `ParticipantAdded` (0x14401531c to 0x144015341), not traced further. If they are no
+members on the client, the handler returns after the erase for them, also without reading a car.
+
+Rows where the participant is deleted BEFORE the call. E1026 participant 3104: car 4072 deleted
+at row 47515 (912.393 s), participant 3104 and actor 3105 at row 47900 (919.795 s), the removal
+`[222, 3104]` at row 47910 (919.994 s). Manu participant 62: car 1774 at row 16757, participant
+62 and actor 74 at row 16859, the removal `[198, 62]` at row 16863. By the trace the client
+resolves the deleted participant to null and skips the handler (0x144722689 test, 0x14472268c
+je). These rows show a no-op on the client, not a handler running without a car. An earlier
+version of this file cited them for the second.
+
+The ordinary removal the server models on (drag ep4 cop 4046): the call `[252, 4046]` goes in
+the frame that deletes the cop's actor 4054 and goal 6536 (row 77792), the car 6059 is deleted
+one frame later (row 77796), the participant much later (row 146013).
+
+So an official removal after the car's deletion exists, and the order of call, car and
+participant is not fixed officially.
+
+"Cop" is not established for every participant named here. 3104, 2560 and 1218 are added to
+the police list by a decoded call. For Manu 62 (created at row 1069, world start, with a named
+identity), E1026 26 and Manu 37 no add is decoded: 77 of the 431 removals name a participant
+created at world start with no decoded add (8, 13, 17, 15, 16 and 8 in the six captures; the
+reviewer's script `members.py`, run again for this correction). That these are police cars and
+not other AI participants on that list is not shown.
 
 NOT TRACED: which entities listen to the police list's state on the client (the listener list at
-`state+0x1b0`), and so what a listener does with the participant it is handed.
+`state+0x1b0`), and so what a listener does with the participant it is handed. The TRACED
+statements above cover the handler 0x144014940 only.
 
 ## Not covered
 

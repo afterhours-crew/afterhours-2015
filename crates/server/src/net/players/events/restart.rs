@@ -674,31 +674,49 @@ impl Cleared {
 /// won-restart-007, 8 December).
 ///
 /// The removal so reaches the client a few frames after the cop's car,
-/// actor and goals are deleted. The client does not need them for it.
-/// TRACED (flat client image, virtual addresses): Cops selector 12 is the
-/// sub-level's serializer 13, the cops instance prefab's
-/// SimpleGameModeStateEntity (installed scene bindings). Its client class
-/// (vtable 0x14214efa8, installed at 0x144045b55) keeps the network
-/// interface of its base ClientParticipantStateEntity, whose init
-/// 0x1440152b0 registers ParticipantAdded 0x144014730 as method 0 and
-/// ParticipantRemoved 0x144014940 as method 1. The call's delegate
-/// (0x144722650) resolves the reference and skips the handler when it is
-/// null (0x144722689). The handler returns for a null participant, erases
-/// the participant from the state's own set (state+0x178, 0x14401496a),
-/// stops there when it was no member, else takes the state off the
-/// participant's own list (participant+0x1e8, 0x14401498a), calls virtual
-/// slot 0xc8, the empty stub 0x143293240 for this class, and tells the
-/// state's listeners (state+0x1b0, 0x1440149bf). Nothing in it reaches the
-/// participant's vehicle or actor. NOT TRACED: which entities listen to
-/// the Cops sub-level's state.
-/// OBSERVED: the official host sends this removal long after the cop's car
-/// is gone, and after its actor and participant are deleted (E1026 cop
-/// 3104: car 4072 deleted at row 47515, participant and actor 3105 at row
-/// 47900, removal `[222, 3104]` at row 47910; Manu cop 62: rows 16757,
-/// 16859, 16863), and with a null cop reference in 172 of the 431 removals
-/// of the six decoded captures. Other removals go in the frame that
-/// deletes the cop's actor, one frame before its car (drag ep4 rows 77792
-/// and 77796).
+/// actor and goals are deleted. The handler of the call does not need
+/// them. The handler also calls the state's listeners, which are not
+/// traced, so that the client as a whole takes the call with the car gone
+/// rests on the official rows below, not on the trace.
+/// TRACED (flat client image, virtual addresses; the handler only): Cops
+/// selector 12 is the sub-level's serializer 13, the cops instance
+/// prefab's SimpleGameModeStateEntity (installed scene bindings). Its
+/// client class (vtable 0x14214efa8, installed at 0x144045b55) installs
+/// its own network interface table 0x14214ef20 at +0x30 (0x144045b5f to
+/// 0x144045b66); the table of its base ClientParticipantStateEntity is
+/// 0x142145348. Slot 3 of both is the init 0x1440152b0, which registers
+/// ParticipantAdded 0x144014730 as method 0 and ParticipantRemoved
+/// 0x144014940 as method 1. The call's delegate (0x144722650) resolves
+/// the reference and skips the handler when it is null (0x144722689).
+/// The handler returns for a null participant, erases the participant
+/// from the state's own set (state+0x178, 0x14401496a), stops there when
+/// it was no member, else takes the state off the participant's own list
+/// (participant+0x1e8, 0x14401498a), calls virtual slot 0xc8, the empty
+/// stub 0x143293240 for this class, and hands the state and the
+/// participant to each of the state's listeners (state+0x1b0,
+/// 0x1440149bf). Nothing in the handler itself reaches the participant's
+/// vehicle or actor. NOT TRACED: which entities listen to the Cops
+/// sub-level's state, and what they read of the participant.
+/// OBSERVED: the official host sends this removal after the car is gone,
+/// with the participant not deleted before the call's row. E1026
+/// participant 2560: added `[222, 2560]` at row 24812, car 3473 deleted
+/// at row 36305, removal `[222, 2560]` in row 41643 together with the
+/// deletion of 2560 and its actor 2561. E1026 1218: added at row 10840,
+/// car 1595 deleted at row 15235, removal and participant deletion in
+/// row 15658. E1026 26: actor 62 deleted at row 9979, car 984 at row
+/// 9987, removal `[222, 26]` at row 9993, participant deleted at row
+/// 10812. Manu 37: actor 69 at row 13933, car 1330 at row 13939, removal
+/// `[198, 37]` at row 13945, participant deleted at row 15238. No add of
+/// 26 or 37 is decoded (both are created at world start), so that they
+/// are police cars and members of the client's set is not shown.
+/// In E1026 3104 (car 4072 deleted at row 47515, participant and actor
+/// 3105 at row 47900, removal `[222, 3104]` at row 47910) and Manu 62
+/// (rows 16757, 16859, 16863) the participant is deleted before the
+/// call: by the delegate's null check the client skips the handler, so
+/// those rows show a no-op. 172 of the 431 removals of the six decoded
+/// captures carry a null reference. Other removals go in the frame that
+/// deletes the cop's actor and goal, one frame before its car (drag ep4
+/// rows 77792 and 77796).
 /// INFERRED: the frame of the removal at an official Restart; no official
 /// Restart with a cop in the world is decoded.
 ///
