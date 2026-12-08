@@ -562,7 +562,8 @@ impl Manager {
         })
     }
     /// RECORDED INPUT of a replay ([`recorded::Standing`]): the official
-    /// host deployed this roadblock for another racer of its session. The
+    /// host's rows show this roadblock deployed with no fine on the pursued
+    /// racer (for whom is not known, see [`recorded`]). The
     /// entry goes to state 2 with no record fined, is not rolled, and stays
     /// until [`Self::release`] whatever this session's records do; the
     /// smash check sees it as any deployed entry. No caller without
