@@ -1,0 +1,78 @@
+# A replay of a recorded drive may be given the roaming rival cars the official host held
+
+Proposed for the owner's review. No spec file is edited by this proposal. It asks for a new rule beside `specs/rivals/roaming-rivals.feature`, `specs/rivals/hand-over-and-map-dots.feature` and `specs/police/police-patrol-and-dispatch.feature`, and it changes nothing those files say about a server that is played on.
+
+The first form of this input (a held car from its creation row to its deletion row, server commits `9040990a`, `14c024b4`, `183801b5`) was built on 2026-12-08 without a proposal, because no client can reach it. This file states that rule and the two additions of the same day: the recorded creation position for a racer that already has a car, and the car's recorded samples.
+
+## Why
+
+Which roaming racers the official host had active, where their cars were created and how those cars moved depended on things a replay of one recorded driver does not have: the racers the host had activated before that driver joined, the other players of the session, and the host's own random draws. A recorded driver's game asked officers to tail such cars (Cops selector 11 method 0). Whether the tail lasts, and whether the officer's next report of the pursued driver joins the pursuit, depends on where the racer's car is (the dispatch rules S2 to S4 of `crates/server/src/pursuit/dispatch.rs`).
+
+OBSERVED in Outlaw 01's final chase (`won-outlaw-01-stage`, drag ep4): without the input this server's own car of the racer stood 800.283 m from the officer's stand-in, the 800 m rule ended the tail, and the officer's next report joined the pursuit. The official host never added that officer: 18 joins and leaves against 17.
+
+A decision was made on 2026-12-08 to give such data to the replay as recorded input, labelled as such, taken from named capture rows, never invented and never tuned.
+
+## Proposed rule
+
+1. A server that is started to be played on never reads recorded rival cars. Nothing a game client sends, and no start option or configuration file, can supply them. Its roaming racers are activated, given cars and retired exactly as the rivals specs say.
+2. Only a program that drives the server's world loop itself (the replay harness) can supply them: at every pass, the cars the recording's host holds at that recorded moment, each with the racer's actor words, the recorded creation position and, where the recording holds the car's motion, the car's newest recorded sample (position, orientation, velocity, angular velocity).
+3. While a car is supplied:
+   - its racer is active with the recorded persona, outside the chosen racer count, and is neither retired nor handed back;
+   - the car is created at the recorded creation position by the ordinary hand-over; a racer that was not active is activated there; a racer that was active continues from there; a car that racer already had is handed back first and the new one is created on the next world tick, because the recording's row is the creation of a car; when no road is near the recorded position, a racer the server already had stays as it was;
+   - when a sample is supplied, the car's state on the server is that sample: it is written at every world tick, after the rival stage and before the scoring, event and pursuit stages read the car, over whatever the client reported for the car since the tick before. Nothing is sent for the write.
+4. When the car is no longer supplied (the recorded deletion row), the car is removed and nothing is created for the racer on that tick, so a cop's tail on it ends by the ordinary rule (its racer has no car). A racer the server activated for the car is retired once no chase preserves it. A racer the server already had is under the ordinary rules again from the next tick.
+5. The dispatch rules, the join rule and every pursuit rule are unchanged.
+6. The server itself counts, per supplied car: the roster racer, whether it activated or moved the racer, the racer's participant and car, the world ticks in which it wrote a supplied sample and the ticks in which it was given one and had no car to write to. The harness puts those counts in its report.
+7. A car whose actor words name no single installed racer holds nothing and is reported back as unknown.
+
+## Proposed scenarios
+
+    Scenario: A recorded car is created where the recording's host created it
+      Given a roster racer that is not active and has a road at 600 m east of every player
+      And the replay supplies a car of that racer with that creation position
+      When the next world ticks run
+      Then the racer is active and has one car within 1 m of that position
+      And the chosen racer count is unchanged for the other racers
+
+    Scenario: A racer that already has a car gets the recorded car instead
+      Given an active roster racer with a car of its own 300 m from the recorded creation position
+      And the replay supplies a car of that racer
+      When the next three world ticks run
+      Then the car it had is removed and one new car is handed over within 1 m of the recorded position
+      And the racer keeps its participant
+
+    Scenario: A held car follows its recorded samples
+      Given a car held for a recording
+      And the client reported that car 900 m from a cop that tails it
+      When the replay supplies a sample 100 m from the cop and a world tick runs
+      Then the car's position, orientation and velocity on the server are the sample's
+      And the cop's tail is not released
+      And the server counts one more written sample for the car
+
+    Scenario: The tail on a recorded car ends at its recorded deletion
+      Given a car held for a recording and a cop tailing its racer
+      When the replay stops supplying the car and a world tick runs
+      Then the car is removed and no car is created for the racer on that tick
+      And the cop's tail is released because its racer has no car
+
+    Scenario: A server that is played on has no recorded rival cars
+      Given a server started from its own command line
+      Then its roaming racers follow the rivals specs whatever a client sends
+
+## Evidence
+
+OBSERVED, capture `Outlaw missions & Drag races.ahcap` (mode 6328 created at 1465.094 s; times `+N` are seconds from that):
+
+- Vehicle 6799: created in host row 141277 (+1281.106) with its sub-level 6802, both new objects of that row, at `[-2321.40625, 142.65625, 3275.71875]` (the row's packed origin plus the car's packed position); deleted in host row 143776 (+1327.509). The recording client's own samples of the car: 530 rows, 141283 to 143774 of the raw pose extract (`police-r7-trace/poses/raw/drag/raw-poses.tsv`, `src=client`), 56 to 111 ms apart.
+- Vehicle 1213: created in host row 97125 (+438.798) at `[2420.8125, 107.65625, 1956.3125]`, deleted in host row 97683 (+449.797); 164 client rows, 97131 to 97679, 23 to 78 ms apart.
+- The recording client asks officer 5147 to tail vehicle 6799 at +1291.534, +1296.711 and +1310.101 and reports the pursued driver eleven times from +1298.002 to +1306.006 (order fixture `pursuit-order-drag-ep4-escape.json`). The official host adds 5147 to no pursuit.
+- On the officer's own client samples (pose folder `poses-r14f1/drag-ep4.tsv`) and the car's 530 samples, officer and car are 29.1 to 186.2 m apart on 50 ms ticks from the first request to the deletion row.
+
+RUN, server test `pursuit::tracker::chase_fixtures::drag_ep4_the_tail_on_car_6799_lasts_to_its_recorded_deletion_and_joins_nothing` (the dispatch rules and the tracker's join on those official rows):
+
+- with the car at its recorded samples: one grant at +1291.534, eleven reports refused (the pursued driver is behind the cop), release on the tick at +1327.550, the first after the deletion row, no join;
+- with the car where this server's own population had it (`[-2542.89, 149.02, 3094.52]`): release at 800.283 m on the tick at +1305.250, and the reports at +1305.208 and +1306.006 join. The stage case's own log line of 2026-12-08 reads the same operands: `distance=Some(800.283) now_ms=1411850`, the mode created at world 106.600 s.
+
+NOT OBSERVED: the official host's goal rows for officer 5147 after the tail (the decode loses host ghost sections after capture row 139888), so that the official host released the tail at row 143776 follows from the traced rule S4, not from a row. What the official host did with the racer after the deletion row is not read; the last client sample of 6799 (row 143774) has zero velocity after 95.8 m/s in the sample before.
+
+CONSTRUCTED, and labelled so in the input file and the report: the lifetime of a racer the server activates for a recorded car; the car's road placement, heading and speed between its creation row and its first sample (103 ms for 6799, 113 ms for 1213); a sample standing until the next one; the racer's return to the server's own rules one tick after the deletion.
