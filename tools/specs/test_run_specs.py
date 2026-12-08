@@ -76,6 +76,26 @@ class RunSpecsTest(unittest.TestCase):
                 self.assertIn("NOT RUN  GAR-PRT-006", self.report(started + f"\n{marker}\n" + tail)[1])
         self.assertIn("NOT RUN  GAR-PRT-006", self.report(started + "\nunrelated output\nok\n")[1])
 
+    def test_a_complete_log_reports_without_starting_cargo(self):
+        temp = TemporaryDirectory(dir=Path(__file__).parent)
+        self.addCleanup(temp.cleanup)
+        log = Path(temp.name) / "tests-output.log"
+        by_file = {"garage.feature": ["GAR-PRT-006", "GAR-PRT-008"]}
+        names = {"executes_gar_prt_006", "executes_gar_prt_008"}
+        both = ("     Running crates/services/nfs_services (target/debug/deps/nfs_services-0)\n"
+                "test garage::unrelated_rule ... ok\ntest purchase::executes_gar_prt_006 ... ok\n")
+        for second, expected in [("ok", "PASS"), ("FAILED", "FAIL"), (None, "NOT RUN"),
+                                 ("ignored, requires AFTERHOURS_GAME_DIR", "NOT RUN")]:
+            log.write_text(both + (f"test purchase::executes_gar_prt_008 ... {second}\n" if second else ""))
+            report, errors = StringIO(), StringIO()
+            with (patch("run_specs.subprocess.run") as run, redirect_stdout(report), redirect_stderr(errors),
+                  patch("run_specs.declared_bindings", return_value=names)):
+                code = run_specs.execute(Path.cwd(), by_file, [], results=log)
+            run.assert_not_called()
+            self.assertEqual(code, int(expected != "PASS"))
+            self.assertIn(f"{expected:<8} GAR-PRT-008", report.getvalue())
+            self.assertEqual(errors.getvalue(), "")
+
     def test_external_outline_runs_once_per_row_and_without_an_adapter_stays_unverified(self):
         root = run_specs.review.ROOT
         spec = "specs/story/amy-opening-races.feature"

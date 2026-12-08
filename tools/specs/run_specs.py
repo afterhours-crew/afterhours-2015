@@ -123,7 +123,9 @@ def audit(root, by_file, *, check_index=False):
     return int(bool(issues))
 
 
-def execute(root, by_file, cargo_args, replay_adapter=None, desktop_adapter=None):
+def execute(root, by_file, cargo_args, replay_adapter=None, desktop_adapter=None, results=None):
+    """Report each selected scenario. With `results`, read the libtest output of a run that
+    already executed every test (ignored ones included) instead of starting Cargo again."""
     selected = [sid for ids in by_file.values() for sid in ids]
     declared = declared_bindings(root)
     names = {}
@@ -136,7 +138,9 @@ def execute(root, by_file, cargo_args, replay_adapter=None, desktop_adapter=None
     outcomes = {}
     issues = []
     result = subprocess.CompletedProcess([], 0, stdout="")
-    if names:
+    if names and results is not None:
+        result.stdout = Path(results).read_text(encoding="utf-8", errors="replace")
+    elif names:
         cmd = ["cargo", "test", "--offline", "--locked", "--workspace", "--lib", "--tests",
                "--no-fail-fast", *cargo_args, "--", "--include-ignored", "--format=pretty", *names]
         result = subprocess.run(cmd, cwd=root, env={**os.environ, "CARGO_TERM_COLOR": "never"},
@@ -149,7 +153,9 @@ def execute(root, by_file, cargo_args, replay_adapter=None, desktop_adapter=None
     for match in re.finditer(result_line, result.stdout, re.M):
         leaf = match[1].rsplit("::", 1)[-1]
         if leaf not in names:
-            issues.append(f"Unexpected test matching a scenario filter: {match[1]}")
+            # A whole-workspace log holds every test; a filtered Cargo run must match bindings only.
+            if results is None:
+                issues.append(f"Unexpected test matching a scenario filter: {match[1]}")
             continue
         if leaf in observed:
             issues.append(f"{names[leaf]} has more than one test named {leaf}")
@@ -196,6 +202,11 @@ def main(argv):
                         help="Local desktop release test adapter executable")
     parser.add_argument("--check-bindings", action="store_true", help="Require a complete binding for each selected rule")
     parser.add_argument("--portable", action="store_true", help="Run the Rust scenarios that require no installed fixtures")
+    parser.add_argument("--results", type=Path,
+                        help="Report from this libtest log of a complete run made with --include-ignored; "
+                             "Cargo is not started again")
+    parser.add_argument("--without-adapters", action="store_true",
+                        help="Report the scenarios bound to Rust tests; count the replay and desktop scenarios as left out")
     split = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_intermixed_args(argv[:split])
     try:
@@ -208,7 +219,17 @@ def main(argv):
             if not by_file:
                 raise ValueError("No portable scenarios selected")
             print(f"Portable scenario selection: {sum(map(len, by_file.values()))} of {count}")
-        return execute(review.ROOT, by_file, argv[split + 1:], args.replay_adapter, args.desktop_adapter)
+        if args.without_adapters:
+            count = sum(map(len, by_file.values()))
+            by_file = {path: kept for path, ids in by_file.items()
+                       if (kept := [sid for sid in ids if sid not in EXTERNAL])}
+            if not by_file:
+                raise ValueError("No Rust scenarios selected")
+            kept = sum(map(len, by_file.values()))
+            print(f"Rust scenario selection: {kept} of {count}; "
+                  f"{count - kept} need the replay or desktop adapter and are left out")
+        return execute(review.ROOT, by_file, argv[split + 1:], args.replay_adapter, args.desktop_adapter,
+                       args.results)
     except (OSError, ValueError) as error:
         parser.exit(2, f"{error}\n")
 
