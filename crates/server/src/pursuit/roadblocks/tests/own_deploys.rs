@@ -7,7 +7,7 @@
 //! RoadblockDeploy (13) fine on the racer's tracker, as
 //! `(episode, decode row, seconds, district, wire selector)`. Drag ep4
 //! (outlaw-drag, mode 6328, racer 401): the 38 of the window's 102 state-2
-//! rows (the other 64 are other racers' deploys, no fine on ours); MRO ep3
+//! rows (the other 64 carry no fine on ours); MRO ep3
 //! (ref-mro, mode 5418, racer 377): all 11. Extracted by
 //! `lane-rblock/s` (`events.py` over `pursuit-tl-outlaw-drag.tsv` and
 //! `pursuit-tl-ref-mro.tsv`, the fine-13 rows joined to the state-2 rows

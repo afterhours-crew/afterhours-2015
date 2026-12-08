@@ -158,7 +158,7 @@ fn a_pursuit_without_recorded_decisions_runs_on_the_servers_own_roll() {
     assert!(!recorded.decides(), "past the input's end");
 }
 
-/// A roadblock the official host held deployed for another racer: state 2
+/// A standing row (deployed with no fine on the pursued racer): state 2
 /// at its recorded time with no fine and no draw, kept while this session's
 /// only record is beyond MaxDistanceToPlayer, smashed like any deployed
 /// Smashable, removed at its recorded removal; one still held when the
@@ -316,7 +316,7 @@ struct Official<'a> {
     created: f64,
     cooldowns: &'a [(f64, f64)],
     outcome: f64,
-    /// [`standing`]: the roadblocks held for other racers, and each own
+    /// [`standing`]: the state-2 rows with no fine on the racer, and each own
     /// deployment's next state row.
     standing: &'a [(f64, f64, usize, usize)],
     until: &'a [f64],
@@ -470,7 +470,7 @@ fn mro_ep3_deploys_and_smashes_from_the_recorded_decisions() {
 }
 
 /// Drag ep4 (Outlaw 01's final chase) with the official decisions and the
-/// roadblocks the official host held for other racers ([`standing`]) as
+/// official state-2 rows with no fine on the racer ([`standing`]) as
 /// RECORDED INPUT: the 38 official deployments for the racer and the four
 /// official smashes (pursuit-order fixture fine rows +729.799, +860.701,
 /// +924.403 and +1280.907 s), no other.
@@ -505,4 +505,94 @@ fn drag_ep4_deploys_and_smashes_from_the_recorded_decisions() {
     assert_eq!(official.len(), 38);
     let smash_rows = [729.799, 860.701, 924.403, 1280.907].map(|t| CREATED + t);
     assert_official(&result, &official, &smash_rows);
+}
+
+/// The world loop's own account ([`recorded::Ledger`]): one tally per
+/// pursuit the roadblock frame saw begin, in the order the input is matched
+/// by, counted from what was taken, held and released, not from the input.
+/// A pursuit that comes before the one the input was written for takes the
+/// input's first place, and the tallies show it.
+#[test]
+fn the_ledger_counts_what_each_pursuit_took() {
+    use crate::pursuit::roadblocks::recorded::Tally;
+    let input = Pursuit {
+        decisions: vec![
+            Decision {
+                at: 1.0,
+                until: 3.0,
+                district: 0,
+                serializer: 7,
+            },
+            decision(2.0, 8),
+        ],
+        standing: vec![
+            Standing {
+                from: 0.5,
+                to: 1.5,
+                district: 1,
+                serializer: 2,
+            },
+            Standing {
+                from: 9.0,
+                to: f64::INFINITY,
+                district: 1,
+                serializer: 3,
+            },
+        ],
+    };
+    let decisions = std::sync::Arc::new(Decisions::new(vec![None, Some(input)]).unwrap());
+    let ledger = decisions.ledger();
+    let mut recorded = Replay::new(decisions);
+    assert!(ledger.tallies().is_empty(), "no pursuit seen yet");
+    // The first pursuit has no rows: its tally says so.
+    recorded.follow(Some(4), 10.);
+    recorded.changes(10.);
+    recorded.follow(None, 20.);
+    // The second takes the input: one decision taken, held and released,
+    // one never offered; one standing row held and released, one not due.
+    recorded.follow(Some(5), 30.);
+    let candidate = Candidate {
+        now: 31.,
+        entry: 0,
+        district: 0,
+        serializer: 7,
+        kind: Kind::Smashable,
+        racer: 5,
+        heat: 10,
+        p: 1.,
+    };
+    assert_eq!(recorded.changes(30.75).len(), 1, "the standing row is held");
+    assert!(recorded.decide(&candidate, LEAD).is_some());
+    assert_eq!(ledger.tallies()[1].decisions_taken, 1);
+    assert!(!ledger.tallies()[1].ended);
+    recorded.changes(31.2);
+    recorded.changes(33.5);
+    let left = recorded.follow(None, 35.);
+    assert_eq!(left.len(), 1, "the decision never offered");
+    assert_eq!(
+        ledger.tallies(),
+        [
+            Tally {
+                pursuit: 0,
+                racer: 4,
+                recorded: false,
+                ended: true,
+                ..Tally::default()
+            },
+            Tally {
+                pursuit: 1,
+                racer: 5,
+                recorded: true,
+                ended: true,
+                decisions: 2,
+                decisions_taken: 1,
+                decisions_left: 1,
+                decisions_held: 1,
+                decisions_released: 1,
+                standing: 2,
+                standing_held: 1,
+                standing_released: 1,
+            },
+        ]
+    );
 }

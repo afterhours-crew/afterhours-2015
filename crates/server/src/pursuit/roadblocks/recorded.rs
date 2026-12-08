@@ -13,10 +13,14 @@
 //! population; no capture holds either. The decisions themselves are in the
 //! capture: the `D?_Cops` state-2 RPC rows that share their row with a
 //! RoadblockDeploy fine on the racer's tracker ([`Decision`]), and the
-//! other state-2 rows of the episode with each one's next state row, the
-//! roadblocks the official host held deployed for other racers of its
-//! session ([`Standing`]: the recorded driver smashed two of them in drag
-//! ep4). A replay of a recorded drive, whose driver steers through the
+//! other state-2 rows of the episode, which share their row with no fine
+//! on the racer, each with its next state row ([`Standing`]; OBSERVED rows:
+//! the recorded driver smashed two such roadblocks in drag ep4). For whom
+//! the official host deployed them is NOT KNOWN: another racer of its
+//! session, or the pursued racer again (a record is fined only for its
+//! first deployment of an entry, TRACED, so a re-deployment for the same
+//! racer is also a state-2 row with no fine; 26 of drag ep4's 64 are at
+//! sites with an earlier fined deployment in the episode). A replay of a recorded drive, whose driver steers through the
 //! roadblocks the official host had deployed, is given those rows.
 //!
 //! Who can supply it: only a program that embeds the server and builds its
@@ -37,8 +41,10 @@
 //! the fines and the smash check. How long a deployed roadblock stands is
 //! recorded too: the official host kept one while any racer's record was
 //! within MaxDistanceToPlayer and removed it once no player's car was
-//! within MinDistanceToPlayer, and the other racers and players of its
-//! session are in no capture (drag ep4: D2 selector 82, deployed for the
+//! within MinDistanceToPlayer, and which record or car kept each one
+//! standing is not established (the recorder's reports of other racers
+//! are partly in the captures and were not tested against these rows;
+//! drag ep4: D2 selector 82, deployed for the
 //! racer at +705.4 s, stood 273 s and was smashed by the recorded driver
 //! at +860.7 s; with this session's one record the manager's own removal
 //! takes it away long before). So a roadblock a decision deploys is held
@@ -58,9 +64,15 @@
 //! when the site is not offered then. A decision whose site is
 //! never offered is not taken ([`Replay::follow`] returns it when the
 //! pursuit ends); nothing is deployed without the manager's own check.
+//!
+//! What was taken is counted here, not by the program that gave the input:
+//! [`Decisions::ledger`] holds one [`Tally`] per pursuit the roadblock
+//! frame saw, in the order the input is matched by, so the embedding
+//! program's report can say which pursuit took which rows and a check can
+//! fail a run whose input was not taken in full.
 
 use super::Candidate;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Bound on the pursuits of one session's decisions.
 pub const MAX_PURSUITS: usize = 64;
@@ -84,8 +96,9 @@ pub struct Decision {
     pub serializer: usize,
 }
 
-/// A roadblock the official host held deployed for another racer of its
-/// session during the pursuit.
+/// A state-2 row of the pursuit's time that shares its row with no fine on
+/// the pursued racer (OBSERVED), with the site's next state row. For whom
+/// the official host deployed the roadblock is not known (module docs).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Standing {
     /// Seconds from the pursuit's creation to the state-2 row (zero for a
@@ -122,7 +135,67 @@ pub enum Error {
 /// creates them; `None` for a pursuit without recorded decisions, which
 /// runs on the server's own roll.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Decisions(Vec<Option<Pursuit>>);
+pub struct Decisions(Vec<Option<Pursuit>>, Ledger);
+
+/// The world loop's own account of one pursuit of the session: what the
+/// input held for it and what was done with it. Counted from the
+/// [`Replay`]'s state each frame, never from the input alone.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Tally {
+    /// The pursuit's place among the pursuits the roadblock frame saw
+    /// begin, from 0: the position [`Decisions`] is matched by.
+    pub pursuit: usize,
+    /// The pursued racer's participant.
+    pub racer: u16,
+    /// Whether the input holds rows for this place.
+    pub recorded: bool,
+    /// Whether the pursuit has ended (the counts are final).
+    pub ended: bool,
+    /// The decisions the input holds for it.
+    pub decisions: usize,
+    /// Decisions a scan took (a deployment for the racer).
+    pub decisions_taken: usize,
+    /// Decisions not taken (so far; at the end, never).
+    pub decisions_left: usize,
+    /// Taken decisions' roadblocks held, and of those released at their
+    /// recorded next state row.
+    pub decisions_held: usize,
+    pub decisions_released: usize,
+    /// The standing rows the input holds for it, those held, and of those
+    /// released at their recorded next state row.
+    pub standing: usize,
+    pub standing_held: usize,
+    pub standing_released: usize,
+}
+
+/// The session's [`Tally`] list, shared with the program that gave the
+/// input ([`Decisions::ledger`]). Equal to any other: it is an account,
+/// not part of the input.
+#[derive(Clone, Debug, Default)]
+pub struct Ledger(Arc<Mutex<Vec<Tally>>>);
+
+impl PartialEq for Ledger {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Ledger {
+    /// One tally per pursuit the roadblock frame saw, in order.
+    pub fn tallies(&self) -> Vec<Tally> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+    fn set(&self, tally: Tally) {
+        let mut list = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match list.iter_mut().find(|t| t.pursuit == tally.pursuit) {
+            Some(slot) => *slot = tally,
+            None => list.push(tally),
+        }
+    }
+}
 
 impl Decisions {
     pub fn new(pursuits: Vec<Option<Pursuit>>) -> Result<Self, Error> {
@@ -147,11 +220,15 @@ impl Decisions {
                 return Err(Error::Order);
             }
         }
-        Ok(Self(pursuits))
+        Ok(Self(pursuits, Ledger::default()))
     }
     /// The recorded rows of the session's `n`-th pursuit.
     pub fn pursuit(&self, n: usize) -> Option<&Pursuit> {
         self.0.get(n)?.as_ref()
+    }
+    /// The world loop's account of what it did with this input.
+    pub fn ledger(&self) -> Ledger {
+        self.1.clone()
     }
 }
 
@@ -177,6 +254,8 @@ const GONE: u8 = 3;
 struct Live {
     racer: u16,
     created: f64,
+    /// The pursuit's place among the session's pursuits.
+    index: usize,
     /// The pursuit's index in the session; `None` when it has no recorded
     /// decisions.
     recorded: Option<usize>,
@@ -213,6 +292,7 @@ impl Replay {
         if self.live.as_ref().map(|l| l.racer) == pursued {
             return left;
         }
+        self.note(true);
         if let Some(live) = self.live.take()
             && let Some(pursuit) = live.recorded.and_then(|n| self.decisions.pursuit(n))
         {
@@ -242,12 +322,35 @@ impl Replay {
             self.live = Some(Live {
                 racer,
                 created: now,
+                index: n,
                 recorded: pursuit.map(|_| n),
                 decisions: vec![WAITING; pursuit.map_or(0, |p| p.decisions.len())],
                 standing: vec![WAITING; pursuit.map_or(0, |p| p.standing.len())],
             });
+            self.note(false);
         }
         left
+    }
+    /// Write the live pursuit's [`Tally`] from its rows' places.
+    fn note(&self, ended: bool) {
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+        let count = |places: &[u8], of: &[u8]| places.iter().filter(|p| of.contains(p)).count();
+        self.decisions.1.set(Tally {
+            pursuit: live.index,
+            racer: live.racer,
+            recorded: live.recorded.is_some(),
+            ended,
+            decisions: live.decisions.len(),
+            decisions_taken: count(&live.decisions, &[TAKEN, HELD, GONE]),
+            decisions_left: count(&live.decisions, &[WAITING]),
+            decisions_held: count(&live.decisions, &[HELD, GONE]),
+            decisions_released: count(&live.decisions, &[GONE]),
+            standing: live.standing.len(),
+            standing_held: count(&live.standing, &[HELD, GONE]),
+            standing_released: count(&live.standing, &[GONE]),
+        });
     }
     /// The changes due this frame, before the manager's frame: the
     /// roadblocks an ended pursuit left held are freed; a roadblock a
@@ -295,6 +398,7 @@ impl Replay {
                 });
             }
         }
+        self.note(false);
         out
     }
     /// Whether the live pursuit's deployments come from recorded decisions.
@@ -319,6 +423,8 @@ impl Replay {
                 && d.at - lead <= at
         })?;
         live.decisions[due] = TAKEN;
-        Some((decisions[due], at))
+        let taken = (decisions[due], at);
+        self.note(false);
+        Some(taken)
     }
 }
