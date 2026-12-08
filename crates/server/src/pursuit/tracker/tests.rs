@@ -459,6 +459,106 @@ fn mro_ep3_from_zeros_opens_three_walks_late_and_each_update_left_moves_it_one_w
     assert_eq!((immediate.0, immediate.1), (436_732, Action::Speeding));
 }
 
+/// The racer's speed in mph from a recorded chassis velocity (m/s).
+fn recorded_mph(velocity: [f32; 3]) -> f32 {
+    velocity.iter().map(|v| v * v).sum::<f32>().sqrt() * road::METRES_PER_SECOND_TO_MPH
+}
+
+/// The Outlaw 02 roadblock pursuit again, on what the official host held
+/// before the recorded sighting reached it.
+///
+/// TRACED (flat client image): a racer's plb is created without a pursuit
+/// in one place only, the sighting handler 0x14462c2e0 at 0x14462c423
+/// (first entry of an empty seen list); the handler's one reference is the
+/// delegate the tracker registers for the Cops method 0 call at
+/// 0x1446320fa. The other creation, 0x144634def in 0x144634d70, is reached
+/// only from the pursuit's own creation (0x144601c89), and the pursuit
+/// start 0x144636b30 only from onActionDetected (0x144630351), which needs
+/// a seen cop. So the host's plb 5416 came from a sighting call.
+///
+/// OBSERVED (capture `manu, robyn, outlaw Easy career races.ahcap`, world
+/// decode rows): the recording client's sighting `[1106, 377]` is its
+/// sequence 1018 (row 127183, 2461.720 s), which also carries racer
+/// revision 436704; a client sequence `n` carries revision `n + 435686`
+/// here (1014: 436700, 1016: 436702, 1020: 436706, 1022: 436708). Host
+/// frame 24600 (rows 127186-127187, 2461.769 s, walk 436730) acknowledges
+/// 1016, relays racer revision 436702 and already holds plb 5416; the frame
+/// before it (row 127181, walk 436727) acknowledges 1014 and has no plb. So
+/// the plb was created on walk 436728, 436729 or 436730 by a sighting call
+/// that is NOT the recorded one, and no recording holds it. Who sent it is
+/// INFERRED: another connection's report of the same pair. A client does
+/// report a cop it does not simulate and a racer that is not its own
+/// (OBSERVED, outlaw drag capture row 117287, 2296.668 s: the recorder
+/// reports `[7564, 108]` while cop 7564's poses come from the host, rows
+/// 117281 and 117288). The client's side was traced from the cop dispatch
+/// manager's call into the client tracker (0x14426bfc0 to 0x14426bdb0) and
+/// its ray cast 0x144268f90, not to what raises that call; that the host
+/// never makes the sighting call itself is INFERRED from the handler's
+/// single reference.
+///
+/// The road (RECORDED poses, the installed network's distances): revision
+/// 436700 is 10.406 m from the lane, past the 10 m limit; revision 436702
+/// is 9.454 m. The host held 436700 on walk 436727 and 436702 on walk
+/// 436730 (its relays); whether it first read 436702 on walk 436729 or
+/// 436730 is not in the capture: host frames are 1/30 s apart, so a frame
+/// of walk 436729 would have reached the recorder about 2461.736 s, 83 ms
+/// after sequence 1016 was sent; sequence 1017, sent 83 ms before row
+/// 127187, is not acknowledged in it, and 1020 is acknowledged 82 ms after
+/// it was sent (row 127191).
+///
+/// The official mode's first record (row 127205, walk 436739) is 0.101292 s
+/// old, three walks: the pursuit opened on walk 436736, the last walk of
+/// the compared interval 436733..436736.
+///
+/// What this test shows with the server's own tracker, started on zeros: a
+/// sighting on walk 436728 or 436729 (CONSTRUCTED: the walk of the call no
+/// recording holds) with revision 436702 read on walk 436729 opens on walk
+/// 436736, the official walk; the same sighting with 436702 first read on
+/// walk 436730 opens on 436737, one walk late; the recorded sighting alone,
+/// delivered on walk 436732, opens on 436739 (the test above). The walks
+/// after 436730 do not matter to the count: every recorded revision from
+/// 436702 on is on the road above 70 mph.
+// Spec: PUR-OFF-SPD-002 (partly: eight updates of a rested query on recorded speeds; the sighting's walk is not the recorded one)
+#[test]
+fn mro_ep3_a_sighting_before_the_recorded_one_opens_on_the_official_walk() {
+    // Revisions 436700 and 436702 (rows 127177 and 127180).
+    let off_road = (10.406_f32, recorded_mph([18.5, -0.6875, 27.1875]));
+    let on_road = (9.454_214_f32, recorded_mph([19.5625, -0.1875, 26.53125]));
+    assert!(off_road.1 > 70.0 && on_road.1 > 70.0);
+    let walks = |created: u32, first_on_road: u32| -> Vec<(u32, f32, f32)> {
+        let mut walks: Vec<(u32, f32, f32)> = (created..436_732)
+            .map(|walk| {
+                let (distance, mph) = if walk < first_on_road {
+                    off_road
+                } else {
+                    on_road
+                };
+                (walk, distance, mph)
+            })
+            .collect();
+        walks.extend_from_slice(&MRO_EP3_WALKS);
+        walks
+    };
+    let speeding = |walk| (walk, Action::Speeding, vec![(Action::Speeding, 0)]);
+    for created in [436_728, 436_729] {
+        assert_eq!(
+            opening(&walks(created, 436_729), QueryMemory::default()),
+            speeding(436_736),
+            "plb created on walk {created}, revision 436702 read on walk 436729"
+        );
+        assert_eq!(
+            opening(&walks(created, 436_730), QueryMemory::default()),
+            speeding(436_737),
+            "plb created on walk {created}, revision 436702 read on walk 436730"
+        );
+    }
+    // The recorded sighting alone: created on its delivery, walk 436732.
+    assert_eq!(
+        opening(&MRO_EP3_WALKS, QueryMemory::default()),
+        speeding(436_739)
+    );
+}
+
 /// The pause after a speeding offence is measured on the clock each query
 /// update reads itself (TRACED 0x1446a0ba5 `call 0x14402a810`: the host's
 /// wall timer, read live under its lock through 0x143a74450), while the
