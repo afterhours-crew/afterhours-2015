@@ -236,6 +236,8 @@ pub(super) struct PlayerListener {
     traffic_failed: bool,
     rival_content: Option<std::sync::Arc<crate::rival_content::Content>>,
     rival_population: Option<crate::rival_content::population::Population>,
+    /// RECORDED INPUT, replay only (`rival_content::recorded`); empty live.
+    recorded_rivals: Vec<crate::rival_content::recorded::Car>,
     rivals_failed: bool,
     /// Rival and traffic randomness, keyed by the session's injected words.
     ai_random: crate::seeds::AiRandom,
@@ -1346,6 +1348,7 @@ impl PlayerListener {
             traffic_failed: false,
             rival_content: None,
             rival_population: None,
+            recorded_rivals: Vec::new(),
             rivals_failed: false,
             ai_random: crate::seeds::AiRandom::default(),
             optional_map_failures: [0; 3],
