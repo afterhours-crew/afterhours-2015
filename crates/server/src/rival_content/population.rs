@@ -152,6 +152,11 @@ pub struct Population {
     /// recorded car. When the recording stops holding the car it is
     /// removed, and a racer activated for it is retired.
     placed: BTreeMap<usize, bool>,
+    /// RECORDED INPUT, replay only: per racer a recording holds, the world
+    /// ticks (runs of the rival stage) in which a recorded sample was
+    /// written to its car and those in which one was given and not written
+    /// ([`Self::feed_recorded`]).
+    fed: BTreeMap<usize, [u64; 2]>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -194,14 +199,16 @@ impl Population {
             limit: None,
             recorded: BTreeMap::new(),
             placed: BTreeMap::new(),
+            fed: BTreeMap::new(),
         })
     }
 
     /// RECORDED INPUT, replay only ([`recorded`]): the roster racers' cars
     /// the recording's host holds now. While a car is listed its racer is
     /// active with that persona and has a car, created at the recorded
-    /// position by this population's own hand-over, outside the chosen
-    /// count, and is neither retired nor handed back. Once it is no longer
+    /// position by this population's own hand-over (a car the racer had
+    /// before is handed back first), outside the chosen count, and is
+    /// neither retired nor handed back. Once it is no longer
     /// listed, a car created for it is removed; a racer activated for it
     /// is retired (after a cop's chase on it ends), and a racer this
     /// population had already activated returns to the rules above.
@@ -209,27 +216,14 @@ impl Population {
     /// nothing.
     pub fn set_recorded(&mut self, cars: &[recorded::Car]) -> Vec<recorded::Car> {
         if cars.is_empty() && self.recorded.is_empty() {
+            self.fed.clear();
             return Vec::new();
         }
-        let content = self.content.clone();
         let mut held = BTreeMap::new();
         let mut unknown = Vec::new();
         for car in cars {
-            let mut racers =
-                content
-                    .data
-                    .racers
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(ordinal, racer)| {
-                        let persona = racer.personas.iter().copied().find(|&p| {
-                            let persona = &content.data.personas[p];
-                            [persona.provider_index, persona.personality_index] == car.words
-                        })?;
-                        Some((ordinal, persona))
-                    });
-            match (racers.next(), racers.next()) {
-                (Some((ordinal, persona)), None) if !held.contains_key(&ordinal) => {
+            match self.named(car.words) {
+                Some((ordinal, persona)) if !held.contains_key(&ordinal) => {
                     held.insert(
                         ordinal,
                         recorded::Held {
@@ -241,8 +235,97 @@ impl Population {
                 _ => unknown.push(*car),
             }
         }
+        self.fed.retain(|ordinal, _| held.contains_key(ordinal));
         self.recorded = held;
         unknown
+    }
+
+    /// The one installed racer with a persona of these actor words, and
+    /// that persona; `None` when no racer or more than one has them.
+    fn named(&self, words: [u16; 2]) -> Option<(usize, usize)> {
+        let mut racers =
+            self.content
+                .data
+                .racers
+                .iter()
+                .enumerate()
+                .filter_map(|(ordinal, racer)| {
+                    let persona = racer.personas.iter().copied().find(|&p| {
+                        let persona = &self.content.data.personas[p];
+                        [persona.provider_index, persona.personality_index] == words
+                    })?;
+                    Some((ordinal, persona))
+                });
+        match (racers.next(), racers.next()) {
+            (Some(found), None) => Some(found),
+            _ => None,
+        }
+    }
+
+    /// RECORDED INPUT, replay only ([`recorded`]): make each held car's
+    /// state the recorded sample `cars` carries for it now
+    /// ([`recorded::Car::sample`]). Only a car this population created for
+    /// the recording takes one (after the advance that took the car); a
+    /// sample given before that is counted as not written. The client's own
+    /// reports of the car are still accepted between two world ticks; every
+    /// tick writes the recorded sample over them here, after the
+    /// population's advance and before the scoring, event and pursuit
+    /// stages read the car (the traffic stage, which runs before, and a
+    /// client frame handled between two ticks read the client's own
+    /// report). Nothing is sent: the write is the state the official host had
+    /// from the recording client's report, like a report between two
+    /// echoes. The count is in [`Self::recorded_holdings`]. Without a
+    /// sample (every live session) nothing happens.
+    pub fn feed_recorded(
+        &mut self,
+        world: &mut Players,
+        connection: u8,
+        persona: u64,
+        cars: &[recorded::Car],
+        now: u64,
+    ) -> Result<(), Error> {
+        if self.owner != Some((connection, persona)) {
+            return Ok(());
+        }
+        // Every fallible read first, then the writes.
+        let mut writes = Vec::new();
+        let mut unwritten = Vec::new();
+        for car in cars {
+            let Some(sample) = car.sample else {
+                continue;
+            };
+            let Some((ordinal, _)) = self.named(car.words) else {
+                continue;
+            };
+            let key = (self.recorded.contains_key(&ordinal) && self.placed.contains_key(&ordinal))
+                .then(|| self.racers[ordinal].active.as_ref()?.car)
+                .flatten();
+            let Some(key) = key else {
+                unwritten.push(ordinal);
+                continue;
+            };
+            let vehicle = world
+                .ai_ids(connection, persona, key)
+                .ok_or(Error::UnknownObject)?
+                .vehicle;
+            // Identity, revision and controls stay the client's.
+            let mut physics = world.ai_vehicle_physics(connection, persona, key)?;
+            physics.position = vehicle::Vector::from_position(sample.position, [0.; 3], 7)?;
+            physics.rotation = vehicle::Quaternion14::from_quaternion(sample.quaternion)?;
+            physics.velocity = vehicle::SparseVector::from_vector(sample.velocity, 5)?;
+            physics.angular_velocity =
+                vehicle::SparseVector::from_vector(sample.angular_velocity, 8)?;
+            writes.push((ordinal, key, vehicle, physics));
+        }
+        for (ordinal, key, vehicle, physics) in writes {
+            world.set_ai_vehicle_physics(connection, persona, key, physics)?;
+            world.record_pose(vehicle, now)?;
+            self.fed.entry(ordinal).or_default()[0] += 1;
+        }
+        for ordinal in unwritten {
+            self.fed.entry(ordinal).or_default()[1] += 1;
+        }
+        Ok(())
     }
 
     /// RECORDED INPUT, replay only ([`recorded`]): what this population has
@@ -267,6 +350,8 @@ impl Population {
                         Some(world.ai_slot(connection, persona, active.slot)?.participant)
                     }),
                     vehicle: ids(active.and_then(|active| active.car)).map(|ids| ids.vehicle),
+                    samples: self.fed.get(&ordinal).map_or(0, |fed| fed[0]),
+                    samples_unwritten: self.fed.get(&ordinal).map_or(0, |fed| fed[1]),
                 }
             })
             .collect()
@@ -593,9 +678,13 @@ impl Population {
             }
             // The recording's host deleted the car: it goes. A racer that
             // was activated for it goes too, once no chase preserves it;
-            // one this population already had is under the rules below.
+            // one this population already had is under the rules below
+            // from the next tick. The deletion's own tick creates nothing,
+            // so this pass's pursuit stage finds the racer without a car
+            // and S4 (`pursuit::dispatch`) ends a tail on it.
             if let Some(&activated) = next.placed.get(&ordinal) {
-                if let Some(car) = next.racers[ordinal].active.as_ref().and_then(|a| a.car) {
+                let dropped = next.racers[ordinal].active.as_ref().and_then(|a| a.car);
+                if let Some(car) = dropped {
                     next.hand_back(&mut world, connection, persona, ordinal, car, &mut changes)?;
                 }
                 let chased = next.racers[ordinal].active.as_ref().is_some_and(|active| {
@@ -609,6 +698,9 @@ impl Population {
                 next.placed.remove(&ordinal);
                 if activated {
                     next.retire(&mut world, connection, persona, ordinal, &mut changes)?;
+                    continue;
+                }
+                if dropped.is_some() {
                     continue;
                 }
             }
@@ -905,8 +997,11 @@ impl Population {
     /// active with the recorded persona and with a car. A racer this
     /// population had not activated, or had without a car, continues from
     /// the recorded creation position and gets its car there by the
-    /// ordinary hand-over; a car it already has stays. One activation and
-    /// one hand-over per tick, as for every racer.
+    /// ordinary hand-over. A car the racer has by this population's own
+    /// rules is handed back first (the recording's row creates the car;
+    /// the new one follows on the next tick), unless no road is near the
+    /// recorded position: then it stays. One activation and one hand-over
+    /// per tick, as for every racer.
     #[allow(clippy::too_many_arguments)]
     fn hold(
         &mut self,
@@ -949,6 +1044,26 @@ impl Population {
             self.placed.insert(ordinal, true);
         }
         let graph = self.graph.clone();
+        // The racer's own car from before the recording's creation row.
+        if !self.placed.contains_key(&ordinal)
+            && let Some(active) = &self.racers[ordinal].active
+            && let Some(car) = active.car
+        {
+            let heading = active
+                .wander
+                .pose(&graph)
+                .map_err(|_| Error::Shape)?
+                .tangent;
+            if active
+                .wander
+                .relocate(&graph, held.position, heading)
+                .map_err(|_| Error::Shape)?
+                .is_some()
+            {
+                self.hand_back(world, connection, persona, ordinal, car, changes)?;
+            }
+            return Ok(());
+        }
         let active = self.racers[ordinal]
             .active
             .as_mut()

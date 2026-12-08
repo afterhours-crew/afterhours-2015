@@ -127,6 +127,25 @@ impl PlayerListener {
     }
 
     pub(in crate::net) fn advance_rivals(&mut self, now: u64) -> Result<(), replication::Error> {
+        self.advance_own_rivals(now)?;
+        // RECORDED INPUT, replay only: the held cars' recorded samples, at
+        // every world tick, also one whose advance waited for queued
+        // entries. Nothing in a live session.
+        if self.recorded_rivals.iter().any(|car| car.sample.is_some())
+            && let Some(rivals) = &mut self.rival_population
+        {
+            rivals.feed_recorded(
+                &mut self.players,
+                HOST_SELECTOR as u8,
+                self.persona,
+                &self.recorded_rivals,
+                now,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn advance_own_rivals(&mut self, now: u64) -> Result<(), replication::Error> {
         if self.ai_busy() {
             return Ok(());
         }
@@ -230,15 +249,23 @@ impl PlayerListener {
         if self.recorded_rivals == cars {
             return;
         }
-        let unknown = self
-            .rival_population
-            .as_ref()
-            .map(|rivals| rivals.clone().set_recorded(&cars));
-        tracing::info!(
-            ?cars,
-            ?unknown,
-            "RECORDED INPUT (replay only): roaming rival cars held by the recording's host"
-        );
+        // A new sample of a held car changes its state, not what is held.
+        let held = |cars: &[crate::rival_content::recorded::Car]| {
+            cars.iter()
+                .map(|car| (car.words, car.position.map(f32::to_bits)))
+                .collect::<Vec<_>>()
+        };
+        if held(&self.recorded_rivals) != held(&cars) {
+            let unknown = self
+                .rival_population
+                .as_ref()
+                .map(|rivals| rivals.clone().set_recorded(&cars));
+            tracing::info!(
+                ?cars,
+                ?unknown,
+                "RECORDED INPUT (replay only): roaming rival cars held by the recording's host"
+            );
+        }
         self.recorded_rivals = cars;
     }
     /// RECORDED INPUT, replay only (`rival_content::recorded`): what the
@@ -1105,6 +1132,7 @@ mod tests {
         let car = crate::rival_content::recorded::Car {
             words,
             position: [600., 0., 2.],
+            sample: None,
         };
         listener.set_recorded_rivals(vec![car]);
         listener.advance_rivals(100).unwrap();
@@ -1157,6 +1185,112 @@ mod tests {
         listener.pending_content.clear();
         listener.advance_rivals(250).unwrap();
         assert!(!listener.players.owns_ai_participant(connection, 100, racer));
+    }
+
+    /// RECORDED INPUT, replay only (`rival_content::recorded`): a cop's
+    /// tail on a held car lasts while the car's recorded samples keep it
+    /// within S4's 800 m of the cop, whatever the client reports for the
+    /// car between two passes and also on a pass whose rival advance
+    /// waits for queued entries; it ends at the recorded deletion, when
+    /// the car is gone. Distances as in drag ep4 (police-r7 raw pose
+    /// extract): officer 5147 and car 6799 were 35 to 184 m apart from
+    /// +1291.5 s to +1327.4 s, the car's deletion row 143776 is at
+    /// +1327.509 s; without the samples this server's own car stood
+    /// 800.283 m away (lane rival2) and the tail ended there. No behaviour
+    /// spec: no client can reach this input.
+    #[test]
+    fn a_tail_on_a_recorded_car_lasts_to_its_recorded_deletion() {
+        use nfs_world::replication::vehicle::chassis;
+        let connection = HOST_SELECTOR as u8;
+        let (mut rivals, world, registrations, messages) =
+            crate::rival_content::population::tests::fixture(connection);
+        let words = crate::rival_content::population::tests::own_persona(&mut rivals, 0);
+        let mut population = Population::new(&messages).unwrap();
+        let before = population.registrations().clone();
+        population
+            .update_registrations(&before, registrations)
+            .unwrap();
+        let mut listener = PlayerListener::new(100);
+        listener.players = world;
+        listener.rival_population = Some(rivals);
+        listener.population = Some(population);
+        listener.advance_rivals(50).unwrap();
+        let cop_at = [700., 0., 2.];
+        let car = |metres: f32| crate::rival_content::recorded::Car {
+            words,
+            position: [600., 0., 2.],
+            sample: Some(crate::rival_content::recorded::Sample {
+                position: [cop_at[0] - metres, 0., 2.],
+                quaternion: [0., 0., 0., 1.],
+                velocity: [3.75, 0., 0.],
+                angular_velocity: [0.; 3],
+            }),
+        };
+        listener.set_recorded_rivals(vec![car(100.)]);
+        listener.advance_rivals(100).unwrap();
+        let (&vehicle, &key) = listener
+            .rival_population
+            .as_ref()
+            .unwrap()
+            .delegated(&listener.players, connection, 100)
+            .iter()
+            .next()
+            .unwrap();
+        let racers = listener.ai_racers(&listener.players);
+        let (racer, _) = racers[&vehicle];
+        assert!(listener.grant_soft_chase(7, racer));
+        let release = |listener: &mut PlayerListener| {
+            let racers: BTreeMap<u16, [f32; 3]> = listener
+                .ai_racers(&listener.players)
+                .values()
+                .copied()
+                .collect();
+            let at = racers.get(&racer).copied();
+            (listener.release_soft_chases(cop_at), at)
+        };
+        // The entries of the hand-over stay queued: the rival advance of
+        // the next passes waits, the samples are written all the same.
+        assert!(listener.ai_busy());
+        let mut now = 100;
+        for pass in 0..40u16 {
+            now += 50;
+            // What the client reports for the car it drives: 900 m away.
+            let client = chassis::Motion {
+                identity: 100f64.to_bits(),
+                revision: 2 + u32::from(pass),
+                position: [cop_at[0] - 900., 0., 2.],
+                quaternion: [0., 0., 0., 1.],
+                velocity: [0.; 3],
+                angular_velocity: [0.; 3],
+            }
+            .encode([0.; 3], &chassis::Controls::new(4).unwrap())
+            .unwrap();
+            listener
+                .players
+                .set_ai_vehicle_physics(connection, 100, key, client)
+                .unwrap();
+            let metres = 35. + f32::from(pass) * 3.75;
+            listener.set_recorded_rivals(vec![car(metres)]);
+            listener.advance_rivals(now).unwrap();
+            let (released, at) = release(&mut listener);
+            assert_eq!(at, Some([cop_at[0] - metres, 0., 2.]), "pass {pass}");
+            assert!(released.is_empty(), "pass {pass}: {released:?}");
+        }
+        let [holding] = listener.recorded_rivals_held()[..] else {
+            panic!("one holding")
+        };
+        assert_eq!(
+            (holding.samples, holding.samples_unwritten, holding.vehicle),
+            (41, 0, Some(vehicle))
+        );
+        // The recorded deletion row: the car goes, and with it the tail.
+        listener.set_recorded_rivals(vec![]);
+        listener.outbound.entries.clear();
+        listener.pending_content.clear();
+        listener.advance_rivals(now + 50).unwrap();
+        let (released, at) = release(&mut listener);
+        assert_eq!((released, at), (vec![7], None));
+        assert!(listener.soft_chase_targets().is_empty());
     }
 
     #[test]

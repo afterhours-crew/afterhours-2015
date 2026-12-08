@@ -1293,6 +1293,18 @@ impl PlayerListener {
         self.pursuit.dispatch.request(cop, Some(racer)).is_some()
     }
 
+    /// Test hook: S4 for every soft chase, with each racer's car where
+    /// this listener has it (as `advance_pursuit` reads it) and every cop
+    /// at `cop_at`. The released cops.
+    #[cfg(test)]
+    pub(super) fn release_soft_chases(&mut self, cop_at: [f32; 3]) -> Vec<u16> {
+        let racers: BTreeMap<u16, [f32; 3]> =
+            self.ai_racers(&self.players).values().copied().collect();
+        self.pursuit
+            .dispatch
+            .release(|_| Some(cop_at), |racer| racers.get(&racer).copied())
+    }
+
     /// Test hook: the cop left (its dispatch entry goes).
     #[cfg(test)]
     pub(super) fn drop_dispatch_cop(&mut self, cop: u16) {
@@ -1607,6 +1619,15 @@ impl PlayerListener {
         for &cop in &cops {
             lane.dispatch.add(cop);
         }
+        // The racer each soft chase names, read before S4 clears it: the
+        // release line below gives the rule's own operands.
+        let tailed: BTreeMap<u16, u16> = cops
+            .iter()
+            .filter_map(|&cop| {
+                let entry = lane.dispatch.entry(cop)?;
+                (entry.state == pursuit::dispatch::State::Soft).then_some((cop, entry.target?))
+            })
+            .collect();
         let mut dispatch_goals: Vec<(u16, PoliceGoals)> = lane
             .dispatch
             .release(
@@ -1618,9 +1639,19 @@ impl PlayerListener {
             .collect();
         for (cop, _) in &dispatch_goals {
             let at = cop_poses.get(cop).map(|p| p.0);
+            let racer = tailed.get(cop).copied();
+            // `None`: the racer has no car (S4's "gone").
+            let racer_at = racer.and_then(|racer| racer_positions.get(&racer).copied());
+            let distance = racer_at
+                .zip(at)
+                .map(|(racer, cop)| pursuit::dispatch::horizontal(racer, cop));
             tracing::info!(
                 cop,
                 ?at,
+                ?racer,
+                ?racer_at,
+                ?distance,
+                now_ms,
                 "soft chase released: its racer gone or beyond 800 m"
             );
         }
