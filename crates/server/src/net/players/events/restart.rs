@@ -712,8 +712,10 @@ impl Cleared {
 /// In E1026 3104 (car 4072 deleted at row 47515, participant and actor
 /// 3105 at row 47900, removal `[222, 3104]` at row 47910) and Manu 62
 /// (rows 16757, 16859, 16863) the participant is deleted before the
-/// call: by the delegate's null check the client skips the handler, so
-/// those rows show a no-op. 172 of the 431 removals of the six decoded
+/// call. The delegate skips the handler for a null reference (traced);
+/// that a deleted participant resolves to null is INFERRED (the resolver
+/// 0x143a92300 and the decoding of the reference are not traced), so
+/// those rows are read as a no-op. 172 of the 431 removals of the six decoded
 /// captures carry a null reference. Other removals go in the frame that
 /// deletes the cop's actor and goal, one frame before its car (drag ep4
 /// rows 77792 and 77796).

@@ -30,7 +30,9 @@ the teleport (`net::players::events::restart::clear_world_ai`), and holds only t
     #   December, which hosted no police). Official: a removed cop's police-list removal is sent
     #   in the frame that deletes its actor and goal, its participant alive, and its car is
     #   deleted one frame later (drag ep4 row 77792: the call `[252, 4046]` with the deletion of
-    #   actor 4054 and goal 6536; row 77796: car 6059; PUR-DSP-GONE-006); every non-local vehicle
+    #   ghosts 4054, 6535 and 6536; row 77796: ghost 6059; the rows show ids only, 4054 as the
+    #   actor and 6059 as the car rest on the older record in pursuits.rs and the 3 December
+    #   Pursuit specification; PUR-DSP-GONE-006); every non-local vehicle
     #   is deleted within one host frame of a Restart choice (appendix 48 R7, 5 of 5 Restarts)
     #   and only the state Leave and the reset-volume leave name deleted participants after the
     #   teleport (E994 run-02 rows 7203, 7208).
@@ -50,8 +52,10 @@ the teleport (`net::players::events::restart::clear_world_ai`), and holds only t
     #   E1026 26 (actor 62 row 9979, car 984 row 9987, removal row 9993, participant deleted row
     #   10812), Manu 37 (actor 69 row 13933, car 1330 row 13939, removal `[198, 37]` row 13945,
     #   participant deleted row 15238). In E1026 3104 (rows 47515, 47900, 47910) and Manu 62
-    #   (rows 16757, 16859, 16863) the participant is deleted before the call, so by the trace
-    #   the client skips the handler: those rows show a no-op. 172 of 431 removals carry a null
+    #   (rows 16757, 16859, 16863) the participant is deleted before the call. TRACED: a null
+    #   reference skips the handler. INFERRED: the deleted participant resolves to null, so
+    #   those rows show a no-op (the resolver 0x143a92300 and the decoding of the reference into
+    #   its slot are not traced). 172 of 431 removals carry a null
     #   reference.
     #   INFERRED - that a police car in the world at a Restart follows both rules; no official
     #   Restart with a police car in the world is decoded, so the frame of the police-list removal
@@ -144,13 +148,17 @@ members on the client, the handler returns after the erase for them, also withou
 Rows where the participant is deleted BEFORE the call. E1026 participant 3104: car 4072 deleted
 at row 47515 (912.393 s), participant 3104 and actor 3105 at row 47900 (919.795 s), the removal
 `[222, 3104]` at row 47910 (919.994 s). Manu participant 62: car 1774 at row 16757, participant
-62 and actor 74 at row 16859, the removal `[198, 62]` at row 16863. By the trace the client
-resolves the deleted participant to null and skips the handler (0x144722689 test, 0x14472268c
-je). These rows show a no-op on the client, not a handler running without a car. An earlier
-version of this file cited them for the second.
+62 and actor 74 at row 16859, the removal `[198, 62]` at row 16863. TRACED: the delegate skips
+the handler when the reference resolves to null (0x144722689 test, 0x14472268c je). INFERRED:
+the reference to a participant deleted 4 to 10 rows earlier resolves to null; the resolver
+0x143a92300 (null when the slot is cleared) is called at 0x14472267e, and how the slot is
+filled from the wire reference is not traced. If so, these rows show a no-op on the client, not
+a handler running without a car. An earlier version of this file cited them for the second.
 
 The ordinary removal the server models on (drag ep4 cop 4046): the call `[252, 4046]` goes in
-the frame that deletes the cop's actor 4054 and goal 6536 (row 77792), the car 6059 is deleted
+the frame that deletes ghosts 4054, 6535 and 6536 (row 77792; 4054 is the cop's actor by the
+older record in pursuits.rs and the 3 December Pursuit specification, the rows show ids only;
+6535 and 6536 are its goals, created in row 76498), ghost 6059, its car by the same record, is deleted
 one frame later (row 77796), the participant much later (row 146013).
 
 So an official removal after the car's deletion exists, and the order of call, car and
