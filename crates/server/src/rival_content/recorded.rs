@@ -25,6 +25,27 @@ pub struct Car {
     pub position: [f32; 3],
 }
 
+/// The server's own account of one car the recording holds, for the replay's
+/// report ([`crate::net::WorldIo::recorded_rivals_held`]): what the rival
+/// population has for that racer after its last advance. It changes no
+/// decision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Holding {
+    /// The racer's persona words, as the input named them.
+    pub words: [u16; 2],
+    /// The roster racer's ordinal.
+    pub racer: usize,
+    /// `Some(true)`: the population activated the racer for the recorded
+    /// car; `Some(false)`: it moved a racer it already had; `None`: it
+    /// already had the racer with a car and kept that car, or has not
+    /// advanced since the car was named.
+    pub placed: Option<bool>,
+    /// The racer's participant ghost while it is active.
+    pub participant: Option<u16>,
+    /// The racer's car (vehicle ghost) while it has one.
+    pub vehicle: Option<u16>,
+}
+
 /// A recorded car resolved against the installed racers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Held {

@@ -245,6 +245,33 @@ impl Population {
         unknown
     }
 
+    /// RECORDED INPUT, replay only ([`recorded`]): what this population has
+    /// now for each racer a recording holds ([`Self::set_recorded`]), for
+    /// the replay's report. Empty in a live session.
+    pub fn recorded_holdings(&self, world: &Players) -> Vec<recorded::Holding> {
+        self.recorded
+            .iter()
+            .map(|(&ordinal, held)| {
+                let persona = &self.content.data.personas[held.persona];
+                let active = self.racers[ordinal].active.as_ref();
+                let ids = |key: Option<u64>| {
+                    let (connection, persona) = self.owner?;
+                    world.ai_ids(connection, persona, key?)
+                };
+                recorded::Holding {
+                    words: [persona.provider_index, persona.personality_index],
+                    racer: ordinal,
+                    placed: self.placed.get(&ordinal).copied(),
+                    participant: active.and_then(|active| {
+                        let (connection, persona) = self.owner?;
+                        Some(world.ai_slot(connection, persona, active.slot)?.participant)
+                    }),
+                    vehicle: ids(active.and_then(|active| active.car)).map(|ids| ids.vehicle),
+                }
+            })
+            .collect()
+    }
+
     /// Active racers this population's own rules count: every one but those
     /// a recording holds ([`Self::set_recorded`]).
     fn own_count(&self) -> usize {
