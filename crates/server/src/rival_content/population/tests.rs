@@ -2014,6 +2014,57 @@ fn a_recorded_car_is_held_outside_the_own_rules_until_the_recording_drops_it() {
     assert!(p.placed.is_empty());
 }
 
+/// RECORDED INPUT, replay only (`recorded`): the population's own account of
+/// a racer the recording's host holds, which the replay's report counts:
+/// the words the input named, the roster racer, and, once the population
+/// has advanced, that it activated the racer for the car, the racer's
+/// participant and its car. Without the input and after the recording drops
+/// the car there is no account. No behaviour spec: no client can reach this
+/// input.
+#[test]
+fn the_account_of_a_recorded_car_names_the_racer_and_what_it_holds() {
+    let (mut p, mut world, mut registry, _) = fixture(1);
+    spread(&mut p, &[[5., 0., 2.], [-1500., 0., 2.]]);
+    let words = own_persona(&mut p, 1);
+    let mut p = p.with_limit(Some(1));
+    let mut now = 0;
+    drive(&mut p, &mut world, &mut registry, &mut now, focus(), 30);
+    assert!(p.recorded_holdings(&world).is_empty());
+    let car = recorded::Car {
+        words,
+        position: [600., 0., 2.],
+    };
+    assert!(p.set_recorded(&[car]).is_empty());
+    // Named, and the population has not advanced yet: nothing is held.
+    assert_eq!(
+        p.recorded_holdings(&world),
+        [recorded::Holding {
+            words,
+            racer: 1,
+            placed: None,
+            participant: None,
+            vehicle: None,
+        }]
+    );
+    drive(&mut p, &mut world, &mut registry, &mut now, focus(), 3);
+    let racer = p.racers[1].active.as_ref().unwrap();
+    let ids = world.ai_ids(1, 100, racer.car.unwrap()).unwrap();
+    let participant = world.ai_slot(1, 100, racer.slot).unwrap().participant;
+    assert_eq!(
+        p.recorded_holdings(&world),
+        [recorded::Holding {
+            words,
+            racer: 1,
+            placed: Some(true),
+            participant: Some(participant),
+            vehicle: Some(ids.vehicle),
+        }]
+    );
+    // The recording's deletion: no account from then on.
+    assert!(p.set_recorded(&[]).is_empty());
+    assert!(p.recorded_holdings(&world).is_empty());
+}
+
 /// RECORDED INPUT, replay only: a racer this population already has active
 /// without a car continues from the recorded creation position.
 #[test]
