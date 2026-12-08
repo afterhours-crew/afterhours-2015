@@ -850,6 +850,22 @@ fn official_traffic_and_cops(
 // Spec: EVT-RST-001 (partly: a constructed race with racers, traffic and cops in the world restarts and the session accepts its output through the teleport and the Leaves after it; the new start and Amy's actual course are not driven here)
 #[test]
 fn restart_with_cops_in_the_world_is_accepted_by_the_session_through_the_teleport() {
+    restart_with_cops_through_the_session(false);
+}
+
+/// Related: the same Restart while a call queued before the choice still
+/// names one of the cleared participants, here a cop's police-list bind
+/// (Cops selector 12 method 0). The clearing then stays behind every call
+/// of the pass as one population change (`clear_world_ai`,
+/// `behind_calls`); each cop's police-list removal still goes ahead of its
+/// participant's deletion, and the session accepts all of it.
+// Spec: EVT-RST-001 (partly: as above, with the world's clearing behind a call that still names a cleared participant)
+#[test]
+fn restart_with_cops_behind_a_queued_call_is_accepted_by_the_session_through_the_teleport() {
+    restart_with_cops_through_the_session(true);
+}
+
+fn restart_with_cops_through_the_session(behind_a_call: bool) {
     use crate::net::players::test_wire;
     use crate::traffic_content::population::{COPS_BIND_SELECTOR, COPS_SCENE};
     #[derive(Debug, PartialEq)]
@@ -904,6 +920,18 @@ fn restart_with_cops_in_the_world_is_accepted_by_the_session_through_the_telepor
         sent
     };
     let start = clock.max(5000);
+    if behind_a_call {
+        let bind = crate::event_logic::call(
+            h.listener.players.objects(),
+            police,
+            COPS_BIND_SELECTOR,
+            0,
+            Some(cops[0].participant),
+            nfs_world::game_mode::Arguments::None,
+        )
+        .unwrap();
+        h.listener.outbound.push_rpc(HostRpc::GameMode(bind));
+    }
     let mut sent = pass(&mut h, &mut host, start, vec![logic(RESTART, target)]);
     assert_eq!(h.race().exit, Some(Exit::Restart), "the Restart is chosen");
     assert_eq!(h.listener.traffic_population.as_ref().unwrap().count(), 0);
@@ -963,6 +991,11 @@ fn restart_with_cops_in_the_world_is_accepted_by_the_session_through_the_telepor
         assert_eq!(removals.len(), 1, "one police-list removal: {removals:?}");
         let deleted = at(&sent, &Sent::Deleted(cop.participant)).unwrap();
         assert!(removals[0] < deleted, "{} < {deleted}", removals[0]);
+        // The cop's car goes in the choice frame, ahead of the removal's
+        // entry; behind a queued call the whole clearing follows the
+        // removal instead.
+        let car = at(&sent, &Sent::Deleted(cop.vehicle)).unwrap();
+        assert_eq!(removals[0] < car, behind_a_call, "{} {car}", removals[0]);
     }
     let cleared: BTreeSet<u16> = traffic
         .iter()
