@@ -918,7 +918,20 @@ impl Population {
                     tracing::info!(cop, despawn = self.despawn.contains(&cop), "cop retired");
                     next.remove(&mut world, connection, persona, key, &mut changes)?;
                 }
-                None => next.remove(&mut world, connection, persona, key, &mut changes)?,
+                None => {
+                    // Which car left, where and by which test (the replay's
+                    // stand-in for a recorded traffic car leaves this way).
+                    let from = changes.deleted.len();
+                    let at = next.cars.get(&key).map(|car| car.anchor);
+                    next.remove(&mut world, connection, persona, key, &mut changes)?;
+                    tracing::debug!(
+                        now,
+                        ?at,
+                        deleted = ?&changes.deleted[from..],
+                        no_focus = focus.is_empty(),
+                        "traffic car retired: outside every focus's retention"
+                    );
+                }
             }
         }
         // A departed cop's participant goes once no pursuit names it.
@@ -1100,7 +1113,16 @@ impl Population {
                             pose,
                         });
                     }
-                    None => next.remove(&mut world, connection, persona, key, &mut changes)?,
+                    None => {
+                        let from = changes.deleted.len();
+                        next.remove(&mut world, connection, persona, key, &mut changes)?;
+                        tracing::debug!(
+                            now,
+                            at = ?car.anchor,
+                            deleted = ?&changes.deleted[from..],
+                            "traffic car retired: outside every participant view"
+                        );
+                    }
                 }
             }
             let entering = view
