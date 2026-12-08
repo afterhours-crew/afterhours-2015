@@ -1014,9 +1014,12 @@ impl PlayerListener {
     /// (1539.005). The start row splits too, in a different pair of
     /// captures: outlaw-medium-long (1544.203 -> 1544.304) and robyn 003
     /// (2557.029 -> 2557.129) send its calls one frame after its creations,
-    /// E1285 (4125.437) and outlaw-drag 001 (1087.283) in that frame. So the
-    /// trailing calls are not tied to the ready row or to a capture; why
-    /// they trail is not traced. The server sends each row's calls in its
+    /// E1285 (4125.437) and outlaw-drag 001 (1087.283) in that frame. Per
+    /// capture: outlaw-medium-long trails in both rows, E1285 in neither,
+    /// outlaw-drag 001 in the ready row only and robyn 003 in the start row
+    /// only. So the trailing is not a property of one row, and the captures
+    /// do not split into a trailing and a non-trailing set; why the calls
+    /// trail is not traced. The server sends each row's calls in its
     /// creation frame.
     #[allow(clippy::too_many_arguments)]
     fn drag_human_ready(

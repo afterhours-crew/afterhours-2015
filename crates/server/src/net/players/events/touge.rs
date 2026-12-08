@@ -35,12 +35,17 @@
 //! [12] 19,108 = 18,854.359 + 254.281: the open chain, banked. The decode
 //! has 8 results: 3 touges (1298 above, 2423, 4020) and 5 drift contests
 //! (1428, 2983, 4613, 6241, 7679). In 7 of them the results' [12] less the
-//! last replicated field 120 matches field 11 at the chain's end within 1
-//! ([12] truncates): touges 1298 (above), 2423 2,203.0 for 2,203.098 and
-//! 4020 490.0 for 490.122; contests 4613 5,060.1 for 5,060.198, 2983
-//! 5,066.1 for 5,066.198, 6241 256.1 for 256.163 and 7679 894.3 for
-//! 895.123. Field 3 does not match (697.223 at 4613, 150.396 at 4020). The
-//! eighth does not match: drift contest results 1428 (235.943 s, style
+//! last replicated field 120 matches field 11 within 1 ([12] truncates):
+//! field 11 at the chain's end where the chain ended before the results
+//! (field 14 false: touges 1298 above and 2423 2,203.0 for 2,203.098;
+//! contests 2983 5,066.1 for 5,066.198, 6241 256.1 for 256.163 and 7679
+//! 894.3 for 895.123), and field 11 at the results where the chain was
+//! still open then (field 14 true: touge 4020 490.0 for 490.122, contest
+//! 4613 5,060.1 for 5,060.198). Field 3 does not match: at the results it
+//! is 697.223 at 4613 and 150.396 at 4020, and its last value before the
+//! chain ended is 1,201.185 at 2983, 257.079 at 2423 and 226.232 at 7679;
+//! it coincides only at 6241 (256.163) and is 0.1 short at 1298 (254.18).
+//! The eighth does not match: drift contest results 1428 (235.943 s, style
 //! logic 781 deleted in that frame) present [12] 19,120, 1,978.461 over
 //! field 120's 17,141.539 (last replicated at 228.533 s), against field 11
 //! 1,344.283 (final at 235.336 s), 634.2 more. A new drift was building at
@@ -66,9 +71,12 @@
 //!   went false; a minimum-drift threshold is another possibility. Neither
 //!   is traced or checked, and no unit test or story case drives a finish
 //!   like 1428's (the constructed slide in the tests is one chain, and
-//!   `assert_chain_banks_field_11` checks only it). An unchecked lead:
-//!   field 11 grew by 4 x field 3's increments at 234.735-234.935 s, and
-//!   634.178 = 4 x 158.5.
+//!   `assert_chain_banks_field_11` checks only it). A lead, not traced: at
+//!   234.735, 234.835 and 234.935 s field 11 grew by 4 x field 3's
+//!   increments within rounding (+6.642 for +1.661, +9.542 for +2.385,
+//!   +0.436 for +0.109), though not at 234.635 s (+228.718 for +9.872); and
+//!   634.178 = 4 x 158.54, but what 158.54 would be is not established
+//!   (not searched for in the decode).
 //! - The holding trigger. This host enters the holding state in the frame of
 //!   the racer's final route checkpoint; officially the entry follows the
 //!   final Waypoints progress by 0.3-0.8 s (human: MRO run 1 241.343 ->
