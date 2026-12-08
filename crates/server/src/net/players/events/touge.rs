@@ -421,8 +421,6 @@ impl PlayerListener {
             .position(|r| r.1)
             .ok_or(replication::Error::Shape)?
             + 1;
-        let now = now_ms as f64 / 1000.;
-        let race_s = (now - start).max(0.);
         tracing::info!(
             participant,
             human,
@@ -432,7 +430,7 @@ impl PlayerListener {
             "owned touge holding timer ended"
         );
         let finish = Finish {
-            race_ms: (race_s * 1000.).round() as i32,
+            race_ms: race_ms_at(start, now_ms),
             position: i32::try_from(position).map_err(|_| replication::Error::Bound)?,
             participants: roster.len(),
             score: Some(human),
@@ -519,6 +517,17 @@ impl PlayerListener {
         }
         race.ai.as_ref().map(|grid| &grid.remaining)
     }
+}
+
+/// A touge's race time when its holding timer ends at `now_ms` of the
+/// world clock: the time since the race's start (seconds on that clock), in
+/// ms, rounded to the nearest. Both are readings of a millisecond clock (the
+/// start is one plus the countdown lead), so the difference is a whole
+/// number of ms up to the doubles' rounding, which the rounding takes out:
+/// the same race gives the same time at any clock reading.
+pub(in crate::net::players) fn race_ms_at(start: f64, now_ms: u64) -> i32 {
+    let now = now_ms as f64 / 1000.;
+    ((now - start).max(0.) * 1000.).round() as i32
 }
 
 /// The road-position property a touge score logic ranks (`tougescorelogic`

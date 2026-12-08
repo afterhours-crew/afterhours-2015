@@ -1408,3 +1408,31 @@ fn executes_evt_quit_003() {
         },
     );
 }
+
+/// A touge's race time is the same whole milliseconds at any clock reading:
+/// a race started at 4,000 readings 50 ms apart (the start is the reading
+/// plus the countdown lead, as `start_race` sets it) and ended 61,350 ms
+/// after the reading gives 61,085 ms at each, ten minutes and ten hours into
+/// a session. The same difference cut to a whole number instead of rounded
+/// reads 1 ms short at some of these readings, which is what moved the
+/// speed run's time (`activities::lifetime_ms`).
+#[test]
+fn a_touge_race_time_is_the_same_at_any_clock_reading() {
+    let mut cut_short = 0;
+    for base in [600_000u64, 36_000_000] {
+        for reading in 0..4_000u64 {
+            let started_ms = base + 50 * reading;
+            let start = started_ms as f64 / 1000. + COUNTDOWN_LEAD_S;
+            let now_ms = started_ms + 61_350;
+            assert_eq!(
+                crate::net::players::events::touge::race_ms_at(start, now_ms),
+                61_085,
+                "clock reading {started_ms}"
+            );
+            let cut = ((now_ms as f64 / 1000. - start) * 1000.) as i32;
+            assert!(cut == 61_085 || cut == 61_084, "{cut}");
+            cut_short += i32::from(cut != 61_085);
+        }
+    }
+    assert!(cut_short > 0);
+}
