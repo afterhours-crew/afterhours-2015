@@ -38,7 +38,8 @@ The workspace owns these implemented components:
 
 Tests use constructed inputs, standard cryptographic vectors and temporary
 databases. Game files and service access are unnecessary. See the
-[contribution and promotion process](CONTRIBUTING.md).
+[contribution and promotion process](CONTRIBUTING.md). To read, run or review
+the rules for a feature, start with the [behaviour spec guide](specs/README.md).
 
 ## Build and run
 

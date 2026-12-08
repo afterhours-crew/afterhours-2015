@@ -24,9 +24,9 @@ For a saved list, run `uv run --offline tools/specs/review.py --file-list my-rev
    says. Tests check that the code does what the spec says. Where code or a
    test disagrees with an approved spec, the spec is right.
 2. **Only the owner approves.** The owner can approve the exact file in chat or personally click **Approve this file** on its displayed version in the local reviewer. Its first line then records `APPROVED`, the date and the fingerprint. Agents may demonstrate approval on disposable fixtures only.
-3. **An approved file is never edited.** Not to fix it, not to add to it, not
-   to make a test pass, not to make something faster. If it looks wrong or is
-   missing a behaviour, write a proposal (below) and ask the owner.
+3. **An approved file stays fixed until the owner approves an exact amendment.**
+   If a rule looks wrong or misses a behaviour, write a proposal for the owner
+   before editing the approved file. See [proposing and approving](#proposing-and-approving).
 4. **A draft binds nobody.** A file whose first line says `# Status: DRAFT (not approved)` is a
    proposal waiting for the owner. Do not bend code or tests to a draft; until
    it is approved, the evidence in the research notes governs, as before.
@@ -100,11 +100,17 @@ uv run --offline tools/specs/run_specs.py specs/garage/buying-parts.feature
 uv run --offline tools/specs/run_specs.py --file-list my-review.txt
 ```
 
-The default run selects the settled review queue and any approved feature. The police pilot has its own draft queue. Every selected ID must pass. An unexpected result, missing test, missing adapter or failed secondary assertion returns a failing exit status. Use `--check-bindings` to check the review index and binding names without running tests. Public CI also runs `--portable` and the independent Cargo unit and integration suites.
+With no selection, the runner includes every feature outside `specs/police/`, including drafts. Within `specs/police/`, it includes approved files and files linked from the [regression review](REGRESSION-BASELINE.md). To run a police draft outside that queue, pass its file or scenario ID.
+
+The default `--check-bindings` audit requires a regression-review link for every file selected by default. When adding a draft to that review, label it as awaiting owner approval. Running the scenario and approving its wording are separate actions.
+
+Every selected ID must pass. An unexpected result, missing test, missing adapter or failed secondary assertion returns a failing exit status. Public CI also runs `--portable` and the independent Cargo unit and integration suites.
 
 Every selection checks that scenario IDs are unique across the checkout. Executable features support tagged `Scenario` and `Scenario Outline` sections, `Given`/`When`/`Then` steps, `And`/`But`, and outline `Examples` tables. Put each prerequisite in its scenario. `Background`, `Rule`, steps outside a scenario, step data tables and doc strings produce an execution error, including with `--check-bindings` and `--portable`. The structural checker and reviewer can still open historical police drafts that use shared setup.
 
 Rust bindings named `executes_<id>` read the checked-in steps through `tools/specs/steps.rs`. Bind operations individually or bind a whole single-case integration test that checks every ordered step. Keep the existing unit tests independently runnable. An outline must exercise every example. A secondary Rust check named `also_<id>` must pass whenever the main binding runs.
+
+For a worked example, follow `GAR-PRT-006` from the [purchase scenario](garage/buying-parts.feature) to [its Rust binding](../crates/services/src/purchase/tests.rs). The binding submits the purchase twice and checks the saved part and balance.
 
 The complete local run can use the installed data (`AFTERHOURS_GAME_DIR` and `AFTERHOURS_SPEC_CONTENT`), a headless server-replay executable (`--replay-adapter`) and a desktop release test executable (`--desktop-adapter`). The adapters receive the selected feature's expanded steps on standard input and return one result per ID. The private lane kit's `specs.sh LANE` configures all three from the local project. No game session is required. Keep historical playtest observations in the evidence notes. An incomplete binding reports `PARTIAL` and fails the run.
 

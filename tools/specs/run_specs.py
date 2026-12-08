@@ -185,7 +185,9 @@ def execute(root, by_file, cargo_args, replay_adapter=None, desktop_adapter=None
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, epilog="Arguments after -- are passed to Cargo.")
-    parser.add_argument("files", nargs="*", type=Path, help="Feature files. Defaults to the regression baseline.")
+    parser.add_argument("files", nargs="*", type=Path,
+                        help="Feature files. With no selection, run all non-police features plus approved or "
+                             "regression-indexed police features.")
     parser.add_argument("--file-list", type=Path, help="One feature path per line, relative to the list")
     parser.add_argument("--id", action="append", default=[], help="Select a scenario ID. Repeat to select several.")
     parser.add_argument("--replay-adapter", default=os.environ.get("AFTERHOURS_SPEC_REPLAY"),

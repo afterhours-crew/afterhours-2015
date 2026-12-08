@@ -3,6 +3,8 @@
 This is the implementation and review contract for story/phone work. Gameplay
 scope and progress remain in the [story tracker][story] and its sub-issues.
 It does not establish support for any mission or authorize a release.
+Use the [behaviour spec guide](../specs/README.md) to turn a story rule into an
+executable scenario and submit it for owner review.
 
 ## Agree on a complete batch
 

@@ -133,6 +133,11 @@ remain at the socket/diagnostic edge rather than in the sans-IO service models.
 
 ## Compatibility regressions
 
+Before changing a feature, find its approved scenarios in the
+[regression review](specs/REGRESSION-BASELINE.md). Run the affected scenarios
+alongside the unit and integration tests. The [behaviour spec guide](specs/README.md)
+explains how to bind a new scenario to production code and submit it for owner approval.
+
 Story changes also follow the [story batch workflow](docs/STORY-WORKFLOW.md):
 approved scope, evidence-grounded transitions, exact durable results and an
 end-to-end handoff/restart check. The existing Cargo gates still apply.
