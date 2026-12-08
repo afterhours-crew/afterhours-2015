@@ -1465,6 +1465,19 @@ pub trait WorldIo: Send {
     fn other_pursuits_account(&mut self, tally: crate::pursuit::others::Tally) {
         let _ = tally;
     }
+    /// RECORDED INPUT for the reference replay (`pursuit::host_motion`):
+    /// where a recording's host has, at this moment, each police car it
+    /// simulates itself. `None`, the live socket's answer, is no recorded
+    /// input at all. It is no movement report: no client message sets it.
+    fn recorded_host_motion(&mut self) -> Option<Vec<crate::pursuit::host_motion::Sample>> {
+        None
+    }
+    /// The server's own count of what it did with
+    /// [`Self::recorded_host_motion`], handed back each pass in which that
+    /// input was given.
+    fn host_motion_account(&mut self, tally: crate::pursuit::host_motion::Tally) {
+        let _ = tally;
+    }
     /// The next input. `items_working` is true while inventory work is in
     /// flight; a deterministic source waits for it before moving on. The loop
     /// races this against inventory completions, so it must be cancel safe:
@@ -1832,6 +1845,9 @@ pub async fn run_world<I: WorldIo>(
         }
         if let Some(tally) = listener.other_pursuits_tally() {
             io.other_pursuits_account(tally);
+        }
+        if let Some(samples) = io.recorded_host_motion() {
+            io.host_motion_account(listener.set_recorded_host_motion(&samples));
         }
         let output = tokio::select! {
             success = items.completed(&mut listener), if working => {

@@ -1031,6 +1031,7 @@ pub mod bust;
 pub mod chase;
 pub mod dispatch;
 pub mod host;
+pub mod host_motion;
 pub mod others;
 pub mod roadblocks;
 pub mod session;

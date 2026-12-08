@@ -161,6 +161,20 @@ impl Chase {
                 dropped.push(cop);
             }
         }
+        if !dropped.is_empty() {
+            // The operands of the frame's drops, for a run's log.
+            tracing::info!(
+                ?dropped,
+                ?cops,
+                excess_list = ?self.excess,
+                heat,
+                limit,
+                excess_distance = excess,
+                keep_radius = keep,
+                far_time = self.far_time,
+                "chase drop-off operands"
+            );
+        }
         let near = cops.values().flatten().any(|&d| d < inner);
         self.far_time = if near { 0.0 } else { self.far_time + dt };
         if !dropped.is_empty() {

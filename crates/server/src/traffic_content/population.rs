@@ -341,6 +341,14 @@ pub struct Population {
     stowed: Vec<Stowed>,
     /// The event instance's own dispatch manager ([`Self::set_instance`]).
     instance: Option<InstancePool>,
+    /// RECORDED INPUT of a replay ([`crate::pursuit::host_motion`]): the
+    /// sample standing for each named cop's car, by cop. Empty on every
+    /// start of the server itself ([`Self::set_recorded_motions`]).
+    recorded_motion: BTreeMap<u16, crate::pursuit::host_motion::Sample>,
+    /// The last sample of each named cop that was not taken (its row), so
+    /// it is counted once.
+    recorded_missed: BTreeMap<u16, u32>,
+    recorded_tally: crate::pursuit::host_motion::Tally,
 }
 
 /// A placed cop outside every human's participant view (module docs): its
@@ -438,6 +446,9 @@ impl Population {
             heats: Vec::new(),
             stowed: Vec::new(),
             instance: None,
+            recorded_motion: BTreeMap::new(),
+            recorded_missed: BTreeMap::new(),
+            recorded_tally: Default::default(),
         })
     }
 
@@ -754,6 +765,99 @@ impl Population {
             car.forward = basis[2];
             car.up = basis[1];
         }
+        self.stand_recorded();
+    }
+    /// RECORDED INPUT of a replay ([`crate::pursuit::host_motion`]): the
+    /// police cars a recording's host simulates itself now, each with where
+    /// its simulation has the car. A sample is the car's pose from here on,
+    /// in place of its client's report (the recording's client sent none
+    /// for the car then), until the input no longer names the cop; the
+    /// car then takes its client's next report again. Each sample is taken
+    /// once, when it is first given for a cop that has a car here, and
+    /// counted ([`Self::recorded_motion_tally`]). Reached only through
+    /// `net::WorldIo::recorded_host_motion`, which the live socket never
+    /// answers: without it nothing here runs.
+    pub fn set_recorded_motions(&mut self, samples: &[crate::pursuit::host_motion::Sample]) {
+        if crate::pursuit::host_motion::validate(samples).is_err() {
+            self.recorded_tally.refused += 1;
+            return;
+        }
+        self.stand_recorded();
+        let named: BTreeSet<u16> = samples.iter().map(|s| s.cop).collect();
+        let standing = self.recorded_motion.len();
+        self.recorded_motion.retain(|cop, _| named.contains(cop));
+        self.recorded_tally.ended += standing - self.recorded_motion.len();
+        self.recorded_missed.retain(|cop, _| named.contains(cop));
+        for sample in samples {
+            let cop = sample.cop;
+            if self
+                .recorded_motion
+                .get(&cop)
+                .is_some_and(|s| s.row == sample.row)
+            {
+                continue;
+            }
+            let car = self.cars.values_mut().find(|car| car.cop == Some(cop));
+            let basis = vehicle::orientation::basis_from_quaternion(sample.quaternion);
+            if let (Some(car), Ok(basis)) = (car, basis) {
+                car.anchor = sample.position;
+                car.velocity = sample.velocity;
+                car.forward = basis[2];
+                car.up = basis[1];
+                self.recorded_motion.insert(cop, *sample);
+                self.recorded_missed.remove(&cop);
+                self.recorded_tally.taken += 1;
+            } else {
+                if self.recorded_missed.insert(cop, sample.row) != Some(sample.row) {
+                    self.recorded_tally.not_taken += 1;
+                }
+                if self.recorded_motion.remove(&cop).is_some() {
+                    self.recorded_tally.ended += 1;
+                }
+            }
+        }
+        self.recorded_tally.standing = self.recorded_motion.len();
+    }
+    /// The cops whose cars a recorded sample stands for now.
+    pub fn recorded_motion_cops(&self) -> BTreeSet<u16> {
+        self.recorded_motion.keys().copied().collect()
+    }
+    /// The population's own count of what it did with
+    /// [`Self::set_recorded_motions`].
+    pub fn recorded_motion_tally(&self) -> crate::pursuit::host_motion::Tally {
+        self.recorded_tally
+    }
+    /// Each standing recorded sample is its car's pose, after the client's
+    /// reports were read ([`Self::set_recorded_motions`]); a named car that
+    /// has left the population ends its stretch.
+    fn stand_recorded(&mut self) {
+        if self.recorded_motion.is_empty() {
+            return;
+        }
+        let mut gone = Vec::new();
+        for (&cop, sample) in &self.recorded_motion {
+            let Some(car) = self.cars.values_mut().find(|car| car.cop == Some(cop)) else {
+                gone.push(cop);
+                continue;
+            };
+            // Taken samples have a valid orientation.
+            if let Ok(basis) = vehicle::orientation::basis_from_quaternion(sample.quaternion) {
+                car.anchor = sample.position;
+                car.velocity = sample.velocity;
+                car.forward = basis[2];
+                car.up = basis[1];
+            }
+        }
+        for cop in gone {
+            // Its sample was taken before: given again it is not counted
+            // as a sample not taken.
+            if let Some(sample) = self.recorded_motion.remove(&cop) {
+                self.recorded_missed.insert(cop, sample.row);
+            }
+            self.recorded_tally.ended += 1;
+            self.recorded_tally.gone_while_named += 1;
+        }
+        self.recorded_tally.standing = self.recorded_motion.len();
     }
     /// The live cops' participants with their position and velocity (m/s)
     /// as the host kept them at its last advance or
@@ -891,6 +995,9 @@ impl Population {
             car.forward = basis[2];
             car.up = basis[1];
         }
+        // RECORDED INPUT of a replay: a standing sample is the car's pose
+        // in place of its client's report (none without the input).
+        next.stand_recorded();
         let retire: Vec<_> = next
             .cars
             .iter()
