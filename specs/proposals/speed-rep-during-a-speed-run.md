@@ -17,8 +17,16 @@ ends with 33,649 again and banks no credit during the main state. The two querie
 different road segments on that stretch of SpeedRun_007: at 864.31, 98.90, -437.46 the older one
 answered limit 55 and wrong direction, the native one limit 35 at 43.1 m (the `scoring vehicle
 sample` rows of the two server logs). That the older answer kept the time above the limit short of
-the scoring delay is inferred from those samples and the rule in `crates/world/src/scoring/road.rs`;
-the rule's counters are not logged.
+the scoring delay is INFERRED from those samples and the rule in `crates/world/src/scoring/road.rs`;
+the rule's counters are not logged. The inference is weaker than it reads, because the cited
+sample lies after the stretch where the credit was earned: in the server log of the `a9d547ed`
+run (the build with the native query; kept copy `cache/scratch/post-prologue/lane-spd/log-diag-a9d547ed.txt`
+in the research workspace) the Speed award flag goes on at row 3047 and off at row 3068, and the
+sample at 864.3125, 98.89844, -437.46094 is row 3083 (limit 35.0 at 43.09 m there). The older
+build's row for that position (limit 55, wrong direction) is the lane's reading and was not
+opened for this correction; why a wrong-direction answer matters to the rule was not looked
+at. What is proven is the experiment above (33,649 with the older query, 33,815 with the native
+one), not the mechanism by which the older query withheld the credit.
 
 The official host does the same. In the official recording E1285 (decoded world
 `local/amy-story-e1278/batch-post-amy/collectibles-e1285/world-h2/world-9.json`; times are the
@@ -39,6 +47,12 @@ rows' `t_ms`):
 - OBSERVED: in the third speed run the chain ends and banks during the main state: row 3,083,435
   has fields 37 and 38 off, the count of running categories (field 58) at 0 and the banked credit
   (field 112) at 1,189; the main state ends at 3,090,135.
+- OBSERVED (corroboration found in review): in the same row (t_ms 3,083,435; `world-9.json`
+  lines 14,142,211 and 14,142,212, the row's `t_ms` at line 14,142,984) ghost 376, asset bundle
+  1, type 3404, index 55, changes three integer fields: field 4 to 81,018, field 7 to 193,750
+  and field 9 to 995,627. That this object is the player's REP level object is the reviewer's
+  reading; its fields were not named for this proposal, so the row shows only that this object
+  changes three integers in the row of the banking, not which number is the saved REP.
 - How the fields are named: by position. The same object in our own decoded story run changes
   field 33 with the log line of `speedcategoryscoringlogic` field 5, fields 37 and 38 with
   `drivingstylescoringlogic` fields 7 and 8, field 58 with the count and field 112 with the
@@ -56,10 +70,11 @@ objects), with the scripts that made them.
     # Evidence [OBSERVED]: E1285, four official speed runs. The player's free-roam driving score
     #   object lives through every main state, its Speed award flag turns on in each, and in the
     #   third run the chain banks 1,189 during the main state (row 3,083,435; main state
-    #   3,070,337 to 3,090,135).
+    #   3,070,337 to 3,090,135). E1285's rows show no posted limit; the scenario names none (the
+    #   35 mph of the story case `won-speed-run-repeat` is CONSTRUCTED, from our own drive).
     @REP-SPD-003
     Scenario: Speed REP is earned and banked while a speed run is running
-      Given the driver is in a speed run's timed part on a road with a posted limit of 35 mph
+      Given the driver is in a speed run's timed part on a road with a posted limit
       When the driver stays above the limit by more than the scoring margin for longer than the scoring delay
       And the driving score chain ends before the speed run does
       Then the Speed REP is banked to the driver's saved REP while the speed run is still running
