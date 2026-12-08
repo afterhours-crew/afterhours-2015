@@ -1080,9 +1080,10 @@ fn restart_with_cops_through_the_session(behind_a_call: bool) {
 /// What the server does (recorded, not specified): while the pursuit
 /// lives the world refuses to delete a cop its ghosts name, so the
 /// choice's clearing of the traffic is refused whole and left to the focus
-/// rule (`clear_world_ai`). The restarting racer is no focus, so the next
-/// traffic advance abandons the pursuit with no outcome
-/// (`abandon_pursuit`) and retires every car: the pursuit's ghosts go, the
+/// rule (`clear_world_ai`). The restarting racer is no focus, so a
+/// traffic advance soon after (here in the third pass after the choice,
+/// 150 ms) abandons the pursuit with no outcome (`abandon_pursuit`) and
+/// retires every car: the pursuit's ghosts go, the
 /// cops with cars leave the police list and are deleted with the traffic,
 /// their Leaves in their own frames instead of after the teleport, and the
 /// departed cop's participant is deleted without a second police-list
