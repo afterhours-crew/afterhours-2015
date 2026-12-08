@@ -241,6 +241,18 @@ impl PlayerListener {
         );
         self.recorded_rivals = cars;
     }
+    /// RECORDED INPUT, replay only (`rival_content::recorded`): what the
+    /// rival population has for each car the recording holds, for
+    /// [`crate::net::WorldIo::recorded_rivals_held`]. Empty in a live
+    /// session.
+    pub(in crate::net) fn recorded_rivals_held(
+        &self,
+    ) -> Vec<crate::rival_content::recorded::Holding> {
+        self.rival_population
+            .as_ref()
+            .map(|rivals| rivals.recorded_holdings(&self.players))
+            .unwrap_or_default()
+    }
     pub(in crate::net) fn disable_rivals(&mut self) -> bool {
         !std::mem::replace(&mut self.rivals_failed, true)
     }
@@ -1104,6 +1116,16 @@ mod tests {
             )
         };
         assert_eq!(cars(&listener).len(), 1);
+        // The server's own account of the held car, for the replay's report.
+        let [holding] = listener.recorded_rivals_held()[..] else {
+            panic!("one holding")
+        };
+        assert_eq!((holding.words, holding.placed), (words, Some(true)));
+        assert_eq!(
+            holding.vehicle,
+            cars(&listener).keys().next().copied(),
+            "{holding:?}"
+        );
         let [(racer, at)] = listener
             .rival_population
             .as_ref()
@@ -1118,6 +1140,7 @@ mod tests {
             "{at:?}"
         );
         assert!(listener.grant_soft_chase(7, racer));
+        assert_eq!(holding.participant, Some(racer));
         // Held: later advances keep the car.
         listener.advance_rivals(150).unwrap();
         assert_eq!(cars(&listener).len(), 1);
@@ -1127,6 +1150,7 @@ mod tests {
         listener.pending_content.clear();
         listener.advance_rivals(200).unwrap();
         assert!(cars(&listener).is_empty());
+        assert!(listener.recorded_rivals_held().is_empty());
         assert!(listener.players.owns_ai_participant(connection, 100, racer));
         listener.drop_dispatch_cop(7);
         listener.outbound.entries.clear();

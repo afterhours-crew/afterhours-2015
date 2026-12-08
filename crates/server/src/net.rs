@@ -1445,6 +1445,13 @@ pub trait WorldIo: Send {
     fn recorded_rival_cars(&mut self) -> Option<Vec<crate::rival_content::recorded::Car>> {
         None
     }
+    /// RECORDED INPUT for the reference replay: the server's own account of
+    /// the cars [`Self::recorded_rival_cars`] gave it before, as its rival
+    /// population has them after the last advance. Called only when that
+    /// method gave cars, before they are taken; the live socket never is.
+    fn recorded_rivals_held(&mut self, held: &[crate::rival_content::recorded::Holding]) {
+        let _ = held;
+    }
     /// The next input. `items_working` is true while inventory work is in
     /// flight; a deterministic source waits for it before moving on. The loop
     /// races this against inventory completions, so it must be cancel safe:
@@ -1804,6 +1811,7 @@ pub async fn run_world<I: WorldIo>(
         let receive_started = Instant::now();
         let working = items.working();
         if let Some(cars) = io.recorded_rival_cars() {
+            io.recorded_rivals_held(&listener.recorded_rivals_held());
             listener.set_recorded_rivals(cars);
         }
         let output = tokio::select! {
