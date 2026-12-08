@@ -119,9 +119,32 @@ cash and REP, but:
   for 550 ms and 500 ms: later than today and still not a steady 500 ms.
 
 So a score section queued on the official cadence behind the other producers' sections grows the
-queue and arrives late. The official cadence needs the change in the output path: one state send
-that carries every waiting plain update (the score object's with the cars'), so that a score
-change adds no queue entry. That is the same output path the proposal
+queue and arrives late.
+
+Second trial (never committed, run `m1/run-trial-z`, table `edges-trial-z.txt`): the first trial,
+and in the session a plain update of the score object joins the session's waiting last section,
+the way car snapshots and pursuit HUD readings already do (`motion::combine_with_progress`). The
+case passed with the same cash and REP:
+
+- 122 of the 132 score rows share their host row with a car's update, and consecutive score
+  rows are 100 ms apart 92 times;
+- the flag's rows are 79,200 / 79,650 and 96,950 / 97,450: on for 450 ms and 500 ms, 50 to
+  100 ms after their walks;
+- the session backlog at a periodic flush was 0 on 73 of 141 flushes, 1 on 29 and 2 to 4 on 39.
+
+Sharing a send brings the cadence close to the official one. It is not the fix as it stands: the
+first pulse is still one send short (the section its first change joined had sections ahead of
+it, backlog 3 at that flush; its second change left in the next send), and the trial kept the
+first trial's flush, so the backlog is not held to the E923 bound.
+
+In both trials the save digest of the case's `outputs.json` differs from the receipt run's, and
+`facts.json` differs only in the harness's timing markers (`acknowledged_ms`,
+`mode_deleted_ms`, `finish_hold_ms`, `outro_to_release_ms`, `datagram_order/examined`). What
+moved in the save was not looked at.
+
+The official cadence needs the change in the output path: one state send that carries every
+waiting plain update (the score object's with the cars'), so that a score change adds no queue
+entry and every change waits the same time. That is the same output path the proposal
 `traffic-and-dispatch-update-cadence.md` asks for ("an output path that keeps up with it").
 
 ## What a decision is needed on
