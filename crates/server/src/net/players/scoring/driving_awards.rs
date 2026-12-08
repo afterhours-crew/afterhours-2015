@@ -98,6 +98,27 @@ impl Drive {
         }
     }
 
+    /// One walk as [`Self::tick`] runs it, returning the driving score's
+    /// synchronized changes (the queries' first, then the delay walk's).
+    fn tick_synced(&mut self) -> Vec<(u16, nfs_world::scoring::value::Value)> {
+        self.inputs.now += f64::from(DT);
+        self.acquisition.tick_queries(DT, &self.inputs).unwrap();
+        let out = self.scoring.tick_queries(DT, &self.inputs).unwrap();
+        self.awards.extend(out.awards);
+        let mut synced = out.synced;
+        let sessions = &mut [
+            (&mut self.acquisition, &self.inputs),
+            (&mut self.scoring, &self.inputs),
+        ];
+        for (index, out) in walk_delays(sessions, DT).unwrap() {
+            if index == 1 {
+                self.awards.extend(out.awards);
+                synced.extend(out.synced);
+            }
+        }
+        synced
+    }
+
     fn straight(&mut self, frames: usize, speed: f32) {
         for _ in 0..frames {
             let car = self.inputs.vehicle.as_mut().unwrap();
@@ -326,4 +347,74 @@ fn executes_rep_spd_002() {
             true
         },
     );
+}
+
+// No scenario states how long the Speed award flag stays on; the drive is
+// REP-SPD-001's second example.
+// OBSERVED, installed gameplay/scoring/speedcategoryscoringlogic: one event of
+// its high-speed logic sets Bool 23 and starts Delay 29 (0.5 s, world time);
+// the delay's Out clears the Bool, and the Bool feeds SyncedBool 5, the
+// Speed award flag of the score object. OBSERVED, official recording E1285:
+// the flag is on for 497 to 504 ms in all 27 pulses between 2,650,000 and
+// 3,320,000 ms.
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn the_speed_award_flag_stays_on_for_the_installed_half_second() {
+    use nfs_world::scoring::value::Value;
+    let mut drive = Drive::new();
+    drive.inputs.road = Some(Sample {
+        speed_limit: 35.,
+        speed_limit_override: None,
+        distance_to_segment: 1.,
+        speed_metres_per_second: 0.,
+        wrong_direction: false,
+    });
+    let program = content().program(Which::Scoring).unwrap();
+    let flag = program
+        .nodes
+        .iter()
+        .position(|node| {
+            node.identity.asset == "gameplay/scoring/speedcategoryscoringlogic"
+                && node.identity.index == 5
+        })
+        .expect("the Speed award flag of the installed driving score");
+    let flag = u16::try_from(flag).unwrap();
+    // REP-SPD-001's second example, twice: 67 mph on a 35 mph road for ten
+    // seconds, then standing until the bank.
+    let mut edges = Vec::new();
+    let mut walk = 0_u32;
+    for (frames, speed) in [
+        (300, 67. * 0.44704),
+        (210, 0.),
+        (300, 67. * 0.44704),
+        (210, 0.),
+    ] {
+        for _ in 0..frames {
+            let car = drive.inputs.vehicle.as_mut().unwrap();
+            car.velocity = [0., 0., speed];
+            car.transform[3][2] += speed * DT;
+            drive.inputs.road.as_mut().unwrap().speed_metres_per_second = speed;
+            for (node, value) in drive.tick_synced() {
+                if node == flag
+                    && let Value::Boolean(on) = value
+                {
+                    edges.push((walk, on));
+                }
+            }
+            walk += 1;
+        }
+    }
+    let pulses: Vec<u32> = edges
+        .chunks(2)
+        .map(|pair| {
+            assert!(pair.len() == 2 && pair[0].1 && !pair[1].1, "{edges:?}");
+            pair[1].0 - pair[0].0
+        })
+        .collect();
+    assert!(
+        !pulses.is_empty(),
+        "the drive never raised the Speed award flag"
+    );
+    // 0.5 s on the 1/30 s walks.
+    assert!(pulses.iter().all(|&walks| walks == 15), "{edges:?}");
 }
