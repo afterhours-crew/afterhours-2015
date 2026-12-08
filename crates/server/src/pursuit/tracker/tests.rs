@@ -1669,9 +1669,10 @@ fn mro_ep3_third_obeying_speed_limit_is_50_on_the_walk_late_clock_readings_give(
         [443_398, 443_705, 444_013]
     );
 
-    type Pose = [f32; 3];
+    // Metres as recorded (multiples of 1/128), exact in doubles.
+    type Pose = [f64; 3];
     let metres = |a: Pose, b: Pose| {
-        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt() as f32
     };
     // Host row stamped 444011 (+242.401).
     let racer_443984: Pose = [61.351_562_5, 102.179_687_5, -814.851_562_5];
