@@ -28,8 +28,13 @@
 //!   frame at most): a deployed entry (state 2 or 3) stays while a record
 //!   whose teleport timer has run out is within MaxDistanceToPlayer
 //!   (0x14474d2c0), otherwise its removal is queued with no deadline
-//!   (0x14474a520); an entry not deployed is skipped while any player is
-//!   within MinDistanceToPlayer (0x14474d5f0), and otherwise each record in
+//!   (0x14474a520); an entry not deployed is skipped while the vehicle of
+//!   any participant of the manager's set is within MinDistanceToPlayer
+//!   (0x14474d5f0: its walk 0x144746480 of the set `[mgr+0x90]` tests only
+//!   the participant's vehicle `+0x220`, so an AI driver's car counts; the
+//!   removal's walk 0x14474a6d0 and the RPC send's 0x144031e10 of the same
+//!   set do test the participant's player `+0x218`), and otherwise each
+//!   record in
 //!   turn is checked (0x144752540: the facing test when the roadblock uses
 //!   it, `dot(centre - racer, forward) < 0` with `forward` the roadblock
 //!   entity's world transform row 2 (0x14470ec30 on 0x1437a3730 of the
@@ -52,6 +57,13 @@
 //! FITTED (lane-rblock, `own_deploys`): all 49 of the racer's own official
 //! deploys (drag ep4 38, MRO ep3 11) pass that check at the host's view of
 //! the car in the deploy's row, with the selector map of `scene_endpoint`.
+//!
+//! FITTED (lane-rblk, research note §11.63): none of those 49 deploys has a
+//! vehicle the capture shows (traffic, cop or racer, whoever drives it)
+//! within 100 m of the roadblock in the half second before its row; of MRO
+//! ep3's 909 offered candidate scans with a chance, 353 have one and none
+//! of them deployed (D2 133 deployed in the scan a traffic car left its 100
+//! m, drag's D3 54 within a second of the nearest car's deletion).
 //!
 //! TRACED: entering the escape list creates or reactivates the chased racer's
 //! record (0x1446676b1 calls 0x144749c20) and updates its heat (0x1446676ef).
@@ -508,12 +520,25 @@ impl Manager {
             self.pending.push((entry, deadline));
         }
     }
+    /// A player's vehicle within MinDistanceToPlayer of the entry
+    /// (0x14474a6d0: participants with a player and a vehicle).
     fn near_player(&self, entry: usize, players: &[Racer]) -> bool {
         let rb = self.roadblock(entry);
         let min = self.content.settings.min_distance;
         players
             .iter()
             .any(|p| length_squared(sub(p.position, rb.centre)) < min * min)
+    }
+    /// Any participant's vehicle within MinDistanceToPlayer of the entry
+    /// (0x14474d5f0 -> 0x144746480: every participant of the set with a
+    /// vehicle, with or without a player).
+    fn near_vehicle(&self, entry: usize, players: &[Racer], others: &[[f32; 3]]) -> bool {
+        let rb = self.roadblock(entry);
+        let min = self.content.settings.min_distance;
+        self.near_player(entry, players)
+            || others
+                .iter()
+                .any(|&at| length_squared(sub(at, rb.centre)) < min * min)
     }
 
     /// The collision handler (0x144750ce0) for a player's vehicle: state 3
@@ -529,9 +554,18 @@ impl Manager {
         out
     }
 
-    /// One host frame at `now` with the traced roll.
+    /// One host frame at `now` with the traced roll, in a set whose only
+    /// vehicles are the players'.
     pub fn frame(&mut self, now: f64, players: &[Racer]) -> Vec<Event> {
-        self.frame_with(now, players, |random, c| c.p > random.draw())
+        self.frame_among(now, players, &[])
+    }
+
+    /// One host frame at `now` with the traced roll. `others` are the
+    /// vehicles of the set's participants without a player (AI drivers:
+    /// traffic, cops, racers): they keep a nearby entry from being rolled,
+    /// as the players' do, and nothing else.
+    pub fn frame_among(&mut self, now: f64, players: &[Racer], others: &[[f32; 3]]) -> Vec<Event> {
+        self.frame_among_with(now, players, others, |random, c| c.p > random.draw())
     }
 
     /// One host frame at `now`; `roll` decides each candidate from the
@@ -540,6 +574,17 @@ impl Manager {
         &mut self,
         now: f64,
         players: &[Racer],
+        roll: impl FnMut(&mut Random, &Candidate) -> bool,
+    ) -> Vec<Event> {
+        self.frame_among_with(now, players, &[], roll)
+    }
+
+    /// [`Self::frame_among`] with `roll` deciding each candidate.
+    pub fn frame_among_with(
+        &mut self,
+        now: f64,
+        players: &[Racer],
+        others: &[[f32; 3]],
         mut roll: impl FnMut(&mut Random, &Candidate) -> bool,
     ) -> Vec<Event> {
         let mut out = Vec::new();
@@ -618,7 +663,7 @@ impl Manager {
                 }
                 continue;
             }
-            if self.near_player(entry, players) {
+            if self.near_vehicle(entry, players, others) {
                 continue;
             }
             for n in 0..self.records.len() {
