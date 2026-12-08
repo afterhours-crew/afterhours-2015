@@ -88,6 +88,8 @@ impl World {
     fn seed_content(&self) -> PathBuf {
         use nfs_afterhours::digest::{is_sha256_hex, sha256_file};
 
+        let _cache = cache_lock();
+
         // A changed binary can change extraction semantics even for the same
         // game. Cargo owns this disposable cache and removes it on cargo clean.
         let cache = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -121,10 +123,14 @@ impl World {
         let runtime = Path::new("artifacts/prepared-runtime");
         let shared = self.seed_content().join(runtime);
         let private = self.data.join(runtime);
-        copy_prepared_bins(&shared, &private);
+        {
+            let _cache = cache_lock();
+            copy_prepared_bins(&shared, &private);
+        }
         self.start_server(true);
         // Only a real server that reached Ready can supply the next host's
         // static compiler products. Each private server validates its copies.
+        let _cache = cache_lock();
         copy_prepared_bins(&private, &shared);
     }
 
@@ -231,6 +237,23 @@ impl World {
     }
 }
 
+/// The scenarios of this process, and other test processes, run side by side:
+/// each has its own fresh data folder, its own copy of the executable and,
+/// serving without a game, ports the system picks. The one thing they share is
+/// the prepared cache. Whoever prepares it, copies from it or copies into it
+/// holds this lock, one at a time across threads and processes.
+fn cache_lock() -> fs::File {
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(std::env::temp_dir().join("afterhours-installed-bundle-tests.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
 /// Copy only digest-named compiler products, excluding locks and staging files.
 fn copy_prepared_bins(from: &Path, to: &Path) {
     if !from.exists() {
@@ -274,17 +297,6 @@ impl Drop for World {
 }
 
 fn run(feature: &str, id: &str) {
-    // Other test processes may run these same live scenarios against the
-    // installation. Let one bundle prepare or host at a time across processes.
-    let installation_lock = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(std::env::temp_dir().join("afterhours-installed-bundle-tests.lock"))
-        .unwrap();
-    installation_lock.lock().unwrap();
-
     steps::run(
         feature,
         id,
