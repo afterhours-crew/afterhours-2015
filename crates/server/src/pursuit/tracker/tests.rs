@@ -470,10 +470,15 @@ fn mro_ep3_from_zeros_opens_three_walks_late_and_each_update_left_moves_it_one_w
 /// in the row stamped 443705, 612 walks on; rows are three walks apart, so
 /// the two pauses took 614 walks at most, not 616. Two pauses that ended
 /// on the 300th update put the third ObeyingSpeedLimit on walk 444012 or
-/// 444013, before cop 1476 comes within the 30 m of the far-cop uplift
-/// (31.5 m in the row stamped 444011, 29.5 m in 444014): the official 50,
-/// where this server's exact grid gives walk 444015 and 55. FITTED: no
-/// capture holds the host's clock readings.
+/// 444013, before the host reads the sample that brings cop 1476 within
+/// the 30 m of the far-cop uplift: the official 50, where this server's
+/// exact grid gives walk 444015 and 55. RECORDED poses: the host row
+/// stamped 444011 relays the cop's revision 443983, 33.7 m from the racer;
+/// revision 443985, 31.5 m, was sent by the client only and no host row
+/// relays it; the row stamped 444014 relays revision 443987, 29.4 m.
+/// INFERRED: that the host still held a sample earlier than revision
+/// 443987 on the fine's walk. FITTED: no capture holds the host's clock
+/// readings.
 // Spec: PUR-OFF-SPD-006 (partly: the 308th update on exact updates; the 307th is on handed-in clock readings, which no scenario describes)
 // Spec: PUR-OFF-SPD-008 (partly: the ObeyingSpeedLimit 308 updates after a Speeding on exact updates; its fine is not read)
 #[test]
