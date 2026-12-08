@@ -1887,6 +1887,13 @@ impl Session {
         (std::mem::replace(&mut self.far_cops, count) != count).then_some(count)
     }
 
+    /// The nearest listed police car's distance from the racer at the last
+    /// chase frame (m), as published in `ClosestCopDistance`.
+    #[cfg(test)]
+    pub(crate) fn closest_cop_distance(&self) -> f32 {
+        self.closest_cop_distance
+    }
+
     /// The cops the ChaseInterface dropped in this pursuit.
     pub fn left(&self) -> &BTreeSet<u16> {
         &self.left

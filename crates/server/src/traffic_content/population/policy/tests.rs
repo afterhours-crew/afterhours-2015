@@ -37,6 +37,7 @@ fn car(position: [f32; 3], velocity: [f32; 3], forward: [f32; 3]) -> Car {
     Car {
         cop: None,
         anchor: position,
+        seen: None,
         velocity,
         forward,
         up: [0., 1., 0.],
