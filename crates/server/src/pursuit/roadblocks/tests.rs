@@ -5,7 +5,9 @@
 use super::*;
 use nfs_content::pursuit::roadblocks::{District, HEATS, Settings};
 
+mod ai_vehicles;
 mod mro_ep3;
+mod own_deploy_vehicles;
 mod own_deploys;
 mod routes;
 mod shared_draws;
@@ -991,4 +993,100 @@ fn every_own_official_deploy_passes_the_traced_deploy_check() {
         }
     }
     assert!(failed.is_empty(), "{} of 49 fail: {failed:?}", failed.len());
+}
+
+/// The scan's candidates for one racer pose on the installed roadblocks: a
+/// first frame, then the scan half a second later, with `others` as the
+/// set's AI vehicles.
+fn offered_at(
+    content: &Arc<Roadblocks>,
+    position: [f32; 3],
+    forward: [f32; 3],
+    others: &[[f32; 3]],
+) -> Vec<(usize, usize)> {
+    let mut manager = Manager::new(content.clone());
+    manager.record(1, 4, position);
+    let players = [racer(1, position, forward)];
+    let mut seen = Vec::new();
+    for t in [0., 0.5] {
+        manager.frame_among_with(t, &players, others, |_, c| {
+            seen.push((c.district, c.serializer));
+            false
+        });
+    }
+    seen
+}
+
+/// The MinDistanceToPlayer skip counts the vehicles of AI drivers (TRACED,
+/// module docs), FITTED on the official hosts' own decisions:
+/// - at each of the racer's 49 own official deploys (`own_deploys`), with
+///   the nearest vehicle the capture shows at the deploy's row as the set's
+///   AI vehicle (`own_deploy_vehicles::NEAREST`, 100.2 m at the least), the
+///   scan still offers the deployed roadblock;
+/// - at the four drag ep4 sites where the solo server deployed and charged a
+///   RoadblockSmash the official host did not (D4 selector 57, D1 selectors
+///   65, 53, 59), the scan offers the site for the racer's pose alone and
+///   skips it with the vehicle the capture shows 20 to 67 m from it
+///   (`own_deploy_vehicles::BLOCKED`).
+///
+/// Gated on `AFTERHOURS_GAME_DIR` and `NFS_POLICE_POSES` as the test above.
+#[test]
+fn official_deploys_have_no_recorded_vehicle_within_min_distance() {
+    use own_deploy_vehicles::{BLOCKED, NEAREST};
+    use own_deploys::*;
+    let (Some(dir), Some(poses)) = (
+        nfs_content::installed_fixture::game_dir(),
+        std::env::var_os("NFS_POLICE_POSES"),
+    ) else {
+        eprintln!("skipped: AFTERHOURS_GAME_DIR and NFS_POLICE_POSES");
+        return;
+    };
+    let mut index = nfs_content::assets::AssetIndex::open(
+        std::path::Path::new(&dir),
+        &nfs_content::Options::default(),
+    )
+    .unwrap();
+    let content = Arc::new(index.roadblocks().unwrap());
+    let min = content.settings.min_distance;
+    let poses = std::path::Path::new(&poses);
+    let drag = host_view(&poses.join("drag-ep4.tsv"), "401");
+    let mro = host_view(&poses.join("mro-ep3.tsv"), "377");
+    let mut failed = Vec::new();
+    let mut least = f32::INFINITY;
+    for (&(episode, row, seconds, district, selector), &(vehicle, at)) in
+        DEPLOYS.iter().zip(&NEAREST)
+    {
+        let view = match episode {
+            Episode::DragEp4 => &drag,
+            Episode::MroEp3 => &mro,
+        };
+        let n = view.partition_point(|r| r.0 <= row);
+        let (_, position, forward) = view[n.checked_sub(1).unwrap()];
+        let site = (district, selector + 1);
+        let centre = content.districts[district]
+            .roadblocks
+            .iter()
+            .find(|rb| rb.serializer == selector + 1)
+            .unwrap()
+            .centre;
+        least = least.min(length_squared(sub(at, centre)).sqrt());
+        if !offered_at(&content, position, forward, &[at]).contains(&site) {
+            failed.push((episode, seconds, district + 1, selector, vehicle));
+        }
+    }
+    assert!(failed.is_empty(), "{} of 49 fail: {failed:?}", failed.len());
+    assert!((min..min + 1.).contains(&least), "{least}");
+    for &(district, selector, seconds, position, forward, vehicle, at) in &BLOCKED {
+        let site = (district, selector + 1);
+        assert!(
+            offered_at(&content, position, forward, &[]).contains(&site),
+            "D{} selector {selector} at {seconds}: not offered",
+            district + 1
+        );
+        assert!(
+            !offered_at(&content, position, forward, &[at]).contains(&site),
+            "D{} selector {selector} at {seconds}: offered beside vehicle {vehicle}",
+            district + 1
+        );
+    }
 }

@@ -2335,6 +2335,98 @@ fn the_world_loop_deploys_and_fines_the_roadblocks() {
     );
 }
 
+/// lane-rblk (#409, research note "Pursuit specification" §11.63): the world
+/// loop gives the RoadblockManager every AI participant's car, and the
+/// scan skips a roadblock with one within MinDistanceToPlayer (TRACED:
+/// 0x14474d5f0 walks the manager's participants with 0x144746480, which
+/// reads only each one's vehicle). The same Smashable at every heat's p = 1,
+/// 265 m ahead of the pursued racer: 60 m from the police car it is never
+/// deployed and nothing is fined for it; 160 m from the police car it
+/// deploys at the first scan. Proposal:
+/// `specs/proposals/roadblocks-ai-vehicles-near-a-site.md`.
+#[test]
+fn the_world_loop_skips_a_roadblock_beside_an_ai_car() {
+    use nfs_content::pursuit::roadblocks::{District, Kind, Roadblock, Roadblocks, Settings};
+    use nfs_world::game_mode::Arguments;
+    let (probe, ..) = hosted(1);
+    let cops_ghost = probe.players.objects().scene(COPS_SCENE).unwrap();
+    let (_, selector) = probe
+        .players
+        .objects()
+        .scene_endpoint(COPS_SCENE, 5)
+        .unwrap();
+    let (_, cop, _) = probe
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_motions()
+        .into_iter()
+        .next()
+        .unwrap();
+    let deployed = |from_cop: f32| -> (Vec<u32>, i64, i64) {
+        let centre = [cop[0] + from_cop, cop[1], cop[2]];
+        let roadblocks = std::sync::Arc::new(Roadblocks {
+            settings: Settings {
+                update_period: 5.,
+                min_distance: 100.,
+                max_distance: 600.,
+                despawn_timeout: 15.,
+                probability: [[1.; 11]; 5],
+            },
+            districts: vec![District {
+                name: "D1_Cops".into(),
+                scene: COPS_SCENE,
+                roadblocks: vec![Roadblock {
+                    serializer: 5,
+                    kind: Kind::Smashable,
+                    use_facing: false,
+                    centre,
+                    forward: [1., 0., 0.],
+                    radius_squared: 100.,
+                }],
+            }],
+        });
+        let (mut listener, _, pursued, cops) = hosted_with(1, Some(roadblocks));
+        listener.pursuit.focus = Some(vec![crate::traffic_content::population::Focus {
+            id: pursued,
+            position: [centre[0] - 265., centre[1], centre[2]],
+            velocity: [0.; 3],
+            forward: [1., 0., 0.],
+        }]);
+        trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 30);
+        listener.advance_pursuit(1_000).unwrap();
+        assert_eq!(session(&listener).state(), crate::pursuit::State::Active);
+        let before = session(&listener).pursuit().total_fine();
+        for t in (1_050..=1_600).step_by(50) {
+            listener.advance_pursuit(t).unwrap();
+        }
+        let states = listener
+            .outbound
+            .entries
+            .iter()
+            .flat_map(|(_, calls)| calls)
+            .filter_map(|call| match call {
+                nfs_world::participants::HostRpc::GameMode(c)
+                    if c.target == cops_ghost && c.selector == selector =>
+                {
+                    match c.arguments {
+                        Arguments::Word(state) => Some(state),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        (states, before, session(&listener).pursuit().total_fine())
+    };
+    let (states, before, after) = deployed(60.);
+    assert!(states.is_empty(), "beside the police car: {states:?}");
+    assert_eq!(after, before, "no roadblock fine");
+    let (states, before, after) = deployed(160.);
+    assert_eq!(states, [2], "160 m from the police car");
+    assert!(after >= before + 50, "RoadblockDeploy: {before} -> {after}");
+}
+
 /// The plb's road query runs once per host update walk (lane-frame, research
 /// note "Pursuit specification" §11.48; TRACED: the query manager
 /// 0x14469fb90 calls the road query's update 0x1446a0b10 with
