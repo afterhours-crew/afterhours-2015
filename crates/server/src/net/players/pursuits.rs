@@ -1497,7 +1497,12 @@ impl PlayerListener {
         let focus = self.ai_focus().unwrap_or_default();
         let speeds: BTreeMap<u16, f32> = focus.iter().map(|f| (f.id, length(f.velocity))).collect();
         let positions: BTreeMap<u16, [f32; 3]> = focus.iter().map(|f| (f.id, f.position)).collect();
-        // The cops' poses at the traffic's last advance (this tick's).
+        // The cops' poses from their latest reports. The traffic advance
+        // that used to bring them is held back while the outbound queue is
+        // busy; the pursuit's distances must not wait for it.
+        if let Some(population) = self.traffic_population.as_mut() {
+            population.refresh_motions(&self.players, HOST_SELECTOR as u8, self.persona);
+        }
         let cop_motions = self
             .traffic_population
             .as_ref()

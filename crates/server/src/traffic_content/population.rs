@@ -228,6 +228,9 @@ struct Car {
     /// A cop: its participant (bound to the Cops sub-level).
     cop: Option<u16>,
     anchor: [f32; 3],
+    /// The report (`identity`, `revision`) the pose was last taken from
+    /// ([`Population::refresh_motions`] takes each report once).
+    seen: Option<(u64, u32)>,
     velocity: [f32; 3],
     forward: [f32; 3],
     /// Its up axis (the basis' row 1), for the cop crash detector.
@@ -717,9 +720,45 @@ impl Population {
     pub fn cops(&self) -> Vec<u16> {
         self.cars.values().filter_map(|car| car.cop).collect()
     }
+    /// Take each car's pose from its client's latest report, as
+    /// [`Self::advance`] does first. The pursuit reads the police cars
+    /// through this population on every walk, and the traffic advance is
+    /// held back while the outbound queue is busy: without this a police
+    /// car stood still for the pursuit until the next advance, while the
+    /// racer moved (Outlaw Drag ep4 at +515.5: three racer reports measured
+    /// against one police pose 0.3 s old, research note 11.63 item 6). Each
+    /// report is taken once; one that does not decode leaves the car where
+    /// it was.
+    pub fn refresh_motions(&mut self, world: &Players, connection: u8, persona: u64) {
+        if self.owner != Some((connection, persona)) {
+            return;
+        }
+        for (&key, car) in &mut self.cars {
+            let Ok(motion) = world
+                .ai_vehicle_physics(connection, persona, key)
+                .and_then(|physics| physics.decode([0.; 3]))
+            else {
+                continue;
+            };
+            // A report already taken, or the state the car was created
+            // with (its pose then is the creation's), changes nothing.
+            let report = Some((motion.identity, motion.revision));
+            if std::mem::replace(&mut car.seen, report).is_none_or(|seen| Some(seen) == report) {
+                continue;
+            }
+            let Ok(basis) = vehicle::orientation::basis_from_quaternion(motion.quaternion) else {
+                continue;
+            };
+            car.anchor = motion.position;
+            car.velocity = motion.velocity;
+            car.forward = basis[2];
+            car.up = basis[1];
+        }
+    }
     /// The live cops' participants with their position and velocity (m/s)
-    /// as the host kept them at its last advance (the client's latest
-    /// report then), for the pursuit's chase list and busting meter.
+    /// as the host kept them at its last advance or
+    /// [`Self::refresh_motions`] (the client's latest report then), for the
+    /// pursuit's chase list and busting meter.
     pub fn cop_motions(&self) -> Vec<(u16, [f32; 3], [f32; 3])> {
         self.cars
             .values()
@@ -845,6 +884,7 @@ impl Population {
             let motion = world
                 .ai_vehicle_physics(connection, persona, key)?
                 .decode([0.; 3])?;
+            car.seen = Some((motion.identity, motion.revision));
             car.anchor = motion.position;
             car.velocity = motion.velocity;
             let basis = vehicle::orientation::basis_from_quaternion(motion.quaternion)?;
@@ -1615,6 +1655,7 @@ impl Population {
             Car {
                 cop: cops.map(|_| spawned.ids.participant),
                 anchor: placement.pose.position,
+                seen: None,
                 velocity: [0.; 3],
                 forward: placement.pose.basis[2],
                 up: placement.pose.basis[1],

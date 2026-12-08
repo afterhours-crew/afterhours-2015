@@ -406,11 +406,34 @@ pub struct Road {
     pub speed_limit_override: f32,
 }
 
+/// What a new road query finds in the four fields its constructor leaves
+/// unwritten (TRACED 0x144699ab0: it writes `+0x198`, `+0x1a0`, `+0x1b5`
+/// and `+0x1b8..0x1c0`, never the durations `+0x1a8`, `+0x1ac`, `+0x1b0`
+/// or the immediate-check byte `+0x1b4`; the factory 0x144698c30 passes the
+/// allocation of 0x1437a4b20 straight to it, and that wrapper tail-jumps
+/// into the heap's allocate without clearing). The host therefore starts
+/// each plb's query on whatever its heap held there. This server starts
+/// every query on zeros ([`Default`]), the state of untouched memory; a
+/// fixture test hands in other bytes to reproduce an official opening.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct QueryMemory {
+    /// `+0x1a8`, seconds above the limit.
+    pub speeding_duration: f32,
+    /// `+0x1ac`, seconds above the excessive limit.
+    pub excessive_duration: f32,
+    /// `+0x1b0`, seconds at or under the limit.
+    pub not_speeding_duration: f32,
+    /// `+0x1b4`, read at 0x1446a0ec1 and cleared at 0x1446a10cd.
+    pub immediate_speeding_check: bool,
+}
+
 /// The illegal-activity record of one racer.
 #[derive(Clone, Debug)]
 pub struct Tracker {
     rules: Arc<Rules>,
     road: Road,
+    /// The unwritten fields the next plb's query starts on.
+    query_memory: QueryMemory,
     /// The plb's donut and burnout chains (None: the queries do not run).
     hooning: Option<PlbHooning>,
     query: Option<road::Node>,
@@ -436,6 +459,7 @@ impl Tracker {
         Self {
             rules,
             road,
+            query_memory: QueryMemory::default(),
             hooning: None,
             query: None,
             timers: None,
@@ -448,6 +472,12 @@ impl Tracker {
             refusing: BTreeSet::new(),
             now: f64::NEG_INFINITY,
         }
+    }
+    /// The bytes the next plb's road query starts on ([`QueryMemory`]).
+    #[cfg(test)]
+    pub(crate) fn with_query_memory(mut self, memory: QueryMemory) -> Self {
+        self.query_memory = memory;
+        self
     }
     /// With the plb's donut and burnout Hooning chains
     /// ([`Self::hooning_walk`]).
@@ -504,19 +534,21 @@ impl Tracker {
         if !self.plb {
             self.plb = true;
             // The query is part of the plb: a fresh one per plb, its last
-            // speeding times zeroed by the constructor (traced).
+            // speeding times, wrong-way state and distance zeroed by the
+            // constructor (traced); the rest is [`QueryMemory`].
+            let memory = self.query_memory;
             self.query = road::Node::from_state(
                 self.road.configuration,
                 road::Snapshot {
                     last_speeding_time: 0.0,
                     last_not_speeding_time: 0.0,
-                    speeding_duration: 0.0,
-                    excessive_duration: 0.0,
-                    not_speeding_duration: 0.0,
+                    speeding_duration: memory.speeding_duration,
+                    excessive_duration: memory.excessive_duration,
+                    not_speeding_duration: memory.not_speeding_duration,
                     wrong_way_distance: 0.0,
                     speed_limit: 0.0,
                     wrong_way: false,
-                    immediate_speeding_check: false,
+                    immediate_speeding_check: memory.immediate_speeding_check,
                 },
                 false,
             )

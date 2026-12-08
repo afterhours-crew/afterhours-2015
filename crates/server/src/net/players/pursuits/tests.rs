@@ -1699,6 +1699,57 @@ fn executes_pur_fin_lim_010() {
     );
 }
 
+/// The pursuit measures a police car where its client's latest report put
+/// it, also on a tick with no traffic advance (the advance waits while the
+/// outbound queue is busy). Before, the car stood where the last advance
+/// left it: Outlaw Drag ep4's fine at +515.5 met a police pose 0.3 s old.
+// Spec: PUR-HUD-DST-001 (partly: the nearest car's distance after a report, read from the session; the published property is not decoded)
+#[test]
+fn the_pursuit_reads_a_police_cars_latest_report_without_a_traffic_advance() {
+    let (mut listener, _, pursued, cops) = hosted(1);
+    let connection = HOST_SELECTOR as u8;
+    let (_, cop, _) = listener.traffic_population.as_ref().unwrap().cop_motions()[0];
+    listener.pursuit.focus = Some(vec![crate::traffic_content::population::Focus {
+        id: pursued,
+        position: [cop[0] + 60.0, cop[1], cop[2]],
+        velocity: [0.0; 3],
+        forward: [1.0, 0.0, 0.0],
+    }]);
+    trigger(&mut listener, 1_000, cops[0], pursued);
+    listener.advance_pursuit(1_000).unwrap();
+    listener.advance_pursuit(1_050).unwrap();
+    assert!((session(&listener).closest_cop_distance() - 60.0).abs() < 0.01);
+    let key = listener
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_key(cops[0])
+        .unwrap();
+    let mut motion = listener
+        .players
+        .ai_vehicle_physics(connection, 100, key)
+        .unwrap()
+        .decode([0.; 3])
+        .unwrap();
+    motion.position[0] += 40.0;
+    motion.revision += 1;
+    let physics = motion
+        .encode(
+            [0.; 3],
+            &nfs_world::replication::vehicle::chassis::Controls::new(4).unwrap(),
+        )
+        .unwrap();
+    listener
+        .players
+        .set_ai_vehicle_physics(connection, 100, key, physics)
+        .unwrap();
+    // No traffic advance: the outbound queue still holds the pursuit's rows.
+    assert!(listener.ai_busy());
+    listener.advance_pursuit(1_100).unwrap();
+    let distance = session(&listener).closest_cop_distance();
+    assert!((distance - 20.0).abs() < 0.01, "{distance}");
+}
+
 // Spec: PUR-FIN-LIM-007
 #[test]
 fn ignoring_the_prompt_charges_and_spends_the_once_per_chase_slot() {
