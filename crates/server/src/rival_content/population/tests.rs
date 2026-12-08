@@ -1944,3 +1944,169 @@ fn executes_veh_aud_002() {
         },
     );
 }
+
+/// Give racer `ordinal` a persona of its own, so that one pair of actor
+/// words names one installed racer, and return those words.
+pub(crate) fn own_persona(p: &mut Population, ordinal: usize) -> [u16; 2] {
+    let content = Arc::make_mut(&mut p.content);
+    let mut persona = content.data.personas[0].clone();
+    persona.provider_index += 1 + ordinal as u16;
+    let words = [persona.provider_index, persona.personality_index];
+    content.data.personas.push(persona);
+    let preset = content.presets[0].clone();
+    content.presets.push(preset);
+    content.data.racers[ordinal].personas = vec![content.data.personas.len() - 1];
+    words
+}
+
+fn car_position(p: &Population, world: &Players, ordinal: usize) -> Option<[f32; 3]> {
+    let key = p.racers[ordinal].active.as_ref()?.car?;
+    Some(
+        world
+            .ai_vehicle_physics(1, 100, key)
+            .unwrap()
+            .decode([0.; 3])
+            .unwrap()
+            .position,
+    )
+}
+
+/// RECORDED INPUT, replay only (`recorded`): a racer the recording's host
+/// holds is active with a car at the recorded creation position, outside
+/// the chosen count and the hand-back distance, until the recording drops
+/// it. No behaviour spec: no client can reach this input.
+#[test]
+fn a_recorded_car_is_held_outside_the_own_rules_until_the_recording_drops_it() {
+    let (mut p, mut world, mut registry, _) = fixture(1);
+    spread(&mut p, &[[5., 0., 2.], [-1500., 0., 2.]]);
+    let words = own_persona(&mut p, 1);
+    let mut p = p.with_limit(Some(1));
+    let mut now = 0;
+    drive(&mut p, &mut world, &mut registry, &mut now, focus(), 30);
+    assert_eq!(active(&p), vec![0]);
+    let car = recorded::Car {
+        words,
+        position: [600., 0., 2.],
+    };
+    assert!(p.set_recorded(&[car]).is_empty());
+    let changes = drive(&mut p, &mut world, &mut registry, &mut now, focus(), 3);
+    // The game's own racer stays: the held one is outside the count of one.
+    assert_eq!(active(&p), vec![0, 1]);
+    assert_eq!(changes.iter().filter(|c| c.spawned.is_some()).count(), 1);
+    let at = car_position(&p, &world, 1).unwrap();
+    assert!(horizontal_squared(at, [600., 0., 2.]) < 1., "{at:?}");
+    // Beyond the 800 m hand-back and outside every view, the car stays.
+    let key = p.racers[1].active.as_ref().unwrap().car.unwrap();
+    place(&mut world, key, [2500., 0., 2.], [0.; 3]);
+    drive(&mut p, &mut world, &mut registry, &mut now, focus(), 20);
+    assert_eq!(p.racers[1].active.as_ref().unwrap().car, Some(key));
+    assert_eq!(active(&p), vec![0, 1]);
+    // The recording's deletion, with the car back inside the hand-over
+    // range: the car goes at once and the racer activated for it with it;
+    // the own rules give it no new car.
+    place(&mut world, key, [600., 0., 2.], [0.; 3]);
+    assert!(p.set_recorded(&[]).is_empty());
+    let changes = drive(&mut p, &mut world, &mut registry, &mut now, focus(), 3);
+    assert_eq!(world.ai_ids(1, 100, key), None);
+    assert!(changes.iter().all(|c| c.spawned.is_none()));
+    assert_eq!(active(&p), vec![0]);
+    assert_eq!(world.ai_slot_count(), 1);
+    assert!(p.placed.is_empty());
+}
+
+/// RECORDED INPUT, replay only: a racer this population already has active
+/// without a car continues from the recorded creation position.
+#[test]
+fn a_recorded_car_moves_a_racer_the_host_already_simulates() {
+    let (mut p, mut world, mut registry, _) = fixture(1);
+    spread(&mut p, &[[5., 0., 2.], [-1500., 0., 2.]]);
+    let words = own_persona(&mut p, 1);
+    let mut p = p.with_limit(Some(2));
+    let mut now = 0;
+    drive(&mut p, &mut world, &mut registry, &mut now, focus(), 30);
+    assert_eq!(active(&p), vec![0, 1]);
+    assert_eq!(car_position(&p, &world, 1), None);
+    let slots = world.ai_slot_count();
+    let car = recorded::Car {
+        words,
+        position: [600., 0., 2.],
+    };
+    assert!(p.set_recorded(&[car]).is_empty());
+    drive(&mut p, &mut world, &mut registry, &mut now, focus(), 2);
+    let at = car_position(&p, &world, 1).unwrap();
+    assert!(horizontal_squared(at, [600., 0., 2.]) < 1., "{at:?}");
+    assert_eq!(world.ai_slot_count(), slots);
+    // After the recording's deletion the racer is this population's again:
+    // 600 m from the player it keeps its participant and gets a car by the
+    // own hand-over rule.
+    let key = p.racers[1].active.as_ref().unwrap().car.unwrap();
+    assert!(p.set_recorded(&[]).is_empty());
+    drive(&mut p, &mut world, &mut registry, &mut now, focus(), 2);
+    assert_eq!(world.ai_ids(1, 100, key), None);
+    assert_eq!(active(&p), vec![0, 1]);
+    assert_eq!(world.ai_slot_count(), slots);
+    assert!(car_position(&p, &world, 1).is_some() && p.placed.is_empty());
+}
+
+/// With no recorded car, or one naming no single installed racer, every
+/// decision is the one the population takes without the input.
+#[test]
+fn without_recorded_cars_the_population_decides_as_before() {
+    let (mut p, world, registry, _) = fixture(1);
+    spread(
+        &mut p,
+        &[
+            [5., 0., 2.],
+            [3000., 0., 2.],
+            [1000., 0., 2.],
+            [-1500., 0., 2.],
+            [2000., 0., 2.],
+        ],
+    );
+    let (mut plain, mut asked) = (p.clone().with_limit(Some(3)), p.with_limit(Some(3)));
+    let (mut plain_world, mut plain_registry) = (world.clone(), registry.clone());
+    let (mut world, mut registry) = (world, registry);
+    // Every racer shares the fixture's one persona: the words name no
+    // single racer. Words no persona carries name none.
+    let shared = {
+        let persona = &asked.content.data.personas[0];
+        [persona.provider_index, persona.personality_index]
+    };
+    let unknown = [
+        recorded::Car {
+            words: shared,
+            position: [600., 0., 2.],
+        },
+        recorded::Car {
+            words: [shared[0] + 77, shared[1]],
+            position: [600., 0., 2.],
+        },
+    ];
+    let mut spawned = 0;
+    for n in 0..200 {
+        // The player drives east along the road, past the hand-over ranges.
+        let player = at(n as f32 * 20., 2.);
+        let a = plain
+            .advance(
+                &mut plain_world,
+                &mut plain_registry,
+                1,
+                100,
+                input(tick(n), &[player]),
+            )
+            .unwrap();
+        let given: &[recorded::Car] = if n % 2 == 0 { &[] } else { &unknown };
+        assert_eq!(asked.set_recorded(given), given);
+        let b = asked
+            .advance(&mut world, &mut registry, 1, 100, input(tick(n), &[player]))
+            .unwrap();
+        assert_eq!(format!("{a:?}"), format!("{b:?}"), "tick {n}");
+        spawned += usize::from(b.spawned.is_some());
+    }
+    assert_eq!(plain.racers, asked.racers);
+    assert_eq!((plain.next, plain.slots), (asked.next, asked.slots));
+    assert!(asked.placed.is_empty() && asked.recorded.is_empty());
+    // The run exercised the count, hand-overs and hand-backs.
+    assert_eq!(plain.count(), 3);
+    assert!(spawned > 1 && world.ai_count() < spawned, "{spawned}");
+}

@@ -134,6 +134,8 @@ impl PlayerListener {
             return Ok(());
         };
         let mut rivals = rivals.clone();
+        // RECORDED INPUT, replay only: nothing in a live session.
+        rivals.set_recorded(&self.recorded_rivals);
         let mut population = self.population.clone().ok_or(replication::Error::Shape)?;
         let previous = population.registrations().clone();
         let mut registrations = previous.clone();
@@ -216,6 +218,28 @@ impl PlayerListener {
         self.pending_content.extend(changes.messages);
         self.queue_entries(entries);
         Ok(())
+    }
+    /// RECORDED INPUT, replay only (`rival_content::recorded`): the roster
+    /// racers' cars the recording's host holds now, from
+    /// [`crate::net::WorldIo::recorded_rival_cars`]. The next rival advance
+    /// applies them. No client message leads here.
+    pub(in crate::net) fn set_recorded_rivals(
+        &mut self,
+        cars: Vec<crate::rival_content::recorded::Car>,
+    ) {
+        if self.recorded_rivals == cars {
+            return;
+        }
+        let unknown = self
+            .rival_population
+            .as_ref()
+            .map(|rivals| rivals.clone().set_recorded(&cars));
+        tracing::info!(
+            ?cars,
+            ?unknown,
+            "RECORDED INPUT (replay only): roaming rival cars held by the recording's host"
+        );
+        self.recorded_rivals = cars;
     }
     pub(in crate::net) fn disable_rivals(&mut self) -> bool {
         !std::mem::replace(&mut self.rivals_failed, true)
@@ -1040,6 +1064,75 @@ mod tests {
                 .players
                 .owns_ai_participant(connection, 100, ids.participant)
         );
+    }
+
+    /// RECORDED INPUT, replay only (`rival_content::recorded`): the car a
+    /// recording's host holds exists for the client and for a cop's tail
+    /// request (the grant behind Cops selector 11 method 0) with no player
+    /// near and no region asking for the racer; once the recording drops
+    /// it the car goes, and the racer follows when the chase ends. No
+    /// behaviour spec: no client can reach this input.
+    #[test]
+    fn a_recorded_rival_car_is_there_for_a_cop_to_tail() {
+        let connection = HOST_SELECTOR as u8;
+        let (mut rivals, world, registrations, messages) =
+            crate::rival_content::population::tests::fixture(connection);
+        let words = crate::rival_content::population::tests::own_persona(&mut rivals, 0);
+        let mut population = Population::new(&messages).unwrap();
+        let before = population.registrations().clone();
+        population
+            .update_registrations(&before, registrations)
+            .unwrap();
+        let mut listener = PlayerListener::new(100);
+        listener.players = world;
+        listener.rival_population = Some(rivals);
+        listener.population = Some(population);
+        // The own rules activate nobody: there is no player.
+        listener.advance_rivals(50).unwrap();
+        assert_eq!(listener.rival_population.as_ref().unwrap().count(), 0);
+        let car = crate::rival_content::recorded::Car {
+            words,
+            position: [600., 0., 2.],
+        };
+        listener.set_recorded_rivals(vec![car]);
+        listener.advance_rivals(100).unwrap();
+        let cars = |listener: &PlayerListener| {
+            listener.rival_population.as_ref().unwrap().delegated(
+                &listener.players,
+                connection,
+                100,
+            )
+        };
+        assert_eq!(cars(&listener).len(), 1);
+        let [(racer, at)] = listener
+            .rival_population
+            .as_ref()
+            .unwrap()
+            .locations(&listener.players, connection, 100)
+            .unwrap()[..]
+        else {
+            panic!("one held racer")
+        };
+        assert!(
+            (at[0] - 600.).abs() < 1. && (at[2] - 2.).abs() < 1.,
+            "{at:?}"
+        );
+        assert!(listener.grant_soft_chase(7, racer));
+        // Held: later advances keep the car.
+        listener.advance_rivals(150).unwrap();
+        assert_eq!(cars(&listener).len(), 1);
+        // The recording's deletion row: the car goes; the chased racer stays.
+        listener.set_recorded_rivals(vec![]);
+        listener.outbound.entries.clear();
+        listener.pending_content.clear();
+        listener.advance_rivals(200).unwrap();
+        assert!(cars(&listener).is_empty());
+        assert!(listener.players.owns_ai_participant(connection, 100, racer));
+        listener.drop_dispatch_cop(7);
+        listener.outbound.entries.clear();
+        listener.pending_content.clear();
+        listener.advance_rivals(250).unwrap();
+        assert!(!listener.players.owns_ai_participant(connection, 100, racer));
     }
 
     #[test]

@@ -9,6 +9,7 @@ use nfs_world::{items::Collection, road_graph::Graph};
 use std::{path::Path, sync::Arc};
 
 pub mod population;
+pub mod recorded;
 
 #[derive(Clone, Debug)]
 pub struct Content {

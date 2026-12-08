@@ -1434,6 +1434,12 @@ pub trait WorldIo: Send {
     fn policy(&self) -> Policy {
         Policy::default()
     }
+    /// RECORDED INPUT for the reference replay (`rival_content::recorded`):
+    /// the roaming racers' cars a recording's host holds at this moment.
+    /// `None`, the live socket's answer, is no recorded input at all.
+    fn recorded_rival_cars(&mut self) -> Option<Vec<crate::rival_content::recorded::Car>> {
+        None
+    }
     /// The next input. `items_working` is true while inventory work is in
     /// flight; a deterministic source waits for it before moving on. The loop
     /// races this against inventory completions, so it must be cancel safe:
@@ -1790,6 +1796,9 @@ pub async fn run_world<I: WorldIo>(
         timing.record(loop_timing::Stage::Movement, Instant::now());
         let receive_started = Instant::now();
         let working = items.working();
+        if let Some(cars) = io.recorded_rival_cars() {
+            listener.set_recorded_rivals(cars);
+        }
         let output = tokio::select! {
             success = items.completed(&mut listener), if working => {
                 if !success { return WorldEnd::Stopped; }

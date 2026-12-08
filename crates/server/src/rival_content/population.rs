@@ -15,7 +15,7 @@
 //! and keeps every active racer until it is beyond [`FILL_OUT`]. Each racer
 //! (one persona and spawn) is active at most once; to the client an added
 //! racer is an ordinary roaming racer with its own slot and spawn keys.
-use super::Content;
+use super::{Content, recorded};
 use crate::{
     traffic_content::population::RIVAL_KEY_START,
     vehicle_content::{self, registrations},
@@ -145,6 +145,13 @@ pub struct Population {
     /// Player-chosen number of racers kept active; `None` keeps the original
     /// region-driven number.
     limit: Option<usize>,
+    /// RECORDED INPUT, replay only ([`recorded`]): the cars the recording's
+    /// host holds now, by racer ordinal. Empty in a live session.
+    recorded: BTreeMap<usize, recorded::Held>,
+    /// Racers this population activated (true) or moved (false) for a
+    /// recorded car. When the recording stops holding the car it is
+    /// removed, and a racer activated for it is retired.
+    placed: BTreeMap<usize, bool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -185,7 +192,68 @@ impl Population {
             clock: None,
             owner: None,
             limit: None,
+            recorded: BTreeMap::new(),
+            placed: BTreeMap::new(),
         })
+    }
+
+    /// RECORDED INPUT, replay only ([`recorded`]): the roster racers' cars
+    /// the recording's host holds now. While a car is listed its racer is
+    /// active with that persona and has a car, created at the recorded
+    /// position by this population's own hand-over, outside the chosen
+    /// count, and is neither retired nor handed back. Once it is no longer
+    /// listed, a car created for it is removed; a racer activated for it
+    /// is retired (after a cop's chase on it ends), and a racer this
+    /// population had already activated returns to the rules above.
+    /// Returns the cars that name no single installed racer; they hold
+    /// nothing.
+    pub fn set_recorded(&mut self, cars: &[recorded::Car]) -> Vec<recorded::Car> {
+        if cars.is_empty() && self.recorded.is_empty() {
+            return Vec::new();
+        }
+        let content = self.content.clone();
+        let mut held = BTreeMap::new();
+        let mut unknown = Vec::new();
+        for car in cars {
+            let mut racers =
+                content
+                    .data
+                    .racers
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ordinal, racer)| {
+                        let persona = racer.personas.iter().copied().find(|&p| {
+                            let persona = &content.data.personas[p];
+                            [persona.provider_index, persona.personality_index] == car.words
+                        })?;
+                        Some((ordinal, persona))
+                    });
+            match (racers.next(), racers.next()) {
+                (Some((ordinal, persona)), None) if !held.contains_key(&ordinal) => {
+                    held.insert(
+                        ordinal,
+                        recorded::Held {
+                            persona,
+                            position: car.position,
+                        },
+                    );
+                }
+                _ => unknown.push(*car),
+            }
+        }
+        self.recorded = held;
+        unknown
+    }
+
+    /// Active racers this population's own rules count: every one but those
+    /// a recording holds ([`Self::set_recorded`]).
+    fn own_count(&self) -> usize {
+        self.count()
+            - self
+                .recorded
+                .keys()
+                .filter(|&&ordinal| self.racers[ordinal].active.is_some())
+                .count()
     }
 
     /// Keep this many racers active where the installed racers allow it (0
@@ -461,7 +529,7 @@ impl Population {
         // A count lowered while the session runs: retire racers no car
         // shows, farthest first. Racers with a car follow after hand-back.
         if let Some(limit) = next.limit {
-            while next.count() > limit {
+            while next.own_count() > limit {
                 let Some(ordinal) = next.farthest_unseen(focus, |_| true)? else {
                     break;
                 };
@@ -481,6 +549,41 @@ impl Population {
                     .wander
                     .advance(&next.graph, seconds)
                     .map_err(|_| Error::Shape)?;
+            }
+            // RECORDED INPUT, replay only: a racer the recording's host
+            // holds is outside the rules below.
+            if let Some(&held) = next.recorded.get(&ordinal) {
+                next.hold(
+                    &mut world,
+                    &mut meshes,
+                    (connection, persona),
+                    ordinal,
+                    held,
+                    random,
+                    &mut changes,
+                )?;
+                continue;
+            }
+            // The recording's host deleted the car: it goes. A racer that
+            // was activated for it goes too, once no chase preserves it;
+            // one this population already had is under the rules below.
+            if let Some(&activated) = next.placed.get(&ordinal) {
+                if let Some(car) = next.racers[ordinal].active.as_ref().and_then(|a| a.car) {
+                    next.hand_back(&mut world, connection, persona, ordinal, car, &mut changes)?;
+                }
+                let chased = next.racers[ordinal].active.as_ref().is_some_and(|active| {
+                    world
+                        .ai_slot(connection, persona, active.slot)
+                        .is_some_and(|slot| preserve.contains(&slot.participant))
+                });
+                if activated && chased {
+                    continue;
+                }
+                next.placed.remove(&ordinal);
+                if activated {
+                    next.retire(&mut world, connection, persona, ordinal, &mut changes)?;
+                    continue;
+                }
             }
             let position = match &next.racers[ordinal].active {
                 Some(active) => Some(next.position(&world, connection, persona, active)?),
@@ -519,7 +622,7 @@ impl Population {
                 // Bounded publication activates at most one racer per tick.
                 if changes.activated.is_some()
                     || world.ai_slot_count() >= ai::MAX_AI
-                    || next.limit.is_some_and(|limit| next.count() >= limit)
+                    || next.limit.is_some_and(|limit| next.own_count() >= limit)
                 {
                     continue;
                 }
@@ -531,6 +634,7 @@ impl Population {
                     ordinal,
                     seed,
                     false,
+                    None,
                     &mut changes,
                 )? {
                     continue;
@@ -727,14 +831,18 @@ impl Population {
                 .map(|f| horizontal_squared(f.position, position))
                 .fold(f32::INFINITY, f32::min)
         };
-        let (ordinal, added) = if self.count() < limit {
+        let (ordinal, added) = if self.own_count() < limit {
             let content = self.content.clone();
             let candidate = self
                 .racers
                 .iter()
                 .zip(&content.data.racers)
                 .enumerate()
-                .filter(|(_, (racer, _))| racer.active.is_none() && !racer.stranded)
+                .filter(|(ordinal, (racer, _))| {
+                    racer.active.is_none()
+                        && !racer.stranded
+                        && !self.recorded.contains_key(ordinal)
+                })
                 .map(|(ordinal, (_, authored))| (nearest(authored.position), ordinal))
                 .filter(|&(distance, _)| distance <= FILL_IN * FILL_IN)
                 .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -760,7 +868,86 @@ impl Population {
             return Ok(());
         }
         let seed = random.wrapping_add((ordinal as u32).wrapping_mul(0x9e37_79b9));
-        self.activate(world, connection, persona, ordinal, seed, added, changes)?;
+        self.activate(
+            world, connection, persona, ordinal, seed, added, None, changes,
+        )?;
+        Ok(())
+    }
+
+    /// RECORDED INPUT, replay only ([`recorded`]): keep `ordinal`'s racer
+    /// active with the recorded persona and with a car. A racer this
+    /// population had not activated, or had without a car, continues from
+    /// the recorded creation position and gets its car there by the
+    /// ordinary hand-over; a car it already has stays. One activation and
+    /// one hand-over per tick, as for every racer.
+    #[allow(clippy::too_many_arguments)]
+    fn hold(
+        &mut self,
+        world: &mut Players,
+        registrations: &mut registrations::Registry,
+        (connection, persona): (u8, u64),
+        ordinal: usize,
+        held: recorded::Held,
+        random: u32,
+        changes: &mut Changes,
+    ) -> Result<(), Error> {
+        if self.racers[ordinal]
+            .active
+            .as_ref()
+            .is_some_and(|active| active.persona != held.persona)
+        {
+            self.retire(world, connection, persona, ordinal, changes)?;
+            self.placed.remove(&ordinal);
+        }
+        if self.placed.get(&ordinal) == Some(&true) && self.racers[ordinal].active.is_none() {
+            self.placed.remove(&ordinal);
+        }
+        if self.racers[ordinal].active.is_none() {
+            if changes.activated.is_some() || world.ai_slot_count() >= ai::MAX_AI {
+                return Ok(());
+            }
+            let seed = random.wrapping_add((ordinal as u32).wrapping_mul(0x9e37_79b9));
+            if !self.activate(
+                world,
+                connection,
+                persona,
+                ordinal,
+                seed,
+                false,
+                Some(held),
+                changes,
+            )? {
+                return Ok(());
+            }
+            self.placed.insert(ordinal, true);
+        }
+        let graph = self.graph.clone();
+        let active = self.racers[ordinal]
+            .active
+            .as_mut()
+            .ok_or(Error::UnknownObject)?;
+        if active.car.is_some() {
+            return Ok(());
+        }
+        if let std::collections::btree_map::Entry::Vacant(placed) = self.placed.entry(ordinal) {
+            let heading = active
+                .wander
+                .pose(&graph)
+                .map_err(|_| Error::Shape)?
+                .tangent;
+            let Some(wander) = active
+                .wander
+                .relocate(&graph, held.position, heading)
+                .map_err(|_| Error::Shape)?
+            else {
+                return Ok(());
+            };
+            active.wander = wander;
+            placed.insert(false);
+        }
+        if changes.spawned.is_none() && world.ai_count() < ai::MAX_AI {
+            self.hand_over(world, registrations, connection, persona, ordinal, changes)?;
+        }
         Ok(())
     }
 
@@ -777,7 +964,7 @@ impl Population {
             let Some(active) = &racer.active else {
                 continue;
             };
-            if active.car.is_some() || !eligible(racer) {
+            if active.car.is_some() || !eligible(racer) || self.recorded.contains_key(&ordinal) {
                 continue;
             }
             let position = active
@@ -798,7 +985,10 @@ impl Population {
 
     /// Create the racer's participant and actor at its authored spawn and start
     /// the host simulation there (native spawn `04683c70`). False when no road
-    /// is near the spawn. `added`: activated for a chosen count.
+    /// is near the spawn. `added`: activated for a chosen count. `held`
+    /// (RECORDED INPUT, replay only): the recorded persona, at the recorded
+    /// creation position in place of the authored spawn; the racer's own
+    /// persona order and its stranded mark are left as they were.
     #[allow(clippy::too_many_arguments)]
     fn activate(
         &mut self,
@@ -808,24 +998,30 @@ impl Population {
         ordinal: usize,
         seed: u32,
         added: bool,
+        held: Option<recorded::Held>,
         changes: &mut Changes,
     ) -> Result<bool, Error> {
         let content = self.content.clone();
         let racer = &content.data.racers[ordinal];
         let Some(wander) = Wander::start(
             &self.graph,
-            racer.position,
+            held.map_or(racer.position, |held| held.position),
             racer.basis[2],
             Flags::from_goal(GOAL),
             NativeRandom::new(seed),
         )
         .map_err(|_| Error::Shape)?
         else {
-            self.racers[ordinal].stranded = true;
+            if held.is_none() {
+                self.racers[ordinal].stranded = true;
+            }
             return Ok(false);
         };
         let cursor = self.racers[ordinal].persona_cursor;
-        let selected = racer.personas[cursor % racer.personas.len()];
+        let selected = match held {
+            Some(held) => held.persona,
+            None => racer.personas[cursor % racer.personas.len()],
+        };
         let provider = &content.data.personas[selected];
         let personas = racer.personas.len();
         let slot = self.slots;
@@ -858,7 +1054,9 @@ impl Population {
             .calls
             .extend(created.bound.enter.map(HostRpc::Participant));
         changes.activated = Some(created.ids);
-        self.racers[ordinal].persona_cursor = (cursor + 1) % personas;
+        if held.is_none() {
+            self.racers[ordinal].persona_cursor = (cursor + 1) % personas;
+        }
         self.racers[ordinal].active = Some(Active {
             slot,
             persona: selected,
