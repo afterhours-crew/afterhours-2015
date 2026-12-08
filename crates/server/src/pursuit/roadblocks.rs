@@ -60,10 +60,11 @@
 //!
 //! FITTED (lane-rblk, research note §11.63): none of those 49 deploys has a
 //! vehicle the capture shows (traffic, cop or racer, whoever drives it)
-//! within 100 m of the roadblock in the half second before its row; of MRO
-//! ep3's 909 offered candidate scans with a chance, 353 have one and none
-//! of them deployed (D2 133 deployed in the scan a traffic car left its 100
-//! m, drag's D3 54 within a second of the nearest car's deletion).
+//! within 100 m of the roadblock at its row (the nearest are 100.2 m and
+//! 102.8 m away); of the 909 times the check offers a roadblock with a
+//! chance in MRO ep3, 353 have such a vehicle and none of them deployed (D2
+//! 133 deployed in the scan a traffic car left its 100 m, drag's D3 54 one
+//! second after the nearest car's deletion).
 //!
 //! TRACED: entering the escape list creates or reactivates the chased racer's
 //! record (0x1446676b1 calls 0x144749c20) and updates its heat (0x1446676ef).
