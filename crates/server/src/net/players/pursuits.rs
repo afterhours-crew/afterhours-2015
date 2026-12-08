@@ -728,6 +728,27 @@ impl PlayerListener {
             })
             .collect()
     }
+    /// Where every AI participant's car is (traffic, cops, roaming and event
+    /// racers): the vehicles without a player that keep a nearby roadblock
+    /// from being rolled ([`pursuit::roadblocks::Manager::frame_among`]).
+    pub(super) fn ai_vehicle_positions(&self, players: &Players) -> Vec<[f32; 3]> {
+        let connection = HOST_SELECTOR as u8;
+        let Ok(all) = players.ai_participants(connection, self.persona) else {
+            return Vec::new();
+        };
+        all.into_iter()
+            .filter_map(|p| {
+                let (key, _) = p.car?;
+                Some(
+                    players
+                        .ai_vehicle_physics(connection, self.persona, key)
+                        .and_then(|physics| physics.decode([0.; 3]))
+                        .ok()?
+                        .position,
+                )
+            })
+            .collect()
+    }
     /// The outlaw threads this connection's player has completed in its
     /// committed story ([`nfs_content::assets::AssetIndex::pursuit_outlaw_finales`]); none
     /// without a save.
@@ -2019,9 +2040,10 @@ impl PlayerListener {
 
         // The RoadblockManager's frame (`pursuit::roadblocks`): the pursued
         // racer's record at the pursuit's heat while the pursuit has no
-        // outcome (INFERRED lifetime), every player's car, then its state
-        // RPCs on the `D?_Cops` sub-levels and its fines through the
-        // racer's limiter (0x1446305c0) into the pursuit.
+        // outcome (INFERRED lifetime), every player's car and every AI
+        // participant's (they keep a nearby roadblock from being rolled),
+        // then its state RPCs on the `D?_Cops` sub-levels and its fines
+        // through the racer's limiter (0x1446305c0) into the pursuit.
         if let Some(content) = hosting.roadblocks.clone() {
             let manager = lane
                 .roadblocks
@@ -2055,7 +2077,8 @@ impl PlayerListener {
                 .collect();
             let mut roadblock_events =
                 self.update_roadblock_courses(manager, &participants, &positions, now)?;
-            roadblock_events.extend(manager.frame(now, &racers));
+            let ai_vehicles = self.ai_vehicle_positions(&players);
+            roadblock_events.extend(manager.frame_among(now, &racers, &ai_vehicles));
             for event in roadblock_events {
                 match event {
                     pursuit::roadblocks::Event::State {
