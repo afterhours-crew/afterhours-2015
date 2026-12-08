@@ -2788,3 +2788,127 @@ mod searchlight;
 mod siren;
 
 mod opening_publication;
+
+/// lane-sched (#409, research note "Pursuit specification" §11.64): a
+/// replay's RECORDED INPUT (`pursuit::roadblocks::recorded`) decides the
+/// world loop's roadblock deployments in place of its own roll and of its
+/// own AI cars. Two Smashables ahead of the pursued racer at every heat's
+/// p = 1, the first 60 m from the police car: the server's own roll never
+/// deploys the first (the AI car) and deploys the second at the first scan.
+/// With recorded decisions for the pursuit naming only the first, 2 s after
+/// the pursuit's creation and removed 4 s after it, the second is never
+/// deployed and the first deploys in the scan nearest 2 s, is fined once,
+/// and is removed at its recorded removal. Pursuit time runs from the first
+/// frame the manager sees the live pursuit, the frame after the trigger's
+/// (1,050 ms here). Proposal:
+/// `specs/proposals/roadblocks-recorded-decisions-in-a-replay.md`.
+#[test]
+fn the_world_loop_takes_roadblock_deployments_from_recorded_decisions() {
+    use crate::pursuit::roadblocks::recorded::{Decision, Decisions, Pursuit};
+    use nfs_content::pursuit::roadblocks::{District, Kind, Roadblock, Roadblocks, Settings};
+    use nfs_world::game_mode::Arguments;
+    let (probe, ..) = hosted(1);
+    let cops_ghost = probe.players.objects().scene(COPS_SCENE).unwrap();
+    let selector = |serializer| {
+        probe
+            .players
+            .objects()
+            .scene_endpoint(COPS_SCENE, serializer)
+            .unwrap()
+            .1
+    };
+    let (beside, apart) = (selector(5), selector(6));
+    let (_, cop, _) = probe
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_motions()
+        .into_iter()
+        .next()
+        .unwrap();
+    let block = |serializer, from_cop: f32| Roadblock {
+        serializer,
+        kind: Kind::Smashable,
+        use_facing: false,
+        centre: [cop[0] + from_cop, cop[1], cop[2]],
+        forward: [1., 0., 0.],
+        radius_squared: 100.,
+    };
+    // `(milliseconds, wire selector, state)` of every roadblock state call.
+    let run = |recorded: Option<Decisions>| -> (Vec<(u64, u16, u32)>, i64) {
+        let roadblocks = std::sync::Arc::new(Roadblocks {
+            settings: Settings {
+                update_period: 5.,
+                min_distance: 100.,
+                max_distance: 600.,
+                despawn_timeout: 15.,
+                probability: [[1.; 11]; 5],
+            },
+            districts: vec![District {
+                name: "D1_Cops".into(),
+                scene: COPS_SCENE,
+                roadblocks: vec![block(5, 60.), block(6, 160.)],
+            }],
+        });
+        let (listener, _, pursued, cops) = hosted_with(1, Some(roadblocks));
+        let mut listener = listener.with_recorded_roadblocks(recorded.map(std::sync::Arc::new));
+        listener.pursuit.focus = Some(vec![crate::traffic_content::population::Focus {
+            id: pursued,
+            position: [cop[0] - 205., cop[1], cop[2]],
+            velocity: [0.; 3],
+            forward: [1., 0., 0.],
+        }]);
+        trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 30);
+        listener.advance_pursuit(1_000).unwrap();
+        assert_eq!(session(&listener).state(), crate::pursuit::State::Active);
+        let before = session(&listener).pursuit().total_fine();
+        let mut states = Vec::new();
+        let mut seen = 0;
+        for t in (1_050..=6_000).step_by(50) {
+            listener.advance_pursuit(t).unwrap();
+            let calls: Vec<_> = listener
+                .outbound
+                .entries
+                .iter()
+                .flat_map(|(_, calls)| calls)
+                .filter_map(|call| match call {
+                    nfs_world::participants::HostRpc::GameMode(c) if c.target == cops_ghost => {
+                        match c.arguments {
+                            Arguments::Word(state) => Some((c.selector, state)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .collect();
+            states.extend(
+                calls[seen..]
+                    .iter()
+                    .map(|&(selector, state)| (t, selector, state)),
+            );
+            seen = calls.len();
+        }
+        (states, session(&listener).pursuit().total_fine() - before)
+    };
+    let (own, own_fines) = run(None);
+    assert_eq!(own, [(1_500, apart, 2)], "the server's own roll");
+    assert!(own_fines >= 50);
+
+    let decisions = Decisions::new(vec![Some(Pursuit {
+        decisions: vec![Decision {
+            at: 2.,
+            until: 4.,
+            district: 0,
+            serializer: 5,
+        }],
+        standing: Vec::new(),
+    })])
+    .unwrap();
+    let (states, fines) = run(Some(decisions));
+    assert_eq!(
+        states,
+        [(3_000, beside, 2), (5_050, beside, 1)],
+        "the recorded decision and its recorded removal, nothing else"
+    );
+    assert!(fines >= 50, "RoadblockDeploy: {fines}");
+}

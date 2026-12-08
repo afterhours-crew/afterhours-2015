@@ -237,6 +237,10 @@ pub(super) struct Lane {
     /// The session's RoadblockManager ([`pursuit::roadblocks`]), from the
     /// first tick with roadblock content.
     roadblocks: Option<pursuit::roadblocks::Manager>,
+    /// RECORDED INPUT of a replay ([`pursuit::roadblocks::recorded`]): the
+    /// official host's roadblock decisions for the session's pursuits.
+    /// `None` on every start of the server itself.
+    pub(super) recorded_roadblocks: Option<pursuit::roadblocks::recorded::Replay>,
     /// The last host update walk the racers' plb drift chains ran
     /// ([`Tracker::drift_walk`]).
     walk: Option<u64>,
@@ -2077,8 +2081,43 @@ impl PlayerListener {
                 .collect();
             let mut roadblock_events =
                 self.update_roadblock_courses(manager, &participants, &positions, now)?;
-            let ai_vehicles = self.ai_vehicle_positions(&players);
-            roadblock_events.extend(manager.frame_among(now, &racers, &ai_vehicles));
+            // RECORDED INPUT (a replay only, `pursuit::roadblocks::recorded`):
+            // a pursuit with the official host's decisions takes each
+            // candidate's outcome from them, not from the roll or from this
+            // server's own AI cars. Without it, the traced roll.
+            let recorded = lane.recorded_roadblocks.as_mut().and_then(|recorded| {
+                for left in recorded.follow(live.map(|(pursued, ..)| pursued), now) {
+                    tracing::warn!(?left, "recorded roadblock decision not taken");
+                }
+                for change in recorded.changes(now) {
+                    tracing::info!(?change, "recorded roadblock standing");
+                    roadblock_events.extend(manager.apply(change));
+                }
+                recorded.decides().then_some(recorded)
+            });
+            roadblock_events.extend(match recorded {
+                Some(recorded) => {
+                    let lead = f64::from(content.settings.update_period) * 0.05;
+                    manager.frame_among_with(now, &racers, &[], |_, candidate| {
+                        recorded
+                            .decide(candidate, lead)
+                            .inspect(|(decision, at)| {
+                                tracing::info!(
+                                    district = decision.district,
+                                    serializer = decision.serializer,
+                                    recorded = decision.at,
+                                    at,
+                                    "recorded roadblock decision taken"
+                                );
+                            })
+                            .is_some()
+                    })
+                }
+                None => {
+                    let ai_vehicles = self.ai_vehicle_positions(&players);
+                    manager.frame_among(now, &racers, &ai_vehicles)
+                }
+            });
             for event in roadblock_events {
                 match event {
                     pursuit::roadblocks::Event::State {
