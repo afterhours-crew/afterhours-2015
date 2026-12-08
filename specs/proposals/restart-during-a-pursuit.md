@@ -19,8 +19,10 @@ one of them with its car already departed and still listed by the pursuit):
 1. At the Restart choice the pursuit is not touched. The choice's clearing of the traffic
    (`restart::clear_world_ai`, `Population::retire_all`) is refused whole: while the pursuit lives
    the world does not delete a cop participant that the pursuit's ghosts name
-   (`UnknownObject` for each of the three cops). The clearing is "left to the focus rule", with a
-   warning in the log. The roaming racers are still cleared at the choice.
+   (`UnknownObject` for each of the three cops; `nfs_world::replication::state::World::remove`
+   refuses an object another object still references). The clearing is "left to the focus
+   rule", with a warning in the log. The roaming racers' clearing does not depend on it (read in
+   the code; the test's world holds none).
 2. The restarting racer is no AI focus from the choice until its relocation begins. The next
    traffic advance therefore finds no focus, abandons the pursuit (`abandon_pursuit`) and retires
    every car in one step:
@@ -35,9 +37,14 @@ one of them with its car already departed and still listed by the pursuit):
 3. The teleport and the return to the start follow as in any Restart. The session accepts every
    pass (no refused call, no stopped world host).
 
-Not shown by the test: a traffic advance that is postponed (`ai_busy`: output still waiting or a
-session backlog) until after the relocation. The pursuit would then outlive the Restart until
-that advance runs.
+In the test the abandoning advance is the third after the choice (150 ms): the two before it
+are postponed while the choice's own output is still waiting (`ai_busy`). With that advance's
+abandonment taken out, the same advance fails (`UnknownObject`) and the test fails.
+
+Not shown by the test: a traffic advance that stays postponed (`ai_busy`: output still waiting or
+a session backlog) until after the relocation. The pursuit would then outlive the Restart until
+that advance runs. Also not shown: the bank and the REP are not read by the test; that no result,
+fine or REP is produced is read in `abandon_pursuit`, which reports nothing.
 
 ## What needs a decision
 
