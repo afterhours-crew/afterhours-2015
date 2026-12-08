@@ -13,10 +13,12 @@ first speed run, where the builds before it banked none there, and the case's RE
 
 The commit is shown by running: with the road query of `27e08357` taken out of the current head
 (the six files of the lane query reverse-applied in the working tree, then restored) the case
-ends with 33,649 again and banks no credit during the main state. The older query answered a
-55 mph segment on that stretch of SpeedRun_007 (at 864.31, 98.90, -437.46: limit 55, wrong
-direction), so the time above the limit never reached the scoring delay; the native query answers
-the 35 mph segment there (limit 35, distance 43.1).
+ends with 33,649 again and banks no credit during the main state. The two queries answer
+different road segments on that stretch of SpeedRun_007: at 864.31, 98.90, -437.46 the older one
+answered limit 55 and wrong direction, the native one limit 35 at 43.1 m (the `scoring vehicle
+sample` rows of the two server logs). That the older answer kept the time above the limit short of
+the scoring delay is inferred from those samples and the rule in `crates/world/src/scoring/road.rs`;
+the rule's counters are not logged.
 
 The official host does the same. In the official recording E1285 (decoded world
 `local/amy-story-e1278/batch-post-amy/collectibles-e1285/world-h2/world-9.json`; times are the
