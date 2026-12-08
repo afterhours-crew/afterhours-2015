@@ -418,3 +418,101 @@ fn the_speed_award_flag_stays_on_for_the_installed_half_second() {
     // 0.5 s on the 1/30 s walks.
     assert!(pulses.iter().all(|&walks| walks == 15), "{edges:?}");
 }
+
+impl Drive {
+    /// The story harness's constructed slide as the server reads it in the
+    /// story case won-activity-dq (research
+    /// `tools/refplay/src/reactive_story/slide.rs`: 11.5 m/s to the right
+    /// and 16.4 m/s forward, yaw rate 1.2, steering and throttle held; the
+    /// case's `scoring vehicle sample` rows give lateral 11.478182 and
+    /// forward 16.388395 after the movement report's own rounding) for
+    /// `walks` scoring walks after an approach at 15 m/s, then its straight
+    /// at 20 m/s until the chain has banked.
+    fn slide(&mut self, walks: usize) {
+        self.straight(60, 15.);
+        for _ in 0..walks {
+            let car = self.inputs.vehicle.as_mut().unwrap();
+            car.velocity = [11.478_182, 0., 16.388_395];
+            car.angular_velocity = [0., 1.199_218_8, 0.];
+            car.driver = Some(Controls {
+                steering: 1.,
+                throttle: 1.,
+                ..Default::default()
+            });
+            for i in [0, 2] {
+                car.transform[3][i] += car.velocity[i] * DT;
+            }
+            self.tick();
+        }
+        let car = self.inputs.vehicle.as_mut().unwrap();
+        car.angular_velocity = [0.; 3];
+        car.driver = Some(Controls::default());
+        self.straight(240, 20.);
+    }
+}
+
+/// What the installed driving score banks for the story harness's slide
+/// follows the number of scoring walks that read the slide: in the short
+/// slides below every second walk adds one step of 3.2894406 to the drift
+/// score and the bank is the whole number below it (12 steps 39 ... 19
+/// steps 62). The story case won-activity-dq banked Style 46, 49 and 52 on
+/// three server builds whose slides lasted 980, 1,030 and 1,080 ms (14, 15
+/// and 16 such steps in its scoring trace); the slide's length follows the
+/// host frame on which the harness sees the drift corner's logic, so those
+/// builds differ in the drive, not in the scoring. No scenario states the
+/// drift step, so none is cited.
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn a_slide_banks_style_by_the_walks_that_read_it() {
+    let style = |walks| {
+        let mut drive = Drive::new();
+        drive.slide(walks);
+        let banked = drive.bank().expect("the slide banks");
+        assert_eq!(
+            (banked.speed, banked.build, banked.crew, banked.outlaw),
+            (0, 0, 0, 0)
+        );
+        banked.style
+    };
+    let banked: Vec<(usize, i32)> = (24..=38).map(|walks| (walks, style(walks))).collect();
+    eprintln!("slide walks and Style banked: {banked:?}");
+    assert_eq!(
+        banked,
+        [
+            (24, 39),
+            (25, 42),
+            (26, 42),
+            (27, 46),
+            (28, 46),
+            (29, 49),
+            (30, 49),
+            (31, 52),
+            (32, 52),
+            (33, 55),
+            (34, 55),
+            (35, 59),
+            (36, 59),
+            (37, 62),
+            (38, 62),
+        ]
+    );
+    // The passing visit of won-activity-pass slides for 4,500 ms of harness
+    // time, 135 walks, and banked 174 and 175 on two server builds whose
+    // visits began 50 ms apart in world time. Measured here: 133 and 134
+    // walks bank 174, 135 and 136 bank 175, so one walk more or less at the
+    // slide's ends moves the case between its two amounts. Which walks read
+    // the slide in the story run was not counted.
+    let long: Vec<(usize, i32)> = (133..=138).map(|walks| (walks, style(walks))).collect();
+    eprintln!("long slide walks and Style banked: {long:?}");
+    assert_eq!(
+        long,
+        [
+            (133, 174),
+            (134, 174),
+            (135, 175),
+            (136, 175),
+            (137, 176),
+            (138, 176)
+        ]
+    );
+}
