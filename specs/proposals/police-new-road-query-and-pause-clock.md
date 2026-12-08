@@ -22,7 +22,7 @@ Evidence [OBSERVED]: of the compared speeding openings, Stanley Shakedown's seco
 (ep4) names Speeding at 102 to 104 mph on the second update, and the Outlaw 02 roadblock pursuit
 (MRO ep3) opens three to six updates early: both need a speeding duration left over in the query's
 memory (FITTED; tests `tt020_ep4_opens_on_speeding_only_from_six_updates_left_in_the_querys_memory`
-and `mro_ep3_opens_in_the_official_interval_only_from_updates_left_in_the_querys_memory`).
+and `mro_ep3_from_zeros_opens_three_walks_late_and_each_update_left_moves_it_one_walk`).
 
 Proposed scenario [CONSTRUCTED: the choice of zeros]:
 

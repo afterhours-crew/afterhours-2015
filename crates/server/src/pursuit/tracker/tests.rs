@@ -246,11 +246,14 @@ fn the_road_query_raises_speeding_triggers_from_the_racers_speed() {
 }
 
 /// The racer's chassis on the official host's walks from the plb's first
-/// query update: `(walk, metres from the lane, mph)`. RECORDED INPUT from
-/// the capture `manu, robyn, outlaw Easy career races.ahcap`: the speed is
-/// the chassis revision the host had received by that walk, the distance
-/// the installed road network's at that pose (research scratch
-/// `police-r16/replay-clocks/tt020-speed-sources.tsv`, episodes 3 and 4).
+/// query update: `(walk, metres from the lane, mph)`. The speeds and poses
+/// are RECORDED (capture `manu, robyn, outlaw Easy career races.ahcap`;
+/// the distance is the installed road network's at the recorded pose).
+/// Which sample the host held on which walk is CONSTRUCTED, not recorded:
+/// the rows hold one movement sample for up to three walks (research
+/// scratch `police-r16/replay-clocks/tt020-speed-sources.tsv`, episodes 3
+/// and 4), and whether the host's entity transform advances between
+/// samples is not traced. Both tests below stand on that assignment.
 const MRO_EP3_WALKS: [(u32, f32, f32); 8] = [
     (436_732, 9.454_214, 73.954_73),
     (436_733, 8.316_515, 74.232_185),
@@ -370,17 +373,65 @@ fn tt020_ep4_opens_on_speeding_only_from_six_updates_left_in_the_querys_memory()
         (immediate.0, immediate.1),
         (451_104, Action::ExcessiveSpeeding)
     );
+    // The creation snapshot follows the opening offence. The event's
+    // pursuit (heat range 5..7, total topped up to 500) gets the official
+    // rows [[0, 1, 450], [9, 1, 50]] from the fitted memory and this
+    // server's [[0, 1, 425], [10, 1, 75]] from zeros.
+    let snapshot = |remembered: &[(Action, i32)]| {
+        let (_, created) = crate::pursuit::Pursuit::create(
+            rules(),
+            f64::from(451_105_u32) / 30.0,
+            crate::pursuit::HeatRange::new(5, 7).unwrap(),
+            remembered,
+            Some(crate::pursuit::Activation::Instance),
+        )
+        .unwrap();
+        match &created[0] {
+            crate::pursuit::Output::Created(snapshot) => snapshot.entries.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let fitted = opening(
+        &TT020_EP4_WALKS,
+        QueryMemory {
+            speeding_duration: counted(6),
+            ..QueryMemory::default()
+        },
+    );
+    assert_eq!(
+        snapshot(&fitted.2),
+        [(Action::IgnoredSurrender, 450), (Action::Speeding, 50)]
+    );
+    assert_eq!(
+        snapshot(&rested.2),
+        [
+            (Action::IgnoredSurrender, 425),
+            (Action::ExcessiveSpeeding, 75)
+        ]
+    );
 }
 
 /// The Outlaw 02 roadblock pursuit (MRO ep3, mode 5418): Speeding, the
-/// official mode start between walks 436733 and 436736. The racer is on
-/// the road above 70 mph from walk 436732, so a query that starts on zeros
-/// raises Speeding on walk 436739. Three to six counted updates left in the
-/// speeding duration open it inside the official interval (FITTED, as for
-/// TT020 ep4); an immediate check opens it on walk 436732, before it.
+/// official mode start between walks 436733 and 436736. On the
+/// CONSTRUCTED walks above the racer is on the road above 70 mph from walk
+/// 436732, where this server creates the plb (the recorded sighting's
+/// delivery), so a query that starts on zeros raises Speeding on walk
+/// 436739, three walks after the interval. What this shows and no more:
+/// counted updates left in the speeding duration move the opening one walk
+/// each, three to six of them into the interval, and an immediate check
+/// opens on walk 436732. That is arithmetically the same as a query that
+/// started three to six walks earlier on zeros, so it does NOT show that
+/// the official opening depends on the query's unwritten memory (review
+/// defect D1, 2026-12-08): the official logic 5416 is published at
+/// 2461.769 s (about walk 436730), before the host acknowledged the
+/// recorded sighting, and PursuitInfo 5417 eight updates later. Two
+/// traces are OPEN: what creates the racer's tracker and logic other than
+/// the client's sighting report, and whether the transform the query reads
+/// (0x1446a0bc8) advances between movement samples. The opening walk is
+/// compared and differs until they are done.
 // Spec: PUR-OFF-SPD-002 (partly: the rested query's eighth update on recorded speeds; the other rows start the query on handed-in memory, which no scenario describes)
 #[test]
-fn mro_ep3_opens_in_the_official_interval_only_from_updates_left_in_the_querys_memory() {
+fn mro_ep3_from_zeros_opens_three_walks_late_and_each_update_left_moves_it_one_walk() {
     let rested = opening(&MRO_EP3_WALKS, QueryMemory::default());
     assert_eq!(
         rested,
@@ -1525,4 +1576,153 @@ fn the_wrong_way_stopwatch_counts_the_walks_deltas() {
         walks,
         [begin, begin + 122, begin + 244, begin + 366, begin + 488]
     );
+}
+
+/// The Outlaw 02 speed-limit fine (MRO ep3): the official third
+/// ObeyingSpeedLimit after the Speeding of +211.8 is 50 at +242.500, this
+/// server's is 55 at +242.600. With the clock readings supplied (the 300th
+/// update of each pause reading a hair past 10.0 s, FITTED: no capture
+/// holds the host's clock readings; the official rows need it for at least
+/// one of the first two pauses, see
+/// `the_speeding_pause_is_read_from_the_clock_of_each_update`) the third
+/// fine falls three walks earlier, on walk 444012 with the Speeding on
+/// walk 443091 (INFERRED: the official Speeding is in the host row
+/// stamped 443093, rows are three walks apart, and 443091 is the walk this
+/// server raises it on in the replay); the official fine is in the host
+/// row stamped 444014 (RECORDED). The uplift on that walk, from RECORDED
+/// poses (capture `manu, robyn, outlaw Easy career races.ahcap`, pose
+/// table `mro-ep3.tsv`): the host row stamped 444011 relays racer revision
+/// 443984, cop 1106 revision 443984 and cop 1476 revision 443983; the row
+/// stamped 444014 relays racer 443986, cop 1106 443986 and cop 1476
+/// 443987; the client sent cop 1476 revision 443985 in between. Cop 1106
+/// is the nearest (20 m) and is dropped; cop 1476 is 33.7 m and 31.5 m
+/// away on the samples before revision 443987, beyond FarCopRadius 30 m
+/// (50), and 29.4 m on revision 443987 (55). Which walk the host first
+/// read revision 443987 on is INFERRED (after the row stamped 444011, by
+/// the row stamped 444014; samples two walks apart): on walk 444012 it
+/// held an earlier one, on this server's walk 444015 it holds 443987.
+// Spec: PUR-OFF-SPD-006 (partly: the 308th update on exact updates; the 307th is on handed-in clock readings, which no scenario describes)
+// Spec: PUR-OFF-SPD-008 (partly: three ObeyingSpeedLimit fines 308 updates apart on exact updates; the fine's amount is charged by the pursuit on handed-in cop distances)
+#[test]
+fn mro_ep3_third_obeying_speed_limit_is_50_on_the_walk_late_clock_readings_give() {
+    use crate::pursuit::{Activation, HeatRange, Output, Pursuit};
+    let at = |mph: f32| World::on_road(mph / road::METRES_PER_SECOND_TO_MPH);
+    // The walks, counted from the Speeding, of the three ObeyingSpeedLimit
+    // fines after it; `late[i]`: the 300th update of pause `i` reads its
+    // clock a hair late. The walks start where 300 walks on the `n / 30`
+    // grid are exactly 10.0 s in doubles at every pause of the three runs
+    // below, as the replay's readings were (it raised this fine 924 walks
+    // after the Speeding); where the grid's rounding puts them a hair past
+    // 10.0 s a pause already ends on its 300th update.
+    for start in [3_013_u32, 3_320, 3_321, 3_627, 3_629] {
+        assert_eq!(
+            f64::from(start + 300) / 30.0 - f64::from(start) / 30.0,
+            10.0
+        );
+    }
+    let fines = |late: [bool; 3]| {
+        let mut t = tracker();
+        let mut walk = 3_006_u32;
+        t.sighting(f64::from(walk) / 30.0, 9);
+        let speeding = loop {
+            let events = t.drive(f64::from(walk) / 30.0, WALK_SECONDS, &at(80.0));
+            if matches!(
+                events.as_slice(),
+                [Event::Start {
+                    reason: Action::Speeding,
+                    ..
+                }]
+            ) {
+                break walk;
+            }
+            assert!(events.is_empty(), "{events:?}");
+            walk += 1;
+        };
+        let mut offence = speeding;
+        let mut out = Vec::new();
+        while out.len() < 3 {
+            walk += 1;
+            let lateness = if late[out.len()] && walk - offence == 300 {
+                1e-6
+            } else {
+                0.0
+            };
+            let events = t.drive(f64::from(walk) / 30.0 + lateness, WALK_SECONDS, &at(56.0));
+            if let [Event::Fine { action, .. }] = events.as_slice() {
+                assert_eq!(*action, Action::ObeyingSpeedLimit);
+                out.push(walk - speeding);
+                offence = walk;
+            } else {
+                assert!(events.is_empty(), "{events:?}");
+            }
+        }
+        out
+    };
+    // In the official numbering, the Speeding on walk 443091.
+    let official = |after: &[u32]| after.iter().map(|n| 443_091 + n).collect::<Vec<_>>();
+    assert_eq!(official(&fines([false; 3])), [443_399, 443_707, 444_015]);
+    assert_eq!(official(&fines([true; 3])), [443_398, 443_705, 444_012]);
+    // The official second fine is in the row stamped 443705 (walks 443703
+    // to 443705): exact readings (443707) do not fit it, late ones do.
+    assert_eq!(
+        official(&fines([true, true, false])),
+        [443_398, 443_705, 444_013]
+    );
+
+    // Metres as recorded (multiples of 1/128), exact in doubles.
+    type Pose = [f64; 3];
+    let metres = |a: Pose, b: Pose| {
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt() as f32
+    };
+    // Host row stamped 444011 (+242.401).
+    let racer_443984: Pose = [61.351_562_5, 102.179_687_5, -814.851_562_5];
+    let cop_1106_443984: Pose = [43.687_5, 102.132_812_5, -805.367_187_5];
+    let cop_1476_443983: Pose = [94.937_5, 102.085_937_5, -811.835_937_5];
+    // The client's sample between the two rows (+242.353).
+    let cop_1476_443985: Pose = [92.75, 102.085_937_5, -811.960_937_5];
+    // Host row stamped 444014 (+242.500).
+    let racer_443986: Pose = [61.359_375, 102.203_125, -815.125];
+    let cop_1106_443986: Pose = [43.484_375, 102.140_625, -805.218_75];
+    let cop_1476_443987: Pose = [90.656_25, 102.085_937_5, -812.125];
+
+    let fine = |cops: &[f32]| {
+        let (mut p, _) = Pursuit::create(
+            rules(),
+            0.0,
+            HeatRange::new(0, 4).unwrap(),
+            &[(Action::Speeding, 0)],
+            None,
+        )
+        .unwrap();
+        p.activate(1.0, Activation::IgnoredSurrender).unwrap();
+        p.set_cop_distances(cops);
+        p.fine(2.0, Action::ObeyingSpeedLimit, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|o| match o {
+                Output::Fine {
+                    action: Action::ObeyingSpeedLimit,
+                    amount,
+                } => Some(amount),
+                _ => None,
+            })
+            .unwrap()
+    };
+    // What the host held on the official walk (444012 or 444013): a cop
+    // 1476 sample before revision 443987, with either racer sample.
+    for racer in [racer_443984, racer_443986] {
+        for (cop_1476, about) in [(cop_1476_443983, 33.7_f32), (cop_1476_443985, 31.5)] {
+            let near = metres(racer, cop_1106_443984);
+            let far = metres(racer, cop_1476);
+            assert!(near < far && (19.5..21.0).contains(&near), "{near}");
+            assert!((far - about).abs() < 0.2 && far > 30.0, "{far}");
+            assert_eq!(fine(&[near, far]), 50);
+        }
+    }
+    // What the row stamped 444014 relays, and this server's walk 444015
+    // measures: cop 1476 inside 30 m.
+    let near = metres(racer_443986, cop_1106_443986);
+    let far = metres(racer_443986, cop_1476_443987);
+    assert!(near < far && (29.0..30.0).contains(&far), "{near} {far}");
+    assert_eq!(fine(&[near, far]), 55);
 }
