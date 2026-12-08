@@ -97,6 +97,12 @@
 //! model; on MRO ep3's eligible candidates the model expects about 16
 //! Smashable deploys before heat 6 where the official host made 5 (the
 //! Static count fits).
+//!
+//! RECORDED INPUT ([`recorded`]): a replay of a recorded drive may give the
+//! world loop the official host's own deployment decisions for the pursued
+//! racer (the capture's state-2 rows), taken in place of the roll and of
+//! this server's own AI cars near a site. Only an embedding program can
+//! supply them; the server's own starts never do.
 use nfs_content::pursuit::{
     Action,
     roadblocks::{Kind, Roadblock, Roadblocks},
@@ -104,6 +110,8 @@ use nfs_content::pursuit::{
 use nfs_world::crt_math::{cosf, powf};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+pub mod recorded;
 
 /// A record's move in one frame that starts its teleport timer (0x141f26bf8).
 pub const TELEPORT_DISTANCE: f32 = 100.;
@@ -216,6 +224,10 @@ struct Entry {
     index: usize,
     state: u32,
     reservations: usize,
+    /// RECORDED INPUT of a replay ([`recorded::Standing`]): the official
+    /// host held this entry deployed for a racer this session does not
+    /// have. Never set without recorded input.
+    held: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -334,6 +346,7 @@ impl Manager {
                     index,
                     state: 0,
                     reservations: 0,
+                    held: false,
                 })
             })
             .collect();
@@ -542,6 +555,76 @@ impl Manager {
                 .any(|&at| length_squared(sub(at, rb.centre)) < min * min)
     }
 
+    fn find(&self, district: usize, serializer: usize) -> Option<usize> {
+        self.entries.iter().position(|e| {
+            e.district == district
+                && self.content.districts[district].roadblocks[e.index].serializer == serializer
+        })
+    }
+    /// RECORDED INPUT of a replay ([`recorded::Standing`]): the official
+    /// host deployed this roadblock for another racer of its session. The
+    /// entry goes to state 2 with no record fined, is not rolled, and stays
+    /// until [`Self::release`] whatever this session's records do; the
+    /// smash check sees it as any deployed entry. No caller without
+    /// recorded input.
+    pub fn hold(&mut self, district: usize, serializer: usize) -> Vec<Event> {
+        let mut out = Vec::new();
+        if let Some(entry) = self.find(district, serializer) {
+            self.entries[entry].held = true;
+            self.pending.retain(|(e, _)| *e != entry);
+            if self.entries[entry].state != DEPLOYED {
+                self.set_state(entry, DEPLOYED, &mut out);
+            }
+        }
+        out
+    }
+    /// The official host's removal of a roadblock held by [`Self::hold`]:
+    /// state 1, or 4 while a course of this session reserves it.
+    pub fn release(&mut self, district: usize, serializer: usize) -> Vec<Event> {
+        let mut out = Vec::new();
+        if let Some(entry) = self.find(district, serializer)
+            && std::mem::take(&mut self.entries[entry].held)
+        {
+            self.pending.retain(|(e, _)| *e != entry);
+            let state = if self.entries[entry].reservations == 0 {
+                REMOVED
+            } else {
+                RESERVED
+            };
+            self.set_state(entry, state, &mut out);
+        }
+        out
+    }
+
+    /// RECORDED INPUT of a replay: one [`recorded::Change`].
+    pub fn apply(&mut self, change: recorded::Change) -> Vec<Event> {
+        use recorded::Change;
+        match change {
+            Change::Hold {
+                district,
+                serializer,
+            } => self.hold(district, serializer),
+            Change::Release {
+                district,
+                serializer,
+            } => self.release(district, serializer),
+            Change::Free {
+                district,
+                serializer,
+            } => {
+                self.free(district, serializer);
+                Vec::new()
+            }
+        }
+    }
+    /// RECORDED INPUT of a replay: the pursuit whose recorded rows held this
+    /// roadblock has ended; the manager's own removal takes it from here.
+    pub fn free(&mut self, district: usize, serializer: usize) {
+        if let Some(entry) = self.find(district, serializer) {
+            self.entries[entry].held = false;
+        }
+    }
+
     /// The collision handler (0x144750ce0) for a player's vehicle: state 3
     /// and the removal after DespawnTimeout. Which contact calls it is NOT
     /// MODELLED (no caller in the world loop).
@@ -656,6 +739,9 @@ impl Manager {
             }
             let rb = self.roadblock(entry).clone();
             if matches!(self.entries[entry].state, DEPLOYED | SMASHED) {
+                if self.entries[entry].held {
+                    continue;
+                }
                 let kept = self.records.iter().any(|r| {
                     r.timer <= 0. && length_squared(sub(r.current, rb.centre)) < max * max
                 });

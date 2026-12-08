@@ -543,6 +543,7 @@ pub async fn prepare_world(
             events: prepared.events,
             ai,
             map_feed: None,
+            recorded_roadblocks: None,
         },
         prepared.resume,
         prepared.account_lease,

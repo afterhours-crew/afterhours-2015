@@ -1485,6 +1485,17 @@ impl PlayerListener {
         self.rival_content = content;
         self
     }
+    /// RECORDED INPUT of a replay: the official host's roadblock decisions
+    /// ([`crate::pursuit::roadblocks::recorded`]); `None` leaves the world
+    /// loop on its own roll.
+    pub(super) fn with_recorded_roadblocks(
+        mut self,
+        decisions: Option<std::sync::Arc<crate::pursuit::roadblocks::recorded::Decisions>>,
+    ) -> Self {
+        self.pursuit.recorded_roadblocks =
+            decisions.map(crate::pursuit::roadblocks::recorded::Replay::new);
+        self
+    }
     pub(super) fn with_returns(mut self, returns: Option<nfs_world::arrival::Arrivals>) -> Self {
         self.returns = returns;
         self

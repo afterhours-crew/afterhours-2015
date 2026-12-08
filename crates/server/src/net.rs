@@ -112,6 +112,10 @@ pub struct WorldServe {
     pub events: Option<Arc<crate::event_logic::catalog::Catalog>>,
     pub ai: crate::ai_settings::Live,
     pub map_feed: Option<crate::map_feed::Board>,
+    /// RECORDED INPUT of a replay: the official host's roadblock decisions
+    /// ([`crate::pursuit::roadblocks::recorded`]). Only a program that
+    /// embeds the server sets it; this server's own starts give `None`.
+    pub recorded_roadblocks: Option<Arc<crate::pursuit::roadblocks::recorded::Decisions>>,
 }
 
 mod items;
@@ -889,6 +893,7 @@ pub async fn serve(
                             events,
                             ai,
                             map_feed,
+                            recorded_roadblocks: None,
                         },
                         n,
                         recorder.clone(),
@@ -1594,6 +1599,7 @@ pub async fn run_world<I: WorldIo>(
         events,
         mut ai,
         map_feed,
+        recorded_roadblocks,
     } = serve;
     let Some(template) = template else {
         warn!(connection, "world host needs the MAC template; not serving");
@@ -1741,7 +1747,8 @@ pub async fn run_world<I: WorldIo>(
         .with_crashes(crashes)
         .with_garage_logic(garage_logic)
         .with_scoring(scoring, io.unix_micros().max(0) as u64)
-        .with_events(events);
+        .with_events(events)
+        .with_recorded_roadblocks(recorded_roadblocks);
     let mut items = items::Exchanges::new(inventory, connection);
     if let Some(content) = &content
         && let Err(error) = listener.initialize_world(content)

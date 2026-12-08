@@ -9,8 +9,10 @@ mod ai_vehicles;
 mod mro_ep3;
 mod own_deploy_vehicles;
 mod own_deploys;
+mod recorded_decisions;
 mod routes;
 mod shared_draws;
+mod standing;
 
 const STATIC: [f32; HEATS] = [0., 0., 0., 0., 0., 0.2, 0.4, 0.6, 0.8, 1., 1.];
 const SMASHABLE: [f32; HEATS] = [0., 0., 0., 0., 0.4, 0.5, 0.6, 0.8, 1., 1., 1.];
