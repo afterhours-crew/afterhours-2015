@@ -153,6 +153,17 @@
 //! the world loop passes as [`Tracker::set_refusing`]). INFERRED, not
 //! checked per creation: the six official Speeding creations with the cop
 //! behind (manu ep1/3/4/5/8, mro ep1) had cops outside that set.
+//! TRACED: the check stands before the function's creation branch
+//! (0x144635c5d) and its join branch (0x144635dcd) alike, and a sighting
+//! enters with action 20 (0x14463576d-0x144635787), so a refusing cop's
+//! sighting joins no pursuit either ([`Tracker::sighting`]). OBSERVED,
+//! drag ep4: cop 5147, after its soft-chase requests for roaming rival car
+//! 6799 at +1291.534 and +1296.711, reports racer 401 eleven times from
+//! +1298.002 to +1306.006 with the racer behind it (dot -2.19 to -57.81)
+//! and never joins; cops 1947 (+678.640, dot +53.08) and 2859 (+1241.507,
+//! dot +11.53), after theirs for rival cars 2825 and 6343, face the racer
+//! and join 0.10-0.16 s later. INFERRED: the official host granted those
+//! three requests (S2); its goal rows for 5147 are not in the decode.
 //!
 //! NOT MODELLED (untraced or without inputs): the host-run cop vision that
 //! also feeds the sighting callback for cops the client does not drive
@@ -539,6 +550,13 @@ impl Tracker {
             return Vec::new();
         }
         if self.pursuit {
+            // The join is a branch of startPursuit (0x1446357d0, entered
+            // from 0x144635710 with action 20), behind its facing check
+            // (0x1446358c1-0x1446359c3): a soft-chasing cop that does not
+            // face the racer returns before the join at 0x144635dcd.
+            if self.refusing.contains(&cop) {
+                return Vec::new();
+            }
             return vec![Event::Join(cop)];
         }
         let mut out = Vec::new();
