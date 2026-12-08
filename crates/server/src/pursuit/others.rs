@@ -177,7 +177,7 @@ impl Others {
         self.kept = kept;
         wanted.retain(|cop, _| live.contains(cop));
         let mut change = Change::default();
-        for (&cop, _) in &self.held {
+        for &cop in self.held.keys() {
             if !wanted.contains_key(&cop) {
                 self.tally.released += 1;
                 if live.contains(&cop) {
@@ -187,7 +187,7 @@ impl Others {
                 }
             }
         }
-        for (&cop, _) in &wanted {
+        for &cop in wanted.keys() {
             if !self.held.contains_key(&cop) {
                 self.tally.taken += 1;
                 change.taken.push(cop);
