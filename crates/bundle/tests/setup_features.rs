@@ -88,6 +88,20 @@ impl World {
     fn seed_content(&self) -> PathBuf {
         use nfs_afterhours::digest::{is_sha256_hex, sha256_file};
 
+        // The scenarios of this process, and other test processes, run side by
+        // side: each has its own fresh data folder, its own copy of the
+        // executable and, serving without a game, ports the system picks. The
+        // one thing they share is this cache. Let one bundle prepare it, and
+        // one scenario copy from it, at a time across processes.
+        let cache_lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(std::env::temp_dir().join("afterhours-installed-bundle-tests.lock"))
+            .unwrap();
+        cache_lock.lock().unwrap();
+
         // A changed binary can change extraction semantics even for the same
         // game. Cargo owns this disposable cache and removes it on cargo clean.
         let cache = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -274,17 +288,6 @@ impl Drop for World {
 }
 
 fn run(feature: &str, id: &str) {
-    // Other test processes may run these same live scenarios against the
-    // installation. Let one bundle prepare or host at a time across processes.
-    let installation_lock = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(std::env::temp_dir().join("afterhours-installed-bundle-tests.lock"))
-        .unwrap();
-    installation_lock.lock().unwrap();
-
     steps::run(
         feature,
         id,
