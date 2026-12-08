@@ -245,6 +245,230 @@ fn the_road_query_raises_speeding_triggers_from_the_racers_speed() {
     }
 }
 
+/// The racer's chassis on the official host's walks from the plb's first
+/// query update: `(walk, metres from the lane, mph)`. RECORDED INPUT from
+/// the capture `manu, robyn, outlaw Easy career races.ahcap`: the speed is
+/// the chassis revision the host had received by that walk, the distance
+/// the installed road network's at that pose (research scratch
+/// `police-r16/replay-clocks/tt020-speed-sources.tsv`, episodes 3 and 4).
+const MRO_EP3_WALKS: [(u32, f32, f32); 8] = [
+    (436_732, 9.454_214, 73.954_73),
+    (436_733, 8.316_515, 74.232_185),
+    (436_734, 7.068_437_6, 74.232_185),
+    (436_735, 7.068_437_6, 74.232_185),
+    (436_736, 7.068_437_6, 74.403_51),
+    (436_737, 5.803_044_3, 74.403_51),
+    (436_738, 5.803_044_3, 74.644_516),
+    (436_739, 4.533_213_6, 75.100_89),
+];
+const TT020_EP4_WALKS: [(u32, f32, f32); 8] = [
+    (451_104, 3.080_968_6, 102.316_505),
+    (451_105, 2.918_785_8, 102.565_506),
+    (451_106, 2.758_654_8, 102.905_266),
+    (451_107, 2.588_157_7, 102.905_266),
+    (451_108, 2.588_157_7, 103.190_926),
+    (451_109, 2.426_514_6, 103.478_73),
+    (451_110, 2.257_965_8, 104.149_63),
+    (451_111, 1.938_168_2, 104.437_74),
+];
+
+/// The walk a plb created on the first of `walks` opens its pursuit on,
+/// with its reason and remembered fines, when its road query starts on
+/// `memory`.
+fn opening(walks: &[(u32, f32, f32)], memory: QueryMemory) -> (u32, Action, Vec<(Action, i32)>) {
+    let at = |walk: u32| f64::from(walk) / 30.0;
+    let mut t = tracker().with_query_memory(memory);
+    t.sighting(at(walks[0].0), 9);
+    for &(walk, distance, mph) in walks {
+        let speed = mph / road::METRES_PER_SECOND_TO_MPH;
+        let world = World {
+            speed_mps: speed,
+            road: Some(road::Sample {
+                speed_limit: 55.0,
+                speed_limit_override: None,
+                distance_to_segment: distance,
+                speed_metres_per_second: speed,
+                wrong_direction: false,
+            }),
+            racing: false,
+        };
+        for event in t.drive(at(walk), WALK_SECONDS, &world) {
+            if let Event::Start {
+                reason, remembered, ..
+            } = event
+            {
+                return (walk, reason, remembered);
+            }
+        }
+    }
+    panic!("no pursuit on these walks");
+}
+
+/// A duration field after `updates` counted host updates.
+fn counted(updates: u32) -> f32 {
+    (0..updates).fold(0.0, |sum, _| sum + WALK_SECONDS)
+}
+
+/// Stanley Shakedown's first chase (MRO TT020 ep4, mode 6892). The
+/// official host names Speeding (start notification action 9, row 152856)
+/// and its mode starts between walks 451103 and 451106; its first cooldown
+/// starts on walk 451377, the creation bound's 272 walks after walk 451105
+/// (`host::tests::tt020_cooldowns_follow_the_creation_bound_or_the_hidden_time`).
+/// The racer is above 100 mph on every walk the plb lives, so a query that
+/// starts on zeros counts both durations together and raises
+/// ExcessiveSpeeding on its eighth update, walk 451111. The constructor
+/// writes neither duration nor the immediate-check byte ([`QueryMemory`]),
+/// so the official query started on what its allocation held: only a
+/// speeding duration of six counted updates beside a smaller excessive one
+/// gives Speeding on walk 451105. FITTED, not recorded: no capture holds the
+/// host's heap. An immediate check gives ExcessiveSpeeding at once, which
+/// the official host did not send.
+// Spec: PUR-OFF-SPD-005 (partly: the rested query's eighth update on recorded speeds; the other rows start the query on handed-in memory, which no scenario describes)
+#[test]
+fn tt020_ep4_opens_on_speeding_only_from_six_updates_left_in_the_querys_memory() {
+    let rested = opening(&TT020_EP4_WALKS, QueryMemory::default());
+    assert_eq!(
+        rested,
+        (
+            451_111,
+            Action::ExcessiveSpeeding,
+            vec![(Action::ExcessiveSpeeding, 75)]
+        )
+    );
+    for left in 1..8 {
+        let (walk, reason, remembered) = opening(
+            &TT020_EP4_WALKS,
+            QueryMemory {
+                speeding_duration: counted(left),
+                ..QueryMemory::default()
+            },
+        );
+        assert_eq!(walk, 451_111 - left, "{left} updates left");
+        assert_eq!(reason, Action::Speeding);
+        assert_eq!(remembered, [(Action::Speeding, 0)]);
+        // The official opening: Speeding, 272 walks before walk 451377.
+        assert_eq!(walk == 451_377 - 272, left == 6);
+    }
+    // The same six updates in both durations are ExcessiveSpeeding again.
+    let both = opening(
+        &TT020_EP4_WALKS,
+        QueryMemory {
+            speeding_duration: counted(6),
+            excessive_duration: counted(6),
+            ..QueryMemory::default()
+        },
+    );
+    assert_eq!((both.0, both.1), (451_105, Action::ExcessiveSpeeding));
+    let immediate = opening(
+        &TT020_EP4_WALKS,
+        QueryMemory {
+            immediate_speeding_check: true,
+            ..QueryMemory::default()
+        },
+    );
+    assert_eq!(
+        (immediate.0, immediate.1),
+        (451_104, Action::ExcessiveSpeeding)
+    );
+}
+
+/// The Outlaw 02 roadblock pursuit (MRO ep3, mode 5418): Speeding, the
+/// official mode start between walks 436733 and 436736. The racer is on
+/// the road above 70 mph from walk 436732, so a query that starts on zeros
+/// raises Speeding on walk 436739. Three to six counted updates left in the
+/// speeding duration open it inside the official interval (FITTED, as for
+/// TT020 ep4); an immediate check opens it on walk 436732, before it.
+// Spec: PUR-OFF-SPD-002 (partly: the rested query's eighth update on recorded speeds; the other rows start the query on handed-in memory, which no scenario describes)
+#[test]
+fn mro_ep3_opens_in_the_official_interval_only_from_updates_left_in_the_querys_memory() {
+    let rested = opening(&MRO_EP3_WALKS, QueryMemory::default());
+    assert_eq!(
+        rested,
+        (436_739, Action::Speeding, vec![(Action::Speeding, 0)])
+    );
+    for left in 0..8 {
+        let (walk, reason, _) = opening(
+            &MRO_EP3_WALKS,
+            QueryMemory {
+                speeding_duration: counted(left),
+                ..QueryMemory::default()
+            },
+        );
+        assert_eq!(walk, 436_739 - left, "{left} updates left");
+        assert_eq!(reason, Action::Speeding);
+        assert_eq!((436_733..=436_736).contains(&walk), (3..=6).contains(&left));
+    }
+    let immediate = opening(
+        &MRO_EP3_WALKS,
+        QueryMemory {
+            immediate_speeding_check: true,
+            ..QueryMemory::default()
+        },
+    );
+    assert_eq!((immediate.0, immediate.1), (436_732, Action::Speeding));
+}
+
+/// The pause after a speeding offence is measured on the clock each query
+/// update reads itself (TRACED 0x1446a0ba5 `call 0x14402a810`: the host's
+/// wall timer, read live under its lock through 0x143a74450), while the
+/// durations add the update's fixed 1/30 s. On updates exactly 1/30 s
+/// apart the 301st is the first past 10.0 s and the 308th raises
+/// ObeyingSpeedLimit; a host whose 300th update reads its clock a hair past
+/// 10.0 s raises it on the 307th. MRO ep3 (OBSERVED): Speeding is in the
+/// host row stamped walk 443093 and the second ObeyingSpeedLimit after it
+/// in the row stamped 443705, 612 walks on; rows are three walks apart, so
+/// the two pauses took 614 walks at most, not 616. Two pauses that ended
+/// on the 300th update put the third ObeyingSpeedLimit on walk 444012 or
+/// 444013, before cop 1476 comes within the 30 m of the far-cop uplift
+/// (31.5 m in the row stamped 444011, 29.5 m in 444014): the official 50,
+/// where this server's exact grid gives walk 444015 and 55. FITTED: no
+/// capture holds the host's clock readings.
+// Spec: PUR-OFF-SPD-006 (partly: the 308th update on exact updates; the 307th is on handed-in clock readings, which no scenario describes)
+// Spec: PUR-OFF-SPD-008 (partly: the ObeyingSpeedLimit 308 updates after a Speeding on exact updates; its fine is not read)
+#[test]
+fn the_speeding_pause_is_read_from_the_clock_of_each_update() {
+    let at = |mph: f32| World::on_road(mph / road::METRES_PER_SECOND_TO_MPH);
+    // The walks from a Speeding to the next ObeyingSpeedLimit when the
+    // update `late` walks after it reads its clock `by` seconds late.
+    let pause = |late: u32, by: f64| {
+        let mut t = tracker();
+        let mut walk = 3_000_u32;
+        t.sighting(f64::from(walk) / 30.0, 9);
+        let speeding = loop {
+            let events = t.drive(f64::from(walk) / 30.0, WALK_SECONDS, &at(80.0));
+            if matches!(
+                events.as_slice(),
+                [Event::Start {
+                    reason: Action::Speeding,
+                    ..
+                }]
+            ) {
+                break walk;
+            }
+            assert!(events.is_empty(), "{events:?}");
+            walk += 1;
+        };
+        loop {
+            walk += 1;
+            let lateness = if walk - speeding == late { by } else { 0.0 };
+            let events = t.drive(f64::from(walk) / 30.0 + lateness, WALK_SECONDS, &at(56.0));
+            if let [Event::Fine { action, .. }] = events.as_slice() {
+                assert_eq!(*action, Action::ObeyingSpeedLimit);
+                return walk - speeding;
+            }
+            assert!(events.is_empty(), "{events:?}");
+        }
+    };
+    assert_eq!(pause(0, 0.0), 308);
+    assert_eq!(pause(300, 1e-6), 307);
+    // A late reading on any other update changes nothing.
+    assert_eq!(pause(299, 1e-6), 308);
+    assert_eq!(pause(301, 1e-6), 308);
+    // Two such pauses fit the official rows' 614 walks; two exact ones do not.
+    assert!(2 * pause(300, 1e-6) <= 443_705 - 443_093 + 2);
+    assert!(2 * pause(0, 0.0) > 443_705 - 443_093 + 2);
+}
+
 /// A fine remembered before the pursuit and one charged during it use the
 /// same limiter. Releasing the chased participant ends that ownership.
 // Spec: PUR-FIN-LIM-001 (partly: only VehicleCollision (4.9 s) and CopSmash (4 s); asserted as the limiter's refusal, the total is not read)
