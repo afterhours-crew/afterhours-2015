@@ -20,12 +20,12 @@ E923, and a trial without that wait brought the backlog back (below).
     #   `t_ms` 2,600,000 to 3,400,000): 7,986 host rows carry object state; 7,885 of the 7,985
     #   gaps between them are 100 ms (to 10 ms). 6,777 of them update a driving score object
     #   (type 3404, 117 fields); consecutive rows of one score object are 100 ms apart 6,654 times.
-    #   In 6,774 of the 6,777 the row also updates four or more
-    #   other objects (ten or more in 5,382): the score object never has a row of its own.
+    #   In 6,774 of the 6,777 the row also updates four or more other objects (ten or more in
+    #   5,382); one row carries the score object alone.
     #   Second recording, "Outlaw missions & Drag races" (decode
     #   `cache/scratch/post-prologue/grounding/police/decodes/outlaw-drag/world.json`, whole
     #   capture): 2,120 score-object rows, 2,076 gaps of 100 ms, ten or more other objects in
-    #   2,113 of them.
+    #   2,113 of them; two rows carry the score object alone.
     #   The host's 100 ms sends with three 1/30 s frames per send are already recorded in the
     #   pursuit specification (research vault, "2026-12-03 - Pursuit specification", host send
     #   paragraph). NOT TRACED: the host code that schedules the state send was not read for this
@@ -39,9 +39,8 @@ E923, and a trial without that wait brought the backlog back (below).
       Then that send carries the score object's change
       And it carries the other objects' updates as well
 
-    # Evidence [OBSERVED]: every award flag of the score object that the installed logic clears
-    #   by a 0.5 s Delay is on for 495 to 504 ms between its two rows, in every pulse of both
-    #   recordings: E1285 (window above) fields 14 (6 pulses), 33 (33), 35 (7), 46 (7), 53 (16),
+    # Evidence [OBSERVED]: the boolean fields of the score object named here are on for 495 to
+    #   504 ms between their two rows in every pulse of both recordings: E1285 (window above) fields 14 (6 pulses), 33 (33), 35 (7), 46 (7), 53 (16),
     #   74 (1), 75 (23), 76 (2), 95 pulses; the Outlaw and drag recording fields 33 (9), 35 (1),
     #   46 (3), 53 (2), 74 (1), 75 (7), 76 (1), 78 (19), 43 pulses. None is 400 or 600 ms, so in
     #   138 pulses neither edge was held back by one send.
@@ -49,7 +48,7 @@ E923, and a trial without that wait brought the backlog back (below).
     #   it on 8 December (not read again here): Bool 23 is the flag of field 33, Delay 29 (0.5 s
     #   of world time) clears it; the server's interpreter follows it in 15 walks (test
     #   `the_speed_award_flag_stays_on_for_the_installed_half_second`).
-    #   Only field 33 was tied to its installed nodes; that the other seven fields are cleared by
+    #   Only field 33 was tied to its installed nodes; that the other eight fields are cleared by
     #   a 0.5 s Delay is INFERRED from their on-times.
     @SES-QUE-003
     Scenario: A half-second award flag is on for five state sends
@@ -65,7 +64,7 @@ are in the lane's work folder `cache/scratch/post-prologue/lane-flush/m1`, table
 `edges-won-speed-run-repeat.txt`). The case passed and its flag rows are the ones the receipt
 run's review reported (79,350 / 79,650 / 96,950 / 97,650). Times are world ms.
 
-| Change of score object 251 | Walk that made it | World tick that ran the walk | Flush queued it | Host row | Flush wait | Cause |
+| Change of score object 251 | Walk that made it | World tick that ran the walk | Flush queued it | Host row | Flush tick minus walk (ms) | Cause of the wait |
 | --- | --- | --- | --- | --- | --- | --- |
 | 33 on, 37 off, 38 on, 58 = 1 | 79,100.0 | 79,100 | 79,300 | 79,350 | 200 | session backlog 1 on four ticks |
 | 33 off, 37 on | 79,600.0 | 79,600 | 79,600 | 79,650 | 0 | none |
