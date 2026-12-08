@@ -123,6 +123,74 @@ pub(crate) fn cop_fixture(connection: u8) -> (Population, Players, Content) {
     (p, world, c)
 }
 
+/// Make `p`'s fixture car the police bundle's, as [`cop_fixture`] does, for
+/// a population that already holds ordinary traffic: with the Cops
+/// sub-level in the world ([`add_cop_scenes`]) every car [`fill`] places
+/// from now on is a cop, and the cars placed before stay traffic.
+pub(crate) fn make_police(p: &mut Population) {
+    p.police = name_key(super::super::tests::definition().bundle.as_bytes()).unwrap();
+}
+
+/// Content key of the STARTUP sub-level, whose selector 1 holds the AI
+/// participants' live state (`nfs_world::session`, `STARTUP_SCENE_KEY`).
+const STARTUP_SCENE: u32 = 2_514_048_300;
+
+/// The fixture's population on the installed game's AI state endpoints, in
+/// a world that receives their sub-levels here: the live state on STARTUP
+/// selector 1 and the reset volumes on Gameplay selector 46, the only two
+/// calls a world session admits for a participant it has deleted
+/// (`Host::leave_of_retired`; E994 run-02 rows 7203 and 7208), beside the
+/// Cops sub-level of [`add_cop_scenes`]. The cars [`fill`] places are
+/// traffic until [`make_police`].
+pub(crate) fn official_population(world: &mut Players) -> (Population, Content) {
+    let rpcs = |n: usize| {
+        std::iter::once(sublevel::Kind::Noop)
+            .chain(std::iter::repeat_n(sublevel::Kind::Rpc, n))
+            .collect::<Vec<_>>()
+    };
+    let gameplay = crate::pursuit::wire::GAMEPLAY_SCENE;
+    let mut startup = rpcs(1);
+    startup.push(sublevel::Kind::RpcReferences);
+    let profiles = [
+        (
+            COPS_SCENE,
+            sublevel::Profile::new(false, &rpcs(13)).unwrap(),
+        ),
+        (gameplay, sublevel::Profile::new(false, &rpcs(47)).unwrap()),
+        (
+            STARTUP_SCENE,
+            sublevel::Profile::new(false, &startup).unwrap(),
+        ),
+    ];
+    let scenes = sublevel::Content::new(profiles.to_vec()).unwrap();
+    let creations = profiles
+        .iter()
+        .enumerate()
+        .map(|(i, (key, profile))| {
+            sublevel::ordinary::creation(
+                i as u16 + 3,
+                *key,
+                None,
+                Serial::new(0).unwrap(),
+                &sublevel::ordinary::unpopulated(profile).unwrap(),
+                &scenes,
+            )
+            .unwrap()
+        })
+        .collect();
+    world.create_scenes(&[3, 4, 5], creations, &scenes).unwrap();
+    let (population, mut content) = population();
+    content.managers.alive = ai::State {
+        scene: STARTUP_SCENE,
+        serializer: 2,
+    };
+    content.managers.reset_volumes = ai::State {
+        scene: gameplay,
+        serializer: 47,
+    };
+    (population, content)
+}
+
 /// Install the police and gameplay scenes in a world that already hosts traffic.
 pub(crate) fn add_cop_scenes(world: &mut Players) {
     let profile = sublevel::Profile::new(

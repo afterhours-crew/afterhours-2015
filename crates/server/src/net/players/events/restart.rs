@@ -563,12 +563,43 @@ struct Cleared {
     deleted: Vec<u16>,
     participants: Vec<u16>,
     calls: Vec<HostRpc>,
+    /// The populations' other departure calls, which the session takes
+    /// only while the participant they name is held: a cop's police-list
+    /// removal (`depart`).
+    releases: Vec<HostRpc>,
     /// The participants' STARTUP and reset-volume Leaves, in the
     /// populations' order (each participant's STARTUP Leave first).
     leaves: Vec<HostRpc>,
 }
 
+/// Whether a population's departure call is one of the two the official
+/// host sends after a Restart's teleport, naming a deleted participant: a
+/// participant's state Leave or its reset-volume leave (`clear_world_ai`).
+/// The session admits exactly these two for a deleted participant, by
+/// scene and selector (`Host::leave_of_retired`).
+fn follows_teleport(rpc: &HostRpc) -> bool {
+    match rpc {
+        HostRpc::Participant(n) => n.call == Call::Leave,
+        HostRpc::WorldActivation(n) => {
+            n.call == nfs_world::world_activation::Call::StreamedParticipantLeave
+        }
+        _ => false,
+    }
+}
+
 impl Cleared {
+    /// Sort a population's departure calls (`Changes::leave`): the two
+    /// Leaves that follow the teleport are held for it; any other call
+    /// stays ahead of the deletion of the participant it names.
+    fn depart(&mut self, calls: Vec<HostRpc>) {
+        for rpc in calls {
+            if follows_teleport(&rpc) {
+                self.leaves.push(rpc);
+            } else {
+                self.releases.push(rpc);
+            }
+        }
+    }
     fn take(&mut self, before: &Players, records: Vec<replication::Record>, deleted: Vec<u16>) {
         self.records.extend(records);
         for id in deleted {
@@ -630,9 +661,25 @@ impl Cleared {
 /// client resolves the deleted participant to null, as it does for the
 /// official calls (`session`, `Host::leave_of_retired`).
 ///
+/// A cop also leaves the police list (Cops selector 12 method 1 `[Cops,
+/// cop]`, `traffic_content::population`), a call the session takes only
+/// while the cop's participant is held: nothing but the two Leaves above
+/// may name a deleted participant. It is therefore not held for the
+/// teleport. The cop's car, actor and goals go in the choice frame with
+/// the other cars; its participant goes with the removal in one entry
+/// behind this pass's frames and calls, the call first, before the
+/// teleport. INFERRED: no official Restart with a cop in the world is
+/// decoded; an ordinary removal sends the call in the frame that deletes
+/// the cop's car (drag ep4 rows 77792-77796), which the choice frame
+/// cannot do behind the calls already queued. Before (since 11d4446e) the
+/// call was held with the Leaves, queued after the participant's deletion
+/// and refused by the session, which stopped the world host (story cases
+/// restart-007 and won-restart-007, 8 December).
+///
 /// A deletion that an earlier call still names cannot go ahead of that
 /// call: then the clearing stays behind every call of the pass, as one
-/// population change (`ai_entries`); its Leaves still follow the teleport.
+/// population change (`ai_entries`), each police-list removal ahead of it;
+/// its Leaves still follow the teleport.
 /// A population that refuses the clearing stays as it is and is left to
 /// the focus rule, as the populations' own advances are
 /// (`advance_traffic`, `advance_rivals`).
@@ -660,7 +707,7 @@ pub(super) fn clear_world_ai(
             Ok(changes) => {
                 cars = count;
                 cleared.take(&before, changes.records, changes.deleted);
-                cleared.leaves.extend(changes.leave);
+                cleared.depart(changes.leave);
                 cleared.calls.extend(changes.calls);
                 out.traffic = Some(traffic);
             }
@@ -697,7 +744,7 @@ pub(super) fn clear_world_ai(
             Ok(changes) => {
                 racers = count.saturating_sub(rivals.count());
                 cleared.take(&before, changes.records, changes.deleted);
-                cleared.leaves.extend(changes.leave);
+                cleared.depart(changes.leave);
                 cleared.calls.extend(changes.calls);
                 out.rivals = Some(rivals);
             }
@@ -712,7 +759,11 @@ pub(super) fn clear_world_ai(
             }
         }
     }
-    if cleared.deleted.is_empty() && cleared.participants.is_empty() && cleared.records.is_empty() {
+    if cleared.deleted.is_empty()
+        && cleared.participants.is_empty()
+        && cleared.records.is_empty()
+        && cleared.releases.is_empty()
+    {
         *players = world;
         return hold_leaves(state, participant, cleared.leaves);
     }
@@ -733,11 +784,17 @@ pub(super) fn clear_world_ai(
         mut deleted,
         participants,
         calls,
+        releases,
         leaves,
     } = cleared;
+    let released: BTreeSet<u16> = releases.iter().flat_map(|rpc| rpc.objects()).collect();
+    let (released, participants): (Vec<u16>, Vec<u16>) = participants
+        .into_iter()
+        .partition(|id| released.contains(id));
     if waits {
         deleted.extend(participants);
-        let entries = crate::net::players::traffic::ai_entries(records, &[], calls, deleted)?;
+        deleted.extend(released);
+        let entries = crate::net::players::traffic::ai_entries(records, &releases, calls, deleted)?;
         out.entries.extend(entries);
     } else {
         // An actor deleted in the choice frame takes no update in it
@@ -750,6 +807,14 @@ pub(super) fn clear_world_ai(
         out.records.extend(records);
         out.deleted.extend(deleted);
         out.next_frame.extend(participants);
+        // A released participant goes with its release, as one entry: the
+        // entry follows this pass's frames and calls, and its calls go
+        // ahead of its deletions.
+        if !releases.is_empty() {
+            let entries =
+                crate::net::players::traffic::ai_entries(Vec::new(), &[], releases, released)?;
+            out.entries.extend(entries);
+        }
         if !calls.is_empty() {
             out.entries.push((returning::empty_section(), calls));
         }

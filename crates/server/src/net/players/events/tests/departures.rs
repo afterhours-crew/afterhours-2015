@@ -782,6 +782,230 @@ fn restart_choice_clears_the_largest_world_population_before_the_teleport() {
     }
 }
 
+/// Ambient traffic and cops as the installed game hosts them
+/// (`official_population`): `cars` traffic cars, then `cops` cars of the
+/// police bundle, each bound to the police list as the cop pool binds it
+/// (Cops selector 12 method 0). Their participants' live state is on
+/// STARTUP selector 1 and their reset volumes on Gameplay selector 46, so
+/// a real session takes their Leaves as it takes the installed game's.
+fn official_traffic_and_cops(
+    h: &mut Harness,
+    persona: u64,
+    cars: usize,
+    cops: usize,
+) -> [Vec<nfs_world::replication::players::ai::Ids>; 2] {
+    use crate::traffic_content::population::tests::{fill, make_police, official_population};
+    let (mut traffic, content) = official_population(&mut h.listener.players);
+    let mut place = |traffic: &mut crate::traffic_content::population::Population, n| {
+        fill(
+            traffic,
+            &mut h.listener.players,
+            &content,
+            HOST_SELECTOR as u8,
+            persona,
+            n,
+        )
+    };
+    let plain = place(&mut traffic, cars);
+    assert!(traffic.cops().is_empty(), "traffic first");
+    make_police(&mut traffic);
+    let police = place(&mut traffic, cops);
+    assert_eq!(traffic.cops().len(), cops, "every later car is a cop");
+    h.listener.traffic_population = Some(traffic);
+    [plain, police]
+}
+
+/// Regression (full story regression of 8 December on server 87588941:
+/// restart-007, won-restart-007, won-restart-007-withhold-leave and
+/// won-restart-007-withhold-arrival, all passing on 2 December). Since the
+/// traffic population hosts cops (11d4446e), a removed cop's changes carry
+/// its police-list removal (Cops selector 12 method 1 `[Cops, cop]`) among
+/// the Leaves. The Restart choice held every Leave of the cleared world
+/// until its teleport had been sent, so that call was queued after the
+/// cop's participant had been deleted, and the session refused it: the
+/// world host stopped (`owned output rejected ... queue="RPC notification"
+/// error=Some(Replication(UnknownObject))`, the last line of each case's
+/// server.log, right after `restart's world AI leaves queued after the
+/// teleport ... calls=32`, two more than the two Leaves of each of the 15
+/// cleared cars). Only the STARTUP state Leave and the reset-volume leave
+/// may name a deleted participant (`Host::leave_of_retired`).
+///
+/// The world here holds what the story run's holds at the Restart, bar the
+/// roaming racers: the race's racers, ordinary traffic and cops, the
+/// traffic's state endpoints being the installed game's
+/// (`official_traffic_and_cops`). Every pass goes through the world loop's
+/// own queueing (`queue_owned`) into a real session, from the choice until
+/// the held Leaves have been sent. A roaming racer is left out because the
+/// rival fixture's state endpoints are constructed ones, whose late Leaves
+/// no real session admits; its clearing is checked on the listener
+/// (`restart_choice_deletes_the_roaming_racers_cars_before_the_teleport`).
+/// Failing before: the session refused the notification queue in the pass
+/// after the teleport.
+/// Corrected: nothing is refused; each cop is taken off the police list
+/// ahead of its participant's deletion and before the teleport; the calls
+/// after the teleport are the two Leaves alone, one STARTUP Leave for
+/// every cleared participant, cops included. Related: the world's cars,
+/// the cops' among them, still go in the choice pass ahead of every
+/// participant.
+// Spec: EVT-RST-001 (partly: a constructed race with racers, traffic and cops in the world restarts and the session accepts its output through the teleport and the Leaves after it; the new start and Amy's actual course are not driven here)
+#[test]
+fn restart_with_cops_in_the_world_is_accepted_by_the_session_through_the_teleport() {
+    use crate::net::players::test_wire;
+    use crate::traffic_content::population::{COPS_BIND_SELECTOR, COPS_SCENE};
+    #[derive(Debug, PartialEq)]
+    enum Sent {
+        Call(HostRpc),
+        Deleted(u16),
+    }
+    let mut h = harness();
+    race(&mut h);
+    super::restart::configure(&mut h);
+    let persona = h.listener.persona;
+    let [traffic, cops] = official_traffic_and_cops(&mut h, persona, 2, 2);
+    assert_eq!((traffic.len(), cops.len()), (2, 2));
+    let police = h.listener.players.objects().scene(COPS_SCENE).unwrap();
+    let (mut host, clock) = test_wire::session_with_world(&h.listener);
+    let target = h.race().logics[&Logic::Restart];
+
+    // One world loop pass: the event step, then the loop's own queueing
+    // into the session and the session's poll. Returns what the step
+    // produced, in the order the flush takes it (sections, calls, entries;
+    // an entry's calls go ahead of its section).
+    let pass = |h: &mut Harness,
+                host: &mut nfs_world::session::Host,
+                now: u64,
+                inputs: Vec<Input>|
+     -> Vec<Sent> {
+        let before = test_wire::queued(&h.listener);
+        h.listener.event_state.inputs.extend(inputs);
+        h.listener
+            .advance_events(now)
+            .unwrap_or_else(|error| panic!("advance_events at {now}: {error:?}"));
+        let mut sent = Vec::new();
+        for section in h.listener.outbound.sections.iter().skip(before[0]) {
+            sent.extend(section.deleted.iter().map(|&id| Sent::Deleted(id)));
+        }
+        sent.extend(
+            h.listener
+                .outbound
+                .rpcs
+                .iter()
+                .skip(before[1])
+                .map(|&rpc| Sent::Call(rpc)),
+        );
+        for (section, calls) in h.listener.outbound.entries.iter().skip(before[2]) {
+            sent.extend(calls.iter().map(|&rpc| Sent::Call(rpc)));
+            sent.extend(section.deleted.iter().map(|&id| Sent::Deleted(id)));
+        }
+        if let Err(end) = crate::net::queue_owned(&mut h.listener, host, now, 1) {
+            panic!("the session refused the pass at {now}: {end:?}");
+        }
+        host.poll(now);
+        sent
+    };
+    let start = clock.max(5000);
+    let mut sent = pass(&mut h, &mut host, start, vec![logic(RESTART, target)]);
+    assert_eq!(h.race().exit, Some(Exit::Restart), "the Restart is chosen");
+    assert_eq!(h.listener.traffic_population.as_ref().unwrap().count(), 0);
+    assert_eq!(h.listener.rival_population.as_ref().unwrap().count(), 0);
+    // The world's cars, the cops' too, go in the choice pass, ahead of
+    // every participant.
+    let at = |sent: &[Sent], what: &Sent| sent.iter().position(|s| s == what);
+    for car in traffic.iter().chain(&cops) {
+        let vehicle = at(&sent, &Sent::Deleted(car.vehicle)).expect("the car at the choice");
+        let actor = at(&sent, &Sent::Deleted(car.actor)).expect("the actor at the choice");
+        let participant =
+            at(&sent, &Sent::Deleted(car.participant)).expect("the participant at the choice");
+        assert!(vehicle < participant && actor < participant, "{car:?}");
+    }
+    // The client leaves the mode once the host has asked it to.
+    let mut now = start + 50;
+    while !h.race().awaiting_leave {
+        assert!(now < start + 5_000, "the mode never asked for the leave");
+        sent.extend(pass(&mut h, &mut host, now, vec![]));
+        now += 50;
+    }
+    let leave = h.leave();
+    sent.extend(pass(&mut h, &mut host, now, vec![leave]));
+    now += 50;
+    // Until the teleport has been sent and the calls held for it have gone.
+    let mut held: Vec<HostRpc> = Vec::new();
+    loop {
+        assert!(now < start + 10_000, "the held Leaves never left");
+        let waiting: Vec<HostRpc> = h
+            .listener
+            .pending_teleport_calls
+            .iter()
+            .flat_map(|calls| calls.calls.iter().copied())
+            .collect();
+        if waiting.is_empty() && !held.is_empty() {
+            break;
+        }
+        if !waiting.is_empty() {
+            held = waiting;
+        }
+        sent.extend(pass(&mut h, &mut host, now, vec![]));
+        now += 50;
+    }
+    // Before the teleport: each cop off the police list once, ahead of its
+    // participant's deletion.
+    for cop in &cops {
+        let removals: Vec<usize> = sent
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                matches!(s, Sent::Call(HostRpc::GameMode(c))
+                    if c.target == police && c.selector == COPS_BIND_SELECTOR
+                        && c.method == 1 && c.reference == Some(cop.participant))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(removals.len(), 1, "one police-list removal: {removals:?}");
+        let deleted = at(&sent, &Sent::Deleted(cop.participant)).unwrap();
+        assert!(removals[0] < deleted, "{} < {deleted}", removals[0]);
+    }
+    let cleared: BTreeSet<u16> = traffic
+        .iter()
+        .chain(&cops)
+        .map(|car| car.participant)
+        .collect();
+    assert!(
+        !sent.iter().any(|s| matches!(s,
+            Sent::Call(HostRpc::Participant(n)) if cleared.contains(&n.participant))),
+        "no Leave before the teleport"
+    );
+    // After it: the two Leaves alone, a STARTUP Leave for each participant.
+    let mut left = BTreeSet::new();
+    for rpc in &held {
+        match rpc {
+            HostRpc::Participant(n) => {
+                assert_eq!(n.call, nfs_world::participants::Call::Leave);
+                assert!(left.insert(n.participant), "one Leave each");
+            }
+            HostRpc::WorldActivation(n) => {
+                assert_eq!(
+                    n.call,
+                    nfs_world::world_activation::Call::StreamedParticipantLeave
+                );
+                assert!(left.contains(&n.participant.unwrap()));
+            }
+            other => panic!("held for the teleport: {other:?}"),
+        }
+    }
+    assert_eq!(left, cleared);
+    // The session took all of it and the listener holds nothing back.
+    for _ in 0..40 {
+        sent.extend(pass(&mut h, &mut host, now, vec![]));
+        now += 50;
+    }
+    assert_eq!(h.listener.outbound.len(), (0, 0, 0));
+    assert_eq!(host.rpc_progress().1, 0, "every call has been sent");
+    assert_eq!(host.replication_progress().1, 0);
+    for participant in &cleared {
+        assert!(h.world().get(*participant).is_none());
+    }
+}
+
 /// Related: an abandon does not clear the world (official E994 abandon at
 /// row 9993, 196.100 s: none of the 11 non-local vehicles alive at the
 /// request is deleted within 1 s, the first two at +1.187 s, the rest 9 to
