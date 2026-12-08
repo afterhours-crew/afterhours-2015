@@ -349,8 +349,8 @@ fn executes_rep_spd_002() {
     );
 }
 
-// Spec: REP-SPD-001 (partly: how long the Speed award flag stays on)
-//
+// No scenario states how long the Speed award flag stays on; the drive is
+// REP-SPD-001's second example.
 // OBSERVED, installed gameplay/scoring/speedcategoryscoringlogic: one event of
 // its high-speed logic sets Bool 23 and starts Delay 29 (0.5 s, world time);
 // the delay's Out clears the Bool, and the Bool feeds SyncedBool 5, the
