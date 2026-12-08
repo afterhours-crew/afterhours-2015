@@ -607,6 +607,11 @@ pub struct Drift {
 #[derive(Clone, Copy)]
 pub struct Tick<'a> {
     pub now: f64,
+    /// `now` as the caller's clock counts it, when that clock counts whole
+    /// milliseconds (the world loop's does: its `now` is that count over
+    /// 1000). A speed run's time is then the difference of two counts
+    /// (`lifetime_ms`).
+    pub now_ms: Option<u64>,
     pub sample: Option<Sample>,
     /// In a blocking game mode (the Activities gate's set).
     pub blocked: bool,
@@ -658,9 +663,15 @@ enum Phase {
     },
     Countdown {
         until: f64,
+        /// `until` on the caller's millisecond clock (`Tick::now_ms`), when
+        /// the launch tick carried one and the countdown is whole
+        /// milliseconds.
+        until_ms: Option<u64>,
     },
     SpeedRun {
         since: f64,
+        /// The main state's init on the caller's millisecond clock.
+        since_ms: Option<u64>,
         standing: Standing,
         reached: bool,
         below: Option<f64>,
@@ -1147,6 +1158,10 @@ fn launch(content: &Content, state: &mut Participant, tick: &Tick<'_>, out: &mut
                         key,
                         phase: Phase::Countdown {
                             until: tick.now + f64::from(rules.countdown_seconds),
+                            until_ms: tick
+                                .now_ms
+                                .zip(whole_ms(rules.countdown_seconds))
+                                .and_then(|(now, countdown)| now.checked_add(countdown)),
                         },
                     });
                     out.push(Event::Launched { key });
@@ -1294,6 +1309,28 @@ pub enum View {
     },
 }
 
+/// A duration in whole milliseconds, when it is one.
+fn whole_ms(seconds: f32) -> Option<u64> {
+    let ms = f64::from(seconds) * 1000.;
+    (ms >= 0. && ms.fract() == 0. && ms <= f64::from(u32::MAX)).then_some(ms as u64)
+}
+
+/// A speed run's time: the main state's lifetime at the tick that ends it,
+/// in ms. On a millisecond clock it is the difference of the two counts.
+/// The seconds of such a clock are quotients (count / 1000) that a double
+/// holds only rounded, so the difference of two of them times 1000 falls
+/// either side of the whole number with the clock's reading: the same
+/// 20,550 ms course read 20,549 at one reading and 20,550 at another 50 ms
+/// later, and an equal repeat missed the own best by that 1 ms (story case
+/// won-speed-run-repeat, 8 December 2026). Without a count (a clock in
+/// seconds only) the time is `intf` of the seconds times 1000.
+fn lifetime_ms(since: f64, since_ms: Option<u64>, tick: &Tick<'_>) -> u32 {
+    match (since_ms, tick.now_ms) {
+        (Some(since), Some(now)) => u32::try_from(now.saturating_sub(since)).unwrap_or(u32::MAX),
+        _ => ((tick.now - since).max(0.) * 1000.).min(f64::from(u32::MAX)) as u32,
+    }
+}
+
 fn advance(
     content: &Content,
     run: &mut Run,
@@ -1315,10 +1352,11 @@ fn advance(
                 out.push(Event::Launched { key });
             }
         }
-        Phase::Countdown { until } => {
+        Phase::Countdown { until, until_ms } => {
             if tick.now >= until {
                 run.phase = Phase::SpeedRun {
                     since: until,
+                    since_ms: until_ms,
                     standing: (tick.standing)(key),
                     reached: false,
                     below: None,
@@ -1330,6 +1368,7 @@ fn advance(
         }
         Phase::SpeedRun {
             since,
+            since_ms,
             standing,
             reached,
             below,
@@ -1340,7 +1379,7 @@ fn advance(
             // The queued finish leaves the main state once the hold has
             // passed since the crossing; its lifetime is the run's time.
             if finishing.is_some_and(|at| tick.now >= at + FINISH_HOLD_S) {
-                let time_ms = ((tick.now - since).max(0.) * 1000.).min(f64::from(u32::MAX)) as u32;
+                let time_ms = lifetime_ms(since, since_ms, tick);
                 let record = Record::SpeedRun { time_ms };
                 run.phase = Phase::Outro {
                     clock: Clock::new(rules.outro_seconds),
@@ -1371,6 +1410,7 @@ fn advance(
             }
             run.phase = Phase::SpeedRun {
                 since,
+                since_ms,
                 standing,
                 reached,
                 below,

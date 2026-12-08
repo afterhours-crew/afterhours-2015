@@ -396,6 +396,11 @@ impl PlayerListener {
             }
         };
         let mut drifts = BTreeMap::new();
+        // The same instant as the world clock counts it: `now` is this
+        // count over 1000 (`event_seconds`).
+        let now_ms = self
+            .replication_origin_ms
+            .map(|origin| state.world_ms.saturating_sub(origin));
         for (&participant, (inside_now, sample, blocked, _, car)) in inputs {
             let inside = |volume: Site| inside_now.contains(&volume);
             // The drift core runs only in a drift corner's main state.
@@ -412,6 +417,7 @@ impl PlayerListener {
             }
             let tick = crate::activities::Tick {
                 now,
+                now_ms,
                 sample: *sample,
                 blocked: *blocked,
                 inside: &inside,
