@@ -418,3 +418,175 @@ fn the_speed_award_flag_stays_on_for_the_installed_half_second() {
     // 0.5 s on the 1/30 s walks.
     assert!(pulses.iter().all(|&walks| walks == 15), "{edges:?}");
 }
+
+impl Drive {
+    /// The story harness's constructed slide as the server reads it in the
+    /// story case won-activity-dq (research
+    /// `tools/refplay/src/reactive_story/slide.rs`: 11.5 m/s to the right
+    /// and 16.4 m/s forward, yaw rate 1.2, steering and throttle held; the
+    /// case's `scoring vehicle sample` rows give lateral 11.478182 and
+    /// forward 16.388395 after the movement report's own rounding) for
+    /// `walks` scoring walks after an approach at 15 m/s, then its straight
+    /// at 20 m/s until the chain has banked.
+    fn slide(&mut self, walks: usize) {
+        self.slide_after(60, walks);
+    }
+
+    /// [`Self::slide`] with the approach's length in walks given, so that
+    /// the slide's first walk can fall on either parity of the walks counted
+    /// from this drive's start.
+    fn slide_after(&mut self, approach: usize, walks: usize) {
+        self.straight(approach, 15.);
+        for _ in 0..walks {
+            let car = self.inputs.vehicle.as_mut().unwrap();
+            car.velocity = [11.478_182, 0., 16.388_395];
+            car.angular_velocity = [0., 1.199_218_8, 0.];
+            car.driver = Some(Controls {
+                steering: 1.,
+                throttle: 1.,
+                ..Default::default()
+            });
+            for i in [0, 2] {
+                car.transform[3][i] += car.velocity[i] * DT;
+            }
+            self.tick();
+        }
+        let car = self.inputs.vehicle.as_mut().unwrap();
+        car.angular_velocity = [0.; 3];
+        car.driver = Some(Controls::default());
+        self.straight(240, 20.);
+    }
+}
+
+/// What the installed driving score banks for the story harness's slide
+/// follows the scoring walks that read the slide: how many, and for an odd
+/// count also on which walk the slide begins. In the short slides below
+/// every second walk adds one step of 3.2894406 to the drift score and the
+/// bank is the whole number below it (12 steps 39 ... 19 steps 62). The
+/// story case won-activity-dq banked Style 46, 49 and 52 on three server
+/// builds whose slides lasted 980, 1,030 and 1,080 ms. OBSERVED in its
+/// scoring trace: 15 steps on a 49 build and 16 on a 52 build. INFERRED:
+/// 14 steps on the 46 builds, from the amount and the table below; no 46
+/// build was run with the scoring trace. The slide's length follows the
+/// host frame on which the harness sees the drift corner's logic, so those
+/// builds differ in the drive, not in the scoring. No scenario states the
+/// drift step, so none is cited.
+#[test]
+#[ignore = "requires AFTERHOURS_GAME_DIR"]
+fn a_slide_banks_style_by_the_walks_that_read_it() {
+    let style = |walks| {
+        let mut drive = Drive::new();
+        drive.slide(walks);
+        let banked = drive.bank().expect("the slide banks");
+        assert_eq!(
+            (banked.speed, banked.build, banked.crew, banked.outlaw),
+            (0, 0, 0, 0)
+        );
+        banked.style
+    };
+    let banked: Vec<(usize, i32)> = (24..=38).map(|walks| (walks, style(walks))).collect();
+    eprintln!("slide walks and Style banked: {banked:?}");
+    assert_eq!(
+        banked,
+        [
+            (24, 39),
+            (25, 42),
+            (26, 42),
+            (27, 46),
+            (28, 46),
+            (29, 49),
+            (30, 49),
+            (31, 52),
+            (32, 52),
+            (33, 55),
+            (34, 55),
+            (35, 59),
+            (36, 59),
+            (37, 62),
+            (38, 62),
+        ]
+    );
+    // The passing visit of won-activity-pass slides for 4,500 ms of harness
+    // time and banked 174 and 175 on two server builds whose visits began
+    // 50 ms apart in world time. Measured here, after the 60 approach walks
+    // of `slide`: 133 and 134 walks bank 174, 135 and 136 bank 175. That
+    // is not what separates the case's two amounts. OBSERVED in the two
+    // builds' scoring traces: the slide spans 90 host frames in both, 135
+    // walks by the scoring clock's rule (an advance ran on 85 and 86 of
+    // the 90; the walks of a frame without one run in the next advance);
+    // the 175 build holds 68 steps of the drift score and the 174 build
+    // 67. The amounts differ by the walk the slide begins on, which the
+    // rows after this table measure.
+    let long: Vec<(usize, i32)> = (133..=138).map(|walks| (walks, style(walks))).collect();
+    eprintln!("long slide walks and Style banked: {long:?}");
+    assert_eq!(
+        long,
+        [
+            (133, 174),
+            (134, 174),
+            (135, 175),
+            (136, 175),
+            (137, 176),
+            (138, 176)
+        ]
+    );
+    // The same slide begun one walk later. Measured here on the installed
+    // driving score: a slide of an odd number of walks banks one of two
+    // amounts by the parity of the walk it begins on (29 walks 49 or 46,
+    // 31 walks 52 or 49, 135 walks 175 or 174), and a slide of an even
+    // number of walks banks one amount at either parity. Approaches of 62
+    // and 63 walks repeat 60 and 61. In this drive the parity is counted
+    // from the drive's start; in the server the walks run on the absolute
+    // 1/30 s grid of world time. OBSERVED in four story traces (two of
+    // won-activity-pass, two of won-activity-dq): the steps logged in each
+    // host frame equal the even-numbered grid walks run in that frame.
+    // NOT established: whether a step on every second walk, fixed to walk
+    // parity and not to the slide's own start, is the game's rule or this
+    // interpreter's. The step rule is run in the interpreter here; it was
+    // not read in the installed logic.
+    let after = |approach: usize| -> Vec<(usize, i32)> {
+        [28, 29, 30, 31, 32, 134, 135, 136]
+            .into_iter()
+            .map(|walks| {
+                let mut drive = Drive::new();
+                drive.slide_after(approach, walks);
+                let banked = drive.bank().expect("the slide banks");
+                assert_eq!(
+                    (banked.speed, banked.build, banked.crew, banked.outlaw),
+                    (0, 0, 0, 0)
+                );
+                (walks, banked.style)
+            })
+            .collect()
+    };
+    let even_start = [
+        (28, 46),
+        (29, 49),
+        (30, 49),
+        (31, 52),
+        (32, 52),
+        (134, 174),
+        (135, 175),
+        (136, 175),
+    ];
+    let odd_start = [
+        (28, 46),
+        (29, 46),
+        (30, 49),
+        (31, 49),
+        (32, 52),
+        (134, 174),
+        (135, 174),
+        (136, 175),
+    ];
+    for approach in [60, 61, 62, 63] {
+        let banked = after(approach);
+        eprintln!("approach {approach} walks, slide walks and Style banked: {banked:?}");
+        let expected = if approach % 2 == 0 {
+            even_start
+        } else {
+            odd_start
+        };
+        assert_eq!(banked, expected, "approach {approach}");
+    }
+}
