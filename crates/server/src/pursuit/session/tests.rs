@@ -2093,3 +2093,39 @@ fn the_walk_reproduces_every_official_milestone_walk_on_its_fitted_order() {
         ]
     );
 }
+
+/// Another racer's pursuit takes a chasing cop (TRACED: startPursuit moves
+/// a held cop to the new pursuit of a racer that has none,
+/// 0x144635bbb-0x144635c4a). OBSERVED, drag ep4 row 96415 (+424.697 s):
+/// the row that starts racer 103's pursuit with officer 33 holds, on racer
+/// 401's mode 6328, `1 m1`, `14 m0`, GameModeRoot method 3 and `46 m1`
+/// naming officer 33: the list calls of a dropped cop. The cop leaves the
+/// CopMap and the chasing set, field 14 counts one less, and a cop the
+/// pursuit does not chase changes nothing.
+// No approved or draft scenario yet: proposal `specs/proposals/other-racers-pursuits.md`, scenario PUR-COP-OUT-OTH-001.
+#[test]
+fn a_cop_another_racers_pursuit_takes_leaves_the_mode_like_a_dropped_one() {
+    let (mut s, _) = start(401, 4046, range(0, 4), &[(Action::CopSmash, 150)], None);
+    run(&mut s, 0.1, 8.2, &vis(&[(0.043, true, 4046)]));
+    s.decide(8.3, |p, now| p.activate(now, Activation::IgnoredSurrender))
+        .unwrap();
+    s.join_cop(9.0, 33).unwrap();
+    assert_eq!(s.chasing(), &BTreeSet::from([33, 4046]));
+    assert!(s.release_cop(9.5, 7564).unwrap().carriers.is_empty());
+    assert_eq!(s.chasing(), &BTreeSet::from([33, 4046]));
+    let frame = s.release_cop(10.0, 33).unwrap();
+    assert_eq!(frame.left, [33]);
+    let carriers: Vec<Carrier> = frame.carriers.into_iter().map(|(_, c)| c).collect();
+    assert!(carriers.contains(&Carrier::CopMap(vec![4046, 401])));
+    let mut expected = moved(List::Escape, List::Final, 33);
+    expected.extend([
+        root(ROOT_REMOVE, Some(33)),
+        listed(false, 33),
+        Carrier::ChaseCount(1),
+    ]);
+    assert_eq!(list_calls(&carriers), expected);
+    assert_eq!(s.chasing(), &BTreeSet::from([4046]));
+    assert!(s.left().contains(&33));
+    assert!(!s.host().seeing().contains(&33));
+    assert!(s.release_cop(10.1, 33).unwrap().carriers.is_empty());
+}

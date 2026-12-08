@@ -241,6 +241,14 @@ pub(super) struct Lane {
     /// official host's roadblock decisions for the session's pursuits.
     /// `None` on every start of the server itself.
     pub(super) recorded_roadblocks: Option<pursuit::roadblocks::recorded::Replay>,
+    /// RECORDED INPUT of a replay ([`pursuit::others`]): the cops other
+    /// racers' pursuits hold now, as last given
+    /// ([`PlayerListener::set_recorded_other_pursuits`]). `None` on every
+    /// start of the server itself: nothing of [`Self::others`] then runs.
+    recorded_others: Option<pursuit::others::Input>,
+    /// The cops other racers' pursuits hold, as last applied by the tick,
+    /// with the tick's own count of what it did.
+    others: pursuit::others::Others,
     /// The last host update walk the racers' plb drift chains ran
     /// ([`Tracker::drift_walk`]).
     walk: Option<u64>,
@@ -1220,6 +1228,23 @@ impl PlayerListener {
         }
     }
 
+    /// RECORDED INPUT of a replay ([`pursuit::others`]): the cops other
+    /// racers' pursuits hold from now on, applied by the next pursuit
+    /// tick. Reached only through `net::WorldIo::recorded_other_pursuits`,
+    /// which the live socket never answers.
+    pub(in crate::net) fn set_recorded_other_pursuits(&mut self, input: pursuit::others::Input) {
+        self.pursuit.recorded_others = Some(input);
+    }
+
+    /// The pursuit tick's own count of what it did with that input; `None`
+    /// when none was ever given.
+    pub(in crate::net) fn other_pursuits_tally(&self) -> Option<pursuit::others::Tally> {
+        self.pursuit
+            .recorded_others
+            .as_ref()
+            .map(|_| self.pursuit.others.tally())
+    }
+
     /// The cops whose participants a live pursuit keeps: the ones its
     /// ghosts reference and the seeing ones ([`Lane::held`]).
     pub(super) fn pursuit_held_cops(&self) -> BTreeSet<u16> {
@@ -1295,7 +1320,13 @@ impl PlayerListener {
         humans: &[[f32; 3]],
     ) -> BTreeSet<u16> {
         let dispatch = &self.pursuit.dispatch;
+        // RECORDED INPUT of a replay (`pursuit::others::Input::kept`): a cop
+        // the recording's host kept between two other racers' pursuits. Its
+        // S6 measured the cop against humans this world does not have;
+        // empty on every start of the server itself.
+        let others = &self.pursuit.others;
         cops.iter()
+            .filter(|&&(cop, _)| !others.keeps(cop))
             .filter(|&&(cop, at)| dispatch.despawnable(cop, at, humans))
             .map(|&(cop, _)| cop)
             .collect()
@@ -1593,6 +1624,46 @@ impl PlayerListener {
                 "soft chase released: its racer gone or beyond 800 m"
             );
         }
+        // RECORDED INPUT of a replay (`pursuit::others`): the cops other
+        // racers' pursuits hold now. Another pursuit's mode holds a cop as
+        // this session's does (S5: holds + 1, a soft chase ends) and its
+        // end releases the hold; a cop of this session's own pursuit that
+        // becomes held leaves its mode on this tick's first mode update
+        // (`taken_elsewhere`, `Session::release_cop`). Without the input
+        // (every start of the server itself) nothing here runs.
+        let mut taken_elsewhere: Vec<u16> = Vec::new();
+        if let Some(input) = lane.recorded_others.clone() {
+            match lane.others.set(&input, &cops) {
+                Ok(change) => {
+                    for &cop in &change.taken {
+                        lane.dispatch.mode_add(cop);
+                        tracing::info!(
+                            cop,
+                            "recorded input: another racer's pursuit holds the cop"
+                        );
+                    }
+                    for &cop in &change.released {
+                        let resumes = lane.dispatch.mode_remove(cop);
+                        tracing::info!(
+                            cop,
+                            resumes,
+                            "recorded input: the other racer's pursuit released the cop"
+                        );
+                        if resumes {
+                            dispatch_goals.push((cop, PoliceGoals::Resume));
+                        }
+                    }
+                    taken_elsewhere = change.taken;
+                }
+                Err(error) => {
+                    tracing::warn!(?error, "recorded input: other pursuits' cops refused");
+                }
+            }
+            let elsewhere = lane.others.cops();
+            for racer in lane.racers.values_mut() {
+                racer.tracker.set_held_elsewhere(elsewhere.clone());
+            }
+        }
         let refusing = |dispatch: &pursuit::dispatch::Dispatch, pursued: u16| -> BTreeSet<u16> {
             let Some(&racer) = positions.get(&pursued) else {
                 return BTreeSet::new();
@@ -1744,6 +1815,7 @@ impl PlayerListener {
                                 lane.fine_clock.map(|(_, clock)| clock).unwrap_or_default(),
                             );
                             tracker.set_refusing(refusing(&lane.dispatch, pursued));
+                            tracker.set_held_elsewhere(lane.others.cops());
                             Racer {
                                 tracker,
                                 plb: wire::Live::default(),
@@ -1753,6 +1825,15 @@ impl PlayerListener {
                         });
                         let at = at.max(racer.tracker.now());
                         let events = racer.tracker.sighting(at, cop);
+                        if events.is_empty() && racer.tracker.in_pursuit() && lane.others.holds(cop)
+                        {
+                            lane.others.count_sighting_not_joined();
+                            tracing::info!(
+                                cop,
+                                pursued,
+                                "recorded input: sighting joins nothing, another racer's pursuit holds the cop"
+                            );
+                        }
                         tracked.extend(
                             events
                                 .into_iter()
@@ -2003,6 +2084,37 @@ impl PlayerListener {
                     );
                     carriers.extend(removed.carriers);
                     result = result.or(removed.result);
+                }
+                // RECORDED INPUT (`pursuit::others`): a cop of this mode
+                // that another racer's pursuit took on this tick leaves it
+                // as a dropped cop does (S5: the mode's removal releases
+                // this mode's hold; the other mode's hold stays, so S6 does
+                // not despawn it). CONSTRUCTED: its goals. Officially it
+                // chases the other racer, who is no participant here, so
+                // it takes the wander pair of a dropped cop.
+                for cop in taken_elsewhere.drain(..) {
+                    if session.finished() {
+                        break;
+                    }
+                    let released = session
+                        .release_cop(time, cop)
+                        .map_err(|_| replication::Error::Shape)?;
+                    let left = released.left.contains(&cop);
+                    carriers.extend(released.carriers);
+                    result = result.or(released.result);
+                    if left {
+                        lane.others.count_left_own_pursuit();
+                        tracing::info!(
+                            cop,
+                            "cop left the chase: another racer's pursuit took it (recorded input)"
+                        );
+                        if lane.moded.remove(&cop) {
+                            lane.dispatch.mode_remove(cop);
+                        }
+                        if let Some(n) = carriers.len().checked_sub(1) {
+                            chase_steps.push((n, Chasers::Leave(cop), PoliceGoals::Resume));
+                        }
+                    }
                 }
                 // The ChaseInterface is a simulation updater (0x1445f917c,
                 // 0x14460e500). Only its walks test the current chase cars.
