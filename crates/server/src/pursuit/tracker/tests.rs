@@ -1001,6 +1001,156 @@ fn a_refusing_cop_starts_no_pursuit_but_cop_smash() {
     ));
 }
 
+/// The facing check stands before startPursuit's join branch too
+/// (0x1446358c1-0x1446359c3 before 0x144635dcd; a sighting enters with
+/// action 20): a refusing cop's sighting of a racer in a pursuit joins
+/// nothing and leaves the seen list alone, and the same cop joins once it
+/// no longer refuses.
+// Spec: PUR-TRG-REF-002 (partly: the same facing check on the join branch, which no scenario states yet, proposal `tailing-cop-join.md`; the refusal is handed in ready-made)
+#[test]
+fn a_refusing_cop_does_not_join_the_pursuit() {
+    let mut t = tracker();
+    t.sighting(11.0, 9);
+    assert!(matches!(
+        t.offence(11.2, Action::Speeding, 0).as_slice(),
+        [Event::Start { .. }]
+    ));
+    t.set_refusing(BTreeSet::from([11]));
+    assert!(t.sighting(11.5, 11).is_empty());
+    assert_eq!(t.seen().collect::<Vec<_>>(), [Some(9)]);
+    // Another cop is not held back by it.
+    assert_eq!(t.sighting(11.6, 12), [Event::Join(12)]);
+    t.set_refusing(BTreeSet::new());
+    assert_eq!(t.sighting(12.4, 11), [Event::Join(11)]);
+}
+
+/// Drag ep4 (mode 6328, racer 401), the three cops that reported the racer
+/// after a soft-chase request for a roaming rival's car: each row is the
+/// report's time from the creation, the cop, and the racer's position, the
+/// cop's position and the cop's forward axis at the report (the newest
+/// pose rows of `poses-r14f1/drag-ep4.tsv` at or before it; lane-cast
+/// `facing.py`). The official host joined 1947 at +678.799 and 2859 at
+/// +1241.610 and never joined 5147: the facing check gives exactly that.
+// Spec: PUR-TRG-REF-002 (partly: the same facing check on the join branch, proposal `tailing-cop-join.md`; the facing is worked out from the recorded poses, the cop's tailing is given)
+#[test]
+fn drag_ep4_tailing_cops_join_only_when_they_face_the_racer() {
+    type Row = (f64, u16, [f32; 3], [f32; 3], [f32; 3]);
+    const ROWS: [Row; 13] = [
+        (
+            678.64,
+            1947,
+            [-85.10156, 94.65625, -158.85156],
+            [-113.5625, 93.82031, -214.11719],
+            [-0.07182747, 0.01544818, 0.9972974],
+        ),
+        (
+            1241.507,
+            2859,
+            [-2292.1016, 165.61719, 2717.961],
+            [-2360.0234, 165.60156, 2745.9062],
+            [0.52088227, -0.02429538, 0.8532827],
+        ),
+        (
+            1298.002,
+            5147,
+            [-2037.8516, 133.13281, 3192.664],
+            [-1973.9062, 132.92969, 3156.5469],
+            [0.6716768, -0.013085989, 0.7407287],
+        ),
+        (
+            1298.803,
+            5147,
+            [-2010.5859, 132.51562, 3175.125],
+            [-1955.6328, 132.84375, 3170.1953],
+            [0.89634605, -3.7712108e-05, 0.4433551],
+        ),
+        (
+            1299.603,
+            5147,
+            [-1977.9609, 132.875, 3172.7422],
+            [-1932.1953, 132.96875, 3178.8281],
+            [0.9827599, 0.00832021, 0.18469905],
+        ),
+        (
+            1300.403,
+            5147,
+            [-1943.3516, 132.9375, 3177.0703],
+            [-1906.2344, 133.25, 3178.8672],
+            [0.97634816, 0.026907067, -0.21452353],
+        ),
+        (
+            1301.203,
+            5147,
+            [-1905.8516, 133.3125, 3179.8203],
+            [-1878.8281, 133.99219, 3170.5156],
+            [0.922989, 0.023561567, -0.38410437],
+        ),
+        (
+            1302.003,
+            5147,
+            [-1872.3359, 134.21094, 3168.5625],
+            [-1852.7422, 134.52344, 3157.25],
+            [0.84304389, 0.0066683027, -0.5378035],
+        ),
+        (
+            1302.803,
+            5147,
+            [-1845.875, 134.75, 3143.7266],
+            [-1828.6328, 134.82812, 3139.9062],
+            [0.77173643, 0.008747583, -0.6358823],
+        ),
+        (
+            1303.61,
+            5147,
+            [-1816.125, 135.07031, 3118.6094],
+            [-1803.5781, 135.0, 3118.586],
+            [0.7541048, 0.0037748844, -0.6567433],
+        ),
+        (
+            1304.402,
+            5147,
+            [-1779.2109, 134.97656, 3096.836],
+            [-1777.2266, 134.88281, 3095.8047],
+            [0.7721139, -0.004213224, -0.63547013],
+        ),
+        (
+            1305.208,
+            5147,
+            [-1762.4141, 136.35938, 3084.914],
+            [-1747.1719, 135.16406, 3072.7812],
+            [0.8301694, 0.0108000514, -0.55740666],
+        ),
+        (
+            1306.006,
+            5147,
+            [-1759.8203, 135.89844, 3079.125],
+            [-1708.7734, 135.71875, 3050.7188],
+            [0.93361322, 0.023042003, -0.35754082],
+        ),
+    ];
+    let mut t = tracker();
+    t.sighting(11.0, 9);
+    assert!(matches!(
+        t.offence(11.2, Action::Speeding, 0).as_slice(),
+        [Event::Start { .. }]
+    ));
+    let mut joined = Vec::new();
+    for (at, cop, racer, cop_at, forward) in ROWS {
+        // Each of the three is soft-chasing its rival at its reports.
+        let refusing = !crate::pursuit::dispatch::facing(racer, cop_at, forward);
+        t.set_refusing(if refusing {
+            BTreeSet::from([cop])
+        } else {
+            BTreeSet::new()
+        });
+        for event in t.sighting(at, cop) {
+            assert_eq!(event, Event::Join(cop), "{at}");
+            joined.push((at, cop));
+        }
+    }
+    assert_eq!(joined, [(678.64, 1947), (1241.507, 2859)]);
+}
+
 /// E1026 ep3 (mode 2386 created at 447.294 with the Racing snapshot
 /// `(16, 1, 500)`), from its official inputs (police-r6 trace
 /// `racing-hooning/out`: `reports-e1026.txt`, `facing-e1026.txt`,
