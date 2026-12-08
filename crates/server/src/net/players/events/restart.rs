@@ -668,13 +668,39 @@ impl Cleared {
 /// teleport. The cop's car, actor and goals go in the choice frame with
 /// the other cars; its participant goes with the removal in one entry
 /// behind this pass's frames and calls, the call first, before the
-/// teleport. INFERRED: no official Restart with a cop in the world is
-/// decoded; an ordinary removal sends the call in the frame that deletes
-/// the cop's car (drag ep4 rows 77792-77796), which the choice frame
-/// cannot do behind the calls already queued. Before (since 11d4446e) the
-/// call was held with the Leaves, queued after the participant's deletion
-/// and refused by the session, which stopped the world host (story cases
-/// restart-007 and won-restart-007, 8 December).
+/// teleport. Before (since 11d4446e) the call was held with the Leaves,
+/// queued after the participant's deletion and refused by the session,
+/// which stopped the world host (story cases restart-007 and
+/// won-restart-007, 8 December).
+///
+/// The removal so reaches the client a few frames after the cop's car,
+/// actor and goals are deleted. The client does not need them for it.
+/// TRACED (flat client image, virtual addresses): Cops selector 12 is the
+/// sub-level's serializer 13, the cops instance prefab's
+/// SimpleGameModeStateEntity (installed scene bindings). Its client class
+/// (vtable 0x14214efa8, installed at 0x144045b55) keeps the network
+/// interface of its base ClientParticipantStateEntity, whose init
+/// 0x1440152b0 registers ParticipantAdded 0x144014730 as method 0 and
+/// ParticipantRemoved 0x144014940 as method 1. The call's delegate
+/// (0x144722650) resolves the reference and skips the handler when it is
+/// null (0x144722689). The handler returns for a null participant, erases
+/// the participant from the state's own set (state+0x178, 0x14401496a),
+/// stops there when it was no member, else takes the state off the
+/// participant's own list (participant+0x1e8, 0x14401498a), calls virtual
+/// slot 0xc8, the empty stub 0x143293240 for this class, and tells the
+/// state's listeners (state+0x1b0, 0x1440149bf). Nothing in it reaches the
+/// participant's vehicle or actor. NOT TRACED: which entities listen to
+/// the Cops sub-level's state.
+/// OBSERVED: the official host sends this removal long after the cop's car
+/// is gone, and after its actor and participant are deleted (E1026 cop
+/// 3104: car 4072 deleted at row 47515, participant and actor 3105 at row
+/// 47900, removal `[222, 3104]` at row 47910; Manu cop 62: rows 16757,
+/// 16859, 16863), and with a null cop reference in 172 of the 431 removals
+/// of the six decoded captures. Other removals go in the frame that
+/// deletes the cop's actor, one frame before its car (drag ep4 rows 77792
+/// and 77796).
+/// INFERRED: the frame of the removal at an official Restart; no official
+/// Restart with a cop in the world is decoded.
 ///
 /// A deletion that an earlier call still names cannot go ahead of that
 /// call: then the clearing stays behind every call of the pass, as one

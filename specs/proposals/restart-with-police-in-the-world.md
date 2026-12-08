@@ -22,7 +22,7 @@ the teleport (`net::players::events::restart::clear_world_ai`), and holds only t
 
 ## Proposed scenario
 
-    # Evidence [OBSERVED, INFERRED]: OBSERVED - ours: the four story cases above stop with
+    # Evidence [TRACED, OBSERVED, INFERRED]: OBSERVED - ours: the four story cases above stop with
     #   `owned output rejected; world host stopped ... queue="RPC notification"
     #   error=Some(Replication(UnknownObject))` as the last server line, one line after `restart's
     #   world AI leaves queued after the teleport ... calls=32` (two calls more than two Leaves
@@ -32,6 +32,14 @@ the teleport (`net::players::events::restart::clear_world_ai`), and holds only t
     #   PUR-DSP-GONE-006); every non-local vehicle is deleted within one host frame of a Restart
     #   choice (appendix 48 R7, 5 of 5 Restarts) and only the state Leave and the reset-volume
     #   leave name deleted participants after the teleport (E994 run-02 rows 7203, 7208).
+    #   TRACED - the client takes the police-list removal without the cop's car or actor: the call
+    #   is ParticipantRemoved of the police list's state entity (handler 0x144014940, registered
+    #   as method 1 at 0x1440152b0; the class and the listings are under "What the client does
+    #   with the removal" below); it only takes the participant out of the state's set and the
+    #   state off the participant's own list, and is skipped altogether for a null participant
+    #   (0x144722689). OBSERVED - the official host sends the removal after the cop's car, actor
+    #   and participant are deleted (E1026 rows 47515, 47900, 47910; Manu rows 16757, 16859,
+    #   16863) and with a null cop in 172 of 431 removals.
     #   INFERRED - that a police car in the world at a Restart follows both rules; no official
     #   Restart with a police car in the world is decoded, so the frame of the police-list removal
     #   relative to the choice is not known.
@@ -55,8 +63,51 @@ the teleport (`net::players::events::restart::clear_world_ai`), and holds only t
   drives the choice, the teleport and the Leaves through the world loop's queueing into a real
   session; it is cited under `EVT-RST-001` until this scenario is decided.
 
+## What the client does with the removal (8 December, second pass)
+
+At a Restart the server deletes the cop's car, actor and goals in the choice frame and sends the
+police-list removal a few frames later, in one entry with the deletion of the cop's participant.
+The question was whether the client needs the car when the removal arrives. It does not.
+
+TRACED in the flat client image (virtual addresses; listings in the research workspace,
+`cache/scratch/post-prologue/lane-rst/open/trace`):
+
+- Cops selector 12 is the Cops sub-level's serializer 13 (the decoder's selectors are one less
+  there): the cops instance prefab's `SimpleGameModeStateEntityData`
+  (`gameplay/cops/copsinstanceprefab`, object 5; `AssetIndex::scene_bindings` on the installed
+  game). The live state of every participant, STARTUP selector 1, is the same family
+  (`ParticipantStateEntityData`, serializer 2).
+- `ClientSimpleGameModeStateEntity` (type name 0x14214e160, class info 0x14300e970, vtable
+  0x14214efa8 installed at 0x144045b55 after the base constructor 0x1440111e0) keeps the network
+  interface of `ClientParticipantStateEntity` (interface vtable 0x14214ef20, slot 3 =
+  0x1440152b0). That init registers the handlers of the host's two calls: `ParticipantAdded`
+  0x144014730 as method 0 (0x144015393) and `ParticipantRemoved` 0x144014940 as method 1
+  (0x1440153e6). The host side names them `ParticipantStateEntity::ParticipantAdded` and
+  `::ParticipantRemoved` (0x14402881f, 0x144028834).
+- The call's delegate (vtable 0x142202330, invoke 0x144722650) resolves the call's reference and
+  does not call the handler when it resolves to null (0x144722689 to 0x14472268c).
+- `ParticipantRemoved` 0x144014940: returns for a null participant; erases the participant from
+  the state's own set (`state+0x178`, 0x14401496a) and returns when it was no member; otherwise
+  takes the state off the participant's own list (`participant+0x1e8`, 0x14401498a, helper
+  0x144015630), calls the class's virtual slot 0xc8, which is the empty stub 0x143293240 for
+  `ClientSimpleGameModeStateEntity` (vtable slot at 0x14214f070), and calls each listener of the
+  state with the state and the participant (`state+0x1b0`, 0x1440149bf, helper 0x1444b3500).
+  Nothing in it reads the participant's vehicle or actor.
+
+OBSERVED in the six decoded official captures (431 removals; `removal_order2.py` and
+`order2-*.txt` beside the listings): 172 removals carry a null cop reference; in E1026 cop
+3104's car 4072 is deleted at row 47515 (912.393 s), its participant and actor 3105 at row 47900
+(919.795 s) and the removal `[222, 3104]` follows at row 47910 (919.994 s); in Manu cop 62's car
+1774 goes at row 16757, participant and actor at row 16859, the removal at row 16863. The
+ordinary removal the server models on (drag ep4 cop 4046) sends the call in the frame that
+deletes the cop's actor and goal (row 77792) and deletes the car one frame later (row 77796), the
+participant much later (row 146013). So an official removal after the car's deletion exists, and
+the order of call, car and participant is not fixed officially.
+
+NOT TRACED: which entities listen to the police list's state on the client (the listener list at
+`state+0x1b0`), and so what a listener does with the participant it is handed.
+
 ## Not covered
 
-- A Restart while a pursuit holds cops (a cop whose car has gone and whose participant a pursuit
-  still lists) is not examined here.
+- A Restart while the racer's pursuit is live: see `restart-during-a-pursuit.md`.
 - The frame in which the official host sends the police-list removal at a Restart.

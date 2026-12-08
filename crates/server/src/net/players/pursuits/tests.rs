@@ -196,6 +196,21 @@ fn hosted_with(
     let (mut traffic, mut world, content) = cop_fixture(connection);
     let placed = fill(&mut traffic, &mut world, &content, connection, 100, cops);
     let pursued = world.player_participants().next().unwrap();
+    let mut listener = PlayerListener::new(100);
+    listener.players = world;
+    host_pursuits(&mut listener, roadblocks);
+    listener.traffic_population = Some(traffic);
+    let cops = placed.iter().map(|ids| ids.participant).collect();
+    (listener, content, pursued, cops)
+}
+
+/// Host pursuits on `listener` as [`hosted_with`] does: the constructed
+/// hosting and the shared police clock of an established world. The
+/// listener's world must already hold the Cops sub-level.
+pub(in crate::net::players) fn host_pursuits(
+    listener: &mut PlayerListener,
+    roadblocks: Option<std::sync::Arc<nfs_content::pursuit::roadblocks::Roadblocks>>,
+) {
     let hosting = pursuit::Hosting {
         rules: crate::pursuit::tests::rules(),
         timings: nfs_content::pursuit::EscapeTimings {
@@ -223,7 +238,6 @@ fn hosted_with(
         cop_slots: Default::default(),
         roadblocks,
     };
-    let mut listener = PlayerListener::new(100);
     listener.progression = Some(std::sync::Arc::new(
         crate::progression::Content::from_json(&crate::progression::tests::combined())
             .unwrap()
@@ -235,15 +249,61 @@ fn hosted_with(
     for _ in 0..900 {
         clock.advance(pursuit::tracker::WALK_SECONDS);
     }
-    let scene = world.objects().scene(COPS_SCENE).unwrap();
+    let scene = listener.players.objects().scene(COPS_SCENE).unwrap();
     listener.pursuit.fine_clock = Some((scene, clock));
-    listener.players = world;
-    listener.traffic_population = Some(traffic);
-    let cops = placed.iter().map(|ids| ids.participant).collect();
-    (listener, content, pursued, cops)
 }
 
-fn sighting(listener: &mut PlayerListener, at: u64, cop: u16, pursued: u16) {
+/// What the players' other tests may read of the pursuit lane.
+#[derive(Debug, Default, PartialEq)]
+pub(in crate::net::players) struct LaneView {
+    /// The live pursuit: its racer and its ghosts' ids.
+    pub live: Option<(u16, Vec<u16>)>,
+    /// The cops the live pursuit's ghosts reference.
+    pub referenced: Vec<u16>,
+    /// The cops with police goals from the pursuit.
+    pub chasers: Vec<u16>,
+    /// The cops in the live pursuit's escape mode.
+    pub moded: Vec<u16>,
+    /// Each tracked racer and its pre-mode plb's ghost ids.
+    pub racers: Vec<(u16, Vec<u16>)>,
+    /// Queued client inputs.
+    pub inputs: usize,
+    /// Escape REP awards still waiting.
+    pub escape_reps: usize,
+    /// A busted racer still halted.
+    pub halted: bool,
+    /// The lane was disabled after a fault.
+    pub failed: bool,
+}
+
+pub(in crate::net::players) fn lane_view(listener: &PlayerListener) -> LaneView {
+    let lane = &listener.pursuit;
+    LaneView {
+        live: lane
+            .session
+            .as_ref()
+            .map(|(_, live, pursued)| (*pursued, live.ids.values().copied().collect())),
+        referenced: lane.referenced.iter().copied().collect(),
+        chasers: lane.chasers.keys().copied().collect(),
+        moded: lane.moded.iter().copied().collect(),
+        racers: lane
+            .racers
+            .iter()
+            .map(|(racer, r)| (*racer, r.plb.ids.values().copied().collect()))
+            .collect(),
+        inputs: lane.inputs.len(),
+        escape_reps: lane.escape_reps.len(),
+        halted: lane.halted.is_some(),
+        failed: lane.failed,
+    }
+}
+
+pub(in crate::net::players) fn sighting(
+    listener: &mut PlayerListener,
+    at: u64,
+    cop: u16,
+    pursued: u16,
+) {
     listener
         .pursuit
         .inputs
@@ -266,7 +326,7 @@ fn trigger(listener: &mut PlayerListener, at: u64, cop: u16, pursued: u16) {
 /// A trigger after `smashes` ObjectSmash reports on the racer's plb (100
 /// each, remembered): a total above the surrender threshold creates the
 /// mode active (BustingEnabled), at heat 2 from 500 and heat 3 from 1500.
-fn trigger_after_smashes(
+pub(in crate::net::players) fn trigger_after_smashes(
     listener: &mut PlayerListener,
     at: u64,
     cop: u16,

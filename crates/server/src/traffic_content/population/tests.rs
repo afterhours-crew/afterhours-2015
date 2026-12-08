@@ -131,6 +131,23 @@ pub(crate) fn make_police(p: &mut Population) {
     p.police = name_key(super::super::tests::definition().bundle.as_bytes()).unwrap();
 }
 
+/// A held cop departs as an advance makes it depart (`Population::depart`):
+/// its police-list removal, its goals, actor and car go, its participant
+/// stays as a departed slot until it is released.
+pub(crate) fn depart_cop(
+    p: &mut Population,
+    world: &mut Players,
+    connection: u8,
+    persona: u64,
+    cop: u16,
+) -> Changes {
+    let key = p.cop_key(cop).unwrap();
+    let mut changes = Changes::default();
+    p.depart(world, connection, persona, key, &mut changes)
+        .unwrap();
+    changes
+}
+
 /// Content key of the STARTUP sub-level, whose selector 1 holds the AI
 /// participants' live state (`nfs_world::session`, `STARTUP_SCENE_KEY`).
 const STARTUP_SCENE: u32 = 2_514_048_300;
