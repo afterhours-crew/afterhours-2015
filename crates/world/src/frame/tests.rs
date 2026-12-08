@@ -957,3 +957,126 @@ fn executes_wld_frm_001() {
         unknown_shapes_and_truncation_stop_the_parse,
     );
 }
+
+/// One official host frame in the bit layout its decode gives (outlaw-drag
+/// capture row 139888, 2719.902 s; derived fields only, no stream bytes):
+/// section mask 14; one message group on channel 0, sequence 69, holding an
+/// RPC (three references, an 11-byte body) and then registry entry 25 with
+/// the words 30, 0 and 60; a movement section of twelve one-selector
+/// records; a ghost section whose prefix announces 23 records.
+fn official_host_frame_with_the_maintenance_notice(words: usize) -> BitWriter {
+    let mut w = BitWriter::new();
+    w.put(0b1110, 6).put(2, 4).put(0, 1);
+    w.put(1, 1).put(0, 3).put(69, 7);
+    w.put(47, 7).put(0, 32).put(0, 32).put(3, 8);
+    for reference in [252, 108, 6348] {
+        w.put(reference, 13);
+    }
+    w.put(11, 9);
+    for _ in 0..11 {
+        w.put(0, 8);
+    }
+    w.put(1, 1).put(u64::from(EX_MAINTENANCE_NOTICE), 7);
+    for word in [30, 0, 60].into_iter().take(words) {
+        w.put(word, 32);
+    }
+    if words < 3 {
+        return w;
+    }
+    w.put(0, 1);
+    let cars = [
+        6610, 5820, 6625, 6654, 6690, 6632, 6663, 6598, 6401, 2973, 5741, 6302,
+    ];
+    w.put(cars.len() as u64, 8);
+    for car in cars {
+        w.put(car, 16).put(1, 4).put(0, 4);
+    }
+    w.put(0, 1).put(1, 1).put(23, 13).put(0, 1);
+    w.align();
+    w
+}
+
+/// TRACED reader `0x145535a30` (three 32-bit reads through `0x143410e30`
+/// into object fields +0x48, +0x4c and +0x50) and writer `0x145535a90` of
+/// `RaceUINotificationServerMaintenanceMessage` (creator `0x145534460`,
+/// type key `0xb5c19472`): the body is 96 bits, so the sections behind it
+/// are read from the right bit.
+#[test]
+fn an_official_host_frame_is_read_past_its_maintenance_notice() {
+    let w = official_host_frame_with_the_maintenance_notice(3);
+    let frame = parse(w.span(), Direction::FromHost).unwrap();
+    let messages = frame.messages.unwrap();
+    assert_eq!(messages.groups.len(), 1);
+    let group = &messages.groups[0];
+    assert_eq!((group.channel, group.sequence), (0, Some(69)));
+    assert_eq!(group.messages.len(), 2);
+    assert!(
+        matches!(group.messages[0], Message::Opaque { index: 47, body } if body.len() == 64 + 8 + 39 + 9 + 88)
+    );
+    let Message::Opaque {
+        index: EX_MAINTENANCE_NOTICE,
+        body,
+    } = group.messages[1]
+    else {
+        panic!("the notice is the group's second message");
+    };
+    assert_eq!(body.len(), 96);
+    assert_eq!(
+        [0, 32, 64].map(|at| body.read_u32(at, 32).unwrap()),
+        [30, 0, 60]
+    );
+    let movement = frame.movement.unwrap();
+    assert_eq!(movement.records.len(), 12);
+    assert_eq!(
+        (movement.records[0].id, movement.records[11].id),
+        (6610, 6302)
+    );
+    assert!(movement.records.iter().all(|r| r.data.len() == 4));
+    let ghost = frame.ghost.unwrap();
+    assert_eq!(ghost.prefix.record_count(), 23);
+    assert!(ghost.prefix.flag());
+}
+
+#[test]
+fn a_host_maintenance_notice_shorter_than_three_words_is_truncated() {
+    let w = official_host_frame_with_the_maintenance_notice(2);
+    assert_eq!(
+        parse(w.span(), Direction::FromHost).err(),
+        Some(Error::Truncated)
+    );
+}
+
+// Spec: WLD-FRM-001
+#[test]
+fn a_client_frame_naming_the_maintenance_notice_is_still_rejected() {
+    // The same bits read as a client frame stop at the notice: only a host
+    // sends it, and no client reader for it is traced.
+    let w = official_host_frame_with_the_maintenance_notice(3);
+    assert_eq!(
+        parse(w.span(), Direction::FromClient).err(),
+        Some(Error::Unsupported(EX_MAINTENANCE_NOTICE))
+    );
+    assert_eq!(
+        parse_prefix(w.span(), Direction::FromClient).err(),
+        Some(Error::Unsupported(EX_MAINTENANCE_NOTICE))
+    );
+    let mut alone = BitWriter::new();
+    alone.put(0b10, 6).put(1, 4).put(0, 1).put(1, 1).put(1, 3);
+    alone
+        .put(u64::from(EX_MAINTENANCE_NOTICE), 7)
+        .put(30, 32)
+        .put(0, 32)
+        .put(60, 32)
+        .put(0, 1);
+    alone.align();
+    assert_eq!(
+        parse(alone.span(), Direction::FromClient).err(),
+        Some(Error::Unsupported(EX_MAINTENANCE_NOTICE))
+    );
+    // A reassembled copy keeps its old reading: opaque, whole.
+    let bytes = [0u8; 12];
+    assert!(matches!(
+        assembled_message(EX_MAINTENANCE_NOTICE, &bytes),
+        Ok(Message::Opaque { index: EX_MAINTENANCE_NOTICE, body }) if body.len() == 96
+    ));
+}
