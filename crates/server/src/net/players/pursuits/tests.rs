@@ -1153,6 +1153,77 @@ fn a_sighting_in_the_pursuit_joins_the_cop_to_the_chase() {
     assert_eq!(session.chasing().len(), 2);
 }
 
+/// A cop soft-chasing an AI racer (`pursuit::dispatch` S2) that reports
+/// the pursued racer joins the pursuit only when it faces that racer: the
+/// join is a branch of startPursuit behind its facing check (TRACED
+/// 0x1446358c1-0x1446359c3 before 0x144635dcd). With the racer 10 m behind
+/// it the report changes nothing and the cop keeps its soft chase; with
+/// the racer 10 m ahead the same cop joins (drag ep4: cop 5147 never
+/// joined with racer 401 behind it, cops 1947 and 2859 joined facing it).
+/// Before lane-cast the world loop joined every reported cop.
+// Spec: PUR-TRG-REF-002 (partly: the same facing check on the join branch, which no scenario states yet, proposal `tailing-cop-join.md`; the behind and ahead rows, not the sideways one)
+#[test]
+fn a_soft_chasing_cop_joins_the_pursuit_only_when_it_faces_the_racer() {
+    use crate::traffic_content::population::tests::racer_car;
+    let (mut listener, content, pursued, cops) = hosted(2);
+    let connection = HOST_SELECTOR as u8;
+    let (_, rival) = racer_car(
+        listener.traffic_population.as_ref().unwrap(),
+        &mut listener.players,
+        &content,
+        connection,
+        100,
+    );
+    let (_, at, forward) = listener
+        .traffic_population
+        .as_ref()
+        .unwrap()
+        .cop_poses()
+        .into_iter()
+        .find(|(cop, ..)| *cop == cops[1])
+        .unwrap();
+    let focus = |ahead: f32| {
+        Some(vec![crate::traffic_content::population::Focus {
+            id: pursued,
+            position: [
+                at[0] + ahead * forward[0],
+                at[1] + ahead * forward[1],
+                at[2] + ahead * forward[2],
+            ],
+            velocity: [0.; 3],
+            forward: [1., 0., 0.],
+        }])
+    };
+    listener.pursuit.focus = focus(-10.);
+    trigger_after_smashes(&mut listener, 1_000, cops[0], pursued, 4);
+    listener.advance_pursuit(1_050).unwrap();
+    assert_eq!(session(&listener).pursuit().heat(), 2);
+    let players = listener.players.clone();
+    let scene = players.objects().scene(COPS_SCENE).unwrap();
+    let request = client(&[scene, cops[1], rival.vehicle], 11, 0, 7);
+    assert!(listener.pursuit_claims_rpc(&players, span(&request)));
+    listener.advance_pursuit(1_100).unwrap();
+    let soft = |l: &PlayerListener| {
+        l.pursuit_cop_entry(cops[1]).unwrap().state == crate::pursuit::dispatch::State::Soft
+    };
+    assert!(soft(&listener));
+    // The racer behind the soft-chasing cop: no join.
+    sighting(&mut listener, 1_500, cops[1], pursued);
+    listener.advance_pursuit(1_550).unwrap();
+    assert_eq!(session(&listener).chasing(), &BTreeSet::from([cops[0]]));
+    assert!(soft(&listener));
+    assert!(!listener.pursuit.chasers.contains_key(&cops[1]));
+    // The racer ahead of it: the same report joins.
+    listener.pursuit.focus = focus(10.);
+    sighting(&mut listener, 2_000, cops[1], pursued);
+    listener.advance_pursuit(2_050).unwrap();
+    assert_eq!(
+        session(&listener).chasing(),
+        &BTreeSet::from([cops[0], cops[1]])
+    );
+    assert!(!soft(&listener));
+}
+
 /// A join below the heat's CopLimit owes CopJoin (TRACED 0x144635e5b,
 /// drag ep4 rows 83387, 96975, 133161: `CopJoin+50` in the join's row):
 /// at heat 3 (CopLimit 2) the second cop's join is fined 50 through the
