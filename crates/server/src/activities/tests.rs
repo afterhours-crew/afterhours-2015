@@ -183,6 +183,7 @@ impl Driver {
                 self.participant,
                 Tick {
                     now: self.now,
+                    now_ms: None,
                     sample: self.sample,
                     blocked: self.blocked,
                     inside: &|e| inside.contains(&e),
@@ -946,6 +947,7 @@ fn two_participants_have_independent_notifications_and_holds() {
             p,
             Tick {
                 now,
+                now_ms: None,
                 sample: Some(sample),
                 blocked: false,
                 inside: &|e| inside.contains(&e),
@@ -1126,6 +1128,7 @@ fn two_participants_run_independently() {
     let standing = |_| Standing::default();
     let tick = |now, sample| Tick {
         now,
+        now_ms: None,
         sample: Some(sample),
         blocked: false,
         inside: &inside,
@@ -1172,6 +1175,7 @@ fn the_participant_bound_is_enforced() {
             participant,
             Tick {
                 now: 1.,
+                now_ms: None,
                 sample: None,
                 blocked: false,
                 inside: &inside,
@@ -1187,6 +1191,7 @@ fn the_participant_bound_is_enforced() {
             999,
             Tick {
                 now: 1.,
+                now_ms: None,
                 sample: None,
                 blocked: false,
                 inside: &inside,
@@ -1348,6 +1353,7 @@ fn installed_every_speed_run_runs_start_to_finish() {
                     1,
                     Tick {
                         now,
+                        now_ms: None,
                         sample: Some(sample),
                         blocked: false,
                         inside: &inside_fn,
@@ -1741,6 +1747,7 @@ fn installed_every_drift_corner_runs_start_to_finish() {
                         1,
                         Tick {
                             now,
+                            now_ms: None,
                             sample: Some(Sample::from_vehicle(&car)),
                             blocked: false,
                             inside: &inside,

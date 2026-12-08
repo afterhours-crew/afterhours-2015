@@ -2837,6 +2837,74 @@ async fn leave_or_restart_during_the_finish_hold_records_nothing() {
     assert_eq!(gone.listener.activity_runs.running(gone.participant), None);
 }
 
+/// A speed run's time is the main state's lifetime on the world clock, in
+/// its whole milliseconds, whatever the clock reads when the run starts: the
+/// same course driven at 64 clock readings 50 ms apart records the same
+/// time. The last crossing lies 30 ms before its processing (official
+/// crossings all lie before theirs, E1285 SR-a..d), so the finish hold ends
+/// on the tick 500 ms after the processing at every reading.
+///
+/// Story case won-speed-run-repeat, 8 December 2026: the equal second pass
+/// began 50 ms later on the clock than in earlier builds and recorded
+/// 20,550 ms against the first pass's 20,549 for the same course, so it
+/// missed the own best by the clock's quotient rounding and was not counted.
+// Spec: ACT-SPD-001
+#[test]
+fn a_speed_run_time_is_the_same_whole_milliseconds_at_any_clock_reading() {
+    let (_, _, empty) = crate::progression::tests::local();
+    const LEG: u64 = 8_000;
+    let mut times = BTreeMap::new();
+    for reading in 0..64_u64 {
+        let mut h = Harness::new(&empty);
+        h.listener.world_ms += 50 * reading;
+        h.advance(100);
+        h.sample(still());
+        h.inside(START, true);
+        // The launch logic first, the launch on its next check: the
+        // countdown starts 200 ms from here and ends 4 s later.
+        h.advance(200);
+        let launched = h.listener.world_ms;
+        assert_eq!(
+            h.listener.activity_runs.running(h.participant),
+            Some(run_key())
+        );
+        h.sample(Sample {
+            forward: [0., 0., 1.],
+            velocity: [0., 0., 30.],
+            crashed: false,
+        });
+        h.advance(4_100);
+        h.inside(START, false);
+        h.advance(LEG);
+        h.checkpoint(0);
+        h.advance(LEG);
+        let crossing = h.seconds() - 0.03;
+        h.listener
+            .activity_runs
+            .queue_checkpoint(CAR, site(CHECKPOINTS[1]), crossing);
+        let processed = h.listener.world_ms;
+        h.advance(600);
+        h.advance(5_100);
+        let request = h.listener.take_story().unwrap();
+        let Action::Activity {
+            record: Record::SpeedRun { time_ms },
+            ..
+        } = request.action
+        else {
+            panic!("speed-run record")
+        };
+        // From the countdown's end to the tick that ends the finish hold.
+        let lifetime = (processed + 500) - (launched + 4_000);
+        assert_eq!(lifetime, 100 + 2 * LEG + 500);
+        times.insert(reading, u64::from(time_ms));
+    }
+    let wrong: BTreeMap<_, _> = times
+        .iter()
+        .filter(|&(_, &time)| time != 100 + 2 * LEG + 500)
+        .collect();
+    assert!(wrong.is_empty(), "clock reading -> time: {wrong:?}");
+}
+
 // Executes: ACT-SPD-001
 // Spec: ACT-SPD-001
 #[test]
