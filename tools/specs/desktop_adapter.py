@@ -94,6 +94,13 @@ def run(args, cwd, **options):
     return proc.stdout
 
 
+def bun_env(**extra):
+    """Bun prints its per-test "(pass)" lines, which the checks below read, only
+    outside an agent session: with CLAUDECODE set it prints the summary alone."""
+    env = {key: value for key, value in os.environ.items() if key != "CLAUDECODE"}
+    return {**env, **extra}
+
+
 def javascript(source, module, title):
     path = f"src/lib/state/{module}.test.ts"
     vitest = source / "node_modules/vitest/vitest.mjs"
@@ -115,7 +122,9 @@ def javascript(source, module, title):
         return True
     if not shutil.which("bun"):
         return False
-    output = run(["bun", "test", path, "-t", re.escape(title)], source)
+    output = run(
+        ["bun", "test", path, "-t", re.escape(title)], source, env=bun_env()
+    )
     if not any("(pass)" in line and title in line for line in output.splitlines()):
         raise ValueError(f"Bun did not execute {module}: {title}")
     return True
@@ -178,12 +187,11 @@ def check(sid, examples, source, root):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             timeout=60,
-            env={
-                **os.environ,
-                "AFTERHOURS_DESKTOP_SOURCE": str(source),
-                "AFTERHOURS_DESKTOP_SPEC_ID": sid,
-                "AFTERHOURS_DESKTOP_CASES": json.dumps(examples),
-            },
+            env=bun_env(
+                AFTERHOURS_DESKTOP_SOURCE=str(source),
+                AFTERHOURS_DESKTOP_SPEC_ID=sid,
+                AFTERHOURS_DESKTOP_CASES=json.dumps(examples),
+            ),
         )
         if result.returncode or f"(pass) {sid}" not in result.stdout:
             raise ValueError(
