@@ -217,6 +217,8 @@ impl State {
             // declining a destination, so the choice is consumed, the racer
             // stays where it is and an earlier unsent street choice is
             // withdrawn (constructed; proposal `map-travel-destinations.md`).
+            // A garage choice made earlier is kept: an existing test expects
+            // it, and withdrawing it waits for a decision (same proposal).
             self.unserved = self.unserved.saturating_add(1);
             if self
                 .street

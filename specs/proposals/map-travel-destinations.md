@@ -20,9 +20,24 @@ in turn (READ `crates/server/src/net/players/refusal.rs:5-9`, E838). RAN before 
 the three scenarios below fail at the first frame (`send` false, one refusal counted), in
 the garage and in free roam.
 
-No recording we hold shows a host declining a destination: every destination request of
-spike-easy (8), e1285 (4), manu-easy, mro-easy and outlaw-medium-long is followed by a
-travel. The rule below is therefore CONSTRUCTED and belongs on the list for the live run:
+No recording we hold shows a host declining a destination, in the rows that were opened.
+Which destination requests had their following rows opened (READ, the round 21 trace
+listings in scratch, read again for the fixup of 2026-12-09):
+
+- the host's steps to the return to free roam: spike-easy 562.486, 611.659 and 784.750, and
+  mro-easy 655.619 (chosen in the garage);
+- the client's rows only: e1285 3844.562 (confirmation, teleport accepted, render report;
+  section 3) and spike-easy 355.724 (chosen in the garage; the departure call);
+- the client's confirmation only (the Alive entity 2 message within 0.08 s of the request):
+  spike-easy 1065.954, 1452.160, 1882.085 and 2069.515, the seven in-world requests of
+  manu-easy (184.546 to 1217.313), the ten in-world requests of mro-easy and the nine of
+  outlaw-medium-long. Their host rows were not opened;
+- nothing after the request row: the requests chosen in the garage manu-easy 84.912 row 4156,
+  mro-easy 76.259 row 3639 and outlaw-medium-long 94.830 row 4358, and e1285 3172.460,
+  3736.020 and 4165.961.
+
+So "followed by a travel" is OBSERVED for the first four requests and INFERRED for the
+others. The rule below is CONSTRUCTED either way and belongs on the list for the live run:
 what the client shows after it confirmed a travel that does not happen is not known.
 
     # Evidence [CONSTRUCTED]: no official sample of a declined destination. READ - a refused
@@ -49,7 +64,7 @@ what the client shows after it confirmed a travel that does not happen is not kn
     #   departure request come together (spike-easy 355.724 row 17361, departure call 67 ms later).
     @MAP-DEST-UNSERVED-003
     Scenario: Choosing an unserved destination in the garage leaves through the ordinary exit
-      Given the driver is in the garage
+      Given the driver is in the garage and has chosen no destination from the list
       When the client chooses a map destination the server does not serve
       Then the server accepts the frame and selects no destination
       And the departure that follows uses the garage's ordinary exit
@@ -95,6 +110,35 @@ for the neighbouring selector was expected to refuse the frame
 the scene, so it is an unserved destination under `MAP-DEST-UNSERVED-003`: the frame is now
 accepted, no refusal is counted, and the earlier choice is kept as before. The other
 assertions of that test are unchanged.
+
+A decision was made on 2026-12-09 for this restatement (round 21, decision d2): the restated
+assertion (an unserved published destination is consumed and logged, the frame is not
+refused) is allowed, provided no APPROVED scenario states that such a choice refuses the
+frame. Checked on 2026-12-09 (READ): of the 143 APPROVED feature files under `specs/`, 21
+name a destination, a departure or a refusal (`destination`, `departure`, `refus`,
+`GAR-DEST`). Their matching scenarios were read. The only one about a map destination is
+`GAR-DEST-001` (`specs/garage/departure-choice-and-map-travel.feature`, read whole), which
+states the travel to Roadrunning and no refusal. The refusals the others state are of other
+requests: a road car asked for too early or by another connection (`VEH-CRE-001`), another
+connection's participant map (`WLD-PEER-001`), another group's clear after a departure
+(`GM-DEP-002`), a removal with live dependants (`WLD-ENT-001`), a traffic update that does
+not fit (`TRF-ORD-001`), and cash, save, licence, link and command-line requests. No APPROVED
+scenario states that choosing an unserved or unknown destination refuses the frame or ends
+the session.
+
+Not settled, for a decision: an unserved choice in the garage after a served one. The server
+keeps the earlier garage choice and the departure goes to it (RAN by the round 21 review
+through `PlayerListener::frame`: both frames kept, unserved 1, the earlier selection still
+held), where free roam withdraws the earlier choice (`MAP-DEST-UNSERVED-002`).
+`MAP-DEST-UNSERVED-003` therefore states its precondition: no destination chosen earlier.
+Withdrawing the garage choice as well would change an expectation that existed before this
+lane: the last assertion of the restated test, that the earlier choice is still selected
+after the unserved request (`position(participant) == Some(point(123.))`), would become
+`None`. RAN in the fixup of 2026-12-09, not committed: with the garage choice withdrawn in
+the garage screen, a new test of the withdrawal passes (it fails without it) and that
+existing assertion fails (`left: None`, `destinations/tests.rs:183`). The decision above
+covers the kept frame, not that value, so the code was left as it is and the withdrawal
+waits for a decision.
 
 ## 2. Story places are map destinations
 
@@ -146,13 +190,24 @@ What is established:
   voice suppression, input lock and loading screen created; state machine 1 (method 1), 84 (0,
   1), 76 (0), 76 method 2 with the teleport (205 argument bits in ours and at 611.659 and
   784.750; 165 at 562.486), 76 (1) after the client's acceptance, 82 (0, 1), 77 (0); after
-  the render report the fade-in is created, 77 (1), 78 (0); the Alive, driver-details and
-  free-drive logic are created, 78 (1), 1 (0). Two differences: the official client sends the
-  departure call before the Alive event in one datagram and the replay client sends them in
-  the other order; and our host creates `gameplay/driverdetails/freeroamstatslogic` 50 ms
-  after the three presentation entities (replay row 3048, an entity id allocated before
-  them), which no official travel shows. The cause of the second was not determined; it is in
-  the travel to an event start that `GAR-DEST-001` already replays, not in this change.
+  the render report the fade-in is created, 77 (1), 78 (0); the driver-details and
+  free-drive logic are created in the row of 78 (1); then 1 (0) (spike-easy 575.128 row
+  28209, 624.238 row 30802, 796.230 row 40001). The step that is not the same in all three
+  is the creation of the Alive logic, the third difference below. Three differences:
+  1. the official client sends the departure call before the Alive event in one datagram and
+     the replay client sends them in the other order;
+  2. our host creates `gameplay/driverdetails/freeroamstatslogic` 50 ms after the three
+     presentation entities (replay row 3048, an entity id allocated before them), which no
+     official travel shows. Its cause was not determined; it is in the travel to an event
+     start that `GAR-DEST-001` already replays, not in this change;
+  3. `gameplay/alivestateplb` is created one row after 78 (1) in both official travels to an
+     event start (78 method 1 at 623.026 row 30735, the Alive logic at 623.126 row 30741; 78
+     method 1 at 795.030 row 39934, the Alive logic at 795.130 row 39940), and in the row of
+     78 (1) in the official travel to the story place (573.929 row 28144) and in ours (the
+     round 21 review's run of the same case, replay world 80.250 row 3504). Our travel to an
+     event start therefore follows the story-place row, not the two event-start rows. Found by
+     the round 21 review; the rows were opened again for this fixup. Not caused by this
+     change and not corrected here.
 - OBSERVED - chosen in the garage (mro-easy 655.619 row 33387; departure call 655.719 row
   33392): the host deletes the garage logic and creates the lock, loading screen and voice
   suppression at 655.849 row 33398; the client accepts the teleport at 661.161 and reports
@@ -188,7 +243,9 @@ What is established:
     #   669.149 rows 34094 and 34100), the client reports the place's volume entered (selector 12
     #   method 2, 669.193 row 34103), the trigger's prompt rows [4, 6] follow (670.348 row 34162),
     #   the client accepts (event 1793430, 670.960 row 34194) and the style sequence is created
-    #   (671.049 row 34199). spike-easy: prompt 576.729 after the arrival of 573.929.
+    #   (671.049 row 34199). spike-easy: prompt 576.729 after the arrival of 573.929; the
+    #   576.729 row is taken from the round 21 trace report and was not opened (the listing
+    #   read here holds no row of that time).
     @MAP-DEST-PLACE-003
     Scenario: Arriving at a story place by map travel offers its enabled video
       Given a story video is enabled at a place
@@ -203,7 +260,27 @@ Tests: `crates/content/src/narrative/tests.rs` (the installed list, selectors an
 client frame of a session whose progression carries the narrative content);
 `crates/server/src/net/players/events/tests/restart.rs`
 (`free_roam_travel_to_a_story_place_follows_the_official_host_steps`: the state-machine calls
-of the travel in the official order, with the teleport of the same car to the Speed locator). `MAP-DEST-PLACE-003` has no
+of the travel in the official order, with the teleport of the same car to the Speed locator).
+
+What these tests do and do not prove (RAN by the round 21 review with every non-test change
+of the lane reverted to its base): `free_roam_travel_to_a_story_place_follows_the_official_host_steps`
+and `a_story_place_teleport_has_the_official_size_and_leading_bits`
+(`crates/world/src/teleport.rs`) pass on the base code. They pin behaviour that existed at
+the base, the host steps of a map travel given to the event layer and the teleport encoder,
+for the pose of a story place; they are not tests of the new feature.
+`impossible_destination_requests_are_still_refused` (section 1) likewise pins refusals that
+existed before: it passed under each mutation of the lane's change the review made. No test
+drives a story place from the
+destination request to the teleport in one session. The chain is proven in three pieces:
+the choice in a client frame to the kept street choice
+(`a_story_place_of_the_attached_narrative_is_chosen_through_the_session`), the kept choice
+with its confirmation and STARTUP request to the travel input
+(`story_place_is_travelled_to_from_free_roam`), and the travel input to the host steps (the
+host-step test). A one-session test was not added in the fixup: the destination fixture has
+no event layer, and the event harness takes travel inputs directly, without the client
+frames, the destination manager or the garage logic that confirms a travel.
+
+`MAP-DEST-PLACE-003` has no
 test: no replay drives a story-place travel yet (the harness chooses two event starts only).
 The story case `amy-won-map-travel-roadrunning` replays a travel to an event start from the
 batch's own save.

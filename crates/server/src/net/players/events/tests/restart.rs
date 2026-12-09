@@ -1036,6 +1036,12 @@ fn free_roam_map_travel_moves_the_owned_car_and_waits_for_the_shared_arrival() {
 // acceptance (76 method 3, 567.188 s), 76 (1), 82 (0, 1), 77 (0), the
 // client's render report (80 method 0, 572.620 s), 77 (1), 78 (0), 78 (1),
 // free roam again. The travel owns no event.
+// This pins the event layer as it was before story places became
+// destinations: the test passes on the base code (780c3828), so it does not
+// fail without the change. It starts at the travel input. No test drives a
+// story place from the client's destination request to the teleport in one
+// session: the request to the kept choice and the kept choice to the travel
+// input are tested in `destinations/tests.rs`.
 #[test]
 fn free_roam_travel_to_a_story_place_follows_the_official_host_steps() {
     use nfs_world::participants::Call::{Enter, Leave};

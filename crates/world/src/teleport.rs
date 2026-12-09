@@ -169,6 +169,9 @@ mod tests {
     // bits; the 80 the decode prints are the position of the place's
     // installed locator. This encoding of that locator has the same size and
     // the same leading bits.
+    // This pins the encoder as it was before story places became
+    // destinations: the test passes on the base code (780c3828), so it does
+    // not fail without the change.
     #[test]
     fn a_story_place_teleport_has_the_official_size_and_leading_bits() {
         const OFFICIAL: &str = "11000100110010110111011101101101\

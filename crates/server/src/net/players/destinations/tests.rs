@@ -171,6 +171,10 @@ fn framed_selection_uses_current_selector_and_rolls_back_on_later_foreign_input(
     // not serve. It was `assert!(!send(..))`, a refused frame, which stalls a
     // live connection (E838). The frame is now kept and the earlier choice
     // stays, as it did.
+    // A decision was made for this restatement on 2026-12-09 (round 21, d2):
+    // allowed, provided no APPROVED scenario states that such a choice
+    // refuses the frame. None does; the check is recorded in
+    // specs/proposals/map-travel-destinations.md, section 1.
     let wrong = selection(&listener, &defs, participant, 1);
     let refused = listener.refused;
     assert!(send(&mut listener, &[wrong], 4));
@@ -515,9 +519,11 @@ fn unserved_destination_withdraws_an_unconfirmed_street_choice() {
     );
 }
 
-// Proposal: MAP-DEST-UNSERVED-003. In the garage the unserved choice is
-// consumed and selects nothing, so the departure that follows uses the
-// garage's ordinary exit.
+// Proposal: MAP-DEST-UNSERVED-003. In the garage, with no destination chosen
+// earlier, the unserved choice is consumed and selects nothing, so the
+// departure that follows uses the garage's ordinary exit. An earlier garage
+// choice is kept (the last assertion of
+// `framed_selection_uses_current_selector_and_rolls_back_on_later_foreign_input`).
 #[test]
 fn unserved_destination_in_the_garage_keeps_the_frame_and_selects_nothing() {
     let (mut listener, p, defs) = fixture();
@@ -533,7 +539,9 @@ fn unserved_destination_in_the_garage_keeps_the_frame_and_selects_nothing() {
 
 // What stays refused: a request that is not a possible client choice. A
 // selector that no serializer of the named scene publishes, a reference that
-// is no live scene, and another account's participant.
+// is no live scene, and another account's participant. These refusals
+// existed before the unserved rule; the test pins them and does not fail
+// without the change.
 #[test]
 fn impossible_destination_requests_are_still_refused() {
     let (mut listener, p, defs) = arrive_at_selected_destination();
@@ -732,7 +740,9 @@ fn served_destination_in_a_state_without_map_choice_keeps_the_frame() {
 
 // Proposal: MAP-DEST-PLACE-001. The session's destination list takes the
 // story places from the narrative content attached to its progression: the
-// choice arrives in a client frame and is kept for the travel.
+// choice arrives in a client frame and is kept for the travel. The test ends
+// at the kept choice; the confirmation, the travel input and the teleport
+// are not driven in this session (see the proposal, section 2, on tests).
 #[test]
 fn a_story_place_of_the_attached_narrative_is_chosen_through_the_session() {
     let (mut listener, p, defs) = arrive_at_selected_destination();
