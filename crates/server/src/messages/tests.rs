@@ -276,8 +276,14 @@ fn held_story_delays_are_not_run() {
         assert!(ids.iter().all(|id| !run.contains(id)));
     }
     // crew01's 840 s Obj01 Delay runs; its 10 s successors stay held.
+    // (style01, earlier in `chapters::ALL`, holds a delay too, so crew01's
+    // row is found by name.)
     assert!(run.contains(&2_695_293_771_330_722_334));
-    assert_eq!(HELD_STORY_DELAYS[0].1.len(), 3);
+    let (_, crew01) = HELD_STORY_DELAYS
+        .iter()
+        .find(|(chapter, _)| chapter.ends_with("/crew01"))
+        .unwrap();
+    assert_eq!(crew01.len(), 3);
 }
 
 // Spec: PHO-BOX-001

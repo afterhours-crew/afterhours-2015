@@ -182,7 +182,8 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
     ] {
         assert!(objectives.contains(&objective), "{objective}");
     }
-    assert_eq!(sent.len(), 10);
+    // style01's contest and trial invitations (#409, gap 5) make 12.
+    assert_eq!(sent.len(), 12);
     // The gated reminders: unconnected overrides, RandomFloat(1200, 1800),
     // gate = objective active and one of its invitations read.
     let reminders = index
@@ -190,7 +191,18 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
         .unwrap();
     let mut hashes: Vec<_> = reminders.iter().map(|r| r.hash).collect();
     hashes.sort_unstable();
-    assert_eq!(hashes, [1_554_746_319, 1_646_830_351, 2_103_489_534]);
+    // style01's two reminders (#409, gap 5): 1_075_863_980 (Obj02) and
+    // 2_013_647_341 (Obj01), the installed HashIds.
+    assert_eq!(
+        hashes,
+        [
+            1_075_863_980,
+            1_554_746_319,
+            1_646_830_351,
+            2_013_647_341,
+            2_103_489_534
+        ]
+    );
     use nfs_content::progression::conditions::Fact;
     for reminder in &reminders {
         assert_eq!((reminder.min, reminder.max), (1200., 1800.));
@@ -211,6 +223,12 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
             1_646_830_351 => (2_838_912_880_632_049_317, 3),
             // build01 Obj05 reminder: build_05_obj04_pho_invite_01.
             1_554_746_319 => (2_727_428_630_761_356_406, 1),
+            // style01 Obj01 reminder #9: Obj01 Drift Contest, fork #21's
+            // two invitations.
+            2_013_647_341 => (2_518_890_563_418_756_813, 2),
+            // style01 Obj02 reminder #17: Obj02 Drift Trial, fork #8's two
+            // invitations.
+            1_075_863_980 => (2_493_080_601_309_776_656, 2),
             // speed01 Obj1 high-REP reminder: the two Obj1 invitations.
             _ => (2_740_464_867_844_456_122, 2),
         };
@@ -247,14 +265,14 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
         reminders.iter().map(|r| r.categories.clone()).collect();
     assert_eq!(
         categories.len(),
-        3,
+        5,
         "each reminder has its own chapter category"
     );
     let content = Content::prepare(&mut index)
         .unwrap()
         .with_reminders(reminders)
         .unwrap();
-    assert_eq!(content.reminders.len(), 3);
+    assert_eq!(content.reminders.len(), 5);
 }
 
 /// Crew 01 stage wiring (#409), resolved from the installation as the server
