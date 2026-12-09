@@ -137,6 +137,22 @@ What is established:
   lock, loading screen and voice suppression created and the free-roam logic deleted; the
   teleport of the same car; the client's acceptance and render report; fade in; free-roam
   logic created again. No game mode is created.
+- RAN - our server's travel on the wire against those three official travels: the story case
+  `amy-won-map-travel-roadrunning` (research `tools/conformance/story-cases.json`; travel to
+  the Roadrunning start, replay world 70.700 to 80.400) decoded with the same decoder and
+  listed with the same script as the official rows. Client: destination request, Alive entity
+  2 and the departure call (selector 96), teleport accepted (76 method 3), render report (80
+  method 0), fade-in answer. Host, in this order in ours and in all three official travels:
+  voice suppression, input lock and loading screen created; state machine 1 (method 1), 84 (0,
+  1), 76 (0), 76 method 2 with the teleport (205 argument bits in ours and at 611.659 and
+  784.750; 165 at 562.486), 76 (1) after the client's acceptance, 82 (0, 1), 77 (0); after
+  the render report the fade-in is created, 77 (1), 78 (0); the Alive, driver-details and
+  free-drive logic are created, 78 (1), 1 (0). Two differences: the official client sends the
+  departure call before the Alive event in one datagram and the replay client sends them in
+  the other order; and our host creates `gameplay/driverdetails/freeroamstatslogic` 50 ms
+  after the three presentation entities (replay row 3048, an entity id allocated before
+  them), which no official travel shows. The cause of the second was not determined; it is in
+  the travel to an event start that `GAR-DEST-001` already replays, not in this change.
 - OBSERVED - chosen in the garage (mro-easy 655.619 row 33387; departure call 655.719 row
   33392): the host deletes the garage logic and creates the lock, loading screen and voice
   suppression at 655.849 row 33398; the client accepts the teleport at 661.161 and reports
@@ -187,6 +203,8 @@ Tests: `crates/content/src/narrative/tests.rs` (the installed list, selectors an
 (`free_roam_travel_to_a_story_place_follows_the_official_host_steps`: the state-machine calls
 of the travel in the official order, with the teleport of the same car to the Speed locator). `MAP-DEST-PLACE-003` has no
 test: no replay drives a story-place travel yet (the harness chooses two event starts only).
+The story case `amy-won-map-travel-roadrunning` replays a travel to an event start from the
+batch's own save.
 
 Not established, for the live run: whether the map offers a place whose marker is off (the
 server serves all six at any time); a row-for-row comparison of our host steps with the
