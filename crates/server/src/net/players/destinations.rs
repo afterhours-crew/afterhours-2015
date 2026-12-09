@@ -37,6 +37,8 @@ pub(super) struct State {
     selected: BTreeMap<u16, (Site, Destination)>,
     street: BTreeMap<u16, MapChoice>,
     cursors: BTreeMap<Site, usize>,
+    /// Choices of an installed destination this server does not serve.
+    unserved: usize,
 }
 impl State {
     pub(super) fn retain(&mut self, participants: &Lifecycle) {
@@ -170,13 +172,40 @@ impl State {
             world.scene_endpoint(site.scene_key, site.serializer)
                 == Some((request.scene, request.selector))
         });
+        let stage = participants.stage(request.participant);
         let Some((&site, points)) = matches.next() else {
-            return Err(replication::Error::UnknownObject);
+            // Only a published RPC selector of a live scene is something the
+            // client's map can name; anything else is no client choice.
+            let Some(scene_key) = world.published_scene_rpc(request.scene, request.selector) else {
+                return Err(replication::Error::UnknownObject);
+            };
+            // An installed destination this server does not serve. Refusing
+            // the frame would leave it unacknowledged and every later frame
+            // would resend the choice (E838). No recording shows a host
+            // declining a destination, so the choice is consumed, the racer
+            // stays where it is and an earlier unsent street choice is
+            // withdrawn (constructed; proposal `map-travel-destinations.md`).
+            self.unserved = self.unserved.saturating_add(1);
+            if self
+                .street
+                .get(&request.participant)
+                .is_some_and(|choice| !choice.submitted)
+            {
+                self.street.remove(&request.participant);
+            }
+            tracing::warn!(
+                participant = request.participant,
+                scene_key,
+                selector = request.selector,
+                ?stage,
+                unserved = self.unserved,
+                "map destination is not served: the choice is ignored"
+            );
+            return Ok(true);
         };
         if matches.next().is_some() {
             return Err(replication::Error::Shape);
         }
-        let stage = participants.stage(request.participant);
         if matches!(stage, Some(Stage::FreeRoam | Stage::ReturnPrompted)) {
             self.select_street(request.participant, site, points, now)?;
         } else if stage != Some(Stage::Relocating) {

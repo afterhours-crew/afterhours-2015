@@ -175,6 +175,18 @@ impl World {
             .and_then(sublevel::Initial::rpc)
             .map(|rpc| (id, rpc.selector))
     }
+    /// The content key of the live scene `id` when one of its serializers
+    /// publishes the RPC selector `selector`: something a client can name.
+    pub fn published_scene_rpc(&self, id: u16, selector: u16) -> Option<u32> {
+        let Initial::SubLevel { prefix, fields } = &self.objects.get(&id)?.initial else {
+            return None;
+        };
+        fields
+            .iter()
+            .filter_map(sublevel::Initial::rpc)
+            .any(|rpc| rpc.selector == selector)
+            .then_some(prefix.content_key)
+    }
     pub fn spawn(&mut self, initial: Initial, current: Update) -> Result<Record, Error> {
         if matches!(initial.kind(), Kind::SubLevel | Kind::Entity)
             || matches!(current.kind(), Kind::SubLevel | Kind::Entity)

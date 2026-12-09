@@ -166,8 +166,16 @@ fn framed_selection_uses_current_selector_and_rolls_back_on_later_foreign_input(
         listener.selected_destinations.position(participant),
         Some(point(123.))
     );
+    // Restated on 2026-12-09 (#409, map travel): the neighbouring selector is
+    // a published RPC of the scene, an installed destination this server does
+    // not serve. It was `assert!(!send(..))`, a refused frame, which stalls a
+    // live connection (E838). The frame is now kept and the earlier choice
+    // stays, as it did.
     let wrong = selection(&listener, &defs, participant, 1);
-    assert!(!send(&mut listener, &[wrong], 4));
+    let refused = listener.refused;
+    assert!(send(&mut listener, &[wrong], 4));
+    assert_eq!(listener.refused, refused);
+    assert_eq!(listener.selected_destinations.unserved, 1);
     assert_eq!(
         listener.selected_destinations.position(participant),
         Some(point(123.))
@@ -417,4 +425,138 @@ fn map_travel_requires_the_selected_site_both_owner_inputs_and_a_ready_car() {
         listener.world_ms.saturating_add(CHOICE_MS),
     );
     assert!(expired.street.is_empty());
+}
+
+// An installed map destination the server does not serve: a published RPC
+// selector of a live scene that is no entry of the destination list (in the
+// fixture, serializer 20 of scene 909; the served location is serializer 8).
+const UNSERVED_OFFSET: u16 = 12;
+
+// Proposal: specs/proposals/map-travel-destinations.md, MAP-DEST-UNSERVED-001.
+// Before this change the frame was refused (`UnknownObject` at the client
+// RPC): `send` returned false, `refused` counted 1, and the resent reliable
+// message was refused again in the next frame (2), the E838 stall.
+#[test]
+fn unserved_destination_in_free_roam_keeps_the_frame_and_the_racer() {
+    let (mut listener, p, defs) = arrive_at_selected_destination();
+    listener.world_cars.insert(812, (p, true));
+    let refused = listener.refused;
+    let unserved = selection(&listener, &defs, p, UNSERVED_OFFSET);
+    assert!(
+        send(&mut listener, &[unserved], 2),
+        "a destination the server does not serve must not refuse the frame"
+    );
+    assert_eq!(listener.refused, refused);
+    assert_eq!(listener.selected_destinations.unserved, 1);
+    assert!(listener.selected_destinations.street.is_empty());
+    assert_eq!(listener.selected_destinations.position(p), None);
+    assert_eq!(listener.participants.stage(p), Some(Stage::FreeRoam));
+    // The client's confirmation and STARTUP request that follow the choice
+    // are consumed and move nothing.
+    let (scene, selector) = listener.players.objects().scene_endpoint(909, 97).unwrap();
+    let transition = request(scene, selector, 0, &[p], &[false; 7]);
+    assert!(send(&mut listener, &[transition], 3));
+    assert_eq!(listener.refused, refused);
+    let mut state = listener.selected_destinations.clone();
+    let cars = BTreeMap::from([(812, (p, true))]);
+    assert!(
+        state
+            .ready(&BTreeSet::from([p]), &cars, |_| true)
+            .is_empty()
+    );
+    assert_eq!(listener.participants.stage(p), Some(Stage::FreeRoam));
+    // A served destination chosen afterwards is still taken.
+    let served = selection(&listener, &defs, p, 0);
+    assert!(send(&mut listener, &[served], 4));
+    assert_eq!(
+        listener
+            .selected_destinations
+            .street
+            .get(&p)
+            .map(|c| c.destination),
+        Some(point(456.))
+    );
+    assert_eq!(listener.selected_destinations.unserved, 1);
+}
+
+// Proposal: MAP-DEST-UNSERVED-002. An earlier served choice that was never
+// confirmed must not be travelled to when the racer then confirms a
+// destination the server does not serve.
+#[test]
+fn unserved_destination_withdraws_an_unconfirmed_street_choice() {
+    let (mut listener, p, defs) = arrive_at_selected_destination();
+    listener.world_cars.insert(812, (p, true));
+    let served = selection(&listener, &defs, p, 0);
+    assert!(send(&mut listener, &[served], 2));
+    assert!(listener.selected_destinations.street.contains_key(&p));
+    let unserved = selection(&listener, &defs, p, UNSERVED_OFFSET);
+    assert!(send(&mut listener, &[unserved], 3));
+    assert!(listener.selected_destinations.street.is_empty());
+    let (scene, selector) = listener.players.objects().scene_endpoint(909, 97).unwrap();
+    let transition = request(scene, selector, 0, &[p], &[false; 7]);
+    let mut state = listener.selected_destinations.clone();
+    assert!(
+        state
+            .request_street(
+                transition.span(),
+                &listener.players,
+                &listener.participants,
+                listener.persona
+            )
+            .unwrap()
+    );
+    let cars = BTreeMap::from([(812, (p, true))]);
+    assert!(
+        state
+            .ready(&BTreeSet::from([p]), &cars, |_| true)
+            .is_empty()
+    );
+}
+
+// Proposal: MAP-DEST-UNSERVED-003. In the garage the unserved choice is
+// consumed and selects nothing, so the departure that follows uses the
+// garage's ordinary exit.
+#[test]
+fn unserved_destination_in_the_garage_keeps_the_frame_and_selects_nothing() {
+    let (mut listener, p, defs) = fixture();
+    let refused = listener.refused;
+    let unserved = selection(&listener, &defs, p, UNSERVED_OFFSET);
+    assert!(send(&mut listener, &[unserved], 1));
+    assert_eq!(listener.refused, refused);
+    assert_eq!(listener.selected_destinations.unserved, 1);
+    assert_eq!(listener.selected_destinations.position(p), None);
+    assert!(listener.selected_destinations.cursors.is_empty());
+    assert_eq!(listener.participants.stage(p), Some(Stage::Customization));
+}
+
+// What stays refused: a request that is not a possible client choice. A
+// selector that no serializer of the named scene publishes, a reference that
+// is no live scene, and another account's participant.
+#[test]
+fn impossible_destination_requests_are_still_refused() {
+    let (mut listener, p, defs) = arrive_at_selected_destination();
+    let world = listener.players.objects();
+    let manager = defs.manager.unwrap();
+    let (manager, method) = world
+        .scene_endpoint(manager.scene_key, manager.serializer)
+        .unwrap();
+    let arguments = |selector: u16| {
+        (0..9)
+            .rev()
+            .map(|i| (selector >> i) & 1 != 0)
+            .chain([false; 6])
+            .collect::<Vec<_>>()
+    };
+    let (scene, selector) = world.scene_endpoint(909, 8).unwrap();
+    // Scene 909 has 117 serializers: no RPC selector 400.
+    let unpublished = request(manager, method, 0, &[p, scene], &arguments(400));
+    // The participant itself is a live object but no scene.
+    let no_scene = request(manager, method, 0, &[p, p], &arguments(selector));
+    let foreign = selection(&listener, &defs, 8000, UNSERVED_OFFSET);
+    let refused = listener.refused;
+    assert!(!send(&mut listener, &[unpublished], 2));
+    assert!(!send(&mut listener, &[no_scene], 2));
+    assert!(!send(&mut listener, &[foreign], 2));
+    assert_eq!(listener.refused, refused + 3);
+    assert_eq!(listener.selected_destinations.unserved, 0);
 }
