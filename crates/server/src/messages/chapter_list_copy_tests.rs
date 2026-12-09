@@ -92,8 +92,32 @@ const EXPECTED: &[Chapter] = &[
     },
     // style01
     Chapter {
-        delays: &[2_385_863_765_285_810_382],
-        invitations: &["gameplay/progression/messages/style_01_pho_invitefmv01_01"],
+        delays: &[
+            2_385_863_765_285_810_382,
+            2_879_728_189_746_154_601,
+            2_587_389_349_500_688_163,
+        ],
+        held_delays: &[2_317_343_010_798_820_556],
+        invitations: &[
+            "gameplay/progression/messages/style_01_pho_invitefmv01_01",
+            "gameplay/progression/messages/style_01_obj01_pho_invite_shortinto_speed_01",
+            "gameplay/progression/messages/style_01_obj02_pho_invite02_01",
+        ],
+        reminders: &[
+            "gameplay/progression/messages/style_01_obj01_pho_reminder_01",
+            "gameplay/progression/messages/style_01_obj02_pho_reminder_01",
+        ],
+        result_messages: &["gameplay/progression/messages/style_01_obj02_pho_feedback_01"],
+        story_events: &[
+            (
+                "gameplay/gamemodes/driftcontest_027_nar",
+                2_518_890_563_418_756_813,
+            ),
+            (
+                "gameplay/gamemodes/drifttrial_024_nar",
+                2_493_080_601_309_776_656,
+            ),
+        ],
         ..Chapter::named("gameplay/progression/missionchapters/style01")
     },
     // crew01
@@ -190,7 +214,8 @@ fn joined_message_lists_equal_the_lists_before_the_chapter_split() {
     assert_eq!(ACTIVE_INVITATIONS.to_vec(), all(|c| c.invitations));
     assert_eq!(OUT_DRIVING.to_vec(), all(|c| c.out_driving));
     assert_eq!(OUT_DRIVING_COMPOSITE, EXPECTED[0].name);
-    // No chapter selects a latched result message yet.
+    // style01 is the first chapter to select a latched result message
+    // (the drift trial's feedback).
     assert_eq!(RESULT_MESSAGES.to_vec(), all(|c| c.result_messages));
     let selection = CHAPTER_SELECTION;
     assert_eq!(selection.gated.to_vec(), all(|c| c.gated_messages));

@@ -2836,4 +2836,5 @@ fn executes_evt_drf_002() {
 }
 
 mod speed_matching;
+mod style01;
 mod trial_position;
