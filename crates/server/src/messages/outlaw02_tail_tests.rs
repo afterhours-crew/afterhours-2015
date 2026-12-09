@@ -225,3 +225,48 @@ fn the_first_outlaw03_delay_is_held_at_the_outlaw02_chapter_end() {
     );
     assert!(!GATED_DELAYS.contains(&OUTLAW03_OBJ01_DELAY));
 }
+
+/// The HashIds the story cases of this tail name (`story-cases.json`), read
+/// from the installed flat catalog with their flat indexes (the official
+/// rows' flat: 571, 670, 749 and 57 as cited above).
+#[test]
+fn the_outlaw02_tail_message_hashes_name_the_installed_messages() {
+    let Some(mut index) = index() else {
+        return;
+    };
+    let catalog = index.message_catalog().unwrap();
+    for (hash, name, flat) in [
+        (OBJ05_INVITE, "outlaw_02_obj05_msg_invite_01", 571),
+        (
+            OBJ05_FEEDBACK_GOOD,
+            "outlaw_02_obj05_msg_feedback_goodresult_highrep_01",
+            670,
+        ),
+        (
+            OBJ02_FEEDBACK_WON,
+            "outlaw_02_obj02_msg_feedback_won_01",
+            749,
+        ),
+        (OBJ05_REMINDER, "outlaw_02_obj05_msg_reminder_01", 57),
+        (OBJ02_REMINDER, "outlaw_02_obj02_msg_reminder_01", 0),
+        (1_464_684_972, "outlaw_02_pho_invitefmv_01", 0),
+        (
+            1_313_133_829,
+            "outlaw_01_obj01_msg_feedback_escaped_01",
+            448,
+        ),
+        (959_378_729, "outlaw_01_obj02_msg_invite_01", 393),
+        (350_274_534, "outlaw_01_obj02_msg_feedback", 825),
+        (337_220_297, "outlaw_01_obj03_msg_invite_01", 135),
+    ] {
+        let message = catalog.by_hash(hash).unwrap();
+        assert_eq!(
+            message.name,
+            format!("gameplay/progression/messages/{name}"),
+            "{hash}"
+        );
+        if flat != 0 {
+            assert_eq!(message.flat, flat, "{name}");
+        }
+    }
+}
