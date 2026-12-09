@@ -363,3 +363,132 @@ fn the_start_attach_links_the_level_gated_delay_and_the_guarded_advice() {
     assert_eq!(story.level_gated_delays, level_gated);
     assert_eq!(story.guarded_invitations, guarded);
 }
+
+/// REP level 10 reached in a confirmed event result's commit (the official
+/// case: spike-easy, world time, the level call s5 m0 on
+/// `replevelcalculationlogic` carrying 10 in its first 32 bits at
+/// 1,581.581 s, right after the race-end rows at 1,581.509 s;
+/// `ThreadStartDelay`'s completion s253 m2 on the progression object at
+/// 1,582.541 s, 0.960 s later; the advice row at 1,702.338 s). The commit
+/// is announced on the outro's end tick and bound to the result's origin
+/// (`confirm_result`, as `story_committed` does for an accepted event
+/// result). `ThreadStartDelay`'s completion is announced 1 s after that
+/// commit within one world tick, and `TravisIntroDelay`'s expiry, carrying
+/// the advice, 120 s after the completion's announcement.
+#[test]
+fn rep_level_ten_in_a_result_commit_completes_the_thread_start_in_one_second_and_the_advice_follows_120_s_later()
+ {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let story = installed_story(&mut installed);
+    let hash = advice(&story);
+    let thresholds = thresholds(&installed);
+    let ten = thresholds.score_for_level(10).unwrap();
+    let tick_ms = crate::net::players::traffic::WORLD_TICK_MS;
+    let save = Save::new(&story, &[Fact::Active(THREAD_START_DELAY)], &[], ten - 1);
+    let (mut listener, participant) = session_of(&story, &thresholds, save.loaded());
+    let start = listener.world_ms;
+    // Level 9 while the event runs: nothing.
+    let end = start + 2_000;
+    for tick in (start..=end).step_by(tick_ms as usize) {
+        listener.world_ms = tick;
+        listener.advance_objective_timers(tick).unwrap();
+        assert_eq!(
+            queued(&listener, THREAD_START_DELAY),
+            0,
+            "level 9 at {tick}"
+        );
+    }
+    // The result's commit credits level 10 and is announced on `end`.
+    save.set_rep_level(ten, 10);
+    let credited = save.loaded();
+    let generation = credited.generation();
+    listener.story_commit_ms = Some((generation, end));
+    listener.persistent = Some(credited);
+    listener
+        .objective_timers
+        .get_mut(&participant)
+        .expect("the participant's timers ran before the result")
+        .confirm_result(generation, PlayerListener::result_delay_origin(end));
+    let mut handed = None;
+    let mut announced = None;
+    let mut tick = end;
+    while announced.is_none() {
+        tick += tick_ms;
+        assert!(tick <= end + 5_000, "no completion announced");
+        listener.world_ms = tick;
+        listener.advance_objective_timers(tick).unwrap();
+        if handed.is_none()
+            && let Some(job) = listener
+                .story_pending
+                .iter()
+                .find(|r| queued_action(&r.action, THREAD_START_DELAY))
+        {
+            handed = Some(job.clone());
+        }
+        if let Some(job) = &handed
+            && !listener.story_announcement_held(job)
+        {
+            announced = Some(tick);
+        }
+    }
+    let completion_ms = announced.unwrap();
+    assert!(
+        (completion_ms - end).abs_diff(1_000) <= tick_ms,
+        "completion {} ms after the level credit",
+        completion_ms - end
+    );
+    // The worker commits the completion; the connection announces it on
+    // `completion_ms` (`story_committed`: `story_commit_ms`, `persistent`).
+    let job = handed.unwrap();
+    listener
+        .story_pending
+        .retain(|r| !queued_action(&r.action, THREAD_START_DELAY));
+    let committed = save.commit(&job);
+    assert_eq!(
+        objective_states(
+            &story,
+            &committed,
+            &[THREAD_START_DELAY, TRAVIS_INTRO_DELAY]
+        ),
+        [
+            (THREAD_START_DELAY, false, true),
+            (TRAVIS_INTRO_DELAY, true, false)
+        ]
+    );
+    listener.story_commit_ms = Some((committed.generation(), completion_ms));
+    listener.persistent = Some(committed);
+    let mut expiry = None;
+    let mut tick = completion_ms;
+    while expiry.is_none() {
+        tick += tick_ms;
+        assert!(tick <= completion_ms + 125_000, "no advice");
+        listener.world_ms = tick;
+        listener.advance_objective_timers(tick).unwrap();
+        if let Some(job) = listener
+            .story_pending
+            .iter()
+            .find(|r| queued_action(&r.action, TRAVIS_INTRO_DELAY))
+        {
+            expiry = Some((tick, job.action.clone()));
+        }
+    }
+    let (advice_ms, action) = expiry.unwrap();
+    assert!(
+        (advice_ms - completion_ms).abs_diff(120_000) <= tick_ms,
+        "advice {} ms after the completion",
+        advice_ms - completion_ms
+    );
+    assert_eq!(
+        action,
+        Action::CompleteAndInvite {
+            objective: TRAVIS_INTRO_DELAY,
+            invitations: vec![crate::net::items::story::Invitation {
+                objective: TRAVIS_INTRO,
+                hash,
+                manager: Manager::Normal,
+            }],
+        }
+    );
+}
