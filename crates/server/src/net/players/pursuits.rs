@@ -249,6 +249,15 @@ pub(super) struct Lane {
     /// The cops other racers' pursuits hold, as last applied by the tick,
     /// with the tick's own count of what it did.
     others: pursuit::others::Others,
+    /// RECORDED INPUT of a replay ([`pursuit::host_motion`]): the traffic
+    /// population's count of the samples it took, as last read
+    /// ([`PlayerListener::set_recorded_host_motion`]). All zero on every
+    /// start of the server itself.
+    host_motion: pursuit::host_motion::Tally,
+    /// RECORDED INPUT of a replay: the cops whose cars the recording's
+    /// host simulates itself now (a sample stands for the car). S6 does
+    /// not despawn them. Empty on every start of the server itself.
+    host_motion_cops: BTreeSet<u16>,
     /// The last host update walk the racers' plb drift chains ran
     /// ([`Tracker::drift_walk`]).
     walk: Option<u64>,
@@ -1245,6 +1254,41 @@ impl PlayerListener {
             .map(|_| self.pursuit.others.tally())
     }
 
+    /// RECORDED INPUT of a replay ([`pursuit::host_motion`]): where a
+    /// recording's host has each police car it simulates itself now. The
+    /// traffic population takes each sample as the car's pose, where it
+    /// takes a client's report
+    /// ([`crate::traffic_content::population::Population::set_recorded_motions`]),
+    /// and counts it; the count is returned. With no population no sample
+    /// is taken and the count says so. Reached only through
+    /// `net::WorldIo::recorded_host_motion`, which the live socket never
+    /// answers.
+    pub(in crate::net) fn set_recorded_host_motion(
+        &mut self,
+        samples: &[pursuit::host_motion::Sample],
+    ) -> pursuit::host_motion::Tally {
+        match self.traffic_population.as_mut() {
+            Some(population) => {
+                let before = population.recorded_motion_tally();
+                population.set_recorded_motions(samples);
+                let after = population.recorded_motion_tally();
+                if after != before {
+                    tracing::info!(?after, "recorded input: host motion of police cars");
+                }
+                self.pursuit.host_motion = after;
+                // The cops whose cars a sample stands for now: S6 skips
+                // them ([`Self::pursuit_despawnable_cops`]).
+                self.pursuit.host_motion_cops = population.recorded_motion_cops();
+            }
+            // No population: nothing can take a sample.
+            None => {
+                self.pursuit.host_motion.not_taken += samples.len();
+                self.pursuit.host_motion_cops.clear();
+            }
+        }
+        self.pursuit.host_motion
+    }
+
     /// The cops whose participants a live pursuit keeps: the ones its
     /// ghosts reference and the seeing ones ([`Lane::held`]).
     pub(super) fn pursuit_held_cops(&self) -> BTreeSet<u16> {
@@ -1337,8 +1381,18 @@ impl PlayerListener {
         // S6 measured the cop against humans this world does not have;
         // empty on every start of the server itself.
         let others = &self.pursuit.others;
+        // RECORDED INPUT of a replay (`pursuit::host_motion`): a cop whose
+        // car the recording's host simulates itself now. That host still
+        // had the car, so its S6 had not despawned it, and its S6 measured
+        // the cop against humans this world does not have (OBSERVED, drag
+        // ep4 +344.8 to +350.5 s: car 7185 is 385.9 to 442.9 m from the
+        // recorded racer's own client samples and 110 to 121 m from racer
+        // 175's car 62; INFERRED: that racer 175 is why the host kept the
+        // car, its despawn call is not in the recording). Empty on every
+        // start of the server itself.
+        let simulated = &self.pursuit.host_motion_cops;
         cops.iter()
-            .filter(|&&(cop, _)| !others.keeps(cop))
+            .filter(|&&(cop, _)| !others.keeps(cop) && !simulated.contains(&cop))
             .filter(|&&(cop, at)| dispatch.despawnable(cop, at, humans))
             .map(|&(cop, _)| cop)
             .collect()

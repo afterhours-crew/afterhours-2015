@@ -3200,3 +3200,151 @@ fn without_the_recorded_input_no_other_pursuit_is_consulted() {
     assert_eq!(listener.pursuit_cop_entry(cops[1]).unwrap().holds, 1);
     assert!(listener.other_pursuits_tally().is_none());
 }
+
+/// RECORDED INPUT of a replay (`pursuit::host_motion`), through the world
+/// loop's own entry. Two cops chase at heat 2 (cop limit 1, excess
+/// distance 300 m) and the client's last report has the far one 401 m
+/// from the racer. Without the input the ChaseInterface drops it on the
+/// walk after the excess list names it, as today. With the recording's
+/// host having the same car 100 m from the racer (it simulated the car
+/// itself and the recording's client sent no report), the pursuit reads
+/// that position and keeps the cop; once the recorded motion takes the car
+/// beyond the excess distance the same rule drops it; the dispatch
+/// manager's despawn (S6) leaves the dropped cop alone while the
+/// recording's host still simulates its car and takes it once the input
+/// no longer names it. The server's own count names each sample taken. OBSERVED in drag ep4: officer 5698's car
+/// 7185, host rows 92298 to 92582, dropped in the host's send at +349.095 s
+/// (row 92515) after officer 8146 joined at +346.999 s.
+// No approved or draft scenario yet: proposal `specs/proposals/host-motion-of-police-cars-in-a-replay.md`, scenario PUR-COP-DROP-HOST-001.
+#[test]
+fn the_pursuit_keeps_a_cop_whose_car_has_recorded_host_motion() {
+    use crate::pursuit::host_motion::{Sample, Tally};
+    let connection = HOST_SELECTOR as u8;
+    // The chase up to the walk that drops the far cop today: whether it
+    // still chases then, and the listener.
+    let run = |recorded: Option<f32>| {
+        let (mut listener, _, pursued, cops) = hosted(2);
+        let (near, far) = (cops[0], cops[1]);
+        listener
+            .players
+            .create_actor(connection, 100, pursued)
+            .unwrap();
+        let (_, at, _) = listener
+            .traffic_population
+            .as_ref()
+            .unwrap()
+            .cop_motions()
+            .into_iter()
+            .find(|(cop, ..)| *cop == near)
+            .unwrap();
+        let racer = [at[0] + 5., at[1], at[2]];
+        listener.pursuit.focus = Some(vec![crate::traffic_content::population::Focus {
+            id: pursued,
+            position: racer,
+            velocity: [0.; 3],
+            forward: [1., 0., 0.],
+        }]);
+        trigger_after_smashes(&mut listener, 1_000, near, pursued, 4);
+        listener.advance_pursuit(1_050).unwrap();
+        sighting(&mut listener, 2_000, far, pursued);
+        listener.advance_pursuit(2_000).unwrap();
+        assert_eq!(session(&listener).chasing(), &BTreeSet::from([near, far]));
+        // The client's last report of the far cop's car: 401 m away.
+        let key = listener
+            .traffic_population
+            .as_ref()
+            .unwrap()
+            .cop_key(far)
+            .unwrap();
+        let motion = nfs_world::replication::vehicle::chassis::Motion {
+            identity: 100f64.to_bits(),
+            revision: 2,
+            position: [racer[0] + 401., racer[1], racer[2]],
+            quaternion: [0., 0., 0., 1.],
+            velocity: [0.; 3],
+            angular_velocity: [0.; 3],
+        };
+        let physics = motion
+            .encode(
+                [0.; 3],
+                &nfs_world::replication::vehicle::chassis::Controls::new(4).unwrap(),
+            )
+            .unwrap();
+        listener
+            .players
+            .set_ai_vehicle_physics(connection, 100, key, physics)
+            .unwrap();
+        let sample = move |row, away: f32| Sample {
+            cop: far,
+            row,
+            position: [racer[0] + away, racer[1], racer[2]],
+            quaternion: [0., 0., 0., 1.],
+            velocity: [0.; 3],
+        };
+        if let Some(away) = recorded {
+            let tally = listener.set_recorded_host_motion(&[sample(92_298, away)]);
+            assert_eq!(
+                tally,
+                Tally {
+                    taken: 1,
+                    standing: 1,
+                    ..Tally::default()
+                }
+            );
+        }
+        for t in (2_050..=4_050).step_by(50).chain([4_066, 4_067]) {
+            listener.advance_pursuit(t).unwrap();
+            listener.outbound.entries.clear();
+        }
+        let chases = session(&listener).chasing().contains(&far);
+        (listener, chases, near, far, sample)
+    };
+
+    // Without the input: dropped as today, and nothing was counted.
+    let (listener, chases, near, far, _) = run(None);
+    assert!(!chases, "the client's report has it 401 m away");
+    assert_eq!(session(&listener).chasing(), &BTreeSet::from([near]));
+    assert!(session(&listener).left().contains(&far));
+    assert_eq!(listener.pursuit.host_motion, Tally::default());
+
+    // With the recorded host motion 100 m away: kept.
+    let (mut listener, chases, near, far, sample) = run(Some(100.));
+    assert!(chases, "the recording's host has it 100 m away");
+    assert_eq!(session(&listener).chasing(), &BTreeSet::from([near, far]));
+    // The host's own motion takes it 401 m away: the same rule drops it.
+    let tally = listener.set_recorded_host_motion(&[sample(92_515, 401.)]);
+    assert_eq!(tally.taken, 2);
+    assert!(!session(&listener).left().contains(&far));
+    for t in (4_100..=6_200).step_by(50) {
+        listener.advance_pursuit(t).unwrap();
+        listener.outbound.entries.clear();
+    }
+    assert!(!session(&listener).chasing().contains(&far));
+    assert!(session(&listener).left().contains(&far));
+    assert!(!session(&listener).left().contains(&near));
+    // Dropped, no hold left, 401 m from this world's only human: S6 would
+    // despawn it, but the recording's host still simulates the car (its
+    // own S6, measured against its own humans, had not despawned it).
+    let at = sample(0, 401.).position;
+    let racer = sample(0, 0.).position;
+    assert_eq!(listener.pursuit_cop_entry(far).unwrap().holds, 0);
+    assert!(
+        listener
+            .pursuit_despawnable_cops(&[(far, at)], &[racer])
+            .is_empty()
+    );
+    // The input stops naming the car: S6 runs on it as on any other.
+    let tally = listener.set_recorded_host_motion(&[]);
+    assert_eq!(
+        listener.pursuit_despawnable_cops(&[(far, at)], &[racer]),
+        BTreeSet::from([far])
+    );
+    assert_eq!(
+        tally,
+        Tally {
+            taken: 2,
+            ended: 1,
+            ..Tally::default()
+        }
+    );
+}

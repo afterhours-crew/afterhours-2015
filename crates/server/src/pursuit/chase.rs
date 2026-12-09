@@ -161,6 +161,25 @@ impl Chase {
                 dropped.push(cop);
             }
         }
+        if !dropped.is_empty() {
+            // The operands of the frame's drops: a diagnostic at debug
+            // level (target `nfs_server::pursuit::chase`). This code runs
+            // on the live server too, whose log is written at info level
+            // (`cli.rs`, the subscriber's default), so the line is not
+            // written there; a log shows it only when its filter lets
+            // DEBUG through for this target. Nothing reads the line.
+            tracing::debug!(
+                ?dropped,
+                ?cops,
+                excess_list = ?self.excess,
+                heat,
+                limit,
+                excess_distance = excess,
+                keep_radius = keep,
+                far_time = self.far_time,
+                "chase drop-off operands"
+            );
+        }
         let near = cops.values().flatten().any(|&d| d < inner);
         self.far_time = if near { 0.0 } else { self.far_time + dt };
         if !dropped.is_empty() {

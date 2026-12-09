@@ -2371,3 +2371,102 @@ fn executes_trf_pop_001() {
         },
     );
 }
+
+/// RECORDED INPUT of a replay (`pursuit::host_motion`): a sample of a
+/// police car the recording's host simulated itself is the car's pose from
+/// the moment it is given, in place of the client's report, through every
+/// advance and refresh, until the input stops naming the cop; then the car
+/// reads its client's report again. Each sample is counted once, a sample
+/// for a cop with no car here is counted as not taken, and an input the
+/// bounds refuse changes nothing. Without the input (every start of the
+/// server itself) the count stays zero and the car is where its client
+/// reported it.
+// No approved or draft scenario yet: proposal `specs/proposals/host-motion-of-police-cars-in-a-replay.md`.
+#[test]
+fn a_recorded_host_sample_stands_for_a_cops_car_until_the_input_stops_naming_it() {
+    use crate::pursuit::host_motion::{Sample, Tally};
+    let (mut p, mut world, c) = cop_fixture(1);
+    fill(&mut p, &mut world, &c, 1, 100, 1);
+    let cop = p.cops()[0];
+    let at = |p: &Population| {
+        let (_, at, velocity) = p
+            .cop_motions()
+            .into_iter()
+            .find(|m| m.0 == cop)
+            .expect("the cop keeps its car");
+        (at, velocity)
+    };
+    p.advance(&mut world, 1, 100, &c, input(0, &[focus()]))
+        .unwrap();
+    let reported = at(&p);
+    assert_eq!(p.recorded_motion_tally(), Tally::default());
+    let sample = |row, x: f32| Sample {
+        cop,
+        row,
+        position: [x, 0., 30.],
+        quaternion: [0., 0., 0., 1.],
+        velocity: [1., 0., 0.],
+    };
+    assert_ne!(reported.0, sample(7, 120.).position);
+
+    p.set_recorded_motions(&[sample(7, 120.)]);
+    assert_eq!(at(&p), ([120., 0., 30.], [1., 0., 0.]));
+    // Given again it is the same sample: not counted twice.
+    p.set_recorded_motions(&[sample(7, 120.)]);
+    // The advance and the refresh read the client's report; the sample
+    // stands.
+    p.advance(&mut world, 1, 100, &c, input(50, &[focus()]))
+        .unwrap();
+    assert_eq!(at(&p), ([120., 0., 30.], [1., 0., 0.]));
+    p.refresh_motions(&world, 1, 100);
+    assert_eq!(at(&p), ([120., 0., 30.], [1., 0., 0.]));
+    assert_eq!(
+        p.recorded_motion_tally(),
+        Tally {
+            taken: 1,
+            standing: 1,
+            ..Tally::default()
+        }
+    );
+
+    // The next sample of the car, beside one for a cop with no car here
+    // (not taken, counted once however often it is given).
+    let stranger = Sample {
+        cop: cop + 1_000,
+        ..sample(9, 5.)
+    };
+    p.set_recorded_motions(&[sample(8, 130.), stranger]);
+    p.set_recorded_motions(&[sample(8, 130.), stranger]);
+    assert_eq!(at(&p).0, [130., 0., 30.]);
+    // An input the bounds refuse (one cop twice) changes nothing.
+    p.set_recorded_motions(&[sample(10, 1.), sample(11, 2.)]);
+    assert_eq!(at(&p).0, [130., 0., 30.]);
+    assert_eq!(
+        p.recorded_motion_tally(),
+        Tally {
+            taken: 2,
+            not_taken: 1,
+            standing: 1,
+            refused: 1,
+            ..Tally::default()
+        }
+    );
+
+    // The input no longer names the car: its client's report is read
+    // again.
+    p.set_recorded_motions(&[]);
+    assert_eq!(at(&p).0, [130., 0., 30.], "until the next read");
+    p.advance(&mut world, 1, 100, &c, input(100, &[focus()]))
+        .unwrap();
+    assert_eq!(at(&p), reported);
+    assert_eq!(
+        p.recorded_motion_tally(),
+        Tally {
+            taken: 2,
+            not_taken: 1,
+            ended: 1,
+            refused: 1,
+            ..Tally::default()
+        }
+    );
+}
