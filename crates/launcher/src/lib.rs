@@ -90,13 +90,20 @@ pub(crate) mod testing {
     /// real path. The temporary directory may sit under a symlink (`/var`
     /// on macOS) and the path rules refuse links, so tests use the
     /// canonical form. The name carries the process id and a counter so
-    /// tests running in parallel never share a directory.
+    /// tests running in parallel never share a directory. A directory of
+    /// that name left by a failed run of an earlier process with the same
+    /// id (the temporary directory outlives processes) is removed first.
     pub(crate) fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "afterhours-{name}-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
+        if let Err(e) = std::fs::remove_dir_all(&dir)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            panic!("{dir:?}: {e}");
+        }
         std::fs::create_dir_all(&dir).unwrap();
         plain(dir.canonicalize().unwrap())
     }

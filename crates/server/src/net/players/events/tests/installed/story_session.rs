@@ -29,47 +29,25 @@ use nfs_storage::{
 /// The installed story content as the server's start builds it: the
 /// installed catalog with the runtime story delays, the gated delays and
 /// the result rules of every listed story event
-/// (`OPENING_STORY_EVENTS`), and the phone content with the direct
-/// invitations, the chapter selections, the latched result messages and
-/// the won feedback restrictors. Power, result-plan, unlock and reminder
-/// plans are left out: no test here reaches them.
+/// (`OPENING_STORY_EVENTS`), and the phone content the start assembles
+/// (`crate::messages::installed`, the same function `cli.rs` calls).
+///
+/// Built once per test process from the first installation a test holds
+/// and shared by every later test: it is read from the installation only,
+/// and every pooled installation is loaded from the same game directory.
 pub(super) fn installed_story(installed: &mut Installed) -> Arc<crate::progression::Content> {
-    let names = |list: &[&str]| -> BTreeSet<String> {
-        list.iter().map(|name| (*name).to_owned()).collect()
-    };
+    static STORY: std::sync::OnceLock<Arc<crate::progression::Content>> =
+        std::sync::OnceLock::new();
+    STORY.get_or_init(|| build_story(installed)).clone()
+}
+
+fn names(list: &[&str]) -> BTreeSet<String> {
+    list.iter().map(|name| (*name).to_owned()).collect()
+}
+
+fn build_story(installed: &mut Installed) -> Arc<crate::progression::Content> {
     let index = &mut installed.index;
-    let invitations = index
-        .active_objective_messages(&names(&crate::messages::ACTIVE_INVITATIONS))
-        .unwrap();
-    let chapters = index
-        .chapter_messages(&crate::messages::CHAPTER_SELECTION)
-        .unwrap();
-    let latched = names(&crate::messages::RESULT_MESSAGES);
-    let latches = if latched.is_empty() {
-        Vec::new()
-    } else {
-        index.result_latch_messages(&latched).unwrap()
-    };
-    let mut won_feedback = Vec::new();
-    for (chapter, members, delay) in crate::messages::WON_FEEDBACK.iter() {
-        let [delay] = index
-            .objective_delays(chapter, &BTreeSet::from([*delay]))
-            .unwrap()[..]
-        else {
-            panic!("one won feedback delay in {chapter}")
-        };
-        won_feedback.push(index.won_feedback_messages(*members, delay).unwrap());
-    }
-    let messages = crate::messages::Content::prepare(index)
-        .unwrap()
-        .with_active(invitations)
-        .unwrap()
-        .with_chapters(chapters)
-        .unwrap()
-        .with_result_latches(latches)
-        .unwrap()
-        .with_won_feedback(won_feedback)
-        .unwrap();
+    let messages = crate::messages::installed(index).unwrap();
     let mut delays = Vec::new();
     for (chapter, ids) in crate::messages::runtime_story_delays() {
         delays.extend(

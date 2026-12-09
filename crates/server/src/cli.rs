@@ -956,68 +956,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 );
                 let nitrous = index.nitrous_configurations()?;
                 let hides = index.progression_debug_hides();
-                let messages = (|| {
-                    let invitations = index.active_objective_messages(
-                        &nfs_server::messages::ACTIVE_INVITATIONS
-                            .iter()
-                            .map(|name| (*name).to_owned())
-                            .collect(),
-                    )?;
-                    let power = index.power_objective_messages([
-                        "gameplay/progression/messages/build_01_obj02_pho_invite_basic_01",
-                        "gameplay/progression/messages/build_01_obj02_pho_invite_performance_01",
-                        "gameplay/progression/messages/build_01_obj02_pho_invite_heavy_01",
-                    ])?;
-                    let result = index.result_objective_messages([
-                        "gameplay/progression/messages/build_01_obj04_pho_invite02_goodresult_02",
-                        "gameplay/progression/messages/build_01_obj04_pho_invite03_badresult_01",
-                        "gameplay/progression/messages/build_01_obj04_pho_invite03_autolog_recommended_03",
-                    ])?;
-                    let unlocks = index.unlock_delivery(&[
-                        "gameplay/progression/messages/unlockmessage".to_owned(),
-                    ].into_iter().chain([
-                        "bodykits", "brakediscs", "calipers", "frontbumpers", "frontcanards",
-                        "frontfenders", "headlights", "rearbumpers", "rearcanards", "rearfenders",
-                        "sideskirts", "taillights", "tirebombing", "trunklid", "wingmirror",
-                    ].map(|name| format!("gameplay/progression/messages/unlockmessages/{name}"))).collect())?;
-                    let chapters = index.chapter_messages(&nfs_server::messages::CHAPTER_SELECTION)?;
-                    let reminders = index.reminder_messages(
-                        &nfs_server::messages::REMINDERS
-                            .iter()
-                            .map(|name| (*name).to_owned())
-                            .collect(),
-                    )?;
-                    let latched: std::collections::BTreeSet<String> =
-                        nfs_server::messages::RESULT_MESSAGES
-                            .iter()
-                            .map(|name| (*name).to_owned())
-                            .collect();
-                    let latches = if latched.is_empty() {
-                        Vec::new()
-                    } else {
-                        index.result_latch_messages(&latched)?
-                    };
-                    let won_feedback = nfs_server::messages::WON_FEEDBACK
-                        .iter()
-                        .map(|(chapter, members, delay)| {
-                            let delays = index
-                                .objective_delays(chapter, &std::collections::BTreeSet::from([*delay]))?;
-                            let [delay] = delays[..] else {
-                                return Err(nfs_content::Error::Content("won feedback delay".into()));
-                            };
-                            index.won_feedback_messages(*members, delay)
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    nfs_server::messages::Content::prepare(&mut index)?
-                        .with_active(invitations)?
-                        .with_power(vec![power])?
-                        .with_result(vec![result])?
-                        .with_unlocks(unlocks)?
-                        .with_chapters(chapters)?
-                        .with_reminders(reminders)?
-                        .with_result_latches(latches)?
-                        .with_won_feedback(won_feedback)
-                })();
+                let messages = nfs_server::messages::installed(&mut index);
                 // build01's FMV invitation and the composite video mission it
                 // enables, prepared together (E1288 story-save 5.7.4/5.7.5,
                 // research round 4 build01 composite).
@@ -1056,10 +995,9 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 let objective_delays = nfs_server::messages::runtime_story_delays().try_fold(
                     Vec::new(),
                     |mut all, (chapter, ids)| {
-                        all.extend(index.objective_delays(
-                            chapter,
-                            &ids.iter().copied().collect(),
-                        )?);
+                        all.extend(
+                            index.objective_delays(chapter, &ids.iter().copied().collect())?,
+                        );
                         Ok::<_, nfs_content::Error>(all)
                     },
                 );
