@@ -139,6 +139,26 @@ pub struct Mission {
 pub struct Catalog {
     pub locations: Vec<Location>,
     pub missions: Vec<Mission>,
+    /// The other installed map destinations beside event starts and story
+    /// places: the teleport locations of the spawn-points scene (official:
+    /// E1285 3,844.562 s r198006 names SpawnPoints selector 2).
+    #[serde(default)]
+    pub spawn_points: Vec<Teleport>,
+}
+impl Teleport {
+    fn valid(&self) -> bool {
+        self.location.0 != 0
+            && self.location.1 <= 511
+            && !self.points.is_empty()
+            && self.points.len() <= crate::events::restart::MAX_LOCATIONS
+            && self.points.iter().all(|p| {
+                p.position
+                    .iter()
+                    .chain(p.basis.iter().flatten())
+                    .all(|n| n.is_finite())
+                    && nfs_world::replication::vehicle::Quaternion25::from_basis(p.basis).is_ok()
+            })
+    }
 }
 impl Catalog {
     pub fn mission(&self, objective: u64) -> Option<&Mission> {
@@ -161,6 +181,9 @@ impl Catalog {
                 return Err(bad("narrative mission identity"));
             }
         }
+        if self.spawn_points.len() > MAX_LOCATIONS || self.spawn_points.iter().any(|t| !t.valid()) {
+            return Err(bad("spawn point destination"));
+        }
         let mut ids = BTreeSet::new();
         for location in &self.locations {
             if location.intro.state == location.outro.state
@@ -172,20 +195,7 @@ impl Catalog {
             {
                 return Err(bad("narrative location shape"));
             }
-            if let Some(teleport) = &location.teleport
-                && (teleport.location.0 == 0
-                    || teleport.location.1 > 511
-                    || teleport.points.is_empty()
-                    || teleport.points.len() > crate::events::restart::MAX_LOCATIONS
-                    || teleport.points.iter().any(|p| {
-                        p.position
-                            .iter()
-                            .chain(p.basis.iter().flatten())
-                            .any(|n| !n.is_finite())
-                            || nfs_world::replication::vehicle::Quaternion25::from_basis(p.basis)
-                                .is_err()
-                    }))
-            {
+            if location.teleport.as_ref().is_some_and(|t| !t.valid()) {
                 return Err(bad("narrative location destination"));
             }
         }
@@ -538,6 +548,30 @@ impl AssetIndex {
                 cancel: cancel.clone(),
             });
             relays.push(relay);
+        }
+        // The spawn-points scene's teleport locations that link locators. One
+        // this reader cannot resolve is no destination.
+        let spawn_points = rules
+            .level
+            .rsplit_once('/')
+            .map(|(directory, _)| format!("{directory}/spawnpoints").to_lowercase())
+            .and_then(|name| scenes.roots.get(&name).cloned());
+        if let Some(root) = spawn_points {
+            for node in graph.read(root)? {
+                if node.object.class != "TeleportLocationEntityData"
+                    || graph.links(&node.site, 1_361_382_029)?.is_empty()
+                {
+                    continue;
+                }
+                match crate::events::restart::locators(&mut graph, &node.site) {
+                    Ok(points) => catalog.spawn_points.push(Teleport {
+                        points,
+                        location: scenes.endpoint(&mut graph, &node.site)?,
+                    }),
+                    Err(Error::Content(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
         }
         // Missions: every FMVSelector of the main progression.
         let branch = graph.read(Site::root(&progression.main))?;

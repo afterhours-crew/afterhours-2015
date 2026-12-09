@@ -69,6 +69,7 @@ fn catalog_validation_refuses_shapes_the_runtime_cannot_own() {
     let good = Catalog {
         locations: vec![location()],
         missions: vec![mission(5), mission(6)],
+        spawn_points: vec![],
     };
     good.validate().unwrap();
     assert_eq!(good.mission(6).map(|m| m.objective), Some(6));
@@ -161,6 +162,21 @@ fn installed_narrative_missions_resolve_to_their_official_locations_and_wire() {
         };
         assert_eq!(point.basis[1], [0., 1., 0.]);
     }
+    // The spawn-points scene's two teleport locations. Its serializers are
+    // noop, rpc, rpc_bool, rpc, rpc, ...: serializer 3 carries RPC selector 2,
+    // the destination E1285 names at 3,844.562 s r198006.
+    let spawn = crate::assets::scene_key("levels/genesis01/spawnpoints");
+    assert_eq!(
+        catalog
+            .spawn_points
+            .iter()
+            .map(|t| (t.location, t.points.len(), t.points[0].position))
+            .collect::<Vec<_>>(),
+        [
+            ((spawn, 3), 1, [855.3909, 102.064064, -544.4624]),
+            ((spawn, 4), 1, [965.21, 101.98035, -548.5083]),
+        ]
+    );
     // Official destination requests on NarrativeLocations (selector =
     // serializer - 1): Spike 562.486 s r27553 selector 7 (SpeedFMV01), MRO
     // 655.619 s r33387 selector 11 (StyleFMV02) and 1,821.291 s r94051

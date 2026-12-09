@@ -150,6 +150,7 @@ impl State {
             .locations
             .iter()
             .filter_map(|location| location.teleport.as_ref())
+            .chain(&catalog.spawn_points)
             .map(|teleport| {
                 (
                     Site {

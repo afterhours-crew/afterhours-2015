@@ -184,6 +184,7 @@ pub(crate) fn content_with(
     let catalog = Catalog {
         locations: vec![diner, location(5, 3)],
         missions,
+        spawn_points: vec![],
     };
     let movie = |m: &Mission| {
         crate::prologue::movies::Content::for_test(

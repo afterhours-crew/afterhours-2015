@@ -576,6 +576,7 @@ fn catalog_with_place() -> nfs_content::narrative::Catalog {
         // A location without a teleport location offers no destination.
         locations: vec![crate::narrative::tests::location(30, 5), with],
         missions: vec![],
+        spawn_points: vec![],
     }
 }
 
@@ -593,6 +594,25 @@ fn story_place_is_travelled_to_from_free_roam() {
         serializer: 20,
     };
     assert_eq!(places, [(place, [point(777.)].as_slice())]);
+    // The spawn-points scene's teleport locations follow the story places.
+    let mut with_spawn = catalog.clone();
+    with_spawn.spawn_points = vec![nfs_content::narrative::Teleport {
+        location: (909, 30),
+        points: vec![point(888.)],
+    }];
+    assert_eq!(
+        State::places(&with_spawn),
+        [
+            (place, [point(777.)].as_slice()),
+            (
+                Site {
+                    scene_key: 909,
+                    serializer: 30
+                },
+                [point(888.)].as_slice()
+            )
+        ]
+    );
     let choice = selection(&listener, &defs, p, UNSERVED_OFFSET);
     let mut without = State::default();
     assert!(
