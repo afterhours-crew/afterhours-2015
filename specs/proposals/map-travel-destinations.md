@@ -81,3 +81,146 @@ for the neighbouring selector was expected to refuse the frame
 the scene, so it is an unserved destination under `MAP-DEST-UNSERVED-003`: the frame is now
 accepted, no refusal is counted, and the earlier choice is kept as before. The other
 assertions of that test are unchanged.
+
+## 2. Story places are map destinations
+
+Reason: the official drivers reach every story video by map travel to its place, in free roam
+or as the garage departure choice. The server's destination list held event starts only.
+
+What is established:
+
+- OBSERVED - the destination request names the NarrativeLocations sublevel and the RPC
+  selector after the place's map-marker selector: spike-easy 562.486 row 27553 selector 7
+  (SpeedFMV01); mro-easy 655.619 row 33387 selector 11 (chosen in the garage; StyleFMV02) and
+  1821.291 row 94051 selector 15 (Crew02FMV); manu-easy 84.912 row 4156 (chosen in the garage)
+  and 365.912 row 18149, outlaw-medium-long 566.332 row 29757, selector 19 (the Diner). The
+  markers are selectors 10, 14 and 18 (mro-easy 436.744 row 21832, 1818.758 row 93917;
+  outlaw-medium-long 564.895 row 29676; taken from the round 21 trace review, these three
+  rows were not opened again).
+- READ - the installation: each of the six narrative location instances holds exactly one
+  `TeleportLocationEntityData`, at the serializer after its marker notification, linking one
+  upright `LocatorEntityData` (`crates/content/src/narrative.rs`, checked by
+  `installed_narrative_missions_resolve_to_their_official_locations_and_wire`). Serializer 8 is
+  the place of `speed_01_cin_noncomp`, 12 of `style_02_cin_noncomp`, 16 of
+  `crew_02_cin_noncomp`, 20 of `style_01_cin_noncomp` and `outlaw_01_cin_noncomp`; serializers
+  3 and 24 belong to the two instances whose intro is `narrativeintrosequence`. NarrativeLocations
+  publishes a selector on every serializer after the first, so serializer n is selector n - 1.
+- OBSERVED and READ together - the official host's teleport to the Speed place (spike-easy
+  565.329 row 27698, ParticipantStateMachine selector 76 method 2, references [state machine,
+  participant, the same car]) starts with x `c4cb776d`, y `42f7778d`, z `4516....`: the
+  position of that installed locator, (-1627.732, 123.7335, 2404.9692). The first 80 argument
+  bits are all the decode in hand prints; the rotation and speed bits were not compared.
+- INFERRED - the 165 argument bits of that teleport against the 205 of an event-start teleport
+  (spike-easy 611.659, 784.750) are the same layout: position 96 bits, rotation 1 + 3 x (2 or
+  25) bits, speed 32 bits, padded to a whole byte after the 51-bit route. A rotation about the
+  vertical axis has two zero components (158 bits, padded 165); a tilted start grid has none
+  (204, padded 205). The server's encoder (`crates/world/src/teleport.rs`) writes this layout.
+- OBSERVED - the host steps of a story-place travel and of an event-start travel are the same
+  steps in the same order (spike-easy 562.486 to 573.929 against 611.659 and 784.750): input
+  lock, loading screen and voice suppression created and the free-roam logic deleted; the
+  teleport of the same car; the client's acceptance and render report; fade in; free-roam
+  logic created again. No game mode is created.
+- OBSERVED - chosen in the garage (mro-easy 655.619 row 33387; departure call 655.719 row
+  33392): the host deletes the garage logic and creates the lock, loading screen and voice
+  suppression at 655.849 row 33398; the client accepts the teleport at 661.161 and reports
+  the render at 666.283; fade in 666.547; free-roam logic 667.656; the place's video trigger
+  follows at 671.049.
+
+    # Evidence [OBSERVED, READ]: as listed above.
+    @MAP-DEST-PLACE-001
+    Scenario Outline: Travelling to a story place from free roam brings the driver's car to the place
+      Given the driver is in free roam with their car
+      When the client chooses the map destination of <place> and confirms the travel
+      Then the server teleports the same car to the place's installed teleport locator, standing
+      And the host steps are those of a travel to an event start, in the same order
+      And no game mode is created
+
+      Examples:
+        | place                                  |
+        | the Speed video place (the pool hall)  |
+        | the Style 02 video place (the warehouse) |
+        | the Crew 02 video place (RiskyDevil)   |
+        | the Diner                              |
+
+    # Evidence [OBSERVED]: mro-easy 655.619 to 667.656; manu-easy 84.912 row 4156.
+    @MAP-DEST-PLACE-002
+    Scenario: Choosing a story place as the garage departure leaves the garage at the place
+      Given the driver is in the garage
+      When the client chooses the map destination of a story place and requests the departure
+      Then the car of the departure is placed at the place's installed teleport locator
+      And the driver arrives in free roam there
+
+    # Evidence [OBSERVED]: mro-easy, after the arrival of 667.656: the host sends the place
+    #   memberships (NarrativeLocations selectors 3, 8, 12, 16, 20, 24 method 0, 669.046 to
+    #   669.149 rows 34094 and 34100), the client reports the place's volume entered (selector 12
+    #   method 2, 669.193 row 34103), the trigger's prompt rows [4, 6] follow (670.348 row 34162),
+    #   the client accepts (event 1793430, 670.960 row 34194) and the style sequence is created
+    #   (671.049 row 34199). spike-easy: prompt 576.729 after the arrival of 573.929.
+    @MAP-DEST-PLACE-003
+    Scenario: Arriving at a story place by map travel offers its enabled video
+      Given a story video is enabled at a place
+      When the driver arrives at that place by map travel and the game reports the car inside the place's volume
+      Then the server offers the video prompt as it does for an arrival by road
+
+Tests: `crates/content/src/narrative/tests.rs` (the installed list, selectors and positions);
+`crates/server/src/net/players/destinations/tests.rs`
+(`story_place_is_travelled_to_from_free_roam`,
+`story_place_chosen_in_the_garage_is_the_departure_position`). `MAP-DEST-PLACE-003` has no
+test: no replay drives a story-place travel yet (the harness chooses two event starts only).
+
+Not established, for the live run: whether the map offers a place whose marker is off (the
+server serves all six at any time); a row-for-row comparison of our host steps with the
+official story-place travels, which needs a harness step that chooses a story place.
+
+## 3. The spawn-points scene's teleport locations
+
+OBSERVED - e1285 3844.562 row 198006: a destination request naming SpawnPoints selector 2,
+confirmed like every in-world travel (Alive entity 2 at 3844.620, departure call in the same
+datagram, teleport accepted 3848.619, render 3853.786). After it the client reports the
+SpawnPoints selector 0 volume entered at 3847.096 and left at 3859.720.
+
+READ - the installed spawn-points scene (serializers noop, rpc, rpc_bool, rpc, rpc, rpc, rpc)
+holds two `TeleportLocationEntityData`, each linking one locator: serializer 3, which carries
+selector 2, at (855.3909, 102.064064, -544.4624), and serializer 4 at (965.21, 101.98035,
+-548.5083). INFERRED - serializer 3 is the garage's own spawn point on the map: selector 0 of
+that scene is the garage-entry box (`crates/world/src/participants.rs`), which the client
+entered 2.5 s after choosing it. The host's teleport row of that travel was not opened.
+
+    # Evidence [OBSERVED, READ, INFERRED]: as above.
+    @MAP-DEST-SPAWN-001
+    Scenario: Travelling to the garage's spawn point on the map brings the driver's car there
+      Given the driver is in free roam with their car
+      When the client chooses the spawn-points destination and confirms the travel
+      Then the server teleports the same car to that location's installed locator
+      And the driver returns to free roam there
+
+Tests: `crates/content/src/narrative/tests.rs` (the two installed locations);
+`story_place_is_travelled_to_from_free_roam` (they join the list after the story places).
+
+## 4. Jump to Garage (not built; open)
+
+OBSERVED - the official garage entry from the map is one client message with no destination
+request and no state-machine call before it: "Reached" on the driver's
+`gameplay/alivestateplb`, entity 3, event 10474570 (spike-easy 2223.020 row 108999; mro-easy
+3219.051 row 167389; outlaw-medium-long 2790.905 row 156652; e1285 1463.053 row 74162,
+2347.158 row 121273, 3879.922 row 199681, 4513.893 row 228762, whose surroundings were not
+opened). The host answers in one row 0.13 s later (mro-easy 3219.183 row 167398) by creating
+the garage car, the input lock, the loading screen, voice suppression, the garage stats logic
+and `gameplay/waitingforgaragesequence`, and deleting the free-roam logic; the client answers
+the waiting sequence at 3228.722 and the customization screen follows at 3228.880.
+
+READ - the server begins a return only from the client's return request in the garage zone
+(`crates/world/src/participants.rs`, `return_route`) and uses the entity-3 signal only to
+confirm a return already pending (`crates/server/src/net/players/returning.rs`,
+`PendingReturn::confirm`). With none pending the message is not consumed as a return; the
+earlier player check saw the menu close to free roam (E971). The frame is not refused.
+
+Proposed rule, to be built with a replay step that sends the message from free roam:
+
+    # Evidence [OBSERVED]: as above; the waiting sequence is in the installed sequence catalog.
+    @GAR-JUMP-001
+    Scenario: Jump to Garage from the map enters the garage without driving to it
+      Given the driver is in free roam with their car, outside the garage zone
+      When the client reports the garage return signal with no return pending
+      Then the server begins the garage entry with the waiting sequence
+      And the driver reaches the customization screen with the active garage car
