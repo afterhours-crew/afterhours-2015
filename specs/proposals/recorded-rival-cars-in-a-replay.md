@@ -20,7 +20,8 @@ A decision was made on 2026-12-08 to give such data to the replay as recorded in
    - its racer is active with the recorded persona, outside the chosen racer count, and is neither retired nor handed back;
    - the car is created at the recorded creation position by the ordinary hand-over; a racer that was not active is activated there; a racer that was active continues from there; a car that racer already had is handed back first and the new one is created on the next world tick, because the recording's row is the creation of a car; when no road is near the recorded position, a racer the server already had stays as it was;
    - when a sample is supplied, the car's state on the server is that sample: it is written at every world tick, after the rival stage and before the scoring, event and pursuit stages read the car, over whatever the client reported for the car since the tick before. Nothing is sent for the write.
-4. When the car is no longer supplied (the recorded deletion row), the car is removed and nothing is created for the racer on that tick, so a cop's tail on it ends by the ordinary rule (its racer has no car). A racer the server activated for the car is retired once no chase preserves it. A racer the server already had is under the ordinary rules again from the next tick.
+4. When the car is no longer supplied (the recorded deletion row), the car is removed at the server's next rival advance and nothing is created for the racer on that tick, so a cop's tail on it ends by the ordinary rule (its racer has no car). A racer the server activated for the car is retired once no chase preserves it. A racer the server already had is under the ordinary rules again from the next tick.
+   What the build does today (server `b31537e5`, READ `crates/server/src/net/players/rivals.rs` `advance_rivals` and `advance_own_rivals`, `crates/server/src/net/players/traffic.rs` `ai_busy`): the rival advance does not run on a world tick on which the session has entries, sections or calls queued, content pending or a backlog above one, while the samples of rule 3 are written on every tick. So the removal waits for the first tick with nothing queued. Until then the car is still on the server, no sample is written to it, and a tail on it is not ended by this rule. OBSERVED (see Evidence): one tick for car 6799, six ticks for car 1213.
 5. The dispatch rules, the join rule and every pursuit rule are unchanged.
 6. The server itself counts, per supplied car: the roster racer, whether it activated or moved the racer, the racer's participant and car, the world ticks in which it wrote a supplied sample and the ticks in which it was given one and had no car to write to. The harness puts those counts in its report.
 7. A car whose actor words name no single installed racer holds nothing and is reported back as unknown.
@@ -49,11 +50,24 @@ A decision was made on 2026-12-08 to give such data to the replay as recorded in
       And the cop's tail is not released
       And the server counts one more written sample for the car
 
-    Scenario: The tail on a recorded car ends at its recorded deletion
+    Scenario: The tail on a recorded car ends at the first rival advance after its recorded deletion
       Given a car held for a recording and a cop tailing its racer
+      And nothing is queued for the session
       When the replay stops supplying the car and a world tick runs
       Then the car is removed and no car is created for the racer on that tick
       And the cop's tail is released because its racer has no car
+
+    Scenario: The removal of a recorded car waits while entries are queued for the session
+      Given a car held for a recording 100 m from a cop tailing its racer
+      And entries are queued for the session
+      When the replay stops supplying the car and a world tick runs
+      Then the car is still on the server and no sample is written to it
+      And the cop's tail is not released
+      When the queue is empty and a world tick runs
+      Then the car is removed and no car is created for the racer on that tick
+      And the cop's tail is released because its racer has no car
+
+The second of these two states what the build does today, not something the recording shows. No test covers it: the listener test `a_tail_on_a_recorded_car_lasts_to_its_recorded_deletion` empties the queued entries and the pending content before the advance that takes the deletion (READ `crates/server/src/net/players/rivals.rs`). The review of round 20 asked that the removal be applied on a waiting tick as the samples already are, with a test that leaves the queue in place; that is a code change for a later round, and if it is built rule 4 and these two scenarios become one again ("on the first world tick after the input drops the car").
 
     Scenario: A server that is played on has no recorded rival cars
       Given a server started from its own command line
@@ -75,4 +89,13 @@ RUN, server test `pursuit::tracker::chase_fixtures::drag_ep4_the_tail_on_car_679
 
 NOT OBSERVED: the official host's goal rows for officer 5147 after the tail (the decode loses host ghost sections after capture row 139888), so that the official host released the tail at row 143776 follows from the traced rule S4, not from a row. What the official host did with the racer after the deletion row is not read; the last client sample of 6799 (row 143774) has zero velocity after 95.8 m/s in the sample before.
 
+The official host took the recording client's samples as the car's state. OBSERVED for vehicle 1213: of its 109 host rows in the raw pose extract, 108 repeat an earlier client row of the same revision in all 13 pose fields (position, orientation, velocity, angular velocity), 86 to 131 ms after that client row in the capture; the 109th is the creation row 97125 (`cache/scratch/post-prologue/r20/review-rival/check_host1213b.py`, run again for this text). INFERRED for vehicle 6799: the extract has no host row of it, so the same is assumed by analogy with 1213.
+
+OBSERVED, the stage case `won-outlaw-01-stage` with the input forced on in a private case file (no committed case; runs `cache/scratch/post-prologue/lane-rival/r20/run7-on-head` and, with the same lines, `cache/scratch/post-prologue/r20/review-rival/run-stage-on`; `report.json` `script.recorded_rival_cars.handed` and `server.log`), when the tail on each car ended:
+
+- Vehicle 6799: the replay's poll at +1327.550 (world 1,434,150 ms) is the first without the car; the tail is released with `racer_at=None` at `now_ms=1434200` (+1327.600), one world tick later and 91 ms after the deletion row.
+- Vehicle 1213: the poll at +449.800 (world 556,400 ms) is the first without the car (deletion row +449.797). The log then has `cop stowed: outside every participant view cop=883` and that cop's entries leaving the queue (`Replication { ... remaining: 3 }`, then 2, then 1), and the tail is released with `racer_at=None` at `now_ms=556700` (+450.100): six world ticks after the poll's clock and 303 ms after the deletion row. The case's own fact for this car reads "12 passes after the release until the population dropped it" (1 pass for 6799). INFERRED from the code read under rule 4, not printed by the log: the queued entries are what the rival advance waited for.
+
 CONSTRUCTED, and labelled so in the input file and the report: the lifetime of a racer the server activates for a recorded car; the car's road placement, heading and speed between its creation row and its first sample (103 ms for 6799, 113 ms for 1213); a sample standing until the next one; the racer's return to the server's own rules one tick after the deletion.
+
+CONSTRUCTED as well, and not yet named in the input file's labels or the report's text: when a sample takes effect. The replay hands the newest client sample at the step clock and the server writes it as the car's state on its next world tick, with no delay. In the capture the host's row that repeats a sample of vehicle 1213 follows the client's row by 86 to 131 ms; when inside that span the official host applied it is not observed.

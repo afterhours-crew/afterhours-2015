@@ -28,14 +28,31 @@
 //!   [`super::population::Population::feed_recorded`] writes it at every
 //!   world tick (each run of the rival stage) and counts the ticks for
 //!   the replay's report ([`Holding::samples`]). The samples are the
-//!   recording client's own reports of the car, which the official host
-//!   took as the car's state.
-//! - At the recorded deletion row the car is removed, and nothing is
+//!   recording client's own reports of the car. That the official host
+//!   took them as the car's state is OBSERVED for drag ep4's car 1213
+//!   (108 of its 109 host rows in the raw pose extract repeat an earlier
+//!   client row of the same revision in all 13 pose fields; the 109th is
+//!   the creation row) and INFERRED for car 6799, of which the extract
+//!   has no host row. When a sample takes effect is CONSTRUCTED: the
+//!   newest one at the replay's step clock is written on the next world
+//!   tick with no delay, while in the capture the host's row follows the
+//!   client's row it repeats by 86 to 131 ms (car 1213).
+//! - When the input no longer names the car (the recorded deletion row),
+//!   the car is removed at the population's next advance, and nothing is
 //!   created for the racer on that tick: a cop's tail on it ends by the
-//!   dispatch's own rule (S4, the target has no car). What the official
-//!   host did with the racer after that row is not in the input; a racer
-//!   the population already had is under its own rules from the next tick
-//!   (CONSTRUCTED), one it activated for the car is retired.
+//!   dispatch's own rule (S4, the target has no car). That advance waits
+//!   while anything is queued for the session (`PlayerListener::ai_busy`),
+//!   and the samples above are not written for a car the input no longer
+//!   names: until the advance runs, the car is still there as its last
+//!   written sample or a later client report left it. OBSERVED in the
+//!   trial of Outlaw 01's final chase with this input (drag ep4): the
+//!   tail on car 6799 ends one world tick after the input drops the car;
+//!   the tail on car 1213 ends six world ticks after it, 303 ms after the
+//!   deletion row, with a stowed cop's entries queued in between. What
+//!   the official host did with the racer after that row is not in the
+//!   input; a racer the population already had is under its own rules
+//!   from the next tick (CONSTRUCTED), one it activated for the car is
+//!   retired.
 
 /// One roster racer's car that the recording's host holds at this moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
