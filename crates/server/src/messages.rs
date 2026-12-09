@@ -12,7 +12,10 @@
 //! messageRead (method 3) applies the reported read flag and gets no answer.
 //! Each manager has its own table, and each restores before its initiation
 //! (E912 32.336 s: s106 restores, s106 m1, s107 restore, s107 m1).
+mod assembly;
 pub mod chapters;
+
+pub use assembly::{POWER_INVITATIONS, RESULT_INVITATIONS, installed, unlock_senders};
 
 use crate::event_logic;
 use nfs_content::messages::{Catalog, LicensedMessage, Managers};
@@ -959,6 +962,8 @@ impl Content {
 mod chapter_list_copy_tests;
 #[cfg(test)]
 mod crew01_tests;
+#[cfg(test)]
+mod installed_assembly_tests;
 #[cfg(test)]
 mod installed_chapter_tests;
 #[cfg(test)]
