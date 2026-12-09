@@ -54,6 +54,10 @@ pub const EX_CHALLENGE_PROGRESS: u8 = 76;
 pub const MAX_CHALLENGE_PROGRESS_ENTRIES: usize = 1024;
 /// Entries one SpeedWall or recommendations sync message may carry (local bound).
 pub const MAX_SPEED_WALL_ENTRIES: usize = 4096;
+/// `RaceUINotificationServerMaintenanceMessage` (registry type key
+/// `0xb5c19472`, creator `0x145534460`): an official host's notice to its
+/// clients. Our server never sends it and rejects it from a client.
+pub const EX_MAINTENANCE_NOTICE: u8 = 25;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -542,7 +546,27 @@ pub fn collection_handles(bytes: &[u8]) -> Option<Vec<u16>> {
     Some(handles)
 }
 
-fn messages<'a>(r: &mut Reader<'a>) -> Result<Messages<'a>, Error> {
+/// One message inside a frame. The maintenance notice is read only in a host
+/// frame, so that a recorded official frame can be decoded past it; in a
+/// client frame it stays an unsupported shape.
+fn inline_message<'a>(
+    r: &mut Reader<'a>,
+    index: u8,
+    direction: Direction,
+) -> Result<Message<'a>, Error> {
+    if index == EX_MAINTENANCE_NOTICE && direction == Direction::FromHost {
+        // Paired reader `0x145535a30` / writer `0x145535a90`: three 32-bit
+        // words (object fields +0x48, +0x4c, +0x50) and nothing else. Kept
+        // opaque: the words' meanings are not traced.
+        return Ok(Message::Opaque {
+            index,
+            body: r.slice(96)?,
+        });
+    }
+    message(r, index)
+}
+
+fn messages<'a>(r: &mut Reader<'a>, direction: Direction) -> Result<Messages<'a>, Error> {
     let count = r.take(4)? as usize;
     let state = if r.take(1)? != 0 {
         Some(r.take(12)? as u16)
@@ -574,7 +598,7 @@ fn messages<'a>(r: &mut Reader<'a>) -> Result<Messages<'a>, Error> {
             if index >= REGISTRY_SIZE {
                 return Err(Error::Shape);
             }
-            group.messages.push(message(r, index)?);
+            group.messages.push(inline_message(r, index, direction)?);
             decoded += 1;
             if r.take(1)? == 0 {
                 break;
@@ -696,7 +720,7 @@ fn parse_inner(
                 frame.rest = r.pos;
             }
             MESSAGES => {
-                frame.messages = Some(messages(&mut r)?);
+                frame.messages = Some(messages(&mut r, direction)?);
                 frame.rest = r.pos;
             }
             MOVEMENT => frame.movement = Some(movement(&mut r, direction)?),
