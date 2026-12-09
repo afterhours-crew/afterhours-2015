@@ -729,3 +729,38 @@ fn served_destination_in_a_state_without_map_choice_keeps_the_frame() {
     assert_eq!(listener.selected_destinations.cursors, cursors);
     assert_eq!(listener.participants.stage(p), Some(Stage::Crashing));
 }
+
+// Proposal: MAP-DEST-PLACE-001. The session's destination list takes the
+// story places from the narrative content attached to its progression: the
+// choice arrives in a client frame and is kept for the travel.
+#[test]
+fn a_story_place_of_the_attached_narrative_is_chosen_through_the_session() {
+    let (mut listener, p, defs) = arrive_at_selected_destination();
+    listener.world_cars.insert(812, (p, true));
+    let content = crate::narrative::Content::new(catalog_with_place(), vec![]).unwrap();
+    listener.progression = Some(Arc::new(
+        crate::progression::Content::from_json(&crate::progression::tests::combined())
+            .unwrap()
+            .with_narrative(content)
+            .unwrap(),
+    ));
+    let refused = listener.refused;
+    let choice = selection(&listener, &defs, p, UNSERVED_OFFSET);
+    assert!(send(&mut listener, &[choice], 2));
+    assert_eq!(listener.refused, refused);
+    assert_eq!(listener.selected_destinations.unserved, 0);
+    assert_eq!(
+        listener
+            .selected_destinations
+            .street
+            .get(&p)
+            .map(|c| (c.site, c.destination)),
+        Some((
+            Site {
+                scene_key: 909,
+                serializer: 20
+            },
+            point(777.)
+        ))
+    );
+}

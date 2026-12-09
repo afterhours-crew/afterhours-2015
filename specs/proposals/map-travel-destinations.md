@@ -198,7 +198,9 @@ What is established:
 Tests: `crates/content/src/narrative/tests.rs` (the installed list, selectors and positions);
 `crates/server/src/net/players/destinations/tests.rs`
 (`story_place_is_travelled_to_from_free_roam`,
-`story_place_chosen_in_the_garage_is_the_departure_position`);
+`story_place_chosen_in_the_garage_is_the_departure_position`,
+`a_story_place_of_the_attached_narrative_is_chosen_through_the_session`: the choice in a
+client frame of a session whose progression carries the narrative content);
 `crates/server/src/net/players/events/tests/restart.rs`
 (`free_roam_travel_to_a_story_place_follows_the_official_host_steps`: the state-machine calls
 of the travel in the official order, with the teleport of the same car to the Speed locator). `MAP-DEST-PLACE-003` has no
