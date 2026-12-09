@@ -462,3 +462,201 @@ fn drag_ep2_wrong_way_follows_the_official_host_frames() {
     let (b, p) = wrong_way_on(&network, &ep.reports, &ticks, 0.0, window);
     eprintln!("our 50 ms ticks: begins {b:?} peak {p}");
 }
+
+/// Drag ep4 (mode 6328, created 1465.094 s): officer 5147's tail on the
+/// roaming rival's car 6799, on the official rows. The recording client
+/// asks for the tail at +1291.534 s (Cops selector 11 method 0
+/// `[5147, 6799]`; again at +1296.711 and +1310.101, and once for 6771 at
+/// +1304.703, none answered: the cop is in state 1), reports racer 401
+/// eleven times from +1298.002 s to +1306.006 s, and the official host
+/// never adds 5147 to racer 401's mode. The host deletes car 6799 in row
+/// 143776 (+1327.509 s).
+///
+/// With the car held and fed as the replay's RECORDED INPUT
+/// (`rival_content::recorded`: the recording client's 530 samples of the
+/// car, the research file `recorded-rival-cars-drag-ep4-escape.json`), the
+/// rules give the official outcome: the tail is granted once (S2), the car
+/// stays far inside S4's 800 m of the officer's own samples, every one of
+/// the eleven reports is refused because the racer is behind the cop (S3),
+/// the tail ends on the first 50 ms tick after the recorded deletion, and
+/// no report of 5147 follows, so nothing joins.
+///
+/// Without the input (won-outlaw-01-stage before, receipt run of round 19
+/// and lane rival's measurement of round 20): the server's own car of that
+/// racer stood at [-2542.89, 149.02, 3094.52]; S4 released the tail at
+/// 800.283 m (world 1,411.850 s) and the next report joined. The same
+/// rules on the same official rows give that too, which is the extra join
+/// and leave of that case (18 against 17).
+///
+/// Gated on the grounding poses and the research fixtures.
+// No approved or draft scenario: the rival car is a replay's RECORDED INPUT, which no client can reach; the rules it runs here are `pursuit::dispatch` S2 to S4 and the tracker's join.
+#[test]
+fn drag_ep4_the_tail_on_car_6799_lasts_to_its_recorded_deletion_and_joins_nothing() {
+    let (Some(poses), Some(fixtures)) = (poses_dir(), fixtures_dir()) else {
+        return;
+    };
+    const CREATED_MS: f64 = 1_465_094.;
+    let racer = episode(&poses, "drag-ep4").reports;
+    let cop = cop_reports(&poses, "drag-ep4", 5147);
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(fixtures.join(name)).unwrap()).unwrap()
+    };
+    let rivals = read("recorded-rival-cars-drag-ep4-escape.json");
+    let car = rivals["cars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["vehicle"] == 6799)
+        .unwrap();
+    let (car_created, car_deleted) = (
+        car["created_ms"].as_f64().unwrap(),
+        car["deleted_ms"].as_f64().unwrap(),
+    );
+    assert_eq!((car_created, car_deleted), (1_281_106., 1_327_509.));
+    let creation: [f32; 3] = std::array::from_fn(|i| car["position"][i].as_f64().unwrap() as f32);
+    let samples: Vec<(f64, [f32; 3])> = rivals["samples"]["6799"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let f = |i: usize| r[i].as_f64().unwrap();
+            (f(1), [f(2) as f32, f(3) as f32, f(4) as f32])
+        })
+        .collect();
+    assert_eq!(samples.len(), 530);
+    // Officer 5147's client calls: (ms from the mode's creation, selector,
+    // the second id).
+    let order = read("pursuit-order-drag-ep4-escape.json");
+    let calls: Vec<(f64, u64, u64)> = order["client_inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["kind"] == "cops_sublevel" && c["ids"][0] == 5147)
+        .map(|c| {
+            (
+                (c["t"].as_f64().unwrap() * 1000.).round(),
+                c["selector"].as_u64().unwrap(),
+                c["ids"][1].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let of = |selector: u64, id: u64| -> Vec<f64> {
+        calls
+            .iter()
+            .filter(|c| (c.1, c.2) == (selector, id))
+            .map(|c| c.0)
+            .collect()
+    };
+    assert_eq!(of(11, 6799), [1_291_534., 1_296_711., 1_310_101.]);
+    assert_eq!(of(11, 6771), [1_304_703.]);
+    assert_eq!(of(4, 401).len(), 11);
+    assert_eq!(
+        (of(4, 401)[0], of(4, 401)[10], calls.len()),
+        (1_298_002., 1_306_006., 15)
+    );
+
+    struct Outcome {
+        granted: Vec<f64>,
+        released: Option<f64>,
+        joined: Vec<f64>,
+        refused: usize,
+        // Least and greatest horizontal distance officer to car while the
+        // tail lasted.
+        range: (f32, f32),
+    }
+    // The world loop's order on 50 ms ticks: S4, then S3's refusing set,
+    // then the tick's client calls. `car_at`: where the server has the
+    // racer's car at that time from the mode's creation, `None` without.
+    let run = |car_at: &dyn Fn(f64) -> Option<[f32; 3]>| -> Outcome {
+        let mut dispatch = Dispatch::default();
+        dispatch.add(5147);
+        // Racer 401 is pursued throughout (mode 6328).
+        let mut t = Tracker::new(rules(), super::tests::road());
+        t.sighting(1_290.0, 9);
+        assert!(matches!(
+            t.offence(1_290.2, Action::Speeding, 0).as_slice(),
+            [Event::Start { .. }]
+        ));
+        let mut out = Outcome {
+            granted: Vec::new(),
+            released: None,
+            joined: Vec::new(),
+            refused: 0,
+            range: (f32::INFINITY, 0.),
+        };
+        let mut next = 0;
+        let mut ms = 1_291_000.;
+        while ms <= 1_330_000. {
+            let at = latest(&cop, CREATED_MS + ms).map(|i| cop[i]);
+            if dispatch.soft(5147)
+                && let (Some(at), Some(car)) = (at, car_at(ms))
+            {
+                let d = crate::pursuit::dispatch::horizontal(car, at.position);
+                out.range = (out.range.0.min(d), out.range.1.max(d));
+            }
+            if !dispatch
+                .release(|_| at.map(|c| c.position), |_| car_at(ms))
+                .is_empty()
+            {
+                out.released.get_or_insert(ms);
+            }
+            let behind = match (at, latest(&racer, CREATED_MS + ms).map(|i| racer[i])) {
+                (Some(c), Some(r)) => {
+                    let forward = orientation::basis_from_quaternion(c.quaternion).unwrap()[2];
+                    !facing(r.position, c.position, forward)
+                }
+                _ => false,
+            };
+            t.set_refusing(if dispatch.soft(5147) && behind {
+                BTreeSet::from([5147])
+            } else {
+                BTreeSet::new()
+            });
+            while next < calls.len() && calls[next].0 <= ms {
+                let (at, selector, id) = calls[next];
+                next += 1;
+                if selector == 11 {
+                    let racer = (id == 6799 && car_at(ms).is_some()).then_some(6799);
+                    if dispatch.request(5147, racer).is_some() {
+                        out.granted.push(at);
+                    }
+                } else if t.sighting(at / 1000., 5147) == [Event::Join(5147)] {
+                    out.joined.push(at);
+                } else {
+                    out.refused += 1;
+                }
+            }
+            ms += 50.;
+        }
+        out
+    };
+
+    // The recorded input: the car from its creation row to its deletion
+    // row, at the newest recorded sample (the creation position before the
+    // first one).
+    let fed = run(&|ms| {
+        (car_created..car_deleted).contains(&ms).then(|| {
+            samples
+                .iter()
+                .rfind(|s| s.0 <= ms)
+                .map_or(creation, |s| s.1)
+        })
+    });
+    assert_eq!(fed.granted, [1_291_534.]);
+    // 29.1 m to 186.2 m apart on the 50 ms ticks of the tail.
+    assert!(fed.range.0 > 29. && fed.range.1 < 187., "{:?}", fed.range);
+    assert_eq!((fed.refused, fed.joined), (11, vec![]));
+    // The first tick at or after the deletion row's +1327.509 s.
+    assert_eq!(fed.released, Some(1_327_550.));
+
+    // The server's own car of that racer, where the measurement run had
+    // it: S4 releases at 800.283 m on the tick at +1305.250 s (the run's
+    // own line: distance 800.283, world 1,411.850 s = the mode's creation
+    // at 106.600 s + 1,305.250 s), and the reports at +1305.208 s (taken on
+    // that tick, after the release) and +1306.006 s join.
+    let own = run(&|_| Some([-2542.8906, 149.02344, 3094.5156]));
+    assert_eq!(own.granted, [1_291_534.]);
+    assert_eq!(own.released, Some(1_305_250.));
+    assert!((own.range.1 - 800.283).abs() < 0.001, "{:?}", own.range);
+    assert_eq!((own.refused, own.joined), (9, vec![1_305_208., 1_306_006.]));
+}
