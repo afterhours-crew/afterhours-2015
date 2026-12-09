@@ -135,23 +135,16 @@ fn host(server: &ApiServer) -> String {
     server.url().trim_start_matches("http://").to_owned()
 }
 
-/// How long a test waits for an answer from an API on this computer's network
-/// address. A hang guard only: nothing asserts how fast the answer comes.
-/// Measured with the gate's test-step shape at load 120-175 (lane r23flaky,
-/// 9 December 2026): the client connected and sent its request within 0.6 s,
-/// but the API's handler ran 11.3 s after the connect, when the 10 s read
-/// timeout `exchange` uses had already expired.
+/// How long a test waits for the 403 answer of an API on this computer's
+/// network address, which had no read bound before: a hang guard only, nothing
+/// asserts how fast the answer comes. The settings request on that address keeps
+/// the 10 s bound of `exchange` (round 23 review: a longer bound was not shown
+/// to fix the observed failures, which the launcher binary running alone does).
 const NETWORK_ANSWER_BOUND: Duration = Duration::from_secs(120);
 
 /// Send raw request bytes; the status code and body of the answer.
 fn exchange(server: &ApiServer, request: &[u8]) -> (u16, String, String) {
-    exchange_within(server, request, Duration::from_secs(10))
-}
-
-/// Send raw request bytes, waiting at most `bound` for each read; the status
-/// code and body of the answer.
-fn exchange_within(server: &ApiServer, request: &[u8], bound: Duration) -> (u16, String, String) {
-    let answer = answer_within(&host(server), request, bound);
+    let answer = answer_within(&host(server), request, Duration::from_secs(10));
     let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
     let code = head
         .split(' ')
@@ -173,21 +166,11 @@ fn answer_within(address: &str, request: &[u8], bound: Duration) -> String {
 }
 
 fn request(server: &ApiServer, method: &str, path: &str) -> (u16, String, String) {
-    request_within(server, method, path, Duration::from_secs(10))
-}
-
-/// [`request`], waiting at most `bound` for each read of the answer.
-fn request_within(
-    server: &ApiServer,
-    method: &str,
-    path: &str,
-    bound: Duration,
-) -> (u16, String, String) {
     let text = format!(
         "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\n\r\n",
         host(server)
     );
-    exchange_within(server, text.as_bytes(), bound)
+    exchange(server, text.as_bytes())
 }
 
 fn error_message(body: &str) -> String {
@@ -1109,7 +1092,7 @@ fn an_api_answers_on_its_own_address_only() {
         ApiServer::start(control, Hub::new(), TOKEN.into(), SocketAddrV4::new(ip, 0)).unwrap();
     assert!(network.url().starts_with(&format!("http://{ip}:")));
     let address = network.url().trim_start_matches("http://").to_owned();
-    let (code, _, body) = request_within(&network, "GET", "/v1/settings", NETWORK_ANSWER_BOUND);
+    let (code, _, body) = request(&network, "GET", "/v1/settings");
     assert_eq!(code, 200, "{body}");
     // Its own address only: no loopback names.
     let port = network.address.port();
