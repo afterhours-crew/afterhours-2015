@@ -98,8 +98,6 @@ fn inactive() -> [Arc<crate::persistent::Loaded>; 2] {
         .map(|completed| Arc::new(crate::progression::tests::completed_view(completed)))
 }
 
-/// The ordinary contest, driven to its timer's end and won, finishes, pays
-/// its durable credit and completes no story objective.
 /// A save in which objective 30 is active: its intro objectives 10 and 20
 /// completed through the story policy, as the style01 tests do.
 fn active(progression: &crate::progression::Content) -> Arc<crate::persistent::Loaded> {
@@ -129,6 +127,8 @@ fn active(progression: &crate::progression::Content) -> Arc<crate::persistent::L
     )
 }
 
+/// The ordinary contest, driven to its timer's end and won, finishes, pays
+/// its durable credit and completes no story objective.
 // Spec: EVT-NAR-001 (partly: the ordinary finish of a drift contest whose story objective is inactive is recorded as an attempt; the story invitations are not read)
 #[test]
 fn the_ordinary_027_contest_with_its_story_rule_inactive_is_an_ordinary_attempt() {
@@ -203,4 +203,77 @@ fn the_027_story_variant_with_its_objective_inactive_is_still_refused() {
         .expect("the active story variant is accepted")
         .expect("thresholds present");
     assert_eq!(story.story.map(|s| s.objective), Some(30));
+}
+
+/// The guard on `event_logic::Content::played` (review of the round 22
+/// fix): every event the server lists as a story event is named as a story
+/// variant, so a listed story event is never classed as ordinary and its
+/// inactive rule never paid as an ordinary attempt.
+#[test]
+fn every_listed_story_event_is_named_as_a_story_variant() {
+    use crate::event_logic::request::{AMY_OPENING_SPRINTS, OPENING_STORY_EVENTS, story_variant};
+    for (id, _) in OPENING_STORY_EVENTS
+        .iter()
+        .chain(AMY_OPENING_SPRINTS.iter())
+    {
+        assert!(story_variant(id), "{id}");
+    }
+}
+
+/// An inactive rule that carries authored result messages sends none of
+/// them for an ordinary finish and refuses a story variant's; once its
+/// objective is active the ordinary finish sends them (CONSTRUCTED rule on
+/// the test catalog's objective 30, categories 71, one message for every
+/// position).
+#[test]
+fn an_ordinary_finish_sends_no_message_of_an_inactive_story_rule() {
+    use crate::progression::results::{POSITION_TAG, Played};
+    use nfs_content::progression::results::{Compare, Feedback, Requirement};
+    let content = crate::progression::Content::from_json(&crate::progression::tests::combined())
+        .unwrap()
+        .with_objective_results(vec![Completion {
+            objective: 30,
+            categories: BTreeSet::from([71]),
+            details: ("constructed".into(), 0),
+            enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
+            requirement: None,
+            feedback: vec![Feedback {
+                hash: 0x135,
+                manager: 4,
+                requirement: Requirement {
+                    tag: POSITION_TAG.into(),
+                    any: vec![(Compare::GreaterOrEqual, 1)],
+                },
+            }],
+        }])
+        .unwrap();
+    let categories = BTreeSet::from([71]);
+    for loaded in inactive() {
+        for position in 1..=4 {
+            assert_eq!(
+                content
+                    .played_result_feedback(Played::Ordinary, &categories, position, &loaded)
+                    .unwrap(),
+                vec![]
+            );
+            assert_eq!(
+                content
+                    .played_result_objective(Played::Ordinary, &categories, position, &loaded)
+                    .unwrap(),
+                None
+            );
+            assert!(
+                content
+                    .played_result_feedback(Played::Story, &categories, position, &loaded)
+                    .is_err()
+            );
+        }
+    }
+    let active = active(&content);
+    assert_eq!(
+        content
+            .played_result_feedback(Played::Ordinary, &categories, 1, &active)
+            .unwrap(),
+        vec![(0x135, 4)]
+    );
 }

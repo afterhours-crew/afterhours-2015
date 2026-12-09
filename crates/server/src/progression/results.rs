@@ -11,7 +11,8 @@ use nfs_content::progression::{conditions::Fact, results::Completion};
 pub const POSITION_TAG: &str = "gameplay/scoring/scoretags/positionscoretag";
 
 /// Which version of an event finished, as preparation knows it
-/// (`event_logic::Content::story_variant`). A story rule selects by
+/// (`event_logic::Content::played`, from `event_logic::request::story_variant`).
+/// A story rule selects by
 /// categories alone, and an ordinary event can carry every category of a
 /// story rule (installed: `driftcontest_027` holds those of
 /// `driftcontest_027_nar`'s `Obj01 Drift Contest`).
@@ -110,6 +111,8 @@ impl Content {
         position: i32,
         loaded: &Loaded,
     ) -> Result<Option<u64>, Failure> {
+        // The story-variant form: production calls `played_result_objective`
+        // with the version that finished.
         self.played_result_objective(Played::Story, categories, position, loaded)
     }
 
@@ -145,6 +148,8 @@ impl Content {
         position: i32,
         loaded: &Loaded,
     ) -> Result<Vec<(u32, usize)>, Failure> {
+        // The story-variant form: production calls `played_result_feedback`
+        // with the version that finished.
         self.played_result_feedback(Played::Story, categories, position, loaded)
     }
 
