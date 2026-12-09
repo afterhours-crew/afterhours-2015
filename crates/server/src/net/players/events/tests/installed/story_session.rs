@@ -31,7 +31,17 @@ use nfs_storage::{
 /// the result rules of every listed story event
 /// (`OPENING_STORY_EVENTS`), and the phone content the start assembles
 /// (`crate::messages::installed`, the same function `cli.rs` calls).
+///
+/// Built once per test process from the first installation a test holds
+/// and shared by every later test: it is read from the installation only,
+/// and every pooled installation is loaded from the same game directory.
 pub(super) fn installed_story(installed: &mut Installed) -> Arc<crate::progression::Content> {
+    static STORY: std::sync::OnceLock<Arc<crate::progression::Content>> =
+        std::sync::OnceLock::new();
+    STORY.get_or_init(|| build_story(installed)).clone()
+}
+
+fn build_story(installed: &mut Installed) -> Arc<crate::progression::Content> {
     let index = &mut installed.index;
     let messages = crate::messages::installed(index).unwrap();
     let mut delays = Vec::new();
