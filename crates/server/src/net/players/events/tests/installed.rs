@@ -330,13 +330,71 @@ fn drive_from_countdown(
 
 /// `drive_from_countdown` at a synthetic driving `speed` (m/s).
 fn drive_from_countdown_at(
+    h: Harness,
+    run: Run,
+    now: u64,
+    frame: Delivered,
+    resumed: &mut impl FnMut(&mut Harness, u64),
+    speed: f64,
+) -> Run {
+    let (mut h, mut run, mut now) = drive_to_report(h, run, now, frame, resumed, speed);
+    let id = h.content.event().game_mode_id.clone();
+    // A story result's completion is committed by the storage worker, which
+    // is not configured here: such a run ends at its result report.
+    if h.race().story.is_some() {
+        assert!(h.race().reporting_started, "{id}: result reporting");
+        return run;
+    }
+    assert!(h.race().awaiting_leave, "{id}: departure requested");
+    let leave = h.leave();
+    let gm = h.race().game_mode;
+    let left = step(&mut h, vec![leave], &mut run, &mut now);
+    assert!(left.deleted().contains(&gm), "{id}: game mode deleted");
+    assert!(
+        h.listener.event_state.entries[&h.participant]
+            .race
+            .is_none(),
+        "{id}: race released"
+    );
+    // Opponents are handed to the director at completion (authored
+    // GiveIndividualToDirectorAtCompletion), never more than the grid.
+    assert!(
+        h.listener.players.ai_count() <= run.opponents,
+        "{id}: opponents after departure"
+    );
+    // The official order of the human's state calls.
+    let order = [
+        (spawner(&h, h.content.intro_sequence()), 1),
+        (selector(&h, Gm::Countdown), 0),
+        (selector(&h, Gm::Countdown), 1),
+        (selector(&h, Gm::Waypoints), 0),
+        (selector(&h, Gm::Waypoints), 1),
+        (spawner(&h, names::OUTRO_SEQUENCE), 0),
+        (spawner(&h, names::OUTRO_SEQUENCE), 1),
+        (selector(&h, Gm::Final), 0),
+    ];
+    let mut cursor = run.calls.iter();
+    for wanted in order {
+        assert!(
+            cursor.any(|c| *c == wanted),
+            "{id}: {wanted:?} missing or out of order in {:?}",
+            run.calls
+        );
+    }
+    run
+}
+
+/// From the countdown frame to the credit's commit and the result report
+/// it releases: the harness (its listener holds the queued story requests
+/// and the session state the report changed), the run and the time.
+pub(super) fn drive_to_report(
     mut h: Harness,
     mut run: Run,
     mut now: u64,
     frame: Delivered,
     resumed: &mut impl FnMut(&mut Harness, u64),
     speed: f64,
-) -> Run {
+) -> (Harness, Run, u64) {
     let id = h.content.event().game_mode_id.clone();
     // Every family plays the countdown sequence, created stopping with the
     // human alone, and starts the route in the same frame (E1288).
@@ -493,49 +551,7 @@ fn drive_from_countdown_at(
         .iter()
         .map(|r| r.action.clone())
         .collect();
-    // A story result's completion is committed by the storage worker, which
-    // is not configured here: such a run ends at its result report.
-    if h.race().story.is_some() {
-        assert!(h.race().reporting_started, "{id}: result reporting");
-        return run;
-    }
-    assert!(h.race().awaiting_leave, "{id}: departure requested");
-    let leave = h.leave();
-    let gm = h.race().game_mode;
-    let left = step(&mut h, vec![leave], &mut run, &mut now);
-    assert!(left.deleted().contains(&gm), "{id}: game mode deleted");
-    assert!(
-        h.listener.event_state.entries[&h.participant]
-            .race
-            .is_none(),
-        "{id}: race released"
-    );
-    // Opponents are handed to the director at completion (authored
-    // GiveIndividualToDirectorAtCompletion), never more than the grid.
-    assert!(
-        h.listener.players.ai_count() <= run.opponents,
-        "{id}: opponents after departure"
-    );
-    // The official order of the human's state calls.
-    let order = [
-        (spawner(&h, h.content.intro_sequence()), 1),
-        (selector(&h, Gm::Countdown), 0),
-        (selector(&h, Gm::Countdown), 1),
-        (selector(&h, Gm::Waypoints), 0),
-        (selector(&h, Gm::Waypoints), 1),
-        (spawner(&h, names::OUTRO_SEQUENCE), 0),
-        (spawner(&h, names::OUTRO_SEQUENCE), 1),
-        (selector(&h, Gm::Final), 0),
-    ];
-    let mut cursor = run.calls.iter();
-    for wanted in order {
-        assert!(
-            cursor.any(|c| *c == wanted),
-            "{id}: {wanted:?} missing or out of order in {:?}",
-            run.calls
-        );
-    }
-    run
+    (h, run, now)
 }
 
 // Spec: AMY-RACE-001 (partly: drives installed sprint checkpoints through the server finish path; the client's position and waypoint display require the game)
@@ -748,6 +764,19 @@ pub(super) fn drive_drift(
     progression: Option<Arc<crate::progression::Content>>,
     persistent: Option<Arc<crate::persistent::Loaded>>,
 ) -> DriftRun {
+    drive_drift_to_report(world, content, scoring, scores, progression, persistent).1
+}
+
+/// `drive_drift`, keeping the harness: its listener holds the queued story
+/// requests and the session state the result report changed.
+pub(super) fn drive_drift_to_report(
+    world: &World,
+    content: Arc<event_logic::Content>,
+    scoring: Arc<crate::scoring::Content>,
+    scores: &DriftScores,
+    progression: Option<Arc<crate::progression::Content>>,
+    persistent: Option<Arc<crate::persistent::Loaded>>,
+) -> (Harness, DriftRun, u64) {
     let id = content.event().game_mode_id.clone();
     let mut h = harness(world, content);
     h.listener.scoring = Some(scoring.clone());
@@ -989,7 +1018,7 @@ pub(super) fn drive_drift(
         .map(|r| r.action.clone())
         .collect();
     drift.calls = run.calls;
-    drift
+    (h, drift, now)
 }
 
 /// The scoring content of a prepared batch on the installed free-roam base.
@@ -2836,9 +2865,12 @@ fn executes_evt_drf_002() {
 }
 
 mod crew01;
+mod crew01_session;
 mod ordinary_story_category;
 mod outlaw02_tail;
 mod speed01;
+mod speed01_session;
 mod speed_matching;
+mod story_session;
 mod style01;
 mod trial_position;

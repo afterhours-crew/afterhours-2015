@@ -253,4 +253,4 @@ impl super::State {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::net::players) mod tests;

@@ -53,11 +53,11 @@ fn vehicle_crossing(h: &Harness, vehicle: u16, checkpoint: usize, seconds: f64) 
 }
 
 /// A touge driven to racing with the given scores installed.
-struct Touge {
-    h: Harness,
-    run: Run,
-    now: u64,
-    members: Vec<(u16, u16)>,
+pub(super) struct Touge {
+    pub(super) h: Harness,
+    pub(super) run: Run,
+    pub(super) now: u64,
+    pub(super) members: Vec<(u16, u16)>,
     /// The game-mode calls and fires of every `cross_all` crossing.
     crossings: Vec<Sent>,
     /// The intro: the logics the mode's start frame created (in order), the
@@ -68,7 +68,7 @@ struct Touge {
     intro_ended: Vec<u16>,
 }
 
-fn race_touge(
+pub(super) fn race_touge(
     world: &World,
     content: Arc<event_logic::Content>,
     scoring: Arc<crate::scoring::Content>,
@@ -143,7 +143,7 @@ fn race_touge_with(
 
 impl Touge {
     /// Cross every checkpoint with `vehicle`; the last crossing's delivery.
-    fn cross_all(&mut self, vehicle: u16) -> Delivered {
+    pub(super) fn cross_all(&mut self, vehicle: u16) -> Delivered {
         let start = self.h.race().start.unwrap();
         let n = self.h.content.event().game_mode.checkpoints.len();
         let mut last = None;
@@ -157,7 +157,7 @@ impl Touge {
         last.unwrap()
     }
     /// Step to the holding timer's end; its delivery.
-    fn run_out_timer(&mut self) -> Delivered {
+    pub(super) fn run_out_timer(&mut self) -> Delivered {
         let due = self.h.race().holding.as_ref().unwrap().due_ms;
         assert!(self.now < due);
         self.now = due - 100;
@@ -399,7 +399,7 @@ fn assert_results_present(
     shown
 }
 
-fn touge_content(
+pub(super) fn touge_content(
     prepared: &event_logic::catalog::prepare::Prepared,
     id: &str,
 ) -> Arc<event_logic::Content> {

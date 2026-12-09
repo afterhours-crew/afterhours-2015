@@ -100,7 +100,7 @@ fn progression() -> Arc<crate::progression::Content> {
 
 /// The persistent tables the phone and REP readers need (as
 /// `chapter_tests` builds them).
-fn tables() -> Arc<crate::persistent::Catalog> {
+pub(in crate::net::players) fn tables() -> Arc<crate::persistent::Catalog> {
     let mut definition = crate::progression::tests::table_definition();
     for table in definition["tables"].as_array_mut().unwrap() {
         let columns: Vec<&str> = match table["name"].as_str().unwrap() {
