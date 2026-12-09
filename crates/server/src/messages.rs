@@ -928,4 +928,6 @@ impl Content {
 #[cfg(test)]
 mod installed_chapter_tests;
 #[cfg(test)]
+mod joined_list_tests;
+#[cfg(test)]
 mod tests;
