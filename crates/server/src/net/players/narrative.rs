@@ -123,7 +123,7 @@ pub(super) struct Frame<'a> {
 }
 
 impl PlayerListener {
-    fn narrative(&self) -> Option<crate::progression::Narrative> {
+    pub(super) fn narrative(&self) -> Option<crate::progression::Narrative> {
         self.progression.as_ref()?.narrative.clone()
     }
 

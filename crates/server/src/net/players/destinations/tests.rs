@@ -190,6 +190,7 @@ fn owned_selection_rejects_foreign_account_and_wrong_phase_without_mutation() {
         state
             .receive(
                 Some(&defs),
+                &[],
                 &listener.players,
                 &listener.participants,
                 listener.persona + 1,
@@ -202,6 +203,7 @@ fn owned_selection_rejects_foreign_account_and_wrong_phase_without_mutation() {
         state
             .receive(
                 Some(&defs),
+                &[],
                 &listener.players,
                 &Lifecycle::default(),
                 listener.persona,
@@ -559,4 +561,130 @@ fn impossible_destination_requests_are_still_refused() {
     assert!(!send(&mut listener, &[foreign], 2));
     assert_eq!(listener.refused, refused + 3);
     assert_eq!(listener.selected_destinations.unserved, 0);
+}
+
+fn story_place() -> nfs_content::narrative::Teleport {
+    nfs_content::narrative::Teleport {
+        location: (909, 20),
+        points: vec![point(777.)],
+    }
+}
+fn catalog_with_place() -> nfs_content::narrative::Catalog {
+    let mut with = crate::narrative::tests::location(40, 6);
+    with.teleport = Some(story_place());
+    nfs_content::narrative::Catalog {
+        // A location without a teleport location offers no destination.
+        locations: vec![crate::narrative::tests::location(30, 5), with],
+        missions: vec![],
+    }
+}
+
+// Proposal: MAP-DEST-PLACE-001. A story place of the narrative catalog is a
+// destination in free roam: the same choice, confirmation and STARTUP
+// request as an event start travel to its teleport location's point in the
+// racer's own car. Without the catalog the same request is not served.
+#[test]
+fn story_place_is_travelled_to_from_free_roam() {
+    let (listener, p, defs) = arrive_at_selected_destination();
+    let catalog = catalog_with_place();
+    let places = State::places(&catalog);
+    let place = Site {
+        scene_key: 909,
+        serializer: 20,
+    };
+    assert_eq!(places, [(place, [point(777.)].as_slice())]);
+    let choice = selection(&listener, &defs, p, UNSERVED_OFFSET);
+    let mut without = State::default();
+    assert!(
+        without
+            .receive(
+                Some(&defs),
+                &[],
+                &listener.players,
+                &listener.participants,
+                listener.persona,
+                0,
+                choice.span()
+            )
+            .unwrap()
+    );
+    assert_eq!((without.unserved, without.street.len()), (1, 0));
+    let mut state = State::default();
+    assert!(
+        state
+            .receive(
+                Some(&defs),
+                &places,
+                &listener.players,
+                &listener.participants,
+                listener.persona,
+                0,
+                choice.span()
+            )
+            .unwrap()
+    );
+    assert_eq!(state.unserved, 0);
+    let (scene, selector) = listener.players.objects().scene_endpoint(909, 97).unwrap();
+    let transition = request(scene, selector, 0, &[p], &[false; 7]);
+    assert!(
+        state
+            .request_street(
+                transition.span(),
+                &listener.players,
+                &listener.participants,
+                listener.persona
+            )
+            .unwrap()
+    );
+    let cars = BTreeMap::from([(812, (p, true))]);
+    let sent = state.ready(&BTreeSet::from([p]), &cars, |_| true);
+    assert!(
+        matches!(sent.as_slice(), [events::Input::MapTravel { participant, car: 812, site, destination }] if *participant == p && *site == place && *destination == point(777.))
+    );
+    // An event start of the list keeps its own points beside the places.
+    let event = selection(&listener, &defs, p, 0);
+    let mut state = State::default();
+    assert!(
+        state
+            .receive(
+                Some(&defs),
+                &places,
+                &listener.players,
+                &listener.participants,
+                listener.persona,
+                0,
+                event.span()
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        state.street.get(&p).map(|c| c.destination),
+        Some(point(123.))
+    );
+}
+
+// Proposal: MAP-DEST-PLACE-002. Chosen in the garage, the story place is the
+// position the departure's car is created at.
+#[test]
+fn story_place_chosen_in_the_garage_is_the_departure_position() {
+    let (listener, p, defs) = fixture();
+    let catalog = catalog_with_place();
+    let places = State::places(&catalog);
+    let choice = selection(&listener, &defs, p, UNSERVED_OFFSET);
+    let mut state = State::default();
+    assert!(
+        state
+            .receive(
+                Some(&defs),
+                &places,
+                &listener.players,
+                &listener.participants,
+                listener.persona,
+                0,
+                choice.span()
+            )
+            .unwrap()
+    );
+    assert_eq!(state.unserved, 0);
+    assert_eq!(state.position(p), Some(point(777.)));
 }

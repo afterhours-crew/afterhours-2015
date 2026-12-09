@@ -27,6 +27,7 @@
 use crate::{
     Error,
     assets::AssetIndex,
+    events::restart::Destination,
     graph::{
         Graph, Node, Site, Source, bad, bits32,
         scenes::{SceneLookup, scene_roots},
@@ -64,6 +65,20 @@ const LOCATION: &str = "gameplay/progression/narrativelocation";
 const MAX_LOCATIONS: usize = 16;
 const MAX_MISSIONS: usize = 64;
 
+/// A narrative location's map destination (official: the client names it
+/// with the RPC selector of this serializer, one after the marker's: Spike
+/// 562.486 s selector 7, MRO 655.619 s 11 and 1,821.291 s 15, Manu 365.912 s
+/// 19).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Teleport {
+    /// The location's `TeleportLocationEntityData`.
+    pub location: (u32, usize),
+    /// Its locators in authored order, with all parent transforms.
+    pub points: Vec<Destination>,
+}
+// Finite by `Catalog::validate`.
+impl Eq for Teleport {}
+
 /// One narrative location instance and its trigger logic.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Location {
@@ -80,6 +95,10 @@ pub struct Location {
     pub volume: (u32, usize),
     /// The location's `BoolPropertyClientNotification` (map marker enabled).
     pub notification: (u32, usize),
+    /// The location's map destination; none when the instance has no
+    /// teleport location.
+    #[serde(default)]
+    pub teleport: Option<Teleport>,
     pub intro: movies::Sequence,
     pub outro: movies::Sequence,
     /// The scripted spline goal the intro's `ScriptedSplineCommand` drives
@@ -152,6 +171,22 @@ impl Catalog {
                 || location.cancel.is_empty()
             {
                 return Err(bad("narrative location shape"));
+            }
+            if let Some(teleport) = &location.teleport
+                && (teleport.location.0 == 0
+                    || teleport.location.1 > 511
+                    || teleport.points.is_empty()
+                    || teleport.points.len() > crate::events::restart::MAX_LOCATIONS
+                    || teleport.points.iter().any(|p| {
+                        p.position
+                            .iter()
+                            .chain(p.basis.iter().flatten())
+                            .any(|n| !n.is_finite())
+                            || nfs_world::replication::vehicle::Quaternion25::from_basis(p.basis)
+                                .is_err()
+                    }))
+            {
+                return Err(bad("narrative location destination"));
             }
         }
         Ok(())
@@ -448,6 +483,21 @@ impl AssetIndex {
             let [notification] = notifications.as_slice() else {
                 return Err(bad("narrative location notification"));
             };
+            // The location's map destination: its one teleport location and
+            // the locators it links.
+            let teleports: Vec<&Node> = scene_nodes
+                .iter()
+                .filter(|n| {
+                    n.object.class == "TeleportLocationEntityData"
+                        && n.site.key.0 == LOCATION
+                        && instance(&n.site).ok().as_ref() == Some(&place)
+                })
+                .collect();
+            let teleport = match teleports.as_slice() {
+                [] => None,
+                [teleport] => Some(teleport.site.clone()),
+                _ => return Err(bad("narrative location teleport")),
+            };
             let identity = Identity::from(&spawner);
             let layout = layouts
                 .iter()
@@ -464,12 +514,20 @@ impl AssetIndex {
             let intro = sequence(intro)?;
             let outro = sequence(outro)?;
             let sub_id = scenes.embedded_bus(&mut graph, &spawner)?;
+            let teleport = match teleport {
+                Some(site) => Some(Teleport {
+                    points: crate::events::restart::locators(&mut graph, &site)?,
+                    location: scenes.endpoint(&mut graph, &site)?,
+                }),
+                None => None,
+            };
             catalog.locations.push(Location {
                 instance: place,
                 trigger: layout,
                 sub_id,
                 volume: scenes.endpoint(&mut graph, &volume)?,
                 notification: scenes.endpoint(&mut graph, &notification.site)?,
+                teleport,
                 intro,
                 outro,
                 spline: None,

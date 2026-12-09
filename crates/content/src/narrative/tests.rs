@@ -32,6 +32,7 @@ fn location() -> Location {
         sub_id: 6,
         volume: (9, 21),
         notification: (9, 19),
+        teleport: None,
         intro: sequence("intro", 55),
         outro: sequence("outro", 57),
         spline: None,
@@ -150,7 +151,57 @@ fn installed_narrative_missions_resolve_to_their_official_locations_and_wire() {
         // A location's four serializers: channel, marker notification,
         // teleport and volume set.
         assert_eq!(location.notification, (nl, location.volume.1 - 2));
+        // The map destination is the serializer after the marker's (the
+        // client's destination selector is the marker's selector + 1).
+        let teleport = location.teleport.as_ref().expect("teleport location");
+        assert_eq!(teleport.location, (nl, location.notification.1 + 1));
+        // One locator each, upright (a rotation about the vertical axis).
+        let [point] = teleport.points.as_slice() else {
+            panic!("{}: {:?}", location.intro.blueprint, teleport.points);
+        };
+        assert_eq!(point.basis[1], [0., 1., 0.]);
     }
+    // Official destination requests on NarrativeLocations (selector =
+    // serializer - 1): Spike 562.486 s r27553 selector 7 (SpeedFMV01), MRO
+    // 655.619 s r33387 selector 11 (StyleFMV02) and 1,821.291 s r94051
+    // selector 15 (Crew02FMV), Manu 365.912 s r18149 selector 19 (the Diner).
+    for (video, serializer) in [
+        ("speed_01_cin_noncomp", 8),
+        ("style_02_cin_noncomp", 12),
+        ("crew_02_cin_noncomp", 16),
+        ("style_01_cin_noncomp", 20),
+        ("outlaw_01_cin_noncomp", 20),
+    ] {
+        let place = &catalog.locations[by_video(video).location];
+        assert_eq!(
+            place.teleport.as_ref().map(|t| t.location),
+            Some((nl, serializer)),
+            "{video}"
+        );
+    }
+    // The official host's teleport to the Speed place (Spike 565.329 s
+    // r27698, state machine selector 76 method 2, 165 argument bits) begins
+    // with this locator's position: x c4cb776d, y 42f7778d, then z 4516....
+    let speed = catalog.locations[by_video("speed_01_cin_noncomp").location]
+        .teleport
+        .as_ref()
+        .unwrap()
+        .points[0];
+    assert_eq!(
+        (
+            speed.position[0].to_bits(),
+            speed.position[1].to_bits(),
+            speed.position[2].to_bits() >> 16
+        ),
+        (0xc4cb_776d, 0x42f7_778d, 0x4516)
+    );
+    // The Diner (Style 01, Outlaw 01).
+    let diner_point = catalog.locations[by_video("style_01_cin_noncomp").location]
+        .teleport
+        .as_ref()
+        .unwrap()
+        .points[0];
+    assert_eq!(diner_point.position, [3197.8594, 101.60214, 2145.7832]);
     let style = by_video("style_01_cin_noncomp");
     assert_eq!(style.objective, 2_805_556_753_615_123_311);
     assert_eq!(

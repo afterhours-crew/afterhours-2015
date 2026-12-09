@@ -2514,12 +2514,18 @@ impl Listener for PlayerListener {
         let mut equipment = self.equipment.clone();
         let mut garage_commands = self.garage_commands.clone();
         let delegated = self.delegated_ai(&players);
+        let story_places = self.narrative();
+        let places = story_places
+            .as_ref()
+            .map(|n| destinations::State::places(&n.0.catalog))
+            .unwrap_or_default();
         for body in rpcs {
             match selected_destinations.receive(
                 self.events
                     .as_ref()
                     .and_then(|c| c.availability())
                     .map(|c| c.teleports()),
+                &places,
                 &players,
                 &participants,
                 self.persona,

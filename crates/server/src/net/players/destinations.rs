@@ -143,9 +143,29 @@ impl State {
         self.selected.insert(participant, (site, destination));
         Ok(())
     }
+    /// The story places of the installed narrative catalog as destinations:
+    /// each location's teleport location and its points.
+    pub(super) fn places(catalog: &nfs_content::narrative::Catalog) -> Vec<(Site, &[Destination])> {
+        catalog
+            .locations
+            .iter()
+            .filter_map(|location| location.teleport.as_ref())
+            .map(|teleport| {
+                (
+                    Site {
+                        scene_key: teleport.location.0,
+                        serializer: teleport.location.1,
+                    },
+                    teleport.points.as_slice(),
+                )
+            })
+            .collect()
+    }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn receive(
         &mut self,
         definitions: Option<&Definitions>,
+        places: &[(Site, &[Destination])],
         players: &Players,
         participants: &Lifecycle,
         persona: u64,
@@ -168,12 +188,23 @@ impl State {
         if !players.owns_participant(HOST_SELECTOR as u8, persona, request.participant) {
             return Err(replication::Error::UnknownObject);
         }
-        let mut matches = definitions.locations.iter().filter(|(site, _)| {
-            world.scene_endpoint(site.scene_key, site.serializer)
-                == Some((request.scene, request.selector))
-        });
+        // Event starts first, then the story places that are not among them.
+        let mut matches = definitions
+            .locations
+            .iter()
+            .map(|(site, points)| (*site, points.as_slice()))
+            .chain(
+                places
+                    .iter()
+                    .filter(|(site, _)| !definitions.locations.contains_key(site))
+                    .copied(),
+            )
+            .filter(|(site, _)| {
+                world.scene_endpoint(site.scene_key, site.serializer)
+                    == Some((request.scene, request.selector))
+            });
         let stage = participants.stage(request.participant);
-        let Some((&site, points)) = matches.next() else {
+        let Some((site, points)) = matches.next() else {
             // Only a published RPC selector of a live scene is something the
             // client's map can name; anything else is no client choice.
             let Some(scene_key) = world.published_scene_rpc(request.scene, request.selector) else {

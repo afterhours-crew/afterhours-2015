@@ -76,6 +76,7 @@ pub(crate) fn location(base: usize, sub_id: u32) -> Location {
         sub_id,
         volume: (LOCATIONS, base + 3),
         notification: (LOCATIONS, base + 1),
+        teleport: None,
         intro: sequence(1),
         outro: sequence(3),
         spline: None,
