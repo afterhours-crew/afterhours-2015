@@ -11,6 +11,7 @@ use crate::{
 mod out_driving;
 mod reminders;
 mod result;
+mod result_latch;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {

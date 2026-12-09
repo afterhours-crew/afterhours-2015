@@ -99,6 +99,8 @@ fn joined_message_lists_equal_the_lists_before_the_chapter_split() {
         ["gameplay/progression/messages/build_01_pho_invitefmv_01"]
     );
     assert_eq!(OUT_DRIVING_COMPOSITE, BUILD01);
+    // No chapter selects a latched result message yet.
+    assert_eq!(RESULT_MESSAGES.to_vec(), Vec::<&str>::new());
     let selection = CHAPTER_SELECTION;
     assert_eq!(
         selection.gated.to_vec(),

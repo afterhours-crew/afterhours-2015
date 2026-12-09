@@ -987,13 +987,24 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                             .map(|name| (*name).to_owned())
                             .collect(),
                     )?;
+                    let latched: std::collections::BTreeSet<String> =
+                        nfs_server::messages::RESULT_MESSAGES
+                            .iter()
+                            .map(|name| (*name).to_owned())
+                            .collect();
+                    let latches = if latched.is_empty() {
+                        Vec::new()
+                    } else {
+                        index.result_latch_messages(&latched)?
+                    };
                     nfs_server::messages::Content::prepare(&mut index)?
                         .with_active(invitations)?
                         .with_power(vec![power])?
                         .with_result(vec![result])?
                         .with_unlocks(unlocks)?
                         .with_chapters(chapters)?
-                        .with_reminders(reminders)
+                        .with_reminders(reminders)?
+                        .with_result_latches(latches)
                 })();
                 // build01's FMV invitation and the composite video mission it
                 // enables, prepared together (E1288 story-save 5.7.4/5.7.5,

@@ -5,7 +5,8 @@
 //! The story lists, one file per mission chapter. Each chapter file holds
 //! that chapter's entries of every list the startup reads (`cli.rs`): the
 //! delay objectives the session runs, the held and gated ones, the messages
-//! each sender kind sends and the story events it prepares. `messages.rs`
+//! each sender kind sends (invitations, reminders, conditional senders,
+//! latched result messages) and the story events it prepares. `messages.rs`
 //! and `event_logic/request.rs` join the chapters, in the order of [`ALL`],
 //! into the lists their callers read; inside one chapter the order is the
 //! order written in its file.
@@ -57,6 +58,10 @@ pub struct Chapter {
     pub counts: &'static [&'static str],
     pub restricted: &'static [[&'static str; 2]],
     pub counters: &'static [[&'static str; 2]],
+    /// Latched result messages: a unique sender behind one Bool that the
+    /// event's reported result, or one filter's pass on it, sets
+    /// (`messages::RESULT_MESSAGES`).
+    pub result_messages: &'static [&'static str],
     /// Prepared story events with the objective each one's result reports to
     /// (`event_logic::request::OPENING_STORY_EVENTS`).
     pub story_events: &'static [(&'static str, u64)],
@@ -77,6 +82,7 @@ impl Chapter {
             counts: &[],
             restricted: &[],
             counters: &[],
+            result_messages: &[],
             story_events: &[],
         }
     }

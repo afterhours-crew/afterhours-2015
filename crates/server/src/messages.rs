@@ -134,6 +134,17 @@ pub const OUT_DRIVING: [&str; chapters::count!(out_driving)] = chapters::join!(o
 pub const OUT_DRIVING_COMPOSITE: &str = chapters::build01::CHAPTER.name;
 pub const ACTIVE_INVITATIONS: [&str; chapters::count!(invitations)] =
     chapters::join!(invitations, "");
+/// Latched result messages (`nfs_content::messages::result_latch`): a
+/// unique sender whose `SendMessage` is one Bool that its event's reported
+/// result, or one position filter's pass on it, sets true; sent with that
+/// result (`net::players::active_invitations::result_latch`). No chapter
+/// selects one yet. The installed senders with an official delivery (#409):
+/// `style_01_obj02_pho_feedback_01` (Manu Easy 860.487 s),
+/// `outlaw_02_obj02_msg_feedback_won_01` (MRO 3,041.280 s),
+/// `outlaw_02_obj05_msg_feedback_goodresult_highrep_01` (long 473.395 s)
+/// and `crew_01_obj05_pho_invite_retry_01` (MRO 1,334.855 s).
+pub const RESULT_MESSAGES: [&str; chapters::count!(result_messages)] =
+    chapters::join!(result_messages, "");
 const RESTORED: u32 = 0;
 const INITIATED: u32 = 1;
 const ADDED: u32 = 2;
@@ -184,6 +195,9 @@ pub struct Content {
     /// Unique invitations sent after their objective has been active while
     /// the participant drove for the authored span (`isoutdriving`).
     pub out_driving: Vec<nfs_content::messages::out_driving::OutDriving>,
+    /// Messages behind a latch a reported event result sets, each sent once
+    /// with that result.
+    pub result_latches: Vec<nfs_content::messages::result_latch::Latched>,
 }
 
 impl Content {
@@ -209,6 +223,7 @@ impl Content {
             chapters: Default::default(),
             reminders: vec![],
             out_driving: vec![],
+            result_latches: vec![],
         })
     }
     pub fn with_unrestored(mut self, hashes: std::collections::BTreeSet<u32>) -> Self {
@@ -365,6 +380,43 @@ impl Content {
                 part,
             },
         )?))
+    }
+    /// Latched result messages of durable, known messages on known
+    /// managers, once each; a filtered one compares the finishing position
+    /// with one value.
+    pub fn with_result_latches(
+        mut self,
+        latches: Vec<nfs_content::messages::result_latch::Latched>,
+    ) -> Result<Self, nfs_content::Error> {
+        let mut unique = std::collections::BTreeSet::new();
+        if latches.len() > 32 {
+            return Err(nfs_content::Error::Content("result latch bound".into()));
+        }
+        for latch in &latches {
+            if self.manager(latch.manager).is_none()
+                || !self
+                    .catalog
+                    .by_hash(latch.hash)
+                    .is_some_and(|m| m.persisted)
+                || !unique.insert((latch.manager, latch.hash))
+                || latch.categories.is_empty()
+                || latch.categories.len() > 128
+                || latch.requirement.as_ref().is_some_and(|r| {
+                    r.tag != crate::progression::results::POSITION_TAG || r.any.len() != 1
+                })
+                || latch.enabled.facts().any(|fact| {
+                    matches!(
+                        fact,
+                        nfs_content::progression::conditions::Fact::MessageRead { manager, .. }
+                            if self.manager(manager).is_none()
+                    )
+                })
+            {
+                return Err(nfs_content::Error::Content("invalid result latch".into()));
+            }
+        }
+        self.result_latches = latches;
+        Ok(self)
     }
     /// Out-driving senders of durable, known messages on known managers, once
     /// each, with a finite authored span.

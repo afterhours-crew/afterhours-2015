@@ -60,6 +60,7 @@ fn content() -> Content {
         chapters: Default::default(),
         reminders: vec![],
         out_driving: vec![],
+        result_latches: vec![],
     }
 }
 
@@ -308,4 +309,68 @@ fn executes_pho_box_002() {
         ],
         restored_messages_keep_their_read_flags_and_new_announcements_are_unread,
     );
+}
+
+/// A latched result message must be a durable installed message on a known
+/// manager, selected once, with its reporter's categories; a filtered one
+/// compares the finishing position with one value.
+#[test]
+fn result_latches_are_checked_against_the_installed_messages() {
+    use nfs_content::messages::result_latch::Latched;
+    use nfs_content::progression::{
+        conditions::{Condition, Fact},
+        results::{Compare, Requirement},
+    };
+    let latch = |hash: u32, manager: usize| Latched {
+        hash,
+        manager,
+        categories: std::collections::BTreeSet::from([91]),
+        details: ("constructed".into(), 0),
+        enabled: Condition::all(&[Fact::Active(7)]).unwrap(),
+        requirement: Some(Requirement {
+            tag: crate::progression::results::POSITION_TAG.into(),
+            any: vec![(Compare::GreaterOrEqual, 4)],
+        }),
+    };
+    let accepted = content()
+        .with_result_latches(vec![latch(REMINDER, 3), latch(PREORDER, 4)])
+        .unwrap();
+    assert_eq!(accepted.result_latches.len(), 2);
+    assert!(
+        content()
+            .with_result_latches(vec![])
+            .unwrap()
+            .result_latches
+            .is_empty()
+    );
+    // Unknown manager, message that is not installed, the same message twice.
+    assert!(
+        content()
+            .with_result_latches(vec![latch(REMINDER, 9)])
+            .is_err()
+    );
+    assert!(content().with_result_latches(vec![latch(5, 3)]).is_err());
+    assert!(
+        content()
+            .with_result_latches(vec![latch(REMINDER, 3), latch(REMINDER, 3)])
+            .is_err()
+    );
+    // No categories, another score, more than one comparison.
+    let mut bare = latch(REMINDER, 3);
+    bare.categories.clear();
+    assert!(content().with_result_latches(vec![bare]).is_err());
+    let mut other = latch(REMINDER, 3);
+    other.requirement.as_mut().unwrap().tag = "gameplay/scoring/scoretags/other".into();
+    assert!(content().with_result_latches(vec![other]).is_err());
+    let mut two = latch(REMINDER, 3);
+    two.requirement
+        .as_mut()
+        .unwrap()
+        .any
+        .push((Compare::Equal, 1));
+    assert!(content().with_result_latches(vec![two]).is_err());
+    // Any reported result: no filter.
+    let mut any = latch(REMINDER, 3);
+    any.requirement = None;
+    assert!(content().with_result_latches(vec![any]).is_ok());
 }

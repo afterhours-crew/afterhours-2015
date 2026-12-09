@@ -1428,6 +1428,7 @@ mod tests {
             chapters: Default::default(),
             reminders: vec![],
             out_driving: vec![],
+            result_latches: vec![],
         };
         Arc::new(
             crate::progression::Content::from_json(&crate::progression::tests::combined())

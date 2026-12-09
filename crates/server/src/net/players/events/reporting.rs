@@ -84,9 +84,17 @@ impl PlayerListener {
             self.persistent.as_deref(),
             race.finish.as_ref(),
         ) && let Some(messages) = &progression.messages
-            && let Ok(feedback) =
+            && let Ok(mut feedback) =
                 progression.result_feedback(&content.event().categories, finish.position, loaded)
         {
+            // The latches this reported result sets
+            // (`active_invitations::result_latch`).
+            feedback.extend(self.result_latch_messages(
+                progression,
+                &content.event().categories,
+                finish.position,
+                loaded,
+            ));
             let player_index = players
                 .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
                 .map(u32::from)
