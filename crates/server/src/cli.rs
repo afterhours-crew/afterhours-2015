@@ -1283,6 +1283,17 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     match messages {
                         Ok(messages) => {
                             if let Some(current) = progression.take() {
+                                // A latched result message must read only
+                                // state the story catalog holds.
+                                if current
+                                    .check_result_latches(&messages.result_latches)
+                                    .is_err()
+                                {
+                                    tracing::error!(
+                                        "a latched result message reads state outside the story catalog"
+                                    );
+                                    return Err(Failure::ProfileConfig);
+                                }
                                 tracing::info!(
                                     messages = messages.catalog.len(),
                                     "phone messages read from the installation"

@@ -31,22 +31,53 @@ impl Content {
                         .any(|q| q.tag != POSITION_TAG || q.any.is_empty() || q.any.len() > 8)
                     || r.feedback.len() > 8
                     || !r.enabled.facts().any(|f| f == Fact::Active(r.objective))
-                    || r.enabled.facts().any(|f| match f {
-                        Fact::Active(id) | Fact::Completed(id) => !all.contains(&id),
-                        Fact::PositiveInt(id) => !self
-                            .catalog
-                            .definition
-                            .branches()
-                            .values()
-                            .any(|b| b.ints().contains(&id)),
-                        Fact::MessageRead { .. } => false,
-                    })
+                    || r.enabled.facts().any(|f| self.unknown_fact(&all, f))
             })
         {
             return Err(Failure::ProfileConfig);
         }
         self.objective_results = rules;
         Ok(self)
+    }
+
+    /// Whether a reporter condition reads an objective or a chapter Int this
+    /// catalog does not hold.
+    fn unknown_fact(&self, objectives: &BTreeSet<u64>, fact: Fact) -> bool {
+        match fact {
+            Fact::Active(id) | Fact::Completed(id) => !objectives.contains(&id),
+            Fact::PositiveInt(id) => !self
+                .catalog
+                .definition
+                .branches()
+                .values()
+                .any(|b| b.ints().contains(&id)),
+            Fact::MessageRead { .. } => false,
+        }
+    }
+
+    /// Refuse, at load, latched result messages whose reporter condition
+    /// reads an objective or a chapter Int outside this catalog, as
+    /// `with_objective_results` does for its rules. The session reads the
+    /// facts of every latch before it chooses (`result_latch`), so one
+    /// unreadable fact would silence all of them with a warning only.
+    pub fn check_result_latches(
+        &self,
+        latches: &[nfs_content::messages::result_latch::Latched],
+    ) -> Result<(), Failure> {
+        let objectives: BTreeSet<_> = self
+            .catalog
+            .objective_ids(Branch::Main)
+            .into_iter()
+            .chain(self.catalog.objective_ids(Branch::Intro))
+            .collect();
+        if latches
+            .iter()
+            .flat_map(|latch| latch.enabled.facts())
+            .any(|fact| self.unknown_fact(&objectives, fact))
+        {
+            return Err(Failure::ProfileConfig);
+        }
+        Ok(())
     }
 
     /// Attribute an owned completed event using its exact authored categories
@@ -134,6 +165,43 @@ mod tests {
     use super::*;
     use crate::progression::tests::{combined, local, tables};
     use nfs_content::progression::conditions::Condition;
+    /// A latched result message is refused at load when its reporter
+    /// condition reads an objective or a chapter Int the catalog does not
+    /// hold (#409; the test catalog holds objectives 10, 20, 30 and Int 42).
+    #[test]
+    fn a_result_latch_reading_state_outside_the_catalog_is_refused_at_load() {
+        use nfs_content::messages::result_latch::Latched;
+        let content = Content::from_json(&combined()).unwrap();
+        let latch = |facts: &[Fact]| Latched {
+            hash: 1,
+            manager: 3,
+            categories: BTreeSet::from([91]),
+            details: ("constructed".into(), 0),
+            enabled: Condition::all(facts).unwrap(),
+            requirement: None,
+        };
+        assert!(content.check_result_latches(&[]).is_ok());
+        assert!(
+            content
+                .check_result_latches(&[
+                    latch(&[Fact::Active(30)]),
+                    latch(&[Fact::Completed(10), Fact::PositiveInt(42)]),
+                ])
+                .is_ok()
+        );
+        for unknown in [Fact::Active(31), Fact::Completed(31), Fact::PositiveInt(99)] {
+            assert!(
+                matches!(
+                    content.check_result_latches(&[
+                        latch(&[Fact::Active(30)]),
+                        latch(&[Fact::Active(30), unknown]),
+                    ]),
+                    Err(Failure::ProfileConfig)
+                ),
+                "{unknown:?}"
+            );
+        }
+    }
     #[test]
     fn integer_condition_reads_only_known_saved_values_and_preserves_sign() {
         let make = |id| {
