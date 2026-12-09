@@ -31,9 +31,19 @@ telemetry seconds since boot, about 19 s ahead of world time in that capture).
     #   531.529 s, and level 7 needs 119,090 REP (installed thresholds as quoted in the build
     #   briefs), so its total REP was above 100,000 at the result.
     #   RAN - story case `won-circuit-005-nar` (56,983 REP at the end of the case, below 100,000): Obj1
-    #   completes and the low-REP member is stored with it; server tests
-    #   `net::players::events::tests::installed::speed01` (the installed circuit driven to a win at
-    #   99,999 and 100,000 REP) and `messages::speed01_tests`.
+    #   completes and the low-REP member is stored with it; story case `won-circuit-005-nar-highrep`
+    #   (from `won-time-trial-020-nar`, 128,044 REP before the race): Obj1 completes and the high-REP
+    #   member, the one the official row shows, is stored with it; server tests
+    #   `net::players::events::tests::installed::speed01` (CONSTRUCTED: the session test moves the
+    #   installed completion rule and both won members' enable onto the test catalog's objective 30,
+    #   then drives a win at 99,999 and 100,000 REP) and `messages::speed01_tests`.
+    #   When the REP is read: the server chooses the member from the total REP after the race's own
+    #   REP credit has committed (RAN, server.log of the round 23 speed review run: 'owned reputation
+    #   credit committed ... total=46983' at 17:24:07.283, then 'won feedback chosen' at 17:24:07.642;
+    #   a later credit batch of the same event commits total=56983 at 17:24:15.917, after the choice).
+    #   No test asserts that order, and no official row shows whether the game compares the total
+    #   before or after the race's credit (INFERRED: CompareInt #88 fires on property change, so a
+    #   credit that crosses 100,000 would decide it).
     @SPD-THR-001
     Scenario Outline: Spike's feedback on a won circuit depends on the driver's REP
       Given Spike's circuit objective is active and his invitation is read
@@ -75,6 +85,9 @@ telemetry seconds since boot, about 19 s ahead of world time in that capture).
     #   OBSERVED - spike-easy 625.426 s: s13 m0, the invitation (s106 m2, flat 355), s26 m2;
     #   21.5 s after the video's completion (telemetry Obj02_Delay 644 s, 21 s after SpeedFMV01
     #   at 623 s).
+    #   Obj02 Delay is installed 20 s, observed 21.5 s world / 21 s telemetry; the 1.5 s is not
+    #   explained (live-run watch list). Ours runs exactly 20.000 s (won-speed-01-fmv01 rows 3969 to
+    #   4864, round 23 speed review run).
     #   RAN - story case `won-speed-01-fmv01`: Obj02 Delay completes, Obj2 is active and the
     #   invitation is stored.
     @SPD-THR-003
@@ -122,6 +135,15 @@ progression object; selectors and methods agree on it in every row below.
   traced here); the message's trailing bits `0100` officially, `0000` in ours (as for every
   announcement, round 22). The lost circuit (won-circuit-005-nar-lost row 16031) has the same
   first four calls and no message.
+  Round 23 case fixup (RAN, `won-circuit-005-nar-highrep`, lane `r23cases` run1, extract
+  `lane-r23cases/notes/our-speed-highrep-result.txt`): the high-REP member's announcement carries the
+  official flat 278 bits (`1000000000001000100010110000...`; tail `0000` against `0100`), in row
+  16733 at 351.600 s after s64 m1 `00000`, s54 m0, s25 m0 and s14 m2. The sub-level calls, s54 m1
+  and s5 m0 are sent by ours, but in other rows: row 16736 (351.650 s, +0.05 s) s103 m1, s102 m0,
+  s6 m1 and s48 m0 (37 bits, value 0 against the official 3), in another order than the official
+  s102 m0, s48 m0, s103 m1, s6 m1; row 16738 (351.700 s, +0.10 s) s54 m1 `00000` (official `11111`),
+  s5 m0, s0 m1 and the 37-bit block (value 0); and a lone s9 m1 row 0.05 s before (16731). So the
+  official single row is split over three of ours, as in the Crew 01 result rows.
 - `FMV01 Delay`. Official 552.127 s: s23 m0 `00000`, s25 m2 `00000`, 10.198 s after the result row.
   Ours row 16488, 361.650 s: the same two calls and arguments, 10.050 s after the result row.
 - Feedback read. Official: the client's read (s106 m3, flat 278) at 556.957 s; the video's trigger
@@ -131,11 +153,23 @@ progression object; selectors and methods agree on it in every row below.
 - Video end. Official 603.926 s: s6 m1 on sub-level 189, s26 m0 `00000`, s23 m2 `00000`, s55 m1
   `11111` and s56 m0 on sub-level 177. Ours row 3969, 91.050 s: s26 m0 `00000`, s23 m2 `00000`;
   the marker and sub-level 177 calls are not in that row (not compared further).
+  Round 23 case fixup (RAN, `won-speed-01-fmv01`, lane `r23cases` run rows1, extract
+  `lane-r23cases/notes/our-speed-video-end.txt`): ours sends them in neighbouring rows. s6 m1 on the
+  trigger's sub-level comes 0.05 s before (row 3967, 91.000 s); s55 m1 and s56 m0 on object 10 come
+  0.05 s after (row 3972, 91.100 s), and our s55 m1 carries `00000` where the official one carries
+  `11111` (participant 362). So the official single row is split over three of ours, and s55 m1's
+  argument differs.
 - Sprint invitation. Official 625.426 s: s13 m0 `00000`, the message (flat 355), s26 m2 `01000`,
   with s46 m3, s49 m0 and two driverdetails calls in the row. Ours row 4864, 111.050 s, 20.000 s
   after the video's completion row (official 21.5 s): s13 m0 `00000`, the message (flat 355),
   s26 m2 `00000`. Difference: the s26 m2 argument, `01000` officially, `00000` in ours, the same
   kind of difference the Style 01 rows show (`01100`, `01111`); what it means was not determined.
+  Round 23 case fixup (RAN, rows1, extract `lane-r23cases/notes/our-speed-invite.txt`): the other
+  calls of the official row are missing from ours: s46 m3 twice (on participants 64 and 2568), s49 m0,
+  and the driverdetails calls s2 m0 and s3 m0 on the Player (37 bits each). No s46 m3 and no
+  driverdetails call is in ours within 2 s of row 4864; our s49 m0 comes 0.15 s later (row 4871,
+  111.200 s) on its own period (109.000, 110.100, 111.200, 112.300 s), not in the invitation's
+  row.
 - Sprint result. Official 979.138 s: s66 m1 `11111` and s56 m0 on the race object, s147 m0, s95 m0,
   s148 m1 and s30 m1 on sub-level 222 (the sprint events' sub-level), s18 m0 `00000`, s13 m2
   `00000`, s56 m1 `11111`, s5 m0, s0 m1, s1 m1. Ours (won-sprint-001-nar row 16330, 346.400 s):
@@ -143,6 +177,30 @@ progression object; selectors and methods agree on it in every row below.
   the other official calls of that row are not in ours. No message in either row.
 - No world-channel `ChallengeProgress` message is in any of the official rows above (the
   timeline prints host message kinds; the nearest is at 642.729 s, outside them).
+
+- `Obj02 Delay` length: installed 20 s; observed 21.5 s world (603.926 to 625.426 s) and 21 s
+  telemetry (623 to 644 s); ours exactly 20.000 s (rows 3969 to 4864). The 1.5 s is not explained.
+
+## Live-run watch list
+
+Items a live run of this thread must look at (round 23 lane `speed` report, extended by the round 23
+case fixup):
+
+- The 5-bit arguments `11111` on the result rows' s64 m1 (circuit) and s66 m1 (sprint), on s54 m1
+  (circuit) and on s55 m1 at the video's end; `01000` on Obj02 Delay's completion (s26 m2); all
+  `00000` in ours.
+- The 37-bit scoring values (s48 m0 in the circuit's result: 3 officially, 0 in ours).
+- The missing s81 m0 and the result rows' marker calls; the split of each official result row and of
+  the video-end row over three of ours.
+- The sprint invitation row's s46 m3 (twice), s49 m0 and driverdetails s2 m0 / s3 m0, missing from
+  ours.
+- Obj02 Delay: 20 s installed and in ours, 21.5 s world / 21 s telemetry officially.
+- When the REP is read for Spike's won feedback: ours after the race's first credit commits (RAN);
+  whether the game compares before or after that credit is not recorded, which matters only for a
+  race whose credit crosses 100,000 (INFERRED).
+- Whether a lost Spike circuit offers anything (official: a lost member via
+  `ParticipantAgainstPersona`, then the video).
+- The `0100` tail of every phone announcement (`0000` in ours).
 
 ## Not built
 
