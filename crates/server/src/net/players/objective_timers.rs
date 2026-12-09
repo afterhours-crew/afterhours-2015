@@ -73,15 +73,22 @@ impl PlayerListener {
             return Ok(());
         }
         let definitions = progression.timer_definitions();
-        // The participant's stored REP level, which a level-gated delay's
-        // gate reads (`Content::timer_objective_at_level`).
-        let level = loaded
-            .stores()
-            .get(&(
-                nfs_services::persistent::key("RepValuesTable"),
-                nfs_services::persistent::key("RepLevel"),
-            ))
-            .copied();
+        // The participant's REP level, which a level-gated delay's gate reads
+        // (`Content::timer_objective_at_level`): projected from the committed
+        // score through the installed thresholds, as `stats::Current` does
+        // (READ services/src/stats.rs: "RepLevel is projected from its score
+        // ... never copied from a stale stored level"), never the stored
+        // `RepValuesTable.RepLevel` cell. No thresholds or no score: unknown.
+        let level = self
+            .logic
+            .as_deref()
+            .and_then(|logic| logic.reputation_thresholds())
+            .zip(nfs_services::reputation::Scores::load(loaded).ok())
+            .map(|(thresholds, scores)| {
+                thresholds
+                    .evaluate(scores)
+                    .get(nfs_services::reputation::Field::Level)
+            });
         let owners: Vec<_> = self
             .players
             .player_participants()

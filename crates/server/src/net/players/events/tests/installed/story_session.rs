@@ -41,10 +41,6 @@ pub(super) fn installed_story(installed: &mut Installed) -> Arc<crate::progressi
     STORY.get_or_init(|| build_story(installed)).clone()
 }
 
-fn names(list: &[&str]) -> BTreeSet<String> {
-    list.iter().map(|name| (*name).to_owned()).collect()
-}
-
 fn build_story(installed: &mut Installed) -> Arc<crate::progression::Content> {
     let index = &mut installed.index;
     let messages = crate::messages::installed(index).unwrap();
@@ -67,33 +63,19 @@ fn build_story(installed: &mut Installed) -> Arc<crate::progression::Content> {
                 .collect(),
         )
         .unwrap();
-    let progression = crate::progression::Content::load(&installed.generated.progression_content)
-        .unwrap()
-        .with_objective_delays(delays)
-        .unwrap()
-        .with_gated_delays(gated)
-        .unwrap()
-        .with_level_gated_delays(
-            index
-                .objective_level_gated_delays(
-                    &crate::messages::chapters::dragrace01::LEVEL_GATED_DELAYS
-                        .iter()
-                        .copied()
-                        .collect(),
-                )
-                .unwrap(),
-        )
-        .unwrap()
-        .with_guarded_invitations(
-            index
-                .context_guarded_messages(&names(
-                    crate::messages::chapters::dragrace01::GUARDED_INVITATIONS,
-                ))
-                .unwrap(),
-        )
-        .unwrap()
-        .with_objective_results(results)
-        .unwrap();
+    // dragrace01's lists and the attach chain: the functions `cli.rs` calls.
+    let (level_gated_delays, guarded_invitations) =
+        crate::progression::story_timers::dragrace01(index);
+    let progression = crate::progression::story_timers::StoryTimers {
+        objective_delays: delays,
+        gated_delays: gated,
+        level_gated_delays: level_gated_delays.unwrap(),
+        guarded_invitations: guarded_invitations.unwrap(),
+    }
+    .attach(crate::progression::Content::load(&installed.generated.progression_content).unwrap())
+    .unwrap()
+    .with_objective_results(results)
+    .unwrap();
     progression
         .check_result_latches(&messages.result_latches)
         .unwrap();

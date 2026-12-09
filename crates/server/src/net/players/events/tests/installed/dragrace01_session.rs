@@ -49,15 +49,53 @@ fn advice(story: &crate::progression::Content) -> u32 {
     plan.hash
 }
 
-/// A session listener on `loaded` with the installed story.
-fn session(
+/// The installed REP level thresholds (prepared `reputation-thresholds.json`).
+fn thresholds(installed: &Installed) -> nfs_services::reputation::Thresholds {
+    nfs_services::reputation::Thresholds::load(&installed.generated.reputation_thresholds).unwrap()
+}
+
+/// The REP level the installed thresholds give a total score of `rep`.
+fn level_of(thresholds: &nfs_services::reputation::Thresholds, rep: i32) -> i32 {
+    thresholds
+        .evaluate(nfs_services::reputation::Scores {
+            total: rep,
+            build: 0,
+            crew: 0,
+            outlaw: 0,
+            speed: 0,
+            style: 0,
+        })
+        .get(nfs_services::reputation::Field::Level)
+}
+
+/// A session listener on `loaded` with the installed story and the garage
+/// logic carrying the installed REP thresholds (the session projects the
+/// REP level from the score through them), and its participant.
+fn session_of(
     story: &Arc<crate::progression::Content>,
+    thresholds: &nfs_services::reputation::Thresholds,
     loaded: Arc<crate::persistent::Loaded>,
-) -> PlayerListener {
-    let (mut listener, _, _) = crate::net::players::prologue::tests::setup();
+) -> (PlayerListener, u16) {
+    let (mut listener, participant, _) = crate::net::players::prologue::tests::setup();
     listener.progression = Some(story.clone());
     listener.persistent = Some(loaded);
-    listener
+    listener.logic = Some(Arc::new(
+        crate::garage_logic::GarageLogic::from_json_with_reputation(
+            &crate::garage_logic::tests::presentation_json(),
+            Some(thresholds.clone()),
+        )
+        .unwrap(),
+    ));
+    (listener, participant)
+}
+
+/// [`session_of`] without its participant.
+fn session(
+    story: &Arc<crate::progression::Content>,
+    thresholds: &nfs_services::reputation::Thresholds,
+    loaded: Arc<crate::persistent::Loaded>,
+) -> PlayerListener {
+    session_of(story, thresholds, loaded).0
 }
 
 /// Whether `action` completes `objective`.
@@ -77,14 +115,23 @@ fn queued(listener: &PlayerListener, objective: u64) -> usize {
 }
 
 /// The installed `ThreadStartDelay` completes 1 s after the session sees it
-/// active at REP level 10 (210,098 REP, the installed level table's tenth
-/// row), once; at level 9 (210,097 REP) it never does.
+/// active at REP level 10, once; at level 9 it never does. The level is
+/// projected from the score through the installed thresholds (210,098 REP
+/// is the installed level table's tenth row), never read from the stored
+/// `RepLevel` cell: each save stores a stale level on the other side of the
+/// gate.
 #[test]
 fn the_installed_thread_start_delay_completes_one_second_after_rep_level_ten() {
     let Some(mut installed) = installed() else {
         return;
     };
     let story = installed_story(&mut installed);
+    let thresholds = thresholds(&installed);
+    let ten = thresholds.score_for_level(10).unwrap();
+    // READ: prepared reputation-thresholds.json, index 9.
+    assert_eq!(ten, 210_098);
+    assert_eq!(level_of(&thresholds, ten - 1), 9);
+    assert_eq!(level_of(&thresholds, ten), 10);
     assert_eq!(
         story
             .level_gated_delays
@@ -93,9 +140,11 @@ fn the_installed_thread_start_delay_completes_one_second_after_rep_level_ten() {
             .collect::<Vec<_>>(),
         [(THREAD_START_DELAY, 10, std::time::Duration::from_secs(1))]
     );
-    for (rep, level, expected) in [(210_097, 9, 0), (210_098, 10, 1)] {
+    // (score, stale stored level, completions): the score decides.
+    for (rep, stored, expected) in [(ten - 1, 10, 0), (ten, 9, 1)] {
+        let level = level_of(&thresholds, rep);
         let save = Save::new(&story, &[Fact::Active(THREAD_START_DELAY)], &[], rep);
-        save.set_rep_level(rep, level);
+        save.set_rep_level(rep, stored);
         let loaded = save.loaded();
         assert_eq!(
             objective_states(&story, &loaded, &[THREAD_START_DELAY, TRAVIS_INTRO_DELAY]),
@@ -104,7 +153,7 @@ fn the_installed_thread_start_delay_completes_one_second_after_rep_level_ten() {
                 (TRAVIS_INTRO_DELAY, false, false)
             ]
         );
-        let mut listener = session(&story, loaded);
+        let mut listener = session(&story, &thresholds, loaded);
         let start = listener.world_ms;
         for tick in [start, start + 500, start + 950] {
             listener.advance_objective_timers(tick).unwrap();
@@ -154,8 +203,9 @@ fn the_installed_travis_intro_delay_expiry_carries_the_advice_and_leaves_travis_
     };
     let story = installed_story(&mut installed);
     let hash = advice(&story);
+    let thresholds = thresholds(&installed);
     let save = Save::new(&story, &[Fact::Active(TRAVIS_INTRO_DELAY)], &[], 0);
-    let mut listener = session(&story, save.loaded());
+    let mut listener = session(&story, &thresholds, save.loaded());
     let start = listener.world_ms;
     for tick in [start, start + 60_000, start + 119_950] {
         listener.advance_objective_timers(tick).unwrap();
@@ -193,7 +243,7 @@ fn the_installed_travis_intro_delay_expiry_carries_the_advice_and_leaves_travis_
         .filter(|r| r.hash == hash)
         .count();
     assert_eq!(stored, 1);
-    let mut listener = session(&story, committed);
+    let mut listener = session(&story, &thresholds, committed);
     for tick in [start, start + 1_000, start + 600_000] {
         listener.advance_objective_timers(tick).unwrap();
         listener.advance_active_invitations(tick).unwrap();
@@ -221,9 +271,10 @@ fn an_active_travis_intro_without_the_advice_stored_sends_it_once() {
     };
     let story = installed_story(&mut installed);
     let hash = advice(&story);
+    let thresholds = thresholds(&installed);
     for (stored, expected) in [(vec![], 1), (vec![hash], 0)] {
         let save = Save::new(&story, &[Fact::Active(TRAVIS_INTRO)], &stored, 0);
-        let mut listener = session(&story, save.loaded());
+        let mut listener = session(&story, &thresholds, save.loaded());
         let start = listener.world_ms;
         for tick in [start, start + 50, start + 10_000] {
             listener.advance_active_invitations(tick).unwrap();
@@ -292,4 +343,23 @@ fn an_ordinary_drag_race_holds_the_advice_category_and_a_time_trial_does_not() {
             "{id}"
         );
     }
+}
+
+/// The start's attach chain (`progression::story_timers`, which `cli.rs`
+/// calls and `installed_story` builds with) links dragrace01's installed
+/// level-gated delay and its guarded advice sender: each equals the list
+/// read again from the installation on its own, and neither is empty, so
+/// dropping either link of `StoryTimers::attach` fails here.
+#[test]
+fn the_start_attach_links_the_level_gated_delay_and_the_guarded_advice() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let story = installed_story(&mut installed);
+    let (level_gated, guarded) = crate::progression::story_timers::dragrace01(&mut installed.index);
+    let (level_gated, guarded) = (level_gated.unwrap(), guarded.unwrap());
+    assert_eq!(level_gated.len(), 1);
+    assert_eq!(guarded.len(), 1);
+    assert_eq!(story.level_gated_delays, level_gated);
+    assert_eq!(story.guarded_invitations, guarded);
 }

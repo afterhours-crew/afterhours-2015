@@ -19,6 +19,7 @@ pub mod conditions;
 pub mod entities;
 pub mod pursuits;
 pub mod results;
+pub mod story_timers;
 pub mod synced_bools;
 pub mod timers;
 fn parse_error(e: data::ParseError) -> Failure {
@@ -448,17 +449,18 @@ impl Content {
     ) -> Option<Objective> {
         self.timer_objective_at_level(id, None, objective)
     }
-    /// [`Self::timer_objective`] with the participant's stored REP level: a
+    /// [`Self::timer_objective`] with the participant's REP level: a
     /// level-gated delay's objective counts as active only while `level` is
     /// at least its gate (installed dragrace01 CompareInt #7, on the
     /// activation edge and on every level change); an unknown level keeps
-    /// it inactive. INFERRED: the level is the stored
-    /// `RepValuesTable.RepLevel` of the committed generation, so the delay
-    /// starts on the tick that generation is seen; officially it started
-    /// with the level calculation call (spike-easy 1,581.581 s, completion
-    /// call 1,582.541 s). A save restored at level 10 or more with the
-    /// objective active runs the delay from its first tick (READ
-    /// `net/players/objective_timers.rs`; untraced in the game).
+    /// it inactive. The session passes the level projected from the
+    /// committed score through the installed thresholds
+    /// (`net/players/objective_timers.rs`), so the delay starts on the tick
+    /// that generation is seen, or at a confirmed event result's origin;
+    /// officially the level call carrying 10 came at spike-easy 1,581.581 s
+    /// and the completion 0.960 s later. INFERRED (lesson j): a save
+    /// restored at level 10 or more with the objective active runs the
+    /// delay from its first tick (untraced in the game).
     pub(crate) fn timer_objective_at_level(
         &self,
         id: u64,

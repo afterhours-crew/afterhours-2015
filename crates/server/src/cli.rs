@@ -1006,20 +1006,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 );
                 // dragrace01 (#409 gap 22): the REP-level timer and the
                 // context-guarded advice message.
-                let travis = {
-                    use nfs_server::messages::chapters::dragrace01 as travis;
-                    (
-                        index.objective_level_gated_delays(
-                            &travis::LEVEL_GATED_DELAYS.iter().copied().collect(),
-                        ),
-                        index.context_guarded_messages(
-                            &travis::GUARDED_INVITATIONS
-                                .iter()
-                                .map(|name| (*name).to_owned())
-                                .collect(),
-                        ),
-                    )
-                };
+                let travis = nfs_server::progression::story_timers::dragrace01(&mut index);
                 let (narrative_events, result_objectives) =
                     nfs_server::event_logic::request::OPENING_STORY_EVENTS
                         .into_iter()
@@ -1171,13 +1158,14 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                             "authored main story timers prepared"
                         );
                         progression = Some(Arc::new(
-                            (*current)
-                                .clone()
-                                .with_objective_delays(objective_delays)?
-                                .with_gated_delays(gated_delays)?
-                                .with_level_gated_delays(level_gated_delays)?
-                                .with_guarded_invitations(guarded_invitations)?
-                                .with_objective_results(objective_results)?,
+                            nfs_server::progression::story_timers::StoryTimers {
+                                objective_delays,
+                                gated_delays,
+                                level_gated_delays,
+                                guarded_invitations,
+                            }
+                            .attach((*current).clone())?
+                            .with_objective_results(objective_results)?,
                         ));
                     }
                     match pursuit_completions {
