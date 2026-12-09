@@ -346,3 +346,209 @@ fn field_in(m: &mut Memory, asset: &str, node: usize, name: &str, value: Value) 
         .unwrap()
         .1 = value;
 }
+
+/// One ScoreResultFilter wired straight to the objective's Complete, reading
+/// the reporter's result link (installed outlaw02 #62 -> #75 -> `EVENT:
+/// Obj05 Drift trial`; crew01 #58 -> #69 -> `Obj05 Touge`).
+fn direct_filter_fixture(operation: &str, score: i32) -> Memory {
+    let mut m = fixture();
+    field(
+        &mut m,
+        0,
+        "EventConnections",
+        Value::Array(vec![event(
+            8,
+            PASSED,
+            1,
+            COMPLETE,
+            "EventConnectionTargetType_Server",
+        )]),
+    );
+    field(
+        &mut m,
+        0,
+        "LinkConnections",
+        Value::Array(vec![
+            edge(local(1), STABLE, local(2), 0),
+            edge(local(3), DETAILS, local(4), 0),
+            edge(local(3), MANAGER, local(6), 0),
+            edge(local(3), PARTICIPANT, local(7), 0),
+            edge(local(3), RESULT, local(8), 0),
+        ]),
+    );
+    m.put(
+        "a",
+        8,
+        "ScoreResultFilterEntityData",
+        &[
+            (
+                "CompareOperation",
+                Value::Enum {
+                    value: 0,
+                    name: Some(operation.into()),
+                },
+            ),
+            ("Score", Value::Int32(score)),
+            ("ScoreId", crate::graph::tests::ptr("t", 0)),
+        ],
+    );
+    m.put("t", 0, "ScoreTag", &[]);
+    m
+}
+
+/// The installed shapes: position == 1 (outlaw02 #75), position <= 3
+/// (crew01 #69, speed01 #194) and position >= 4 (crew01 #71's comparison).
+/// Official: completions on a win and none on a 5th place.
+#[test]
+fn a_filter_wired_straight_to_complete_keeps_its_one_comparison() {
+    for (operation, score, compare, pass, fail) in [
+        ("CompareOp_Equal", 1, Compare::Equal, vec![1], vec![2, 3, 5]),
+        (
+            "CompareOp_LessOrEqual",
+            3,
+            Compare::LessOrEqual,
+            vec![1, 2, 3],
+            vec![4, 5],
+        ),
+        (
+            "CompareOp_GreaterOrEqual",
+            4,
+            Compare::GreaterOrEqual,
+            vec![4, 5],
+            vec![1, 2, 3],
+        ),
+    ] {
+        let mut m = direct_filter_fixture(operation, score);
+        let rules = program(&mut m, BTreeSet::from([101])).unwrap();
+        let [rule] = rules.as_slice() else {
+            panic!("one rule")
+        };
+        assert_eq!(rule.objective, 101);
+        assert_eq!(rule.categories, BTreeSet::from([91]));
+        assert_eq!(
+            rule.enabled.facts().collect::<Vec<_>>(),
+            [Fact::Active(101)]
+        );
+        assert!(rule.feedback.is_empty());
+        let requirement = rule.requirement.as_ref().expect(operation);
+        assert_eq!(requirement.tag, "t");
+        assert_eq!(requirement.any, [(compare, score)]);
+        for position in pass {
+            assert!(requirement.accepts(position), "{operation} {position}");
+        }
+        for position in fail {
+            assert!(!requirement.accepts(position), "{operation} {position}");
+        }
+    }
+}
+
+#[test]
+fn unsupported_direct_filter_wiring_is_refused() {
+    let selected = BTreeSet::from([101]);
+    // An unknown comparison.
+    let mut m = direct_filter_fixture("CompareOp_Between", 1);
+    assert!(program(&mut m, selected.clone()).is_err());
+    // A filter that reads no reporter's result link.
+    let mut m = direct_filter_fixture("CompareOp_Equal", 1);
+    field(
+        &mut m,
+        0,
+        "LinkConnections",
+        Value::Array(vec![
+            edge(local(1), STABLE, local(2), 0),
+            edge(local(3), DETAILS, local(4), 0),
+            edge(local(3), MANAGER, local(6), 0),
+            edge(local(3), PARTICIPANT, local(7), 0),
+        ]),
+    );
+    assert!(program(&mut m, selected.clone()).is_err());
+    // The reporter's own policy still applies behind the filter.
+    let mut m = direct_filter_fixture("CompareOp_Equal", 1);
+    field(&mut m, 3, "MatchAnyCategory", Value::Bool(true));
+    assert!(program(&mut m, selected.clone()).is_err());
+    // Another event of the filter is not its pass.
+    let mut m = direct_filter_fixture("CompareOp_Equal", 1);
+    field(
+        &mut m,
+        0,
+        "EventConnections",
+        Value::Array(vec![event(
+            8,
+            PASSED + 1,
+            1,
+            COMPLETE,
+            "EventConnectionTargetType_Server",
+        )]),
+    );
+    assert!(program(&mut m, selected).is_err());
+}
+
+/// The installed direct result filters (#409): outlaw02 `EVENT: Obj05 Drift
+/// trial` (#66) completes through filter #75 (position == 1), crew01 `Obj05
+/// Touge` (#68) through #69 (position <= 3) and speed01 `Obj6` (#179)
+/// through #194 (position <= 3); speed01 `Obj2` (#187) keeps its direct
+/// reporter #173 (any reported result). Official: the drift trial and the
+/// touge complete on a win (long telemetry 481 s, MRO 1,808 s) and the touge
+/// does not on a 5th place of 5 (MRO 1,338 s).
+#[test]
+fn installed_direct_result_filters_resolve() {
+    use crate::Options;
+    const POSITION: &str = "gameplay/scoring/scoretags/positionscoretag";
+    const OUTLAW02_DRIFT_TRIAL: u64 = 2_866_680_567_972_885_865;
+    const CREW01_TOUGE: u64 = 2_675_938_798_991_808_773;
+    const SPEED01_OBJ6: u64 = 2_496_017_856_599_897_237;
+    const SPEED01_OBJ2: u64 = 2_710_825_135_862_089_248;
+    let Some(dir) = crate::installed_fixture::game_dir() else {
+        return;
+    };
+    let mut index = AssetIndex::open(std::path::Path::new(&dir), &Options::default()).unwrap();
+    let rules = index
+        .objective_results(&BTreeSet::from([
+            OUTLAW02_DRIFT_TRIAL,
+            CREW01_TOUGE,
+            SPEED01_OBJ6,
+            SPEED01_OBJ2,
+        ]))
+        .unwrap();
+    let rule = |objective: u64| rules.iter().find(|r| r.objective == objective).unwrap();
+    for (objective, compare, pass, fail) in [
+        (
+            OUTLAW02_DRIFT_TRIAL,
+            (Compare::Equal, 1),
+            vec![1],
+            vec![2, 5],
+        ),
+        (
+            CREW01_TOUGE,
+            (Compare::LessOrEqual, 3),
+            vec![1, 2, 3],
+            vec![4, 5],
+        ),
+        (
+            SPEED01_OBJ6,
+            (Compare::LessOrEqual, 3),
+            vec![1, 2, 3],
+            vec![4, 5],
+        ),
+    ] {
+        let rule = rule(objective);
+        let requirement = rule.requirement.as_ref().expect("a filtered completion");
+        assert_eq!(requirement.tag, POSITION, "{objective}");
+        assert_eq!(requirement.any, [compare], "{objective}");
+        for position in pass {
+            assert!(requirement.accepts(position), "{objective} {position}");
+        }
+        for position in fail {
+            assert!(!requirement.accepts(position), "{objective} {position}");
+        }
+        // The reporter is enabled only while its objective is active, and
+        // carries the chapter's one event category.
+        assert!(rule.enabled.facts().any(|f| f == Fact::Active(objective)));
+        assert!(!rule.categories.is_empty(), "{objective}");
+        assert!(rule.feedback.is_empty(), "{objective}");
+    }
+    // Any reported result completes speed01 Obj2.
+    assert!(rule(SPEED01_OBJ2).requirement.is_none());
+    let categories: BTreeSet<_> = rules.iter().map(|r| r.categories.clone()).collect();
+    assert_eq!(categories.len(), 4, "each objective has its own category");
+}

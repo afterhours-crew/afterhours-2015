@@ -36,7 +36,8 @@ pub struct Completion {
     pub details: Identity,
     pub enabled: Condition,
     /// None: every reported result completes the objective. Some: only a
-    /// result whose score passes one of the authored filters does.
+    /// result whose score passes one of the authored filters does (a filter
+    /// prefab's completing output, or one filter wired straight to Complete).
     pub requirement: Option<Requirement>,
     /// Messages the result-filter prefab sends for a result whose score
     /// passes their own filters, good or bad (installed Obj04: position 1 or
@@ -184,42 +185,55 @@ fn filtered<S: Source>(
     let mut reporter = None;
     let mut any = Vec::new();
     for (site, event) in sources {
-        let object = graph.object(&site)?;
-        if object.class != "ScoreResultFilterEntityData" || event != PASSED {
+        if graph.object(&site)?.class != "ScoreResultFilterEntityData" || event != PASSED {
             return Err(bad("unsupported objective result filter"));
         }
-        let op = object
-            .fields
-            .get("CompareOperation")
-            .and_then(Value::as_enum_name)
-            .and_then(Compare::from_name)
-            .ok_or_else(|| bad("objective result filter operation"))?;
-        let score = match object.fields.get("Score") {
-            Some(Value::Int32(v)) => *v,
-            Some(Value::UInt32(v)) => {
-                i32::try_from(*v).map_err(|_| bad("objective result filter score"))?
-            }
-            _ => return Err(bad("objective result filter score")),
-        };
-        let scored = graph.target_field(&site, "ScoreId")?.0;
+        let (source, scored, compare) = result_filter(graph, &site)?;
         if *tag.get_or_insert_with(|| scored.clone()) != scored {
             return Err(bad("objective result filters compare different scores"));
         }
-        let source = graph.linked_source(&site, 0)?;
-        if source.port != RESULT
-            || graph.object(&source.site)?.class != "ParticipantResultReporterEntityData"
-        {
-            return Err(bad("objective result filter input"));
-        }
-        if *reporter.get_or_insert_with(|| source.site.clone()) != source.site {
+        if *reporter.get_or_insert_with(|| source.clone()) != source {
             return Err(bad("objective result filters read different reporters"));
         }
-        any.push((op, score));
+        any.push(compare);
     }
     let (Some(tag), Some(reporter)) = (tag, reporter) else {
         return Err(bad("objective result filter count"));
     };
     Ok((reporter, Requirement { tag, any }))
+}
+
+/// One ScoreResultFilter: the reporter whose result link it reads, the
+/// lower-case score-tag asset it compares and its (operation, score).
+pub(crate) fn result_filter<S: Source>(
+    graph: &mut Graph<S>,
+    site: &Site,
+) -> Result<(Site, String, (Compare, i32)), Error> {
+    let object = graph.object(site)?;
+    if object.class != "ScoreResultFilterEntityData" {
+        return Err(bad("unsupported objective result filter"));
+    }
+    let op = object
+        .fields
+        .get("CompareOperation")
+        .and_then(Value::as_enum_name)
+        .and_then(Compare::from_name)
+        .ok_or_else(|| bad("objective result filter operation"))?;
+    let score = match object.fields.get("Score") {
+        Some(Value::Int32(v)) => *v,
+        Some(Value::UInt32(v)) => {
+            i32::try_from(*v).map_err(|_| bad("objective result filter score"))?
+        }
+        _ => return Err(bad("objective result filter score")),
+    };
+    let scored = graph.target_field(site, "ScoreId")?.0;
+    let source = graph.linked_source(site, 0)?;
+    if source.port != RESULT
+        || graph.object(&source.site)?.class != "ParticipantResultReporterEntityData"
+    {
+        return Err(bad("objective result filter input"));
+    }
+    Ok((source.site, scored, (op, score)))
 }
 
 const SEND: u32 = 1_037_321_618;
@@ -408,6 +422,20 @@ fn read<S: Source>(
         {
             let (reporter, requirement) = filtered(graph, &source, port)?;
             feedback = feedbacks(graph, nodes, world, managers, &source)?;
+            (reporter, REPORTED, Some(requirement))
+        } else if port == PASSED && graph.object(&source)?.class == "ScoreResultFilterEntityData" {
+            // One ScoreResultFilter wired straight to Complete (installed
+            // outlaw02 #75 position == 1, crew01 #69 and speed01 #194
+            // position <= 3): the objective completes only on a reported
+            // result whose score passes that filter. Official: outlaw02
+            // `EVENT: Obj05 Drift trial` and crew01 `Obj05 Touge` complete
+            // on a win (long telemetry 481 s, MRO 1,808 s) and the touge
+            // not on a 5th place (MRO 1,338 s).
+            let (reporter, tag, compare) = result_filter(graph, &source)?;
+            let requirement = Requirement {
+                tag,
+                any: vec![compare],
+            };
             (reporter, REPORTED, Some(requirement))
         } else {
             (source, port, None)
