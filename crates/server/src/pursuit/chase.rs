@@ -162,8 +162,13 @@ impl Chase {
             }
         }
         if !dropped.is_empty() {
-            // The operands of the frame's drops, for a run's log.
-            tracing::info!(
+            // The operands of the frame's drops: a diagnostic at debug
+            // level (target `nfs_server::pursuit::chase`). This code runs
+            // on the live server too, whose log is written at info level
+            // (`cli.rs`, the subscriber's default), so the line is not
+            // written there; a log shows it only when its filter lets
+            // DEBUG through for this target. Nothing reads the line.
+            tracing::debug!(
                 ?dropped,
                 ?cops,
                 excess_list = ?self.excess,

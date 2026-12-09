@@ -1373,9 +1373,11 @@ impl PlayerListener {
         // car the recording's host simulates itself now. That host still
         // had the car, so its S6 had not despawned it, and its S6 measured
         // the cop against humans this world does not have (OBSERVED, drag
-        // ep4 +344.8 to +350.5 s: car 7185 is 383 to 442 m from the
-        // recorded racer and 110 to 121 m from racer 175's car 62). Empty
-        // on every start of the server itself.
+        // ep4 +344.8 to +350.5 s: car 7185 is 385.9 to 442.9 m from the
+        // recorded racer's own client samples and 110 to 121 m from racer
+        // 175's car 62; INFERRED: that racer 175 is why the host kept the
+        // car, its despawn call is not in the recording). Empty on every
+        // start of the server itself.
         let simulated = &self.pursuit.host_motion_cops;
         cops.iter()
             .filter(|&&(cop, _)| !others.keeps(cop) && !simulated.contains(&cop))

@@ -31,12 +31,27 @@
 //! manager's S6 despawns a released cop with no holds only at 400 m or more
 //! from EVERY human (TRACED 0x144618920); the recording's other humans are
 //! not in this world. OBSERVED in drag ep4 from +344.8 to +350.5 s: car
-//! 7185 is 383 to 442 m from the recorded racer and 110 to 121 m from
-//! racer 175's car 62, whose own last row is 92566 (+350.197 s). So while
+//! 7185 is 385.9 to 442.9 m from the recorded racer (the racer's latest
+//! own client sample at each of the host's 34 rows) and 110 to 121 m from
+//! racer 175's car 62, whose own last row is 92566 (+350.197 s). INFERRED:
+//! that racer 175 is why the host kept the car (the host's despawn call is
+//! not in the recording; the rows only show both cars). So while
 //! a sample stands for a cop's car this server's S6 skips the cop
 //! (`net::players::pursuits`, as it skips a cop of
 //! [`super::others::Input::kept`]); once the input no longer names the car
-//! S6 runs on it as on any other. Nothing else changes.
+//! S6 runs on it as on any other.
+//!
+//! So the input does two things on this server: it gives the car's pose,
+//! and it keeps S6 off the cop while a sample stands. A third effect is
+//! the embedding replay's own, not this server's (READ, research
+//! `tools/refplay/src/reactive_story/pursuit_poses.rs` `Track::ended` and
+//! `pursuit.rs` `Mapping::release_ended`): with its option the host's last
+//! row counts as the officer's last sample, so the replay releases its
+//! CONSTRUCTED mapping of the officer to a server cop later. What that
+//! later release moves in a run was not separated: of the 90 rows that
+//! move in time in won-outlaw-01-stage, 84 lie where no sample stands
+//! (OBSERVED, round 20 runs `lane-host/resume/run-off-final` against
+//! `run-final`; that the later release moves them is INFERRED).
 //! The sample stands for the car's pose exactly where a client's report
 //! would (the population's pose of the car, which the pursuit's distances,
 //! the dispatch manager and the traffic advance read), and the rules that
