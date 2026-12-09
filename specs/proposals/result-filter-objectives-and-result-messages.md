@@ -14,13 +14,15 @@ chapter uses them yet, so no behaviour of a running server changes with this pro
 
 ## Proposed scenarios
 
-    # Evidence [READ, OBSERVED]: READ - installed outlaw02 filter #75 (position == 1) is the only
-    #   source of `EVENT: Obj05 Drift trial` Complete; crew01 filter #69 (position <= 3) of `Obj05
-    #   Touge`; speed01 filter #194 (position <= 3) of `Obj6`; speed01 reporter #173 completes `Obj2`
-    #   directly. OBSERVED - the drift trial completes on a win (outlaw-medium-long, telemetry
-    #   481 s) and the touge on a win (mro-easy, telemetry 1,808 s); the touge does not complete on
-    #   5th place of 5 (mro-easy, telemetry 1,338 s). The 3rd place that completes Speed 01 Obj2
-    #   (spike-easy) is the direct reporter.
+    # Evidence [RAN, OBSERVED as cited]: RAN - the installed reader test resolves outlaw02 filter
+    #   #75 (position == 1) as the only source of `EVENT: Obj05 Drift trial` Complete, crew01 filter
+    #   #69 (position <= 3) of `Obj05 Touge`, speed01 filter #194 (position <= 3) of `Obj6`, and
+    #   speed01 `Obj2` on its direct reporter #173. OBSERVED, as cited in the gap-grounding plan
+    #   (section 1 and Lane 0; the captures were not opened again for this proposal) - the drift
+    #   trial completes on a win (outlaw-medium-long, telemetry 481 s) and the touge on a win
+    #   (mro-easy, telemetry 1,808 s); the touge does not complete on 5th place of 5 (mro-easy,
+    #   telemetry 1,338 s). The 3rd place that completes Speed 01 Obj2 (spike-easy) is the direct
+    #   reporter.
     @STY-OBJ-003
     Scenario Outline: A story objective behind a position filter completes only on a passing result
       Given a story event's objective completes on <rule>
@@ -36,7 +38,8 @@ chapter uses them yet, so no behaviour of a running server changes with this pro
         | third place or better | 5        | stays active |
         | any reported result   | 5        | completes    |
 
-    # Evidence [OBSERVED]: mro-easy - the first attempt at Crew 01's time trial starts at telemetry
+    # Evidence [OBSERVED as cited]: the gap-grounding plan, section 1 correction 5 (capture not
+    #   opened again) - mro-easy: the first attempt at Crew 01's time trial starts at telemetry
     #   501 s and ends in a bust; it has no end record and the objective stays active until the win
     #   at 804 s.
     @STY-OBJ-004
@@ -46,13 +49,15 @@ chapter uses them yet, so no behaviour of a running server changes with this pro
       Then the objective stays active
       And no result message is sent
 
-    # Evidence [READ, OBSERVED]: READ - each sender's SendMessage is one Bool that one event sets:
+    # Evidence [RAN, OBSERVED as cited]: RAN - the installed reader test resolves each sender's
+    #   SendMessage as one Bool that exactly one event sets and nothing clears:
     #   style01 reporter #88 -> Bool #50 -> `style_01_obj02_pho_feedback_01`; outlaw02 reporter #61
     #   -> Bool #31 -> `outlaw_02_obj02_msg_feedback_won_01`; outlaw02 filter #75 (position == 1) ->
     #   Bool #32 -> `outlaw_02_obj05_msg_feedback_goodresult_highrep_01`; crew01 filter #71
-    #   (position >= 4) -> Bool #32 -> `crew_01_obj05_pho_invite_retry_01`. OBSERVED - manu-easy
-    #   860.487 s; mro-easy 3,041.280 s; outlaw-medium-long 473.395 s (row 24536, the winning
-    #   result's row); mro-easy 1,334.855 s (after 5th place of 5).
+    #   (position >= 4) -> Bool #32 -> `crew_01_obj05_pho_invite_retry_01`. OBSERVED, as cited in
+    #   the gap-grounding plan, section 1 (captures not opened again) - manu-easy 860.487 s;
+    #   mro-easy 3,041.280 s; outlaw-medium-long 473.395 s (row 24536, the winning result's row);
+    #   mro-easy 1,334.855 s (after 5th place of 5).
     @STY-OBJ-005
     Scenario Outline: A message tied to an event's result arrives with that result, once
       Given a story event sends a message on <rule>
@@ -68,8 +73,9 @@ chapter uses them yet, so no behaviour of a running server changes with this pro
         | fourth place or worse | 5        | arrives with the result |
         | fourth place or worse | 3        | does not arrive         |
 
-    # Evidence [READ]: each of the four senders is a unique message sender (it sends once), and
-    #   nothing clears its Bool. No official run repeats one of these results.
+    # Evidence [RAN]: each of the four senders is a unique message sender (it sends once), and the
+    #   installed reader test finds no second event on its Bool. Whether an official run repeats
+    #   one of these results was not searched.
     @STY-OBJ-006
     Scenario: A message tied to an event's result is not sent a second time
       Given the driver already holds the message a story event sends on fourth place or worse
