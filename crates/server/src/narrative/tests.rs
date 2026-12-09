@@ -76,6 +76,7 @@ pub(crate) fn location(base: usize, sub_id: u32) -> Location {
         sub_id,
         volume: (LOCATIONS, base + 3),
         notification: (LOCATIONS, base + 1),
+        teleport: None,
         intro: sequence(1),
         outro: sequence(3),
         spline: None,
@@ -183,6 +184,7 @@ pub(crate) fn content_with(
     let catalog = Catalog {
         locations: vec![diner, location(5, 3)],
         missions,
+        spawn_points: vec![],
     };
     let movie = |m: &Mission| {
         crate::prologue::movies::Content::for_test(

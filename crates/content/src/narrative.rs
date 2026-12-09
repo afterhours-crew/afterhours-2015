@@ -27,6 +27,7 @@
 use crate::{
     Error,
     assets::AssetIndex,
+    events::restart::Destination,
     graph::{
         Graph, Node, Site, Source, bad, bits32,
         scenes::{SceneLookup, scene_roots},
@@ -64,6 +65,20 @@ const LOCATION: &str = "gameplay/progression/narrativelocation";
 const MAX_LOCATIONS: usize = 16;
 const MAX_MISSIONS: usize = 64;
 
+/// A narrative location's map destination (official: the client names it
+/// with the RPC selector of this serializer, one after the marker's: Spike
+/// 562.486 s selector 7, MRO 655.619 s 11 and 1,821.291 s 15, Manu 365.912 s
+/// 19).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Teleport {
+    /// The location's `TeleportLocationEntityData`.
+    pub location: (u32, usize),
+    /// Its locators in authored order, with all parent transforms.
+    pub points: Vec<Destination>,
+}
+// Finite by `Catalog::validate`.
+impl Eq for Teleport {}
+
 /// One narrative location instance and its trigger logic.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Location {
@@ -80,6 +95,10 @@ pub struct Location {
     pub volume: (u32, usize),
     /// The location's `BoolPropertyClientNotification` (map marker enabled).
     pub notification: (u32, usize),
+    /// The location's map destination; none when the instance has no
+    /// teleport location.
+    #[serde(default)]
+    pub teleport: Option<Teleport>,
     pub intro: movies::Sequence,
     pub outro: movies::Sequence,
     /// The scripted spline goal the intro's `ScriptedSplineCommand` drives
@@ -120,6 +139,26 @@ pub struct Mission {
 pub struct Catalog {
     pub locations: Vec<Location>,
     pub missions: Vec<Mission>,
+    /// The other installed map destinations beside event starts and story
+    /// places: the teleport locations of the spawn-points scene (official:
+    /// E1285 3,844.562 s r198006 names SpawnPoints selector 2).
+    #[serde(default)]
+    pub spawn_points: Vec<Teleport>,
+}
+impl Teleport {
+    fn valid(&self) -> bool {
+        self.location.0 != 0
+            && self.location.1 <= 511
+            && !self.points.is_empty()
+            && self.points.len() <= crate::events::restart::MAX_LOCATIONS
+            && self.points.iter().all(|p| {
+                p.position
+                    .iter()
+                    .chain(p.basis.iter().flatten())
+                    .all(|n| n.is_finite())
+                    && nfs_world::replication::vehicle::Quaternion25::from_basis(p.basis).is_ok()
+            })
+    }
 }
 impl Catalog {
     pub fn mission(&self, objective: u64) -> Option<&Mission> {
@@ -142,6 +181,9 @@ impl Catalog {
                 return Err(bad("narrative mission identity"));
             }
         }
+        if self.spawn_points.len() > MAX_LOCATIONS || self.spawn_points.iter().any(|t| !t.valid()) {
+            return Err(bad("spawn point destination"));
+        }
         let mut ids = BTreeSet::new();
         for location in &self.locations {
             if location.intro.state == location.outro.state
@@ -152,6 +194,9 @@ impl Catalog {
                 || location.cancel.is_empty()
             {
                 return Err(bad("narrative location shape"));
+            }
+            if location.teleport.as_ref().is_some_and(|t| !t.valid()) {
+                return Err(bad("narrative location destination"));
             }
         }
         Ok(())
@@ -448,6 +493,21 @@ impl AssetIndex {
             let [notification] = notifications.as_slice() else {
                 return Err(bad("narrative location notification"));
             };
+            // The location's map destination: its one teleport location and
+            // the locators it links.
+            let teleports: Vec<&Node> = scene_nodes
+                .iter()
+                .filter(|n| {
+                    n.object.class == "TeleportLocationEntityData"
+                        && n.site.key.0 == LOCATION
+                        && instance(&n.site).ok().as_ref() == Some(&place)
+                })
+                .collect();
+            let teleport = match teleports.as_slice() {
+                [] => None,
+                [teleport] => Some(teleport.site.clone()),
+                _ => return Err(bad("narrative location teleport")),
+            };
             let identity = Identity::from(&spawner);
             let layout = layouts
                 .iter()
@@ -464,12 +524,20 @@ impl AssetIndex {
             let intro = sequence(intro)?;
             let outro = sequence(outro)?;
             let sub_id = scenes.embedded_bus(&mut graph, &spawner)?;
+            let teleport = match teleport {
+                Some(site) => Some(Teleport {
+                    points: crate::events::restart::locators(&mut graph, &site)?,
+                    location: scenes.endpoint(&mut graph, &site)?,
+                }),
+                None => None,
+            };
             catalog.locations.push(Location {
                 instance: place,
                 trigger: layout,
                 sub_id,
                 volume: scenes.endpoint(&mut graph, &volume)?,
                 notification: scenes.endpoint(&mut graph, &notification.site)?,
+                teleport,
                 intro,
                 outro,
                 spline: None,
@@ -480,6 +548,30 @@ impl AssetIndex {
                 cancel: cancel.clone(),
             });
             relays.push(relay);
+        }
+        // The spawn-points scene's teleport locations that link locators. One
+        // this reader cannot resolve is no destination.
+        let spawn_points = rules
+            .level
+            .rsplit_once('/')
+            .map(|(directory, _)| format!("{directory}/spawnpoints").to_lowercase())
+            .and_then(|name| scenes.roots.get(&name).cloned());
+        if let Some(root) = spawn_points {
+            for node in graph.read(root)? {
+                if node.object.class != "TeleportLocationEntityData"
+                    || graph.links(&node.site, 1_361_382_029)?.is_empty()
+                {
+                    continue;
+                }
+                match crate::events::restart::locators(&mut graph, &node.site) {
+                    Ok(points) => catalog.spawn_points.push(Teleport {
+                        points,
+                        location: scenes.endpoint(&mut graph, &node.site)?,
+                    }),
+                    Err(Error::Content(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
         }
         // Missions: every FMVSelector of the main progression.
         let branch = graph.read(Site::root(&progression.main))?;

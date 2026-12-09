@@ -37,6 +37,8 @@ pub(super) struct State {
     selected: BTreeMap<u16, (Site, Destination)>,
     street: BTreeMap<u16, MapChoice>,
     cursors: BTreeMap<Site, usize>,
+    /// Choices of an installed destination this server does not serve.
+    unserved: usize,
 }
 impl State {
     pub(super) fn retain(&mut self, participants: &Lifecycle) {
@@ -141,9 +143,30 @@ impl State {
         self.selected.insert(participant, (site, destination));
         Ok(())
     }
+    /// The story places of the installed narrative catalog as destinations:
+    /// each location's teleport location and its points.
+    pub(super) fn places(catalog: &nfs_content::narrative::Catalog) -> Vec<(Site, &[Destination])> {
+        catalog
+            .locations
+            .iter()
+            .filter_map(|location| location.teleport.as_ref())
+            .chain(&catalog.spawn_points)
+            .map(|teleport| {
+                (
+                    Site {
+                        scene_key: teleport.location.0,
+                        serializer: teleport.location.1,
+                    },
+                    teleport.points.as_slice(),
+                )
+            })
+            .collect()
+    }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn receive(
         &mut self,
         definitions: Option<&Definitions>,
+        places: &[(Site, &[Destination])],
         players: &Players,
         participants: &Lifecycle,
         persona: u64,
@@ -166,21 +189,77 @@ impl State {
         if !players.owns_participant(HOST_SELECTOR as u8, persona, request.participant) {
             return Err(replication::Error::UnknownObject);
         }
-        let mut matches = definitions.locations.iter().filter(|(site, _)| {
-            world.scene_endpoint(site.scene_key, site.serializer)
-                == Some((request.scene, request.selector))
-        });
-        let Some((&site, points)) = matches.next() else {
-            return Err(replication::Error::UnknownObject);
+        // Event starts first, then the story places that are not among them.
+        let mut matches = definitions
+            .locations
+            .iter()
+            .map(|(site, points)| (*site, points.as_slice()))
+            .chain(
+                places
+                    .iter()
+                    .filter(|(site, _)| !definitions.locations.contains_key(site))
+                    .copied(),
+            )
+            .filter(|(site, _)| {
+                world.scene_endpoint(site.scene_key, site.serializer)
+                    == Some((request.scene, request.selector))
+            });
+        let stage = participants.stage(request.participant);
+        let Some((site, points)) = matches.next() else {
+            // Only a published RPC selector of a live scene is something the
+            // client's map can name; anything else is no client choice.
+            let Some(scene_key) = world.published_scene_rpc(request.scene, request.selector) else {
+                return Err(replication::Error::UnknownObject);
+            };
+            // An installed destination this server does not serve. Refusing
+            // the frame would leave it unacknowledged and every later frame
+            // would resend the choice (E838). No recording shows a host
+            // declining a destination, so the choice is consumed, the racer
+            // stays where it is and an earlier unsent street choice is
+            // withdrawn (constructed; proposal `map-travel-destinations.md`).
+            // A garage choice made earlier is kept: an existing test expects
+            // it, and withdrawing it waits for a decision (same proposal).
+            self.unserved = self.unserved.saturating_add(1);
+            if self
+                .street
+                .get(&request.participant)
+                .is_some_and(|choice| !choice.submitted)
+            {
+                self.street.remove(&request.participant);
+            }
+            tracing::warn!(
+                participant = request.participant,
+                scene_key,
+                selector = request.selector,
+                ?stage,
+                unserved = self.unserved,
+                "map destination is not served: the choice is ignored"
+            );
+            return Ok(true);
         };
         if matches.next().is_some() {
             return Err(replication::Error::Shape);
         }
-        let stage = participants.stage(request.participant);
         if matches!(stage, Some(Stage::FreeRoam | Stage::ReturnPrompted)) {
             self.select_street(request.participant, site, points, now)?;
-        } else if stage != Some(Stage::Relocating) {
+        } else if matches!(
+            stage,
+            None | Some(Stage::Customization | Stage::ExitingGarage)
+        ) {
             self.select(request.participant, site, stage, points)?;
+        } else if stage != Some(Stage::Relocating) {
+            // The racer's state takes no map choice (loading, a crash, a
+            // movie, a return in progress). Like an unserved destination the
+            // choice is consumed, so that the frame is kept (constructed).
+            self.unserved = self.unserved.saturating_add(1);
+            tracing::warn!(
+                participant = request.participant,
+                scene_key = site.scene_key,
+                serializer = site.serializer,
+                ?stage,
+                unserved = self.unserved,
+                "map destination chosen in a state without map choice: ignored"
+            );
         }
         Ok(true)
     }

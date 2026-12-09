@@ -40,7 +40,19 @@ pub(crate) fn selection<S: Source>(
     if location.port != 0 || graph.object(&location.site)?.class != "TeleportLocationEntityData" {
         return Err(bad("restart teleport location type"));
     }
-    let locators = graph.links(&location.site, 1_361_382_029)?;
+    Ok(Some((
+        location.site.clone(),
+        locators(graph, &location.site)?,
+    )))
+}
+
+/// The locators a `TeleportLocationEntityData` links, in authored order, each
+/// with all parent transforms.
+pub(crate) fn locators<S: Source>(
+    graph: &mut Graph<S>,
+    location: &Site,
+) -> Result<Vec<Destination>, Error> {
+    let locators = graph.links(location, 1_361_382_029)?;
     if locators.is_empty() || locators.len() > MAX_LOCATIONS {
         return Err(bad("restart teleport locator count"));
     }
@@ -61,7 +73,7 @@ pub(crate) fn selection<S: Source>(
             basis: transform.basis,
         });
     }
-    Ok(Some((location.site.clone(), out)))
+    Ok(out)
 }
 
 #[cfg(test)]

@@ -163,6 +163,70 @@ mod tests {
         assert_eq!((51 + args.len()) % 8, 0);
     }
 
+    // Proposal: specs/proposals/map-travel-destinations.md, MAP-DEST-PLACE-001.
+    // The official host's teleport to the Speed story place (spike-easy
+    // 565.329 s r27698, state machine selector 76 method 2) has 165 argument
+    // bits; the 80 the decode prints are the position of the place's
+    // installed locator. This encoding of that locator has the same size and
+    // the same leading bits.
+    // This pins the encoder as it was before story places became
+    // destinations: the test passes on the base code (780c3828), so it does
+    // not fail without the change.
+    #[test]
+    fn a_story_place_teleport_has_the_official_size_and_leading_bits() {
+        const OFFICIAL: &str = "11000100110010110111011101101101\
+                                01000010111101110111011110001101\
+                                0100010100010110";
+        let place = Command {
+            position: [-1627.732, 123.7335, 2404.9692],
+            basis: [
+                [-0.3491557, 0.0, -0.9370646],
+                [0.0, 1.0, 0.0],
+                [0.9370646, 0.0, -0.3491557],
+            ],
+            ..command()
+        };
+        let bytes = place.encode().unwrap();
+        let span = BitSpan::new(&bytes, 0, bytes.len() * 8).unwrap();
+        let envelope = Envelope::decode(
+            span,
+            Limits {
+                max_input_bits: 4096,
+                max_references: 32,
+                max_payload_bytes: 256,
+            },
+        )
+        .unwrap();
+        let route = envelope.route(RouteProfile::ClientReceive).unwrap();
+        let args = route.arguments();
+        assert_eq!(args.len(), 165);
+        let leading: String = (0..OFFICIAL.len())
+            .map(|i| char::from(b'0' + args.read_u32(i, 1).unwrap() as u8))
+            .collect();
+        assert_eq!(leading, OFFICIAL);
+        // A start grid on a slope has all three rotation components: 205
+        // argument bits, as the official event-start teleports (spike-easy
+        // 611.659 s, 784.750 s).
+        let c = std::f32::consts::FRAC_1_SQRT_2;
+        let tilted = Command {
+            basis: [[c, 0.5, 0.5], [-c, 0.5, 0.5], [0.0, -c, c]],
+            ..place
+        };
+        let bytes = tilted.encode().unwrap();
+        let span = BitSpan::new(&bytes, 0, bytes.len() * 8).unwrap();
+        let envelope = Envelope::decode(
+            span,
+            Limits {
+                max_input_bits: 4096,
+                max_references: 32,
+                max_payload_bytes: 256,
+            },
+        )
+        .unwrap();
+        let route = envelope.route(RouteProfile::ClientReceive).unwrap();
+        assert_eq!(route.arguments().len(), 205);
+    }
+
     #[test]
     fn moving_teleports_write_speed_after_every_quaternion_shape_without_extra_padding() {
         use crate::replication::vehicle::orientation::basis_from_quaternion;
