@@ -484,7 +484,9 @@ fn opening_story_events_prepare_with_their_own_result_reporters() {
     // outlaw02's Obj02 time trial (TT020_nar, reporter #61), and style01's
     // drift contest and drift trial (reporters #87 and #88). outlaw02's
     // Obj05 drift trial (drifttrial_007_nar) completes behind filter #75.
-    assert_eq!(rules.len(), 10);
+    // crew01's time trial (time_trial_027_nar, reporter #60, any result) and
+    // touge (touge_014_nar, behind filter #69) make 12 (#409, gap 6).
+    assert_eq!(rules.len(), 12);
     for objective in [
         2_740_464_867_844_456_122,
         2_690_550_489_176_281_482,
