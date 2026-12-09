@@ -253,6 +253,20 @@ confirm a return already pending (`crates/server/src/net/players/returning.rs`,
 `PendingReturn::confirm`). With none pending the message is not consumed as a return; the
 earlier player check saw the menu close to free roam (E971). The frame is not refused.
 
+RAN - what our server sends for the return from the garage zone, from the story case
+`amy-won-map-travel-roadrunning` (replay world 94.300 to 118.700, same decoder and script):
+the client's return request (state machine selector 100) at 94.300 and its entity-3 signal at
+94.550; the host creates `gameplay/tests/garageentrysequence` at 95.150 and the garage car at
+95.800; after the client has answered the entry sequence (102.150) the host creates, in one
+row at 102.250, the input lock, the loading screen, voice suppression and
+`gameplay/stats/garagestatslogic`, and at 102.400 `gameplay/waitingforgaragesequence`; the
+client answers the waiting sequence at 118.300. The official Jump to Garage row (mro-easy
+3219.183 row 167398) creates exactly the second group together with the garage car, and no
+entry sequence. So the official answer to Jump to Garage is the second half of the zone
+return, begun by the entity-3 signal alone; the host's state-machine calls of the two were
+not compared (official: selectors 61, 63, 65, 73, 67, 68, 70, 60, then 94 and 89, mro-easy
+3220.281 to 3220.381).
+
 Proposed rule, to be built with a replay step that sends the message from free roam:
 
     # Evidence [OBSERVED]: as above; the waiting sequence is in the installed sequence catalog.
