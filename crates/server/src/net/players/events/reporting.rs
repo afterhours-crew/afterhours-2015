@@ -103,6 +103,13 @@ impl PlayerListener {
                 position,
                 loaded,
             ));
+            // The won feedback a won result selects (`active_invitations::won_feedback`).
+            feedback.extend(self.won_feedback_messages(
+                progression,
+                &content.event().categories,
+                position,
+                loaded,
+            ));
             let player_index = players
                 .runtime_index(HOST_SELECTOR as u8, self.persona, participant)
                 .map(u32::from)

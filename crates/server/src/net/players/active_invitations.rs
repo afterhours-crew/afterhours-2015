@@ -13,6 +13,7 @@ mod out_driving;
 mod reminders;
 mod result;
 mod result_latch;
+mod won_feedback;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
@@ -44,6 +45,8 @@ pub(super) struct State {
     restricted: BTreeMap<(Manager, u64), Restricting>,
     /// Counter forks and the counters they read (`counter_fork`).
     counter_forks: counter_fork::State,
+    /// The delays the won feedback restrictors run (`won_feedback`).
+    won_feedback: won_feedback::Timers,
 }
 
 /// One restrictor group's selection (crew01 #52, `MessageRestrictor`: at
@@ -610,6 +613,16 @@ impl PlayerListener {
             // next generation, a failed commit re-queues on reconnect.
             next.completing.remove(&objective);
         }
+        jobs.extend(won_feedback::advance(
+            &mut next.won_feedback,
+            progression,
+            loaded,
+            content,
+            participant,
+            u32::from(player_index),
+            world_ms,
+            capacity.saturating_sub(jobs.len()),
+        )?);
         // Resolve the participant's current owned vehicle, not an arbitrary
         // account car. No vehicle yet is an authored delayed-default case;
         // a present vehicle with invalid/missing statistics remains an error.

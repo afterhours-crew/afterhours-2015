@@ -66,15 +66,33 @@ const EXPECTED: &[Chapter] = &[
     },
     // speed01
     Chapter {
-        delays: &[2_394_195_610_499_054_896],
+        delays: &[2_394_195_610_499_054_896, 2_710_627_402_555_676_037],
+        held_delays: &[2_671_219_301_344_951_271],
+        invitations: &["gameplay/progression/messages/speed_01_obj02_pho_invite_won_highrep_01"],
         reminders: &["gameplay/progression/messages/speed_01_obj01_pho_reminder_highrep_01"],
         thresholds: &[[
             "gameplay/progression/messages/speed_01_obj01_pho_invite_lowrep_01",
             "gameplay/progression/messages/speed_01_obj01_pho_invite_highrep_02",
         ]],
-        story_events: &[(
-            "gameplay/gamemodes/circuitrace_005_nar",
-            2_740_464_867_844_456_122,
+        story_events: &[
+            (
+                "gameplay/gamemodes/circuitrace_005_nar",
+                2_740_464_867_844_456_122,
+            ),
+            (
+                "gameplay/gamemodes/sprint_race_001_nar",
+                2_710_825_135_862_089_248,
+            ),
+        ],
+        won_feedback: &[(
+            "gameplay/progression/missionchapters/speed01",
+            [
+                "gameplay/progression/messages/speed_01_obj01_pho_feedback_won_lowrep_01",
+                "gameplay/progression/messages/speed_01_obj01_pho_feedback_won_highrep_01",
+                "gameplay/progression/messages/speed_01_obj01_pho_feedback_lost_highrep_01",
+                "gameplay/progression/messages/speed_01_obj01_pho_feedback_lost_lowrep_01",
+            ],
+            2_484_506_579_056_881_212,
         )],
         ..Chapter::named("gameplay/progression/missionchapters/speed01")
     },
@@ -246,6 +264,8 @@ fn joined_message_lists_equal_the_lists_before_the_chapter_split() {
     // style01 (the drift trial's feedback) and outlaw02 (the time trial's
     // and the drift trial's results) select latched result messages.
     assert_eq!(RESULT_MESSAGES.to_vec(), all(|c| c.result_messages));
+    // speed01 (Spike's circuit) selects a won feedback restrictor.
+    assert_eq!(WON_FEEDBACK.to_vec(), all(|c| c.won_feedback));
     let selection = CHAPTER_SELECTION;
     assert_eq!(selection.gated.to_vec(), all(|c| c.gated_messages));
     assert_eq!(selection.thresholds.to_vec(), all(|c| c.thresholds));

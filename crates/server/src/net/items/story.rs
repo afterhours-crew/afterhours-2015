@@ -1429,6 +1429,7 @@ mod tests {
             reminders: vec![],
             out_driving: vec![],
             result_latches: vec![],
+            won_feedback: vec![],
         };
         Arc::new(
             crate::progression::Content::from_json(&crate::progression::tests::combined())

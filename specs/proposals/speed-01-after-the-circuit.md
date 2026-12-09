@@ -1,0 +1,165 @@
+# Speed 01 after Spike's circuit: the won feedback, the Speed video and the sprint
+
+Proposed for the owner's approval as a new feature file, `specs/story/speed-01-circuit-thread.feature`
+(not written: a new feature is a DRAFT until approved, and this text is its proposed content). No
+approved or draft file is changed.
+
+Reason: the server stopped Speed 01 at Spike's circuit. Every save after the circuit held
+`FMV01 Delay` active with nothing to run it and no feedback from Spike, so the Speed video and the
+sprint after it were never offered. The thread now runs, after a won circuit, up to the sprint's
+completion (server `messages/chapters/speed01.rs`, the sender kind `won_feedback`, lane
+`speed`). What the server holds (after a lost circuit, and after the sprint) is a build limit, not a
+rule, and is recorded under "Not built" below.
+
+Times: world seconds of the official spike-easy capture unless marked as telemetry (client
+telemetry seconds since boot, about 19 s ahead of world time in that capture).
+
+## Proposed scenarios
+
+    # Evidence [READ, OBSERVED, RAN]:
+    #   READ - installed `gameplay/progression/missionchapters/speed01` (graph in project scratch
+    #   `gap-grounding/briefs/slim-speed01.txt`): reporter #176's result -> Obj1 Complete (no
+    #   filter); restrictor #149 groups the four Obj1 feedback senders, all attached to SpeedFMV01.
+    #   Filter #193 (position == 1) on #176's result, CompareInt #88 (A = the chapter interface's
+    #   total REP -249732689, B = 100,000, on property change) and CompareBool #83 (participant
+    #   context reporter #166) feed EventAndGate #106 (A>=B) -> Bool #71 ->
+    #   `speed_01_obj01_pho_feedback_won_highrep_01`, and EventAndGate #105 (A<B, reset by A>=B)
+    #   -> Bool #70 -> Or #162 -> `speed_01_obj01_pho_feedback_won_lowrep_01`.
+    #   OBSERVED - spike-easy row at 541.929 s: progression calls s25 m0 and s14 m2, then the
+    #   message (s106 m2, flat 278, the high-REP member), then s81 m0; telemetry Obj1 completion
+    #   at 561 s. INFERRED: the capture crossed REP level 7 about 6.5 s before its unlock row at
+    #   531.529 s, and level 7 needs 119,090 REP (installed thresholds as quoted in the build
+    #   briefs), so its total REP was above 100,000 at the result.
+    #   RAN - story case `won-circuit-005-nar` (56,983 REP at the end of the case, below 100,000): Obj1
+    #   completes and the low-REP member is stored with it; server tests
+    #   `net::players::events::tests::installed::speed01` (the installed circuit driven to a win at
+    #   99,999 and 100,000 REP) and `messages::speed01_tests`.
+    @SPD-THR-001
+    Scenario Outline: Spike's feedback on a won circuit depends on the driver's REP
+      Given Spike's circuit objective is active and his invitation is read
+      And the driver's total REP is <rep>
+      When the driver wins the circuit
+      Then the circuit objective completes
+      And Spike's <member> feedback arrives with that completion
+
+      Examples:
+        | rep            | member   |
+        | below 100,000  | low-REP  |
+        | 100,000 or more| high-REP |
+
+    # Evidence [READ, OBSERVED, RAN]:
+    #   READ - Obj1 COMPLETED -> FMV01 Delay Active; Delay #93 10 s -> FMV01 Delay Complete;
+    #   FMV01 Delay COMPLETED -> SpeedFMV01 Active. syncedand #4 (SpeedFMV01 IsActive AND Or #155
+    #   of the four feedback members read) -> fmvmission #32 enable (video asset b1586cd8...).
+    #   OBSERVED - spike-easy 552.127 s (10.2 s after the result row): s23 m0 and s25 m2 on the
+    #   progression object (telemetry FMV01_Delay 571 s); the feedback read (client s106 m3, flat
+    #   278) at 556.957 s and the video's trigger created at 557.128 s; map travel to the
+    #   NarrativeLocations place (selector 7) at 562.486 s; prompt 576.729 s, accept 579.655 s,
+    #   the skip-and-finish pair at 603.622 s; SpeedFMV01 completed with s26 m0 and s23 m2 at
+    #   603.926 s.
+    #   RAN - story cases `won-circuit-005-nar` (FMV01 Delay completes, SpeedFMV01 active) and
+    #   `won-speed-01-fmv01` (feedback read, video at the Speed place skipped, SpeedFMV01
+    #   completes).
+    @SPD-THR-002
+    Scenario: Ten seconds after Spike's feedback his video is offered at the Speed place
+      Given the driver has won Spike's circuit and his feedback has arrived
+      When 10 seconds of world time pass and the driver reads the feedback
+      Then the Speed video is offered at its map place
+      When the driver accepts it and the video ends
+      Then the video objective completes and the driver returns to free roam
+
+    # Evidence [READ, OBSERVED, RAN]:
+    #   READ - SpeedFMV01 COMPLETED -> Obj02 Delay Active; Delay #97 20 s; Obj02 Delay COMPLETED
+    #   -> Obj2 Active; Obj2 IsActive -> messagefork_recommended #28, whose NotRecommended output
+    #   sends `speed_01_obj02_pho_invite_won_highrep_01` (restrictor #144).
+    #   OBSERVED - spike-easy 625.426 s: s13 m0, the invitation (s106 m2, flat 355), s26 m2;
+    #   21.5 s after the video's completion (telemetry Obj02_Delay 644 s, 21 s after SpeedFMV01
+    #   at 623 s).
+    #   RAN - story case `won-speed-01-fmv01`: Obj02 Delay completes, Obj2 is active and the
+    #   invitation is stored.
+    @SPD-THR-003
+    Scenario: Twenty seconds after the Speed video Spike invites the driver to a sprint
+      Given the driver has finished the Speed video
+      When 20 seconds of world time pass
+      Then the sprint objective becomes active
+      And the driver receives Spike's sprint invitation with it
+
+    # Evidence [READ, OBSERVED, RAN]:
+    #   READ - reporter #173's result -> Obj2 Complete, with no filter (its only link is the
+    #   DetailsReferer #103); Obj2 COMPLETED -> Obj04 Delay Active.
+    #   OBSERVED - spike-easy: the sprint ended 3rd (build-plan inventory: 3rd of 6; telemetry 998
+    #   to 999 s); at 979.138 s s18 m0 and s13 m2 on the progression object, no message in that row.
+    #   RAN - story cases `won-sprint-001-nar` (won) and `won-sprint-001-nar-lost` (last, behind
+    #   the prepared event's 6 opponents: the harness's constructed `:lose` placing; the harness has
+    #   no third-place placing): Obj2 completes in both and Obj04 Delay is active, no message stored.
+    @SPD-THR-004
+    Scenario Outline: The sprint completes its objective whatever the driver's place
+      Given the sprint objective is active and Spike's sprint invitation is read
+      When the driver finishes the sprint <place>
+      Then the sprint objective completes
+      And no message arrives with that completion
+
+      Examples:
+        | place   |
+        | first   |
+        | third   |
+        | last    |
+
+## Differences recorded, not built
+
+Official rows are the spike-easy timeline (`families-evidence/tl-spike-easy-all.txt`, world ms);
+ours are the decoded rows of the lane's run (`lane-speed/kitwork/run1`, server 607fba37). Every call
+of each row is compared, arguments included. Object 408 officially and 185 in ours is the
+progression object; selectors and methods agree on it in every row below.
+
+- Circuit result. Official 541.929 s: s64 m1 `11111` and s54 m0 on the race object, s102 m0, s48
+  m0 (37 bits), s103 m1 and s6 m1 on sub-level 226, s25 m0 `00000`, s14 m2 `00000`, the message,
+  s81 m0 (29 bits, on the Player), s54 m1 `11111`, s5 m0. Ours (won-circuit-005-nar row 15968,
+  351.600 s): s64 m1 `00000`, s54 m0, s25 m0 `00000`, s14 m2 `00000`, the message. Differences:
+  the s64 m1 argument (`11111` against `00000`); the official row's sub-level 226 calls, s54 m1 and
+  s5 m0 are not in our row; no s81 m0 in ours (the research vault names gameplay selector 81
+  method 0, 29 bits, an `AchievementManagerEntityData` call, Post-Amy takeover appendix 36; not
+  traced here); the message's trailing bits `0100` officially, `0000` in ours (as for every
+  announcement, round 22). The lost circuit (won-circuit-005-nar-lost row 16031) has the same
+  first four calls and no message.
+- `FMV01 Delay`. Official 552.127 s: s23 m0 `00000`, s25 m2 `00000`, 10.198 s after the result row.
+  Ours row 16488, 361.650 s: the same two calls and arguments, 10.050 s after the result row.
+- Feedback read. Official: the client's read (s106 m3, flat 278) at 556.957 s; the video's trigger
+  sub-level is created at 557.128 s with s6 m0 on the NarrativeLocations sub-level 189. Ours: the
+  read of flat 628 (the low-REP member) at 76.600 s in won-speed-01-fmv01; the trigger phases pass
+  (case phases); the creation row was not compared call by call.
+- Video end. Official 603.926 s: s6 m1 on sub-level 189, s26 m0 `00000`, s23 m2 `00000`, s55 m1
+  `11111` and s56 m0 on sub-level 177. Ours row 3969, 91.050 s: s26 m0 `00000`, s23 m2 `00000`;
+  the marker and sub-level 177 calls are not in that row (not compared further).
+- Sprint invitation. Official 625.426 s: s13 m0 `00000`, the message (flat 355), s26 m2 `01000`,
+  with s46 m3, s49 m0 and two driverdetails calls in the row. Ours row 4864, 111.050 s, 20.000 s
+  after the video's completion row (official 21.5 s): s13 m0 `00000`, the message (flat 355),
+  s26 m2 `00000`. Difference: the s26 m2 argument, `01000` officially, `00000` in ours, the same
+  kind of difference the Style 01 rows show (`01100`, `01111`); what it means was not determined.
+- Sprint result. Official 979.138 s: s66 m1 `11111` and s56 m0 on the race object, s147 m0, s95 m0,
+  s148 m1 and s30 m1 on sub-level 222 (the sprint events' sub-level), s18 m0 `00000`, s13 m2
+  `00000`, s56 m1 `11111`, s5 m0, s0 m1, s1 m1. Ours (won-sprint-001-nar row 16330, 346.400 s):
+  s66 m1 `00000`, s56 m0, s18 m0 `00000`, s13 m2 `00000`. Differences: the s66 m1 argument, and
+  the other official calls of that row are not in ours. No message in either row.
+- No world-channel `ChallengeProgress` message is in any of the official rows above (the
+  timeline prints host message kinds; the nearest is at 642.729 s, outside them).
+
+## Not built
+
+- After a lost circuit nothing is offered: the server sends no feedback and holds `FMV01 Delay`.
+  Officially (READ) the game sends a lost member chosen by `ParticipantAgainstPersona` #164 (the
+  driver's time against the persona's, in a range of 1 to 5,000), runs `FMV01 Delay` after any
+  result, and its Or #162 sends the won low-REP member when SpeedFMV01 becomes active with no
+  member stored. `ParticipantAgainstPersona` is not traced (build plan section 5 item 1), and the
+  installed fallback would send a "won" message to a driver who lost, so the server runs
+  `FMV01 Delay` only once a member of restrictor #149 is stored. No official recording of a lost
+  Spike circuit exists. A save that holds `FMV01 Delay` active with no member stored (a lost
+  circuit, or a save made before this change) stays there.
+- `Obj04 Delay` is held: the server activates it on the sprint's completion and runs nothing
+  after it. Officially (OBSERVED spike-easy) it completes 5 s later (984.132 s) with Obj4's
+  activation and the invitation `speed_01_obj04_pho_invite_lost_highrep_01` (flat 395) after the
+  3rd place, chosen by `messagefork_wonorlostandrep` #9 (won or lost by position, then the total REP
+  against 100,000), which has no reader.
+- The 60 s reminder of the video (`speed_01_pho_invitefmv01_01`, `reminderswitch` #27 with Float
+  #114 = 60 s) has no reader and no official send (build plan section 5 item 14).
+- The sprint's reminder `reminderswitchgated` #15 forks on counted item tags and is not built.

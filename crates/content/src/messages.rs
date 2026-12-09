@@ -24,6 +24,7 @@ pub mod reminders;
 pub mod result;
 pub mod result_latch;
 pub mod unlocks;
+pub mod won_feedback;
 
 const GAMEPLAY: &str = "levels/genesis01/gameplay";
 const MANAGER: &str = "MessageManagerEntityData";

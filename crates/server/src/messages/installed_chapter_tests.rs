@@ -183,8 +183,9 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
         assert!(objectives.contains(&objective), "{objective}");
     }
     // style01's contest and trial invitations (#409, gap 5) make 12; crew01's
-    // touge invitation and video message (gap 6) make 14.
-    assert_eq!(sent.len(), 14);
+    // touge invitation and video message (gap 6) make 14; speed01's sprint
+    // invitation (#409, gap 3) makes 15.
+    assert_eq!(sent.len(), 15);
     // The gated reminders: unconnected overrides, RandomFloat(1200, 1800),
     // gate = objective active and one of its invitations read.
     let reminders = index

@@ -145,6 +145,12 @@ pub const ACTIVE_INVITATIONS: [&str; chapters::count!(invitations)] =
 /// and `crew_01_obj05_pho_invite_retry_01` (MRO 1,334.855 s).
 pub const RESULT_MESSAGES: [&str; chapters::count!(result_messages)] =
     chapters::join!(result_messages, "");
+/// Won-result feedback restrictors (`nfs_content::messages::won_feedback`)
+/// as (chapter, the four member assets, the delay objective the session
+/// runs once a member is stored): speed01 restrictor #149 and `FMV01 Delay`
+/// (#409, gap 3; official spike-easy 541.929 s, flat 278).
+pub const WON_FEEDBACK: [(&str, [&str; 4], u64); chapters::count!(won_feedback)] =
+    chapters::join!(won_feedback, ("", [""; 4], 0));
 const RESTORED: u32 = 0;
 const INITIATED: u32 = 1;
 const ADDED: u32 = 2;
@@ -198,6 +204,9 @@ pub struct Content {
     /// Messages behind a latch a reported event result sets, each sent once
     /// with that result.
     pub result_latches: Vec<nfs_content::messages::result_latch::Latched>,
+    /// Won-result feedback restrictors: the member a won result's REP
+    /// selects, sent with that result, and the delay each one runs.
+    pub won_feedback: Vec<nfs_content::messages::won_feedback::WonFeedback>,
 }
 
 impl Content {
@@ -224,6 +233,7 @@ impl Content {
             reminders: vec![],
             out_driving: vec![],
             result_latches: vec![],
+            won_feedback: vec![],
         })
     }
     pub fn with_unrestored(mut self, hashes: std::collections::BTreeSet<u32>) -> Self {
@@ -416,6 +426,45 @@ impl Content {
             }
         }
         self.result_latches = latches;
+        Ok(self)
+    }
+    /// Won-result feedback restrictors of durable, known messages on a known
+    /// manager, each member once, each won member behind one position
+    /// filter, with a bounded delay.
+    pub fn with_won_feedback(
+        mut self,
+        plans: Vec<nfs_content::messages::won_feedback::WonFeedback>,
+    ) -> Result<Self, nfs_content::Error> {
+        let mut unique = std::collections::BTreeSet::new();
+        if plans.len() > 16 {
+            return Err(nfs_content::Error::Content("won feedback bound".into()));
+        }
+        for plan in &plans {
+            if self.manager(plan.manager).is_none()
+                || plan.hashes().iter().any(|&hash| {
+                    !self.catalog.by_hash(hash).is_some_and(|m| m.persisted) || !unique.insert(hash)
+                })
+                || plan.won.iter().any(|won| {
+                    won.manager != plan.manager
+                        || won.categories.is_empty()
+                        || won.requirement.as_ref().is_none_or(|r| {
+                            r.tag != crate::progression::results::POSITION_TAG || r.any.len() != 1
+                        }) || won.enabled.facts().any(|fact| {
+                        matches!(
+                            fact,
+                            nfs_content::progression::conditions::Fact::MessageRead { manager, .. }
+                                if self.manager(manager).is_none()
+                        )
+                    })
+                })
+                || plan.delay.objective == 0
+                || plan.delay.duration.is_zero()
+                || plan.delay.duration > std::time::Duration::from_secs(600)
+            {
+                return Err(nfs_content::Error::Content("invalid won feedback".into()));
+            }
+        }
+        self.won_feedback = plans;
         Ok(self)
     }
     /// Out-driving senders of durable, known messages on known managers, once
@@ -914,6 +963,8 @@ mod crew01_tests;
 mod installed_chapter_tests;
 #[cfg(test)]
 mod outlaw02_tail_tests;
+#[cfg(test)]
+mod speed01_tests;
 #[cfg(test)]
 mod style01_tests;
 #[cfg(test)]

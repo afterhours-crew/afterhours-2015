@@ -87,6 +87,7 @@ pub(crate) fn messages() -> crate::messages::Content {
         reminders: vec![],
         out_driving: vec![],
         result_latches: vec![],
+        won_feedback: vec![],
     }
 }
 

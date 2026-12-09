@@ -105,6 +105,7 @@ fn content() -> crate::progression::Content {
                 reminders: vec![],
                 out_driving: vec![],
                 result_latches: vec![],
+                won_feedback: vec![],
             }
             .with_result(vec![
                 nfs_content::messages::result::Invitation::new(
