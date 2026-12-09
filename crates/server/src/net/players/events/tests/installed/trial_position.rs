@@ -6,15 +6,29 @@
 //! its target is met, 0 when it is missed, the value of the Speedwall
 //! progress (`event_logic::Content::speedwall_position`).
 //!
-//! Installed: the drift trial's result analysis writes 1 or 0 (score against
-//! target) to the participant property its game mode's Result links as the
-//! position score, and the time trial does the same through its Gold/Failed
-//! switch; the prefab `messagefork_wonornot` reads that score with filter #4
-//! `== 1` (won) and #5 `!= 1`. Official: the spike-easy Speedwall row at
-//! 2059.946 s holds position 0 for a missed time trial and Speed 01's retry
-//! invitation arrives at that time; two narrative objectives stay open on a
-//! miss and complete on the later pass (manu-medium DriftTrial_026_NAR,
-//! spike-medium Time_Trial_033_NAR).
+//! The two citations below were not opened by the lane that wrote this file.
+//! They come from the round 21 results-and-levels trace and were opened and
+//! verified by the lane's second review (9 December 2026, server 065c0aab);
+//! its receipts are the `confirmed` entries "READ, installed grounding" and
+//! "OBSERVED, official grounding" of the groundwork-addendum review in the
+//! round 21 report `r21/results-b.txt`, with its evidence folder
+//! `r21/review2-ground/` (project scratch, not in this repository).
+//!
+//! READ (verified by that review in the trace's dumps `c-dtanalysis.txt`,
+//! `c-dtgm.txt`, `c-ttanalysis.txt`, `c-ttgm.txt` and the prefab's EBX
+//! dump), installed: the drift trial's result analysis writes 1 or 0 (score
+//! against target) to the participant property its game mode's Result links
+//! as the position score, and the time trial does the same through its
+//! Gold/Failed switch; the prefab `messagefork_wonornot` reads that score
+//! with filter #4 `== 1` (won) and #5 `!= 1`.
+//!
+//! OBSERVED (verified by that review in `failed-trial-rep/skeptic/
+//! spike-2040-2062.txt:12`, `gap-grounding/review/msgs.out:18` and the
+//! client telemetry), official: the spike-easy Speedwall row at 2059.946 s
+//! holds position 0 for a missed time trial and Speed 01's retry invitation
+//! arrives at that time; two narrative objectives stay open on a miss and
+//! complete on the later pass (manu-medium DriftTrial_026_NAR, spike-medium
+//! Time_Trial_033_NAR).
 //!
 //! Two filters are read from the installation (outlaw02 #75 `== 1`, crew01
 //! #69 `<= 3`) and the third is the comparison of `messagefork_wonornot` #5
@@ -23,12 +37,18 @@
 //! prepared today pairs a trial with a position filter.
 //!
 //! Not asserted: a missed trial against `<= 3`. The filter is a plain
-//! comparison, which 0 passes; no installed trial has such a filter and no
-//! recording shows one, so neither outcome is grounded.
+//! comparison, which 0 passes. READ: the six chapter briefs that were read
+//! (build02, crew01, dragrace01, outlaw02, speed01, style01) hold three
+//! `<= 3` position filters: crew01 #69, speed01 #194, and style01 #20
+//! through the prefab `messagefork_top3ornot` #7 on Obj05 Touge. None of
+//! the three is on a trial; the other chapters were not read, and no
+//! recording shows a trial behind such a filter, so neither outcome is
+//! grounded. A decision was made (round 22, d4) that this stays unasserted.
 use super::*;
+use nfs_content::messages::result_latch::Latched;
 use nfs_content::progression::{
     conditions::{Condition, Fact},
-    results::{Compare, Completion, Requirement},
+    results::{Compare, Completion, Feedback, Requirement},
 };
 use nfs_storage::{InventoryRepository, Timestamp};
 
@@ -76,7 +96,21 @@ fn story(
     Arc<crate::progression::Content>,
     Arc<crate::persistent::Loaded>,
 ) {
-    let progression = Arc::new(
+    story_with(categories, Some(requirement), Vec::new(), None)
+}
+
+/// The same story with the result messages of objective 30 (`feedback`) and
+/// the phone content that holds them and the latched result messages.
+fn story_with(
+    categories: &BTreeSet<u32>,
+    requirement: Option<Requirement>,
+    feedback: Vec<Feedback>,
+    messages: Option<crate::messages::Content>,
+) -> (
+    Arc<crate::progression::Content>,
+    Arc<crate::persistent::Loaded>,
+) {
+    let mut progression =
         crate::progression::Content::from_json(&crate::progression::tests::combined())
             .unwrap()
             .with_objective_results(vec![Completion {
@@ -84,11 +118,12 @@ fn story(
                 categories: categories.clone(),
                 details: ("constructed".into(), 0),
                 enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
-                requirement: Some(requirement),
-                feedback: Vec::new(),
+                requirement,
+                feedback,
             }])
-            .unwrap(),
-    );
+            .unwrap();
+    progression.messages = messages.map(Arc::new);
+    let progression = Arc::new(progression);
     let (repository, account, _) = crate::progression::tests::local();
     let policy = progression.catalog.story_policy(progression.settings);
     for objective in [10, 20] {
@@ -217,5 +252,127 @@ fn a_missed_time_trial_reports_no_place_to_the_position_filters_and_a_met_one_fi
                 run.story
             );
         }
+    }
+}
+
+/// The result messages of a trial read the same 1 or 0 as its objective
+/// (`events/reporting.rs`, `queue_result_story`): a drift trial one point
+/// under its target sends neither a `position == 1` feedback message nor a
+/// `position == 1` latched message, and sends the `position != 1` feedback;
+/// at its target it sends both `== 1` messages and not the `!= 1` one. The
+/// objective completes on any reported result here, so only the messages
+/// read the position.
+///
+/// READ: the latched message and its `== 1` filter are the installed
+/// outlaw02 good-result message (asserted below), and the two feedback
+/// messages are the installed pair of build01's Obj04.
+/// CONSTRUCTED: both are re-homed on the test catalog's objective 30 and the
+/// driven trial's categories, and the feedback pair is given the two
+/// comparisons of `messagefork_wonornot` (#4 `== 1`, #5 `!= 1`) in place of
+/// its own. No story event prepared today pairs a trial with a result
+/// message.
+#[test]
+fn a_missed_drift_trial_sends_no_first_place_result_message_and_a_met_one_does() {
+    use crate::net::items::story::Action;
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let id = "gameplay/gamemodes/drifttrial_023_nar";
+    let prepared = installed.prepare(&[id]);
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = scoring_for(&installed, &prepared);
+    let content = prepared.contents().next().unwrap().clone();
+    let categories = content.event().categories.clone();
+    let target = content.event().game_mode.target_score.unwrap() as i32;
+    let position = |compare| Requirement {
+        tag: crate::progression::results::POSITION_TAG.into(),
+        any: vec![(compare, 1)],
+    };
+    let latches: Vec<Latched> = installed
+        .index
+        .result_latch_messages(&std::collections::BTreeSet::from([
+            "gameplay/progression/messages/outlaw_02_obj05_msg_feedback_goodresult_highrep_01"
+                .to_owned(),
+        ]))
+        .unwrap()
+        .into_iter()
+        .map(|latch| Latched {
+            categories: categories.clone(),
+            enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
+            ..latch
+        })
+        .collect();
+    let [latched] = latches.as_slice() else {
+        panic!("one latched message: {latches:?}");
+    };
+    assert_eq!(
+        latched.requirement.as_ref().unwrap().any,
+        [(Compare::Equal, 1)]
+    );
+    let latched = latched.hash;
+    let obj04 = installed
+        .index
+        .objective_results(&std::collections::BTreeSet::from([
+            2_838_912_880_632_049_317,
+        ]))
+        .unwrap()
+        .remove(0);
+    let [first, not_first] = obj04.feedback.as_slice() else {
+        panic!("two result messages: {:?}", obj04.feedback);
+    };
+    let (first, not_first) = (
+        Feedback {
+            requirement: position(Compare::Equal),
+            ..first.clone()
+        },
+        Feedback {
+            requirement: position(Compare::NotEqual),
+            ..not_first.clone()
+        },
+    );
+    let mut hashes = [latched, first.hash, not_first.hash];
+    hashes.sort_unstable();
+    assert!(hashes.windows(2).all(|w| w[0] != w[1]), "{hashes:?}");
+    let messages = crate::messages::Content::prepare(&mut installed.index)
+        .unwrap()
+        .with_result_latches(latches)
+        .unwrap();
+    let feedback = vec![first.clone(), not_first.clone()];
+    let (first, not_first) = (first.hash, not_first.hash);
+    let (progression, loaded) = story_with(&categories, None, feedback, Some(messages));
+    let mut met = vec![first, latched];
+    met.sort_unstable();
+    for (human, expected) in [(target - 1, vec![not_first]), (target, met)] {
+        let run = drive_drift(
+            &world,
+            Arc::new(content.clone()),
+            scoring.clone(),
+            &DriftScores {
+                human,
+                opponents: Vec::new(),
+            },
+            Some(progression.clone()),
+            Some(loaded.clone()),
+        );
+        assert_eq!(run.score, Some(human), "{id}");
+        let mut sent: Vec<u32> = run
+            .story
+            .iter()
+            .filter_map(|a| match a {
+                Action::Message { hash, .. } | Action::CompleteWithFeedback { hash, .. } => {
+                    Some(*hash)
+                }
+                _ => None,
+            })
+            .collect();
+        sent.sort_unstable();
+        assert_eq!(
+            sent, expected,
+            "{id}: score {human} against {target} (first {first}, not first {not_first}, \
+             latched {latched}): {:?}",
+            run.story
+        );
+        assert_eq!(completed(&run.story), [30], "{id}: {:?}", run.story);
     }
 }

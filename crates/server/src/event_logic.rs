@@ -1567,14 +1567,27 @@ impl Content {
     /// The position a finished event reports to the story's result filters:
     /// the Speedwall progress position. A race reports its one-based placing;
     /// a drift trial or a time trial 1 when its target is met and 0 when it
-    /// is missed (#409). Installed: the trial's result analysis writes 1 or 0
-    /// to the participant property its game mode's Result links as the
-    /// position score (drift trial ConditionalInt #15, time trial switch #46
-    /// Gold 1 / Failed 0), and `messagefork_wonornot` reads that score with
-    /// `== 1` (#4) and `!= 1` (#5). Official: the spike-easy Speedwall row at
-    /// 2059.946 s holds position 0 for a missed time trial, with Speed 01's
-    /// retry invitation at that time; manu-medium DriftTrial_026_NAR and
-    /// spike-medium Time_Trial_033_NAR leave their objectives open on a miss.
+    /// is missed (#409).
+    ///
+    /// Both citations come from the round 21 results-and-levels trace; they
+    /// were opened and verified by the second review of lane `ground`
+    /// (9 December 2026, server 065c0aab), whose receipts are the entries
+    /// "READ, installed grounding" and "OBSERVED, official grounding" of the
+    /// groundwork-addendum review in `r21/results-b.txt` and its evidence
+    /// folder `r21/review2-ground/` (project scratch, not in this
+    /// repository).
+    ///
+    /// READ (verified by that review), installed: the trial's result
+    /// analysis writes 1 or 0 to the participant property its game mode's
+    /// Result links as the position score (drift trial ConditionalInt #15,
+    /// time trial switch #46 Gold 1 / Failed 0), and `messagefork_wonornot`
+    /// reads that score with `== 1` (#4) and `!= 1` (#5).
+    ///
+    /// OBSERVED (verified by that review), official: the spike-easy
+    /// Speedwall row at 2059.946 s holds position 0 for a missed time trial,
+    /// with Speed 01's retry invitation at that time; manu-medium
+    /// DriftTrial_026_NAR and spike-medium Time_Trial_033_NAR leave their
+    /// objectives open on a miss.
     pub fn result_position(&self, finish: Finish) -> Result<i32, Error> {
         i32::try_from(self.speedwall_position(finish)?).map_err(|_| Error::Bound)
     }

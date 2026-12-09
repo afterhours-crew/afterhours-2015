@@ -32,12 +32,20 @@ objectives the result-filter proposal describes.
     #   at 2432 s) and spike-medium Time_Trial_033_NAR (missed at 1680 s, completed at 1898 s).
     #   In all 23 telemetry files, none of 13 missed-target finishes is followed by an objective
     #   completion within -3 to +15 s.
+    #   Both citations above were opened and verified by the second review of lane `ground`
+    #   (9 December 2026, server 065c0aab): the entries "READ, installed grounding" and
+    #   "OBSERVED, official grounding" of the groundwork-addendum review in the round 21 report
+    #   `r21/results-b.txt`, evidence folder `r21/review2-ground/` (project scratch).
     #   RAN - server tests `net::players::events::tests::installed::trial_position` drive the
     #   installed `drifttrial_023_nar` (14,999 and 15,000 against its 15,000 target) and
     #   `time_trial_020_nar` (191.9 s and 160.1 s against its 162 s target) through the result
     #   report with the installed filter of outlaw02 #75 (position == 1), the installed filter
     #   of crew01 #69 (position <= 3, met target only) and the comparison of the prefab's #5
     #   (position != 1).
+    #   RAN - the third test there drives `drifttrial_023_nar` at 14,999 and at 15,000 with a
+    #   feedback message behind `== 1`, one behind `!= 1` and the installed outlaw02 good-result
+    #   latched message (`== 1`), all re-homed on the test objective (CONSTRUCTED pairing): the
+    #   miss sends only the `!= 1` message, the met target sends both `== 1` messages.
     @STY-OBJ-007
     Scenario Outline: A trial reports first place when its target is met and no place when it is missed
       Given a story event's objective completes on <rule>
@@ -57,8 +65,9 @@ objectives the result-filter proposal describes.
 
 ## What the rule also decides
 
-- A message sent by a filter on the same result reads the same value: a "not first" filter
-  (`!= 1`) passes on a missed trial, a "fourth or worse" filter (`>= 4`) never passes on a trial.
+- A message sent by a filter on the same result reads the same value, a feedback message and a
+  latched result message alike: a "not first" filter (`!= 1`) passes on a missed trial, a "fourth
+  or worse" filter (`>= 4`) never passes on a trial.
 - The value is the one the client already receives as the trial's Speedwall progress position
   (`event_logic::Content::speedwall_position`); the finish record, the payout and the Speedwall
   row are unchanged.
@@ -69,9 +78,15 @@ objectives the result-filter proposal describes.
 
 - A missed trial against "third place or better" (`<= 3`). The installed filter is a plain
   comparison and the missed trial's value is 0, which passes `<= 3`; the server does the same.
-  No installed trial sits behind such a filter (the two installed `<= 3` filters are on Crew
-  01's touge and Speed 01's last sprint) and no recording shows one, so this proposal states no
-  outcome for it. A decision is needed only if a chapter ever pairs the two.
+  READ: six chapter briefs were read (build02, crew01, dragrace01, outlaw02, speed01, style01).
+  They hold three `<= 3` position filters: crew01 #69 (the touge), speed01 #194 (the last
+  sprint) and style01 #20, the prefab `messagefork_top3ornot`, whose ScoreResultFilter #7 is
+  `positionscoretag <= 3`, wired to Obj05 Touge Complete. None of the three is on a trial. The
+  other chapters were not read, so this is not a census of the installation. No recording shows
+  a trial behind such a filter, so this proposal states no outcome for it.
+  A decision was made (round 22, decision d4): a missed trial against a "third place or better"
+  filter stays unasserted, because no installed trial sits behind one in the chapters read. A
+  new decision is needed if a chapter is found that pairs the two.
 - The driving-style award absent at the official missed finish (spike-easy 2050 s) stays the
   recorded divergence `failed_trial_award`; this proposal adds no gate.
 - No test cites `STY-OBJ-007` until it is approved.
