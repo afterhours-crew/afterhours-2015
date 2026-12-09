@@ -2,8 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The story lists the startup reads (`cli.rs`), pinned element for element
-//! and in order. The expected values were first the flat lists of server
+//! A second copy of the chapter files, written chapter by chapter: the story
+//! lists the startup reads (`cli.rs`) must equal it element for element and
+//! in order. It is not a pin of one server commit: it catches a chapter
+//! file changed without this copy (and the reverse), a changed join order
+//! and an entry that moved between chapters or lists.
+//!
+//! History: the expected values were first the flat lists of server
 //! `780c3828`, copied before the lists were split into one file per chapter
 //! (`messages/chapters/`); the joined lists equalled them at `27ba21f9`.
 //! They are written here chapter by chapter, in the order the lists keep,
