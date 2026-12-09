@@ -276,9 +276,13 @@ the choice in a client frame to the kept street choice
 (`a_story_place_of_the_attached_narrative_is_chosen_through_the_session`), the kept choice
 with its confirmation and STARTUP request to the travel input
 (`story_place_is_travelled_to_from_free_roam`), and the travel input to the host steps (the
-host-step test). A one-session test was not added in the fixup: the destination fixture has
-no event layer, and the event harness takes travel inputs directly, without the client
-frames, the destination manager or the garage logic that confirms a travel.
+host-step test). A one-session test was not added in the fixup, because no existing fixture
+carries the whole chain: the destination tests give the client's confirmation to
+`State::ready` as a constructed set and read the travel input from a copy of the state (no
+fixture of theirs produces the confirmation message of the garage logic or runs the event
+layer), and the event harness takes travel inputs directly (`Harness::run`), without client
+frames. The tests of a travel to an event start that existed at the base are split at the
+same two points; that travel is driven end to end only by the story replay.
 
 `MAP-DEST-PLACE-003` has no
 test: no replay drives a story-place travel yet (the harness chooses two event starts only).
