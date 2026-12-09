@@ -66,10 +66,22 @@ impl PlayerListener {
         let (Some(progression), Some(loaded)) = (&self.progression, &self.persistent) else {
             return Ok(());
         };
-        if progression.objective_delays.is_empty() && progression.gated_delays.is_empty() {
+        if progression.objective_delays.is_empty()
+            && progression.gated_delays.is_empty()
+            && progression.level_gated_delays.is_empty()
+        {
             return Ok(());
         }
         let definitions = progression.timer_definitions();
+        // The participant's stored REP level, which a level-gated delay's
+        // gate reads (`Content::timer_objective_at_level`).
+        let level = loaded
+            .stores()
+            .get(&(
+                nfs_services::persistent::key("RepValuesTable"),
+                nfs_services::persistent::key("RepLevel"),
+            ))
+            .copied();
         let owners: Vec<_> = self
             .players
             .player_participants()
@@ -111,7 +123,7 @@ impl PlayerListener {
                 committed_ms,
                 world_ms,
                 |id| {
-                    progression.timer_objective(id, |id| {
+                    progression.timer_objective_at_level(id, level, |id| {
                         restored
                             .as_ref()?
                             .branch(Branch::Main)

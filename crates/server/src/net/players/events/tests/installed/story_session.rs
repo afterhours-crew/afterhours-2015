@@ -95,6 +95,25 @@ pub(super) fn installed_story(installed: &mut Installed) -> Arc<crate::progressi
         .unwrap()
         .with_gated_delays(gated)
         .unwrap()
+        .with_level_gated_delays(
+            index
+                .objective_level_gated_delays(
+                    &crate::messages::chapters::dragrace01::LEVEL_GATED_DELAYS
+                        .iter()
+                        .copied()
+                        .collect(),
+                )
+                .unwrap(),
+        )
+        .unwrap()
+        .with_guarded_invitations(
+            index
+                .context_guarded_messages(&names(
+                    crate::messages::chapters::dragrace01::GUARDED_INVITATIONS,
+                ))
+                .unwrap(),
+        )
+        .unwrap()
         .with_objective_results(results)
         .unwrap();
     progression
@@ -281,6 +300,48 @@ impl Save {
             tables,
             profile,
         }
+    }
+
+    /// Store total REP `rep` at REP level `level` (`Save::new` stores level
+    /// 0): the stored level a level-gated timer reads.
+    pub(super) fn set_rep_level(&self, rep: i32, level: i32) {
+        let column = crate::persistent::key;
+        let row = [
+            "RepScore",
+            "RepLevel",
+            "BuildScore",
+            "CrewScore",
+            "OutlawScore",
+            "SpeedScore",
+            "StyleScore",
+        ]
+        .into_iter()
+        .map(|name| {
+            let value = match name {
+                "RepScore" => rep,
+                "RepLevel" => level,
+                _ => 0,
+            };
+            (column(name), Value::Int(value))
+        })
+        .collect();
+        let snapshot = self.repository.snapshot(self.account).unwrap();
+        self.repository
+            .apply(
+                self.account,
+                &Batch {
+                    id: 950 + snapshot.generation,
+                    expected_generation: snapshot.generation,
+                    ops: vec![Op::SetTable(
+                        column("RepValuesTable"),
+                        Table {
+                            rows: [(0, row)].into(),
+                        },
+                    )],
+                },
+                Timestamp(6),
+            )
+            .unwrap();
     }
 
     /// The committed view of the save now.

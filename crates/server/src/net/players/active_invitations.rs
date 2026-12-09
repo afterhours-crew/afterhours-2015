@@ -9,6 +9,7 @@ use crate::{
     progression::Branch,
 };
 pub(in crate::net::players) mod counter_fork;
+mod guarded;
 mod out_driving;
 mod reminders;
 mod result;
@@ -47,6 +48,8 @@ pub(super) struct State {
     counter_forks: counter_fork::State,
     /// The delays the won feedback restrictors run (`won_feedback`).
     won_feedback: won_feedback::Timers,
+    /// Context-guarded senders eligible in the committed generation (`guarded`).
+    guarded: BTreeSet<(Manager, u32)>,
 }
 
 /// One restrictor group's selection (crew01 #52, `MessageRestrictor`: at
@@ -262,6 +265,7 @@ impl PlayerListener {
             }
             let main = restored.branch(Branch::Main).objectives();
             let state = |id: u64| main.get(&id).map(|o| (o.active, o.completed));
+            next.guarded = guarded::eligible(progression, content, state, &held)?;
             for sender in &chapters.gated {
                 let manager = content
                     .manager(sender.manager)
@@ -512,6 +516,22 @@ impl PlayerListener {
             })
             .collect::<Vec<_>>();
         next.queued.extend(selected);
+        for (manager, hash) in guarded::advance(
+            self,
+            progression,
+            content,
+            &next.guarded,
+            &mut next.queued,
+            participant,
+            capacity.saturating_sub(jobs.len()),
+        )? {
+            jobs.push(Request {
+                participant,
+                player_index: u32::from(player_index),
+                progression: progression.clone(),
+                action: Action::Message { hash, manager },
+            });
+        }
         for (manager, hash) in reminders::due(
             &mut next.reminders,
             world_ms,
@@ -760,6 +780,7 @@ impl PlayerListener {
             && content.result.is_empty()
             && content.chapters.restricted.is_empty()
             && content.chapters.counters.is_empty()
+            && progression.guarded_invitations.is_empty()
         {
             return Ok(vec![]);
         }
@@ -810,6 +831,14 @@ impl PlayerListener {
                 });
             }
         }
+        chosen.extend(guarded::for_expiry(
+            self,
+            progression,
+            content,
+            participant,
+            predecessor,
+            &mut pending,
+        )?);
         let mut power = None;
         for plan in &content.power {
             let manager = content

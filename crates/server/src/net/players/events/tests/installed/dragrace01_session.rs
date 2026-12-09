@@ -1,0 +1,295 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! dragrace01, the Travis thread (#409, gap 22), through the session on the
+//! INSTALLED story (`story_session`): the installed catalog's objectives,
+//! the installed level-gated `ThreadStartDelay`, the installed 120 s
+//! `TravisIntroDelay` and the installed context-guarded sender #19. No rule
+//! is re-homed.
+//!
+//! READ, installed (`missionchapters/dragrace01`): CompareInt #7 (A = REP
+//! level, B = Int #10 = 10) starts the 1 s Delay #9 that completes
+//! `ThreadStartDelay`; its completion activates `TravisIntroDelay`, whose
+//! 120 s Delay #8 completes it and activates `TravisIntro`; sender #19
+//! (`dragracing_01_pho_advice_3`) sends on And(`TravisIntro` IsActive,
+//! Or(Not in a drag-race context, Not bool #5)). Nothing completes
+//! `TravisIntro`.
+//! OBSERVED, official spike-easy (world time): level calculation 1,581.581 s,
+//! `ThreadStartDelay` completion 1,582.541 s, `TravisIntroDelay` activation
+//! 1,582.438 s; at 1,702.338 s one row with `TravisIntro`'s activation, the
+//! message (flat 431) and `TravisIntroDelay`'s completion.
+//! CONSTRUCTED: the save (`story_session::Save`), its REP and stored level.
+use super::story_session::{Save, installed_story, objective_states};
+use super::*;
+use crate::messages::Manager;
+use crate::messages::chapters::dragrace01::{THREAD_START_DELAY, TRAVIS_INTRO, TRAVIS_INTRO_DELAY};
+use crate::net::items::story::Action;
+use nfs_content::progression::conditions::Fact;
+
+/// The installed advice message: its hash, checked by name and flat 431.
+fn advice(story: &crate::progression::Content) -> u32 {
+    let [plan] = &story.guarded_invitations[..] else {
+        panic!("one guarded sender")
+    };
+    assert_eq!(plan.objective, TRAVIS_INTRO);
+    let message = story
+        .messages
+        .as_ref()
+        .unwrap()
+        .catalog
+        .by_hash(plan.hash)
+        .unwrap();
+    assert!(
+        message.name.ends_with("dragracing_01_pho_advice_3"),
+        "{}",
+        message.name
+    );
+    assert_eq!(message.flat, 431);
+    plan.hash
+}
+
+/// A session listener on `loaded` with the installed story.
+fn session(
+    story: &Arc<crate::progression::Content>,
+    loaded: Arc<crate::persistent::Loaded>,
+) -> PlayerListener {
+    let (mut listener, _, _) = crate::net::players::prologue::tests::setup();
+    listener.progression = Some(story.clone());
+    listener.persistent = Some(loaded);
+    listener
+}
+
+/// Whether `action` completes `objective`.
+fn queued_action(action: &Action, objective: u64) -> bool {
+    matches!(action,
+        Action::Complete { objective: o } | Action::CompleteAndInvite { objective: o, .. }
+            if *o == objective)
+}
+
+/// The completions of `objective` the session queued.
+fn queued(listener: &PlayerListener, objective: u64) -> usize {
+    listener
+        .story_pending
+        .iter()
+        .filter(|r| queued_action(&r.action, objective))
+        .count()
+}
+
+/// The installed `ThreadStartDelay` completes 1 s after the session sees it
+/// active at REP level 10 (210,098 REP, the installed level table's tenth
+/// row), once; at level 9 (210,097 REP) it never does.
+#[test]
+fn the_installed_thread_start_delay_completes_one_second_after_rep_level_ten() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let story = installed_story(&mut installed);
+    assert_eq!(
+        story
+            .level_gated_delays
+            .iter()
+            .map(|g| (g.objective, g.level, g.duration))
+            .collect::<Vec<_>>(),
+        [(THREAD_START_DELAY, 10, std::time::Duration::from_secs(1))]
+    );
+    for (rep, level, expected) in [(210_097, 9, 0), (210_098, 10, 1)] {
+        let save = Save::new(&story, &[Fact::Active(THREAD_START_DELAY)], &[], rep);
+        save.set_rep_level(rep, level);
+        let loaded = save.loaded();
+        assert_eq!(
+            objective_states(&story, &loaded, &[THREAD_START_DELAY, TRAVIS_INTRO_DELAY]),
+            [
+                (THREAD_START_DELAY, true, false),
+                (TRAVIS_INTRO_DELAY, false, false)
+            ]
+        );
+        let mut listener = session(&story, loaded);
+        let start = listener.world_ms;
+        for tick in [start, start + 500, start + 950] {
+            listener.advance_objective_timers(tick).unwrap();
+            assert_eq!(queued(&listener, THREAD_START_DELAY), 0, "early at {tick}");
+        }
+        for tick in [start + 1_000, start + 1_050, start + 60_000] {
+            listener.advance_objective_timers(tick).unwrap();
+            assert_eq!(
+                queued(&listener, THREAD_START_DELAY),
+                expected,
+                "level {level} at {tick}"
+            );
+        }
+        if expected == 1 {
+            // Its commit activates `TravisIntroDelay`.
+            let request = listener
+                .story_pending
+                .iter()
+                .find(|r| queued_action(&r.action, THREAD_START_DELAY))
+                .unwrap();
+            let committed = save.commit(request);
+            assert_eq!(
+                objective_states(
+                    &story,
+                    &committed,
+                    &[THREAD_START_DELAY, TRAVIS_INTRO_DELAY]
+                ),
+                [
+                    (THREAD_START_DELAY, false, true),
+                    (TRAVIS_INTRO_DELAY, true, false)
+                ]
+            );
+        }
+    }
+}
+
+/// The installed `TravisIntroDelay` completes 120 s after the session sees
+/// it active, and its expiry carries `dragracing_01_pho_advice_3` (flat
+/// 431, normal manager) for `TravisIntro`, which its completion activates:
+/// one job, as the official row holds the activation, the message and the
+/// completion together. The commit leaves `TravisIntro` active, not
+/// completed, with the message stored, and the session sends nothing more.
+#[test]
+fn the_installed_travis_intro_delay_expiry_carries_the_advice_and_leaves_travis_intro_active() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let story = installed_story(&mut installed);
+    let hash = advice(&story);
+    let save = Save::new(&story, &[Fact::Active(TRAVIS_INTRO_DELAY)], &[], 0);
+    let mut listener = session(&story, save.loaded());
+    let start = listener.world_ms;
+    for tick in [start, start + 60_000, start + 119_950] {
+        listener.advance_objective_timers(tick).unwrap();
+        assert_eq!(queued(&listener, TRAVIS_INTRO_DELAY), 0, "early at {tick}");
+    }
+    listener.advance_objective_timers(start + 120_000).unwrap();
+    let expiry: Vec<_> = listener
+        .story_pending
+        .iter()
+        .filter(|r| queued_action(&r.action, TRAVIS_INTRO_DELAY))
+        .collect();
+    assert_eq!(expiry.len(), 1);
+    assert_eq!(
+        expiry[0].action,
+        Action::CompleteAndInvite {
+            objective: TRAVIS_INTRO_DELAY,
+            invitations: vec![crate::net::items::story::Invitation {
+                objective: TRAVIS_INTRO,
+                hash,
+                manager: Manager::Normal,
+            }],
+        }
+    );
+    let committed = save.commit(expiry[0]);
+    assert_eq!(
+        objective_states(&story, &committed, &[TRAVIS_INTRO_DELAY, TRAVIS_INTRO]),
+        [
+            (TRAVIS_INTRO_DELAY, false, true),
+            (TRAVIS_INTRO, true, false)
+        ]
+    );
+    let stored = nfs_services::messages::rows(committed.tables(), Manager::Normal.table())
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.hash == hash)
+        .count();
+    assert_eq!(stored, 1);
+    let mut listener = session(&story, committed);
+    for tick in [start, start + 1_000, start + 600_000] {
+        listener.advance_objective_timers(tick).unwrap();
+        listener.advance_active_invitations(tick).unwrap();
+    }
+    assert!(
+        !listener.story_pending.iter().any(|r| match &r.action {
+            Action::Message { hash: h, .. } => *h == hash,
+            Action::CompleteAndInvite { invitations, .. } =>
+                invitations.iter().any(|i| i.hash == hash),
+            _ => false,
+        }),
+        "{:?}",
+        listener.story_pending
+    );
+}
+
+/// A save restored with `TravisIntro` active and the advice not stored (the
+/// expiry's job not committed with it): the session sends the advice once,
+/// on its first evaluation, outside any event; with the advice stored it
+/// sends nothing.
+#[test]
+fn an_active_travis_intro_without_the_advice_stored_sends_it_once() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let story = installed_story(&mut installed);
+    let hash = advice(&story);
+    for (stored, expected) in [(vec![], 1), (vec![hash], 0)] {
+        let save = Save::new(&story, &[Fact::Active(TRAVIS_INTRO)], &stored, 0);
+        let mut listener = session(&story, save.loaded());
+        let start = listener.world_ms;
+        for tick in [start, start + 50, start + 10_000] {
+            listener.advance_active_invitations(tick).unwrap();
+        }
+        let sent: Vec<_> = listener
+            .story_pending
+            .iter()
+            .filter(|r| {
+                r.action
+                    == Action::Message {
+                        hash,
+                        manager: Manager::Normal,
+                    }
+            })
+            .collect();
+        assert_eq!(sent.len(), expected, "stored {stored:?}");
+    }
+}
+
+/// The guard's input, probed on ordinary events (lesson (l)): a
+/// participant inside an ordinary drag race is held by a mode with the
+/// sender's category (the server then sends nothing: the other branch is
+/// not built); inside an ordinary time trial, the official branch
+/// (spike-easy 1,702.338 s, inside `time_trial_032`), it is not.
+/// Not proven here: the session's send while held. The harness participant
+/// is not an entered participant, so no invitation is evaluated for it.
+#[test]
+fn an_ordinary_drag_race_holds_the_advice_category_and_a_time_trial_does_not() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let story = installed_story(&mut installed);
+    advice(&story);
+    let categories = story.guarded_invitations[0].categories.clone();
+    for (mode, expected) in [
+        (event_logic::request::DRAG_MODE, 0),
+        (event_logic::request::TIME_TRIAL_MODE, 1),
+    ] {
+        // The world's human chassis comes from an event with opponents: a
+        // sprint is prepared beside the event under test.
+        let id = installed.family(mode).first().unwrap().clone();
+        let sprint = installed
+            .family(event_logic::request::SPRINT_MODE)
+            .first()
+            .unwrap()
+            .clone();
+        let prepared = installed.prepare(&[id.as_str(), sprint.as_str()]);
+        assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+        let world = world(&mut installed, &prepared);
+        let content = prepared
+            .contents()
+            .find(|c| c.event().game_mode_id == id)
+            .unwrap()
+            .clone();
+        let (h, _, _, _, _) = drive_to_intro_end(&world, Arc::new(content));
+        // The ordinary event carries the sender's category exactly when it
+        // is a drag race (the probe of the guard's input).
+        assert_eq!(
+            h.listener.event_state.matches_held_mode(
+                h.participant,
+                h.listener.events.as_deref(),
+                &categories,
+                false,
+            ),
+            Some(expected == 0),
+            "{id}"
+        );
+    }
+}

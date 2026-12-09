@@ -256,6 +256,12 @@ pub struct Content {
     /// Selected objective delays behind a gate another objective's
     /// completion opens (`messages::GATED_DELAYS`; outlaw01 `FMVGate`).
     pub gated_delays: Vec<nfs_content::progression::delays::GatedDelay>,
+    /// Selected objective delays behind the participant's REP level
+    /// (`messages::chapters::dragrace01::LEVEL_GATED_DELAYS`).
+    pub level_gated_delays: Vec<nfs_content::progression::delays::level::LevelGatedDelay>,
+    /// Unique senders behind their objective's `IsActive` and a participant
+    /// context guard (`messages::chapters::dragrace01::GUARDED_INVITATIONS`).
+    pub guarded_invitations: Vec<nfs_content::messages::context_guarded::Guarded>,
     pub objective_results: Vec<nfs_content::progression::results::Completion>,
     /// Installed pursuit objective contracts (`progression::pursuits`).
     pub pursuit_completions: Vec<nfs_content::progression::pursuits::PursuitCompletion>,
@@ -355,6 +361,50 @@ impl Content {
         self.gated_delays = gated;
         Ok(self)
     }
+    /// Attach level-gated delays: each names a distinct main objective that
+    /// no plain or gated delay times. Call after [`Self::with_gated_delays`].
+    pub fn with_level_gated_delays(
+        mut self,
+        gated: Vec<nfs_content::progression::delays::level::LevelGatedDelay>,
+    ) -> Result<Self, Failure> {
+        let known = self.catalog.objective_ids(Branch::Main);
+        let mut ids: BTreeSet<u64> = self
+            .objective_delays
+            .iter()
+            .map(|d| d.objective)
+            .chain(self.gated_delays.iter().map(|g| g.objective))
+            .collect();
+        if gated.len() > 16
+            || gated.iter().any(|g| {
+                !known.contains(&g.objective)
+                    || !ids.insert(g.objective)
+                    || g.level < 1
+                    || g.duration > std::time::Duration::from_secs(4800)
+            })
+        {
+            return Err(Failure::ProfileConfig);
+        }
+        self.level_gated_delays = gated;
+        Ok(self)
+    }
+    /// Attach context-guarded invitations: each on a distinct main
+    /// objective, with at least one guarding category.
+    pub fn with_guarded_invitations(
+        mut self,
+        guarded: Vec<nfs_content::messages::context_guarded::Guarded>,
+    ) -> Result<Self, Failure> {
+        let known = self.catalog.objective_ids(Branch::Main);
+        let mut hashes = BTreeSet::new();
+        if guarded.len() > 16
+            || guarded.iter().any(|g| {
+                !known.contains(&g.objective) || g.categories.is_empty() || !hashes.insert(g.hash)
+            })
+        {
+            return Err(Failure::ProfileConfig);
+        }
+        self.guarded_invitations = guarded;
+        Ok(self)
+    }
     /// Every timed objective, plain and gated, as delays. A gated delay's
     /// objective counts as active only once its opener is completed
     /// ([`Self::timer_objective`]).
@@ -370,6 +420,12 @@ impl Content {
                         duration: g.duration,
                     }),
             )
+            .chain(self.level_gated_delays.iter().map(|g| {
+                nfs_content::progression::delays::Delay {
+                    objective: g.objective,
+                    duration: g.duration,
+                }
+            }))
             .collect()
     }
     /// The timer's view of `id`: a gated delay's objective is active only
@@ -384,14 +440,37 @@ impl Content {
     /// selector 177 method 0 row 15000; FMVGate's completion, selector 178
     /// method 2 row 15005, at 303.095 s. 122.981 + 180 = 302.981, so the
     /// 180 s fit holds within 0.12 s); a restored open gate is untraced.
+    #[cfg(test)]
     pub(crate) fn timer_objective(
         &self,
         id: u64,
         objective: impl Fn(u64) -> Option<Objective>,
     ) -> Option<Objective> {
+        self.timer_objective_at_level(id, None, objective)
+    }
+    /// [`Self::timer_objective`] with the participant's stored REP level: a
+    /// level-gated delay's objective counts as active only while `level` is
+    /// at least its gate (installed dragrace01 CompareInt #7, on the
+    /// activation edge and on every level change); an unknown level keeps
+    /// it inactive. INFERRED: the level is the stored
+    /// `RepValuesTable.RepLevel` of the committed generation, so the delay
+    /// starts on the tick that generation is seen; officially it started
+    /// with the level calculation call (spike-easy 1,581.581 s, completion
+    /// call 1,582.541 s). A save restored at level 10 or more with the
+    /// objective active runs the delay from its first tick (READ
+    /// `net/players/objective_timers.rs`; untraced in the game).
+    pub(crate) fn timer_objective_at_level(
+        &self,
+        id: u64,
+        level: Option<i32>,
+        objective: impl Fn(u64) -> Option<Objective>,
+    ) -> Option<Objective> {
         let mut state = objective(id)?;
         if let Some(g) = self.gated_delays.iter().find(|g| g.objective == id) {
             state.active &= objective(g.opener)?.completed;
+        }
+        if let Some(g) = self.level_gated_delays.iter().find(|g| g.objective == id) {
+            state.active &= level.is_some_and(|level| level >= g.level);
         }
         Some(state)
     }
@@ -589,6 +668,8 @@ impl Content {
             activities: None,
             objective_delays: Vec::new(),
             gated_delays: Vec::new(),
+            level_gated_delays: Vec::new(),
+            guarded_invitations: Vec::new(),
             objective_results: Vec::new(),
             pursuit_completions: Vec::new(),
             garage_composite: None,

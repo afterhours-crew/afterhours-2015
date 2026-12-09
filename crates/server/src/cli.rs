@@ -1066,6 +1066,22 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                 let gated_delays = index.objective_gated_delays(
                     &nfs_server::messages::GATED_DELAYS.into_iter().collect(),
                 );
+                // dragrace01 (#409 gap 22): the REP-level timer and the
+                // context-guarded advice message.
+                let travis = {
+                    use nfs_server::messages::chapters::dragrace01 as travis;
+                    (
+                        index.objective_level_gated_delays(
+                            &travis::LEVEL_GATED_DELAYS.iter().copied().collect(),
+                        ),
+                        index.context_guarded_messages(
+                            &travis::GUARDED_INVITATIONS
+                                .iter()
+                                .map(|name| (*name).to_owned())
+                                .collect(),
+                        ),
+                    )
+                };
                 let (narrative_events, result_objectives) =
                     nfs_server::event_logic::request::OPENING_STORY_EVENTS
                         .into_iter()
@@ -1166,7 +1182,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     collectibles,
                     activities,
                     keepers,
-                    (objective_delays, gated_delays),
+                    (objective_delays, gated_delays, travis),
                     (objective_results, pursuit_completions),
                     (presence, pursuit),
                 ))
@@ -1187,7 +1203,7 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     collectibles,
                     activities,
                     keepers,
-                    (objective_delays, gated_delays),
+                    (objective_delays, gated_delays, travis),
                     (objective_results, pursuit_completions),
                     (presence, pursuit),
                 )) => {
@@ -1197,6 +1213,14 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     })?;
                     let gated_delays = gated_delays.map_err(|error| {
                         tracing::error!(%error,"authored gated story timers unavailable");
+                        Failure::ProfileConfig
+                    })?;
+                    let level_gated_delays = travis.0.map_err(|error| {
+                        tracing::error!(%error,"authored level-gated story timers unavailable");
+                        Failure::ProfileConfig
+                    })?;
+                    let guarded_invitations = travis.1.map_err(|error| {
+                        tracing::error!(%error,"authored context-guarded messages unavailable");
                         Failure::ProfileConfig
                     })?;
                     let objective_results = objective_results.map_err(|error| {
@@ -1213,6 +1237,8 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                                 .clone()
                                 .with_objective_delays(objective_delays)?
                                 .with_gated_delays(gated_delays)?
+                                .with_level_gated_delays(level_gated_delays)?
+                                .with_guarded_invitations(guarded_invitations)?
                                 .with_objective_results(objective_results)?,
                         ));
                     }

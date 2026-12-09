@@ -226,8 +226,11 @@ const EXPECTED: &[Chapter] = &[
     },
     // build02
     Chapter::named("gameplay/progression/missionchapters/build02"),
-    // dragrace01
-    Chapter::named("gameplay/progression/missionchapters/dragrace01"),
+    // dragrace01 (#409 gap 22, lane travis): `TravisIntroDelay` (120 s).
+    Chapter {
+        delays: &[2_324_061_522_921_597_822],
+        ..Chapter::named("gameplay/progression/missionchapters/dragrace01")
+    },
 ];
 
 /// One list over every chapter, in order.

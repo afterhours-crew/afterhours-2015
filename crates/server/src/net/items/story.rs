@@ -558,6 +558,14 @@ impl Profile {
                                             invitation.manager,
                                             invitation.hash,
                                         )
+                                        .or_else(|| {
+                                            request.progression.guarded_delay_hashes(
+                                                objective,
+                                                invitation.objective,
+                                                invitation.manager,
+                                                invitation.hash,
+                                            )
+                                        })
                                         .map(|hashes| (*invitation, hashes))
                                         .ok_or(Error::Worker)
                                 })
