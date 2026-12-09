@@ -21,8 +21,9 @@
 //! OBSERVED, official (outlaw-medium-long re-decode): pursuits ran inside
 //! both story runs of the event (episodes 1 and 2, created at 169.0 s and
 //! 421.7 s, each at heat 5, the instance minimum); the met run's result row
-//! 24536 (473.395 s) carries the objective's completion call (selector 81)
-//! before the message call (selector 106 method 2) of
+//! 24536 (473.395 s) carries a gameplay selector-81 call (method 0, 29
+//! bits; the research vault names it an `AchievementManagerEntityData`
+//! call, not traced here) before the message call (selector 106 method 2) of
 //! `outlaw_02_obj05_msg_feedback_goodresult_highrep_01`.
 use super::*;
 use crate::net::items::story::Action;

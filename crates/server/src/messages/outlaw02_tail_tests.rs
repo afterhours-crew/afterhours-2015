@@ -196,9 +196,9 @@ fn the_outlaw_pursuit_reminders_are_refused_by_the_event_reminder_reader() {
 }
 
 /// The hold at the chapter end: outlaw03's first delay, `Obj01 Delay`
-/// (120 s; official outlaw-medium-long telemetry: completed at 783 s, id
-/// 0x204e36687b7a8d4b, its invitation `outlaw_03_obj01_msg_invite_01` at
-/// 783.597 s, 120 s after the OutlawFMV02 outro at 663.694 s), is in no
+/// (120 s; official outlaw-medium-long telemetry line at 791 s, id
+/// 0x204e36687b7a8d4b; its invitation `outlaw_03_obj01_msg_invite_01` at
+/// world 783.597 s, 120 s after the OutlawFMV02 outro at 663.694 s), is in no
 /// list the session runs, so nothing past OutlawFMV02 is offered.
 #[test]
 fn the_first_outlaw03_delay_is_held_at_the_outlaw02_chapter_end() {
