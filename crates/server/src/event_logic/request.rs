@@ -30,30 +30,11 @@ pub const AMY_OPENING_SPRINTS: [(&str, u64); 2] = [
 /// 3,040 s, telemetry `coml=64 obid=$20b5cb4dbf3dde4e`).
 /// Preparation makes each start available to the session's normal eligibility
 /// check. Its objective's installed result reporter decides when it completes.
-pub const OPENING_STORY_EVENTS: [(&str, u64); 7] = [
-    AMY_OPENING_SPRINTS[0],
-    AMY_OPENING_SPRINTS[1],
-    (
-        "gameplay/gamemodes/driftcontest_029_nar",
-        2_838_912_880_632_049_317,
-    ),
-    (
-        "gameplay/gamemodes/sprint_race_035_nar",
-        2_727_428_630_761_356_406,
-    ),
-    (
-        "gameplay/gamemodes/circuitrace_005_nar",
-        2_740_464_867_844_456_122,
-    ),
-    (
-        "gameplay/gamemodes/drifttrial_023_nar",
-        2_690_550_489_176_281_482,
-    ),
-    (
-        "gameplay/gamemodes/time_trial_020_nar",
-        2_357_013_514_779_745_870,
-    ),
-];
+///
+/// Each chapter's events are in its file under `messages::chapters`; this is
+/// their join.
+pub const OPENING_STORY_EVENTS: [(&str, u64); crate::messages::chapters::count!(story_events)] =
+    crate::messages::chapters::join!(story_events, ("", 0));
 
 /// Select a normal sprint by installed mode identity, including sprints whose
 /// event IDs use a different naming convention. Discovery owns their ungated
