@@ -135,15 +135,23 @@ fn host(server: &ApiServer) -> String {
     server.url().trim_start_matches("http://").to_owned()
 }
 
+/// How long a test waits for an answer from an API on this computer's network
+/// address. A hang guard only: nothing asserts how fast the answer comes.
+/// Measured with the gate's test-step shape at load 120-175 (lane r23flaky,
+/// 9 December 2026): the client connected and sent its request within 0.6 s,
+/// but the API's handler ran 11.3 s after the connect, when the 10 s read
+/// timeout `exchange` uses had already expired.
+const NETWORK_ANSWER_BOUND: Duration = Duration::from_secs(120);
+
 /// Send raw request bytes; the status code and body of the answer.
 fn exchange(server: &ApiServer, request: &[u8]) -> (u16, String, String) {
-    let mut stream = TcpStream::connect(host(server)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    stream.write_all(request).unwrap();
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).unwrap();
+    exchange_within(server, request, Duration::from_secs(10))
+}
+
+/// Send raw request bytes, waiting at most `bound` for each read; the status
+/// code and body of the answer.
+fn exchange_within(server: &ApiServer, request: &[u8], bound: Duration) -> (u16, String, String) {
+    let answer = answer_within(&host(server), request, bound);
     let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
     let code = head
         .split(' ')
@@ -153,12 +161,33 @@ fn exchange(server: &ApiServer, request: &[u8]) -> (u16, String, String) {
     (code, head.to_owned(), body.to_owned())
 }
 
+/// Send raw request bytes to `address`, waiting at most `bound` for each read;
+/// the whole raw answer.
+fn answer_within(address: &str, request: &[u8], bound: Duration) -> String {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream.set_read_timeout(Some(bound)).unwrap();
+    stream.write_all(request).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    answer
+}
+
 fn request(server: &ApiServer, method: &str, path: &str) -> (u16, String, String) {
+    request_within(server, method, path, Duration::from_secs(10))
+}
+
+/// [`request`], waiting at most `bound` for each read of the answer.
+fn request_within(
+    server: &ApiServer,
+    method: &str,
+    path: &str,
+    bound: Duration,
+) -> (u16, String, String) {
     let text = format!(
         "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\n\r\n",
         host(server)
     );
-    exchange(server, text.as_bytes())
+    exchange_within(server, text.as_bytes(), bound)
 }
 
 fn error_message(body: &str) -> String {
@@ -1080,7 +1109,7 @@ fn an_api_answers_on_its_own_address_only() {
         ApiServer::start(control, Hub::new(), TOKEN.into(), SocketAddrV4::new(ip, 0)).unwrap();
     assert!(network.url().starts_with(&format!("http://{ip}:")));
     let address = network.url().trim_start_matches("http://").to_owned();
-    let (code, _, body) = request(&network, "GET", "/v1/settings");
+    let (code, _, body) = request_within(&network, "GET", "/v1/settings", NETWORK_ANSWER_BOUND);
     assert_eq!(code, 200, "{body}");
     // Its own address only: no loopback names.
     let port = network.address.port();
@@ -1088,10 +1117,7 @@ fn an_api_answers_on_its_own_address_only() {
         let text = format!(
             "GET /v1/info HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"
         );
-        let mut stream = TcpStream::connect(&address).unwrap();
-        stream.write_all(text.as_bytes()).unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
+        let answer = answer_within(&address, text.as_bytes(), NETWORK_ANSWER_BOUND);
         assert!(answer.starts_with("HTTP/1.1 403 "), "{host}: {answer}");
     }
 }
