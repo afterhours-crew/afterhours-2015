@@ -89,7 +89,7 @@ fn outlaw02_latched_result_messages_resolve_on_their_events() {
             (OBJ05_DRIFT_TRIAL, 1)
         };
         let facts: Vec<_> = latch.enabled.facts().collect();
-        assert!(facts.contains(&&Fact::Active(objective)), "{facts:?}");
+        assert!(facts.contains(&Fact::Active(objective)), "{facts:?}");
         let read: Vec<u32> = facts
             .iter()
             .filter_map(|f| match f {
