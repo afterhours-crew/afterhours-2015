@@ -708,3 +708,24 @@ fn story_place_chosen_in_the_garage_is_the_departure_position() {
     assert_eq!(state.unserved, 0);
     assert_eq!(state.position(p), Some(point(777.)));
 }
+
+// Proposal: MAP-DEST-UNSERVED-005. A destination of the list chosen while the
+// racer's state takes no map choice (here the crash cinematic) is consumed
+// like an unserved one. Before this change it refused the frame (`Shape`).
+#[test]
+fn served_destination_in_a_state_without_map_choice_keeps_the_frame() {
+    let (mut listener, p, defs) = arrive_at_selected_destination();
+    listener.participants.crashed(p).unwrap();
+    assert_eq!(listener.participants.stage(p), Some(Stage::Crashing));
+    let refused = listener.refused;
+    let cursors = listener.selected_destinations.cursors.clone();
+    let served = selection(&listener, &defs, p, 0);
+    assert!(send(&mut listener, &[served], 2));
+    assert_eq!(listener.refused, refused);
+    assert_eq!(listener.selected_destinations.unserved, 1);
+    assert!(listener.selected_destinations.street.is_empty());
+    assert_eq!(listener.selected_destinations.position(p), None);
+    // No point of the destination's rotation is used up.
+    assert_eq!(listener.selected_destinations.cursors, cursors);
+    assert_eq!(listener.participants.stage(p), Some(Stage::Crashing));
+}

@@ -240,8 +240,24 @@ impl State {
         }
         if matches!(stage, Some(Stage::FreeRoam | Stage::ReturnPrompted)) {
             self.select_street(request.participant, site, points, now)?;
-        } else if stage != Some(Stage::Relocating) {
+        } else if matches!(
+            stage,
+            None | Some(Stage::Customization | Stage::ExitingGarage)
+        ) {
             self.select(request.participant, site, stage, points)?;
+        } else if stage != Some(Stage::Relocating) {
+            // The racer's state takes no map choice (loading, a crash, a
+            // movie, a return in progress). Like an unserved destination the
+            // choice is consumed, so that the frame is kept (constructed).
+            self.unserved = self.unserved.saturating_add(1);
+            tracing::warn!(
+                participant = request.participant,
+                scene_key = site.scene_key,
+                serializer = site.serializer,
+                ?stage,
+                unserved = self.unserved,
+                "map destination chosen in a state without map choice: ignored"
+            );
         }
         Ok(true)
     }

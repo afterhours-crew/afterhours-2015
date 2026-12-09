@@ -1027,6 +1027,110 @@ fn free_roam_map_travel_moves_the_owned_car_and_waits_for_the_shared_arrival() {
     assert!(h.flags(1)[3..].iter().all(|flag| released.contains(flag)));
 }
 
+// Proposal: specs/proposals/map-travel-destinations.md, MAP-DEST-PLACE-001.
+// A story place is no event start: its site is unknown to the event catalog.
+// The host steps are those of the official travel to the Speed place
+// (spike-easy 562.927 to 573.929 s; official selectors are these serializers
+// minus one): free roam left (selector 1 method 1), 84 (0, 1), 76 (0) with
+// the teleport of the same car (method 2, 565.329 s r27698), the client's
+// acceptance (76 method 3, 567.188 s), 76 (1), 82 (0, 1), 77 (0), the
+// client's render report (80 method 0, 572.620 s), 77 (1), 78 (0), 78 (1),
+// free roam again. The travel owns no event.
+#[test]
+fn free_roam_travel_to_a_story_place_follows_the_official_host_steps() {
+    use nfs_world::participants::Call::{Enter, Leave};
+    let mut h = Harness::new();
+    configure(&mut h);
+    let p = h.participant;
+    let position = [-1627.732, 123.7335, 2404.9692];
+    let basis = [
+        [-0.3491557, 0.0, -0.9370646],
+        [0.0, 1.0, 0.0],
+        [0.9370646, 0.0, -0.3491557],
+    ];
+    let request = Input::MapTravel {
+        participant: p,
+        car: h.car,
+        site: nfs_content::events::discovery::Endpoint {
+            scene_key: 4_113_390_511,
+            serializer: 8,
+        },
+        destination: nfs_content::events::restart::Destination { position, basis },
+    };
+    let mut sent = Vec::new();
+    zone_pass(&mut h, 5000, vec![request.clone(), request], &mut sent);
+    assert_eq!(h.listener.event_state.map_travel_car(p), Some(h.car));
+    assert_eq!(h.listener.event_state.event_id(p), None);
+    for now in [5100, 5200, 5300, 5400] {
+        zone_pass(&mut h, now, vec![], &mut sent);
+    }
+    let command = h.listener.due_teleport(5400).unwrap();
+    assert_eq!((command.participant, command.vehicle), (p, h.car));
+    assert_eq!((command.position, command.basis), (position, basis));
+    assert_eq!(command.speed, 0.);
+    let x = h.listener.participants.exit_bindings().unwrap();
+    let client = |endpoint: Endpoint, method| {
+        rpc(&[endpoint.scene, p], endpoint.selector, method, &[(0, 7)])
+    };
+    let ack = client(x.state_77, 3);
+    let ready = client(x.ready_request, 0);
+    zone_pass(&mut h, 5450, vec![ack.clone(), ready.clone()], &mut sent);
+    h.listener.teleport_sent();
+    zone_pass(&mut h, 5500, vec![ready.clone(), ack], &mut sent);
+    let arrived = zone_pass(&mut h, 5600, vec![ready], &mut sent);
+    let seq = arrived
+        .entries
+        .iter()
+        .flat_map(|e| &e.0.records)
+        .find_map(|r| {
+            matches!(
+                r.initial,
+                Some(nfs_world::replication::Initial::Entity { .. })
+            )
+            .then_some(r.id)
+        })
+        .unwrap();
+    let complete = h.completed(seq);
+    assert_eq!(h.listener.participants.stage(p), Some(Stage::Relocating));
+    zone_pass(&mut h, 5700, vec![complete], &mut sent);
+    for now in [5800, 5900, 6000] {
+        zone_pass(&mut h, now, vec![], &mut sent);
+    }
+    assert_eq!(h.listener.participants.stage(p), Some(Stage::FreeRoam));
+    assert!(h.listener.event_state.restarts.is_empty());
+    assert!(h.listener.event_state.map_travel_allowed(p));
+    assert!(h.listener.pending_teleports.is_empty());
+    // No event is owned at any point of the travel.
+    assert_eq!(h.listener.event_state.event_id(p), None);
+    let startup = x.state_77.scene;
+    let chain: Vec<_> = sent
+        .iter()
+        .filter_map(|rpc| match rpc {
+            HostRpc::Participant(n) if n.participant == p && n.endpoint.scene == startup => {
+                Some((n.endpoint.selector, n.call))
+            }
+            _ => None,
+        })
+        .collect();
+    let expected = [
+        (2, Leave),
+        (85, Enter),
+        (85, Leave),
+        (77, Enter),
+        (77, Leave),
+        (83, Enter),
+        (83, Leave),
+        (78, Enter),
+        (78, Leave),
+        (79, Enter),
+        (79, Leave),
+        (2, Enter),
+    ];
+    let expected =
+        expected.map(|(field, call)| (h.world().scene_endpoint(996, field).unwrap().1, call));
+    assert_eq!(chain, expected);
+}
+
 #[test]
 fn free_roam_map_travel_rejects_stale_inputs_and_withdraws_a_stale_queued_car() {
     let mut h = started();

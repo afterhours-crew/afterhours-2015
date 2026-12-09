@@ -68,11 +68,25 @@ what the client shows after it confirmed a travel that does not happen is not kn
         | an object that is not a sublevel                       |
         | another account's participant                          |
 
+    # Evidence [CONSTRUCTED]: as MAP-DEST-UNSERVED-001. RAN before the change: a destination of
+    #   the list chosen during the crash cinematic refused the frame.
+    @MAP-DEST-UNSERVED-005
+    Scenario: A destination chosen while the driver's state takes no map choice changes nothing
+      Given the driver is in a state other than the garage screen, a garage departure, free roam or a travel under way
+      When the client chooses a map destination from the server's list
+      Then the server accepts the frame and selects no destination
+      And the driver's state is unchanged
+
 Tests: `crates/server/src/net/players/destinations/tests.rs`
 (`unserved_destination_in_free_roam_keeps_the_frame_and_the_racer`,
 `unserved_destination_withdraws_an_unconfirmed_street_choice`,
 `unserved_destination_in_the_garage_keeps_the_frame_and_selects_nothing`,
-`impossible_destination_requests_are_still_refused`).
+`impossible_destination_requests_are_still_refused`,
+`served_destination_in_a_state_without_map_choice_keeps_the_frame`).
+
+Still refused, as before and pinned by existing tests: a second, different destination chosen
+after the garage departure was requested, and a request for a participant the session has in
+no state.
 
 One existing expectation was restated with this rule, in
 `framed_selection_uses_current_selector_and_rolls_back_on_later_foreign_input`: the request
@@ -110,11 +124,14 @@ What is established:
   participant, the same car]) starts with x `c4cb776d`, y `42f7778d`, z `4516....`: the
   position of that installed locator, (-1627.732, 123.7335, 2404.9692). The first 80 argument
   bits are all the decode in hand prints; the rotation and speed bits were not compared.
-- INFERRED - the 165 argument bits of that teleport against the 205 of an event-start teleport
-  (spike-easy 611.659, 784.750) are the same layout: position 96 bits, rotation 1 + 3 x (2 or
-  25) bits, speed 32 bits, padded to a whole byte after the 51-bit route. A rotation about the
+- RAN - the 165 argument bits of that teleport against the 205 of an event-start teleport
+  (spike-easy 611.659, 784.750) are one layout: position 96 bits, rotation 1 + 3 x (2 or 25)
+  bits, speed 32 bits, padded to a whole byte after the 51-bit route. A rotation about the
   vertical axis has two zero components (158 bits, padded 165); a tilted start grid has none
-  (204, padded 205). The server's encoder (`crates/world/src/teleport.rs`) writes this layout.
+  (204, padded 205). The server's encoder writes the installed Speed locator as 165 argument
+  bits whose first 80 equal the official row's, and a tilted pose as 205
+  (`crates/world/src/teleport.rs`,
+  `a_story_place_teleport_has_the_official_size_and_leading_bits`).
 - OBSERVED - the host steps of a story-place travel and of an event-start travel are the same
   steps in the same order (spike-easy 562.486 to 573.929 against 611.659 and 784.750): input
   lock, loading screen and voice suppression created and the free-roam logic deleted; the
@@ -165,7 +182,10 @@ What is established:
 Tests: `crates/content/src/narrative/tests.rs` (the installed list, selectors and positions);
 `crates/server/src/net/players/destinations/tests.rs`
 (`story_place_is_travelled_to_from_free_roam`,
-`story_place_chosen_in_the_garage_is_the_departure_position`). `MAP-DEST-PLACE-003` has no
+`story_place_chosen_in_the_garage_is_the_departure_position`);
+`crates/server/src/net/players/events/tests/restart.rs`
+(`free_roam_travel_to_a_story_place_follows_the_official_host_steps`: the state-machine calls
+of the travel in the official order, with the teleport of the same car to the Speed locator). `MAP-DEST-PLACE-003` has no
 test: no replay drives a story-place travel yet (the harness chooses two event starts only).
 
 Not established, for the live run: whether the map offers a place whose marker is off (the
