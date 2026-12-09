@@ -120,10 +120,22 @@ seconds since boot and run about 2 to 3 s later), RAN (server tests and story ca
   mro-easy: one in the drift trial's result row 23948, two in the time trial's result row 41208, one
   in the touge's result row 93222, one in the video's completion row 97452 (and four at 1,876.962 s,
   row 96870). Our server sends none.
-- The 5-bit argument of the objective-completion call in the delay rows. Official: Obj02 Delay
-  completion `00000` (row 24478), Obj03 Delay `00000` (row 41755), Obj05 Touge completion `11111`
-  (row 93222), FMV Delay completion `10011` (row 93735). Ours: see the lane report (compared per
-  case). Its meaning was not determined; it is on the live-run watch list.
+- Row order and arguments, compared call by call (ours: the decoded output of the lane's story
+  run `lane-crew/story/run1`, case and world seconds; selectors are the chapter logic's, object 416
+  officially and 185 ours). Every delay row matches the official order (objective activation,
+  message, delay completion): `won-drift-trial-023-nar-met` 220.30 s (s141 m0, flat 394, s145 m2;
+  10.000 s after its result row, official 10.001 s), `won-time-trial-027-nar` 261.80 s (s142 m0,
+  flat 473, s146 m2; 10.000 s, official 9.898 s), `won-touge-014-nar` 270.50 s (s144 m0, flat 643,
+  s147 m2; 10.000 s, official 9.699 s), `won-crew-01-highrep` 860.90 s (s140 m0, flat 223, s143 m2;
+  official Manu Easy row 48531), the video's completion `won-crew-01-fmv` 91.05 s (s149 m0,
+  s144 m2; official row 97452 adds the selector-81 call). The 5-bit argument of each call is `00000`
+  in ours. Official: `00000` on the Obj02 Delay, Obj03 Delay and Obj01 Delay completions and every
+  activation, but `11111` on the touge's completion (s142 m2, row 93222) and `10011` on the FMV
+  Delay's completion (s147 m2, row 93735); and the result rows' first call on the event's own logic
+  carries `11111` officially (s68 m1, row 23948) and `00000` in ours. What the argument means was
+  not determined; it is on the live-run watch list.
+- Our drift trial's result row starts with a selector 9 method 1 call that the official row 23948
+  lacks; the official row ends with selector 16 method 1, which ours does not send in that row.
 - Every official phone announcement (selector 106 method 2) ends with `0100` after the flat and
   attachment length; ours ends with `0000` (a difference present before this change).
 - Official mro-easy row 41264 (802.552 s) adds `style_02_obj01_pho_invite_01` (flat 849): a Style 02
@@ -137,7 +149,15 @@ seconds since boot and run about 2 to 3 s later), RAN (server tests and story ca
   trial completes only at the win (telemetry 804 s). Proposal STY-OBJ-004 states the rule. No story
   case drives a pursuit inside time_trial_027_nar: the replay anchors in-event pursuit episodes only
   to sprint_race_007 and time_trial_020_nar, holds no client patrol requests or official crossings
-  for time_trial_027_nar, and has no event exit by a bust (lane G).
+  for time_trial_027_nar, and has no event exit by a bust (lane G). What the server does with an
+  event that reports no result is pinned by story case `won-time-trial-027-nar-left` (the client
+  leaves after its first checkpoint): the objective stays active, no delay starts and no message is
+  added.
+- Watch item (INFERRED, as for the ordinary `driftcontest_027` in proposal
+  `ordinary-event-sharing-a-story-category.md`): if the ordinary `time_trial_027` or `touge_014`
+  carries every category of the story rule, finishing it while `Obj02 Time trial` or `Obj05 Touge`
+  is active would complete that objective. Not checked against the event categories and not
+  recorded officially.
 - The touge's lost path below third (CRW-THR-003, position 5): built in the server, no case (gap 12).
 - What follows the video. Crew01's completion enables crew02, whose timers are in no list the
   server runs: nothing more is sent. Official mro-easy: crew02's `Delay` completes at telemetry
