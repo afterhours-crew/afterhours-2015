@@ -2837,6 +2837,7 @@ fn executes_evt_drf_002() {
 
 mod ordinary_story_category;
 mod outlaw02_tail;
+mod speed01;
 mod speed_matching;
 mod style01;
 mod trial_position;

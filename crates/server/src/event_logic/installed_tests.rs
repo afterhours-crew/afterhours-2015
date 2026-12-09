@@ -484,7 +484,8 @@ fn opening_story_events_prepare_with_their_own_result_reporters() {
     // outlaw02's Obj02 time trial (TT020_nar, reporter #61), and style01's
     // drift contest and drift trial (reporters #87 and #88). outlaw02's
     // Obj05 drift trial (drifttrial_007_nar) completes behind filter #75.
-    assert_eq!(rules.len(), 10);
+    // speed01's sprint_race_001_nar (Obj2, reporter #173, any result) makes 11.
+    assert_eq!(rules.len(), 11);
     for objective in [
         2_740_464_867_844_456_122,
         2_690_550_489_176_281_482,

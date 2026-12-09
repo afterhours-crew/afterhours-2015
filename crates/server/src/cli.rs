@@ -997,6 +997,17 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                     } else {
                         index.result_latch_messages(&latched)?
                     };
+                    let won_feedback = nfs_server::messages::WON_FEEDBACK
+                        .iter()
+                        .map(|(chapter, members, delay)| {
+                            let delays = index
+                                .objective_delays(chapter, &std::collections::BTreeSet::from([*delay]))?;
+                            let [delay] = delays[..] else {
+                                return Err(nfs_content::Error::Content("won feedback delay".into()));
+                            };
+                            index.won_feedback_messages(*members, delay)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
                     nfs_server::messages::Content::prepare(&mut index)?
                         .with_active(invitations)?
                         .with_power(vec![power])?
@@ -1004,7 +1015,8 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                         .with_unlocks(unlocks)?
                         .with_chapters(chapters)?
                         .with_reminders(reminders)?
-                        .with_result_latches(latches)
+                        .with_result_latches(latches)?
+                        .with_won_feedback(won_feedback)
                 })();
                 // build01's FMV invitation and the composite video mission it
                 // enables, prepared together (E1288 story-save 5.7.4/5.7.5,
@@ -1288,6 +1300,15 @@ async fn prepare(args: &Args) -> Result<Prepared, Failure> {
                                 if current
                                     .check_result_latches(&messages.result_latches)
                                     .is_err()
+                                    || current
+                                        .check_result_latches(
+                                            &messages
+                                                .won_feedback
+                                                .iter()
+                                                .flat_map(|w| w.won.iter().cloned())
+                                                .collect::<Vec<_>>(),
+                                        )
+                                        .is_err()
                                 {
                                     tracing::error!(
                                         "a latched result message reads state outside the story catalog"

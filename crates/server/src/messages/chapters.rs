@@ -65,6 +65,11 @@ pub struct Chapter {
     /// Prepared story events with the objective each one's result reports to
     /// (`event_logic::request::OPENING_STORY_EVENTS`).
     pub story_events: &'static [(&'static str, u64)],
+    /// Won-result feedback restrictors (`messages::WON_FEEDBACK`): the
+    /// chapter, the restrictor's four members (won below the REP threshold,
+    /// won at or above it, then the two others) and the delay objective the
+    /// session runs only once a member is stored.
+    pub won_feedback: &'static [(&'static str, [&'static str; 4], u64)],
 }
 impl Chapter {
     /// A chapter with no entries: the base of every chapter file.
@@ -84,6 +89,7 @@ impl Chapter {
             counters: &[],
             result_messages: &[],
             story_events: &[],
+            won_feedback: &[],
         }
     }
 }

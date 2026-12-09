@@ -76,6 +76,7 @@ pub(super) fn messages() -> crate::messages::Content {
         reminders: vec![],
         out_driving: vec![],
         result_latches: vec![],
+        won_feedback: vec![],
     }
     .with_active(vec![Invitation {
         objective: 30,
