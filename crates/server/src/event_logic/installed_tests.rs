@@ -481,8 +481,9 @@ fn opening_story_events_prepare_with_their_own_result_reporters() {
     // Spike's circuit. His circuit completes on any reported result, and so
     // does crew01's Obj01 drift trial (reporter #59; its ScoreResultFilter
     // #70 only counts wins into the chapter's Int #47), and so does
-    // outlaw02's Obj02 time trial (TT020_nar, reporter #61).
-    assert_eq!(rules.len(), 7);
+    // outlaw02's Obj02 time trial (TT020_nar, reporter #61). outlaw02's
+    // Obj05 drift trial (drifttrial_007_nar) completes behind filter #75.
+    assert_eq!(rules.len(), 8);
     for objective in [
         2_740_464_867_844_456_122,
         2_690_550_489_176_281_482,

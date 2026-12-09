@@ -147,10 +147,24 @@ const EXPECTED: &[Chapter] = &[
             "gameplay/progression/messages/outlaw_02_obj05_msg_invite_01",
             "gameplay/progression/messages/outlaw_02_pho_invitefmv_01",
         ],
-        story_events: &[(
-            "gameplay/gamemodes/time_trial_020_nar",
-            2_357_013_514_779_745_870,
-        )],
+        reminders: &[
+            "gameplay/progression/messages/outlaw_02_obj02_msg_reminder_01",
+            "gameplay/progression/messages/outlaw_02_obj05_msg_reminder_01",
+        ],
+        result_messages: &[
+            "gameplay/progression/messages/outlaw_02_obj02_msg_feedback_won_01",
+            "gameplay/progression/messages/outlaw_02_obj05_msg_feedback_goodresult_highrep_01",
+        ],
+        story_events: &[
+            (
+                "gameplay/gamemodes/time_trial_020_nar",
+                2_357_013_514_779_745_870,
+            ),
+            (
+                "gameplay/gamemodes/drifttrial_007_nar",
+                2_866_680_567_972_885_865,
+            ),
+        ],
         ..Chapter::named("gameplay/progression/missionchapters/outlaw02")
     },
     // build02

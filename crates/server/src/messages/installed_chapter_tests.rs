@@ -190,7 +190,16 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
         .unwrap();
     let mut hashes: Vec<_> = reminders.iter().map(|r| r.hash).collect();
     hashes.sort_unstable();
-    assert_eq!(hashes, [1_554_746_319, 1_646_830_351, 2_103_489_534]);
+    assert_eq!(
+        hashes,
+        [
+            441_182_600,
+            597_229_227,
+            1_554_746_319,
+            1_646_830_351,
+            2_103_489_534
+        ]
+    );
     use nfs_content::progression::conditions::Fact;
     for reminder in &reminders {
         assert_eq!((reminder.min, reminder.max), (1200., 1800.));
@@ -211,6 +220,10 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
             1_646_830_351 => (2_838_912_880_632_049_317, 3),
             // build01 Obj05 reminder: build_05_obj04_pho_invite_01.
             1_554_746_319 => (2_727_428_630_761_356_406, 1),
+            // outlaw02 Obj05 reminder (#86): outlaw_02_obj05_msg_invite_01.
+            441_182_600 => (2_866_680_567_972_885_865, 1),
+            // outlaw02 Obj02 reminder (#89): the two time-trial invitations.
+            597_229_227 => (2_357_013_514_779_745_870, 2),
             // speed01 Obj1 high-REP reminder: the two Obj1 invitations.
             _ => (2_740_464_867_844_456_122, 2),
         };
@@ -247,14 +260,14 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
         reminders.iter().map(|r| r.categories.clone()).collect();
     assert_eq!(
         categories.len(),
-        3,
+        5,
         "each reminder has its own chapter category"
     );
     let content = Content::prepare(&mut index)
         .unwrap()
         .with_reminders(reminders)
         .unwrap();
-    assert_eq!(content.reminders.len(), 3);
+    assert_eq!(content.reminders.len(), 5);
 }
 
 /// Crew 01 stage wiring (#409), resolved from the installation as the server
