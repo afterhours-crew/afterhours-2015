@@ -171,10 +171,24 @@ const EXPECTED: &[Chapter] = &[
             "gameplay/progression/messages/outlaw_02_obj05_msg_invite_01",
             "gameplay/progression/messages/outlaw_02_pho_invitefmv_01",
         ],
-        story_events: &[(
-            "gameplay/gamemodes/time_trial_020_nar",
-            2_357_013_514_779_745_870,
-        )],
+        reminders: &[
+            "gameplay/progression/messages/outlaw_02_obj02_msg_reminder_01",
+            "gameplay/progression/messages/outlaw_02_obj05_msg_reminder_01",
+        ],
+        result_messages: &[
+            "gameplay/progression/messages/outlaw_02_obj02_msg_feedback_won_01",
+            "gameplay/progression/messages/outlaw_02_obj05_msg_feedback_goodresult_highrep_01",
+        ],
+        story_events: &[
+            (
+                "gameplay/gamemodes/time_trial_020_nar",
+                2_357_013_514_779_745_870,
+            ),
+            (
+                "gameplay/gamemodes/drifttrial_007_nar",
+                2_866_680_567_972_885_865,
+            ),
+        ],
         ..Chapter::named("gameplay/progression/missionchapters/outlaw02")
     },
     // build02
@@ -214,8 +228,8 @@ fn joined_message_lists_equal_the_lists_before_the_chapter_split() {
     assert_eq!(ACTIVE_INVITATIONS.to_vec(), all(|c| c.invitations));
     assert_eq!(OUT_DRIVING.to_vec(), all(|c| c.out_driving));
     assert_eq!(OUT_DRIVING_COMPOSITE, EXPECTED[0].name);
-    // style01 is the first chapter to select a latched result message
-    // (the drift trial's feedback).
+    // style01 (the drift trial's feedback) and outlaw02 (the time trial's
+    // and the drift trial's results) select latched result messages.
     assert_eq!(RESULT_MESSAGES.to_vec(), all(|c| c.result_messages));
     let selection = CHAPTER_SELECTION;
     assert_eq!(selection.gated.to_vec(), all(|c| c.gated_messages));

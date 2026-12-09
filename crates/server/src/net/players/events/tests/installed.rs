@@ -2835,6 +2835,7 @@ fn executes_evt_drf_002() {
     );
 }
 
+mod outlaw02_tail;
 mod speed_matching;
 mod style01;
 mod trial_position;

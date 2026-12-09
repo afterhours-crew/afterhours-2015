@@ -911,6 +911,8 @@ mod chapter_list_copy_tests;
 #[cfg(test)]
 mod installed_chapter_tests;
 #[cfg(test)]
+mod outlaw02_tail_tests;
+#[cfg(test)]
 mod style01_tests;
 #[cfg(test)]
 mod tests;
