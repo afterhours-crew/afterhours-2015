@@ -88,8 +88,12 @@ impl PlayerListener {
         if let (Some(progression), Some(loaded), Some(position)) =
             (&self.progression, self.persistent.as_deref(), position)
             && let Some(messages) = &progression.messages
-            && let Ok(mut feedback) =
-                progression.result_feedback(&content.event().categories, position, loaded)
+            && let Ok(mut feedback) = progression.played_result_feedback(
+                content.played(),
+                &content.event().categories,
+                position,
+                loaded,
+            )
         {
             // The latches this reported result sets
             // (`active_invitations::result_latch`).

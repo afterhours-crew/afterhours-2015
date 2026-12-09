@@ -1711,6 +1711,15 @@ impl Content {
     pub fn record_id(&self) -> u32 {
         self.record_id
     }
+    /// Which version of the event this is for its story rules: a prepared
+    /// story variant (`request::story_variant`) or an ordinary event.
+    pub fn played(&self) -> crate::progression::results::Played {
+        if request::story_variant(&self.event.game_mode_id) {
+            crate::progression::results::Played::Story
+        } else {
+            crate::progression::results::Played::Ordinary
+        }
+    }
     /// The event ID the client applies this event's Speedwall progress to: the
     /// standard event of the installed NarrativeToStandardEventMap, which the
     /// client also uses to request and cache its speed walls. E1280: after the

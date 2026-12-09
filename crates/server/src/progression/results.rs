@@ -10,6 +10,22 @@ use nfs_content::progression::{conditions::Fact, results::Completion};
 /// `messagefork_top2ornot` and `messagefork_wonornot`).
 pub const POSITION_TAG: &str = "gameplay/scoring/scoretags/positionscoretag";
 
+/// Which version of an event finished, as preparation knows it
+/// (`event_logic::Content::story_variant`). A story rule selects by
+/// categories alone, and an ordinary event can carry every category of a
+/// story rule (installed: `driftcontest_027` holds those of
+/// `driftcontest_027_nar`'s `Obj01 Drift Contest`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Played {
+    /// A prepared story variant: its rule must be enabled, or the result is
+    /// refused.
+    Story,
+    /// An ordinary event: a matching rule that is not enabled leaves it an
+    /// ordinary attempt (EVT-NAR-001; proposal
+    /// `ordinary-event-sharing-a-story-category`).
+    Ordinary,
+}
+
 impl Content {
     pub fn with_objective_results(mut self, rules: Vec<Completion>) -> Result<Self, Failure> {
         let main = self.catalog.objective_ids(Branch::Main);
@@ -94,7 +110,20 @@ impl Content {
         position: i32,
         loaded: &Loaded,
     ) -> Result<Option<u64>, Failure> {
-        let Some(rule) = self.active_result_rule(categories, loaded)? else {
+        self.played_result_objective(Played::Story, categories, position, loaded)
+    }
+
+    /// [`Self::result_objective`] for the version that finished: an
+    /// ordinary event whose matching rule is not enabled is an ordinary
+    /// attempt (`Ok(None)`), not a refusal.
+    pub fn played_result_objective(
+        &self,
+        played: Played,
+        categories: &BTreeSet<u32>,
+        position: i32,
+        loaded: &Loaded,
+    ) -> Result<Option<u64>, Failure> {
+        let Some(rule) = self.active_result_rule(played, categories, loaded)? else {
             return Ok(None);
         };
         if rule
@@ -116,7 +145,19 @@ impl Content {
         position: i32,
         loaded: &Loaded,
     ) -> Result<Vec<(u32, usize)>, Failure> {
-        let Some(rule) = self.active_result_rule(categories, loaded)? else {
+        self.played_result_feedback(Played::Story, categories, position, loaded)
+    }
+
+    /// [`Self::result_feedback`] for the version that finished: an ordinary
+    /// event whose matching rule is not enabled sends none of its feedback.
+    pub fn played_result_feedback(
+        &self,
+        played: Played,
+        categories: &BTreeSet<u32>,
+        position: i32,
+        loaded: &Loaded,
+    ) -> Result<Vec<(u32, usize)>, Failure> {
+        let Some(rule) = self.active_result_rule(played, categories, loaded)? else {
             return Ok(Vec::new());
         };
         Ok(rule
@@ -129,6 +170,7 @@ impl Content {
 
     fn active_result_rule(
         &self,
+        played: Played,
         categories: &BTreeSet<u32>,
         loaded: &Loaded,
     ) -> Result<Option<&Completion>, Failure> {
@@ -154,7 +196,10 @@ impl Content {
             .evaluate(|fact| facts.get(&fact).copied())
             .map_err(|_| Failure::ProfileConfig)?
         {
-            return Err(Failure::ProfileConfig);
+            return match played {
+                Played::Story => Err(Failure::ProfileConfig),
+                Played::Ordinary => Ok(None),
+            };
         }
         Ok(Some(rule))
     }

@@ -36,6 +36,14 @@ pub const AMY_OPENING_SPRINTS: [(&str, u64); 2] = [
 pub const OPENING_STORY_EVENTS: [(&str, u64); crate::messages::chapters::count!(story_events)] =
     crate::messages::chapters::join!(story_events, ("", 0));
 
+/// Whether an installed event ID names a story variant (`_nar`) or a
+/// presentation variant (`_pres`). Preparation admits such an event only
+/// from the server's story list (`catalog::prepare::sprints_gated_cached`);
+/// every other prepared event is ordinary.
+pub fn story_variant(id: &str) -> bool {
+    id.ends_with("_nar") || id.ends_with("_pres")
+}
+
 /// Select a normal sprint by installed mode identity, including sprints whose
 /// event IDs use a different naming convention. Discovery owns their ungated
 /// map notifications; playable starts also need the area's eligibility outputs.

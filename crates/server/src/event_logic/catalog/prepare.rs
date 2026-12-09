@@ -170,9 +170,7 @@ pub fn sprints_gated_cached(
     let roster: Vec<_> = availability
         .entries()
         .iter()
-        .filter(|e| {
-            (!e.id.ends_with("_nar") && !e.id.ends_with("_pres")) || narrative.contains(&e.id)
-        })
+        .filter(|e| !request::story_variant(&e.id) || narrative.contains(&e.id))
         .filter(|e| request::event(e).is_some())
         .cloned()
         .collect();

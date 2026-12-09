@@ -3958,7 +3958,8 @@ impl PlayerListener {
                     .as_deref()
                     .ok_or(replication::Error::Shape)?;
                 progression
-                    .result_objective(
+                    .played_result_objective(
+                        content.played(),
                         &content.event().categories,
                         content.result_position(finish)?,
                         loaded,
