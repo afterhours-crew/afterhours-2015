@@ -105,7 +105,13 @@ seconds since boot and run about 2 to 3 s later), RAN (server tests and story ca
     #   OBSERVED - Manu Easy row 48531 (963.094 s): Obj01 Drift trial activated, flat 223 and Obj01
     #   Delay completed in one host frame, after the Style drift contest had completed (telemetry
     #   668 s).
-    #   RAN - story case `won-crew-01-highrep`.
+    #   RAN - story case `won-crew-01-highrep`. The case depends on the server's timer restore rule
+    #   (READ `net/players/objective_timers.rs`; untraced in the game): its starting save holds
+    #   Obj01 Delay (840 s) active, the server restarts it from its full length at load, and it runs
+    #   out 840 s into the case (860.9 s of the decode in the round 23 review run), where officially
+    #   it ran out 840 s after StyleFMV01's completion in the same session (OBSERVED manu-easy
+    #   telemetry: StyleFMV01 125 s, Obj01 Delay 965 s). The Style contest completed in earlier
+    #   cases, not inside this timer.
     @CRW-THR-005
     Scenario: A driver who finished the Style drift contest gets the alternate Crew invitation
       Given the driver has finished the Style Diner mission and the Style drift contest
@@ -136,6 +142,71 @@ seconds since boot and run about 2 to 3 s later), RAN (server tests and story ca
   not determined; it is on the live-run watch list.
 - Our drift trial's result row starts with a selector 9 method 1 call that the official row 23948
   lacks; the official row ends with selector 16 method 1, which ours does not send in that row.
+  (Round 23 fixup: ours sends s16 m1 0.10 s later, in its third row; see the next item.)
+
+### Result rows and invitation-read rows, every call (round 23 case fixup)
+
+Official rows: mro-easy decoded rows (OBSERVED, `police-r4-trace/cop-rows/redecode/mro-easy/rows.jsonl`
+in project scratch; extract `lane-r23cases/notes/official-rows.txt`), world seconds. Ours (RAN): the
+decoded rows of lane `r23cases` runs `rows1` (won-drift-trial-023-nar-met, won-time-trial-027-nar)
+and `run1` (won-touge-014-nar, won-crew-01-fmv), case seconds (extracts
+`lane-r23cases/notes/our-crew-rows-a.txt` and `-b.txt`). Object numbers differ between the
+captures (progression 416 / 185; the player's sub-level 186 / 2; the event's scoring object 264,
+254, 274 / 80, 70, 90); selectors are compared on the matching object. Telemetry times are not used
+here. The first row named for ours is the one holding the chapter-logic calls.
+
+- One official row, three of ours. Every official result row is one host row; ours spreads the same
+  result over three host rows 0.05 s apart (+0.00, +0.05, +0.10 s): drift trial rows 9766, 9768,
+  9771 (210.30 to 210.40 s); time trial rows 11455, 11457, 11460 (251.80 to 251.90 s); touge rows
+  12278, 12280, 12283 (260.50 to 260.60 s). The time trial and the touge also send a lone s9 m1 row
+  0.05 s before (11452 at 251.75 s, 12274 at 260.45 s), which no official row has.
+- Drift trial, official row 23948 (477.848 s): s24 m0 on 186, s68 m1 `11111`, s16 m0, s11 m0
+  `10010`, s59 m0 (37 bits, value 3), s12 m1, s32 m1 `11111`, s145 m0, s140 m2, s81 m0, s16 m1,
+  s3 m0, s0 m3, s0 m1, s1 m1 on 196. Ours: row 9766 s9 m1, s68 m1 `00000`, s16 m0, s145 m0, s140 m2;
+  row 9768 s12 m1, s11 m0 `00000`, s32 m1 `00000`, s59 m0 (value 0); row 9771 s16 m1, s3 m0, s0 m1,
+  s1 m1, s9 m1, s1 m1 and the 37-bit block. Differences: s11 m0 `10010` against `00000`; s32 m1
+  `11111` against `00000`; s68 m1 `11111` against `00000` (named above); s59 m0 3 against 0; no
+  s24 m0 on the player's sub-level and no s0 m3 in ours; s11 and s12 in the other order, and the
+  scoring-object calls after the chapter-logic calls in ours, before them officially. The official
+  37-bit block (s9/s19/... m0 on objects 290 to 293, every value 3) comes in row 23954, 0.100 s
+  later, with s9 m1 on 196 and s1 m1 on 197; ours has the same block in rows 9771 and 9773 with every
+  value 0.
+- Time trial, official row 41208 (801.651 s): s64 m1 `00000`, s24 m0, s75 m0, s48 m0 (37 bits,
+  value 3), s76 m1, s6 m1, s146 m0, s141 m2, s81 m0 twice, s24 m1, s5 m0, s0 m1. Ours: row 11455
+  s64 m1 `00000`, s24 m0, s146 m0, s141 m2; row 11457 s76 m1, s75 m0, s48 m0 (value 0), s6 m1;
+  row 11460 s24 m1, s5 m0, s0 m1, s1 m1, s9 m1, s1 m1 and the 37-bit block. Differences: s48 m0 3
+  against 0; the scoring-object calls (s75 m0, s48 m0, s76 m1, s6 m1) come before s146 m0 and s141 m2
+  officially and after them in ours, with s75/s76 in the other order; no s81 m0 in ours (named
+  above). The 37-bit block that ours sends in row 11460 is not in 41208: officially it is in row
+  41215, 0.099 s later (801.750 s), with every value 3 where ours has 0.
+- Touge, official row 93222 (1,805.559 s): s22 m0 on 186, s14 m1 `11111` (the event's own logic),
+  s41 m0, s81 m0, s9 m0, s167 m0 (37 bits, value 3), s10 m1, s123 m1, s147 m0, s142 m2 `11111`,
+  s41 m1, s5 m0, s0 m3, s0 m1, s1 m1 on 196. Ours: row 12278 s14 m1 `00000`, s41 m0, s147 m0,
+  s142 m2 `00000`; row 12280 s10 m1, s9 m0, s167 m0 (value 0), s123 m1; row 12283 s41 m1, s5 m0,
+  s0 m1, s1 m1, s9 m1, s1 m1 and the 37-bit block. Differences: the event-logic s14 m1 `11111`
+  against `00000` (not named before this fixup); s142 m2 `11111` against `00000` (named above);
+  s167 m0 3 against 0; no s22 m0 on the player's sub-level and no s0 m3 in ours; the scoring-object
+  calls before the chapter-logic calls officially, after them in ours, with s10 m1 and s9 m0 in the
+  other order.
+- Video completion, official row 97452 (1,888.163 s): s22 m0 on 186, s14 m1 on 206, s149 m0,
+  s144 m2, s81 m0, s49 m0. Ours: row 4125 (91.05 s) holds only s149 m0 and s144 m2; s14 m1 comes
+  0.05 s earlier (row 4122, 91.00 s), s22 m0 0.10 s later (row 4130, 91.15 s), and no s49 m0 rides
+  that row (ours sends s49 m0 on its own period). Officially s55 m1 `11111` and s56 m0 come 0.200 s
+  before the completion (row 97444, 1,887.963 s); ours sends s55 m1 `00000` and s56 m0 0.05 s after
+  it (row 4127, 91.10 s): an argument and an order difference.
+- Time trial invitation read. Official: the client's read (s106 m3, flat 394) row 24716 at
+  492.523 s, answered by host row 24723 at 492.647 s: s75 m1, s48 m1, s76 m0, s6 m0 (37 bits,
+  value 3). Ours (won-time-trial-027-nar): read row 3317 at 76.60 s, answered by row 3322 at
+  76.70 s: s75 m1, s76 m0, s48 m1, s6 m0 (value 0). Differences: s48 m1 and s76 m0 in the other
+  order; s6 m0 3 against 0.
+- Touge invitation read. Official: the read (flat 473) row 44326 at 860.490 s, answered by host row
+  44338 at 860.750 s: s9 m1 `11001`, s167 m1, s10 m0, s123 m0 (37 bits, value 3), then s1 m0 and
+  s22 m0 for the new participant. Ours (won-touge-014-nar): read row 3317 at 76.60 s, answered by row
+  3322 at 76.70 s: s9 m1 `00000`, s10 m0, s123 m0 (value 0). Differences: no s167 m1 call in ours;
+  s9 m1 `11001` against `00000`; s123 m0 3 against 0.
+- What the 37-bit value 3 against 0, the 5-bit arguments and the missing s0 m3, s24 m0, s22 m0 and
+  s167 m1 calls mean was not determined. None of them is a chapter-logic call, and every story case
+  named in this proposal passes with them; they are on the live-run watch list below.
 - Every official phone announcement (selector 106 method 2) ends with `0100` after the flat and
   attachment length; ours ends with `0000` (a difference present before this change).
 - Official mro-easy row 41264 (802.552 s) adds `style_02_obj01_pho_invite_01` (flat 849): a Style 02
@@ -171,3 +242,32 @@ seconds since boot and run about 2 to 3 s later), RAN (server tests and story ca
   starts after the drift trial's result and before Obj02 Delay's expiry reads it at 0 and sends the
   bad-result member. INFERRED from the content and the server's timer restore at load (READ
   `net/players/objective_timers.rs`); no recording holds a session change inside this delay.
+
+## Live-run watch list
+
+Items a live run of this thread must look at (round 23 lane `crew` report, extended by the round 23
+case fixup):
+
+- The selector-81 calls in the result rows and the video's completion row (none in ours).
+- The 5-bit arguments: `11111` on the touge's completion (s142 m2) and the result rows' event-logic
+  calls (s68 m1 on the drift trial, s14 m1 on the touge), `10011` on the FMV Delay's completion
+  (s147 m2), `10010` on the drift trial's s11 m0, `11111` on its s32 m1, `11001` on the touge read
+  reply's s9 m1, `11111` on s55 m1 before the video's completion; all `00000` in ours.
+- The 37-bit scoring values: 3 officially, 0 in ours (s59 m0 drift trial, s48 m0 time trial, s167 m0
+  touge, s6 m0 and s123 m0 in the invitation-read replies, and the 37-bit block 0.1 s after each
+  result).
+- The touge invitation-read reply without s167 m1.
+- The split of each result row over three host rows (and the lone s9 m1 row 0.05 s before the time
+  trial's and the touge's).
+- The missing s24 m0 / s22 m0 on the player's sub-level and s0 m3 in the result rows, and the order
+  of the scoring-object calls against the chapter-logic calls.
+- The video's completion row: s14 m1 and s22 m0 0.05 s apart from it in ours, s55 m1/s56 m0 after it
+  in ours and 0.2 s before it officially.
+- The `0100` tail of every phone announcement (`0000` in ours).
+- The reset of Int #47 when a session changes inside Obj02 Delay.
+- The 840 s Obj01 Delay restored at load from its full length (the server's restore rule; the case
+  `won-crew-01-highrep` depends on it).
+- The ordinary `time_trial_027` or `touge_014` finished while its story objective is active (the
+  round 23 review's probe found that neither carries the story rules' categories).
+- crew02's `Delay` 2642045307665760833 after the video: active and held in ours (case
+  `won-crew-01-fmv`), completed 120 s after Crew02FMV officially (telemetry 1890 to 2010 s).
