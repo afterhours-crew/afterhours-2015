@@ -120,6 +120,16 @@ impl PlayerListener {
                 });
             }
         }
+        // The chapter counters this reported result increments, committed
+        // with the pass (`active_invitations::counter_fork`).
+        if let Some(messages) = self.progression.as_ref().and_then(|p| p.messages.as_ref()) {
+            out.counted
+                .extend(super::super::active_invitations::counter_fork::steps(
+                    &messages.chapters.counters,
+                    race.story.as_ref().map(|s| s.objective),
+                    position,
+                ));
+        }
         if let Some(story) = &race.story {
             let objective = story.objective;
             // A single winning result message rides the completion

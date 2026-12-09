@@ -909,6 +909,8 @@ impl Content {
 #[cfg(test)]
 mod chapter_list_copy_tests;
 #[cfg(test)]
+mod crew01_tests;
+#[cfg(test)]
 mod installed_chapter_tests;
 #[cfg(test)]
 mod outlaw02_tail_tests;

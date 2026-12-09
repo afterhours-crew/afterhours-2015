@@ -122,11 +122,15 @@ const EXPECTED: &[Chapter] = &[
     },
     // crew01
     Chapter {
-        delays: &[2_695_293_771_330_722_334],
-        held_delays: &[
+        delays: &[
+            2_695_293_771_330_722_334,
             2_312_280_903_485_256_741,
             2_709_211_797_915_522_864,
             2_854_810_215_125_104_838,
+        ],
+        invitations: &[
+            "gameplay/progression/messages/crew_01_obj05_pho_invite_01",
+            "gameplay/progression/messages/crew_01_obj06_pho_feedback_goodresult_01",
         ],
         restricted: &[[
             "gameplay/progression/messages/crew_01_obj01_pho_invite_highrep_01",
@@ -136,10 +140,21 @@ const EXPECTED: &[Chapter] = &[
             "gameplay/progression/messages/crew_01_obj02_pho_invite_badresult_01",
             "gameplay/progression/messages/crew_01_obj02_pho_invite_goodresult_01",
         ]],
-        story_events: &[(
-            "gameplay/gamemodes/drifttrial_023_nar",
-            2_690_550_489_176_281_482,
-        )],
+        result_messages: &["gameplay/progression/messages/crew_01_obj05_pho_invite_retry_01"],
+        story_events: &[
+            (
+                "gameplay/gamemodes/drifttrial_023_nar",
+                2_690_550_489_176_281_482,
+            ),
+            (
+                "gameplay/gamemodes/time_trial_027_nar",
+                2_654_792_359_488_378_079,
+            ),
+            (
+                "gameplay/gamemodes/touge_014_nar",
+                2_675_938_798_991_808_773,
+            ),
+        ],
         ..Chapter::named("gameplay/progression/missionchapters/crew01")
     },
     // outlaw01

@@ -590,6 +590,9 @@ struct Out {
     /// Results reported in this pass: the participant and its mode's
     /// categories (tutorials a reported result completes, `tutorials`).
     reported: Vec<(u16, BTreeSet<u32>)>,
+    /// Chapter counters the results reported in this pass increment
+    /// (`active_invitations::counter_fork`).
+    counted: Vec<super::active_invitations::counter_fork::Step>,
     // Clone only when a presentation lifecycle changes; commit with the world
     // and output queues so a rejected batch cannot lose or duplicate roles.
     logic_ghosts: Option<BTreeMap<u16, BTreeMap<u16, u16>>>,
@@ -1560,6 +1563,7 @@ impl PlayerListener {
         self.pending_content.extend(out.messages);
         self.pending_speedwalls.extend(out.speedwalls);
         self.story_pending.extend(out.story);
+        self.active_invitations.count_results(out.counted);
         if let Some((sessions, requests)) = tutorials {
             self.tutorials = sessions;
             for request in requests {

@@ -2835,6 +2835,7 @@ fn executes_evt_drf_002() {
     );
 }
 
+mod crew01;
 mod ordinary_story_category;
 mod outlaw02_tail;
 mod speed_matching;

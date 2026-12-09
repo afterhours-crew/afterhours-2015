@@ -182,8 +182,9 @@ fn installed_chapter_senders_and_their_delay_objectives_resolve() {
     ] {
         assert!(objectives.contains(&objective), "{objective}");
     }
-    // style01's contest and trial invitations (#409, gap 5) make 12.
-    assert_eq!(sent.len(), 12);
+    // style01's contest and trial invitations (#409, gap 5) make 12; crew01's
+    // touge invitation and video message (gap 6) make 14.
+    assert_eq!(sent.len(), 14);
     // The gated reminders: unconnected overrides, RandomFloat(1200, 1800),
     // gate = objective active and one of its invitations read.
     let reminders = index
@@ -302,21 +303,31 @@ fn installed_crew01_stage_wiring_resolves() {
     const CREW_TIME_TRIAL: u64 = 2_654_792_359_488_378_079;
     const FMV_GATE: u64 = 2_703_073_839_509_526_730;
     const OUTLAW_OBJ03: u64 = 2_816_389_300_434_692_546;
-    // (a) crew01 #66/#35 840 s (run), #67/#33, #61/#34 and #65/#36 10 s
-    // each (held).
-    let (_, crew) = HELD_STORY_DELAYS
+    // (a) crew01 #66/#35 840 s, #67/#33, #61/#34 and #65/#36 10 s each,
+    // all run since the thread after the drift trial is built (#409, gap 6;
+    // they were held before).
+    assert!(
+        !HELD_STORY_DELAYS
+            .iter()
+            .any(|(chapter, _)| chapter.ends_with("/crew01"))
+    );
+    let (_, crew) = STORY_DELAYS
         .iter()
         .find(|(chapter, _)| chapter.ends_with("/crew01"))
         .unwrap();
-    assert!(
-        STORY_DELAYS
-            .iter()
-            .any(|(chapter, ids)| chapter.ends_with("/crew01") && *ids == [CREW_OBJ01_DELAY])
+    assert_eq!(
+        *crew,
+        [
+            CREW_OBJ01_DELAY,
+            2_312_280_903_485_256_741,
+            2_709_211_797_915_522_864,
+            2_854_810_215_125_104_838,
+        ]
     );
     let delays = index
         .objective_delays(
             "gameplay/progression/missionchapters/crew01",
-            &crew.iter().copied().chain([CREW_OBJ01_DELAY]).collect(),
+            &crew.iter().copied().collect(),
         )
         .unwrap();
     let seconds: Vec<_> = delays

@@ -8,6 +8,7 @@ use crate::{
     net::items::story::{Action, Request},
     progression::Branch,
 };
+pub(in crate::net::players) mod counter_fork;
 mod out_driving;
 mod reminders;
 mod result;
@@ -41,6 +42,8 @@ pub(super) struct State {
     /// Restrictor groups (`chapters.restricted`) whose objective is active
     /// with none of its members held.
     restricted: BTreeMap<(Manager, u64), Restricting>,
+    /// Counter forks and the counters they read (`counter_fork`).
+    counter_forks: counter_fork::State,
 }
 
 /// One restrictor group's selection (crew01 #52, `MessageRestrictor`: at
@@ -196,6 +199,7 @@ impl PlayerListener {
             && chapters.restricted.is_empty()
             && content.reminders.is_empty()
             && content.out_driving.is_empty()
+            && chapters.counters.is_empty()
         {
             return Ok(());
         }
@@ -672,6 +676,17 @@ impl PlayerListener {
                 choice.queued = true;
             }
         }
+        // The counter forks (crew01 Obj02 fork #9): decided on their
+        // objective's activation edge from this session's counter.
+        jobs.extend(counter_fork::advance(
+            &mut next.counter_forks,
+            progression,
+            content,
+            loaded,
+            participant,
+            u32::from(player_index),
+            capacity.saturating_sub(jobs.len()),
+        )?);
         // The garage composite gate, read at the participant's next
         // BeginGarageState Enter.
         self.participants
@@ -731,6 +746,7 @@ impl PlayerListener {
             && content.power.is_empty()
             && content.result.is_empty()
             && content.chapters.restricted.is_empty()
+            && content.chapters.counters.is_empty()
         {
             return Ok(vec![]);
         }
@@ -889,6 +905,13 @@ impl PlayerListener {
                 }
             }
         }
+        chosen.extend(counter_fork::at_expiry(
+            &self.active_invitations.counter_forks,
+            content,
+            &progression.catalog,
+            predecessor,
+            &mut pending,
+        )?);
         Ok(chosen)
     }
 }

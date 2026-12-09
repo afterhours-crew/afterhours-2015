@@ -260,7 +260,7 @@ fn read_reports_preserve_both_flag_values_and_require_the_owned_participant() {
     }
 }
 
-/// The held crew01 timers stay out of the runtime list until the session
+/// Held story timers stay out of the runtime list until the session
 /// sends the invitations their objectives' activation carries; the startup
 /// (`cli.rs`) runs exactly `runtime_story_delays`, which is `STORY_DELAYS`.
 #[test]
@@ -275,15 +275,22 @@ fn held_story_delays_are_not_run() {
         assert!(!ids.is_empty());
         assert!(ids.iter().all(|id| !run.contains(id)));
     }
-    // crew01's 840 s Obj01 Delay runs; its 10 s successors stay held.
-    // (style01, earlier in `chapters::ALL`, holds a delay too, so crew01's
-    // row is found by name.)
-    assert!(run.contains(&2_695_293_771_330_722_334));
-    let (_, crew01) = HELD_STORY_DELAYS
-        .iter()
-        .find(|(chapter, _)| chapter.ends_with("/crew01"))
-        .unwrap();
-    assert_eq!(crew01.len(), 3);
+    // crew01's 840 s Obj01 Delay runs, and since the thread after the drift
+    // trial is built (#409, gap 6) its three 10 s successors run too: crew01
+    // holds none. (style01, earlier in `chapters::ALL`, holds a delay.)
+    for id in [
+        2_695_293_771_330_722_334,
+        2_312_280_903_485_256_741,
+        2_709_211_797_915_522_864,
+        2_854_810_215_125_104_838,
+    ] {
+        assert!(run.contains(&id), "{id}");
+    }
+    assert!(
+        !HELD_STORY_DELAYS
+            .iter()
+            .any(|(chapter, _)| chapter.ends_with("/crew01"))
+    );
 }
 
 // Spec: PHO-BOX-001
