@@ -127,6 +127,8 @@ pub(super) struct Run {
     pub credits: usize,
     /// Game-mode calls on the human participant, by (selector, method), in order.
     pub calls: Vec<(u16, u32)>,
+    /// The story requests queued when the result was reported.
+    pub story: Vec<crate::net::items::story::Action>,
 }
 
 pub(super) fn harness(world: &World, content: Arc<event_logic::Content>) -> Harness {
@@ -317,11 +319,23 @@ fn drive_to_intro_end(
 
 /// From the countdown frame to the departure.
 fn drive_from_countdown(
+    h: Harness,
+    run: Run,
+    now: u64,
+    frame: Delivered,
+    resumed: &mut impl FnMut(&mut Harness, u64),
+) -> Run {
+    drive_from_countdown_at(h, run, now, frame, resumed, SPEED)
+}
+
+/// `drive_from_countdown` at a synthetic driving `speed` (m/s).
+fn drive_from_countdown_at(
     mut h: Harness,
     mut run: Run,
     mut now: u64,
     frame: Delivered,
     resumed: &mut impl FnMut(&mut Harness, u64),
+    speed: f64,
 ) -> Run {
     let id = h.content.event().game_mode_id.clone();
     // Every family plays the countdown sequence, created stopping with the
@@ -378,7 +392,7 @@ fn drive_from_countdown(
             .map(|k| (target[k] - position[k]).powi(2))
             .sum::<f32>()
             .sqrt();
-        seconds += (f64::from(d) / SPEED).max(1.);
+        seconds += (f64::from(d) / speed).max(1.);
         position = target;
         // A DNF deadline must never pass between synthetic crossings.
         assert!(
@@ -473,6 +487,18 @@ fn drive_from_countdown(
     let batch = h.race().credit_batch.unwrap();
     h.listener.event_credit_committed(h.participant, batch);
     step(&mut h, vec![], &mut run, &mut now);
+    run.story = h
+        .listener
+        .story_pending
+        .iter()
+        .map(|r| r.action.clone())
+        .collect();
+    // A story result's completion is committed by the storage worker, which
+    // is not configured here: such a run ends at its result report.
+    if h.race().story.is_some() {
+        assert!(h.race().reporting_started, "{id}: result reporting");
+        return run;
+    }
     assert!(h.race().awaiting_leave, "{id}: departure requested");
     let leave = h.leave();
     let gm = h.race().game_mode;
@@ -1269,6 +1295,152 @@ fn the_029_nar_contest_story_paths_follow_the_score_rank() {
         "{:?}",
         won.story
     );
+}
+
+/// Latched result messages through the owned event's result reporting
+/// (#409). Two installed latches, re-homed like Obj04 above on the test
+/// catalog's objective 30 and this contest's categories: crew01's retry
+/// invitation (filter #71, position >= 4; official MRO 1,334.855 s after a
+/// 5th place of 5, no completion) and outlaw02's good-result feedback
+/// (filter #75, position == 1; official long 473.395 s, in the winning
+/// result's row). The objective itself completes on a win only, as
+/// outlaw02's `EVENT: Obj05 Drift trial` does through that same filter.
+#[test]
+fn latched_result_messages_leave_with_the_reported_result() {
+    use crate::net::items::story::Action;
+    use nfs_content::messages::result_latch::Latched;
+    use nfs_content::progression::{
+        conditions::{Condition, Fact},
+        results::{Compare, Completion, Requirement},
+    };
+    use nfs_storage::{InventoryRepository, Timestamp};
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let id = "gameplay/gamemodes/driftcontest_029_nar";
+    let prepared = installed.prepare(&[id]);
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let scoring = scoring_for(&installed, &prepared);
+    let content = prepared.contents().next().unwrap().clone();
+    // The reader returns them in the order of their message assets.
+    let latches: Vec<Latched> = installed
+        .index
+        .result_latch_messages(&std::collections::BTreeSet::from([
+            "gameplay/progression/messages/crew_01_obj05_pho_invite_retry_01".to_owned(),
+            "gameplay/progression/messages/outlaw_02_obj05_msg_feedback_goodresult_highrep_01"
+                .to_owned(),
+        ]))
+        .unwrap()
+        .into_iter()
+        .map(|latch| Latched {
+            categories: content.event().categories.clone(),
+            enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
+            ..latch
+        })
+        .collect();
+    let [retry, good] = latches.as_slice() else {
+        panic!("two latches")
+    };
+    assert_eq!(
+        retry.requirement.as_ref().unwrap().any,
+        [(Compare::GreaterOrEqual, 4)]
+    );
+    assert_eq!(
+        good.requirement.as_ref().unwrap().any,
+        [(Compare::Equal, 1)]
+    );
+    let (retry, good) = (retry.hash, good.hash);
+    let messages = crate::messages::Content::prepare(&mut installed.index)
+        .unwrap()
+        .with_result_latches(latches)
+        .unwrap();
+    let mut progression =
+        crate::progression::Content::from_json(&crate::progression::tests::combined())
+            .unwrap()
+            .with_objective_results(vec![Completion {
+                objective: 30,
+                categories: content.event().categories.clone(),
+                details: ("constructed".into(), 0),
+                enabled: Condition::all(&[Fact::Active(30)]).unwrap(),
+                requirement: Some(Requirement {
+                    tag: crate::progression::results::POSITION_TAG.into(),
+                    any: vec![(Compare::Equal, 1)],
+                }),
+                feedback: Vec::new(),
+            }])
+            .unwrap();
+    progression.messages = Some(Arc::new(messages));
+    let progression = Arc::new(progression);
+    let (repository, account, _) = crate::progression::tests::local();
+    let policy = progression.catalog.story_policy(progression.settings);
+    for objective in [10, 20] {
+        let before = repository.snapshot(account).unwrap();
+        let nfs_services::story::Prepared::Mutation(batch) = policy
+            .complete(
+                &before,
+                before.generation,
+                policy.next_operation(&before).unwrap(),
+                objective,
+                vec![],
+            )
+            .unwrap()
+        else {
+            panic!("new completion");
+        };
+        repository.apply(account, &batch, Timestamp(3)).unwrap();
+    }
+    let loaded = Arc::new(
+        crate::progression::tests::tables()
+            .view(&repository.snapshot(account).unwrap())
+            .unwrap(),
+    );
+    // Fourth of four: the retry invitation alone, and no completion.
+    let lost = drive_drift(
+        &world,
+        Arc::new(content.clone()),
+        scoring.clone(),
+        &DriftScores {
+            human: 107,
+            opponents: vec![17_848, 16_822, 9_000],
+        },
+        Some(progression.clone()),
+        Some(loaded.clone()),
+    );
+    assert_eq!(lost.position, Some(4));
+    let sent = |story: &[Action]| -> Vec<u32> {
+        story
+            .iter()
+            .filter_map(|a| match a {
+                Action::Message { hash, .. } => Some(*hash),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(sent(&lost.story), [retry], "{:?}", lost.story);
+    assert!(!lost.story.iter().any(|a| a.completed_objective().is_some()));
+    // First: the good-result feedback rides the objective's completion.
+    let won = drive_drift(
+        &world,
+        Arc::new(content),
+        scoring,
+        &DriftScores {
+            human: 52_970,
+            opponents: vec![17_848, 16_822, 9_000],
+        },
+        Some(progression),
+        Some(loaded),
+    );
+    assert_eq!(won.position, Some(1));
+    assert!(
+        won.story.iter().any(|a| matches!(
+            a,
+            Action::CompleteWithFeedback { objective: 30, hash, .. } if *hash == good
+        )),
+        "{:?}",
+        won.story
+    );
+    assert!(sent(&won.story).is_empty(), "{:?}", won.story);
 }
 
 /// The event start retires the free-roam driving-style participant in the
@@ -2664,3 +2836,4 @@ fn executes_evt_drf_002() {
 }
 
 mod speed_matching;
+mod trial_position;

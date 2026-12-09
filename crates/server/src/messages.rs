@@ -12,6 +12,8 @@
 //! messageRead (method 3) applies the reported read flag and gets no answer.
 //! Each manager has its own table, and each restores before its initiation
 //! (E912 32.336 s: s106 restores, s106 m1, s107 restore, s107 m1).
+pub mod chapters;
+
 use crate::event_logic;
 use nfs_content::messages::{Catalog, LicensedMessage, Managers};
 use nfs_world::{
@@ -20,36 +22,31 @@ use nfs_world::{
     replication::{Error, state::World},
 };
 
-/// The mission-chapter senders after the intro. Observed E1026 career start:
+/// The mission-chapter senders after the intro, joined from the chapter
+/// files ([`chapters`]). Observed E1026 career start:
 /// storage 1,307.8 s, speed (low REP) 1,367.9 s, hot rods 1,427.7 s and
 /// speed lists 1,487.7 s after the intro completed (~1,247.8 s); E912 and
 /// E1026 flow 9 restore all four.
 pub const CHAPTER_SELECTION: nfs_content::messages::chapters::Selection<'static> =
     nfs_content::messages::chapters::Selection {
-        gated: &[
-            "gameplay/progression/messages/storage_01_pho_invite_1",
-            "gameplay/progression/messages/hotrods_01_pho_advice_2",
-        ],
-        thresholds: &[[
-            "gameplay/progression/messages/speed_01_obj01_pho_invite_lowrep_01",
-            "gameplay/progression/messages/speed_01_obj01_pho_invite_highrep_02",
-        ]],
-        counts: &["gameplay/progression/messages/speedlist_01_pho_advice_1"],
+        gated: &GATED_MESSAGES,
+        thresholds: &THRESHOLDS,
+        counts: &COUNTS,
         // crew01 restrictor #52: highrep (#92, And(style01 Obj01 Drift
         // Contest Completed, Obj01 Drift trial IsActive)) and invite01_01
         // (#91, delayedobjectiveisactive, 5 s). Official Manu Easy: only flat
         // 223 (highrep), 840 s after StyleFMV01's completion, read 1,032.942 s.
-        restricted: &[[
-            "gameplay/progression/messages/crew_01_obj01_pho_invite_highrep_01",
-            "gameplay/progression/messages/crew_01_obj01_pho_invite01_01",
-        ]],
+        restricted: &RESTRICTED,
         // crew01 Obj02 fork #9 (below, at or above): Int #47 counts Obj01
         // drift-trial wins (position 1) against the interface default 1.
-        counters: &[[
-            "gameplay/progression/messages/crew_01_obj02_pho_invite_badresult_01",
-            "gameplay/progression/messages/crew_01_obj02_pho_invite_goodresult_01",
-        ]],
+        counters: &COUNTERS,
     };
+const GATED_MESSAGES: [&str; chapters::count!(gated_messages)] =
+    chapters::join!(gated_messages, "");
+const THRESHOLDS: [[&str; 2]; chapters::count!(thresholds)] = chapters::join!(thresholds, [""; 2]);
+const COUNTS: [&str; chapters::count!(counts)] = chapters::join!(counts, "");
+const RESTRICTED: [[&str; 2]; chapters::count!(restricted)] = chapters::join!(restricted, [""; 2]);
+const COUNTERS: [[&str; 2]; chapters::count!(counters)] = chapters::join!(counters, [""; 2]);
 /// Authored server world-time delay objectives of the story chapters: build01
 /// (480 s to the Amy invitation, its two 10 s timers, the 120 s `Obj05
 /// Delay` after the drift contest and the 120 s `FMV Delay` after the Obj05
@@ -77,59 +74,11 @@ pub const CHAPTER_SELECTION: nfs_content::messages::chapters::Selection<'static>
 /// after the time trial; MRO 3,101.280 s) and `FMV Delay` (30 s; long
 /// 503.393 s). Each activated objective's invitation is one the session
 /// sends.
-pub const STORY_DELAYS: [(&str, &[u64]); 9] = [
-    (
-        "gameplay/progression/missionchapters/build01",
-        &[
-            2_448_038_077_392_274_584,
-            2_782_020_775_968_532_496,
-            2_568_254_148_653_413_499,
-            2_568_861_491_098_690_481,
-            2_324_603_844_621_695_953,
-        ],
-    ),
-    (
-        "gameplay/progression/missionchapters/carstorage01",
-        &[2_709_483_386_695_924_130],
-    ),
-    (
-        "gameplay/progression/missionchapters/speed01",
-        &[2_394_195_610_499_054_896],
-    ),
-    (
-        "gameplay/progression/missionchapters/hotrods01",
-        &[2_488_982_683_883_503_312],
-    ),
-    (
-        "gameplay/progression/missionchapters/speedlists01",
-        &[2_711_353_648_853_654_481],
-    ),
-    (
-        "gameplay/progression/missionchapters/style01",
-        &[2_385_863_765_285_810_382],
-    ),
-    (
-        "gameplay/progression/missionchapters/crew01",
-        &[2_695_293_771_330_722_334],
-    ),
-    (
-        "gameplay/progression/missionchapters/outlaw01",
-        &[
-            2_820_477_066_109_024_165,
-            2_748_999_098_179_995_301,
-            2_795_448_027_163_298_105,
-        ],
-    ),
-    (
-        "gameplay/progression/missionchapters/outlaw02",
-        &[
-            2_838_802_512_618_236_442,
-            2_478_344_332_022_739_250,
-            2_698_846_870_108_984_457,
-            2_637_919_909_798_882_945,
-        ],
-    ),
-];
+///
+/// Each chapter's entries are in its file under [`chapters`]; this is their
+/// join, one row per chapter that runs a delay.
+pub const STORY_DELAYS: [(&str, &[u64]); chapters::count_chapters!(delays)] =
+    chapters::join_chapters!(delays);
 /// The story delay objectives the session runs: exactly [`STORY_DELAYS`]
 /// (startup, `cli.rs`), never a [`HELD_STORY_DELAYS`] objective.
 pub fn runtime_story_delays() -> impl Iterator<Item = (&'static str, &'static [u64])> {
@@ -146,30 +95,20 @@ pub fn runtime_story_delays() -> impl Iterator<Item = (&'static str, &'static [u
 /// recommended fork and #83), running
 /// these timers would advance crew01 without its invitations and write saves
 /// the planned load rule cannot repair, so they stay out of the runtime.
-pub const HELD_STORY_DELAYS: [(&str, &[u64]); 1] = [(
-    "gameplay/progression/missionchapters/crew01",
-    &[
-        2_312_280_903_485_256_741,
-        2_709_211_797_915_522_864,
-        2_854_810_215_125_104_838,
-    ],
-)];
+pub const HELD_STORY_DELAYS: [(&str, &[u64]); chapters::count_chapters!(held_delays)] =
+    chapters::join_chapters!(held_delays);
 /// Objective timers behind a gate another objective's completion opens
 /// (`nfs_content::progression::delays::GatedDelay`): outlaw01 `FMVGate`
 /// completes 180 s after it is active with its PropertyGate #19 opened by
 /// `StyleFMV01`'s completion (`progression` CompareBool #75 -> outlaw01 event
 /// 474495419), and activates `OutlawFMV01`. Official Manu Easy: flat 808
 /// `outlaw_01_pho_invitefmv_01` at 303.001 s = completion 122.981 s + 180 s.
-pub const GATED_DELAYS: [u64; 1] = [2_703_073_839_509_526_730];
+pub const GATED_DELAYS: [u64; chapters::count!(gated_delays)] = chapters::join!(gated_delays, 0);
 /// Gated reminders (`missionprefabs/reminderswitchgated`) a session can reach
 /// from the two-win save: Amy's drift-contest reminder (gate: Obj04 active and
 /// one of its three invitations read), her Obj05 reminder and the speed
 /// chapter's high-REP reminder (E1026 flow 9 1,557.994 s).
-pub const REMINDERS: [&str; 3] = [
-    "gameplay/progression/messages/build_01_obj04_pho_reminder_01",
-    "gameplay/progression/messages/build_01_obj05_pho_reminder_01",
-    "gameplay/progression/messages/speed_01_obj01_pho_reminder_highrep_01",
-];
+pub const REMINDERS: [&str; chapters::count!(reminders)] = chapters::join!(reminders, "");
 /// Unique invitations sent directly by an objective's `IsActive`: Amy's
 /// first invitation (build01 Obj01), her Obj05 invitation (sent when the
 /// sprint becomes active, 120 s after a top-two drift contest; E1026 flow 9
@@ -189,22 +128,23 @@ pub const REMINDERS: [&str; 3] = [
 /// 3.5; never seen in an official decode). Reading it enables build01's
 /// composite video mission, the only completer of `BuildFMV02`; the server
 /// registers the sender only together with that mission.
-pub const OUT_DRIVING: [&str; 1] = ["gameplay/progression/messages/build_01_pho_invitefmv_01"];
+pub const OUT_DRIVING: [&str; chapters::count!(out_driving)] = chapters::join!(out_driving, "");
 /// The capability whose composite video mission the [`OUT_DRIVING`]
 /// invitation enables (progression `#17`; E1288 research round 4).
-pub const OUT_DRIVING_COMPOSITE: &str = "gameplay/progression/missionchapters/build01";
-pub const ACTIVE_INVITATIONS: [&str; 10] = [
-    "gameplay/progression/messages/build_01_obj01_pho_invite_01",
-    "gameplay/progression/messages/build_05_obj04_pho_invite_01",
-    "gameplay/progression/messages/style_01_pho_invitefmv01_01",
-    "gameplay/progression/messages/outlaw_01_obj02_msg_invite_01",
-    "gameplay/progression/messages/outlaw_01_obj03_msg_invite_01",
-    "gameplay/progression/messages/outlaw_01_pho_invitefmv_01",
-    "gameplay/progression/messages/outlaw_02_obj01_msg_invite_01",
-    "gameplay/progression/messages/outlaw_02_obj02_msg_invite_01",
-    "gameplay/progression/messages/outlaw_02_obj05_msg_invite_01",
-    "gameplay/progression/messages/outlaw_02_pho_invitefmv_01",
-];
+pub const OUT_DRIVING_COMPOSITE: &str = chapters::build01::CHAPTER.name;
+pub const ACTIVE_INVITATIONS: [&str; chapters::count!(invitations)] =
+    chapters::join!(invitations, "");
+/// Latched result messages (`nfs_content::messages::result_latch`): a
+/// unique sender whose `SendMessage` is one Bool that its event's reported
+/// result, or one position filter's pass on it, sets true; sent with that
+/// result (`net::players::active_invitations::result_latch`). No chapter
+/// selects one yet. The installed senders with an official delivery (#409):
+/// `style_01_obj02_pho_feedback_01` (Manu Easy 860.487 s),
+/// `outlaw_02_obj02_msg_feedback_won_01` (MRO 3,041.280 s),
+/// `outlaw_02_obj05_msg_feedback_goodresult_highrep_01` (long 473.395 s)
+/// and `crew_01_obj05_pho_invite_retry_01` (MRO 1,334.855 s).
+pub const RESULT_MESSAGES: [&str; chapters::count!(result_messages)] =
+    chapters::join!(result_messages, "");
 const RESTORED: u32 = 0;
 const INITIATED: u32 = 1;
 const ADDED: u32 = 2;
@@ -255,6 +195,9 @@ pub struct Content {
     /// Unique invitations sent after their objective has been active while
     /// the participant drove for the authored span (`isoutdriving`).
     pub out_driving: Vec<nfs_content::messages::out_driving::OutDriving>,
+    /// Messages behind a latch a reported event result sets, each sent once
+    /// with that result.
+    pub result_latches: Vec<nfs_content::messages::result_latch::Latched>,
 }
 
 impl Content {
@@ -280,6 +223,7 @@ impl Content {
             chapters: Default::default(),
             reminders: vec![],
             out_driving: vec![],
+            result_latches: vec![],
         })
     }
     pub fn with_unrestored(mut self, hashes: std::collections::BTreeSet<u32>) -> Self {
@@ -436,6 +380,43 @@ impl Content {
                 part,
             },
         )?))
+    }
+    /// Latched result messages of durable, known messages on known
+    /// managers, once each; a filtered one compares the finishing position
+    /// with one value.
+    pub fn with_result_latches(
+        mut self,
+        latches: Vec<nfs_content::messages::result_latch::Latched>,
+    ) -> Result<Self, nfs_content::Error> {
+        let mut unique = std::collections::BTreeSet::new();
+        if latches.len() > 32 {
+            return Err(nfs_content::Error::Content("result latch bound".into()));
+        }
+        for latch in &latches {
+            if self.manager(latch.manager).is_none()
+                || !self
+                    .catalog
+                    .by_hash(latch.hash)
+                    .is_some_and(|m| m.persisted)
+                || !unique.insert((latch.manager, latch.hash))
+                || latch.categories.is_empty()
+                || latch.categories.len() > 128
+                || latch.requirement.as_ref().is_some_and(|r| {
+                    r.tag != crate::progression::results::POSITION_TAG || r.any.len() != 1
+                })
+                || latch.enabled.facts().any(|fact| {
+                    matches!(
+                        fact,
+                        nfs_content::progression::conditions::Fact::MessageRead { manager, .. }
+                            if self.manager(manager).is_none()
+                    )
+                })
+            {
+                return Err(nfs_content::Error::Content("invalid result latch".into()));
+            }
+        }
+        self.result_latches = latches;
+        Ok(self)
     }
     /// Out-driving senders of durable, known messages on known managers, once
     /// each, with a finite authored span.
@@ -925,6 +906,8 @@ impl Content {
     }
 }
 
+#[cfg(test)]
+mod chapter_list_copy_tests;
 #[cfg(test)]
 mod installed_chapter_tests;
 #[cfg(test)]

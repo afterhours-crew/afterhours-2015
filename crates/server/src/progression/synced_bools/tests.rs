@@ -86,6 +86,7 @@ pub(crate) fn messages() -> crate::messages::Content {
         chapters: Default::default(),
         reminders: vec![],
         out_driving: vec![],
+        result_latches: vec![],
     }
 }
 
