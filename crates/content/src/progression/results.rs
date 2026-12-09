@@ -106,16 +106,23 @@ impl Requirement {
     }
 }
 
+/// The main participant logic as the result readers see it: its nodes and
+/// aliases, the gameplay world's nodes, the message managers' serializers
+/// and the stable-id port.
+pub(crate) struct ResultGraph {
+    pub nodes: Vec<Node>,
+    pub world: Vec<Node>,
+    pub managers: BTreeMap<Key, usize>,
+    pub stable: u32,
+    pub aliases: BTreeMap<Site, Site>,
+}
+
 impl AssetIndex {
-    /// Every selected objective must have one direct server-side result source.
-    /// Filtered/event-gated completions are not approximated by this reader.
-    pub fn objective_results(
+    /// Run a reader over the main participant logic's result graph.
+    pub(crate) fn with_result_graph<R>(
         &mut self,
-        objectives: &BTreeSet<u64>,
-    ) -> Result<Vec<Completion>, Error> {
-        if objectives.is_empty() || objectives.len() > 64 || objectives.contains(&0) {
-            return Err(bad("objective result selection bound"));
-        }
+        run: impl FnOnce(&mut Graph<'_, crate::scan::Assets>, &ResultGraph) -> Result<R, Error>,
+    ) -> Result<R, Error> {
         let rules = self.identity.progression.clone();
         let level = self.identity.scenes.level.clone();
         let startup = self.startup_entries(&level)?;
@@ -139,15 +146,36 @@ impl AssetIndex {
             rules.ports["spawner_channels"],
         )?;
         let world = graph.read(Site::root(GAMEPLAY))?;
-        read(
-            &mut graph,
-            &nodes,
-            &world,
-            &managers,
-            rules.ports["stable_id"],
-            objectives,
-            &aliases,
-        )
+        let context = ResultGraph {
+            nodes,
+            world,
+            managers,
+            stable: rules.ports["stable_id"],
+            aliases,
+        };
+        run(&mut graph, &context)
+    }
+
+    /// Every selected objective must have one direct server-side result source.
+    /// Filtered/event-gated completions are not approximated by this reader.
+    pub fn objective_results(
+        &mut self,
+        objectives: &BTreeSet<u64>,
+    ) -> Result<Vec<Completion>, Error> {
+        if objectives.is_empty() || objectives.len() > 64 || objectives.contains(&0) {
+            return Err(bad("objective result selection bound"));
+        }
+        self.with_result_graph(|graph, context| {
+            read(
+                graph,
+                &context.nodes,
+                &context.world,
+                &context.managers,
+                context.stable,
+                objectives,
+                &context.aliases,
+            )
+        })
     }
 }
 
@@ -260,7 +288,7 @@ pub(super) fn instance_interface<S: Source>(
 }
 
 /// The persisted message and bound manager of an unrestricted unique sender.
-pub(super) fn feedback_sender<S: Source>(
+pub(crate) fn feedback_sender<S: Source>(
     graph: &mut Graph<S>,
     sender: &Node,
     world: &[Node],
@@ -391,6 +419,113 @@ fn feedbacks<S: Source>(
     Ok(out)
 }
 
+/// What a result reporter reports for: its event categories, the
+/// `DetailsReferer` that holds them and its `Enabled` condition.
+pub(crate) struct Reporter {
+    pub categories: BTreeSet<u32>,
+    pub details: Identity,
+    pub enabled: Condition,
+}
+
+/// The number of event connections that end at `site` in its own bus.
+pub(crate) fn event_inputs<S: Source>(graph: &mut Graph<S>, site: &Site) -> Result<usize, Error> {
+    let bus = graph.source.object(&site.bus)?;
+    let mut count = 0;
+    for row in bus
+        .fields
+        .get("EventConnections")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad("objective result event table"))?
+    {
+        let fields = row
+            .as_fields()
+            .ok_or_else(|| bad("objective result event row"))?;
+        let pointer = fields
+            .get("Target")
+            .and_then(Value::as_pointer)
+            .ok_or_else(|| bad("objective result event target"))?;
+        if graph.source.target(&site.bus.0, pointer)?.as_ref() == Some(&site.key) {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// One participant result reporter of the owning branch, with the only
+/// policy the server reproduces: no ID filter, its categories on its linked
+/// `DetailsReferer`, the result manager, the branch's participant and an
+/// `Enabled` property with no event inputs.
+pub(crate) fn reporter_rule<S: Source>(
+    graph: &mut Graph<S>,
+    nodes: &[Node],
+    world: &[Node],
+    managers: &BTreeMap<Key, usize>,
+    stable: u32,
+    reporter: &Site,
+    aliases: &BTreeMap<Site, Site>,
+) -> Result<Reporter, Error> {
+    let object = graph.object(reporter)?;
+    if object.class != "ParticipantResultReporterEntityData"
+        || object.fields.get("Id").and_then(Value::as_pointer) != Some(Pointer::Null)
+        || object.fields.get("Enabled").and_then(Value::as_bool) != Some(true)
+        || object
+            .fields
+            .get("MatchAnyCategory")
+            .and_then(Value::as_bool)
+            != Some(false)
+        || !object
+            .fields
+            .get("Categories")
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.is_empty())
+        || graph.input_ports(reporter)? != [ENABLED]
+    {
+        return Err(bad("unsupported objective result reporter policy"));
+    }
+    let details = direct(
+        graph,
+        reporter,
+        DETAILS,
+        "DetailsRefererEntityData",
+        aliases,
+    )?;
+    if graph
+        .object(&details)?
+        .fields
+        .get("Id")
+        .and_then(Value::as_pointer)
+        != Some(Pointer::Null)
+    {
+        return Err(bad("objective result details include an ID filter"));
+    }
+    let categories = crate::events::intro::results::categories(graph, &details)?;
+    if categories.is_empty() {
+        return Err(bad("objective result has no category filter"));
+    }
+    direct(graph, reporter, MANAGER, "ResultManagerEntityData", aliases)?;
+    let provider = direct(
+        graph,
+        reporter,
+        PARTICIPANT,
+        "ParticipantLogicParticipantProviderEntityData",
+        aliases,
+    )?;
+    if !nodes.iter().any(|n| n.site == provider) {
+        return Err(bad("objective result participant is outside owning branch"));
+    }
+    let input = graph.input(reporter, ENABLED)?;
+    let enabled = conditions::from_endpoint(graph, input, stable, world, managers)?;
+    // Event-driven enable/disable inputs would need their own state owner.
+    if event_inputs(graph, reporter)? != 0 {
+        return Err(bad("objective result reporter has event inputs"));
+    }
+    Ok(Reporter {
+        categories,
+        details: details.key.clone(),
+        enabled,
+    })
+}
+
 fn read<S: Source>(
     graph: &mut Graph<S>,
     nodes: &[Node],
@@ -440,90 +575,21 @@ fn read<S: Source>(
         } else {
             (source, port, None)
         };
-        let object = graph.object(&reporter)?;
-        if port != REPORTED
-            || object.class != "ParticipantResultReporterEntityData"
-            || object.fields.get("Id").and_then(Value::as_pointer) != Some(Pointer::Null)
-            || object.fields.get("Enabled").and_then(Value::as_bool) != Some(true)
-            || object
-                .fields
-                .get("MatchAnyCategory")
-                .and_then(Value::as_bool)
-                != Some(false)
-            || !object
-                .fields
-                .get("Categories")
-                .and_then(Value::as_array)
-                .is_some_and(|a| a.is_empty())
-            || graph.input_ports(&reporter)? != [ENABLED]
-        {
+        if port != REPORTED {
             return Err(bad("unsupported objective result reporter policy"));
         }
-        let details = direct(
-            graph,
-            &reporter,
-            DETAILS,
-            "DetailsRefererEntityData",
-            aliases,
-        )?;
-        if graph
-            .object(&details)?
-            .fields
-            .get("Id")
-            .and_then(Value::as_pointer)
-            != Some(Pointer::Null)
-        {
-            return Err(bad("objective result details include an ID filter"));
-        }
-        let categories = crate::events::intro::results::categories(graph, &details)?;
-        if categories.is_empty() {
-            return Err(bad("objective result has no category filter"));
-        }
-        direct(
-            graph,
-            &reporter,
-            MANAGER,
-            "ResultManagerEntityData",
-            aliases,
-        )?;
-        let provider = direct(
-            graph,
-            &reporter,
-            PARTICIPANT,
-            "ParticipantLogicParticipantProviderEntityData",
-            aliases,
-        )?;
-        if !nodes.iter().any(|n| n.site == provider) {
-            return Err(bad("objective result participant is outside owning branch"));
-        }
-        let input = graph.input(&reporter, ENABLED)?;
-        let enabled = conditions::from_endpoint(graph, input, stable, world, managers)?;
+        let Reporter {
+            categories,
+            details,
+            enabled,
+        } = reporter_rule(graph, nodes, world, managers, stable, &reporter, aliases)?;
         if !enabled.facts().any(|f| f == Fact::Active(objective)) {
             return Err(bad("objective result does not depend on its activation"));
-        }
-        // Event-driven enable/disable inputs would need their own state owner.
-        let bus = graph.source.object(&reporter.bus)?;
-        for row in bus
-            .fields
-            .get("EventConnections")
-            .and_then(Value::as_array)
-            .ok_or_else(|| bad("objective result event table"))?
-        {
-            let fields = row
-                .as_fields()
-                .ok_or_else(|| bad("objective result event row"))?;
-            let pointer = fields
-                .get("Target")
-                .and_then(Value::as_pointer)
-                .ok_or_else(|| bad("objective result event target"))?;
-            if graph.source.target(&reporter.bus.0, pointer)?.as_ref() == Some(&reporter.key) {
-                return Err(bad("objective result reporter has event inputs"));
-            }
         }
         out.push(Completion {
             objective,
             categories,
-            details: details.key.clone(),
+            details,
             enabled,
             requirement,
             feedback,

@@ -22,6 +22,7 @@ pub mod out_driving;
 pub mod power;
 pub mod reminders;
 pub mod result;
+pub mod result_latch;
 pub mod unlocks;
 
 const GAMEPLAY: &str = "levels/genesis01/gameplay";
