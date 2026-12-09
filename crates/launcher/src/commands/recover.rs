@@ -78,8 +78,34 @@ mod tests {
         }
     }
 
+    /// This test's own name in the test binary.
+    const ALONE: &str = "commands::recover::tests::recovery_needs_a_valid_id_a_prior_session_and_a_bounded_database";
+    /// Set in the process that runs [`ALONE`] by itself.
+    const ALONE_VAR: &str = "AFTERHOURS_RECOVER_TEST_ALONE";
+
+    /// Every `recover` call after the lock file exists takes the data
+    /// directory's session lock and releases it on return. A process that
+    /// another test's thread spawns at that moment shares the lock's open
+    /// file until its exec closes it, so the released lock is still held
+    /// and the next call is refused ("Another Afterhours session holds this
+    /// data directory"). The test therefore runs its body in a process of
+    /// this test binary that runs no other test.
     #[test]
     fn recovery_needs_a_valid_id_a_prior_session_and_a_bounded_database() {
+        if std::env::var_os(ALONE_VAR).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([ALONE, "--exact", "--test-threads=1"])
+                .env(ALONE_VAR, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                "{ALONE} in its own process:\n{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let data = crate::testing::scratch("recover");
         let id = "a".repeat(32);
         assert!(recover(&context(&data), "nope").is_err());
