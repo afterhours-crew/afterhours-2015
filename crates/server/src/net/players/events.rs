@@ -3958,7 +3958,11 @@ impl PlayerListener {
                     .as_deref()
                     .ok_or(replication::Error::Shape)?;
                 progression
-                    .result_objective(&content.event().categories, finish.position, loaded)
+                    .result_objective(
+                        &content.event().categories,
+                        content.result_position(finish)?,
+                        loaded,
+                    )
                     .map_err(|_| replication::Error::Shape)?
                     .map(|objective| super::scoring::StoryResult {
                         progression: progression.clone(),

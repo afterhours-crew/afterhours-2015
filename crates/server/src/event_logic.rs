@@ -1564,6 +1564,20 @@ impl Content {
             None => u32::try_from(finish.position).map_err(|_| Error::Bound),
         }
     }
+    /// The position a finished event reports to the story's result filters:
+    /// the Speedwall progress position. A race reports its one-based placing;
+    /// a drift trial or a time trial 1 when its target is met and 0 when it
+    /// is missed (#409). Installed: the trial's result analysis writes 1 or 0
+    /// to the participant property its game mode's Result links as the
+    /// position score (drift trial ConditionalInt #15, time trial switch #46
+    /// Gold 1 / Failed 0), and `messagefork_wonornot` reads that score with
+    /// `== 1` (#4) and `!= 1` (#5). Official: the spike-easy Speedwall row at
+    /// 2059.946 s holds position 0 for a missed time trial, with Speed 01's
+    /// retry invitation at that time; manu-medium DriftTrial_026_NAR and
+    /// spike-medium Time_Trial_033_NAR leave their objectives open on a miss.
+    pub fn result_position(&self, finish: Finish) -> Result<i32, Error> {
+        i32::try_from(self.speedwall_position(finish)?).map_err(|_| Error::Bound)
+    }
     /// Prepare every authored opponent preset off the socket worker. The same
     /// immutable vehicle definitions serve garages, roaming rivals and events.
     pub fn with_ai(

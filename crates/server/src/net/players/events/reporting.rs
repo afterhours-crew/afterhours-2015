@@ -79,20 +79,24 @@ impl PlayerListener {
         // The objective's result messages, sent for a win or a
         // loss alike (installed Obj04: good for 1st or 2nd, bad
         // otherwise).
-        if let (Some(progression), Some(loaded), Some(finish)) = (
-            &self.progression,
-            self.persistent.as_deref(),
-            race.finish.as_ref(),
-        ) && let Some(messages) = &progression.messages
+        // The position the result reports to the filters: a trial's 1 or 0
+        // against its target (`event_logic::Content::result_position`).
+        let position = race
+            .finish
+            .map(|finish| content.result_position(finish))
+            .transpose()?;
+        if let (Some(progression), Some(loaded), Some(position)) =
+            (&self.progression, self.persistent.as_deref(), position)
+            && let Some(messages) = &progression.messages
             && let Ok(mut feedback) =
-                progression.result_feedback(&content.event().categories, finish.position, loaded)
+                progression.result_feedback(&content.event().categories, position, loaded)
         {
             // The latches this reported result sets
             // (`active_invitations::result_latch`).
             feedback.extend(self.result_latch_messages(
                 progression,
                 &content.event().categories,
-                finish.position,
+                position,
                 loaded,
             ));
             let player_index = players

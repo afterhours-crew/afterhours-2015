@@ -127,6 +127,8 @@ pub(super) struct Run {
     pub credits: usize,
     /// Game-mode calls on the human participant, by (selector, method), in order.
     pub calls: Vec<(u16, u32)>,
+    /// The story requests queued when the result was reported.
+    pub story: Vec<crate::net::items::story::Action>,
 }
 
 pub(super) fn harness(world: &World, content: Arc<event_logic::Content>) -> Harness {
@@ -317,11 +319,23 @@ fn drive_to_intro_end(
 
 /// From the countdown frame to the departure.
 fn drive_from_countdown(
+    h: Harness,
+    run: Run,
+    now: u64,
+    frame: Delivered,
+    resumed: &mut impl FnMut(&mut Harness, u64),
+) -> Run {
+    drive_from_countdown_at(h, run, now, frame, resumed, SPEED)
+}
+
+/// `drive_from_countdown` at a synthetic driving `speed` (m/s).
+fn drive_from_countdown_at(
     mut h: Harness,
     mut run: Run,
     mut now: u64,
     frame: Delivered,
     resumed: &mut impl FnMut(&mut Harness, u64),
+    speed: f64,
 ) -> Run {
     let id = h.content.event().game_mode_id.clone();
     // Every family plays the countdown sequence, created stopping with the
@@ -378,7 +392,7 @@ fn drive_from_countdown(
             .map(|k| (target[k] - position[k]).powi(2))
             .sum::<f32>()
             .sqrt();
-        seconds += (f64::from(d) / SPEED).max(1.);
+        seconds += (f64::from(d) / speed).max(1.);
         position = target;
         // A DNF deadline must never pass between synthetic crossings.
         assert!(
@@ -473,6 +487,18 @@ fn drive_from_countdown(
     let batch = h.race().credit_batch.unwrap();
     h.listener.event_credit_committed(h.participant, batch);
     step(&mut h, vec![], &mut run, &mut now);
+    run.story = h
+        .listener
+        .story_pending
+        .iter()
+        .map(|r| r.action.clone())
+        .collect();
+    // A story result's completion is committed by the storage worker, which
+    // is not configured here: such a run ends at its result report.
+    if h.race().story.is_some() {
+        assert!(h.race().reporting_started, "{id}: result reporting");
+        return run;
+    }
     assert!(h.race().awaiting_leave, "{id}: departure requested");
     let leave = h.leave();
     let gm = h.race().game_mode;
@@ -2810,3 +2836,4 @@ fn executes_evt_drf_002() {
 }
 
 mod speed_matching;
+mod trial_position;
