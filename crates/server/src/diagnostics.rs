@@ -178,7 +178,50 @@ pub(crate) mod testing {
             Ok(())
         }
     }
+    /// A dispatcher that lives for the whole test process, enables nothing and
+    /// raises no level.
+    ///
+    /// tracing-core caches every callsite's interest for the whole process.
+    /// While it counts one live dispatcher, it works out the interest of a
+    /// callsite reached for the first time from the default of the thread
+    /// that reached it, not from the live dispatchers. A test thread without
+    /// a subscriber then stores "never" for a callsite while another test is
+    /// capturing on its own thread, and that capture silently loses every
+    /// event from the callsite. With this second dispatcher always counted,
+    /// tracing-core asks each live dispatcher under its lock instead, so a
+    /// capturing subscriber is always asked. Call it before the capturing
+    /// subscriber is installed.
+    pub(crate) fn share_callsite_interest() {
+        use tracing::{
+            Dispatch, Event, Metadata, level_filters::LevelFilter, span, subscriber::Interest,
+        };
+        struct Keeper;
+        impl tracing::Subscriber for Keeper {
+            fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
+                // Not "never": the capturing subscriber decides per event.
+                Interest::sometimes()
+            }
+            fn max_level_hint(&self) -> Option<LevelFilter> {
+                Some(LevelFilter::OFF)
+            }
+            fn enabled(&self, _: &Metadata<'_>) -> bool {
+                false
+            }
+            fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+                span::Id::from_u64(1)
+            }
+            fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+            fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+            fn event(&self, _: &Event<'_>) {}
+            fn enter(&self, _: &span::Id) {}
+            fn exit(&self, _: &span::Id) {}
+        }
+        static KEEPER: std::sync::OnceLock<Dispatch> = std::sync::OnceLock::new();
+        KEEPER.get_or_init(|| Dispatch::new(Keeper));
+    }
+
     pub(crate) fn capture(f: impl FnOnce()) -> String {
+        share_callsite_interest();
         let buffer = Buffer::default();
         let writer = buffer.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -297,5 +340,27 @@ mod tests {
             let _unused = Unsupported::<u8>::new("world", 43);
         });
         assert!(quiet.is_empty(), "{quiet}");
+    }
+
+    /// The capture helper itself: a callsite that another thread (with no
+    /// subscriber) reaches first, while this thread is capturing, must still
+    /// reach this thread's capture. Deterministic when no other dispatcher is
+    /// live, for example when this test runs alone.
+    #[test]
+    fn a_callsite_first_reached_on_a_thread_without_a_subscriber_still_reaches_a_capture() {
+        fn emit() {
+            tracing::warn!("callsite first reached on another thread");
+        }
+        let output = testing::capture(|| {
+            std::thread::spawn(emit).join().unwrap();
+            emit();
+        });
+        assert_eq!(
+            output
+                .matches("callsite first reached on another thread")
+                .count(),
+            1,
+            "{output}"
+        );
     }
 }

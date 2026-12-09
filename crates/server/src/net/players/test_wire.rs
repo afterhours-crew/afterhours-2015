@@ -245,6 +245,7 @@ pub(super) fn warnings<T>(run: impl FnOnce() -> T) -> (T, String) {
             Ok(())
         }
     }
+    crate::diagnostics::testing::share_callsite_interest();
     let lines = Lines::default();
     let writer = lines.clone();
     let subscriber = tracing_subscriber::fmt()
