@@ -82,13 +82,15 @@ host, and does the road query read it one walk behind the sample?
 7. The root slot is written by the generic setter `0x143920200`. It first tests bit 22 of the
    entity's `+0x18` (`0x143920204..0x143920216`); when that bit is set it copies nothing and
    tail-calls `+0xf0` (`0x143920218..0x143920222`), which is `ret 0` for this entity. Whether bit 22 is
-   set for the host's race vehicle was NOT read, so the write below is conditional. When the bit is
+   set for the host's race vehicle was NOT read, so the write below is conditional (section 2b
+   item 2: only client code was found to set it). When the bit is
    clear it copies the 64-byte matrix to `T + 0x10 + 32 * (byte [T + 9] + 2 * byte [T + 0xa])` of
    `T = [entity + 0x38]` (`0x143920228..0x143920263`) and, when bit 3 is set, notifies through `+0xe0`
    (`0x143920269..0x143920292`). The road query's reader indexes the same way
    (`T + 0x10 + 32 * byte [T + 9] + 64 * byte [T + 0xa]`, `0x1446a0bc8..0x1446a0be5`). What
-   `byte [T + 9]` holds, and whether it changes between a write and the pass-1 read, was NOT read;
-   it bears on the read lag as much as `byte [T + 0xa]` does. `0x143917fc0` jumps to the setter with
+   `byte [T + 9]` holds, and whether it changes between a write and the pass-1 read, was NOT read in
+   round 26; it bears on the read lag as much as `byte [T + 0xa]` does (section 2b item 3: a layout
+   constant). `0x143917fc0` jumps to the setter with
    `r8 = 0`. The vehicle entity's slot 26
    (`+0xd0`, `0x144168ef0`, pointer at `0x14218d138`) asks the component at `[entity + 0x60]` for its
    transform through `+0x118` and calls `0x143917fc0` with it (`0x144168ef8..0x144168f12`). For
