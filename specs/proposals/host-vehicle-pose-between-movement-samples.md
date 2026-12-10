@@ -27,7 +27,9 @@ host, and does the road query read it one walk behind the sample?
   this entity was NOT read). What calls that slot, and when, was NOT found in round 26 (see the round 26b bullet below), nor whether the body moves in a physics
   step. So the question is narrowed, not settled: "the transform advances between samples"
   (explanation B of the round-19 plan) is excluded for the listener route, still possible through
-  that pull, and the lag of the read (zero or one walk) is still open.
+  that pull, and the lag of the read (zero or one walk) was still open after round 26 (round 27,
+  section 2c, traced the schedule of the pull: zero lag for the road query, with the read of the
+  samples applied in its own tick INFERRED).
 - Round 26b (section 2b): the root slot's index is written at allocation and no later write of it
   was found by a heuristic scan (INFERRED fixed, item 3), so the lag is a question of schedules only
   as far as that scan goes; all seven root-writer sites are read; client code and two unidentified
@@ -45,15 +47,24 @@ host, and does the road query read it one walk behind the sample?
   the chassis keyframed (record flag `0x4`); and the root is pulled in pass 1 by the vehicle
   entity's own update manager, which runs after the drift, physics, draft and burnout query
   managers and before the donut and road driving query managers (all priority 1, ordered by name
-  hash). So the road query reads the chassis pose of its own tick: no read lag (the entity's realm
-  bit and its bit 22, the setter's guard of section 2 item 7, are INFERRED, section 2c item 4). Whether a keyframed motion keeps its velocity on a step with
-  no new sample (the hknp step) was NOT read.
+  hash). What is TRACED is that schedule: the pull runs after the physics step and before the road
+  query in pass 1, a zero-lag schedule for the road and donut reads. That the road query therefore
+  reads the pose of the samples applied in its own tick (explanation A of section 5) is INFERRED:
+  it rests on the hknp step, which was NOT read (that the step carries the keyframed chassis to the
+  sample, and the server's step length against the 1/30 s the keyframe velocity is aimed at), and
+  on conditions not read: the entity's realm bit (bit 0 of `+0x18`), its bit 22 (the setter's guard
+  of section 2 item 7), its bit 24 and its initial update state `+0x50` (the registration's gates),
+  the gate of the keyframe switch `0x144a6a760` and the vehicle component's membership of the
+  entity's `+0x1b0` component vector (section 2c items 3 and 4, all INFERRED). Whether a keyframed
+  motion keeps its velocity on a step with no new sample (the hknp step) was NOT read either.
 - That does not move won-outlaw-02-stage: its recorded sighting is delivered on walk 436732, and
   from that walk on every input is on the road above 70 mph, so the case opens on 436739 under any
-  pose rule (section 5). The gap is the sighting call no recording holds.
+  pose rule (INFERRED from the tracker test, section 5). The gap is the sighting call no recording
+  holds.
 - No change of the server's pose rule (`Players::keyframed_pose_at`,
   `crates/world/src/replication/players/vehicles.rs`, read by `scoring::walk_road`) was made in
-  this round: the zero-lag road read is grounded by section 2c but changes the road and donut
+  this round: the zero-lag schedule of the road read is traced by section 2c (the read of the
+  samples applied in its own tick is INFERRED, the Round 27 bullet above), and the change would move the road and donut
   inputs of every pursuit and donut case and does not move the failing case; it is named as the
   next change in 'Not built'.
 
@@ -459,9 +470,15 @@ unless labelled.
      `0x144a6a760(world, index, 0.0)` (`0x143adb847..0x143adb850`). With a mass of 0,
      `0x144a6a760` clears the motion's `+0x20` qword (its inverse-mass terms), sets the motion's word
      `+0x36` to 2 and ORs `0x4` into the record's flags (`0x144a6a7c7..0x144a6a7ea`), then calls
-     `0x144a6b0f0` (`0x144a6a7f1`). For motion 3 the same function clears flag `0x4`
-     (`0x143adb561`).
-   - So the host's chassis carries flag `0x4` after the vehicle component's init, and a movement
+     `0x144a6b0f0` (`0x144a6a7f1`). Those writes are gated: `0x144a6a760` first compares the
+     motion's `+0x20` qword with zero (`0x1448778c0`, a compare that reaches `0x144834330`, called
+     at `0x144a6a7c2` with length 8) and, with a mass of 0, skips all of them when it is already
+     zero (`test eax, eax; je 0x144a6aa5c`, `0x144a6a7cc..0x144a6a7ce`). `0x143adb760..0x143adb850`
+     does not zero `+0x20` before the call, so for a Dynamic chassis with mass the gate passes
+     (INFERRED: its inverse mass is nonzero, not read for this body). For motion 3 the same
+     function clears flag `0x4` (`0x143adb561`).
+   - So the host's chassis carries flag `0x4` after the vehicle component's init (with the gate
+     above INFERRED to pass), and a movement
      sample within about 3.98 m takes RigidBody `+0x170`'s keyframe branch: `0x144a69b60` sets the
      velocity that reaches the sample in 1/30 s and does not move the body (section 2b item 5).
    - NOT read (iv, second half): the hknp step (`0x143af10e0` -> `0x143adc230` -> the solver) for a
@@ -494,9 +511,24 @@ unless labelled.
      a name pointer (`[mgr + 0x18]`, read as `[[type]]` from the type object the factory asks its
      first argument for through slot 0, `0x143913a86..0x143913a89`, `0x143750442..0x14375044f`).
    - Slot 2 of the pass-1 class, `0x143919f70`, calls each listed entity's slot 40 (`+0x140`) with
-     the update's delta (`0x143919fa8..0x143919fde`, or through `0x14390e5e0` at `0x14390e6e6`). The
-     pass-0, pass-2 and pass-3 classes call slots 37, 43 and 46 (`0x14391a064`, `0x143919f40`,
-     `0x143919eb1`).
+     the update's delta. It has two paths: when `[mgr + 0xc8]` is 0 it tail-jumps to `0x14390e5e0`
+     (`0x143919f75..0x143919f8b`), otherwise it runs its own loop (`0x143919fa8..0x143919fde`). The
+     factory `0x143913a60` always passes 0 there (`mov dword [rsp + 0x30], 0` at `0x143913ace`,
+     `0x143913b36`, `0x143913b93`, `0x143913bf9`, the base's seventh argument, stored at `+0xc8` by
+     `0x1437504f4..0x1437504fb`), so every factory-made entity manager, the vehicle entity's
+     included, takes `0x14390e5e0`. That path walks the manager's 16-byte entries `{dword
+     interval/scale, dword countdown, entity}` (`[mgr + 0xa8..+0xb0]`) and has a per-entity update
+     interval gate (`0x14390e64c..0x14390e673`): when the entry's low 28 bits (the interval) are 0,
+     or the update's kind `[delta + 0x10]` is 3, it calls slot 40 at once (`0x14390e65d`,
+     `0x14390e663` -> `0x14390e6bc..0x14390e6e6`); otherwise it subtracts the update's word `+0xc`
+     from the countdown and skips the entity's slot 40 while the countdown stays above 0
+     (`jg 0x14390e6ec` at `0x14390e673`). The entry is written by the pass-1 class's slot 6
+     `0x143755330` (vtable `0x14201b8d0 + 0x30`), the registration call of `0x143912190` below with
+     `r8d` = the update state: state 1 is turned into interval 0 (`cmp r8d, 1; cmove ebx, r15d` with
+     `r15d = 0`, `0x143755341..0x14375534b`; low 28 bits set from `ebx`,
+     `0x1437553d3..0x1437553ec`). The constructor registers with state 1 (below), so the vehicle
+     entity's interval is 0 and slot 40 runs on every pass-1 update. The pass-0, pass-2 and pass-3
+     classes call slots 37, 43 and 46 (`0x14391a064`, `0x143919f40`, `0x143919eb1`).
    - ServerRaceVehicleEntity (vtable `0x14218d068`): slot 52 (`+0x1a0`, qword `0x14218d208`) is
      `0x1439931f0`, which calls the factory with priority 1 (`0x1439931f4`); the default wrapper
      `0x143913a30`, used by many other classes, passes 10 (`0x143913a34`). `0x143916990(entity,
@@ -504,6 +536,14 @@ unless labelled.
      table (slot 53) has none (`0x1439169b0..0x1439169de`). Slot 40 (`0x14218d1a8`) is
      `0x144169760`, `jmp 0x143a150c0`, which builds an event carrying the delta and calls
      `0x14397e210` for each component in `[entity + 0x1b0..+0x1b8]` (`0x143a1511c..0x143a15176`).
+     That ServerRaceVehicleComponent is in that vector is INFERRED: the vector is filled by the
+     function `0x143a11b00` (the review's `0x143a11ad0` is the short function before it, which
+     returns at `0x143a11afd`), which collects into a local vector, through `0x1439a1660` at
+     `0x143a11c6d`, the component `[record + 0x10]` of every 32-byte record of the entity's block
+     `T` whose `+8` lacks flag `0x8000` (`0x1439a16a4..0x1439a16d0`) and copies them into
+     `[entity + 0x1b0]` (`0x143a11c86..0x143a11d03`). ServerRaceVehicleEntity's slot 54
+     `0x144168f20` calls it (`0x144168f46`). Who calls slot 54 and when, and whether the vehicle
+     component's record lacks `0x8000`, were not read.
      `0x14397e210` jumps to `0x14397bfe0`, which calls the component's slot 41 when bit 3 of the
      record's `+8` is set (`0x14397c02a..0x14397c033`); ServerRaceVehicleComponent's slot 41
      `0x1441c9e40` ends in the pull (section 2b item 8).
@@ -514,13 +554,20 @@ unless labelled.
      ServerRaceVehicleEntity slots 36, 39 and 42 are `0x144c07e50` (`mov al, 1`) and slot 45 is
      `0x143f2bc00` (`xor al, al`). The entity's constructor `0x144167710` installs vtable
      `0x14218d068` (`0x1441677d4..0x1441677db`) and ends with `0x14391d490(this, 1, 0)`
-     (`0x1441678e2..0x1441678ec`); `0x14391d490` stores that 1 as the entity's update state
-     (`[entity + 0x50]`, `0x14391d4b2`) and takes the realm it hands to `0x143912190` from bit 0 of
-     the entity's `+0x18` (`0x14391d4af..0x14391d4c2`, `0x14391d5d9..0x14391d5e2`; the path between
-     was not read instruction by instruction). That bit is the creation info's flag (section 2b item
+     (`0x1441678e2..0x1441678ec`). `0x14391d490` has two gates before it registers anything. It
+     returns at once when the old update state `[entity + 0x50]` already equals the new one
+     (`cmp ecx, edx; je 0x14391d5ec`, `0x14391d4a2..0x14391d4a4`); the initial `+0x50` is INFERRED
+     to differ from 1. Otherwise it stores the 1 as the update state (`[entity + 0x50]`,
+     `0x14391d4b2`) and returns without registering for any pass when bit 24 of the entity's
+     `+0x18` is clear (`mov eax, edi; shr eax, 0x18; test al, 1; je 0x14391d5e7`,
+     `0x14391d4b5..0x14391d4bc`); that bit 24 is set for this entity is INFERRED. Past both it
+     takes the realm it hands to `0x143912190` from bit 0 of `+0x18` (`and edi, 1` at
+     `0x14391d4c2`) and, with the third argument 0, calls `0x143912190(this, realm, 1)`
+     (`0x14391d551` -> `0x14391d5da..0x14391d5e2`; with an old state other than 0 it first calls
+     `0x14391cc20(this, realm)` at `0x14391d541`). That bit is the creation info's flag (section 2b item
      2); that it is 1, the server's realm and the road query manager's, is INFERRED (an entity of the
      other realm would not be updated by the server's simulation tick at all). The same holds for bit
-     22 of `+0x18` (section 2 item 7): if either bit kept the setter from writing on the host, the
+     22 of `+0x18` (section 2 item 7), and for bit 24 and the initial `+0x50` above: if any of them kept the pull from running or the setter from writing on the host, the
      root would keep its construction pose (section 2b item 4) and the road query would never see the
      racer on the road away from its spawn, while the official openings of section 4 follow sightings
      on the road across the map (OBSERVED openings; that they need a moving root is INFERRED).
@@ -557,12 +604,17 @@ unless labelled.
 5. **What the four reads give for the road query's pose (INFERRED where marked).** In a server tick:
    the samples received since the last tick are unpacked (the keyframed chassis gets the velocity
    that reaches each sample in 1/30 s); the physics step moves the chassis (INFERRED: to the
-   sample); in pass 1 the drift, physics and burnout queries read the root pulled in the previous
-   tick, the vehicle entity pulls the chassis's pose (written to the root only while bit 22 of the
-   entity's `+0x18` is clear, INFERRED, section 2 item 7), and the road driving and donut queries
-   read it. So the road query reads the pose of the samples applied in its own tick: no read lag. The
-   drift queries' one-tick lag that official drift chains reproduce (`Players::pose_at`, dt023 and
-   dc029) is the same mechanism read before the pull. On a tick with no new sample the road query
+   sample, and in one step only if the server's physics step is 1/30 s long, not read); in pass 1
+   the drift, physics, draft and burnout queries read the root pulled in the previous tick, the
+   vehicle entity pulls the chassis's pose (written to the root only while bit 22 of the entity's
+   `+0x18` is clear, INFERRED, section 2 item 7; run only with bit 24 set, the initial `+0x50` other
+   than 1 and the component in `[entity + 0x1b0]`, INFERRED, item 4), and the road driving and donut
+   queries read it. TRACED: that schedule, a zero-lag schedule for the road read. INFERRED: that the
+   road query therefore reads the pose of the samples applied in its own tick (explanation A of
+   section 5); it rests on the unread hknp step and the conditions just named. The drift queries'
+   one-tick lag that official drift chains reproduce (`Players::keyframed_pose_at`, read by
+   `scoring::walk_drifting`, `crates/server/src/net/players/scoring.rs:476`; dt023 and dc029) is the
+   same mechanism read before the pull. On a tick with no new sample the road query
    reads wherever the step left the chassis: on the last sample if the step keeps no velocity, one
    step past it if it does (iv, NOT read).
 
@@ -585,7 +637,8 @@ unless labelled.
   between samples; if it runs only when a sample sets the bodies, it is held, and its place against
   pass 1 gives the lag. Round 27 (section 2c item 4): slot 41 runs in pass 1 of every simulation
   tick, from the vehicle entity's update manager, after the physics step and before the road query
-  (the entity's realm bit and its bit 22 INFERRED, as named there).
+  (a schedule; the entity's realm bit, its bits 22 and 24, its initial `+0x50`, the component's
+  membership of `[entity + 0x1b0]` and the hknp step INFERRED, as named there).
 - **What the body command does.** Taking a car queues body command `0x203` and leaving it `0x302`
   (`0x1441c9d65`, `0x1441c9e1d` through `0x143adaaa0`). The reader is `0x143ad72f0`, the first call of
   the sync loop (`0x143ad6fbe`): the command's low byte sets bit 2 or 3 of the body's pending word
@@ -678,9 +731,13 @@ the frames' section walks (`lane-police/round16/*-transport-clocks.tsv`; Manu ex
   (round-19 plan section 3, CONSTRUCTED); that the host's step gives the chassis that velocity is
   not shown by anything read. No rule can be built from this yet.
 - Round 27 (section 2c): the nibble is `0x10`, the chassis is keyframed after init, the unpack runs
-  before the physics step, and the road query reads the pose pulled in its own tick after that step:
-  explanation A's 'no read lag' is now TRACED except the entity's realm bit and its bit 22 (INFERRED, section 2c
-  item 4). Through the real path with a constructed sighting on walk 436728 or 436729, the road
+  before the physics step, and the pull runs after that step and before the road query in pass 1:
+  the zero-lag schedule is TRACED. That the road query reads the samples applied in its own tick
+  (explanation A) is INFERRED: it rests on the unread hknp step (that the step carries the keyframed
+  chassis to the sample, and the server's step length against the 1/30 s the keyframe velocity is
+  aimed at) and on the conditions of section 2c items 3 and 4 (the entity's realm bit, its bits 22
+  and 24, its initial `+0x50`, the keyframe switch's gate and the component's membership of
+  `[entity + 0x1b0]`, all INFERRED). Through the real path with a constructed sighting on walk 436728 or 436729, the road
   query would first read revision 436702 on the walk whose receive step first holds it: 436729 or
   436730 (the capture cannot say, section 11.65 item 5), opening on 436736 or 436737 (the tracker
   test's own counts, `mro_ep3_a_sighting_before_the_recorded_one_opens_on_the_official_walk`). If a
@@ -689,13 +746,15 @@ the frames' section walks (`lane-police/round16/*-transport-clocks.tsv`; Manu ex
   keyframe velocity (436700 applied on walk 436727 or 436728; acknowledged in the frame of 436727).
   One step of 436700's own velocity puts it about 9.90 to 9.96 m from the lane (round-19 plan
   section 3, CONSTRUCTED), inside 10 m; two steps were not computed, and that the keyframe velocity
-  equals the revision's own was not shown. Under those conditions the opening is 436736 either way
-  (CONSTRUCTED).
+  equals the revision's own was not shown. Under those conditions, and only for the one-step case,
+  the opening is 436736 (CONSTRUCTED); the two-step case was not computed.
 - None of that moves the case. The recorded sighting is delivered on walk 436732, the query starts
-  there, and every input from 436732 on is on the road above 70 mph, so it opens on 436739 under
-  any pose rule (`crates/server/src/pursuit/tracker/tests.rs`, the last assertion of
+  there, and every input from 436732 on is on the road above 70 mph, so it opens on 436739
+  (`crates/server/src/pursuit/tracker/tests.rs`, the last assertion of
   `mro_ep3_a_sighting_before_the_recorded_one_opens_on_the_official_walk`, RAN in round 27,
-  `lane-owalk/r27/test-mro-ep3.log`). What separates 436739 from 436733..436736 is the walk of the
+  `lane-owalk/r27/test-mro-ep3.log`). That test passes one fixed input set (`MRO_EP3_WALKS`); 'under
+  any pose rule' is INFERRED from it: that no pose rule can open the query sooner when every walk
+  from its creation is on the road above 70 mph. What separates 436739 from 436733..436736 is the walk of the
   sighting call no recording holds (section 11.65 items 1 and 2), not the pose rule.
 
 ## 6. Decision the remaining gap needs (for the owner)
@@ -711,8 +770,11 @@ here changes them. To let the case pass without a traced rule, a decision would 
    method 0; section 11.65 items 1 and 2) instead of `0x144699ab0` (lines 784-787), AND the fixture
    may supply the walk on which the host first read revision 436702 (436729, FITTED). The capture
    bounds when the host received or held revision 436702 to walk 436729 or 436730; a READ on walk
-   436729 fits only a read with zero lag (explanation A), which round 27 traced for the road query
-   (section 2c items 4 and 5; the entity's realm bit and its bit 22 INFERRED). Under the server's one-walk pose lag
+   436729 fits only a read with zero lag (explanation A). Round 27 traced the zero-lag schedule of
+   the road query (section 2c items 4 and 5); explanation A itself is INFERRED, resting on the
+   unread hknp step and the INFERRED conditions named there (the entity's realm bit, its bits 22 and
+   24, its initial `+0x50`, the keyframe switch's gate, the component's membership of
+   `[entity + 0x1b0]`). Under the server's one-walk pose lag
    a read on 436729 would need receipt on 436728, which the 75 ms acknowledgement floor excludes.
    The sighting alone gives 436738 under that lag; or
 2. the case stays failing, and the Mac chain's step 4 stays blocked by it. Round 27 read the four
@@ -728,11 +790,24 @@ not written: under today's pose rule it would assert 436738 and fail the officia
 
 Round 27, named and not built:
 - The road query's read lag. Section 2c gives the road driving query (and the donut query) the
-  pose pulled in its own tick; the server reads `Players::keyframed_pose_at`, one tick behind, in
-  `scoring::walk_road` and `scoring::walk_hooning`. The change would move every road-query input of
-  the pursuit cases and every donut input one walk earlier; it does not move won-outlaw-02-stage
-  (section 5). It needs the police story cases and the donut cases run on it.
+  pose pulled in its own tick (a TRACED schedule; the read of the samples applied in that tick is
+  INFERRED, section 2c item 5); the server reads `Players::keyframed_pose_at`, one tick behind, in
+  `scoring::walk_road` and `scoring::walk_hooning`. `walk_hooning` serves the burnout query too,
+  which reads before the pull, so the change must give the donut sample alone the tick's own pose.
+  The change would move every road-query input of the pursuit cases and every donut input one walk
+  earlier; it does not move won-outlaw-02-stage (section 5). It needs the police story cases and the
+  donut cases run on it.
 - The drift, physics, draft and burnout queries read before the pull (section 2c item 4), which
-  agrees with the one-tick lag `Players::pose_at` and `keyframed_pose_at` carry for them today.
+  agrees with the one-tick lag `Players::keyframed_pose_at` carries for the drift query
+  (`scoring::walk_drifting`, `scoring.rs:476`) and the burnout query (`scoring::walk_hooning`,
+  `scoring.rs:536`) today; what the server reads for the physics and draft queries was not checked
+  in this proposal.
 - The persistence of a keyframed motion's velocity on a step with no new sample (hknp step, not
   read) decides whether the road read on such a walk is the last sample or one step past it.
+- Carried, not read: the other callers of `0x14397e210` (`0x1436f5145`, `0x1439ac3fa`,
+  `0x1439ac54d`, `0x143a15433`, `0x1445f0dbb`; of these `0x143a15433` sits in `0x143a153b0`, which
+  is reached only by the jump at `0x143a154ae`) and `0x14397be40`, which `0x14397e1f0` reaches
+  (`0x14397e203`). Lead: the vehicle entity's pass-2 slot 43, `0x143a14fc0`, calls `0x14397e1f0` at
+  `0x143a15015` (also called at `0x143a1507f` and `0x1439ac1d5`), so a component's record may also be
+  walked in pass 2; whether that reaches the vehicle component's slot 41 (and a second pull per
+  tick) was not read.

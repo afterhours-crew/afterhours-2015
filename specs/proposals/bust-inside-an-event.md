@@ -172,13 +172,17 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   and 2970 deleted. Row 31599 (621.646) then has 197 s1 m1, 203 s1 m1, 213 s0 m1, the 194
   s61/s63 calls and eight 37-bit calls on 322, and deletes 2602, 2610, 2611, 2619 and 2969:
   Participants 2602 and 2610 with their Actors 2611 and 2619 (created at 544.350-544.849, rows
-  27417-27446) and Participant 2969 (created at 584.248, row 29564); what ours deletes then is not
-  compared.
+  27417-27446) and Participant 2969 (created at 584.248, row 29564). Ours deletes nothing in its
+  matching row 10561 (216.800; compared call by call in the comparison section below: its 37-bit
+  calls only, no deletion).
   Between the bust row and the leave row, the client's row 31584 (621.359) carries three logic
   events on the new Vehicle 3168 (entity 2, index 82, events 21578436, 14703462 and 28404286);
   the client sends the same three on earlier new vehicles (2255, 2314 and 2349; decoded excerpt
-  lines 39-41, 608-610 and 764-766). Not built or checked: ours creates no Vehicle 3168. Ours sends the four GM calls plus 12 s1 m1, 12 s9
-  m1 and 13 s1 m1 (the leave path's), and none of the 186, 334/335 or 322 calls. The installed
+  lines 39-41, 608-610 and 764-766). Not built or checked: ours creates no Vehicle 3168. In its leave row 10531 ours sends 483 s9 m1 first, then
+  the four GM calls, 12 s1 m1, 12 s9 m1 and 13 s1 m1 (the leave path's) and zero-valued 37-bit m0
+  calls from 106 on, and none of the 186, 334/335 or 322 calls (that row only; the comparison
+  section below shows the six 69-bit selectors on our sublevel 2 in rows 10555-10557 and, in row
+  10561, nine 37-bit calls on 138: 322's eight selectors plus s24). The installed
   test asserts only the calls on the game mode.
 - The client's row 31572 (621.195) carries tgt=194 s9 m0 refs=[194, 377] (194 is the world-role
   startup sublevel) beside its s0 m0 on the escape mode. It is the only such call in 498-622 s,
