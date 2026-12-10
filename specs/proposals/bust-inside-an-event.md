@@ -353,3 +353,8 @@ OBSERVED, official mro-easy rows (the grounding's decoded `refs/mro/rows.jsonl`,
   commit's title ("the bust row's 16 host calls"), is wrong: row 31583 carries 15 host calls
   (recounted in round 26b from the decoded excerpt `lane-bust/probes/mro-498-622.txt`, the R lines
   of row 31583: 1 + 2 + 6 + 4 + 2). The commit title is not rewritten; this file says 15.
+- Round 26b (server c09fe450) said our busted end row has s15 m1, s14 m0 and s0 m3 on the escape
+  mode with the racer, then s0 m1 and s0 m7, "as the official 620.948-621.147 rows do". That was
+  wrong: official row 31569 has no s0 m3 on the racer and carries six 206 m0 calls ours does not
+  send. Round 27 (lane fix26, server 76d5faf2) replaced it with the call-by-call comparison above
+  and named the rows the round-26b section left out.
