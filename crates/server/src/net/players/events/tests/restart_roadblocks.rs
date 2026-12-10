@@ -21,6 +21,8 @@ use super::*;
 use crate::pursuit::roadblocks::{REMOVED, RESERVED};
 use nfs_world::game_mode::Arguments;
 
+mod with_output;
+
 /// The memberships a race exit queues, as many unrelated calls.
 const BACKLOG: usize = 130;
 /// The roadblock's serializer on its district scene (the race scene here).
