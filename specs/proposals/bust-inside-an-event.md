@@ -152,7 +152,7 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   before 498 s (not printed here). The rows around it are
   not built either: 621.246 (row 31576) creates illegalactivityplb 3165; 621.449 (row 31589)
   deletes the human's car 574, 1755 (the parent of 2255) and 11 other ghosts and sends 15
-  host-forwarded m1 calls on 326 to 334 with refs [.., 377]. What ours does with a FINISHED AI at a bust is not built or checked. In our
+  host-forwarded m1 calls on 326 to 334 with refs [.., 377]. What ours does with a FINISHED AI at a bust: RAN in round 26b, see "Our bust and leave rows" below. In our
   constructed drive, where the AI is still racing, the bust tick sends GameMode calls on the AI:
   s7 m1, s5 m0, s0 m3, s5 m1, s0 m4, and gives it a WanderGoal (RAN, the round-25b review's probe
   on the installed `time_trial_027_nar`; the same five calls on the AI's participant 206, in this
@@ -186,20 +186,76 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   both of its official busts, MRO ep2 row 31583 (this bust inside the event) and drag ep3 row
   66286 (whose event context is not checked here). The server builds it for neither. What starts
   it is not traced.
-- NOT BUILT in the replay harness: a race anchor for MRO ep2 on `time_trial_027_nar`'s official
-  race clock, its crossings and a race driver that stops on a bust, and so no story case plays
-  this bust. The refplay race driver answers the host's root release with the mode leave only
-  after a client exit (`exit_sent`, an abandon or a Restart; READ research
-  `tools/refplay/src/reactive_story/race.rs` lines 2723-2771 at 5d30d5261). Not run on a bust:
-  the same driver answers the racer's Final m0 `[mode, racer]` without a client exit with the mode
-  leave 24 ms later ("first race final leave", lines 2773-2801), and the bust's leave row carries
-  that Final m0 (s5 m0 on 377 at 621.551; the official client's s0 m0 came 33 ms after the row,
-  at 621.584), so a bust exit may already be answered by that path; whether the rest of the
-  driver accepts the row's s49 m0 and s7 m1 is not checked. The race's `completed_races` entry
-  marks `abandoned` only for `:abandon-after-<n>` with a client exit (line 3392), so a busted
-  race would not be marked abandoned today.
+- BUILT in the replay harness (round 26b, research b24852968 and 33ae26baf): refplay's
+  `--story-event gameplay/gamemodes/time_trial_027_nar:mro-busted` drives the human's 18 official
+  crossings and the AI's own 19 on the countdown's clock (below), `--story-pursuit mro-ep2-busted`
+  is anchored on that clock (`pursuit_poses::anchor`: 511.347 - 579.451 s), the host's Final m0
+  without a client exit gets the leave 33 ms later (the official spacing, rows 31594 and 31596;
+  rule "busted race final leave"), and the race departs marked "race abandoned without a client
+  exit and left" and `abandoned` in `completed_races`. Story case `won-time-trial-027-nar-busted`
+  (from `won-drift-trial-023-nar-met`) passes (RAN, `lane-bust/kw26b/run2`): pursuit created,
+  inputs sent, ended code 1 (busted), the race departed and abandoned, no result, `Obj02 Time
+  trial` still active, no Crew message. Our crossing selectors are the official ones in the
+  official order (s24, s25, s26, s27, s28, s41, s29-s37, s66, s38, s39, and s40 for the AI; RAN,
+  the run's decoded client rows), which settles the course order of the 19 checkpoints.
+- START-STATE DIFFERENCE of that case (named, not settled): the case's save is outlaw01-era, the
+  official session was outlaw02-era. Official row 30927 (the bust) adds
+  `outlaw_02_obj01_msg_feedback_lost_busted_01`; ours completes the installed outlaw01 objective
+  2374737825278157855 with the bust's 1,200 fine and adds 1186687359 and 959378729 (a server
+  outcome of installed outlaw01 rules on this save, not an official row). The pursuit fixture
+  `pursuit-order-mro-ep2-busted.json` differs from ours only in the creation snapshot's [heat,
+  minimum, maximum], official [2, 0, 8] (cap 8), ours [2, 0, 4] (cap 4), so the case does not
+  assert `pursuit_order` (RAN, `lane-bust/kw26b/run1`, every other compared quantity equal). No
+  save in the matrix has Crew 01's time trial active in the outlaw02 era.
 
-## Grounding for the replay harness (not built)
+## Our bust and leave rows against the official rows (RAN, round 26b)
+
+Ours: `won-time-trial-027-nar-busted`, `lane-bust/kw26b/run2`, printed with
+`lane-bust/r26b/rows.py` into `lane-bust/r26b/ours-bust-rows.txt` (whole rows, creations and
+deletions included; our times are the replay's seconds, our race clock about 106.006 s). Official:
+`lane-bust/probes/mro-498-622.txt` from its line 6815 (row 31569) to row 31605.
+
+- The busted end row: ours 215.750 (row 10499) has s15 m1, s14 m0, s0 m3 on the escape mode with
+  the racer, then s0 m1 and s0 m7, and creates an AiPacingGroup and a GotoWaypointGoal, as the
+  official 620.948-621.147 rows do (31569 creates AiPacingGroup 3164 and GotoWaypointGoal 3163).
+  The cop's calls came 150 ms before, in row 10490 (s15 m1, s14 m0, s0 m3, s46 m1).
+- The client's leave of the escape mode: ours 215.900 (row 10508), officially 621.195 (row 31572,
+  with the 194 s9 m0 ours does not send).
+- The bust row (official 31583 at 621.348, one row): ours spreads it over two host rows. Row 10513
+  (216.000) deletes 11 ghosts (the AiPacingGroup 477 and GotoWaypointGoal 478 created at
+  215.750, 469 and 470, and the event's 333-336 and 342-344) and creates a WanderGoal and an
+  Entity; row 10521 (216.100) deletes the
+  escape mode 455 with its two plbs. Officially the escape mode and the event's logics go in the
+  same row. Ours sends none of the official 15 host calls (194, 186, 206, 202, 324, 325), creates
+  no addsetparticipantnoevent, no cooldown-era Vehicle like 3168 and no garage-return ghosts.
+- With the AI FINISHED (ours: its car crossed s40 at 188.900 and the host sent s7 m2, s8 m0, s7 m1
+  and s64 m0 on it at 189.000; officially s40 at 594.226 and the outro s64 m0 at 594.947), ours
+  sends five GameMode calls on the finished AI in the bust row: s7 m1, s5 m0, s0 m3, s5 m1, s0 m4
+  `[328, 324]`. The official bust row has no GameMode call on its AI 2243. A DIFFERENCE, named,
+  not built: our leave path ends a finished AI again.
+- The leave row (official 31594 at 621.551): ours 216.300 (row 10531) has s49 m0, s7 m1, s5 m0
+  `[mode, racer]` and s0 m1 `[mode]` in the official order, then 12 s1 m1, 12 s9 m1 and 13 s1 m1,
+  and 37-bit m0 calls on 106-114 with the racer, all zero. Officially the six 69-bit calls on 186
+  (s58, s66, s67, s65, s63, s64 m0) sit between s7 m1 and s5 m0; ours sends the same six selectors
+  on our sublevel 2 at 216.700-216.750 (rows 10555-10557), 400-450 ms after the leave row and
+  after the client's leave, with other argument values (official s58
+  `...101001111111001000110...`, ours `...0011000011111111100...`). Ours has no 334/335 calls and
+  no 196 calls, creates no Participants like 3174/3175 and deletes nothing like 2970.
+- The client's mode leave: ours 216.350 (row 10536), 50 ms after the leave row (33 ms plus the
+  50 ms frame), officially 621.584, 33 ms after it.
+- Row 31599 (621.646: 197/203/213 calls, the 194 s61/s63 calls, eight 37-bit m0 calls on 322,
+  s9, s27, s75, s53, s55, s84, s86 and s112, refs [322], value ...110010, and deletions 2602,
+  2610, 2611, 2619 and 2969): ours 216.800 (row 10561, 500 ms after the leave row and after the
+  client's leave) has nine 37-bit m0 calls on 138, refs [138], s9, s24, s27, s75, s53, s55, s84,
+  s86 and s112 (the official selectors in the official order plus s24), value ...100000 against
+  ...110010, and three more on 137 (s41, s88, s126, value ...100000). Ours has no 197, 203, 213 or
+  194 s61/s63 calls there. Besides, ours sends 126 zero-valued 37-bit m0 calls on 106-151 with
+  refs [target, racer] in rows 10531-10561, which no official row of 621.348-621.747 carries.
+- The mode's deletion: ours 216.900 (row 10566), 600 ms after the leave row; officially 621.747
+  (row 31605), 196 ms after it, with 194 s60-s73/s94 calls ours does not send. Ours deletes the AI
+  participant 324 and its cars at 217.150 (row 10579).
+
+## Grounding for the replay harness (built in round 26b as `:mro-busted`)
 
 OBSERVED, official mro-easy rows (the grounding's decoded `refs/mro/rows.jsonl`, world seconds):
 
@@ -221,8 +277,13 @@ OBSERVED, official mro-easy rows (the grounding's decoded `refs/mro/rows.jsonl`,
   (r24/join/run/g7/won-time-trial-027-nar report, `human_crossings` 19, READ), and s24 to s41 with
   s66 are 19 selectors, so s41 and s66 are course checkpoints and the racer was busted with one
   checkpoint left (s40 is crossed in the winning attempt's window; by which car is not settled).
-- The event's AI racer (participant 2243, its car most likely 2255, which crosses s24 at 514.125)
-  finished at 594.947 (INFERRED from its Waypoints m1 and outro s64 m0).
+- The event's AI racer (participant 2243, its car most likely 2255) finished at 594.947 (INFERRED
+  from its Waypoints m1 and outro s64 m0). Car 2255's 19 crossings (OBSERVED, client rows
+  25813-30118, the same selectors in the same order as the human's plus s40), ms after the
+  countdown with the last 7 bits: s24 2,778 (127), s25 12,209, s26 16,512 (127), s27 19,843, s28
+  22,377, s41 26,141, s29 28,780, s30 32,814, s31 35,709, s32 45,745, s33 49,477, s34 52,544
+  (127), s35 54,877, s36 59,009, s37 65,176, s66 68,978, s38 71,478 (127), s39 75,579, s40 82,879
+  (`lane-bust/r26b/tt027-ai-2255-crossings.txt`).
 - The story case a busted attempt starts from: the official drift trial before it ended
   rslt=1&plce=1 (telemetry) and the good-result invitation flat 394 followed at 487.849 s (row
   24478), so the official session follows `won-drift-trial-023-nar-met`, not
