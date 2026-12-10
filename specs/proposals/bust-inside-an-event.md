@@ -156,3 +156,8 @@ OBSERVED, official mro-easy rows (the grounding's decoded `refs/mro/rows.jsonl`,
   checkpoint left (s40 is crossed in the winning attempt's window; by which car is not settled).
 - The event's AI racer (participant 2243, its car most likely 2255, which crosses s24 at 514.125)
   finished at 594.947 (INFERRED from its Waypoints m1 and outro s64 m0).
+- The story case a busted attempt starts from: the official drift trial before it ended
+  rslt=1&plce=1 (telemetry) and the good-result invitation flat 394 followed at 487.849 s (row
+  24478), so the official session follows `won-drift-trial-023-nar-met`, not
+  `won-drift-trial-023-nar` (READ: the case notes in `tools/conformance/story-cases.json`,
+  research), as `won-time-trial-027-nar-left` already does.
