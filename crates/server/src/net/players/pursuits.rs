@@ -2980,8 +2980,9 @@ impl PlayerListener {
                 // S5: the mode's deletion releases its holds (the chasers
                 // already took the wander pair above). An instance patrol
                 // cop went back to its route instead ([`evaded`]); its last
-                // hold's end builds its wander pair now (TRACED game-mode
-                // remove 0x144609e30, dispatch trace S5; OBSERVED mro-easy
+                // hold's end builds its wander pair now (dispatch trace S5,
+                // the game-mode remove 0x144609e30, as the draft scenario
+                // PUR-DSP-HOLD-002 records it; OBSERVED mro-easy
                 // actor 7068: `[WanderGoal 7274, LookForLawbreakers 7275]`
                 // at 3012.581, one row before its mode 7108 is deleted;
                 // here in the pass that ends the session).

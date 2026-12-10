@@ -143,8 +143,9 @@ fn wander_pair() -> [Initial; 2] {
     ]
 }
 
-/// TRACED dispatch rule S5 (game-mode remove 0x144609e30: at hold 0 the
-/// wander and look-for-lawbreakers orders are built) and OBSERVED mro-easy
+/// Dispatch rule S5 as the draft scenario PUR-DSP-HOLD-002 records its
+/// trace (game-mode remove 0x144609e30: at hold 0 the wander and
+/// look-for-lawbreakers orders are built) and OBSERVED mro-easy
 /// actor 7068: its patrol pair 7256, 7257 of the code 3 (3008.882) is
 /// replaced by `[WanderGoal 7274 [false, false, true], LookForLawbreakers
 /// 7275 {0, true}]` at 3012.581, one row before mode 7108's deletion
