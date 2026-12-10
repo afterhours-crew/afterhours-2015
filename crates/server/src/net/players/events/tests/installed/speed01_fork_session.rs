@@ -67,27 +67,11 @@ fn sprint(
     story: &Arc<crate::progression::Content>,
     rep: i32,
 ) -> (Harness, Save, Arc<crate::persistent::Loaded>) {
-    let speed01 = crate::messages::chapters::speed01::CHAPTER;
-    let &(id, objective) = speed01
-        .story_events
-        .iter()
-        .find(|(event, _)| event.ends_with("/sprint_race_001_nar"))
-        .unwrap();
-    assert_eq!(objective, OBJ2);
     let mut facts = enabling(story, OBJ2);
     for fork in &story.messages.as_ref().unwrap().result_forks {
         facts.extend(minimal(&fork.lost.enabled));
     }
-    let save = Save::new(story, &facts, &[], rep);
-    let prepared = installed.prepare(&[id]);
-    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
-    let world = world(installed, &prepared);
-    let content = prepared.contents().next().unwrap().clone();
-    let (mut h, run, now, frame, _) = drive_to_intro_end(&world, Arc::new(content));
-    h.listener.progression = Some(story.clone());
-    h.listener.persistent = Some(save.loaded());
-    let (h, run, _) = drive_to_report(h, run, now, frame, &mut |_: &mut Harness, _: u64| {}, SPEED);
-    assert_eq!(run.position, Some(1), "{id}");
+    let (h, save) = drive_sprint(installed, story, &facts, rep);
     let result = h
         .listener
         .story_pending
@@ -107,22 +91,75 @@ fn sprint(
     (h, save, loaded)
 }
 
+/// Drive speed01's `sprint_race_001_nar` to its reported result (a win) on
+/// a save holding `facts` at total REP `rep`: the harness and the save.
+fn drive_sprint(
+    installed: &mut Installed,
+    story: &Arc<crate::progression::Content>,
+    facts: &[nfs_content::progression::conditions::Fact],
+    rep: i32,
+) -> (Harness, Save) {
+    let speed01 = crate::messages::chapters::speed01::CHAPTER;
+    let &(id, objective) = speed01
+        .story_events
+        .iter()
+        .find(|(event, _)| event.ends_with("/sprint_race_001_nar"))
+        .unwrap();
+    assert_eq!(objective, OBJ2);
+    let save = Save::new(story, facts, &[], rep);
+    let prepared = installed.prepare(&[id]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let world = world(installed, &prepared);
+    let content = prepared.contents().next().unwrap().clone();
+    let (mut h, run, now, frame, _) = drive_to_intro_end(&world, Arc::new(content));
+    h.listener.progression = Some(story.clone());
+    h.listener.persistent = Some(save.loaded());
+    let (h, run, _) = drive_to_report(h, run, now, frame, &mut |_: &mut Harness, _: u64| {}, SPEED);
+    assert_eq!(run.position, Some(1), "{id}");
+    (h, save)
+}
+
 /// Run the session's invitations over the committed result, on a session
 /// in free roam (`prologue::tests::setup`) holding the invitation state
-/// `recorded` (the state the sprint's session left): no expiry up to
-/// 4,950 ms after the first tick that sees the result, then exactly one
-/// `Obj04 Delay` completion carrying one member, from 5,000 ms on. Returns
-/// that member (None when the session queued no expiry by 60 s) and the
-/// session.
+/// `recorded` (the state the sprint's session left) and no story commit
+/// tick (`story_commit_ms` None): the delay runs from the first tick that
+/// sees the result (`expiry_since`).
 fn expiry(
     story: &Arc<crate::progression::Content>,
     recorded: &crate::net::players::active_invitations::State,
     loaded: Arc<crate::persistent::Loaded>,
 ) -> (Option<u32>, PlayerListener) {
+    expiry_since(story, recorded, loaded, None)
+}
+
+/// `expiry`, with the session's story commit of `loaded` recorded
+/// `commit_before` ms before the first tick when given (`story_commit_ms`,
+/// as `story_committed` records it): the delay's anchor is that commit's
+/// tick, else the first tick. No expiry up to 4,950 ms after the anchor,
+/// then exactly one `Obj04 Delay` completion carrying one member, queued
+/// on the tick 5,000 ms after the anchor. Returns that member (None when
+/// the session queued no expiry by 60 s after the first tick) and the
+/// session.
+fn expiry_since(
+    story: &Arc<crate::progression::Content>,
+    recorded: &crate::net::players::active_invitations::State,
+    loaded: Arc<crate::persistent::Loaded>,
+    commit_before: Option<u64>,
+) -> (Option<u32>, PlayerListener) {
     let (mut session, _, _) = crate::net::players::prologue::tests::setup();
     session.progression = Some(story.clone());
     session.active_invitations = recorded.clone();
+    let commit = session.world_ms;
+    if commit_before.is_some() {
+        session.story_commit_ms = Some((loaded.generation(), commit));
+    }
     session.persistent = Some(loaded);
+    let start = commit + commit_before.unwrap_or(0);
+    let anchor = if commit_before.is_some() {
+        commit
+    } else {
+        start
+    };
     let listener = &mut session;
     let queued = |listener: &PlayerListener| -> Vec<Vec<Invitation>> {
         listener
@@ -140,16 +177,20 @@ fn expiry(
             })
             .collect()
     };
-    let start = listener.world_ms;
-    for tick in [start, start + 1_000, start + 4_950] {
+    for tick in [start, anchor + 1_000, anchor + 4_950] {
+        if tick < start {
+            continue;
+        }
         listener.advance_active_invitations(tick).unwrap();
         assert!(
             queued(listener).is_empty(),
-            "due early at +{}",
-            tick - start
+            "due early at +{} after the anchor",
+            tick - anchor
         );
     }
-    for tick in [start + 5_000, start + 5_050, start + 60_000] {
+    listener.advance_active_invitations(anchor + 5_000).unwrap();
+    let on_time = !queued(listener).is_empty();
+    for tick in [anchor + 5_050, start + 60_000] {
         listener.advance_active_invitations(tick).unwrap();
     }
     let hash = match &queued(listener)[..] {
@@ -161,6 +202,10 @@ fn expiry(
             assert_eq!(
                 (invitation.objective, invitation.manager),
                 (OBJ4, Manager::Normal)
+            );
+            assert!(
+                on_time,
+                "queued after, not on, the tick 5,000 ms after the anchor"
             );
             Some(invitation.hash)
         }
@@ -259,4 +304,66 @@ fn obj04_delay_restored_active_without_a_branch_is_held() {
     let (_, _, loaded) = sprint(&mut installed, &story, 100_000);
     let fresh = crate::net::players::active_invitations::State::default();
     assert_eq!(expiry(&story, &fresh, loaded).0, None);
+}
+
+/// The delay runs its full 5 s from the world tick of the story commit
+/// that showed `Obj04 Delay` active (`story_commit_ms`), not from the first
+/// tick on which the session sees it (`result_fork.rs` module doc; READ,
+/// installed: the delay's 5 s; OBSERVED, official spike-easy: result row
+/// 979138, expiry row 984132, 4,994 ms later). Here the commit is
+/// recorded 2,000 ms before the session's first tick: the completion is
+/// queued on the commit's tick + 5,000 ms, 2,000 ms before the first
+/// tick + 5,000 ms. Arming the delay at the first tick (`world_ms` in
+/// place of the commit's tick in `advance_active_invitations`) fails it.
+#[test]
+fn obj04_delay_runs_from_the_story_commit_tick_not_the_first_tick() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let story = installed_story(&mut installed);
+    let [_, won_high, _, _] = members(&story);
+    let (h, _, loaded) = sprint(&mut installed, &story, 100_000);
+    let (hash, _) = expiry_since(&story, &h.listener.active_invitations, loaded, Some(2_000));
+    assert_eq!(hash, Some(won_high));
+}
+
+/// A sprint result reported while fork #9's reporter is not enabled
+/// records no branch (`result_fork::steps`: the reporter's `Enabled` must
+/// hold), so the session holds `Obj04 Delay`: no completion is queued by
+/// 60 s. Installed, the reporter's `Enabled` is reporter #173's, the one
+/// Obj2's rule reads (READ, `enabling(OBJ2)` enables it). CONSTRUCTED: the
+/// result is a real won report (`sprint`, Obj04 Delay active in its
+/// commit), recorded again through the session's own step function
+/// (`result_fork_steps`, as the third-place test does) on the pre-result
+/// save without `minimal(&fork.lost.enabled)` into a session with no
+/// branch. Removing the `Enabled` check in `steps` fails it.
+#[test]
+fn a_sprint_result_with_the_fork_reporter_not_enabled_records_no_branch() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let story = installed_story(&mut installed);
+    members(&story);
+    let [fork] = &story.messages.as_ref().unwrap().result_forks[..] else {
+        panic!("one result fork")
+    };
+    let disabled = Save::new(&story, &[], &[], 100_000).loaded();
+    let enabled = Save::new(&story, &minimal(&fork.lost.enabled), &[], 100_000).loaded();
+    let (h, _, active) = sprint(&mut installed, &story, 100_000);
+    let categories = fork.lost.categories.clone();
+    // The control: the same report on the enabled save records the won branch.
+    assert_eq!(
+        h.listener
+            .result_fork_steps(&story, &categories, 1, &enabled)
+            .len(),
+        1
+    );
+    let steps = h
+        .listener
+        .result_fork_steps(&story, &categories, 1, &disabled);
+    assert!(steps.is_empty(), "{steps:?}");
+    let mut recorded = crate::net::players::active_invitations::State::default();
+    recorded.fork_results(steps);
+    assert_eq!(recorded.fork_branch(OBJ4), None);
+    assert_eq!(expiry(&story, &recorded, active).0, None);
 }

@@ -292,4 +292,9 @@ impl super::State {
             self.result_forks.record(steps);
         }
     }
+    /// The branch this session recorded for the fork of `objective`.
+    #[cfg(test)]
+    pub(in crate::net::players) fn fork_branch(&self, objective: u64) -> Option<Side> {
+        self.result_forks.branches.get(&objective).copied()
+    }
 }
