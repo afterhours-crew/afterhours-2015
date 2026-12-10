@@ -40,17 +40,30 @@ telemetry seconds, about 19 s ahead of world time in that capture).
     #     1,582.541 s  s253 m2 00000   (0.960 s after the level call carrying 10)
     #     1,702.338 s  s251 m0 00000
     #     1,702.338 s  s252 m2 01000
-    #   INFERRED - which selector is which objective: s253 = `ThreadStartDelay` (activated at the
-    #   chapter enable near the session start, completed after the level reached 10), s252 =
-    #   `TravisIntroDelay` (activated at 1,582.438 s, completed 119.900 s later, a 120 s delay),
-    #   s251 = `TravisIntro` (activated at 1,702.338 s, never completed). The telemetry completions
-    #   agree: `ThreadStartDelay` (obid 0x26670f9570b127e0) at telemetry 1601, `TravisIntroDelay`
-    #   (0x2040b9a445e52b7e) at telemetry 1721. No trace or vault entry names these selectors.
-    #   OBSERVED - the other 74 calls of selectors 251-253 in spike-easy (for example s253 m0 at
-    #   30.922 s, s252 m0 at 32.022 s, s251/s252/s253 m0 at 321.628 s, s253 m0 and s252 m0 at
-    #   368.227 s and 574.040 s, s252/s253 m1 at 564.126 s and 613.226 s, up to 2,225.042 s) all
-    #   target SubLevel ghosts (223, 225, 229, 239, 247, 321), not the progression object. They
-    #   come at event transitions. They are not calls on the dragrace01 objectives, and this
+    #   OBSERVED - telemetry (client telemetry seconds, `ctrl/spike-easy/http.txt` lines 720 and
+    #   784) records only completions: GAME/PROG/OBJS `coml` of `ThreadStartDelay` (obid
+    #   0x26670f9570b127e0) at telemetry 1601 and of `TravisIntroDelay` (0x2040b9a445e52b7e) at
+    #   telemetry 1721. They support s253 m2 = `ThreadStartDelay`'s completion and s252 m2 =
+    #   `TravisIntroDelay`'s completion.
+    #   RAN - our server (lane travcases, case won-travis-advice, decoded rows of our session): the
+    #   server sends `ThreadStartDelay`'s completion as s253 m2, `TravisIntroDelay`'s activation as
+    #   s252 m0, `TravisIntro`'s activation as s251 m0 and `TravisIntroDelay`'s completion as s252
+    #   m2, each on the progression object with 5 bits 00000. The server numbers these selectors
+    #   from the installed progression layout, the same numbers as the official calls above.
+    #   INFERRED - that the official s252 m0 and s251 m0 are `TravisIntroDelay`'s and
+    #   `TravisIntro`'s activations: no telemetry records activations, and no trace or vault entry
+    #   names these selectors. Under that reading the official s252 m0 (1,582.438 s) comes 103 ms
+    #   BEFORE s253 m2 (1,582.541 s), while the installed graph activates #16 only on #18's
+    #   completion: that is a contradiction in the official rows, evidence against reading s252 m0
+    #   as that activation or against m0/m2 meaning activation/completion. This proposal builds
+    #   no claim on the official s252 m0 or s251 m0.
+    #   OBSERVED - the other 74 calls of selectors 251-253 in spike-easy (RAN grep of
+    #   `tl-spike-easy-all.txt`, every s251/s252/s253 line not on the progression object): 73 host
+    #   calls and 1 client call (30.683 s, client s253 m2 on SubLevel 321 with Player 30, 7 bits
+    #   0000000). All reference SubLevel ghosts (223, 225, 229, 239, 247, 321); 48 also reference
+    #   Participant 362. 49 carry 5 bits, 24 carry 37 bits (for example 368.227 s, host s253 m0 on
+    #   SubLevel 223 with Participant 362, ...00011), 1 carries 7 bits. They come at event
+    #   transitions, up to 2,225.042 s. They are not calls on the progression object, and this
     #   proposal draws nothing from them; which methods they are is unexplained.
     #   RAN - server tests `progression::delays::level::tests` (installed reader) and
     #   `net::players::events::tests::installed::dragrace01_session` (installed catalog).
@@ -74,18 +87,27 @@ telemetry seconds, about 19 s ahead of world time in that capture).
     #   `dragrace`, Active = #17 IsActive) and Not #13 (BoolParticipantPropertyAccessor #5)).
     #   Nothing completes #17.
     #   OBSERVED - spike-easy, one host row at 1,702.338 s: s49 m0 00000 (a periodic call, about
-    #   every 1.1 s), s251 m0 00000 (`TravisIntro`'s activation, mapping INFERRED above), s106 m2
-    #   (37 bits 1000000000001000110101111000000000100: flat 431 `dragracing_01_pho_advice_3`,
-    #   attachment length 0, flag 0, then 3 bits 100 that byte-align the call: 51 header bits plus
-    #   37 = 88 bits) and s252 m2 01000 (`TravisIntroDelay`'s completion, mapping INFERRED). The
-    #   client's s49 m1 1000000 follows at 1,702.353 s; no other row lies within 100 ms.
-    #   1,702.338 - 1,582.438 = 119.900 s. The driver was inside the ordinary `time_trial_032`
+    #   every 1.1 s), s251 m0 00000 (on the progression object; read as `TravisIntro`'s
+    #   activation, INFERRED above), s106 m2 (37 bits 1000000000001000110101111000000000100: flat
+    #   431 `dragracing_01_pho_advice_3`, attachment length 0, flag 0, then 3 bits 100) and s252 m2
+    #   01000 (`TravisIntroDelay`'s completion, supported by telemetry 1721). The client's s49 m1
+    #   1000000 follows at 1,702.353 s; no other row lies within 100 ms. The row lies 119.797 s
+    #   after s253 m2 (`ThreadStartDelay`'s completion, 1,582.541 s). INFERRED: the trailing 3
+    #   bits are alignment padding (a 51-bit call header plus 37 = 88 bits; the 51 comes from the
+    #   server's own comment, `crates/world/src/messages.rs:79-80`, not a client trace). The
+    #   official tail is systematic, not arbitrary: 100 on every 37-bit category add and on this
+    #   advice, 000 on the 77-bit unlockmessage in row 78736 (1,588.040 s); padding alone does not
+    #   explain that pattern. The driver was inside the ordinary `time_trial_032`
     #   (telemetry 1701 to 1812). The client read the message at 1,751.889 s (client s106 m3, 31
     #   bits 1000000000001000110101111110000). `TravisIntro` completes in no official capture,
     #   though drag races were run afterwards.
     #   RAN - `dragrace01_session`: the 120 s expiry's job carries the advice for `TravisIntro`
     #   (one job: completion, activation, message), the commit leaves `TravisIntro` active and the
-    #   message stored, and nothing more is sent.
+    #   message stored, and nothing more is sent; the job's announcement accepts the guarded advice
+    #   (`the_travis_intro_delay_expiry_job_announces_the_guarded_advice`; until server 7aae86dd it
+    #   refused the job as Shape and every story session reaching the expiry stopped, RAN lane
+    #   travcases run1). RAN - story case `won-travis-advice` (lane travcases): the advice row
+    #   120 s after the thread start's completion, compared below.
     @DRG-TRV-002
     Scenario: Travis's advice arrives two minutes after the thread starts
       Given the dragrace01 thread-start objective has just completed
@@ -109,10 +131,17 @@ telemetry seconds, about 19 s ahead of world time in that capture).
   deadline. READ (`progression/timers.rs`, world tick 50 ms): level 10 in a confirmed result
   commit announced at tick T is armed at T - 50 ms, so the completion is announced at T + 950 ms
   (official: 960 ms after the level call); `TravisIntroDelay` then runs from the completion's
-  announcement and expires with the advice 120,000 ms later (official: the advice 119.900 s after
-  `TravisIntroDelay`'s activation call, 119.797 s after `ThreadStartDelay`'s completion call).
-  RAN: the session test `rep_level_ten_in_a_result_commit_...` asserts both within one world
-  tick (completion 1,000 ms after T, advice 120,000 ms after the completion).
+  announcement and expires with the advice 120,000 ms later (official: the advice row 119.797 s
+  after `ThreadStartDelay`'s completion call). RAN: the session test
+  `rep_level_ten_in_a_result_commit_...` asserts the completion at exactly T + 950 ms (with the
+  test's `confirm_result` call removed it is announced at T + 1,000 ms and the test fails) and the
+  advice within one world tick of 120,000 ms after the completion.
+- The completion's announcement waits for the Items notifications queued before it: the
+  connection's Items worker announces a committed story step only once no notification is
+  pending (READ `crates/server/src/net/items.rs`, `start`). At level 10 the crossing credit
+  queues one notification per new part offer, eight 350 ms apart, so the completion leaves later
+  than its 1 s deadline (RAN in won-travis-advice: see the row comparison below). INFERRED: this
+  queue is the whole of the difference.
 - INFERRED (untraced in the game): a save restored at level 10 or more with `ThreadStartDelay`
   active runs the timer from the session's first tick.
 
@@ -124,33 +153,82 @@ telemetry seconds, about 19 s ahead of world time in that capture).
   on the first session evaluation after the event releases the driver. Officially the advice may
   arrive inside a drag race when that bool is false; no capture shows it. RAN: the guard's input
   is probed on ordinary events (an ordinary drag race holds the driver in a mode with the sender's
-  category, an ordinary time trial does not); the session's hold itself is not covered by a
-  session test.
-- Split frames: officially `TravisIntroDelay`'s activation call (1,582.438 s) left one host frame
-  before `ThreadStartDelay`'s completion call (1,582.541 s); the server's commit announces both in
-  one frame. This rests on the INFERRED selector mapping above.
+  category, an ordinary time trial does not), and the session test
+  `an_active_travis_intro_is_held_inside_a_drag_race_and_sent_after_its_release` moves an
+  ordinary drag race's held entry onto the session's entered participant: nothing is sent while
+  held, the advice once on the first evaluation after the release (with the guard's held check
+  removed from `guarded::advance` the test fails).
 
-## Row comparison with the official advice row (argument by argument)
+## Row comparison with the official rows (argument by argument)
 
-Our rows are not yet captured: no stored story point reaches level 10 (the highest stored points,
-`won-drift-trial-007-nar` and `won-outlaw-02-fmv02`, end at 149,104 REP, level 8). The comparison
-below names what the official row holds and what each of ours must match; it is the live-run
-watch list until a level-10 producer case exists.
+Ours: RAN, lane travcases run3, case `won-travis-advice` (REP level 9 to 10 by the third of three
+`sprint_race_007` wins, then 150 s of free roam; decoded rows of our session, world time of the
+decode; server 7aae86dd). Official: spike-easy world time (`tl-spike-easy-all.txt`). Every call
+within 100 ms of each compared row is listed, in wire order inside its row.
 
-| Official (1,702.338 s) | Ours (from the session tests) | Difference to watch |
+The level call:
+
+| Official (1,581.581 s) | Ours (790.300 s) | Difference |
 | --- | --- | --- |
-| s251 m0 bits 00000, `TravisIntro` activation (mapping INFERRED) | activation call from the expiry's commit | argument bits not compared |
-| s106 m2 37 bits, flat 431, attach 0, flag 0, alignment bits 100 | `Action::CompleteAndInvite` message, normal manager | the server writes the 3 alignment bits as 000 |
-| s252 m2 bits 01000, `TravisIntroDelay` completion (mapping INFERRED) | completion call from the same commit | the 01000 argument (s253 m2 at 1,582.541 s carried 00000) is unexplained and not compared |
-| s49 m0 bits 00000 (periodic) and client s49 m1 1000000 at 1,702.353 s | unrelated to this thread | none |
-| no other row within 100 ms | | |
+| s5 m0 on `replevelcalculationlogic`, 37 bits: 32 bits carrying 10, then 11111 | s5 m0 on `replevelcalculationlogic`, 37 bits: 32 bits carrying 10, then 00000 | the trailing 5 bits (official 11111, ours 00000; unexplained) |
+| right after the race-end rows at 1,581.509 s (the human's s71 m1 11111, s78 m0, the s58/s63-s67 scoring rows) | in the human's finish rows (790.250 s: s58, s66, s67, s65, s63, s64 m0) and their 790.300 s continuation | none in kind |
+
+`ThreadStartDelay`'s completion:
+
+| Official | Ours | Difference |
+| --- | --- | --- |
+| s252 m0 00000 on the progression object at 1,582.438 s, its own row | s252 m0 00000 on the progression object at 793.450 s, position 0 of the completion's row | ours one row with the completion; officially 103 ms earlier, before the completion (the contradiction named in the evidence above) |
+| s253 m2 00000 on the progression object at 1,582.541 s, 960 ms after the level call, in a row with two SubLevel creations, other racers' s78 m0 and s46 m4 | s253 m2 00000 on the progression object at 793.450 s, 3,150 ms after the level call, alone in its row with s252 m0 | the delay: ours 3,150 ms, official 960 ms (the completion waits behind the crossing credit's eight Items notifications, READ `net/items.rs` `start`; INFERRED the whole cause); the official row's other calls belong to the race's other racers, which ours finished earlier |
+| within 100 ms: client s51 m2 at 1,582.450 s (103 bits, a SubLevel call of the race); at 1,582.639 s a SubLevel and a Vehicle creation with s8 m0 and s7 m2 on the race game mode | within 100 ms: no other call or file row (ghost state updates and empty rows only) | the race's other racers; not calls of this thread |
+
+The advice row:
+
+| Official (1,702.338 s) | Ours (913.450 s) | Difference |
+| --- | --- | --- |
+| s49 m0 00000 on a SubLevel (periodic, about every 1.1 s) | none in the row | ours sends its periodic s49 m0 at other times; not part of this thread |
+| s251 m0 00000 on the progression object | s251 m0 00000 on the progression object, position 0 | none |
+| s106 m2, 37 bits 1000000000001000110101111000000000100 | s106 m2, 37 bits 1000000000001000110101111000000000000, position 1 | the trailing 3 bits: official 100, ours 000 (INFERRED padding, see the evidence above) |
+| s252 m2 01000 on the progression object | s252 m2 00000 on the progression object, position 2 | the argument: official 01000, ours 00000 (unexplained; s253 m2 carried 00000 in both) |
+| 119,797 ms after s253 m2 | 120,000 ms after s253 m2 | 203 ms (installed Delay #8 is 120 s) |
+| within 100 ms: client s49 m1 1000000 at 1,702.353 s | within 100 ms: no other call or file row (ghost state updates and empty rows only) | the client's answer to s49 m0 |
+| the driver inside the ordinary `time_trial_032` | the driver in free roam | none for the rule (the sender is guarded only by the drag-race category) |
+
+The read: official client s106 m3, 31 bits 1000000000001000110101111110000 at 1,751.889 s (49.551 s
+after the advice); ours the harness's read with the same bits at 921.450 s (8 s after, constructed).
+After the advice, our session adds no other message to the end of its decoded rows, and
+`TravisIntro` is not completed.
+
+Selectors: our server sends `ThreadStartDelay`'s completion as s253 m2, `TravisIntroDelay`'s
+activation as s252 m0, `TravisIntro`'s activation as s251 m0 and `TravisIntroDelay`'s completion
+as s252 m2, all on the progression object: the official selectors of the same rows. The case
+`won-travis-advice` asserts these selectors, targets and bits (`world_calls`), the 120 s interval,
+the in-row order of the advice row and the read's bits.
+
+At level 10 the level's own rows (`won-travis-advice` and `won-rep-level-10`, 796.850 s) also
+differ in order: ours adds rearfenders (37 bits) before the unlockmessage (77 bits), officially
+the unlockmessage comes first (row 78736, 1,588.040 s). That is the level rows' order, a finding
+for a server lane, not part of this thread.
+
+Sessions restored at level 10 or more (RAN run3): a save that holds `TravisIntroDelay` active
+(`won-rep-level-11`, `rep-level-10-drift-trial-025`, `rep-level-10-time-trial-020`, each from the
+level-10 save) receives the same advice row about 141 s into the session, because the server
+restarts the 120 s delay from its full length at load (READ `net/players/objective_timers.rs`;
+untraced in the game). A save that already holds the advice (`won-rep-level-12` and the cases after
+it) receives nothing.
 
 ## Live-run watch list
 
-1. At REP level 10: the thread-start completion about 1 s after the level-up, and the 120 s
-   timer's activation.
-2. 120 s later: Travis's advice in the same frame as the intro objective's activation; the phone
-   shows `dragracing_01_pho_advice_3`.
-3. Inside a drag race at that moment: no advice until the race ends (our hold; note whether the
+1. At REP level 10: the thread-start completion after the level-up (ours 3.15 s, official 0.96 s)
+   and the 120 s timer starting with it.
+2. 120 s later: Travis's advice in the same frame as the intro objective's activation and the
+   intro delay's completion; the phone shows `dragracing_01_pho_advice_3`, unread, and reading it
+   sends the read.
+3. The client's handling of our differing arguments: the advice's trailing 000 (official 100),
+   the intro delay's completion 00000 (official 01000), the level call's trailing 00000 (official
+   11111). Watch for a missing phone entry or a client error at the advice.
+4. Inside a drag race at that moment: no advice until the race ends (our hold; note whether the
    official game would have sent it).
-4. `TravisIntro` stays active after drag races.
+5. `TravisIntro` stays active after drag races; nothing further from Travis.
+6. A session loaded at level 10 with the intro delay running: the advice about 120 s after the
+   load (our timer restore rule; note when the game sends it).
+7. The level-10 rows' order (rearfenders before the unlockmessage in ours).
