@@ -331,12 +331,18 @@ fn obj04_delay_runs_from_the_story_commit_tick_not_the_first_tick() {
 /// records no branch (`result_fork::steps`: the reporter's `Enabled` must
 /// hold), so the session holds `Obj04 Delay`: no completion is queued by
 /// 60 s. Installed, the reporter's `Enabled` is reporter #173's, the one
-/// Obj2's rule reads (READ, `enabling(OBJ2)` enables it). CONSTRUCTED: the
-/// result is a real won report (`sprint`, Obj04 Delay active in its
-/// commit), recorded again through the session's own step function
-/// (`result_fork_steps`, as the third-place test does) on the pre-result
-/// save without `minimal(&fork.lost.enabled)` into a session with no
-/// branch. Removing the `Enabled` check in `steps` fails it.
+/// Obj2's rule reads (RAN, round 26b: Obj2's rule facts enable it).
+/// CONSTRUCTED: the result is a real won report (`sprint`, Obj04 Delay
+/// active in its commit), recorded again through the session's own step
+/// function (`result_fork_steps`, as the third-place test does) on a save
+/// without `minimal(&fork.lost.enabled)` (no fact held) into a session with
+/// no branch; the control records the won branch on a save holding it. A
+/// drive cannot reach this: the reporter's category 737385835 is carried
+/// by `sprint_race_001_nar`, not by the ordinary `sprint_race_001` (RAN
+/// probe, round 26b), and a drive of the story version on a save where its
+/// rule is not enabled ends in `advance_events ... Shape` at the finish
+/// (RAN; READ `progression/results.rs` `active_result_rule`). Removing the
+/// `Enabled` check in `steps` fails it.
 #[test]
 fn a_sprint_result_with_the_fork_reporter_not_enabled_records_no_branch() {
     let Some(mut installed) = installed() else {

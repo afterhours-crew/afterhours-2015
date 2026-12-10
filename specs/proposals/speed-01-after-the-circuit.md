@@ -167,6 +167,18 @@ telemetry seconds since boot, about 19 s ahead of world time in that capture).
     #   credit: the lost at-or-above member, the official one), `won-sprint-001-nar-third` (65,483:
     #   lost below), `won-sprint-001-nar-lost` (59,483: lost below) and `won-sprint-001-nar` (71,483:
     #   won below); each has Obj04 Delay completed and Obj4 active with that member stored.
+    #   Round 26b: `won-sprint-001-nar-third-highrep` asserts the official result row's s18 m0 and
+    #   s13 m2 and the expiry row's s27 m0, add (leading 33 bits) and s18 m2 in the official order
+    #   (world_calls; the add 4,950..5,050 ms after s13 m2, a window on the official 4,994 ms).
+    #   Session tests (server rules on the installed fork): the delay runs from the story commit's
+    #   world tick, not the session's first tick; a result whose reporter `Enabled` does not hold
+    #   records no branch; a stored fork member holds the delay. RAN probe (round 26b): the
+    #   reporter's category 737385835 is carried by `sprint_race_001_nar` and not by the ordinary
+    #   `sprint_race_001`; a drive of the story version on a save where the rule is not enabled
+    #   ended with `advance_events ... Shape` at the finish (RAN, lane-fork/r26b receipts; READ
+    #   `progression/results.rs` `active_result_rule` refuses a story version whose rule is not
+    #   enabled; which line raised it was not isolated), so the not-enabled branch is reached in
+    #   the session test through the session's step function, not a drive.
     @SPD-THR-005
     Scenario Outline: Five seconds after the sprint Spike's next invitation depends on the place and the REP
       Given the driver has finished the sprint <place>
