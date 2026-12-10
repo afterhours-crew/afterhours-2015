@@ -3082,6 +3082,18 @@ impl PlayerListener {
                         "owned event car without a blueprint; car ID not sent"
                     );
                 }
+                // A drift trial's opponents leave the countdown before the
+                // driver. OBSERVED mro-easy: DriftTrial_023_NAR 373.141 to
+                // 373.242 s (opponent 1734: s58 m1, s5 m0, s6 m0, s5 m3, then
+                // the driver's four) and DriftTrial_025_NAR 1999.365 to
+                // 1999.467 s (opponents 2715, 2714, then the driver): 3 of 3
+                // opponents in 2 of 2 runs with opponents. Other families
+                // keep the driver first (E1288 R8). Proposal
+                // `specs/proposals/drift-trial-calls-against-the-official-narrative-run.md`.
+                let opponents_first = content.family() == event_logic::Family::DriftTrial;
+                if opponents_first {
+                    self.event_ai_racing_calls(content, players, race, deadline, out)?;
+                }
                 let calls = race_start_calls(participant, deadline, car, race.ai.is_none());
                 for (state, method, reference, arguments) in calls {
                     // Score- and time-based modes author no standings.
@@ -3092,7 +3104,9 @@ impl PlayerListener {
                         players, state, method, reference, arguments,
                     )?));
                 }
-                self.event_ai_racing_calls(content, players, race, deadline, out)?;
+                if !opponents_first {
+                    self.event_ai_racing_calls(content, players, race, deadline, out)?;
+                }
                 tracing::info!(participant, game_mode, deadline, "owned event race running");
             }
             // A touge's outro calls went in the results' frame (`touge`).
