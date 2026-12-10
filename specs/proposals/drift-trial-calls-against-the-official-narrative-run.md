@@ -215,10 +215,29 @@ Scenario: A drift trial's opponents leave the countdown before the driver
 ```
 - The official `s5 m2 a133` argument is not decoded, so its fields are not compared.
 
+## 6. The intro's scripted-input goals run on each car's own clock
+
+OBSERVED (class `scriptedinputgoal` of the keyed row), two official runs, three opponents: the
+driver's first goal is created in the mode's creation row and replaced 5.984 to 6.090 s later;
+an opponent's first goal is created only after its vehicle exists and is replaced 5.999 to 6.098
+s after its own creation.
+
+| Run | Mode created | Driver's goal created / replaced | Opponent's vehicle created | Opponent's goal created / replaced |
+| --- | --- | --- | --- | --- |
+| 023_NAR | 362.151 | 1744: 362.151 / 368.241 | 1745: 363.342 | 1756: 363.443 / 369.541 |
+| 025_NAR | 1988.280 | 2725: 1988.280 / 1994.264 | 2726: 1988.764, 2727: 1988.866 | 2730, 2731: 1989.064 / 1995.063 |
+
+Ours: both first goals are created at 85.750, one row after the mode (85.700), and both are
+replaced at 91.600. Not built: the official host creates an opponent's vehicle 0.48 to 1.19 s
+after the mode and ours in the mode's rows, so the opponent's clock has no later start here; a
+rule for it was not settled in round 32. The keyed class also lacks 10 tokens that belong to
+other events' opponents, which the comparison's decoder cannot tell apart yet.
+
 ## Not built
 
 Points 2 to 4. Point 2 needs the story case's client to report the opponent's crossings as the
 recorded client did (18, the last two after the driver's finish); the server then sends no finish
 for it. Point 3 has no rule yet (four official rows, two with the release and two without).
 Point 4 needs a trace first, and the story case's client must then send the recorded `s4 m0`
-reports. The 5-bit argument values need a trace of the client's reader.
+reports. Point 6 needs a rule for when an
+opponent's vehicle and goal are created. The 5-bit argument values need a trace of the client's reader.
