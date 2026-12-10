@@ -1834,6 +1834,38 @@ impl Population {
         })
     }
 
+    /// Give a live cop of the event instance's own patrols its patrol pair
+    /// again ([`Players::resume_ai_patrol_goals`] with the route of its
+    /// creation, [`Self::instance_route`]): None, with nothing changed,
+    /// for any other cop (a D?_Cops slot's, a road candidate's, a cop of
+    /// an instance that is no longer this population's).
+    pub fn resume_instance_patrol(
+        &self,
+        world: &mut Players,
+        connection: u8,
+        persona: u64,
+        cop: u16,
+    ) -> Result<Option<nfs_world::replication::players::ai::GoalChanges>, Error> {
+        let Some((&key, index)) =
+            self.cars
+                .iter()
+                .find_map(|(key, car)| match (car.cop, car.slot, &self.instance) {
+                    (Some(c), Some(Slot::Instance { mode, index }), Some(pool))
+                        if c == cop && pool.mode == mode =>
+                    {
+                        Some((key, index))
+                    }
+                    _ => None,
+                })
+        else {
+            return Ok(None);
+        };
+        let route = self.instance_route(world, index)?;
+        world
+            .resume_ai_patrol_goals(connection, persona, key, route)
+            .map(Some)
+    }
+
     /// An instance patrol's route goal: `TrafficGoal(event scene, 5373,
     /// local index)` in the scene's catalog of its registered patrols
     /// (official TT020 cop 6866: `TrafficGoal(68, 5373, 2)`, catalog count

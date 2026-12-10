@@ -506,6 +506,30 @@ fn goal_steps(pursued: u16, carriers: &[(f64, Carrier)]) -> Vec<(usize, Chasers,
     steps
 }
 
+/// The evaded outcome's carrier (the mode's entity 5 `[3]`). Its step gives
+/// a cop of an event instance's own patrols its patrol pair again, where
+/// [`goal_steps`] gives every other chaser the wander pair
+/// (`Population::resume_instance_patrol`). OBSERVED mro-easy,
+/// time_trial_020_nar, 3 of 3 instance patrol cops: actor 6867 names
+/// `[TrafficGoal (68, 5373, 2), LookForLawbreakers {0, true}]` in the
+/// code 3's row (2970.082), actor 7068 `[TrafficGoal (68, 5373, 1), LFL]`
+/// in its row (3008.882), actor 7288 an empty list in its row (3049.681)
+/// and `[TrafficGoal (68, 5373, 0), LFL]` one row later (3049.781; here in
+/// the outcome's frame, DIVERGENCE by one frame for that cop). None of the
+/// three takes a WanderGoal there. The one WanderGoal of the event's cops
+/// (7274 with LFL 7275, the actor's `flag_a` set, 3012.581) comes 3.699 s
+/// after 7068's code 3, 0.199 s before that cop is deleted, and only for
+/// the cop whose car still exists then (6868 and 7289 were deleted 2.299
+/// and 0.299 s after their code 3): NOT BUILT, what sets `flag_a` and what
+/// deletes a car early are not traced
+/// (`specs/proposals/instance-patrol-cops-after-an-escape.md`). The
+/// surrendered and busted outcomes of an instance cop are not in a
+/// capture and keep their lists.
+fn evaded(carrier: &Carrier) -> bool {
+    matches!(carrier, Carrier::Logic { ghost: Ghost::Mode, entity: 5, events }
+        if events.as_slice() == [pursuit::Outcome::Evaded as u32])
+}
+
 /// The busted racer's goal (EBX `gameplay/cops/gamemodes/
 /// bustedgamemodestateprefab`: #2 ControlAiInGameModeState with #3
 /// EnableAiOnParticipant `PlayerInclusion_OnlyHuman` and #10
@@ -2878,12 +2902,33 @@ impl PlayerListener {
                             lane.chasers.remove(&cop);
                             continue;
                         };
-                        let changes = players.set_ai_police_goals(
-                            HOST_SELECTOR as u8,
-                            self.persona,
-                            key,
-                            goals,
-                        )?;
+                        // An evaded pursuit's cop of the event instance's
+                        // own patrols takes its patrol pair again, not
+                        // the wander pair ([`evaded`]).
+                        let patrol = if who == Chasers::All && evaded(carrier) {
+                            population
+                                .map(|p| {
+                                    p.resume_instance_patrol(
+                                        &mut players,
+                                        HOST_SELECTOR as u8,
+                                        self.persona,
+                                        cop,
+                                    )
+                                })
+                                .transpose()?
+                                .flatten()
+                        } else {
+                            None
+                        };
+                        let changes = match patrol {
+                            Some(changes) => changes,
+                            None => players.set_ai_police_goals(
+                                HOST_SELECTOR as u8,
+                                self.persona,
+                                key,
+                                goals,
+                            )?,
+                        };
                         out.records.extend(changes.records);
                         out.deleted.extend(changes.deleted);
                         if matches!(who, Chasers::Leave(_)) {

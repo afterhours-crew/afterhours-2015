@@ -2964,6 +2964,7 @@ mod cooldown_progress;
 pub(in crate::net::players) mod course_focus;
 mod distance;
 mod event_bust;
+mod instance_patrol_resume;
 mod outlaw_heat;
 mod patrol_after_arrest;
 mod race_arrest;
