@@ -133,7 +133,13 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
    ComponentProxy, RaceVehicleEntityProxy, RaceVehicleAirRam, PersistentData, VehicleWeaponEntityProxy,
    WaypointsPresentationDataProvider and VehicleFilter data); whether RaceVehicleEntityProxyData
    creates or reaches the race vehicle entity was not checked. The start of a function is a heuristic
-   (int3 padding). The caller of the vehicle entity's slot 26 is still NOT found.
+   (int3 padding). A second filter (RAN `voidfilter.py` over five instructions before and two after
+   each site, `d0-ctx.txt`, `d0-void.txt`; a heuristic: `0x143b0d546` sets `rdx` earlier and passes) keeps 66 sites that set no argument register there and use no
+   result, as a call of slot 26 would; besides those above, the ones read (`0x143786ef5`,
+   `0x14378e432`, `0x143ab5d31`, `0x143b0d546`, `0x143b1dc23`, `0x143950cd9`, `0x1439df4ce`,
+   `d0-sites-core.txt`, `d0-sites-phys.txt`) are calls on objects that are not this entity (a state
+   field at `+0x68`, where this entity holds a vtable pointer; physics-side objects; float
+   results), and the rest were not read. The caller of the vehicle entity's slot 26 is still NOT found.
 2. **Bit 22 of the entity's `+0x18` (TRACED sites, INFERRED value).** The one setter that names it,
    `0x1437a8150`, sets it with `dl = 1` (`0x1437a8157`) or clears it with `dl = 0` (`0x1437a8167`)
    and tail-calls `+0xf8`. Its callers (`xref-bit22.txt`, `fstart-bit22.txt`) are the init (slot
