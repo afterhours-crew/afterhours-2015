@@ -30,11 +30,12 @@ host, and does the road query read it one walk behind the sample?
   that pull, and the lag of the read (zero or one walk) is still open.
 - Round 26b (section 2b): the root slot's index is fixed at allocation, so the lag is a question of
   schedules only; all seven root-writer sites are read; only client code was found to set bit 22
-  (its value for this entity is INFERRED clear, not read); and for a chassis of class RigidBody the
-  movement sample does not place a keyframed body within about 4 m of it but gives it the velocity
-  that carries it to the sample in the next physics step, while RigidBody `+0x168` returns the
-  body's transform (TRACED for that class). Whether the chassis is a keyframed RigidBody, who calls
-  slot 26 and where the unpack runs against the physics step are NOT read, so the question is still
+  (its value for this entity is INFERRED clear, not read); a RigidBody keyframes a keyframed body
+  toward a near sample but places any other body at once, and its `+0x168` returns the body's
+  transform (TRACED for that class); and in the one car read, the host creates only the chassis
+  body whose MotionType is Dynamic (READ data, INFERRED realm mapping), so the host places the
+  chassis at each sample at once. Who calls slot 26, where the unpack runs against the physics step
+  and what velocity the dynamic chassis has between samples are NOT read, so the question is still
   not settled.
 - So no change of the server's pose rule (`Players::keyframed_pose_at`,
   `crates/world/src/replication/players/vehicles.rs`, read by `scoring::walk_road`) is grounded by
@@ -166,7 +167,7 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      body data has a class id in RigidBodyData's range (`0x1441c73b3..0x1441c73d8`, class info
      `0x142fd8690`), otherwise through `0x143accc30`. `0x143acc990` -> `0x143acc520` ->
      `0x143ac4af0`, which installs vtable `0x14208c448` (class RigidBody, `0x142fda610`) at
-     `0x143ac4b30`. Whether the race vehicle's chassis data is RigidBodyData was NOT read (game data).
+     `0x143ac4b30`. In the one car read it is (item 6).
    - The sample unpack passes a teleport flag of 0 all the way down: `0x1441cace0` calls
      `0x143ae9e90` with `r8d = 0` (`0x1441cad2f`), which keeps it in `r14b` (`0x143ae9eab`) and
      passes it as `r9b` (`0x143aea1fc`) to `0x143adc1b0`, which calls body `+0x170` with it as `r8b`
@@ -200,15 +201,43 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      `+0x80..+0xb0` (`0x143ad53e9..0x143ad540d`); its `+0x168` (`0x143ad49c0`) returns that stored
      transform, so its pose read follows the sample at once.
 
+6. **The race vehicle's chassis on the host is the Dynamic body (READ game data; TRACED code;
+   INFERRED field mapping).**
+   - `RigidBodyData.MotionType` is the enum Invalid 0, Fixed 1, Keyframed 2, Dynamic 3
+     (`local/frosty-nfs16/sdk-dump.txt` lines 32329 and 32338-32343, EBX offset 224). The body
+     creation `0x143aedd40` switches on the body data's `+0xf0` with exactly those cases
+     (`0x143aede55..0x143aedf28`; 0 becomes 3 when the mass term is above zero, otherwise 1), so
+     `+0xf0` is MotionType (INFERRED from the matching cases).
+   - In the installed `vehicles/player/car_bmw_m2_2016/car_bmw_m2_2016` blueprint (RAN
+     `tools/Inspect-FrostbiteContent.py ... dump`, output `r26b/dump-m2.json`), the
+     RaceVehiclePhysicsComponentData (object 115) lists two physics bodies (lines 19239-19246):
+     object 3, RigidBodyData, `Realm_ClientAndServer`, `RigidBodyMotionType_Dynamic` (lines
+     9733-9817), and object 122, RigidBodyData, `Realm_Client`, `RigidBodyMotionType_Keyframed`
+     (lines 19757-19841).
+   - PartPhysicsComponent's constructor walks the component data's body list (`[r13 + 0x70]`,
+     PhysicsBodies at EBX 96) and, when `dword [r12 + 0x10]` is 1 (`r12` is a constructor argument),
+     skips a body whose `+0x20` returns 0 (`0x1441c7392..0x1441c73ad`). For RigidBodyData `+0x20` is `0x145431860`
+     (`mov eax, [rcx + 0x18]`), the Realm field (PhysicsBodyData's Realm, EBX offset 12; INFERRED
+     mapping), and `Realm_Client` is 0 (sdk-dump line 31451). That 1 is the server realm is INFERRED.
+     So the host creates object 3 only: a Dynamic RigidBody. One car was read, not every car, and
+     not the car of the MRO recording.
+   - For a dynamic body the set's flag `0x4` test fails (INFERRED: hknp marks only keyframed
+     motions so), so a movement sample places the chassis at once through `0x144a68a60` and leaves
+     its velocity as it was. The keyframed route of item 5 is the client-realm body's, not the
+     host's. Between samples the host's physics step moves the dynamic chassis by whatever velocity
+     and forces the host's own simulation gives it; the sample's velocity, which the unpack writes
+     to the vehicle component's `+0x3a0` (`0x1441ca366`), was not found applied to the body (readers
+     at `0x1441c0400` and `0x1441c1870` not read).
+
 **What 2b settles and what it does not.** The slot index is fixed, so the lag question is only
-about schedules. If the chassis is a keyframed RigidBody, a movement sample within about 4 m does
-not move it until the next physics step, and the pose that slot 26 pulls is the body's after that
-step; with a motion that keeps its velocity it also moves on between samples (explanation B). If
-the chassis is not keyframed, or is far from the sample, the set places it at once. Which applies
-needs the chassis data's class and flags; the walk count needs slot 26's caller and where the
-unpack runs against the physics step (`0x143af10e0`, between pass 0 and pass 1 of `0x14391dd40`;
-that the unpack runs in the per-connection update before the level update is INFERRED from the
-round-19 plan, section 1.1). None of the three is read, so no server rule follows from 2b.
+about schedules. On the host the chassis is a Dynamic RigidBody (item 6), so a movement sample is
+placed at once and the body's pose read (`+0x168`) returns it from then until the host's next
+physics step moves it. Whether that step moves it, and how far, depends on the body's velocity on
+the host, whose source was not read. When the root slot shows it depends on slot 26's caller, not
+found, and on where the unpack runs against the physics step (`0x143af10e0`, between pass 0 and
+pass 1 of `0x14391dd40`; that the unpack runs in the per-connection update before the level update
+is INFERRED from the round-19 plan, section 1.1). So 2b does not give a walk count, and no server
+rule follows from it.
 
 ## 3. Not traced, and why each still matters
 
@@ -233,8 +262,8 @@ round-19 plan, section 1.1). None of the three is read, so no server rule follow
   with 0 (`0x143ad778c..0x143ad7814`). What `+0x220` and the loop's skip test `+0x200` mean was not
   read in round 26: the body class was not identified. Round 26b read both for class RigidBody
   (section 2b item 5): `+0x220` marks the body and wakes its island only for a body with flag `0x2`,
-  and `+0x200` lets the sync loop process only bodies with flag `0x8` and without `0x1`. Whether
-  the race vehicle's chassis is a RigidBody, and its flags, were not read.
+  and `+0x200` lets the sync loop process only bodies with flag `0x8` and without `0x1`. In the one
+  car read, the host's chassis is a Dynamic RigidBody (section 2b item 6).
 - **Where the sync sits.** `0x143af10e0`, which the simulation tick calls at `0x14391ddcb` between
   pass 0 and pass 1, calls virtual `+0x10` on each element of the list at `[[sim + 0x68] + 8]`
   (`0x143af1107..0x143af1128`); `0x143adc230`, slot 2 of vtable `0x14208afa0`, holds both calls of the
@@ -304,12 +333,13 @@ the frames' section walks (`lane-police/round16/*-transport-clocks.tsv`; Manu ex
   not started on zeros), D (the lane distance of revision 436700) and B through the pull of section 2 item 7 (traced as
   far as the body; its schedule and the body's motion are not). This round excludes only the listener
   part of B.
-- Round 26b adds a traced mechanism for B (section 2b item 5): if the chassis is a keyframed
-  RigidBody, a sample within about 4 m sets the velocity that moves the body to it in the next
-  physics step, and under the Havok reading (INFERRED) that velocity carries on until the next set.
-  Revision 436700 moved one walk by its own velocity is about 9.90 to 9.96 m from the lane
-  (round-19 plan section 3, CONSTRUCTED). The rule still needs the chassis's class and flags, slot
-  26's caller and the unpack's place against the physics step before it can be built.
+- Round 26b (section 2b items 5 and 6): the keyframed route, which would carry the body on between
+  samples by the set's own velocity, belongs to the client-realm body; the host's chassis in the
+  one car read is Dynamic, placed at each sample at once. B is therefore possible only through the
+  host's own physics step moving the dynamic chassis between samples, whose velocity source was not
+  read. Revision 436700 moved one walk by its own velocity is about 9.90 to 9.96 m from the lane
+  (round-19 plan section 3, CONSTRUCTED); that the host's step gives the chassis that velocity is
+  not shown by anything read. No rule can be built from this yet.
 - So the row cannot meet the method decision through the pose rule as it is grounded today. A server
   change would rest on a rule no address shows.
 
@@ -329,9 +359,9 @@ here changes them. To let the case pass without a traced rule, a decision would 
    436729 fits only a read with zero lag (explanation A). Under the server's one-walk pose lag a
    read on 436729 would need receipt on 436728, which the 75 ms acknowledgement floor excludes. The
    sighting alone gives 436738; or
-2. the case stays failing until the caller of the vehicle entity's slot 26, the race vehicle's
-   chassis body data (its class and its keyframed flag, section 2b item 5) and the place of the
-   sample unpack against the physics step are read, and the Mac chain's
+2. the case stays failing until the caller of the vehicle entity's slot 26, the velocity of the
+   host's dynamic chassis between samples (section 2b item 6) and the place of the sample unpack
+   against the physics step are read, and the Mac chain's
    step 4 stays blocked by it.
 
 ## Not built
