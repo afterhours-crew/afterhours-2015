@@ -148,8 +148,9 @@ impl Policy {
     /// position. At a two-item level the second part re-triggers the part rule
     /// after the controller, so the category message precedes the part message,
     /// which carries the second part (L3 `236bb051`, L5 `41d61bb8`); at a
-    /// one-item level the part message comes first. Why the native host sends
-    /// its files in this order is not established.
+    /// one-item level the part message comes first. With more than two parts
+    /// only the first and the last are events (level 10, see below). Why the
+    /// native host sends its files in this order is not established.
     pub fn operations(
         &self,
         snapshot: &Snapshot,
@@ -243,19 +244,30 @@ impl Policy {
                 },
             );
         }
+        let last = parts.len().saturating_sub(1);
         for (index, (id, first)) in parts.into_iter().enumerate() {
             let order = position(if index == 0 {
                 0
             } else {
                 index + usize::from(controller)
             })?;
+            // Only the first and the last part of one grant reach the part
+            // rule as events; a part between them only updates the
+            // listener's property. INFERRED from the official rows, the
+            // native mechanism is untraced: level 10 grants eight parts whose
+            // last one the filter excludes, and the part message
+            // (attachment `f7575111`, the last part) precedes the category
+            // message (spike-easy 1,588.040 s), although parts 2 to 4 pass
+            // the filter; at the two-part levels 3 and 5 the passing last
+            // part follows the controller (E1026 266.791 s, 1,028.096 s).
+            let event = index == 0 || index == last;
             for (&hash, rule) in &self.rules {
                 if let Trigger::Part { include, ids } = rule {
                     // Input properties update before the listener's first-item gate.
                     if let Some(pending) = rows.get_mut(&hash) {
                         pending.part = Some(id);
                     }
-                    if first && ids.contains(&id) == *include {
+                    if event && first && ids.contains(&id) == *include {
                         rows.insert(
                             hash,
                             Pending {

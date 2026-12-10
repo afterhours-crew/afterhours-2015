@@ -2868,6 +2868,7 @@ mod crew01;
 mod crew01_session;
 mod dragrace01_announce;
 mod dragrace01_session;
+mod level_unlock_order;
 mod ordinary_story_category;
 mod outlaw02_tail;
 mod speed01;
