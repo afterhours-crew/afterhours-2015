@@ -2881,4 +2881,5 @@ mod speed_matching;
 mod story_session;
 mod style01;
 mod thread_past_items;
+mod time_trial_result_set;
 mod trial_position;
