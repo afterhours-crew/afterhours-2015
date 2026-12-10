@@ -878,6 +878,27 @@ impl Players {
         if !instance.goals.is_empty() {
             return Err(Error::DuplicateObject);
         }
+        self.resume_ai_patrol_goals(connection, persona, key, route)
+    }
+
+    /// Give a patrol cop its patrol pair again, in place of the goals it
+    /// has: its route's TrafficGoal and a LookForLawbreakersGoal `{target
+    /// 0, flag true}`, the list of [`Self::start_ai_patrol_goals`].
+    /// OBSERVED (mro-easy, time_trial_020_nar, the event instance's three
+    /// patrol cops at their pursuit's code 3): actor 6867 names
+    /// `[TrafficGoal 7043 (68, 5373, 2), LFL 7044 {0, true}]` at 2970.082
+    /// in place of its search triple, actor 7068 `[7256 (68, 5373, 1),
+    /// 7257]` at 3008.882, actor 7288 an empty list at 3049.681 and `[7430
+    /// (68, 5373, 0), 7431]` one row later (3049.781): the route goal of
+    /// the cop's creation each time (6869, 7071, 7290), with new serials.
+    /// A failure changes nothing.
+    pub fn resume_ai_patrol_goals(
+        &mut self,
+        connection: u8,
+        persona: u64,
+        key: u64,
+        route: traffic::Initial,
+    ) -> Result<GoalChanges, Error> {
         let look =
             Initial::LookForLawbreakersGoal(crate::replication::target_goal::LookForLawbreakers {
                 allocation_serial: 0,

@@ -239,6 +239,11 @@ struct Car {
     road: Option<usize>,
     /// A cop's spawn slot, back on the free list when the cop goes.
     slot: Option<Slot>,
+    /// The route goal an event instance's patrol cop was created with
+    /// ([`Population::instance_route`]); the cop takes it again after an
+    /// escape ([`Population::resume_instance_patrol`]), also once the
+    /// event's game mode and with it the instance's pool are gone.
+    instance_route: Option<traffic::Initial>,
     born: u64,
 }
 
@@ -1738,6 +1743,9 @@ impl Population {
             }
             _ => None,
         };
+        let instance_route = route
+            .clone()
+            .filter(|_| matches!(placement.slot, Some(Slot::Instance { .. })));
         let records = if let Some(route) = route {
             world
                 .start_ai_patrol_goals(connection, persona, key, route)?
@@ -1790,6 +1798,7 @@ impl Population {
                 up: placement.pose.basis[1],
                 road,
                 slot: placement.slot,
+                instance_route,
                 born: placement.born,
             },
         );
@@ -1832,6 +1841,34 @@ impl Population {
             allocation_serial: 0,
             asset_mode: 2,
         })
+    }
+
+    /// Give a live cop of an event instance's own patrols its patrol pair
+    /// again ([`Players::resume_ai_patrol_goals`] with the route of its
+    /// creation): None, with nothing changed, for any other cop (a D?_Cops
+    /// slot's, a road candidate's). The route is the cop's own, not the
+    /// pool's: the official instance outlives the event's game mode
+    /// (mro-easy: time trial mode 6766 deleted 3041.482, instance mode 6773
+    /// 3054.580) and its cop 7287 takes `TrafficGoal(68, 5373, 0)` again at
+    /// 3049.781, after the event's end, while this population's pool goes
+    /// with the event's game mode ([`Self::set_instance`]).
+    pub fn resume_instance_patrol(
+        &self,
+        world: &mut Players,
+        connection: u8,
+        persona: u64,
+        cop: u16,
+    ) -> Result<Option<nfs_world::replication::players::ai::GoalChanges>, Error> {
+        let Some((&key, route)) = self.cars.iter().find_map(|(key, car)| {
+            (car.cop == Some(cop))
+                .then(|| car.instance_route.clone().map(|route| (key, route)))
+                .flatten()
+        }) else {
+            return Ok(None);
+        };
+        world
+            .resume_ai_patrol_goals(connection, persona, key, route)
+            .map(Some)
     }
 
     /// An instance patrol's route goal: `TrafficGoal(event scene, 5373,
