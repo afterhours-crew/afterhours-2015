@@ -683,8 +683,11 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
      factory vtable as the creator. The factory's slot 14, the allocator `0x1437a4ee0`, calls slot 8
      (the creator, `0x1437a4fc8`), then `0x1437a5100` for each entry of the entity data's list
      `[data + 0x60]` (`0x1437a502d..0x1437a506c`), then slot 13 (`0x1437a507a`), so the fill runs
-     after that loop (TRACED order; that the loop creates the vehicle component is INFERRED,
-     `0x1437a5100` not read). The allocator is reached through `0x1437a4110` (`0x1437a4164`), a
+     after that loop (TRACED order; that the loop creates the vehicle component is INFERRED:
+     the component's constructor `0x1441c7730` is called only from `0x1441c8440` (`0x1441c84be`),
+     which is held only at `0x142198e90` (RAN `relxref.py`, `xref-srvc-ctor.txt`,
+     `xref-srvc-creator.txt`), and `0x1437a5100` makes a virtual call through `+0x38`
+     (`0x1437a51f9`); that this reaches `0x1441c8440` was not read). The allocator is reached through `0x1437a4110` (`0x1437a4164`), a
      virtual slot of many classes (RAN `relxref.py`, `xref-1437a4110.txt`); who builds the info it
      passes was not read. Of the 82 `call [reg +
      0x1b0]` and 2 `jmp [reg + 0x1b0]` sites (RAN `scan1b0.py`, a heuristic), the one read in the
