@@ -40,6 +40,12 @@ only shows where this server opens from zeros and that each update left moves th
 The story comparison of that opening is not excluded and fails (ours walk 436739, recorded 436733 to
 436736).
 
+Update (10 December 2026): rounds 28 and 29 traced what created that earlier tracker: only a received
+sighting call creates one, so another connection's sighting did (INFERRED: another connected player's
+client). A decision was made (option (b)) to compare that opening with the official solo opening,
+walks 436738..436739; ours is 436739. See `pursuit-opening-solo-official.md`. It does not change this
+proposal's evidence: MRO ep3 stays withdrawn as evidence of left-over memory.
+
 Proposed scenario [CONSTRUCTED: the choice of zeros]:
 
     Scenario: A newly watched racer's speed watch starts rested

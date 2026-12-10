@@ -68,11 +68,22 @@
 //! mode's deletion, deleted 590.095 with no mode; 871.810 -> plb 4134 at
 //! 871.992, deleted 876.492. Plb and mode creations: E1026 8/4, Manu 10/8,
 //! MRO 7/6, outlaw-drag 3/2. (Cop 2560's reports at 695.8-699.3 name
-//! participant 108, not the human.) So the sighting report precedes most
-//! creations but is not the whole trigger: 298.892 has none, and 175.690
-//! has no plb-only stage (a trigger in the series' first report). A
-//! pursuit started without a client report (the host's own cop vision) is
-//! NOT MODELLED.
+//! participant 108, not the human.) So the recording client's sighting
+//! report precedes most creations but not all: 298.892 has none in its
+//! flow, and 175.690 has no plb-only stage (a trigger in the series' first
+//! report). The official server has no cop vision of its own: it creates a
+//! racer's tracker only on a received sighting call, from any connection
+//! (TRACED: the handler 0x14462c2e0 has one reference, its registration in
+//! the tracker's call table, reads nothing about the sending connection,
+//! and the host never sends itself the call; the dedicated host holds no
+//! player slot and runs no client realm, INFERRED for EA's own binary). A
+//! creation before the recording client's report (MRO plb 5416) came from
+//! another connected player's client (INFERRED by elimination), which a
+//! one-connection recording does not hold; E1026 plb 1686 (298.892) has not
+//! had that check. Sources: cache/scratch/post-prologue/r28/sighting/
+//! DECISION.md and r29/DECISION.md, server
+//! specs/proposals/pursuit-opening-solo-official.md. This server does the
+//! same: sightings come only from client reports, from any player.
 //!
 //! The cops' goals follow the official lists ([`goal_steps`],
 //! [`nfs_world::replication::players::ai::PoliceGoals`]): the creation's

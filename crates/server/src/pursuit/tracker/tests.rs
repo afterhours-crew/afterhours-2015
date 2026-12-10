@@ -412,11 +412,17 @@ fn tt020_ep4_opens_on_speeding_only_from_six_updates_left_in_the_querys_memory()
 }
 
 /// The Outlaw 02 roadblock pursuit (MRO ep3, mode 5418): Speeding, the
-/// official mode start between walks 436733 and 436736. On the
+/// recorded official mode start between walks 436733 and 436736. On the
 /// CONSTRUCTED walks above the racer is on the road above 70 mph from walk
 /// 436732, where this server creates the plb (the recorded sighting's
 /// delivery), so a query that starts on zeros raises Speeding on walk
-/// 436739, three walks after the interval. What this shows and no more:
+/// 436739, three walks after the recorded interval. Since the decision of
+/// 10 December 2026 (option (b), cache/scratch/post-prologue/r29/
+/// DECISION.md; specs/proposals/pursuit-opening-solo-official.md) the
+/// story case compares this opening with the official solo opening,
+/// 436738..436739 (S + 7 for the recorded sighting, S = 436731 or 436732):
+/// the recorded interval needed another connected player's earlier
+/// sighting, which no recording holds. What this shows and no more:
 /// counted updates left in the speeding duration move the opening one walk
 /// each, three to six of them into the interval, and an immediate check
 /// opens on walk 436732. That is arithmetically the same as a query that
@@ -424,11 +430,13 @@ fn tt020_ep4_opens_on_speeding_only_from_six_updates_left_in_the_querys_memory()
 /// the official opening depends on the query's unwritten memory (review
 /// defect D1, 2026-12-08): the official logic 5416 is published at
 /// 2461.769 s (about walk 436730), before the host acknowledged the
-/// recorded sighting, and PursuitInfo 5417 eight updates later. Two
-/// traces are OPEN: what creates the racer's tracker and logic other than
-/// the client's sighting report, and whether the transform the query reads
-/// (0x1446a0bc8) advances between movement samples. The opening walk is
-/// compared and differs until they are done.
+/// recorded sighting, and PursuitInfo 5417 eight updates later. What
+/// created that earlier tracker is settled as far as the image goes
+/// (rounds 28 and 29): only a received sighting call creates one, so
+/// another connection's sighting did (INFERRED: another player's client).
+/// Whether the transform the query reads (0x1446a0bc8) advances between
+/// movement samples stays OPEN; it does not move the solo opening, because
+/// the host holds revision 436702 (on the road) before walk 436731.
 // Spec: PUR-OFF-SPD-002 (partly: the rested query's eighth update on recorded speeds; the other rows start the query on handed-in memory, which no scenario describes)
 #[test]
 fn mro_ep3_from_zeros_opens_three_walks_late_and_each_update_left_moves_it_one_walk() {
@@ -492,9 +500,13 @@ fn recorded_mph(velocity: [f32; 3]) -> f32 {
 /// reports `[7564, 108]` while cop 7564's poses come from the host, rows
 /// 117281 and 117288). The client's side was traced from the cop dispatch
 /// manager's call into the client tracker (0x14426bfc0 to 0x14426bdb0) and
-/// its ray cast 0x144268f90, not to what raises that call; that the host
-/// never makes the sighting call itself is INFERRED from the handler's
-/// single reference.
+/// its ray cast 0x144268f90; round 29 traced what raises that call, the
+/// client rule LookForLawbreakersBehaviour 0x14427d170, which tests neither
+/// the local player nor the connection. That the host never makes the
+/// sighting call itself is TRACED since round 28 (its send paths hand
+/// messages only to connections, 0x1439d13b0 and 0x14411d5d0, and no
+/// branch enters the handler from outside): cache/scratch/post-prologue/
+/// r28/sighting/DECISION.md and r29/DECISION.md.
 ///
 /// The road (RECORDED poses, the installed network's distances): revision
 /// 436700 is 10.406 m from the lane, past the 10 m limit; revision 436702
@@ -508,7 +520,11 @@ fn recorded_mph(velocity: [f32; 3]) -> f32 {
 ///
 /// The official mode's first record (row 127205, walk 436739) is 0.101292 s
 /// old, three walks: the pursuit opened on walk 436736, the last walk of
-/// the compared interval 436733..436736.
+/// the recorded interval 436733..436736. Since the decision of 10 December
+/// 2026 (option (b), cache/scratch/post-prologue/r29/DECISION.md) the story
+/// case compares the official solo opening 436738..436739 instead (the
+/// recorded sighting on walk 436731 or 436732, plus seven); this test keeps
+/// showing how the recorded interval arises from an earlier sighting.
 ///
 /// What this test shows with the server's own tracker, started on zeros: a
 /// sighting on walk 436728 or 436729 (CONSTRUCTED: the walk of the call no
