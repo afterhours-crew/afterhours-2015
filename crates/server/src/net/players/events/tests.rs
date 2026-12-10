@@ -11,6 +11,7 @@ use std::sync::Arc;
 mod ai;
 pub(in crate::net::players) use ai::running_race;
 mod availability;
+mod bust_pass;
 mod catalog;
 mod departures;
 mod finish_bank;

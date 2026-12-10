@@ -95,7 +95,8 @@ fn a_busted_racers_mode_deletion_ends_the_event_it_races_in() {
 /// second event pass for a pending bust the event takes the bust only in
 /// the next tick, after this tick's output has gone. The race is
 /// constructed (`running_race`); which logics go is the installed test's
-/// (`busted_in_event`).
+/// (`busted_in_event`). The second pass takes only the bust: the tick runs
+/// one full event step, and so does the next tick, which has no bust.
 #[test]
 fn the_world_loop_ends_a_busted_racers_event_in_the_tick_of_the_mode_deletion() {
     use crate::net::players::events::tests::running_race;
@@ -163,11 +164,19 @@ fn the_world_loop_ends_a_busted_racers_event_in_the_tick_of_the_mode_deletion() 
         std::time::Duration::from_millis(50),
         std::time::Instant::now(),
     );
+    let passes = listener.full_event_passes;
     assert!(
         crate::net::world_ticks(&mut listener, &mut host, &mut timing, deletion, 1).is_ok(),
         "the world loop's tick runs"
     );
     assert_eq!(listener.world_tick, Some(deletion), "exactly one tick ran");
+    // The tick's second event pass takes the bust alone, not the whole
+    // event step again (`advance_event_busts`).
+    assert_eq!(
+        listener.full_event_passes,
+        passes + 1,
+        "one full event step in the tick of the bust"
+    );
     assert!(listener.pursuit.session.is_none(), "busted mode deleted");
     assert!(busts(&listener).is_empty(), "the bust taken in its tick");
     assert!(
@@ -205,6 +214,22 @@ fn the_world_loop_ends_a_busted_racers_event_in_the_tick_of_the_mode_deletion() 
         gone.iter().all(|g| queued.contains(g)),
         "every deletion of the tick is in its output: {gone:?} of {queued:?}"
     );
+    // The next tick, with no bust pending: one full event step, no second.
+    let passes = listener.full_event_passes;
+    assert!(
+        crate::net::world_ticks(&mut listener, &mut host, &mut timing, deletion + 50, 1).is_ok(),
+        "the next tick runs"
+    );
+    assert_eq!(
+        listener.world_tick,
+        Some(deletion + 50),
+        "exactly one tick ran"
+    );
+    assert_eq!(
+        listener.full_event_passes,
+        passes + 1,
+        "one full event step in a tick without a bust"
+    );
 }
 
 /// A bust in free roam passes nothing to the events.
@@ -214,4 +239,72 @@ fn a_free_roam_bust_passes_nothing_to_the_events() {
     assert!(!listener.event_state.racing_in_event(pursued));
     to_mode_deletion(&mut listener, busted);
     assert!(busts(&listener).is_empty());
+}
+
+fn unclaimed() -> Input {
+    // A client call no event claims: the full event step takes it from the
+    // queue and drops it.
+    Input::Rpc(vec![0], 1)
+}
+
+fn queued_calls(listener: &PlayerListener) -> usize {
+    listener
+        .event_state
+        .inputs
+        .iter()
+        .filter(|i| matches!(i, Input::Rpc(..)))
+        .count()
+}
+
+fn output_len(listener: &PlayerListener) -> (usize, usize, usize) {
+    (
+        listener.outbound.sections.len(),
+        listener.outbound.entries.len(),
+        listener.outbound.rpcs.len(),
+    )
+}
+
+/// The world loop's second event pass in a tick (`advance_event_busts`,
+/// after the pursuit pass) runs nothing of the event step without a pending
+/// bust: no input taken, no output, the race untouched. The same state
+/// under the full event step (`advance_events`, the tick's first pass) takes
+/// the queued call, so a second pass that ran the whole step would too.
+#[test]
+fn the_second_event_pass_runs_nothing_without_a_pending_bust() {
+    use crate::net::players::events::tests::running_race;
+
+    let (mut listener, racer, _) = running_race(false, false);
+    listener.event_state.inputs.push_back(unclaimed());
+    let output = output_len(&listener);
+    listener.advance_event_busts(3_300).unwrap();
+    assert_eq!(queued_calls(&listener), 1, "the client call stays queued");
+    assert_eq!(output_len(&listener), output, "no output");
+    assert!(listener.event_state.racing_in_event(racer));
+    listener.advance_events(3_300).unwrap();
+    assert_eq!(
+        queued_calls(&listener),
+        0,
+        "the full event step takes the queued call"
+    );
+}
+
+/// With a pending bust the second event pass takes the bust, and only it:
+/// another queued input waits for the next tick's full pass.
+#[test]
+fn the_second_event_pass_takes_only_the_bust() {
+    use crate::net::players::events::tests::running_race;
+
+    let (mut listener, racer, _) = running_race(false, false);
+    listener.event_state.inputs.push_back(unclaimed());
+    listener
+        .event_state
+        .inputs
+        .push_back(Input::Busted { participant: racer });
+    listener.advance_event_busts(3_300).unwrap();
+    assert!(busts(&listener).is_empty(), "the bust taken");
+    assert!(
+        !listener.event_state.racing_in_event(racer),
+        "the busted racer's event has ended"
+    );
+    assert_eq!(queued_calls(&listener), 1, "the client call stays queued");
 }

@@ -1145,7 +1145,7 @@ fn world_ticks(
         }
         timing.record(loop_timing::Stage::Scoring, Instant::now());
         listener.replication_origin_ms = host.application().and_then(|a| a.origin_ms());
-        events_pass(listener, tick, connection)?;
+        events_pass(listener, tick, connection, false)?;
         timing.record(loop_timing::Stage::Events, Instant::now());
         if let Err(error) = listener.advance_pursuit(tick) {
             warn!(
@@ -1159,10 +1159,10 @@ fn world_ticks(
         // mode's deletion: the official host deletes the escape mode and the
         // event's in-game, restart and leave logics in one row (OBSERVED
         // mro-easy row 31583, 621.348 s). The pursuit pass queues the bust
-        // after this tick's event pass, so the event pass runs again for it.
-        if listener.event_bust_pending() {
-            events_pass(listener, tick, connection)?;
-        }
+        // after this tick's event pass, so a second event pass takes it, and
+        // only it (`advance_event_busts`: nothing else of the event step runs
+        // twice in a tick; nothing at all without a pending bust).
+        events_pass(listener, tick, connection, true)?;
         // After the event step: a mode it created is observed in this tick.
         if let Err(error) = listener.advance_presence(tick) {
             warn!(
@@ -1176,15 +1176,22 @@ fn world_ticks(
     Ok(())
 }
 
-/// The tick's event step (`advance_events`). A first fault stages event
-/// teardown while retaining delegation; if teardown itself fails, dropping
-/// this session owns all cleanup.
+/// The tick's event step (`advance_events`), or with `busts` only the busts
+/// the pursuit pass queued after it (`advance_event_busts`). A first fault
+/// stages event teardown while retaining delegation; if teardown itself
+/// fails, dropping this session owns all cleanup.
 fn events_pass(
     listener: &mut players::PlayerListener,
     tick: u64,
     connection: u32,
+    busts: bool,
 ) -> Result<(), WorldEnd> {
-    if let Err(error) = listener.advance_events(tick) {
+    let result = if busts {
+        listener.advance_event_busts(tick)
+    } else {
+        listener.advance_events(tick)
+    };
+    if let Err(error) = result {
         if !listener.disable_events() {
             warn!(
                 connection,
