@@ -3111,6 +3111,9 @@ impl PlayerListener {
                 // depart. Primary removal belongs to AI final-state adoption;
                 // the human remains a member until its leave request.
                 if !race.reporting_started {
+                    // A time trial's result row replaces its results set
+                    // logic (`finish::result_set`).
+                    finish::result_set(content, players, race, participant, out)?;
                     out.rpcs.push(HostRpc::GameMode(content.field_call(
                         players.objects(),
                         game_mode,

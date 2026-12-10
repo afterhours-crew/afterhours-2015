@@ -39,6 +39,60 @@ pub(super) fn order_final_standings(out: &mut Out) -> Result<(), replication::Er
     Ok(())
 }
 
+/// A time trial's result row replaces its results set logic: in the frame
+/// that takes the participant from the outro to its result reporting and
+/// final states the host creates the mode's third
+/// `addsetparticipantnoevent` and deletes the results frame's set logic,
+/// awards logic and result analysis logic; the new set logic goes with the
+/// game mode.
+///
+/// OBSERVED, official mro-easy (world seconds; proposal
+/// `specs/proposals/time-trial-end-rows-against-the-official-runs.md`):
+/// time_trial_020_nar, mode 6766: 7421 created at 3041.280 in the row of
+/// s64 m1, s24 m0, s24 m1, s5 m0 and s0 m1, with 7392 (the finish row's set
+/// logic), 7393 (awards) and 7394 (result analysis) deleted in that row;
+/// 7421 deleted with the mode at 3041.482. time_trial_027_nar, mode 3640:
+/// 4445 created at 801.651 in the row of the same five calls, 4331, 4332
+/// and 4333 deleted there. READ, installed content: every time trial's
+/// game mode authors three spawners of this logic (sub-ID 7, channels 79,
+/// 80 and 81 in time_trial_027_nar); the first is the race's
+/// (`event_countdown_frame`), the second the results frame's
+/// (`event_finish_presentation`). INFERRED: the third spawner is the one
+/// this row uses (the creation record does not name its spawner). A mode
+/// that authors no third spawner keeps its results logics to the
+/// departure. NOT BUILT: with an opponent still in the world the official
+/// set logic outlives the mode and goes with the opponent (3166 at
+/// 624.946); a quit creates one in its exit row (6606 at 2850.279).
+pub(super) fn result_set(
+    content: &event_logic::Content,
+    players: &mut Players,
+    race: &mut Race,
+    participant: u16,
+    out: &mut Out,
+) -> Result<(), replication::Error> {
+    if content.family() != event_logic::Family::TimeTrial {
+        return Ok(());
+    }
+    let Ok(layout) = content.logic(Owner::GameMode, names::ADD_SET, 2) else {
+        return Ok(());
+    };
+    let creation =
+        content.game_mode_logic(layout, players.objects(), participant, race.game_mode, None)?;
+    let record = players
+        .spawn_entities(vec![creation], content.creation_content())?
+        .remove(0);
+    let mut gone = Vec::new();
+    for logic in [Logic::AddSet(1), Logic::Outro, Logic::Awards] {
+        gone.extend(race.logics.remove(&logic));
+    }
+    gone.retain(|g| players.objects().get(*g).is_some());
+    players.remove_entities(&gone)?;
+    race.logics.insert(Logic::AddSet(2), record.id);
+    out.records.push(record);
+    out.deleted.extend(gone);
+    Ok(())
+}
+
 impl PlayerListener {
     /// Finish rank, clock and rewards commit at the crossing. Only presentation
     /// waits when crash recovery already owns this participant's sequence. This
