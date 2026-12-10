@@ -162,8 +162,16 @@ telemetry seconds, about 19 s ahead of world time in that capture).
   file, 2,700 ms or later). Changed inputs: every installed timer (the plain delays of build01,
   carstorage01, crew01, outlaw01, outlaw02, dragrace01, style01, hotrods01, speed01 and
   speedlists01, outlaw01's gated delay and dragrace01's level-gated `ThreadStartDelay`) whose
-  expiry falls while Items notifications are queued; the story cases run in round 25 are listed
-  in the lane report.
+  expiry falls while Items notifications are queued. RAN in round 25 (lane thread run1, server
+  304b7b76, 22 story cases, all pass): won-rep-level-5 to 9, won-crew-01-fmv,
+  won-crew-01-highrep, won-speed-01-fmv01, rep-level-8-drag-002 and rep-level-8-touge-017 are
+  equal on every digest to the round-24 regression's runs (groups g6, g7, g8); won-rep-level-10
+  changes in its decode, world flow and save (its `ThreadStartDelay` completion leaves earlier);
+  won-rep-level-11 and 12 and rep-level-10-drift-trial-025 and rep-level-12-circuit-015 change
+  only in the save they inherit from it; won-travis-advice, won-travis-level-9-quiet,
+  won-crew-01-stage, rep-level-9-time-trial-032, rep-level-10-time-trial-020,
+  rep-level-11-sprint-035 and rep-level-12-sprint-030 pass but were not digest-compared (no
+  complete earlier output on this head).
 - The official Items files of the other crossings of that capture (same method, all frames
   decoded there): L7 (level call 524.928 s, row 25558): one file, Start 525.027 s, block 525.228 s,
   Finish 525.427 s; L8 (level call 856.134 s, row 43180): three files, Starts 856.033, 856.432 and
