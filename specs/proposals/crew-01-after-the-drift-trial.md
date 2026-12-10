@@ -220,7 +220,9 @@ here. The first row named for ours is the one holding the chapter-logic calls.
   trial completes only at the win (telemetry 804 s). Proposal STY-OBJ-004 states the rule. No story
   case drives a pursuit inside time_trial_027_nar: the replay anchors in-event pursuit episodes only
   to sprint_race_007 and time_trial_020_nar, holds no client patrol requests or official crossings
-  for time_trial_027_nar, and has no event exit by a bust (lane G). What the server does with an
+  for time_trial_027_nar, and its race driver has no exit on a bust. The server ends the event of a
+  busted racer through the leave path with no result (proposal `bust-inside-an-event.md`, tested
+  on the installed time trial in `events::tests::installed::busted_in_event`). What the server does with an
   event that reports no result is pinned by story case `won-time-trial-027-nar-left` (the client
   leaves after its first checkpoint): the objective stays active, no delay starts and no message is
   added.
