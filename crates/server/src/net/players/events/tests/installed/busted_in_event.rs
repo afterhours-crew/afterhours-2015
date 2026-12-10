@@ -172,3 +172,115 @@ fn a_bust_outside_an_event_changes_no_event() {
         "{id}: no race"
     );
 }
+
+/// The same bust through the world tick's second event pass
+/// (`advance_event_busts`, the call `net::world_ticks` makes after the
+/// pursuit pass) on the installed `time_trial_027_nar`: in the tick's first,
+/// full pass nothing is pending; the pursuit pass then queues the bust and
+/// the second pass takes it, so the event's logics go in that tick's output
+/// and the next step carries the leave calls (the server rule a bust drops
+/// the racer's m3, as above). Every GameMode call of the bust tick is
+/// printed (`--nocapture`) for the proposal's comparison with official row
+/// 31583 (mro-easy 621.348 s).
+#[test]
+fn a_bust_taken_by_the_second_event_pass_on_the_installed_time_trial() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let crew01 = crate::messages::chapters::crew01::CHAPTER;
+    let &(id, objective) = crew01
+        .story_events
+        .iter()
+        .find(|(event, _)| event.ends_with("/time_trial_027_nar"))
+        .expect("crew01 prepares time_trial_027_nar");
+    assert_eq!(objective, TIME_TRIAL);
+    let story = installed_story(&mut installed);
+    let prepared = installed.prepare(&[id]);
+    assert!(prepared.refused().is_empty(), "{:?}", prepared.refused());
+    let sprint = installed.prepare(&["gameplay/gamemodes/sprint_race_007"]);
+    let world = world(&mut installed, &sprint);
+    let content = prepared.contents().next().unwrap().clone();
+    let save = Save::new(&story, &enabling(&story, TIME_TRIAL), &[], 0);
+    let (mut h, mut run, mut now, _, _) = drive_to_intro_end(&world, Arc::new(content));
+    h.listener.progression = Some(story.clone());
+    h.listener.persistent = Some(save.loaded());
+    step(&mut h, vec![], &mut run, &mut now);
+    let Some((Sequence::Countdown, countdown, _)) = h.race().sequence else {
+        panic!("{id}: countdown")
+    };
+    let input = h.completed(countdown);
+    step(&mut h, vec![input], &mut run, &mut now);
+    let start = h.race().start.unwrap();
+    let crossed = crossing(&h, 0, start + 5.);
+    now = ((start + 5.) * 1000.) as u64;
+    step(&mut h, vec![crossed], &mut run, &mut now);
+    assert!(h.listener.event_state.racing_in_event(h.participant));
+    let logics: Vec<u16> = h.race().logics.values().copied().collect();
+    let gm = h.race().game_mode;
+    // The tick: its full pass with nothing pending, then the bust the
+    // pursuit pass queues, taken by the second pass in the same tick.
+    let first = step(&mut h, vec![], &mut run, &mut now);
+    assert!(
+        !first.deleted().iter().any(|d| logics.contains(d)),
+        "{id}: nothing of the event goes before the bust"
+    );
+    assert_eq!(
+        h.race().exit,
+        None,
+        "{id}: still racing after the first pass"
+    );
+    h.listener.event_state.inputs.push_back(Input::Busted {
+        participant: h.participant,
+    });
+    assert!(h.listener.event_bust_pending());
+    h.listener.advance_event_busts(now).unwrap();
+    let bust = Delivered {
+        sections: h.listener.outbound.sections.drain(..).collect(),
+        rpcs: h.listener.outbound.rpcs.drain(..).collect(),
+        entries: h.listener.outbound.entries.drain(..).collect(),
+    };
+    assert!(!h.listener.event_bust_pending(), "{id}: the bust taken");
+    assert_eq!(h.race().exit, Some(Exit::Abandon), "{id}: left on the bust");
+    let deleted = bust.deleted();
+    assert!(
+        logics.iter().all(|l| deleted.contains(l)),
+        "{id}: the event logics go in the bust tick: {logics:?} against {deleted:?}"
+    );
+    let game_mode_calls = |d: &Delivered| -> Vec<(u16, u32, Option<u16>)> {
+        d.rpcs
+            .iter()
+            .chain(d.entries.iter().flat_map(|(_, before)| before))
+            .filter_map(|r| match r {
+                HostRpc::GameMode(c) if c.target == gm => Some((c.selector, c.method, c.reference)),
+                _ => None,
+            })
+            .collect()
+    };
+    eprintln!(
+        "{id}: bust tick: game-mode calls {:?}; deleted {deleted:?}; created {:?}; other rpcs {}",
+        game_mode_calls(&bust),
+        bust.created(),
+        bust.rpcs.len() + bust.entries.iter().map(|e| e.1.len()).sum::<usize>()
+    );
+    let leave = step(&mut h, vec![], &mut run, &mut now);
+    let p = Some(h.participant);
+    assert_eq!(
+        game_mode_calls(&leave)
+            .into_iter()
+            .filter(|c| c.2 == p || c.2.is_none())
+            .collect::<Vec<_>>(),
+        [(49, 0, p), (7, 1, p), (5, 0, p), (0, 1, None)],
+        "{id}: the leave calls by the server rule a bust drops the racer's m3"
+    );
+    let left = h.leave();
+    step(&mut h, vec![left], &mut run, &mut now);
+    assert!(
+        h.listener.story_pending.is_empty(),
+        "{id}: no result reaches the story"
+    );
+    assert_eq!(
+        objective_states(&story, &save.loaded(), &[TIME_TRIAL]),
+        [(TIME_TRIAL, true, false)],
+        "{id}: Obj02 Time trial stays active"
+    );
+}

@@ -113,7 +113,11 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   blueprint 2246; created at 511.347 and 511.449, decoded excerpt lines 503, 504 and 522). Ours
   deletes the same three in the bust tick (`Logic::AddSet(0)`, `Logic::DrivingStyle`,
   `Logic::ResultTracking`; RAN, the round-25b review's probe on the installed
-  `time_trial_027_nar`: records 224, 226 and 225).
+  `time_trial_027_nar`: records 224, 226 and 225; RAN again in round 26b through the world
+  tick's second pass, `advance_event_busts`, in
+  `a_bust_taken_by_the_second_event_pass_on_the_installed_time_trial` with `--nocapture`: the bust
+  tick deletes 228, 229, 227, 216, 217, 218, 225, 224, 226 and 215, kit log
+  `lane-bust/kit-logs/test-115409.log`).
 - The addset logic: the official bust row 31583 deletes the old addsetparticipantnoevent 2298 AND
   creates a new one, 3166 (blueprint 2246), in the same row; 3166 lives until 624.946. Ours
   deletes its `Logic::AddSet(0)` and creates none; at a bust it creates the cooldown logic only.
@@ -147,7 +151,12 @@ and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572
   host-forwarded m1 calls on 326 to 334 with refs [.., 377]. What ours does with a FINISHED AI at a bust is not built or checked. In our
   constructed drive, where the AI is still racing, the bust tick sends GameMode calls on the AI:
   s7 m1, s5 m0, s0 m3, s5 m1, s0 m4, and gives it a WanderGoal (RAN, the round-25b review's probe
-  on the installed `time_trial_027_nar`); no capture shows a bust with an AI still racing.
+  on the installed `time_trial_027_nar`; the same five calls on the AI's participant 206, in this
+  order, RAN again in round 26b through `advance_event_busts`, kit log
+  `lane-bust/kit-logs/test-115409.log`); no capture shows a bust with an AI still racing. The
+  constructed `running_race(true, false)` sends nine other calls on each AI (above): which calls
+  a bust gives a still-racing AI differs between the two drives (INFERRED: with the event's
+  content); both are server rules, no official row shows either.
 - The official leave row 31594 (621.551) also carries, between GM s7 m1 and s5 m0 on 2246, six
   69-bit host calls on sublevel 186: s58, s66, s67, s65, s63 and s64, each m0 with refs [186,
   377]; before the GM calls, s21 m1 on 334 and s9 m1 and s21 m1 on 335 (refs with 377); after
