@@ -122,7 +122,16 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
    component's `0x143ae6540` (`0x1437ca9fd`, `0x1437bd75c`, `0x1439a516d`, `0x1439aaabc`),
    ServerVehicleEntity's own slot 40 `0x14399c880` (slot 25, then slot 26, at `0x14399c904` and
    `0x14399c91c`) and the list walks at `0x14416a1fe`, `0x1441657ee` and `0x144162ece`
-   (`d0-sites-*.txt`, `d0-all.txt`). The caller of the vehicle entity's slot 26 is still NOT found.
+   (`d0-sites-*.txt`, `d0-all.txt`). A function-level filter (RAN `fstart.py`, `tagfns.py` and
+   `collectcls.py` over each site's function from its start to the site, `d0-fns.txt`, `d0-tags.txt`)
+   finds none of the 394 functions naming ServerRaceVehicleEntity's or ServerVehicleEntity's class
+   info, the pass runner `0x1437b2260`, the simulation tick `0x14391dd40` or the physics update
+   `0x143af10e0`; 13 sites call `+0xd0` on entities gathered by the collector `0x143760690` by data
+   class (`collect-classes.txt`: Cinebot controller,
+   ComponentProxy, RaceVehicleEntityProxy, RaceVehicleAirRam, PersistentData, VehicleWeaponEntityProxy,
+   WaypointsPresentationDataProvider and VehicleFilter data); whether RaceVehicleEntityProxyData
+   creates or reaches the race vehicle entity was not checked. The start of a function is a heuristic
+   (int3 padding). The caller of the vehicle entity's slot 26 is still NOT found.
 2. **Bit 22 of the entity's `+0x18` (TRACED sites, INFERRED value).** The one setter that names it,
    `0x1437a8150`, sets it with `dl = 1` (`0x1437a8157`) or clears it with `dl = 0` (`0x1437a8167`)
    and tail-calls `+0xf8`. Its callers (`xref-bit22.txt`, `fstart-bit22.txt`) are the init (slot
@@ -219,15 +228,21 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      skips a body whose `+0x20` returns 0 (`0x1441c7392..0x1441c73ad`). For RigidBodyData `+0x20` is `0x145431860`
      (`mov eax, [rcx + 0x18]`), the Realm field (PhysicsBodyData's Realm, EBX offset 12; INFERRED
      mapping), and `Realm_Client` is 0 (sdk-dump line 31451). That 1 is the server realm is INFERRED.
-     So the host creates object 3 only: a Dynamic RigidBody. One car was read, not every car, and
-     not the car of the MRO recording.
+     So the host creates object 3 only: a Dynamic RigidBody. The same holds in all 57 player-car
+     blueprints listed by the `racevehicle` name search (RAN, `r26b/cars-motiontypes.txt`, 57 of 57
+     lines: one RigidBodyData `Realm_ClientAndServer` Dynamic and one `Realm_Client` Keyframed each);
+     which car the MRO recording drove was not checked.
    - For a dynamic body the set's flag `0x4` test fails (INFERRED: hknp marks only keyframed
      motions so), so a movement sample places the chassis at once through `0x144a68a60` and leaves
      its velocity as it was. The keyframed route of item 5 is the client-realm body's, not the
      host's. Between samples the host's physics step moves the dynamic chassis by whatever velocity
      and forces the host's own simulation gives it; the sample's velocity, which the unpack writes
-     to the vehicle component's `+0x3a0` (`0x1441ca366`), was not found applied to the body (readers
-     at `0x1441c0400` and `0x1441c1870` not read).
+     to the vehicle component's `+0x3a0` (`0x1441ca366`), was not found applied to the body: its two
+     readers in `0x1441c0000..0x1441d0000` copy it into another state block (`0x1441c0400..0x1441c0452`)
+     or address it in a state reset (`0x1441c1870`), and neither calls a body setter. The physics
+     world also has a set with velocity, `0x143adbcb0` (body `+0x178`, RigidBody `0x143ad5050`), used
+     by ClientRaceVehicleComponent's slot 102 (`0x1441a9360`) and by slot 38 of DestructionPhysicsComponent and the breakable-model physics components
+     (`0x143ae9b70`); the host's unpack uses the set without velocity (`0x143adc1b0`).
 
 **What 2b settles and what it does not.** The slot index is fixed, so the lag question is only
 about schedules. On the host the chassis is a Dynamic RigidBody (item 6), so a movement sample is
