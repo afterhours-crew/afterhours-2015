@@ -120,7 +120,12 @@ three narrative rows, and is written here as a lead only (three samples, the fie
 nothing traced): in the same result row the narrative start volume's release names the driver
 with the 5-bit argument 11111 where the mode release follows (477.848 `s32 m1`; 860.487 `s4 m1`)
 and 00000 where it does not (2126.467 `s101 m1`). `s0 m7` is in both manu-easy runs and in
-neither mro-easy drift trial.
+neither mro-easy drift trial. RAN `cache/scratch/post-prologue/r32/drift/m3scan.py` over both
+whole decodes for the same lead in other families' completed narrative events: the release's
+argument is 00000 and there is no `s0 m3` at mro-easy 257.250 (touge), 801.651 and 3041.280
+(time trials) and manu-easy 666.287 (drift contest); it is 00000 and there is an `s0 m3` at
+mro-easy 1805.559 (touge 014, won). So 11111 goes with the release in 2 of 2 rows and 00000
+goes without it in 5 of 6, the exception being a touge.
 
 So "the release is sent while an opponent is still running" fits the first row and is contradicted
 by the second. The comment at lines 3415 to 3424 lists "no m3 once every AI has finished" among
