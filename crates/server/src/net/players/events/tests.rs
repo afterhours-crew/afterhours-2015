@@ -22,6 +22,7 @@ mod presence;
 mod recovery;
 mod reporting;
 mod restart;
+mod restart_roadblocks;
 mod touge;
 pub(in crate::net::players) use restart::enter_free_roam;
 mod restart_rest;
