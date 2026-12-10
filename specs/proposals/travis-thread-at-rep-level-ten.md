@@ -146,20 +146,31 @@ telemetry seconds, about 19 s ahead of world time in that capture).
   the capture with frame hex: the level-10 frames' Ghost sections stop at an unknown object, so
   the decoder never reaches their file records; the script finds each Items Start by its file
   name and each Items block by its record header, a method that finds exactly the decoded
-  Starts and blocks of the level-7, 8 and 9 windows and nothing else): the level-10 crossing sends nine
+  Starts and blocks of the level-7, 8 and 9 windows and nothing else; receipts
+  `lane-thread/l7-files.txt`, `l8-files.txt` (856,000 to 857,200 ms: Starts in rows 43174,
+  43194 and 43215, blocks in rows 43180, 43198 and 43220), `l9-files.txt` and `l10-files.txt`): the level-10 crossing sends nine
   Items files, one at a time, their Starts at 1,581.509, 1,581.837, 1,582.138, 1,582.438,
   1,582.739, 1,583.038, 1,583.349, 1,583.639 and 1,583.939 s (rows 78424, 78441, 78455, 78470,
   78486, 78500, 78514, 78527, 78542), each block about 100 ms after its Start. `ThreadStartDelay`'s
   completion s253 m2 leaves at 1,582.541 s in row 78476, the row of the fourth file's block, with
   five files still to start. So the official host completes the timer 960 ms after the level call
-  whatever Items files are still being sent. The server does the same: a timer Delay
-  completion (`Request::timer_completion`: `Complete` or `CompleteAndInvite` of a timed
-  objective) is taken while Items notifications are queued or in flight, and its commit, when it
-  carries no Items notification of its own, is announced at once (`net/items.rs`
-  `Exchanges::start`); every other story request still waits for them, as before. RAN: the
-  installed session tests `thread_past_items` (the completion is announced 1,000 ms after the
-  credit with six of nine files unsent; with either gate put back it is announced after the last
-  file, 2,700 ms or later). Changed inputs: every installed timer (the plain delays of build01,
+  whatever Items files are still being sent. The server does the same for that completion: a
+  timer Delay completion (`Request::timer_completion`: `Complete` or `CompleteAndInvite` of a
+  timed objective) is taken while Items notifications are queued or in flight, and its commit is
+  announced at once (`net/items.rs` `Exchanges::start`). Two scope choices are a SERVER RULE,
+  not official rows (the official rows show only level 10's `ThreadStartDelay` completion, which
+  carries no Items file): (a) only timer Delay completions pass the Items gate, and every other
+  story request still waits for the queued Items files, as before; nothing official shows that
+  other story requests wait; (b) a timer completion whose commit carries Items notifications of
+  its own is held until the Items files went out, as every other story commit is; nothing
+  official shows how such a commit behaves. Both, and the outbound barrier the timer path keeps
+  (an unpublished entry notification or section still holds it back, as `take_story` does), are
+  the server's choice of the narrowest change. RAN: the installed session tests
+  `thread_past_items` (the completion is announced 1,000 ms after the credit with six of nine
+  files unsent; with either gate put back it is announced after the last file, 2,700 ms or
+  later; a non-timer request waits for the files; a timer completion is not taken past an
+  unpublished entry or section; a timer commit carrying a constructed Items notification of its
+  own is held until the files went out, then announced). Changed inputs: every installed timer (the plain delays of build01,
   carstorage01, crew01, outlaw01, outlaw02, dragrace01, style01, hotrods01, speed01 and
   speedlists01, outlaw01's gated delay and dragrace01's level-gated `ThreadStartDelay`) whose
   expiry falls while Items notifications are queued. RAN in round 25 (lane thread run1, server
@@ -235,10 +246,10 @@ server 304b7b76, level call at 790.300 s; official rows 78470 and 78476, RAN
 
 | Official | Ours | Difference |
 | --- | --- | --- |
-| s252 m0 00000 on the progression object at 1,582.438 s (857 ms after the level call), in row 78470 with s1 m0 00000, s22 m0 00000 and the fourth Items file's Start | s252 m0 00000 on the progression object at 791.350 s (1,050 ms after the level call), position 0 of the completion's row | ours one row with the completion; officially 103 ms earlier, before the completion (the contradiction named in the evidence above; the Items evidence of round 25 does not settle it) |
+| s252 m0 00000 on the progression object at 1,582.438 s (857 ms after the level call), in row 78470 with s1 m0 00000, s22 m0 00000 and the fourth Items file's Start | s252 m0 00000 on the progression object at 791.350 s (1,050 ms after the level call), position 0 of the completion's row | ours one row with the completion; officially 103 ms earlier, before the completion (the contradiction named in the evidence above; the Items evidence of round 25 does not settle it). The case `won-travis-advice` asserts ours at 950..1,100 ms after the level call; the official 857 ms lies below that window and is not asserted (a named difference: the server activates `TravisIntroDelay` from the completion, as the installed graph does, so it cannot reach 857 ms) |
 | s253 m2 00000 on the progression object at 1,582.541 s, 960 ms after the level call, in row 78476 with the fourth Items file's block, other racers' s78 m0 (two), s46 m3 and s46 m4 | s253 m2 00000 on the progression object at 791.350 s, 1,050 ms after the level call, in its row with s252 m0, between the fourth Items file's Start (791.300 s) and block (791.400 s) | the delay: ours 1,050 ms, official 960 ms. Until round 25 ours was 3,150 ms (the completion waited behind the crossing's Items files; now it does not, as officially). The remaining 90 ms: ours leaves two world ticks after its 950 ms deadline (INFERRED: the worker's job and the announcement each take a pass of the world loop); the official row's other calls belong to the race's other racers, which ours finished earlier |
 | nine Items files: Starts 1,581.509, 1,581.837, 1,582.138, 1,582.438, 1,582.739, 1,583.038, 1,583.349, 1,583.639, 1,583.939 s; in block order the parts 5259d084, 84fd4d22, 9206d0c9, 1ccd712a, then the update of 4dbd4a82, then 53498416, 67c3a91c, 5d289bdd, 96345efa | nine Items files: Starts 790.300, 790.650, 791.000, 791.300, 791.650, 792.000, 792.350, 792.700, 793.050 s; in block order 5259d084, the update of 4dbd4a82, 5d289bdd, 67c3a91c, 84fd4d22, 1ccd712a, 9206d0c9, 96345efa, 53498416 | the count is equal. Different: the spacing (ours 350 ms, official about 300 ms), the first Start (ours in the level call's row, official 72 ms before it) and the order of the files (official neither the authored grant order nor ours; not traced, not built) |
-| within 100 ms: client s51 m2 at 1,582.450 s (103 bits, a SubLevel call of the race); at 1,582.639 s a SubLevel and a Vehicle creation with s8 m0 and s7 m2 on the race game mode | within 100 ms: no other call or file row (ghost state updates and empty rows only) | the race's other racers; not calls of this thread |
+| within 100 ms: client s51 m2 at 1,582.450 s (103 bits, a SubLevel call of the race); at 1,582.639 s a SubLevel and a Vehicle creation with s8 m0 and s7 m2 on the race game mode | within 100 ms: the fourth Items file's Start row at 791.300 s (50 ms before) and its block row at 791.400 s (50 ms after), as the row above says; no other call (ghost state updates and empty rows not listed; run1's decoded rows were deleted after the comparison, and its report.json queue observations agree: the files queue is non-empty at 791,300 and 791,350 ms) | ours, like the official completion, sits among the crossing's Items file rows (officially the fourth file's block is in the completion's own row, ours 50 ms after it); the official other calls are the race's other racers', not calls of this thread |
 
 The advice row (ours from lane travcases run3; in lane thread run1, round 25, the same three calls
 leave 2.1 s earlier, at 911.350 s, 120,000 ms after the earlier completion):
@@ -287,7 +298,9 @@ it) receives nothing.
 ## Live-run watch list
 
 1. At REP level 10: the thread-start completion after the level-up (ours 1.05 s, official 0.96 s;
-   before round 25 ours 3.15 s) and the 120 s timer starting with it; the level's nine Items files
+   before round 25 ours 3.15 s) and the 120 s timer starting with it (the intro delay's
+   activation: officially 0.857 s, in its own row before the completion; ours 1.05 s, in the
+   completion's row); the level's nine Items files
    in a different order from the official one (see the row comparison).
 2. 120 s later: Travis's advice in the same frame as the intro objective's activation and the
    intro delay's completion; the phone shows `dragracing_01_pho_advice_3`, unread, and reading it

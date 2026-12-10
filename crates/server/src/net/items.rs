@@ -1147,7 +1147,12 @@ pub(super) struct Exchanges {
     /// The held commit is a timer Delay completion that carried no Items
     /// notification of its own: it is announced while earlier Items
     /// notifications are still queued or in flight
-    /// ([`story::Request::timer_completion`]).
+    /// ([`story::Request::timer_completion`]). SERVER RULE, not an official
+    /// row: only timer completions, and only those without notifications of
+    /// their own, pass the Items gate (the official rows show only level
+    /// 10's `ThreadStartDelay` completion). Set with every story commit
+    /// (`completed`) and read only while that commit is held
+    /// (`story_delivery`), so it needs no reset at the announcement.
     story_past_items: bool,
     /// The first Items notification of an announced commit waits for the
     /// session to hold the commit's calls (`announce`): everything the
@@ -1245,7 +1250,6 @@ impl Exchanges {
                     // was announced (`announced_first`). The first one's
                     // file is queued behind the announcement's calls
                     // (`announce`); the others follow it one at a time.
-                    self.story_past_items = false;
                     if let Some((_, committed)) = self.story_delivery.take() {
                         if !committed.notifications.is_empty() {
                             self.announced = Some((listener.outbound.barrier(), now));

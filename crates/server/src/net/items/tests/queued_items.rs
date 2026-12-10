@@ -5,8 +5,9 @@
 //! Test access to a connection's Items notification queue for the session
 //! tests outside this module (`players/events/tests/installed/
 //! thread_past_items.rs`): an earlier credit's notifications are queued
-//! and go out one file at a time.
-use crate::net::items::Exchanges;
+//! and go out one file at a time; a story commit is handed to the
+//! connection as its account worker returns one.
+use crate::net::items::{Exchanges, story};
 use nfs_world::files::Completed;
 
 impl Exchanges {
@@ -29,5 +30,18 @@ impl Exchanges {
     /// Items notifications not yet sent: queued or on the request handler.
     pub(in crate::net) fn unsent_items_for_test(&self) -> usize {
         self.notifications.len() + self.pending.iter().flatten().count()
+    }
+    /// Hand the connection a story commit as its account worker returns
+    /// one (`completed` takes it next).
+    pub(in crate::net) fn deliver_story_for_test(
+        &mut self,
+        request: story::Request,
+        committed: story::Committed,
+    ) {
+        self.story.spawn(async move { (request, Ok(committed)) });
+    }
+    /// A committed story request is held, not yet announced.
+    pub(in crate::net) fn story_held_for_test(&self) -> bool {
+        self.story_delivery.is_some()
     }
 }

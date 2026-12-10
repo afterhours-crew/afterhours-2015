@@ -118,6 +118,19 @@ fn session(
 fn crossed(
     installed: &mut Installed,
 ) -> (Arc<crate::progression::Content>, PlayerListener, Exchanges) {
+    let (story, listener, exchanges, _) = crossed_with_profile(installed);
+    (story, listener, exchanges)
+}
+
+/// [`crossed`], with the save's account worker.
+fn crossed_with_profile(
+    installed: &mut Installed,
+) -> (
+    Arc<crate::progression::Content>,
+    PlayerListener,
+    Exchanges,
+    crate::net::items::Profile,
+) {
     let story = installed_story(installed);
     let ten =
         nfs_services::reputation::Thresholds::load(&installed.generated.reputation_thresholds)
@@ -130,7 +143,30 @@ fn crossed(
     let mut exchanges = Exchanges::new(Some(save.profile()), 7);
     exchanges.queue_items_for_test(FILES);
     assert_eq!(exchanges.unsent_items_for_test(), usize::from(FILES));
-    (story, listener, exchanges)
+    (story, listener, exchanges, save.profile())
+}
+
+/// Run the session's world ticks from the credit, without its Items
+/// exchanges, to `ThreadStartDelay`'s 1 s deadline: its expiry job is the
+/// only story request queued and the listener holds no unpublished entry
+/// or section.
+fn expire_thread_start_delay(listener: &mut PlayerListener) {
+    let credit = listener.world_ms;
+    let mut tick = credit;
+    while tick <= credit + 1_000 {
+        listener.world_ms = tick;
+        listener.advance_objective_timers(tick).unwrap();
+        tick += crate::net::players::traffic::WORLD_TICK_MS;
+    }
+    assert_eq!(listener.story_pending.len(), 1);
+    let request = listener.story_pending.front().unwrap();
+    assert!(request.timer_completion());
+    assert_eq!(
+        request.action.completed_objective(),
+        Some(THREAD_START_DELAY)
+    );
+    assert!(listener.outbound.entries.is_empty());
+    assert!(listener.outbound.sections.is_empty());
 }
 
 /// The installed `ThreadStartDelay`'s expiry job is a timer completion;
@@ -239,4 +275,77 @@ async fn a_story_request_without_a_timer_waits_for_the_items_files() {
     exchanges.start(&mut listener, 0, Timestamp(10));
     assert!(exchanges.working());
     assert!(listener.story_pending.is_empty());
+}
+
+/// A timer completion passes the queued Items files, not an entry
+/// notification or a section the listener has not published yet: those
+/// stay ordering barriers for it, as for every story request
+/// (`PlayerListener::take_story`). SERVER RULE (READ prologue/story.rs
+/// `take_timer_story`), not an official row. CONSTRUCTED: the empty entry
+/// and section.
+#[tokio::test]
+async fn a_timer_completion_waits_for_unpublished_entries_and_sections() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let (_, mut listener, mut exchanges) = crossed(&mut installed);
+    expire_thread_start_delay(&mut listener);
+    let now = listener.world_ms;
+    let section = crate::net::players::returning::empty_section();
+    listener.outbound.push_entry((section.clone(), Vec::new()));
+    exchanges.start(&mut listener, now, Timestamp(10));
+    assert!(!exchanges.working(), "taken past an unpublished entry");
+    assert_eq!(listener.story_pending.len(), 1);
+    listener.outbound.entries.clear();
+    listener.outbound.push_section(section);
+    exchanges.start(&mut listener, now, Timestamp(10));
+    assert!(!exchanges.working(), "taken past an unpublished section");
+    assert_eq!(listener.story_pending.len(), 1);
+    listener.outbound.sections.clear();
+    exchanges.start(&mut listener, now, Timestamp(10));
+    assert!(exchanges.working());
+    assert!(listener.story_pending.is_empty());
+    assert_eq!(exchanges.unsent_items_for_test(), usize::from(FILES));
+}
+
+/// A timer completion whose commit carries an Items notification of its
+/// own is held until the earlier Items files went out, as every other
+/// story commit is; then it is announced. SERVER RULE (READ net/items.rs
+/// `Exchanges::completed`), not an official row: the official level-10
+/// `ThreadStartDelay` completion carries no Items file. CONSTRUCTED: the
+/// commit's notification (the installed completion carries none).
+#[tokio::test]
+async fn a_timer_completion_with_items_of_its_own_waits_for_the_items_files() {
+    let Some(mut installed) = installed() else {
+        return;
+    };
+    let (story, mut listener, mut exchanges, profile) = crossed_with_profile(&mut installed);
+    expire_thread_start_delay(&mut listener);
+    let now = listener.world_ms;
+    let request = listener.story_pending.pop_front().unwrap();
+    let mut committed = profile
+        .story_for_test(&request, Timestamp(10))
+        .await
+        .unwrap();
+    assert!(committed.notifications.is_empty());
+    committed.notifications.push(vec![0xa5]);
+    exchanges.deliver_story_for_test(request, committed);
+    assert!(exchanges.completed(&mut listener).await);
+    while exchanges.unsent_items_for_test() > 0 {
+        exchanges.start(&mut listener, now, Timestamp(10));
+        assert!(
+            exchanges.story_held_for_test(),
+            "announced with {} Items files unsent",
+            exchanges.unsent_items_for_test()
+        );
+        exchanges.send_item_for_test();
+    }
+    exchanges.start(&mut listener, now, Timestamp(10));
+    assert!(!exchanges.story_held_for_test(), "never announced");
+    let states = objective_states(
+        &story,
+        listener.persistent.as_ref().unwrap(),
+        &[THREAD_START_DELAY],
+    );
+    assert_eq!(states[0], (THREAD_START_DELAY, false, true));
 }
