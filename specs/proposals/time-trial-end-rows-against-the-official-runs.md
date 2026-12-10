@@ -137,6 +137,11 @@ membership program: the REP level in 10 to 99 (integer range on `layer8_repscore
 index 36), united with `mission_outlaw_02_02_complete` less `prestigemode_active`. The narrative
 variant's pair (serializers 54 and 57) has the range 0 to 99.
 
+The scene's three pairs agree with that reading on both sides (INFERRED: serializers 54/57, 87/90
+and 112/115 are the wire selectors 52/55, 84/87 and 108/111, by their order in the scene): the
+official host sends all three pairs at 35.039; ours sends 52/55 and 108/111 (both ranges 0 to 99)
+when free roam is presented (70.150) and 84/87 only in the result row.
+
 So the pair turns on at REP level 10, or when Outlaw 02's time trial mission is completed. The
 official account is at level 20 (pair at 35.039 with the scene's two other pairs, no change at
 the result). Our case's account is at level 7 (READ its server.log: level 6 to 7 at the event's
