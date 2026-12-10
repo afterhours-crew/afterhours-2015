@@ -155,9 +155,25 @@ round-31 review that the first write-up had wrong:
   place: an ambient traffic car's deletion (wander goal, vehicle, actor, participant) now
   follows the time trial's countdown creation (1173.600 s then 1173.750 s; before 1173.700 s
   then 1174.000 s).
-- won-time-trial-020-nar: two calls fewer on `drivingstylescoringparticipantlogic` at the
-  result (selector 4 method 1 and method 2 at 228.300 s and method 1 again at 228.400 s
-  became one method 1 at 228.350 s). The cause is not established here.
+- won-time-trial-020-nar: two calls fewer on the free-roam
+  `drivingstylescoringparticipantlogic` created at the result (object 514, created 227.600 s).
+  OBSERVED, trial of 10 December (server `56722cea`): selector 9 method 1 at 227.650 s;
+  selector 4 method 1 and method 2 together in row 12771 (228.300 s); selector 4 method 1 again
+  at 228.400 s; selector 4 method 2 at 233.150 s. OBSERVED with the queueing change (round 31
+  review; again on server `1ad0a6e9`, rows 12721-13084): selector 9 method 1 at 227.650 s, one
+  selector 4 method 1 at 228.350 s, selector 4 method 2 at 233.150 s; every call 5 bits, 00000,
+  no reference. OBSERVED, official mro-easy, the logic created after time trial 020 (object
+  7422, row 158220, 3041.280 s): selector 4 method 1 in row 158268 (3042.179 s, 0.90 s after
+  the creation; ours 0.75 s), a Fire [57] on entity 12 in row 158509 (3046.780 s), selector 4
+  method 2 in row 158519 (3046.981 s, 5.70 s after the creation; ours 5.55 s); 5 bits, 00000,
+  no reference. The selector 4 calls now equal the official ones in number, method and
+  argument. OBSERVED in the trial's `server.log` (lines 10431-10486): the course's release entry
+  (`notifications=5 records=2`) was taken only when the 135 waiting calls had drained, nine
+  frames later, with every section produced meanwhile behind it; the doubled pair sits in the
+  two frames after that. Which rule of the scoring pass sends selector 4, and why the hold
+  doubled it, was not read in the code: the link is INFERRED from the timing. Still different
+  from the official rows: ours sends selector 9 method 1 right after the creation (the
+  official logic gets no selector 9 call in the row's window) and no Fire [57]. Open.
 
 ## The server's own bound
 
