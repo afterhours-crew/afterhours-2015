@@ -6,9 +6,12 @@
 //! the world loop's passes and a real session (the AI fixture of `ai`).
 //!
 //! The race's end releases its course's roadblocks (`release_route`, state
-//! 1 on the district's Cops scene) in the pass of the root's release, the
-//! pass that also queues the exit's volume memberships (126 calls in won-restart-007,
-//! fifteen a frame). OBSERVED, official E994 run 02: the client's leave is
+//! 1 on the district's Cops scene). Until round 31 that was in the pass of
+//! the root's release, the pass that also queues the exit's volume
+//! memberships (126 calls in won-restart-007, fifteen a frame); since round
+//! 32 the course is held until the relocation has left free roam, and the
+//! release follows the free-roam Leave, as the official host's does (row
+//! 7066). OBSERVED, official E994 run 02: the client's leave is
 //! row 7022 (137.698 s), the mode's deletion row 7025 (137.782 s, 84 ms
 //! later) in the middle of the memberships (rows 7021-7066), and the
 //! course's releases follow them (rows 7066 and 7070, 138.581 s and
@@ -20,6 +23,7 @@ use super::ai::{harness, race};
 use super::*;
 use crate::pursuit::roadblocks::{REMOVED, RESERVED};
 use nfs_world::game_mode::Arguments;
+use nfs_world::participants::{Call, Notification};
 
 mod with_output;
 
@@ -108,6 +112,8 @@ struct Produced {
     notified: Vec<u32>,
     /// Roadblock states queued in an entry of the pursuit pass.
     in_entries: Vec<u32>,
+    /// Every notification the pass queued, in production order.
+    queued: Vec<HostRpc>,
 }
 
 /// The fixture race, running, with the RoadblockManager hosted and the
@@ -172,6 +178,14 @@ fn pass(
             .skip(before[2])
             .flat_map(|(_, calls)| calls)
             .filter_map(|rpc| state_of(h, rpc))
+            .collect(),
+        queued: h
+            .listener
+            .outbound
+            .rpcs
+            .iter()
+            .skip(before[1])
+            .copied()
             .collect(),
     };
     if let Err(end) = crate::net::queue_owned(&mut h.listener, host, now, 1) {
@@ -251,10 +265,12 @@ fn a_restarted_modes_deletion_is_not_held_behind_its_courses_roadblock_release()
             }
         });
     }
-    assert_eq!(
-        (released.notified.as_slice(), released.in_entries.as_slice()),
-        (&[REMOVED][..], &[][..]),
-        "the course's release is a notification of the root's pass, never an entry"
+    // The root's release does not end the course (official E994 run 02: no
+    // roadblock state between the root's release, row 7021, and the mode's
+    // deletion, row 7025).
+    assert!(
+        released.notified.is_empty() && released.in_entries.is_empty(),
+        "no release in the root's pass: {released:?}"
     );
     assert!(
         host.rpc_progress().1 > BACKLOG - 2 * nfs_world::session::MAX_EAGER_NOTIFICATIONS,
@@ -281,6 +297,57 @@ fn a_restarted_modes_deletion_is_not_held_behind_its_courses_roadblock_release()
         host.rpc_progress().1 > BACKLOG - 3 * nfs_world::session::MAX_EAGER_NOTIFICATIONS,
         "it did not wait for the memberships: {:?}",
         host.rpc_progress()
+    );
+
+    // The relocation keeps the old mode's course until it has left free
+    // roam: the release is a notification, never an entry, of the pass that
+    // sends the free-roam Leave, and follows that Leave directly (official
+    // E994 run 02 row 7066: STARTUP selector 1 method 1 and Gameplay
+    // selector 45 method 4 with the participant, then the Cops scene's
+    // states, value 1).
+    let released = loop {
+        assert!(
+            h.listener.event_state.restarts[&h.participant]
+                .course
+                .is_some(),
+            "the course is held until free roam is left"
+        );
+        now += 50;
+        assert!(now < start + 10_000, "the relocation never left free roam");
+        let produced = pass(&mut h, &mut host, now, Some(vec![]), |_| {});
+        if !produced.queued.is_empty() || !produced.in_entries.is_empty() {
+            break produced;
+        }
+    };
+    assert_eq!(
+        (released.notified.as_slice(), released.in_entries.as_slice()),
+        (&[REMOVED][..], &[][..]),
+        "the course's release is a notification of the pass that leaves free roam, never an entry: {:?}",
+        released.queued
+    );
+    let at = released
+        .queued
+        .iter()
+        .position(|rpc| state_of(&h, rpc).is_some())
+        .unwrap();
+    assert!(
+        at > 0
+            && matches!(
+                released.queued[at - 1],
+                HostRpc::Participant(Notification {
+                    call: Call::Leave,
+                    participant,
+                    ..
+                }) if participant == h.participant
+            ),
+        "the release follows the free-roam Leave: {:?}",
+        released.queued
+    );
+    assert!(
+        h.listener.event_state.restarts[&h.participant]
+            .course
+            .is_none(),
+        "the course ended with the Leave"
     );
 }
 

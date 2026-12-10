@@ -8,7 +8,10 @@
 //! A pass with records, calls or deletions of its own queues them as
 //! entries. It is the site a story case takes: in the chain trial of
 //! 10 December the release pass of won-time-trial-020-nar carried a live
-//! pursuit's output (`server.log`: `notifications=5 records=2`). The
+//! pursuit's output (`server.log`: `notifications=5 records=2`). Here the
+//! release pass is the one in which a Restart's relocation leaves free
+//! roam (`State::roadblock_course`), and a police car placed after the
+//! choice triggers a pursuit in it. The
 //! course's calls are queued as notifications there too, before the pass's
 //! entries are produced.
 //!
@@ -75,9 +78,9 @@ fn a_release_in_a_pass_with_other_output_is_a_notification_produced_before_that_
         "the course's reservation"
     );
 
-    // The Restart is chosen. The event step of each pass runs here by hand,
-    // so that the pass of the root's release is known before its pursuit
-    // step runs.
+    // The Restart is chosen. The event step of the last passes runs here by
+    // hand, so that the pass that leaves free roam is known before its
+    // pursuit step runs.
     let mut now = start + 50;
     pass(
         &mut h,
@@ -87,21 +90,42 @@ fn a_release_in_a_pass_with_other_output_is_a_notification_produced_before_that_
         |_| {},
     );
     assert_eq!(h.race().exit, Some(Exit::Restart), "the Restart is chosen");
-    loop {
+    while !h.race().awaiting_leave {
         now += 50;
         assert!(now < start + 5_000, "the mode never asked for the leave");
+        let quiet = pass(&mut h, &mut host, now, Some(vec![]), |_| {});
+        assert!(
+            quiet.notified.is_empty() && quiet.in_entries.is_empty(),
+            "no release before the mode has ended: {quiet:?}"
+        );
+    }
+    // The client leaves the mode; the relocation holds the course until it
+    // has left free roam.
+    let leave = h.leave();
+    now += 50;
+    let quiet = pass(&mut h, &mut host, now, Some(vec![leave]), |_| {});
+    assert!(
+        quiet.notified.is_empty() && quiet.in_entries.is_empty(),
+        "no release in the pass of the leave: {quiet:?}"
+    );
+    loop {
+        now += 50;
+        assert!(now < start + 10_000, "the relocation never left free roam");
         h.listener.advance_events(now).unwrap();
-        if h.race().awaiting_leave {
+        if h.listener.event_state.restarts[&h.participant]
+            .course
+            .is_none()
+        {
             break;
         }
         let quiet = pass(&mut h, &mut host, now, None, |_| {});
         assert!(
             quiet.notified.is_empty() && quiet.in_entries.is_empty(),
-            "no release before the root's: {quiet:?}"
+            "no release before free roam is left: {quiet:?}"
         );
     }
 
-    // The pass of the root's release, with a pursuit trigger on the racer in
+    // The pass that leaves free roam, with a pursuit trigger on the racer in
     // it (a sighting and a CopSmash on its plb): the pursuit pass creates the
     // racer's pursuit ghosts and has output of its own.
     let cop = place_cop(&mut h, &traffic_content);
