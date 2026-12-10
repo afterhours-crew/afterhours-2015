@@ -46,7 +46,7 @@ host, and does the road query read it one walk behind the sample?
   entity's own update manager, which runs after the drift, physics, draft and burnout query
   managers and before the donut and road driving query managers (all priority 1, ordered by name
   hash). So the road query reads the chassis pose of its own tick: no read lag (the entity's realm
-  and its manager's name are INFERRED, section 2c item 4). Whether a keyframed motion keeps its velocity on a step with
+  bit is INFERRED, section 2c item 4). Whether a keyframed motion keeps its velocity on a step with
   no new sample (the hknp step) was NOT read.
 - That does not move won-outlaw-02-stage: its recorded sighting is delivered on walk 436732, and
   from that walk on every input is on the road above 70 mph, so the case opens on 436739 under any
@@ -496,9 +496,14 @@ unless labelled.
      returns true, registers the entity with the manager of that pass through `0x143916990` and the
      manager's slot 6 (`0x1439121aa..0x14391226b`; pass 1 at `0x1439121e1..0x143912204`). For
      ServerRaceVehicleEntity slots 36, 39 and 42 are `0x144c07e50` (`mov al, 1`) and slot 45 is
-     `0x143f2bc00` (`xor al, al`). The realm it passes is the caller's (`0x14391d490`, reached through
-     `0x14391d5e2`); that it is the server's realm, 1, the same as the road query manager's, is
-     INFERRED (not followed to the entity's own call).
+     `0x143f2bc00` (`xor al, al`). The entity's constructor `0x144167710` installs vtable
+     `0x14218d068` (`0x1441677d4..0x1441677db`) and ends with `0x14391d490(this, 1, 0)`
+     (`0x1441678e2..0x1441678ec`); `0x14391d490` stores that 1 as the entity's update state
+     (`[entity + 0x50]`, `0x14391d4b2`) and takes the realm it hands to `0x143912190` from bit 0 of
+     the entity's `+0x18` (`0x14391d4af..0x14391d4c2`, `0x14391d5d9..0x14391d5e2`; the path between
+     was not read instruction by instruction). That bit is the creation info's flag (section 2b item
+     2); that it is 1, the server's realm and the road query manager's, is INFERRED (an entity of the
+     other realm would not be updated by the server's simulation tick at all).
    - The vehicle component's record has bit 3 of `+8`: the entity's init calls `0x14391a7d0(this, 1)`
      (`0x14416955f`), which builds each component's pass mask from its slots 27 to 31 (`0x14391a730`:
      `+0xd8` is bit 0, `+0xe0` bit 1, `+0xe8` bit 2, `+0xf0` bit 3, `+0xf8` bit 4) and writes it into
@@ -521,9 +526,11 @@ unless labelled.
      physics (`0x14469ce3a`), draft (`0x144733eaa`), burnout (`0x144733d6a`) and donut
      (`0x144733e0a`) query managers are priority 1, realm 1, pass 1 too, hashes `0x04cdb211`,
      `0x0d895897`, `0x104cf719`, `0x648acf19` and `0xb3e62978`. The vehicle entity's manager is
-     priority 1; its name is INFERRED to be "ServerRaceVehicleEntity" (the class info `0x143023030`
-     is filled at run time; the string's only pointer is at `0x143022f88`, just before it), hash
-     `0x96256696`.
+     priority 1; its name is "ServerRaceVehicleEntity", hash `0x96256696`: the factory reads the
+     name as `[[type]]` with the type from the entity's slot 0 (`0x144168610`: class info
+     `0x143023030`), and the static initializer `0x1431a5a70` builds that class info with
+     `0x143022f88` as its first field (`0x1431a5a81..0x1431a5a8f` -> `0x1433f4d40` -> `0x1433c6170`,
+     `mov [rcx], rdx` at `0x1433c6177`), whose first qword is the string `0x14218bfc8`.
    - So pass 1 runs the drift, physics, draft and burnout queries, then the vehicle entity's update
      (the pull of this tick's chassis pose), then the donut and road driving queries.
 
@@ -557,7 +564,7 @@ unless labelled.
   between samples; if it runs only when a sample sets the bodies, it is held, and its place against
   pass 1 gives the lag. Round 27 (section 2c item 4): slot 41 runs in pass 1 of every simulation
   tick, from the vehicle entity's update manager, after the physics step and before the road query
-  (the entity's realm and its manager's name INFERRED, as named there).
+  (the entity's realm bit INFERRED, as named there).
 - **What the body command does.** Taking a car queues body command `0x203` and leaving it `0x302`
   (`0x1441c9d65`, `0x1441c9e1d` through `0x143adaaa0`). The reader is `0x143ad72f0`, the first call of
   the sync loop (`0x143ad6fbe`): the command's low byte sets bit 2 or 3 of the body's pending word
@@ -651,8 +658,8 @@ the frames' section walks (`lane-police/round16/*-transport-clocks.tsv`; Manu ex
   not shown by anything read. No rule can be built from this yet.
 - Round 27 (section 2c): the nibble is `0x10`, the chassis is keyframed after init, the unpack runs
   before the physics step, and the road query reads the pose pulled in its own tick after that step:
-  explanation A's 'no read lag' is now TRACED except the entity's realm and its manager's name
-  (INFERRED, section 2c item 4). Through the real path with a constructed sighting on walk 436728 or 436729, the road
+  explanation A's 'no read lag' is now TRACED except the entity's realm bit (INFERRED, section 2c
+  item 4). Through the real path with a constructed sighting on walk 436728 or 436729, the road
   query would first read revision 436702 on the walk whose receive step first holds it: 436729 or
   436730 (the capture cannot say, section 11.65 item 5), opening on 436736 or 436737 (the tracker
   test's own counts, `mro_ep3_a_sighting_before_the_recorded_one_opens_on_the_official_walk`). If a
@@ -680,7 +687,7 @@ here changes them. To let the case pass without a traced rule, a decision would 
    may supply the walk on which the host first read revision 436702 (436729, FITTED). The capture
    bounds when the host received or held revision 436702 to walk 436729 or 436730; a READ on walk
    436729 fits only a read with zero lag (explanation A), which round 27 traced for the road query
-   (section 2c items 4 and 5; the entity's realm and its manager's name INFERRED). Under the server's one-walk pose lag
+   (section 2c items 4 and 5; the entity's realm bit INFERRED). Under the server's one-walk pose lag
    a read on 436729 would need receipt on 436728, which the 75 ms acknowledgement floor excludes.
    The sighting alone gives 436738 under that lag; or
 2. the case stays failing, and the Mac chain's step 4 stays blocked by it. Round 27 read the four
