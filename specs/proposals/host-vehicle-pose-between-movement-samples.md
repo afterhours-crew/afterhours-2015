@@ -476,7 +476,13 @@ unless labelled.
      chosen at `0x143adc5c3..0x143adc5e2`); `0x144a5e720` calls `0x144a65490`, `0x144a99bf0` and
      `0x144aa1da0` (`0x144a5e7b2..0x144a5e7df`), not read. What the solve does to a flag-`0x4`
      motion's velocity, and so whether it is kept on a step with no new sample, was not identified;
-     that is the read still missing for item 5's last sentence.
+     that is the read still missing for item 5's last sentence. Where to read it: the solver's
+     integration runs under the Havok timers "TtSubIntegrate" and "TtSubIntegrateLast" (strings
+     `0x14247bc90`, `0x14247bca0`, loaded at `0x144f6139a` and `0x144f61402`), which call
+     `0x144f4bc70` (`0x144f613f1`) and `0x144f4c970` (`0x144f614b1`) (RAN `strref.py`,
+     `strref-solve.txt`, `subint.txt`); "TtPreSolve" is loaded at `0x144a654d2` in `0x144a65490`, the
+     first call of `0x144a5e720`, and "TtPostSolve" at `0x144a65747` in `0x144a65700` (function starts
+     by the int3-padding heuristic, `fstart.py`). None of these was read.
 
 4. **The root is pulled in pass 1 of every simulation tick, between two groups of queries (read
    i).**
