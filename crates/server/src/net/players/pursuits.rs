@@ -2866,6 +2866,29 @@ impl PlayerListener {
             }
             if session.finished() {
                 tracing::info!("pursuit ghosts deleted");
+                // A busted racer's event ends with the mode's deletion
+                // (OBSERVED mro-easy 621.348 s, `events::event_busted`).
+                let busted =
+                    session.pursuit().result().map(|r| r.outcome) == Some(pursuit::Outcome::Busted);
+                let pursued = *pursued;
+                if busted
+                    && changed_event
+                        .as_ref()
+                        .unwrap_or(&self.event_state)
+                        .racing_in_event(pursued)
+                {
+                    let mut event = changed_event
+                        .take()
+                        .unwrap_or_else(|| self.event_state.clone());
+                    if event.inputs.len() < events::MAX_INPUTS {
+                        event.inputs.push_back(events::Input::Busted {
+                            participant: pursued,
+                        });
+                    } else {
+                        tracing::warn!(pursued, "event input queue full; bust not passed on");
+                    }
+                    changed_event = Some(event);
+                }
                 lane.session = None;
                 lane.chasers.clear();
                 // S5: the mode's deletion releases its holds (the chasers

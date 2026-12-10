@@ -119,6 +119,12 @@ pub(in crate::net) enum Input {
         site: nfs_content::events::discovery::Endpoint,
         destination: nfs_content::events::restart::Destination,
     },
+    /// The participant's busted pursuit has ended and its mode is deleted
+    /// (`net::players::pursuits`): the event it races in ends through the
+    /// leave path with no result ([`PlayerListener::event_busted`]).
+    Busted {
+        participant: u16,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -316,6 +322,8 @@ struct Race {
     outro_story_ms: Option<u64>,
     reporting_started: bool,
     exit: Option<Exit>,
+    /// The exit was a bust inside the event (`event_busted`).
+    busted: bool,
     awaiting_leave: bool,
     /// The intro's or outro's AI goals on the participant's Actor, while it
     /// holds them.
@@ -1136,6 +1144,18 @@ impl PlayerListener {
                         car,
                         site,
                         destination,
+                        &mut out,
+                    )?;
+                    continue;
+                }
+                if let Input::Busted { participant } = input {
+                    self.event_busted(
+                        &catalog,
+                        &mut players,
+                        &mut state,
+                        &mut suspended,
+                        participant,
+                        now_ms,
                         &mut out,
                     )?;
                     continue;
@@ -2121,7 +2141,7 @@ impl PlayerListener {
                     _ => Ok(()),
                 }
             }
-            Input::Logic(_) | Input::MapTravel { .. } => Ok(()),
+            Input::Logic(_) | Input::MapTravel { .. } | Input::Busted { .. } => Ok(()),
             Input::Rpc(bytes, bits) => {
                 let body = BitSpan::new(&bytes, 0, bits).map_err(|_| replication::Error::Shape)?;
                 self.event_rpc(
@@ -2593,6 +2613,7 @@ impl PlayerListener {
             outro_story_ms: None,
             exit: None,
             awaiting_leave: false,
+            busted: false,
             goals: Vec::new(),
             flags: true,
             ai,
@@ -3300,10 +3321,17 @@ impl PlayerListener {
                     )?));
                 }
                 // A lone time-trial driver abandons through the mode release
-                // directly. Rival departures are published by the grid.
+                // directly. Rival departures are published by the grid. A
+                // bust's leave has no participant release either (OBSERVED
+                // mro-easy 621.551 s: s49 m0, s7 m1, s5 m0 on the racer, then
+                // s0 m1, in time_trial_027_nar with its one AI racer, 2243,
+                // finished at 594.947 s; INFERRED for other families and for
+                // a racer still running).
                 let participant_exit = match exit {
                     Exit::Abandon => {
-                        content.family() != event_logic::Family::TimeTrial || race.ai.is_some()
+                        !race.busted
+                            && (content.family() != event_logic::Family::TimeTrial
+                                || race.ai.is_some())
                     }
                     Exit::TimedOut => true,
                     Exit::Restart | Exit::Completed => false,
@@ -4230,6 +4258,66 @@ impl PlayerListener {
             "owned event outro completed; free roam resumes"
         );
         Ok(())
+    }
+
+    /// A bust inside an event ends the event through the leave path, with no
+    /// result: the participant's event logics go and its cooldown starts in
+    /// the frame of the pursuit mode's deletion, then the DNF-triggered
+    /// leave follows (`Step::Exiting`); nothing is reported, so the story
+    /// objective of the event stays active.
+    ///
+    /// OBSERVED, official mro-easy (`ph-mro-easy-tt027-fail.txt`; Crew 01's
+    /// time_trial_027_nar, mode 2246 created at world 498.438 s): the
+    /// escape mode busted the racer at 608.949 s; at 621.348 s, in the row
+    /// that deletes the escape mode after the client's leave call
+    /// (621.195 s), the host deletes participantingamemodelogic,
+    /// restarteventlogic and leaveeventlogic and creates
+    /// participantincooldownlogic; at 621.551 s it sends s49 m0
+    /// (DNFTriggeredGameModeStateTransition), s7 m1 (Waypoints), s5 m0
+    /// (final) and s0 m1, the client its s0 m0 at 621.584 s, and the mode
+    /// is deleted at 621.747 s. No event result follows and `Obj02 Time
+    /// trial` stays active until the win (telemetry 804 s). The leave
+    /// choice's exit (`Exit::Abandon`) without the participant's root `m3`
+    /// (`Race::busted`): the event had one AI racer (2243), which finished
+    /// at 594.947 s, before the bust.
+    /// INFERRED: the same for every family and for opponents still racing
+    /// (one official bust inside an event). NOT BUILT:
+    /// the garage return the official host starts in the 621.348 s row
+    /// (waitingforgaragesequence, loading screen), which it also starts
+    /// after a free-roam bust (pursuit-bust.feature, "Not specified here").
+    #[allow(clippy::too_many_arguments)]
+    fn event_busted(
+        &self,
+        catalog: &Catalog,
+        players: &mut Players,
+        state: &mut State,
+        suspended: &mut BTreeSet<u16>,
+        participant: u16,
+        now_ms: u64,
+        out: &mut Out,
+    ) -> Result<(), replication::Error> {
+        if !state.racing_in_event(participant) {
+            return Ok(());
+        }
+        let content = state.content(catalog, participant)?;
+        tracing::info!(participant, "owned event left on a bust; no result");
+        if let Some(race) = state
+            .entries
+            .get_mut(&participant)
+            .and_then(|e| e.race.as_mut())
+        {
+            race.busted = true;
+        }
+        self.event_exit(
+            content,
+            players,
+            state,
+            suspended,
+            participant,
+            Exit::Abandon,
+            now_ms,
+            out,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -2962,6 +2962,7 @@ mod arrest_announcements;
 mod arrest_meter;
 mod cooldown_progress;
 mod distance;
+mod event_bust;
 mod outlaw_heat;
 mod patrol_after_arrest;
 mod race_arrest;
