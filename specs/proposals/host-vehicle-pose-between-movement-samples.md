@@ -57,6 +57,13 @@ host, and does the road query read it one walk behind the sample?
   the gate of the keyframe switch `0x144a6a760` and the vehicle component's membership of the
   entity's `+0x1b0` component vector (section 2c items 3 and 4, all INFERRED). Whether a keyframed
   motion keeps its velocity on a step with no new sample (the hknp step) was NOT read either.
+- Round 28 (section 2d): the initial update state `+0x50` is 0 and the update interval 0, so the
+  registration and the pass-1 update run for the constructor's call; the step is 1/30 s per walk
+  (OBSERVED walk grid; its tie to the simulation tick INFERRED); the solver's last sub-integration
+  damps a motion's velocity by its properties entry (zero for the keyframed id 2) with no
+  motion-type test. Still INFERRED: bits 0, 22 and 24 of `+0x18`, the component's membership of
+  `[entity + 0x1b0]`, the keyframe switch's gate and whether a keyframed motion is in the solver's
+  batches. Explanation A stays INFERRED and no server change was built.
 - That does not move won-outlaw-02-stage: its recorded sighting is delivered on walk 436732, and
   from that walk on every input is on the road above 70 mph, so the case opens on 436739 under any
   pose rule (INFERRED from the tracker test, section 5). The gap is the sighting call no recording
@@ -245,7 +252,8 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      reciprocal of 1/30 (`0x144a69b86..0x144a69c63`; the rotation terms before it were not read in detail). The body is then not moved by the set (TRACED
      for this branch); that the next physics step moves it by that velocity is INFERRED (the hknp
      step was not traced). Otherwise it places the body (`0x144a68a60`) and, with flag
-     `0x4`, sets its velocities from `0x142ca3090`, which reads as zero in the image (`0x144a69300`).
+     `0x4`, sets its velocities from `0x142ca3090`, which reads as zero in the image (`0x144a69300`;
+     round 28: the static initializer `0x14323d170` stores a zero vector there, `0x14323d1bc..0x14323d1bf`).
    - RigidBody `+0x168` (`0x143ad49f0`) returns the body record's transform
      (`0x143ad4a5a..0x143ad4a7f`), except when `(qword [rec + 0x88] >> 32) & 0xf0` is `0x30`: then
      `0x144a5ff30` computes it from the motion (`[W + 0xe0]` + 128 * motion id `[rec + 0x68]`):
@@ -616,7 +624,110 @@ unless labelled.
    `scoring::walk_drifting`, `crates/server/src/net/players/scoring.rs:476`; dt023 and dc029) is the
    same mechanism read before the pull. On a tick with no new sample the road query
    reads wherever the step left the chassis: on the last sample if the step keeps no velocity, one
-   step past it if it does (iv, NOT read).
+   step past it if it does (iv, NOT read in round 27; round 28, section 2d item 5: the solver's last
+   sub-integration damps each motion's velocity by its properties entry, zero damping for id 2, with
+   no motion-type test; whether a keyframed motion is integrated there and what its solver entries
+   hold were not read).
+
+## 2d. Round 28: the registration state, the step length, the vector fill and the solver's last integration
+
+Listings, scripts and scan outputs: `cache/scratch/post-prologue/lane-owalk/r28/` (`d.sh`, `q.sh`
+radare2 on the flat image; `relxref.py`, `fstart.py`, `scan8000.py`, `scan1b0.py`, `scanmp.py`
+and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
+
+1. **The initial update state `+0x50` is 0, so the old-state return of section 2c item 4 does not
+   fire for the constructor's call (TRACED for the constructors read).**
+   - ServerRaceVehicleEntity's constructor `0x144167710` runs its bases through `0x144166bf0` ->
+     `0x144166ca0` -> `0x143a07800` -> `0x143a073d0` -> `0x143976780` -> `0x14390fb20`,
+     GameComponentEntity's constructor, which stores `dword [this + 0x50] = 0` at `0x14390fb63`
+     (`f-14390fb20.txt`).
+   - No store to the entity's `+0x50` is in `0x143976780`, `0x143a073d0`, `0x143a07800`,
+     `0x144166ca0`, `0x144166bf0` or `0x144167710` up to its call of `0x14391d490` at
+     `0x1441678ec` (listings `f-*.txt`); not read: the callees `0x143a8c460`, `0x143a74e00`,
+     `0x143a75320`, `0x143948770`, `0x14411b7e0`, `0x14411c7a0`, `0x144166190` and the list part of
+     `0x1437a8280` past `0x1437a8345` (that none of them writes `[entity + 0x50]` is INFERRED).
+   - So `0x14391d490(this, 1, 0)` compares 0 with 1 and goes on to the bit-24 gate.
+2. **Bits 0, 22 and 24 of `+0x18` come from the creation info and are not set by the
+   constructors read (TRACED sources; the values INFERRED).**
+   - GameComponentEntity's constructor passes `info + 0x10` to `0x14379dd50` (`0x14390fb35`), which
+     hands it unchanged to `0x1437ac140` and the Entity constructor `0x14379df60`; that copies the
+     dword at `+0x10` of what it receives, so `+0x20` of the info the creator `0x1441681c0` passes
+     (`0x1441681f8..0x144168205`), into `[this + 0x18]`, with `0x2000` from byte `+0x9c` and bit 9
+     from the dword `+0x18` (`0x14379df78..0x14379dfd3`).
+   - Later in the chain `0x1437ac140` ORs bit 20 (`0x1437ac17c`) and `0x1437a8280(this + 0x40, this,
+     1)` sets bit 4 (`0x1437a82b6..0x1437a82b9`); neither touches bits 0, 22 or 24.
+   - The creator `0x1441681c0` is held only by the pointer `0x14218d6a0` (RAN `relxref.py`,
+     `xref-creator.txt`), in the vehicle entity's type table beside the allocator `0x1437a4ee0`
+     (`0x14218d6d0`). Who fills the info's flag dword, and with what for this entity, was NOT read:
+     bits 0 (realm), 22 (setter guard) and 24 (registration) stay INFERRED.
+3. **The `+0x1b0` component vector is filled from the entity type's table (TRACED chain; the
+   component's membership INFERRED).**
+   - The fill `0x143a11b00` is called by ServerRaceVehicleEntity's slot 54 `0x144168f20`
+     (`0x144168f46`; slot at `0x14218d218`) and directly from `0x14399a667` and `0x143a11ab8` (RAN
+     `relxref.py`, `xref-fill.txt`). Slot 54 is reached through `0x1439a5560` (`mov rax, [rdx]; mov
+     rcx, rdx; mov rdx, r8; jmp [rax + 0x1b0]`), which the type table holds at `0x14218d6c8`, beside
+     the creator; when the creation path calls that table slot was NOT read. Of the 82 `call [reg +
+     0x1b0]` and 2 `jmp [reg + 0x1b0]` sites (RAN `scan1b0.py`, a heuristic), the one read in the
+     entity core, `0x1439e1930`, uses a returned flag and is not that call.
+   - Flag `0x8000` of a component record's `+8`: a heuristic byte scan (RAN `scan8000.py`) finds one
+     `or dword [reg + 8], 0x8000`, at `0x143ecb1ff` in `0x143ecb180`, which sets flags of its
+     argument from data bytes `+0x60..+0x62`, and seven tests, one of them the fill's own
+     (`0x1439a16a4`). Whether the vehicle component's record carries the flag was NOT read, so its
+     membership of `[entity + 0x1b0]` stays INFERRED.
+4. **The server's step length (TRACED getter; the value OBSERVED through the walk grid).**
+   - The tick loop `0x143975420` (called at `0x143973f13`) has two branches. With its `dl` argument
+     set it calls the server tick `0x143973570` once with the frame's delta as the update's float
+     `+0x10` (`0x143975445`, `0x1439754c2`, `0x143975501`). With `dl` clear it calls it `edi` times
+     (the loop `0x14397556f..0x1439755f0`, the update's `+0x28` the count and `+0x2c` the index) with
+     `+0x10` = the timer's fixed step from `0x143929bf0` (`0x143975545`, `0x1439755b2`).
+   - `0x143929bf0` returns float `[timer + 0x14]` when byte `[timer + 0x28]` is set and otherwise
+     `1.0 / dword [timer + 4]` (`0x143929bf0..0x143929c14`). Which branch the host takes and the
+     value of `[timer + 4]` were NOT read.
+   - OBSERVED: over the MRO capture the host's section walk advances 30.0 walks per section second
+     and 29.9996 per capture second (32,784 host rows with a walk, rows 1019 to 171698 of
+     `lane-police/round16/mro-transport-clocks.tsv`; RAN `walkrate.py`, `walkrate.txt`). That one
+     walk is one simulation tick of 1/30 s, the time the keyframe setter aims at, is INFERRED from
+     that and from the road query's own `dt = interval * f32(1/30)` (`0x14469fc1c..0x14469fc23`).
+5. **The solver's last sub-integration writes each motion's velocity with its properties' damping
+   and no motion-type test (TRACED; the keyframed case still partly INFERRED).**
+   - `0x144f4c970` (under "TtSubIntegrateLast", called at `0x144f614b1`) takes the motions as its
+     fifth argument (`[ctx + 0x58]`, `r10 = [rbp + 0x1380]` at `0x144f4c994`) and the motion
+     properties as its seventh (`[ctx + 0xa8]`, `r14 = [rbp + 0x1390]` at `0x144f4c9c6`). For each
+     batch of four 32-byte solver velocities it takes the motion index from each entry's dword
+     `+0x18` (`0x144f4cb1b..0x144f4cb4f`), the 128-byte motion at `r10 + 128 * index` and the 64-byte
+     properties entry by the motion's word `+0x36` (`0x144f4cb53..0x144f4cbd9`), the word
+     `0x144a6a760` sets to 2 for the chassis (section 2c item 3).
+   - Linear velocity: the solver velocity's first 16 bytes less the matching entry of the second
+     array (`r8`, read at `0x144f4cee9..0x144f4cf29`; `0x144f4cf30..0x144f4cfb3`), times `1 -
+     [properties + 0x18] * [info + 0x30]` (`0x144f4cfc7..0x144f4d098`); angular the same with
+     `+0x1c` (`0x144f4cd81..0x144f4ceb9`). The `1` is the vector at `0x142ca30a0` (loaded at
+     `0x144f4cd87`), which reads as zero in the flat image but is written (1.0, 1.0, 1.0, 1.0) from
+     `0x141f25640` by the static initializer `0x14323d170` (`0x14323d1ad`, `0x14323d1cd`). After NaN guards and a clip (`minps` against a bound,
+     `0x144f4d127..0x144f4db3e`, not read instruction by instruction) the result is stored to the
+     motion's `+0x40` (`0x144f4e31b..0x144f4e34d`, `r10 = [rbp + 0x240]` = motions `+ 0x40`) and
+     positions to its `+0x00` (`0x144f4e7c8..0x144f4e7f5`).
+   - The batch code has no branch from `0x144f4cb1b` to the stores (the first branch after the
+     prologue is at `0x144f4e8c7`), so no motion-type test decides whether a motion keeps its
+     velocity here; only its properties entry and its solver entries do.
+   - The properties constructor `0x144aaebd0(this, preset, ...)` zeroes `+4..+0x3f` and switches on
+     the preset (`0x144aaebfe..0x144aaec14`): preset 2 stores 100.0 at `+0x14` and a zero qword at
+     `+0x18` (both damping fields), then 0 at `+8` (`0x144aaec5a..0x144aaec74`, `0x144aaeca5`);
+     preset 1 the same damping with 1.0 at `+8`; preset 3 30.0 at `+0x18` and `+0x1c`; preset 4 0.01
+     and 0.5. `0x144a73850` builds presets 0 to 4 in order and adds each through `0x144a73980`
+     (loop `0x144a738ed..0x144a73942`); that table entry 2 is preset 2 is INFERRED (the add's order
+     and an empty table at the start were not read). Field names (gravity factor at `+8`, damping
+     at `+0x18`/`+0x1c`) are INFERRED from these uses.
+   - So a motion with properties id 2 loses nothing to damping in this step. NOT read: whether a
+     keyframed motion is in these solver-velocity batches at all, what its two solver entries hold
+     (the solver set-up before "TtPreSolve" `0x144a65490`), the clip's bound, and the earlier
+     sub-steps `0x144f4bc70`. Whether the keyframe velocity persists on a step with no new sample
+     therefore stays INFERRED, narrowed to those reads.
+6. **What this settles.** Of the conditions section 2c item 5 names, the initial `+0x50` is read
+   (0) and the interval is read (0, section 2c item 4); the step length is OBSERVED as 1/30 s per
+   walk with its tie to the simulation tick INFERRED; bits 0, 22 and 24, the component's membership
+   of `[entity + 0x1b0]`, the keyframe switch's gate and the hknp step's treatment of a keyframed
+   motion stay INFERRED. The road read is not settled, so no server change was built (the 'Not
+   built' change keeps its conditions).
 
 ## 3. Not traced, and why each still matters
 
@@ -803,7 +914,11 @@ Round 27, named and not built:
   `scoring.rs:536`) today; what the server reads for the physics and draft queries was not checked
   in this proposal.
 - The persistence of a keyframed motion's velocity on a step with no new sample (hknp step, not
-  read) decides whether the road read on such a walk is the last sample or one step past it.
+  read in round 27; narrowed in round 28, section 2d item 5) decides whether the road read on such
+  a walk is the last sample or one step past it.
+- Round 28 (section 2d item 6): the reads did not settle the road read (bits 0, 22 and 24, the
+  component's membership of `[entity + 0x1b0]`, the keyframe switch's gate and the keyframed
+  motion's place in the solver stay INFERRED), so the change above was not built.
 - Carried, not read: the other callers of `0x14397e210` (`0x1436f5145`, `0x1439ac3fa`,
   `0x1439ac54d`, `0x143a15433`, `0x1445f0dbb`; of these `0x143a15433` sits in `0x143a153b0`, which
   is reached only by the jump at `0x143a154ae`) and `0x14397be40`, which `0x14397e1f0` reaches
