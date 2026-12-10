@@ -62,8 +62,9 @@ host, and does the road query read it one walk behind the sample?
   (OBSERVED walk grid; its tie to the simulation tick INFERRED); the solver's last sub-integration
   damps a motion's velocity by its properties entry (zero for the keyframed id 2) with no
   motion-type test. Still INFERRED: bits 0, 22 and 24 of `+0x18`, the component's membership of
-  `[entity + 0x1b0]`, the keyframe switch's gate, the velocity setter's gate (record flag `0x2`)
-  and whether a keyframed motion is in the solver's batches. Explanation A stays INFERRED and no server change was built.
+  `[entity + 0x1b0]`, the keyframe switch's gate and whether a keyframed motion is in the solver's
+  batches (the velocity setter's gate, record flag `0x2`, is traced to the body creation, with the
+  created motion id's being other than 0 and no later clear INFERRED). Explanation A stays INFERRED and no server change was built.
 - That does not move won-outlaw-02-stage: its recorded sighting is delivered on walk 436732, and
   from that walk on every input is on the road above 70 mph, so the case opens on 436739 under any
   pose rule (INFERRED from the tracker test, section 5). The gap is the sighting call no recording
@@ -723,8 +724,7 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
      at `+0x18`/`+0x1c`) are INFERRED from these uses.
    - Where the keyframe velocity goes: the velocity setter `0x144a69300`, which the keyframe setter
      `0x144a69b60` ends in (section 2c item 3), returns at once unless the body record's flags
-     (`[record + 0x58]`) have `0x2` (`0x144a6932b..0x144a69333`; that the chassis record has it is
-     INFERRED, not read); when the new linear or angular
+     (`[record + 0x58]`) have `0x2` (`0x144a6932b..0x144a69333`); when the new linear or angular
      velocity differs from the motion's (`0x144a69339..0x144a69402`) it calls `0x144a617b0` for a
      body whose flags have neither `0x1` nor `0x8` (`0x144a69408..0x144a69411`; INFERRED: activates
      it), writes the linear velocity to the motion's `+0x40` (`0x144a6941f`) and the angular one,
@@ -735,6 +735,20 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
      solver-velocity slot), and the two writers found by a heuristic scan set it to `0x7fffffff`
      (`0x144a60f39`, `0x144a964cf`; RAN `find2c.py`); where a valid slot is assigned to a keyframed
      motion was not found.
+   - The chassis record carries `0x2`: the body creation `0x143aedd40`, for MotionType Dynamic
+     (`esi` 3, `0x143aede8b..0x143aedeb2`), puts the motion id it gets from `0x143aed850` into the
+     creation record's `+0xc` (`[rbp + 0x3c]`, record at `[rbp + 0x30]`) and calls the body creator
+     `0x144a5f0a0` (`0x143aedfc7`); that, for a record whose `+0xc` is not 0
+     (`0x144a5f142..0x144a5f14e`), calls `0x144a72260` (`0x144a5f165`), which ORs `0x2` into the
+     body's flags (`0x144a722b3`), and then attaches the motion (`0x144a627b0`, `0x144a5f179`);
+     motion id 0 takes the static path `0x144a720c0` / `0x144a6dff0` instead. The keyframe switch
+     only ORs `0x4` (`0x144a6a7ea`). Of the other stores to a `+0x58` dword in `0x144a50000..0x144ac0000`
+     (`flag58-writes.txt`, a listing grep), `and ~0x6` at `0x144a6acbb` in `0x144a6aaa0` is on its
+     path to motion 0 (static); the rest (among them the clear `and ~0xf` at `0x144a7186c` and the
+     whole-dword stores at `0x144a6c1c4`, `0x144a6dbe2`, `0x144a71738`, `0x144a717d0`, `0x144a71e65`)
+     were not read, and some may be other records' `+0x58`. INFERRED: that `0x143aed850` returns a
+     motion id other than 0 (not read) and that none of the unread stores clears the chassis's `0x2`
+     after creation.
    - So a motion with properties id 2 loses nothing to damping in this step. NOT read: whether a
      keyframed motion is in these solver-velocity batches at all, what its two solver entries hold
      (the solver set-up before "TtPreSolve" `0x144a65490`), the clip's bound, and the earlier
@@ -743,8 +757,9 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
 6. **What this settles.** Of the conditions section 2c item 5 names, the initial `+0x50` is read
    (0) and the interval is read (0, section 2c item 4); the step length is OBSERVED as 1/30 s per
    walk with its tie to the simulation tick INFERRED; bits 0, 22 and 24, the component's membership
-   of `[entity + 0x1b0]`, the keyframe switch's gate, the velocity setter's gate (the chassis
-   record's flag `0x2`, item 5) and the hknp step's treatment of a keyframed motion stay INFERRED. The road read is not settled, so no server change was built (the 'Not
+   of `[entity + 0x1b0]`, the keyframe switch's gate and the hknp step's treatment of a keyframed
+   motion stay INFERRED; the velocity setter's gate (the chassis record's flag `0x2`, item 5) is
+   TRACED to the body creation; that the created motion id is not 0 and that no later store clears the flag are INFERRED. The road read is not settled, so no server change was built (the 'Not
    built' change keeps its conditions).
 
 ## 3. Not traced, and why each still matters
