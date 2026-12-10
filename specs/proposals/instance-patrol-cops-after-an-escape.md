@@ -76,6 +76,9 @@ takes its patrol pair (`Population::resume_instance_patrol`,
 `Players::resume_ai_patrol_goals`); every other cop keeps the wander pair. When the pursuit's
 mode is deleted and the cop's hold ends, a cop that took its patrol pair there takes the wander
 pair (`Lane::patrolling`); a cop that took the wander pair at the code 3 gets no second one.
+The cop carries the route of its creation, so it takes it again also when its pursuit's code
+3 comes after the event's own game mode is gone (official cop 7287: code 3 at 3049.681, the
+time trial mode deleted 3041.482, the instance game mode 3054.580).
 Tests: `net::players::pursuits::tests::instance_patrol_resume` (the listener: an instance cop
 at the code 3 and at the mode's end, and a district cop at both) and
 `traffic_content::population::tests::instance_resume`.
@@ -85,10 +88,10 @@ at the code 3 and at the mode's end, and a district cop at both) and
 - The list comes in the code 3's own update for every car. Officially car 7287's list is
   empty in that row and the patrol pair follows one row (0.100 s) later; what decides the
   emptied row is not known (1 of 3).
-- The wander pair comes in the update that deletes the pursuit's mode. Officially (car 7067)
-  it comes one row (0.199 s) earlier, in the row after the escape's REP award (3012.482), and
-  the same Actor update sends `flag_a` as true, the value it has had since the car's creation;
-  the server's update does not resend that flag.
+- The wander pair is queued in the pass that deletes the pursuit's mode. Officially (car 7067)
+  it comes 0.199 s before the mode's deletion, in the row after the escape's REP award
+  (3012.482), and the same Actor update sends `flag_a` as true, the value it has had since
+  the car's creation; the server's update does not resend that flag.
 - Which patrol cars still have a vehicle on a client when their pursuit is removed. The
   official host had taken cars 6868 and 7289 off the recording client 2.299 and 0.299 s after
   their code 3, before their participants (3.700 s after it), and car 6866 got its patrol pair

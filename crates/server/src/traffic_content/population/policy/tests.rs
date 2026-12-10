@@ -43,6 +43,7 @@ fn car(position: [f32; 3], velocity: [f32; 3], forward: [f32; 3]) -> Car {
         up: [0., 1., 0.],
         road: Some(0),
         slot: None,
+        instance_route: None,
         born: 0,
     }
 }

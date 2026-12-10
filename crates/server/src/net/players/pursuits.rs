@@ -2983,8 +2983,8 @@ impl PlayerListener {
                 // hold's end builds its wander pair now (TRACED game-mode
                 // remove 0x144609e30, dispatch trace S5; OBSERVED mro-easy
                 // actor 7068: `[WanderGoal 7274, LookForLawbreakers 7275]`
-                // at 3012.581, one row before its mode 7108 is deleted,
-                // here in the deletion's own update: DIVERGENCE, one row).
+                // at 3012.581, one row before its mode 7108 is deleted;
+                // here in the pass that ends the session).
                 let patrolling = std::mem::take(&mut lane.patrolling);
                 for cop in std::mem::take(&mut lane.moded) {
                     if lane.dispatch.mode_remove(cop) && patrolling.contains(&cop) {

@@ -145,12 +145,15 @@ fn an_instance_patrol_cop_takes_its_patrol_pair_again_in_place_of_its_goals() {
     assert_eq!(goals_of(&p, &world, 1, cop), patrol_pair(&route));
 }
 
-/// Only a cop of this population's instance: a cop placed on a road
-/// candidate keeps its goals, and so does every cop once the instance is
-/// another mode's.
+/// Only a cop of an event instance's patrols: a cop placed on a road
+/// candidate keeps its goals, and a participant that is no cop changes
+/// nothing. The instance's cop keeps its route when the event's game mode,
+/// and with it the pool, is gone (official cop 7287: its pursuit's code 3
+/// at 3049.681 comes 8.199 s after the time trial mode 6766 was deleted,
+/// and it takes `TrafficGoal(68, 5373, 0)` again at 3049.781).
 // Proposal: specs/proposals/instance-patrol-cops-after-an-escape.md (no scenario states this yet)
 #[test]
-fn no_other_cop_takes_an_instance_patrol_pair() {
+fn only_an_instance_patrol_cop_takes_its_patrol_pair_also_after_the_events_end() {
     let (mut p, mut world, c) = cop_fixture(1);
     let placed = fill(&mut p, &mut world, &c, 1, 100, 1);
     let cop = placed[0].participant;
@@ -170,16 +173,17 @@ fn no_other_cop_takes_an_instance_patrol_pair() {
             .unwrap()
             .is_none()
     );
-    // The pool of another mode does not own the first mode's cop.
-    let pool = p.instance.clone().unwrap();
-    p.instance = Some(InstancePool {
-        mode: MODE + 1,
-        ..pool
-    });
-    assert!(
-        p.resume_instance_patrol(&mut world, 1, 100, cop)
-            .unwrap()
-            .is_none()
-    );
+    // The event's game mode is gone: the pool goes, the cop and its route stay.
+    let key = p.cop_key(cop).unwrap();
+    let search = world
+        .set_ai_police_goals(1, 100, key, PoliceGoals::Search(racer))
+        .unwrap();
+    p.set_instance(None);
+    assert!(p.instance.is_none());
+    let resumed = p
+        .resume_instance_patrol(&mut world, 1, 100, cop)
+        .unwrap()
+        .expect("the instance's cop after the event's end");
+    assert_eq!(resumed.deleted, search.goals);
     assert_eq!(goals_of(&p, &world, 1, cop), patrol_pair(&route));
 }
