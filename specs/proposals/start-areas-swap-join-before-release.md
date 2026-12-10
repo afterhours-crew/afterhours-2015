@@ -74,8 +74,12 @@ Scenario: The ordinary event's start volume is subscribed before the narrative o
 ## Not built
 
 The order across the two components. The official rows interleave them: notification on,
-subscription, notification off, release. Ours still sends both notifications first (`s12 m1`,
-`s11 m0`) and in the opposite order, then the two filter calls: the notifications of these
-events are sent by the map's own notification pass (`map_owns_notification`), not by the start
-area pass. The keyed comparison compares each component's own call sequence, so it does not
-report this; it is written here so it is not lost.
+subscription, notification off, release (4 of 4 rows above). OBSERVED ours after this change
+(story case `won-drift-trial-023-nar` on server fcc95f0d, 210.300 s): `s12 m1`, `s11 m0`, then
+`s59 m0 a37`, `s32 m1`: both notifications first, and the one switched off before the one
+switched on. READ `crates/server/src/net/players/events/discovery.rs`, `State::plan`: the
+notifications of events the map owns (`map_owns_notification`) are sent by the map's
+notification pass, which lists the sites to switch off before the sites to switch on; the start
+area pass does not send them. Not changed in round 32: `plan` serves every map notification, the
+official order was read for these four swaps only, and the keyed comparison compares each
+component's own call sequence, so it does not report this. It is written here so it is not lost.
