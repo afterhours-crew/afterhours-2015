@@ -100,11 +100,21 @@ telemetry seconds since boot, about 19 s ahead of world time in that capture).
     # Evidence [READ, OBSERVED, RAN]:
     #   READ - reporter #173's result -> Obj2 Complete, with no filter (its only link is the
     #   DetailsReferer #103); Obj2 COMPLETED -> Obj04 Delay Active.
-    #   OBSERVED - spike-easy: the sprint ended 3rd (build-plan inventory: 3rd of 6; telemetry 998
-    #   to 999 s); at 979.138 s s18 m0 and s13 m2 on the progression object, no message in that row.
-    #   RAN - story cases `won-sprint-001-nar` (won) and `won-sprint-001-nar-lost` (last, behind
-    #   the prepared event's 6 opponents: the harness's constructed `:lose` placing; the harness has
-    #   no third-place placing): Obj2 completes in both and Obj04 Delay is active, no message stored.
+    #   OBSERVED - spike-easy: the sprint ended 3rd of 7 with one racer unfinished (telemetry 998
+    #   to 999 s; world ms: racegamemode 3628 holding entries s7 m1, each with s78 m0 carrying the
+    #   held place in its leading 32 bits, 3622 at 953430 (1), 3624 at 956832 (2), the human 362 at
+    #   958031 (3), 3623 at 960430 (4), 3619 at 960630 (5), 3625 at 965831 (6); racer 3620,
+    #   registered like the others, ran in place 7 from 814833 on, had 32 of the holders' 35 s8 m0
+    #   calls and no holding entry before the result; the build-plan inventory's "3rd of 6" left it
+    #   out); at 979.138 s s18 m0 and s13 m2 on the progression object, no message in that row.
+    #   RAN - story cases `won-sprint-001-nar` (won), `won-sprint-001-nar-third` (third, the
+    #   harness's `:place-3` with the official holding gaps above; the installed third tier, cash
+    #   +1,500 and REP +7,500 plus the 1,000 driving-style awards) and `won-sprint-001-nar-lost`
+    #   (last, behind the prepared event's 6 opponents: the harness's constructed `:lose` placing):
+    #   Obj2 completes in all three and Obj04 Delay is active, no message stored. The result rows'
+    #   calls (selector, method, references, argument bits) are the same in the three runs; the
+    #   official row's s95 m0 on sub-level 222 (37 bits, leading 32 bits 0, tail 00011) is among
+    #   the sub-level 222 calls listed missing below, and whether it carries the place is not traced.
     @SPD-THR-004
     Scenario Outline: The sprint completes its objective whatever the driver's place
       Given the sprint objective is active and Spike's sprint invitation is read
