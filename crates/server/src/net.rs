@@ -1145,23 +1145,7 @@ fn world_ticks(
         }
         timing.record(loop_timing::Stage::Scoring, Instant::now());
         listener.replication_origin_ms = host.application().and_then(|a| a.origin_ms());
-        if let Err(error) = listener.advance_events(tick) {
-            // A first fault stages event teardown while retaining delegation.
-            // If teardown itself fails, dropping this session owns all cleanup.
-            if !listener.disable_events() {
-                warn!(
-                    connection,
-                    ?error,
-                    "owned event teardown rejected; closing world"
-                );
-                return Err(WorldEnd::Stopped);
-            }
-            warn!(
-                connection,
-                ?error,
-                "owned event rejected; scheduling event teardown"
-            );
-        }
+        events_pass(listener, tick, connection)?;
         timing.record(loop_timing::Stage::Events, Instant::now());
         if let Err(error) = listener.advance_pursuit(tick) {
             warn!(
@@ -1170,6 +1154,14 @@ fn world_ticks(
                 "pursuit rejected; pursuits disabled for this session"
             );
             listener.disable_pursuit();
+        }
+        // A bust inside an event ends the event in the tick of the busted
+        // mode's deletion: the official host deletes the escape mode and the
+        // event's in-game, restart and leave logics in one row (OBSERVED
+        // mro-easy row 31583, 621.348 s). The pursuit pass queues the bust
+        // after this tick's event pass, so the event pass runs again for it.
+        if listener.event_bust_pending() {
+            events_pass(listener, tick, connection)?;
         }
         // After the event step: a mode it created is observed in this tick.
         if let Err(error) = listener.advance_presence(tick) {
@@ -1180,6 +1172,32 @@ fn world_ticks(
             );
             listener.disable_presence();
         }
+    }
+    Ok(())
+}
+
+/// The tick's event step (`advance_events`). A first fault stages event
+/// teardown while retaining delegation; if teardown itself fails, dropping
+/// this session owns all cleanup.
+fn events_pass(
+    listener: &mut players::PlayerListener,
+    tick: u64,
+    connection: u32,
+) -> Result<(), WorldEnd> {
+    if let Err(error) = listener.advance_events(tick) {
+        if !listener.disable_events() {
+            warn!(
+                connection,
+                ?error,
+                "owned event teardown rejected; closing world"
+            );
+            return Err(WorldEnd::Stopped);
+        }
+        warn!(
+            connection,
+            ?error,
+            "owned event rejected; scheduling event teardown"
+        );
     }
     Ok(())
 }

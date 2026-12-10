@@ -13,8 +13,9 @@ line, or asset and node), RAN (script and output), INFERRED, CONSTRUCTED.
 ## Evidence
 
 OBSERVED, official mro-easy, Crew 01's `time_trial_027_nar`, first attempt
-(`local/amy-story-e1278/batch-post-amy/families-evidence/ph-mro-easy-tt027-fail.txt`, lines 1-60,
-150-170, 230-330; world time in seconds; telemetry runs about 8 s apart):
+(`local/amy-story-e1278/batch-post-amy/families-evidence/ph-mro-easy-tt027-fail.txt`, lines
+17-57, 189, 211, 237-247 and 272-323; world time in seconds; telemetry runs about 8 s apart),
+and for the whole rows the grounding's decoded `refs/mro/rows.jsonl` (rows 31572 to 31605):
 
 - 498.438: the host creates timetrialgamemode 2246 with participantingamemodelogic 2247,
   eventtelemetrylogic, restarteventlogic 2250 and leaveeventlogic 2251 (498.646). Participant
@@ -64,26 +65,68 @@ OBSERVED, official mro-easy, Crew 01's `time_trial_027_nar`, first attempt
 - `net::players::pursuits` (`advance_pursuit`): when a busted pursuit's mode is deleted (after the
   client's leave call) and the pursued racer is racing in an event, it queues
   `events::Input::Busted` for that racer.
+- `net::world_ticks`: the world loop runs the event pass before the pursuit pass in each 50 ms
+  tick, so when the pursuit pass has queued a bust it runs the event pass again in the same tick
+  (`PlayerListener::event_bust_pending`). The event's logics then go in the output of the tick
+  that deletes the escape mode. Only when that tick's first event pass left output that still
+  waits (`event_barrier`) does the bust wait for a later tick.
 - `net::players::events::event_busted`: the event's leave path (`Exit::Abandon`: the event logics
   go, the cooldown starts, `Step::Exiting` 100 ms later), with `Race::busted` set so the exit row
   has no s0 m3 on the racer. Nothing is reported to the story.
 - Tests: `net::players::events::tests::installed::busted_in_event` (installed crew01
   `time_trial_027_nar`: exit row `[(49,0,p),(7,1,p),(5,0,p),(0,1,None)]`, no story request,
   `Obj02 Time trial` active) and `net::players::pursuits::tests::event_bust` (the mode's deletion
-  queues the bust; a free-roam bust queues nothing).
+  queues the bust; a free-roam bust queues nothing; through `net::world_ticks` itself, the
+  event's logics go in the tick that deletes the escape mode, on a constructed race).
+- The leave calls without the racer's s0 m3 rest on a server rule (`Race::busted`, "a bust drops
+  the m3"). The one official row (621.551) fits three rules alike, because the event's only AI
+  (2243) had finished at 594.947, 14 s before the bust: (1) a bust drops the racer's m3; (2) no
+  m3 once every AI has finished; (3) no m3 in a time trial. Rules 2 and 3 would also govern an
+  ordinary abandon after the AI finished. The existing rule that an abandoned time trial with an
+  AI racer sends the m3 cites no official time-trial row with an AI either. Which rule the game
+  follows is not settled; the installed test asserts rule 1 on a CONSTRUCTED drive whose AI is
+  still racing.
 
 ## Differences and holds (named, not built)
 
-- The leave row goes 100 ms after the logics' deletion (`FOLLOW_MS`, the leave choice's delay);
-  officially 203 ms (621.348 to 621.551).
-- In our installed drive the event's AI racer is still racing at the bust; officially it had
-  finished 14 s before. Whether a bust with an AI still racing sends the racer's s0 m3, and what
-  becomes of that AI, is in no capture (INFERRED: as above). Other families: INFERRED.
+- Ours deletes the event's logics in the output of the tick that deletes the escape mode
+  (`net::world_ticks`, tested through the world loop on a constructed race). Whether the session
+  packs both into one frame, as the official row 31583 does, is not checked. The leave row goes
+  100 ms after that tick (`FOLLOW_MS`, the leave choice's delay); officially 203 ms (621.348 to
+  621.551).
+- The official bust row 31583 keeps eventtelemetrylogic 2248; it goes at 624.946 together with
+  addsetparticipantnoevent 3166 (fail.txt lines 317-318). Ours deletes our eventtelemetrylogic
+  (`Logic::Telemetry`) in the bust tick with the in-game, restart and leave logics, as the
+  leave path does.
+- The official bust row 31583 creates addsetparticipantnoevent 3166 (blueprint 2246), which lives
+  until 624.946. Ours creates no such logic at a bust; it creates the cooldown logic only.
+- The official bust row 31583 deletes Vehicle 2255, created at 498.438 with the event (INFERRED
+  to be the AI racer's car: the human crosses on car 574, which goes at 621.449), and also
+  creates Vehicle 3168 and deletes 34 other ghosts (not compared here). The rows around it are
+  not built either: 621.246 (row 31576) creates illegalactivityplb 3165; 621.449 (row 31589)
+  deletes the human's car 574, 1755 (the parent of 2255) and 11 other ghosts and sends 15
+  host-forwarded m1 calls on 326 to 334 with refs [.., 377]. What ours does with a FINISHED AI at a bust is not built or checked. In our
+  constructed drive, where the AI is still racing, the bust tick sends GameMode calls on the AI:
+  s7 m1, s5 m0, s0 m3, s5 m1, s0 m4, and gives it a WanderGoal (RAN, the round-25b review's probe
+  on the installed `time_trial_027_nar`); no capture shows a bust with an AI still racing.
+- The official leave row 31594 (621.551) also carries, between GM s7 m1 and s5 m0 on 2246, six
+  69-bit host calls on sublevel 186: s58, s66, s67, s65, s63 and s64, each m0 with refs [186,
+  377]; before the GM calls, s21 m1 on 334 and s9 m1 and s21 m1 on 335 (refs with 377); after
+  them 196 s1 m1 and 196 s9 m1; and two Participants (3174, 3175) with their Actors are created
+  and 2970 deleted. Row 31599 (621.646) then has 197 s1 m1, 203 s1 m1, 213 s0 m1, the 194
+  s61/s63 calls and eight 37-bit calls on 322. Ours sends the four GM calls plus 12 s1 m1, 12 s9
+  m1 and 13 s1 m1 (the leave path's), and none of the 186, 334/335 or 322 calls. The installed
+  test asserts only the calls on the game mode.
+- The client's row 31572 (621.195) carries tgt=194 s9 m0 refs=[194, 377] (194 is the world-role
+  startup sublevel) beside its s0 m0 on the escape mode. It is the only such call in 498-622 s,
+  and the next host row starts the garage return and the event's exit. It is the candidate
+  trigger of the garage return (not traced). Ours ignores it.
 - NOT BUILT: the garage return that the official host starts in the 621.348 row
   (waitingforgaragesequence 3173 and the loading screen; the client's completion s0 m1 at
-  630.059). The same return follows a free-roam bust (pursuit-bust.feature, "Not specified
-  here": MRO ep2 row 31583, drag ep3 row 66286); the server builds it for neither. What starts it
-  is not traced.
+  630.059). `pursuit-bust.feature` ("Not specified here") names the same return in the rows of
+  both of its official busts, MRO ep2 row 31583 (this bust inside the event) and drag ep3 row
+  66286 (whose event context is not checked here). The server builds it for neither. What starts
+  it is not traced.
 - NOT BUILT in the replay harness: a race anchor for MRO ep2 on `time_trial_027_nar`'s official
   race clock, its crossings and a race driver that stops on a bust, and so no story case plays
   this bust. The refplay race driver answers the host's root release with the mode leave only
@@ -113,3 +156,8 @@ OBSERVED, official mro-easy rows (the grounding's decoded `refs/mro/rows.jsonl`,
   checkpoint left (s40 is crossed in the winning attempt's window; by which car is not settled).
 - The event's AI racer (participant 2243, its car most likely 2255, which crosses s24 at 514.125)
   finished at 594.947 (INFERRED from its Waypoints m1 and outro s64 m0).
+- The story case a busted attempt starts from: the official drift trial before it ended
+  rslt=1&plce=1 (telemetry) and the good-result invitation flat 394 followed at 487.849 s (row
+  24478), so the official session follows `won-drift-trial-023-nar-met`, not
+  `won-drift-trial-023-nar` (READ: the case notes in `tools/conformance/story-cases.json`,
+  research), as `won-time-trial-027-nar-left` already does.
