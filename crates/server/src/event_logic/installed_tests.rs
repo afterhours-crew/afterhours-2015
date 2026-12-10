@@ -29,21 +29,29 @@ pub(crate) struct Installed {
     pub roster: Vec<Entry>,
 }
 
-/// How many loaded installations the test process keeps at most. Each test
-/// holds one for its whole body, as it held the single one before; with
-/// several, that many installed tests run side by side instead of queueing
-/// behind one lock. Every instance is loaded by the same [`load`].
+/// How many installations the test process keeps at most. Each test holds
+/// one for its whole body, as it held the single one before; with several,
+/// that many installed tests run side by side instead of queueing behind one
+/// lock. The first is loaded by [`load`]; every later one is a fork of it
+/// ([`Installed::fork`]), not a second load.
 const INSTANCES: usize = 4;
 
 struct Pool {
     free: Vec<Installed>,
     loaded: usize,
+    /// A fork of the first loaded installation, taken right after its load
+    /// and never leased: the source of every later instance.
+    template: Option<Installed>,
 }
 
 static POOL: Mutex<Pool> = Mutex::new(Pool {
     free: Vec::new(),
     loaded: 0,
+    template: None,
 });
+
+/// How many times this test process ran [`load`].
+static LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static RETURNED: Condvar = Condvar::new();
 
 fn pool() -> MutexGuard<'static, Pool> {
@@ -76,19 +84,8 @@ impl Drop for Lease {
     }
 }
 
-/// Gives a reserved pool place back when its load fails.
-struct Reserved(bool);
-
-impl Drop for Reserved {
-    fn drop(&mut self) {
-        if self.0 {
-            pool().loaded -= 1;
-            RETURNED.notify_one();
-        }
-    }
-}
-
 fn load(game: PathBuf) -> Installed {
+    LOADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let cache = std::env::var_os("AFTERHOURS_CONTENT_CACHE")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("afterhours-installed-content"));
@@ -134,18 +131,23 @@ pub(crate) fn installed() -> Option<Lease> {
             return Some(Lease(Some(installed)));
         }
         if pool.loaded == 0 {
-            // The first load runs alone, as the single fixture's did: it may
-            // build the prepared-content cache the later loads only read.
+            // The one load runs alone, as the single fixture's did: it may
+            // build the prepared-content cache.
             let installed = load(game);
+            pool.template = Some(installed.fork());
             pool.loaded = 1;
             return Some(Lease(Some(installed)));
         }
         if pool.loaded < INSTANCES {
+            // A fork of the loaded installation: the same validated
+            // installation and the same loaded content, with its own reader
+            // (`AssetIndex::fork`, as the preparation workers use it).
+            let installed = pool
+                .template
+                .as_ref()
+                .expect("kept by the first load")
+                .fork();
             pool.loaded += 1;
-            drop(pool);
-            let mut reserved = Reserved(true);
-            let installed = load(game);
-            reserved.0 = false;
             return Some(Lease(Some(installed)));
         }
         pool = RETURNED.wait(pool).unwrap_or_else(|e| e.into_inner());
@@ -153,6 +155,21 @@ pub(crate) fn installed() -> Option<Lease> {
 }
 
 impl Installed {
+    /// Another installation of the same game directory without a second
+    /// load: the index is an independently positioned reader sharing the
+    /// decoded objects read so far (`AssetIndex::fork`); the loaded content
+    /// is cloned.
+    fn fork(&self) -> Installed {
+        Installed {
+            index: self.index.fork(),
+            generated: self.generated.clone(),
+            categories: self.categories.clone(),
+            scoring: self.scoring.clone(),
+            items: self.items.clone(),
+            vehicles: self.vehicles.clone(),
+            roster: self.roster.clone(),
+        }
+    }
     /// Prepare every listed variant; refusals are returned, never fatal.
     pub fn prepare(&mut self, ids: &[&str]) -> prepare::Prepared {
         let roster: Vec<_> = self
@@ -1236,3 +1253,5 @@ fn the_drag_tutorial_boolean_is_the_drag_voice_tutorial_set_by_a_drag_result() {
         Some(true)
     );
 }
+
+mod pool;
