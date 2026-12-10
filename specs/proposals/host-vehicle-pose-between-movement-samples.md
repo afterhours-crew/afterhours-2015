@@ -665,6 +665,13 @@ and `walkrate.py` with `uv run --offline`). TRACED unless labelled.
      `0x1437a4ee0`). Who calls slot 8 and fills the info's flag dword, and with what for this
      entity, was NOT read (the registry's readers `0x14379fe90`, `0x1437a2dd0` were listed, not
      followed): bits 0 (realm), 22 (setter guard) and 24 (registration) stay INFERRED.
+   - Support for the realm, not a read of the bit: the factory registers with index 1
+     (`edx = 0xc346a20f + 0x3cb95df2`, 1 in 32 bits, `0x1431a5cc5..0x1431a5cd2`; stored at the
+     factory's `+0x24` and used as the list index, `0x14379dffb`, `0x14379e017..0x14379e021`); the
+     server's start-up `0x143978d40` walks list 1 (`0x143978d51..0x143978d5c` through
+     `0x1437a2dd0`) and calls each factory's slot 4, while the client's `0x1437f9260` walks list 0
+     (`0x1437f9271..0x1437f9273`). So the vehicle entity's factory is a server-list factory; that the
+     entities it creates carry realm bit 1 is INFERRED.
 3. **The `+0x1b0` component vector is filled from the entity type's table (TRACED chain; the
    component's membership INFERRED).**
    - The fill `0x143a11b00` is called by ServerRaceVehicleEntity's slot 54 `0x144168f20`
