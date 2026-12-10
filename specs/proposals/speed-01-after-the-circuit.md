@@ -162,8 +162,11 @@ telemetry seconds since boot, about 19 s ahead of world time in that capture).
     #   above, lost below) are INSTALLED-ONLY wherever a test or case asserts them.
     #   RAN - server tests `net::players::events::tests::installed::speed01_fork_session` (a won
     #   sprint at 99,999 and 100,000 REP; a third place's branch recorded through the session's step
-    #   function at 65,483 and 100,000 REP) and `messages::result_fork_tests`; story cases listed in
-    #   the round 26 report.
+    #   function at 65,483 and 100,000 REP) and `messages::result_fork_tests`; story cases (round 26
+    #   run on server ef339e7c): `won-sprint-001-nar-third-highrep` (third at 151,044 REP after the
+    #   credit: the lost at-or-above member, the official one), `won-sprint-001-nar-third` (65,483:
+    #   lost below), `won-sprint-001-nar-lost` (59,483: lost below) and `won-sprint-001-nar` (71,483:
+    #   won below); each has Obj04 Delay completed and Obj4 active with that member stored.
     @SPD-THR-005
     Scenario Outline: Five seconds after the sprint Spike's next invitation depends on the place and the REP
       Given the driver has finished the sprint <place>
@@ -271,6 +274,30 @@ progression object; selectors and methods agree on it in every row below.
 - `Obj02 Delay` length: installed 20 s; observed 21.5 s world (603.926 to 625.426 s) and 21 s
   telemetry (623 to 644 s); ours exactly 20.000 s (rows 3969 to 4864). The 1.5 s is not explained.
 
+- `Obj04 Delay`'s expiry (round 26, lane `fork`; RAN `won-sprint-001-nar-third-highrep`, server
+  ef339e7c, decoded rows; official from line 19979, the result row 979138). Official 984.132 s
+  (lines 20166-20168): s27 m0 (408, `00000`), s106 m2 (169, 37 bits
+  `1000000000001000110001011000000000100`), s18 m2 (408, `00000`), 4,994 ms after the result row,
+  with no creation or deletion within 100 ms (the next host row is 984.446 s, a driverdetails s2 m0).
+  Ours row 16304 at 351.400 s, 5,000 ms after our result row (346.400 s): s27 m0 [185] `00000`, s106
+  m2 [2] 37 bits `1000000000001000110001011000000000000`, s18 m2 [185] `00000`, the same calls in the
+  same order, alone, with no creation or deletion within 100 ms. Differences: the add's last four
+  bits (`0000` against `0100`, as every announcement); 5,000 ms against 4,994 ms. Between the two
+  rows the official host rows hold s46 m4 at 981.232 s (participant 4609), not in ours (our first
+  s46 m4 is at 362.250 s), and two LOGIC entries on the progression object at 980.131 s (events [2]
+  and [86]), not compared. The won, lost and third cases below 100,000 send the same three calls at
+  351.400 s with their own member's bits.
+- The read of the member (RAN `won-speed-01-obj04-read-highrep`). Official: the client's s106 m3 at
+  1,007.218 s (31 bits `1000000000001000110001011110000`) and the host row 1,007.330 s (lines
+  20304-20307): s104 m1 (224, `00000`), s53 m1 (224, participant 362, `00000`), s105 m0 (224,
+  `00000`), s6 m0 (224, participant 362, 37 bits `...00011`). Ours: the client's read carries the
+  same 31 bits (76.650 s); our host row 100 ms later holds s104 m1 [57] `00000`, s105 m0 [57]
+  `00000` and s53 m1 [57, participant] `00000`. Differences: the order (s53 m1 before s105 m0
+  officially) and the missing s6 m0 with the 37-bit integer 3: no s6 m0 on our object 57 anywhere
+  in the case. Which event sub-level 224 is (reporter #174, category `speed_01_obj04`, is the
+  INFERRED candidate) and what the 3 carries are not traced; the Obj4 event itself is not in
+  speed01's story events, so the server plays nothing from this read.
+
 ## Live-run watch list
 
 Items a live run of this thread must look at (round 23 lane `speed` report, extended by the round 23
@@ -303,6 +330,11 @@ case fixup and the round 25 fixup):
 - Whether a lost Spike circuit offers anything (official: a lost member via
   `ParticipantAgainstPersona`, then the video).
 - The `0100` tail of every phone announcement (`0000` in ours).
+- Fork #9 (round 26): `Obj04 Delay` 5,000 ms in ours, 4,994 ms officially; the official s46 m4 at
+  981.232 s between the result and the expiry; the read reply row of Obj4's invitation (s53 m1 and
+  s105 m0 in another order, and the s6 m0 with the 37-bit 3 missing from ours); the three members
+  no official row shows (INSTALLED-ONLY, decision d8) and the hold of a delay restored without a
+  branch.
 
 ## Not built
 
