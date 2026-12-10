@@ -256,6 +256,11 @@ are radare2 on the flat image; the `.py` scans run with `uv run --offline`).
      world also has a set with velocity, `0x143adbcb0` (body `+0x178`, RigidBody `0x143ad5050`), used
      by ClientRaceVehicleComponent's slot 102 (`0x1441a9360`) and by slot 38 of DestructionPhysicsComponent and the breakable-model physics components
      (`0x143ae9b70`); the host's unpack uses the set without velocity (`0x143adc1b0`).
+     ServerRaceVehiclePhysicsComponent's primary vtable `0x142198bd0` has 81 slots up to the listener
+     vtable at `0x142198e58`; only two point into the vehicle code at `0x1441c0000..`: the class getter
+     `0x1441c8ce0` and `0x1441c7f40` (`q.sh 0x142198bd0 0x288`). Where the host's dynamic chassis gets
+     its velocity between samples (forces from the vehicle component, or nothing but gravity and
+     contacts) was NOT read.
 
 7. **The unpack is a listener of an authoritative-component object (TRACED registration; caller NOT
    found).** The vehicle component's init looks up the object created from data class
